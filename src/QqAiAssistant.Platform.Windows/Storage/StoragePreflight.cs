@@ -1,0 +1,105 @@
+using QqAiAssistant.Core.Storage;
+
+namespace QqAiAssistant.Platform.Windows.Storage;
+
+public sealed record StorageVolumeFacts(
+    bool Exists,
+    DriveType DriveType,
+    bool IsReady,
+    string FileSystem,
+    bool IsHealthy,
+    long AvailableFreeBytes);
+
+public sealed record StorageRootFacts(
+    string FullPath,
+    bool Exists,
+    bool IsReparsePoint,
+    bool AclIsRestricted,
+    bool WriteProbeSucceeded,
+    bool AtomicMoveProbeSucceeded);
+
+public sealed record StoragePreflightReport(
+    string RootPath,
+    long AvailableFreeBytes,
+    DateTimeOffset VerifiedAtUtc);
+
+public sealed class StoragePreflightException(string message) : Exception(message);
+
+/// <summary>
+/// Pure fail-closed validation. The production fact collector is kept separate
+/// so no logging, database, or application directory can be initialized first.
+/// </summary>
+public static class StoragePreflight
+{
+    public static StoragePreflightReport Validate(
+        FixedRuntimeLayout layout,
+        StorageVolumeFacts volume,
+        StorageRootFacts root,
+        DateTimeOffset? verifiedAtUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(volume);
+        ArgumentNullException.ThrowIfNull(root);
+
+        if (!volume.Exists)
+        {
+            throw new StoragePreflightException("D drive is missing.");
+        }
+
+        if (volume.DriveType is not DriveType.Fixed)
+        {
+            throw new StoragePreflightException("D drive must be a fixed local volume.");
+        }
+
+        if (!volume.IsReady)
+        {
+            throw new StoragePreflightException("D drive is not ready.");
+        }
+
+        if (!volume.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new StoragePreflightException("D drive must use NTFS.");
+        }
+
+        if (!volume.IsHealthy)
+        {
+            throw new StoragePreflightException("D drive health is not OK.");
+        }
+
+        if (!StoragePressurePolicy.HasInstallationCapacity(volume.AvailableFreeBytes))
+        {
+            throw new StoragePreflightException("D drive has less than 15 GiB free.");
+        }
+
+        var actualRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.FullPath));
+        if (!actualRoot.Equals(layout.Root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new StoragePreflightException("The verified root does not match the fixed runtime root.");
+        }
+
+        if (!root.Exists)
+        {
+            throw new StoragePreflightException("The fixed runtime root does not exist.");
+        }
+
+        if (root.IsReparsePoint)
+        {
+            throw new StoragePreflightException("The fixed runtime root must not be a reparse point.");
+        }
+
+        if (!root.AclIsRestricted)
+        {
+            throw new StoragePreflightException("The fixed runtime root ACL is not restricted.");
+        }
+
+        if (!root.WriteProbeSucceeded || !root.AtomicMoveProbeSucceeded)
+        {
+            throw new StoragePreflightException("The fixed runtime root failed its write-through probe.");
+        }
+
+        return new StoragePreflightReport(
+            layout.Root,
+            volume.AvailableFreeBytes,
+            verifiedAtUtc ?? DateTimeOffset.UtcNow);
+    }
+}
