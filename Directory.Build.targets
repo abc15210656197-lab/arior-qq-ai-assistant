@@ -1,0 +1,40 @@
+<Project InitialTargets="EnforceFixedArtifactBoundary">
+  <!--
+    These checks run after project imports, so command-line overrides and late
+    project properties cannot silently redirect controllable artifacts to C:.
+  -->
+  <Target
+    Name="EnforceFixedArtifactBoundary"
+    BeforeTargets="Restore;PrepareForBuild;CoreCompile;Publish;Pack;VSTest">
+    <Error
+      Condition="'$(QQAiDDrivePreflight)' != 'verified-v1'"
+      Text="The D-drive preflight was not run. Use the repository eng scripts." />
+    <Error
+      Condition="'$(BaseOutputPath)' == '' or '$(BaseIntermediateOutputPath)' == '' or '$(MSBuildProjectExtensionsPath)' == '' or '$(OutputPath)' == '' or '$(IntermediateOutputPath)' == '' or '$(PublishDir)' == '' or '$(PackageOutputPath)' == '' or '$(TestResultsDirectory)' == '' or '$(VSTestResultsDirectory)' == '' or '$(RestorePackagesPath)' == ''"
+      Text="Required D-drive artifact paths are empty." />
+
+    <PropertyGroup>
+      <_BaseOutputFull>$([System.IO.Path]::GetFullPath('$(BaseOutputPath)').ToUpperInvariant())</_BaseOutputFull>
+      <_BaseIntermediateFull>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)').ToUpperInvariant())</_BaseIntermediateFull>
+      <_ProjectExtensionsFull>$([System.IO.Path]::GetFullPath('$(MSBuildProjectExtensionsPath)').ToUpperInvariant())</_ProjectExtensionsFull>
+      <_OutputFull Condition="'$(OutputPath)' != ''">$([System.IO.Path]::GetFullPath('$(OutputPath)').ToUpperInvariant())</_OutputFull>
+      <_IntermediateFull Condition="'$(IntermediateOutputPath)' != ''">$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)').ToUpperInvariant())</_IntermediateFull>
+      <_PublishFull Condition="'$(PublishDir)' != ''">$([System.IO.Path]::GetFullPath('$(PublishDir)').ToUpperInvariant())</_PublishFull>
+      <_PackageOutputFull Condition="'$(PackageOutputPath)' != ''">$([System.IO.Path]::GetFullPath('$(PackageOutputPath)').ToUpperInvariant())</_PackageOutputFull>
+      <_TestResultsFull Condition="'$(TestResultsDirectory)' != ''">$([System.IO.Path]::GetFullPath('$(TestResultsDirectory)').ToUpperInvariant())</_TestResultsFull>
+      <_VsTestResultsFull Condition="'$(VSTestResultsDirectory)' != ''">$([System.IO.Path]::GetFullPath('$(VSTestResultsDirectory)').ToUpperInvariant())</_VsTestResultsFull>
+      <_RestorePackagesFull Condition="'$(RestorePackagesPath)' != ''">$([System.IO.Path]::GetFullPath('$(RestorePackagesPath)').ToUpperInvariant())</_RestorePackagesFull>
+    </PropertyGroup>
+
+    <Error Condition="!$(_BaseOutputFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="BaseOutputPath escaped the approved D-drive boundary: $(_BaseOutputFull)" />
+    <Error Condition="!$(_BaseIntermediateFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="BaseIntermediateOutputPath escaped the approved D-drive boundary: $(_BaseIntermediateFull)" />
+    <Error Condition="!$(_ProjectExtensionsFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="MSBuildProjectExtensionsPath escaped the approved D-drive boundary: $(_ProjectExtensionsFull)" />
+    <Error Condition="'$(_OutputFull)' != '' and !$(_OutputFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="OutputPath escaped the approved D-drive boundary: $(_OutputFull)" />
+    <Error Condition="'$(_IntermediateFull)' != '' and !$(_IntermediateFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="IntermediateOutputPath escaped the approved D-drive boundary: $(_IntermediateFull)" />
+    <Error Condition="'$(_PublishFull)' != '' and !$(_PublishFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="PublishDir escaped the approved D-drive boundary: $(_PublishFull)" />
+    <Error Condition="'$(_PackageOutputFull)' != '' and !$(_PackageOutputFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="PackageOutputPath escaped the approved D-drive boundary: $(_PackageOutputFull)" />
+    <Error Condition="'$(_TestResultsFull)' != '' and !$(_TestResultsFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="TestResultsDirectory escaped the approved D-drive boundary: $(_TestResultsFull)" />
+    <Error Condition="'$(_VsTestResultsFull)' != '' and !$(_VsTestResultsFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="VSTestResultsDirectory escaped the approved D-drive boundary: $(_VsTestResultsFull)" />
+    <Error Condition="'$(_RestorePackagesFull)' != '' and !$(_RestorePackagesFull.StartsWith('D:\QQ-AI-ASSISTANT\TOOLCHAIN\NUGET\PACKAGES\'))" Text="RestorePackagesPath escaped the approved D-drive boundary: $(_RestorePackagesFull)" />
+  </Target>
+</Project>

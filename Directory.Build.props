@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <BaseOutputPath>D:\QQ-AI-Assistant\Build\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <BaseIntermediateOutputPath>D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</MSBuildProjectExtensionsPath>
+    <TestResultsDirectory>D:\QQ-AI-Assistant\Build\test-results\$(MSBuildProjectName)\</TestResultsDirectory>
+    <VSTestResultsDirectory>D:\QQ-AI-Assistant\Build\test-results\$(MSBuildProjectName)\</VSTestResultsDirectory>
+    <PublishDir>D:\QQ-AI-Assistant\Build\publish\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</PublishDir>
+    <PackageOutputPath>D:\QQ-AI-Assistant\Build\packages\$(MSBuildProjectName)\$(Configuration)\</PackageOutputPath>
+    <RestorePackagesPath>D:\QQ-AI-Assistant\Toolchain\nuget\packages\</RestorePackagesPath>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

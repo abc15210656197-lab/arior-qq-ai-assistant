@@ -1,0 +1,24 @@
+# All build and runtime artifacts are redirected to D:\QQ-AI-Assistant.
+bin/
+obj/
+TestResults/
+.vs/
+*.user
+*.suo
+*.nupkg
+*.snupkg
+
+# Never commit local databases, logs, secrets, sessions, or imported data.
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+*.key
+*.token
+*.session
+*.bak
+
+# Local inspection output.
+outputs/
+work/
