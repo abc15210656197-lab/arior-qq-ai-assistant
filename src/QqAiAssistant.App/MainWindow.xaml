@@ -1,0 +1,348 @@
+<Window x:Class="QqAiAssistant.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        Title="QQ AI 学业助手 · 脱敏交互样机"
+        Width="1280"
+        Height="820"
+        MinWidth="1060"
+        MinHeight="680"
+        WindowStartupLocation="CenterScreen">
+  <Grid Margin="28,24,28,26">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+
+    <Grid Grid.Row="0" Margin="0,0,0,18">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <StackPanel>
+        <TextBlock FontSize="28" FontWeight="SemiBold" Text="QQ AI 学业助手" />
+        <TextBlock Margin="0,5,0,0"
+                   Foreground="{StaticResource MutedInkBrush}"
+                   Text="先选群、再选时间，最后搜索可核对的原文。" />
+      </StackPanel>
+      <Border Grid.Column="1"
+              Padding="12,7"
+              CornerRadius="18"
+              Background="{StaticResource AccentSoftBrush}"
+              VerticalAlignment="Center">
+        <TextBlock Foreground="{StaticResource AccentBrush}"
+                   FontWeight="SemiBold"
+                   Text="开发预览 · 不可发布" />
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="1"
+            Margin="0,0,0,14"
+            Padding="16,12"
+            CornerRadius="10"
+            Background="{StaticResource WarningSoftBrush}">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Margin="0,0,10,0"
+                   Foreground="{StaticResource WarningBrush}"
+                   FontSize="18"
+                   FontWeight="Bold"
+                   Text="!" />
+        <TextBlock Foreground="{StaticResource WarningBrush}"
+                   TextWrapping="Wrap"
+                   Text="仅使用完全虚构的脱敏合成数据；未连接 QQ 或 NapCat，也不代表真实 QQ 历史可以读取或保证完整。" />
+      </StackPanel>
+    </Border>
+
+    <UniformGrid Grid.Row="2" Columns="4" Margin="0,0,0,16">
+      <Border Margin="0,0,8,0" Padding="12,9" CornerRadius="8" Background="White">
+        <TextBlock Text="QQ：未连接" FontWeight="SemiBold" />
+      </Border>
+      <Border Margin="0,0,8,0" Padding="12,9" CornerRadius="8" Background="White">
+        <TextBlock Text="NapCat：未启动" FontWeight="SemiBold" />
+      </Border>
+      <Border Margin="0,0,8,0" Padding="12,9" CornerRadius="8" Background="White">
+        <TextBlock Text="数据：脱敏样例 / 内存" FontWeight="SemiBold" />
+      </Border>
+      <Border Padding="12,9" CornerRadius="8" Background="White">
+        <TextBlock Text="AI：未连接、未授权" FontWeight="SemiBold" />
+      </Border>
+    </UniformGrid>
+
+    <Grid Grid.Row="3">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="370" />
+        <ColumnDefinition Width="18" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+
+      <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock FontSize="18" FontWeight="SemiBold" Text="群聊与模式" />
+              <TextBlock Margin="0,4,0,0"
+                         Foreground="{StaticResource MutedInkBrush}"
+                         FontSize="12"
+                         Text="默认全部不处理，最多选择 3 个。" />
+            </StackPanel>
+            <Border Grid.Column="1"
+                    Padding="9,5"
+                    CornerRadius="12"
+                    Background="{StaticResource AccentSoftBrush}"
+                    VerticalAlignment="Center">
+              <TextBlock Foreground="{StaticResource AccentBrush}"
+                         FontWeight="SemiBold">
+                <Run Text="{Binding SelectedCount, Mode=OneWay}" /><Run Text=" / 3" />
+              </TextBlock>
+            </Border>
+          </Grid>
+
+          <Separator Grid.Row="1" Margin="0,14,0,8" />
+
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Groups}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Margin="0,7"
+                          Padding="12"
+                          CornerRadius="9"
+                          BorderBrush="{StaticResource LineBrush}"
+                          BorderThickness="1"
+                          Background="#FFFCFBF8">
+                    <StackPanel>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="Auto" />
+                          <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox Margin="0,1,10,0"
+                                  VerticalAlignment="Top"
+                                  AutomationProperties.Name="{Binding EnableAutomationName}"
+                                  IsChecked="{Binding IsSelected, Mode=TwoWay}" />
+                        <StackPanel Grid.Column="1">
+                          <TextBlock FontWeight="SemiBold"
+                                     TextWrapping="Wrap"
+                                     Text="{Binding DisplayName}" />
+                          <TextBlock Margin="0,2,0,0"
+                                     Foreground="{StaticResource MutedInkBrush}"
+                                     FontSize="11"
+                                     Text="{Binding MaskedNumber}" />
+                        </StackPanel>
+                      </Grid>
+
+                      <ComboBox Margin="0,10,0,0"
+                                AutomationProperties.Name="{Binding ModeAutomationName}"
+                                ItemsSource="{Binding AvailableModes}"
+                                DisplayMemberPath="Label"
+                                SelectedItem="{Binding SelectedModeChoice, Mode=TwoWay}" />
+                      <TextBlock Margin="0,8,0,0"
+                                 Foreground="{StaticResource MutedInkBrush}"
+                                 FontSize="11"
+                                 LineHeight="17"
+                                 TextWrapping="Wrap"
+                                 Text="{Binding ModeHint}" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+
+      <Grid Grid.Column="2">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="14" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="14" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Style="{StaticResource CardStyle}">
+          <StackPanel>
+            <TextBlock FontSize="18" FontWeight="SemiBold" Text="参考时间范围" />
+            <TextBlock Margin="0,4,0,14"
+                       Foreground="{StaticResource MutedInkBrush}"
+                       FontSize="12"
+                       TextWrapping="Wrap"
+                       Text="{Binding TimeRangeExplanation}" />
+            <Grid DataContext="{Binding TimeRange}">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+
+              <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="22" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Margin="0,0,0,7"
+                             FontWeight="SemiBold"
+                             Text="开始（包含）" />
+                  <TextBox AutomationProperties.Name="查询开始时间，格式为年-月-日 时:分"
+                           Text="{Binding StartLocalText,
+                                          Mode=TwoWay,
+                                          UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Margin="0,0,0,7"
+                             FontWeight="SemiBold"
+                             Text="结束（不包含）" />
+                  <TextBox AutomationProperties.Name="查询结束时间，格式为年-月-日 时:分"
+                           Text="{Binding EndLocalText,
+                                          Mode=TwoWay,
+                                          UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+              </Grid>
+
+              <Grid Grid.Row="1" Margin="2,18,2,4">
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Foreground="{StaticResource MutedInkBrush}"
+                           Text="开始位置"
+                           FontSize="12" />
+                <Slider Grid.Row="1"
+                        Margin="0,2,0,0"
+                        AutomationProperties.Name="调整查询开始时间"
+                        Minimum="{Binding SliderMinimum}"
+                        Maximum="{Binding SliderMaximum}"
+                        SmallChange="{Binding SliderStepMinutes}"
+                        LargeChange="{Binding SliderLargeChangeMinutes}"
+                        TickFrequency="{Binding SliderStepMinutes}"
+                        IsSnapToTickEnabled="True"
+                        Value="{Binding StartSliderValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+              </Grid>
+
+              <Grid Grid.Row="2" Margin="2,8,2,0">
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Foreground="{StaticResource MutedInkBrush}"
+                           Text="结束位置"
+                           FontSize="12" />
+                <Slider Grid.Row="1"
+                        Margin="0,2,0,0"
+                        AutomationProperties.Name="调整查询结束时间"
+                        Minimum="{Binding SliderMinimum}"
+                        Maximum="{Binding SliderMaximum}"
+                        SmallChange="{Binding SliderStepMinutes}"
+                        LargeChange="{Binding SliderLargeChangeMinutes}"
+                        TickFrequency="{Binding SliderStepMinutes}"
+                        IsSnapToTickEnabled="True"
+                        Value="{Binding EndSliderValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+              </Grid>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" Style="{StaticResource CardStyle}">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Margin="0,0,0,7" FontWeight="SemiBold" Text="关键词" />
+              <TextBox AutomationProperties.Name="输入要查找的原文关键词"
+                       Text="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+            <Button Grid.Column="2"
+                    MinWidth="116"
+                    VerticalAlignment="Bottom"
+                    Command="{Binding SearchCommand}"
+                    Content="搜索原文" />
+          </Grid>
+        </Border>
+
+        <Border Grid.Row="4" Style="{StaticResource CardStyle}" Padding="0">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Padding="18,13"
+                    BorderBrush="{StaticResource LineBrush}"
+                    BorderThickness="0,0,0,1">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock FontWeight="SemiBold" Text="检索结果" />
+                <TextBlock Grid.Column="1"
+                           Margin="16,0,0,0"
+                           Foreground="{StaticResource MutedInkBrush}"
+                           TextWrapping="Wrap"
+                           Text="{Binding StatusMessage}" />
+              </Grid>
+            </Border>
+
+            <ListBox Grid.Row="1"
+                     BorderThickness="0"
+                     Background="Transparent"
+                     ItemsSource="{Binding Results}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                  <Setter Property="Padding" Value="0" />
+                  <Setter Property="Margin" Value="0" />
+                </Style>
+              </ListBox.ItemContainerStyle>
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Border Padding="18,14"
+                          BorderBrush="{StaticResource LineBrush}"
+                          BorderThickness="0,0,0,1">
+                    <StackPanel>
+                      <TextBlock FontWeight="SemiBold">
+                        <Run Text="{Binding GroupDisplayName, Mode=OneWay}" />
+                        <Run Text=" · " />
+                        <Run Text="{Binding SenderDisplayName, Mode=OneWay}" />
+                      </TextBlock>
+                      <TextBlock Margin="0,3,0,9"
+                                 Foreground="{StaticResource MutedInkBrush}"
+                                 FontSize="11"
+                                 Text="{Binding TimestampDisplay}" />
+                      <TextBlock LineHeight="21"
+                                 TextWrapping="Wrap"
+                                 Text="{Binding OriginalText}" />
+                      <TextBlock Margin="0,10,0,0"
+                                 Foreground="{StaticResource AccentBrush}"
+                                 FontFamily="Consolas"
+                                 FontSize="10"
+                                 TextWrapping="Wrap"
+                                 Text="{Binding Citation}" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </Grid>
+        </Border>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>

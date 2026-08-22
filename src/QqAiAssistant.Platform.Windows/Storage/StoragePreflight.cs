@@ -35,7 +35,32 @@ public static class StoragePreflight
         FixedRuntimeLayout layout,
         StorageVolumeFacts volume,
         StorageRootFacts root,
-        DateTimeOffset? verifiedAtUtc = null)
+        DateTimeOffset? verifiedAtUtc = null) =>
+        ValidateCore(
+            layout,
+            volume,
+            root,
+            requireWriteProbe: true,
+            verifiedAtUtc: verifiedAtUtc);
+
+    public static StoragePreflightReport ValidateReadOnly(
+        FixedRuntimeLayout layout,
+        StorageVolumeFacts volume,
+        StorageRootFacts root,
+        DateTimeOffset? verifiedAtUtc = null) =>
+        ValidateCore(
+            layout,
+            volume,
+            root,
+            requireWriteProbe: false,
+            verifiedAtUtc: verifiedAtUtc);
+
+    private static StoragePreflightReport ValidateCore(
+        FixedRuntimeLayout layout,
+        StorageVolumeFacts volume,
+        StorageRootFacts root,
+        bool requireWriteProbe,
+        DateTimeOffset? verifiedAtUtc)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(volume);
@@ -92,7 +117,8 @@ public static class StoragePreflight
             throw new StoragePreflightException("The fixed runtime root ACL is not restricted.");
         }
 
-        if (!root.WriteProbeSucceeded || !root.AtomicMoveProbeSucceeded)
+        if (requireWriteProbe &&
+            (!root.WriteProbeSucceeded || !root.AtomicMoveProbeSucceeded))
         {
             throw new StoragePreflightException("The fixed runtime root failed its write-through probe.");
         }

@@ -32,12 +32,21 @@ try {
         throw "The rejected build created a C-drive artifact directory: $blockedRoot"
     }
 
+    $coreProject = Join-Path $repoRoot 'src\QqAiAssistant.Core\QqAiAssistant.Core.csproj'
+    & $dotnetExe build $coreProject --no-restore "-p:OutDir=$blockedRoot\out\" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'MSBuild accepted a C-drive OutDir override.'
+    }
+
+    if (Test-Path -LiteralPath $blockedRoot) {
+        throw "The rejected OutDir created a C-drive artifact directory: $blockedRoot"
+    }
+
     $blockedRestoreRoot = 'D:\QQ-AI-Assistant-Blocked-Restore-Probe'
     if (Test-Path -LiteralPath $blockedRestoreRoot) {
         throw "Blocked restore probe path already exists: $blockedRestoreRoot"
     }
 
-    $coreProject = Join-Path $repoRoot 'src\QqAiAssistant.Core\QqAiAssistant.Core.csproj'
     & $dotnetExe restore $coreProject --no-cache "-p:RestorePackagesPath=$blockedRestoreRoot\packages\" 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
         throw 'MSBuild accepted a RestorePackagesPath outside the approved package root.'
@@ -45,6 +54,33 @@ try {
 
     if (Test-Path -LiteralPath $blockedRestoreRoot) {
         throw "The rejected restore created an out-of-boundary directory: $blockedRestoreRoot"
+    }
+
+    & $dotnetExe restore $coreProject --no-cache "-p:RestoreOutputPath=$blockedRoot\restore\" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'MSBuild accepted a C-drive RestoreOutputPath override.'
+    }
+
+    if (Test-Path -LiteralPath $blockedRoot) {
+        throw "The rejected RestoreOutputPath created a C-drive artifact directory: $blockedRoot"
+    }
+
+    & $dotnetExe pack $coreProject --no-restore "-p:NuspecOutputPath=$blockedRoot\nuspec\" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'MSBuild accepted a C-drive NuspecOutputPath override.'
+    }
+
+    if (Test-Path -LiteralPath $blockedRoot) {
+        throw "The rejected NuspecOutputPath created a C-drive artifact directory: $blockedRoot"
+    }
+
+    & $dotnetExe msbuild $coreProject -t:GenerateRestoreGraphFile "-p:RestoreGraphOutputPath=$blockedRoot\restore-graph.dg" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'MSBuild accepted a C-drive RestoreGraphOutputPath override.'
+    }
+
+    if (Test-Path -LiteralPath $blockedRoot) {
+        throw "The rejected RestoreGraphOutputPath created a C-drive artifact directory: $blockedRoot"
     }
 
     $receiptVariables = @(

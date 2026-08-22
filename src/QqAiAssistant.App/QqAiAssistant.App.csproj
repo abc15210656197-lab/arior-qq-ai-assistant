@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RootNamespace>QqAiAssistant.App</RootNamespace>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\QqAiAssistant.Platform.Windows\QqAiAssistant.Platform.Windows.csproj" />
+    <ProjectReference Include="..\QqAiAssistant.Search\QqAiAssistant.Search.csproj" />
+    <ProjectReference Include="..\QqAiAssistant.Sources.Import\QqAiAssistant.Sources.Import.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <None Include="..\..\tests\Fixtures\SanitizedMessages\academic-group.ndjson" Link="Fixtures\academic-group.ndjson">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\..\tests\Fixtures\SanitizedMessages\ui-extra-groups.ndjson" Link="Fixtures\ui-extra-groups.ndjson">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

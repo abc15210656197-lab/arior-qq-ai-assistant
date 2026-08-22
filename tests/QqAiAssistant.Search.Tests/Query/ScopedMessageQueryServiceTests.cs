@@ -45,7 +45,7 @@ public sealed class ScopedMessageQueryServiceTests
         var adjacentHit = Assert.Single(acrossElements);
         Assert.Contains(
             "提交。https://",
-            adjacentHit.Excerpt,
+            adjacentHit.OriginalText,
             StringComparison.Ordinal);
     }
 

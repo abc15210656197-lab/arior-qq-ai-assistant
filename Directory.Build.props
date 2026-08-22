@@ -1,13 +1,16 @@
 <Project>
   <PropertyGroup>
-    <BaseOutputPath>D:\QQ-AI-Assistant\Build\bin\$(MSBuildProjectName)\</BaseOutputPath>
-    <BaseIntermediateOutputPath>D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
-    <MSBuildProjectExtensionsPath>D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</MSBuildProjectExtensionsPath>
-    <TestResultsDirectory>D:\QQ-AI-Assistant\Build\test-results\$(MSBuildProjectName)\</TestResultsDirectory>
-    <VSTestResultsDirectory>D:\QQ-AI-Assistant\Build\test-results\$(MSBuildProjectName)\</VSTestResultsDirectory>
-    <PublishDir>D:\QQ-AI-Assistant\Build\publish\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</PublishDir>
-    <PackageOutputPath>D:\QQ-AI-Assistant\Build\packages\$(MSBuildProjectName)\$(Configuration)\</PackageOutputPath>
-    <RestorePackagesPath>D:\QQ-AI-Assistant\Toolchain\nuget\packages\</RestorePackagesPath>
+    <BaseOutputPath Condition="'$(BaseOutputPath)' == ''">D:\QQ-AI-Assistant\Build\bin\$(MSBuildProjectName)\</BaseOutputPath>
+    <BaseIntermediateOutputPath Condition="'$(BaseIntermediateOutputPath)' == ''">D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <!-- WPF's generated *_wpftmp project carries the parent's extensions path. -->
+    <MSBuildProjectExtensionsPath Condition="'$(MSBuildProjectExtensionsPath)' == ''">D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</MSBuildProjectExtensionsPath>
+    <TestResultsDirectory Condition="'$(TestResultsDirectory)' == ''">D:\QQ-AI-Assistant\Build\test-results\$(MSBuildProjectName)\</TestResultsDirectory>
+    <VSTestResultsDirectory Condition="'$(VSTestResultsDirectory)' == ''">D:\QQ-AI-Assistant\Build\test-results\$(MSBuildProjectName)\</VSTestResultsDirectory>
+    <PublishDir Condition="'$(PublishDir)' == ''">D:\QQ-AI-Assistant\Build\publish\$(MSBuildProjectName)\$(Configuration)\$(TargetFramework)\</PublishDir>
+    <PackageOutputPath Condition="'$(PackageOutputPath)' == ''">D:\QQ-AI-Assistant\Build\packages\$(MSBuildProjectName)\$(Configuration)\</PackageOutputPath>
+    <NuspecOutputPath Condition="'$(NuspecOutputPath)' == ''">D:\QQ-AI-Assistant\Build\packages\$(MSBuildProjectName)\$(Configuration)\nuspec\</NuspecOutputPath>
+    <RestorePackagesPath Condition="'$(RestorePackagesPath)' == ''">D:\QQ-AI-Assistant\Toolchain\nuget\packages\</RestorePackagesPath>
+    <RestoreOutputPath Condition="'$(RestoreOutputPath)' == ''">D:\QQ-AI-Assistant\Build\obj\$(MSBuildProjectName)\</RestoreOutputPath>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

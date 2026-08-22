@@ -19,4 +19,24 @@ public sealed class WindowsStorageProbeIntegrationTests
         Assert.True(Directory.Exists(verified.Attachments));
         Assert.True(Directory.Exists(verified.Logs));
     }
+
+    [Fact]
+    public void ValidateReadOnlyManagedPath_AcceptsTheDDriveTestOutput()
+    {
+        var probePattern = ".startup-probe-*";
+        var before = Directory.GetFiles(
+            FixedRuntimeLayout.ProductionRoot,
+            probePattern,
+            SearchOption.TopDirectoryOnly);
+
+        var report = WindowsStorageProbe.ValidateReadOnlyManagedPath(
+            AppContext.BaseDirectory);
+
+        var after = Directory.GetFiles(
+            FixedRuntimeLayout.ProductionRoot,
+            probePattern,
+            SearchOption.TopDirectoryOnly);
+        Assert.Equal(FixedRuntimeLayout.ProductionRoot, report.RootPath);
+        Assert.Equal(before, after);
+    }
 }

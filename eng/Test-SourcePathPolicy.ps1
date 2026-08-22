@@ -71,4 +71,24 @@ if (@($artifactDirectories).Count -gt 0) {
     throw "Build or package artifacts leaked into the source workspace:`n$paths"
 }
 
+$temporaryWpfProjects = Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Force |
+    Where-Object { $_.Name -match '(?i)_wpftmp\.(cs|vb)proj$' }
+
+if (@($temporaryWpfProjects).Count -gt 0) {
+    $paths = $temporaryWpfProjects.FullName -join "`n"
+    throw "Temporary WPF projects leaked into the source workspace:`n$paths"
+}
+
+# Local CLR types in WPF XAML trigger MarkupCompilePass2, whose pinned SDK
+# creates a transient *_wpftmp project beside the source project before the
+# child project can apply our D-drive guards. Keep this prototype on pass 1.
+$localXamlNamespaces = Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Filter '*.xaml' |
+    Select-String -Pattern 'clr-namespace:'
+
+if (@($localXamlNamespaces).Count -gt 0) {
+    $locations = $localXamlNamespaces |
+        ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }
+    throw "Local CLR XAML types would create a C-side WPF temporary project:`n$($locations -join "`n")"
+}
+
 Write-Host 'Source path policy passed.'

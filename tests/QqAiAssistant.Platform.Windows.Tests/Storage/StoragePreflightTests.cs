@@ -39,6 +39,23 @@ public sealed class StoragePreflightTests
         Assert.Equal(verifiedAt, report.VerifiedAtUtc);
     }
 
+    [Fact]
+    public void ValidateReadOnly_DoesNotRequireWriteProbeFacts()
+    {
+        var readOnlyRoot = ValidRoot with
+        {
+            WriteProbeSucceeded = false,
+            AtomicMoveProbeSucceeded = false
+        };
+
+        var report = StoragePreflight.ValidateReadOnly(
+            Layout,
+            ValidVolume,
+            readOnlyRoot);
+
+        Assert.Equal(Layout.Root, report.RootPath);
+    }
+
     [Theory]
     [MemberData(nameof(InvalidVolumes))]
     public void Validate_RejectsInvalidVolume(StorageVolumeFacts volume)

@@ -14,6 +14,40 @@ public static class WindowsStorageProbe
     public static VerifiedRuntimeLayout Run() =>
         Run(FixedRuntimeLayout.CreateProduction());
 
+    /// <summary>
+    /// Verifies a managed application directory and the fixed D-drive trust
+    /// boundary without creating, moving, or deleting a probe file.
+    /// </summary>
+    public static StoragePreflightReport ValidateReadOnlyManagedPath(
+        string candidatePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(candidatePath);
+        var layout = FixedRuntimeLayout.CreateProduction();
+
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+        {
+            throw new PlatformNotSupportedException(
+                "Windows 10 version 2004 or newer is required.");
+        }
+
+        var volume = ReadVolumeFacts(layout);
+        var root = ProbeRootReadOnly(layout);
+        var report = StoragePreflight.ValidateReadOnly(
+            layout,
+            volume.Facts,
+            root);
+
+        ManagedPathGuard.ValidateExistingPathChain(layout, candidatePath);
+        if (!Directory.Exists(candidatePath))
+        {
+            throw new StoragePreflightException(
+                "The managed application directory does not exist.");
+        }
+
+        ValidateManagedTree(layout);
+        return report;
+    }
+
     internal static VerifiedRuntimeLayout Run(FixedRuntimeLayout layout)
     {
         ArgumentNullException.ThrowIfNull(layout);
@@ -205,6 +239,31 @@ public static class WindowsStorageProbe
             AclIsRestricted: acl.IsAcceptable,
             WriteProbeSucceeded: wrote,
             AtomicMoveProbeSucceeded: moved);
+    }
+
+    private static StorageRootFacts ProbeRootReadOnly(FixedRuntimeLayout layout)
+    {
+        if (!Directory.Exists(layout.Root))
+        {
+            return new StorageRootFacts(
+                layout.Root,
+                Exists: false,
+                IsReparsePoint: false,
+                AclIsRestricted: false,
+                WriteProbeSucceeded: false,
+                AtomicMoveProbeSucceeded: false);
+        }
+
+        ManagedPathGuard.ValidateExistingPathChain(layout, layout.Root);
+        var attributes = File.GetAttributes(layout.Root);
+        var acl = WindowsAcl.Inspect(layout.Root);
+        return new StorageRootFacts(
+            layout.Root,
+            Exists: true,
+            IsReparsePoint: (attributes & FileAttributes.ReparsePoint) != 0,
+            AclIsRestricted: acl.IsAcceptable,
+            WriteProbeSucceeded: false,
+            AtomicMoveProbeSucceeded: false);
     }
 
     private static void DeleteProbeFile(
