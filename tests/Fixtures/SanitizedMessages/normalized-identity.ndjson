@@ -1,0 +1,2 @@
+{"schema":"qq-ai-fixture/v1","external_id":"message-001","group_id":"group-001","group_name":"示例课程群","sender_id":"student-001","sender_name":"同学甲","sent_at":"2026-08-18T08:00:00+08:00","elements":[{"kind":"text","text":"规范化测试正文"}]}
+{"schema":"qq-ai-fixture/v1","external_id":" message-001 ","group_id":" group-001 ","group_name":" 示例课程群 ","sender_id":" student-001 ","sender_name":" 同学甲 ","sent_at":"2026-08-18T08:00:00+08:00","elements":[{"kind":"text","text":"规范化测试正文"}]}

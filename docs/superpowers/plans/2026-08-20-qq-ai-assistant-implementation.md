@@ -168,7 +168,7 @@ D:\QQ-AI-Assistant\
 1. 定义统一消息信封：稳定/辅助 ID、群、发送人、服务端与首末观察时间、有序用户可见元素、解析警告和原始载荷哈希。
 2. 把规范消息与来源观察分离：`message_observations` 只记录来源类型、批次 ID、上游 ID、原始哈希、schema/解析器版本和观察时间，不保存正文或完整 payload。同一消息由导入、实时和补查多次取得时只去重规范消息，不删除任何来源观察。
 3. 来源类型至少包含 `fixture`、`user_import`、`napcat_realtime`、`napcat_backfill`；只有真实样本验收后才增加具体导出工具/格式枚举，以后本地库快照也必须新增独立枚举。
-4. 审查 SQLCipher 兼容实现的官方来源、许可证、Windows x64 支持和真实加密状态；不接受“普通 SQLite 改扩展名”。
+4. 审查 SQLCipher 兼容实现的官方来源、许可证、Windows x64 支持和真实加密状态；不接受“普通 SQLite 改扩展名”。截至 2026-08-20，公开免费的 `SQLitePCLRaw.bundle_e_sqlcipher 2.1.11` 已被维护者标记为 deprecated/legacy，且内置的是旧版 SQLCipher Community 4.5.2；它不得成为主号真实资料的默认存储引擎。先冻结存储/事务/检索接口并继续使用脱敏内存切片；下载原生加密依赖前另设确认门，在受支持的当前 Zetetic 构建、可复现自编当前 SQLCipher、或“仅脱敏短期原型且禁止真实数据”的旧 bundle 之间明确选择。
 5. 建立消息、观察、元素、附件元数据、派生文本、导入批次、覆盖台账、当前授权范围/代次和审计表。
 6. 主密钥随机生成并由当前 Windows 用户数据保护机制包裹；数据库、WAL 和迁移文件均在 D 盘。
 7. 完整上游 payload 只在采集管线内存中解析；持久化用户可见的原文元素、规范字段和载荷哈希/schema 版本，解析器升级不能悄悄改写原文。
@@ -179,7 +179,7 @@ D:\QQ-AI-Assistant\
 - 模拟 WAL 中断后只恢复完整事务，重复导入/重放不产生重复消息。
 - 同一消息先导入、再由实时和补查重放时，规范消息只有一条，三个来源观察和批次边界全部保留；启发式键有歧义时不强行误合并。
 
-**提交**：`feat: add encrypted multi-source message store`
+**提交**：先 `feat: define encrypted message store boundary`；加密原生实现完成单独确认和验收后再提交 `feat: add encrypted multi-source message store`
 
 ### 任务 3：脱敏机械检索切片
 

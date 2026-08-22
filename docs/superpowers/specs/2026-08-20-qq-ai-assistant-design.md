@@ -406,7 +406,7 @@ Codex 的系统提示模板要求事实性要点引用实际支持该要点的�
 
 ### 11.1 加密
 
-- 消息数据库使用整库加密。
+- 消息数据库使用整库加密。真实 QQ 数据不得写入明文 SQLite，也不得写入已停止维护的旧加密 native。当前免费 `SQLitePCLRaw.bundle_e_sqlcipher 2.1.11` 仅可用于明确标记、禁止真实数据的短期脱敏实验；正式引擎须在原生依赖确认门选择受支持的当前构建或可复现自编的当前 SQLCipher，并通过版本探针、错误密钥、非明文文件头、WAL/崩溃恢复与加密备份恢复测试。
 - 生成随机主密钥，由 Windows 当前用户的数据保护机制保护；日常使用不要求额外密码。
 - 附件使用经认证的加密方式独立加密，解密只发生在当前用户进程内。
 - 本项目自身的 IPC 令牌和未来可能使用的模型服务凭据存放在 Windows 凭据保护区，不写入源码、安装包或日志。
@@ -709,6 +709,8 @@ QQ 内问答必须发送回复，因此不能被称为完全只读。该阶段�
 - 腾讯文档 MCP 错误码：<https://docs.qq.com/open/document/mcp/error-code/>
 - 腾讯文档团队 MCP 配置页：<https://developer.cloud.tencent.com/mcp/server/11803>
 - Microsoft Windows 设备加密说明：<https://support.microsoft.com/en-us/windows/security/encryption/device-encryption-in-windows>
+- SQLitePCLRaw 维护者的加密选项与旧免费 bundle 弃用说明：<https://github.com/ericsink/SQLitePCL.raw/wiki/SQLite-encryption-options-for-use-with-SQLitePCLRaw>
+- SQLCipher 官方项目与当前版本：<https://github.com/sqlcipher/sqlcipher>
 - OWASP SSRF 防护指引：<https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html>
 
 ## 20. 书面审核清单

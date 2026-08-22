@@ -1,0 +1,1 @@
+{"schema":"qq-ai-fixture/v1","external_id":"whitespace-001","group_id":"group-001","group_name":"示例课程群","sender_id":"student-001","sender_name":"同学甲","sent_at":"2026-08-20T22:00:00+08:00","elements":[{"kind":"text","text":"  第一行\n第二行\t "}]}
