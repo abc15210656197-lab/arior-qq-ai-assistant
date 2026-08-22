@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $devEnvironment = & (Join-Path $PSScriptRoot 'Enter-DevEnvironment.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DDrivePolicy.psm1') -Force
 $dotnetExe = Join-Path $devEnvironment.DotnetRoot 'dotnet.exe'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $solutionPath = Join-Path $repoRoot 'QqAiAssistant.sln'
@@ -17,46 +18,103 @@ if (-not (Test-Path -LiteralPath $solutionPath)) {
     throw 'Solution has not been created yet.'
 }
 
-$blockedRoot = 'C:\QQ-AI-Assistant-Blocked-Probe'
-& $dotnetExe build $solutionPath --no-restore "-p:BaseOutputPath=$blockedRoot\bin\" 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    throw 'MSBuild accepted a C-drive BaseOutputPath override.'
-}
-
-if (Test-Path -LiteralPath $blockedRoot) {
-    throw "The rejected build created a C-drive artifact directory: $blockedRoot"
-}
-
-$blockedRestoreRoot = 'D:\QQ-AI-Assistant-Blocked-Restore-Probe'
-if (Test-Path -LiteralPath $blockedRestoreRoot) {
-    throw "Blocked restore probe path already exists: $blockedRestoreRoot"
-}
-
-$coreProject = Join-Path $repoRoot 'src\QqAiAssistant.Core\QqAiAssistant.Core.csproj'
-& $dotnetExe restore $coreProject --no-cache "-p:RestorePackagesPath=$blockedRestoreRoot\packages\" 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    throw 'MSBuild accepted a RestorePackagesPath outside the approved package root.'
-}
-
-if (Test-Path -LiteralPath $blockedRestoreRoot) {
-    throw "The rejected restore created an out-of-boundary directory: $blockedRestoreRoot"
-}
-
-$savedPreflight = $env:QQAiDDrivePreflight
-$env:QQAiDDrivePreflight = $null
+$receipt = New-DDriveBuildReceipt `
+    -VolumeUniqueId $devEnvironment.VolumeUniqueId `
+    -SdkVersion '10.0.400'
 try {
-    & $dotnetExe build $solutionPath --no-restore 2>&1 | Out-Null
+    $blockedRoot = 'C:\QQ-AI-Assistant-Blocked-Probe'
+    & $dotnetExe build $solutionPath --no-restore "-p:BaseOutputPath=$blockedRoot\bin\" 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
-        throw 'MSBuild ran without the D-drive preflight capability.'
+        throw 'MSBuild accepted a C-drive BaseOutputPath override.'
     }
+
+    if (Test-Path -LiteralPath $blockedRoot) {
+        throw "The rejected build created a C-drive artifact directory: $blockedRoot"
+    }
+
+    $blockedRestoreRoot = 'D:\QQ-AI-Assistant-Blocked-Restore-Probe'
+    if (Test-Path -LiteralPath $blockedRestoreRoot) {
+        throw "Blocked restore probe path already exists: $blockedRestoreRoot"
+    }
+
+    $coreProject = Join-Path $repoRoot 'src\QqAiAssistant.Core\QqAiAssistant.Core.csproj'
+    & $dotnetExe restore $coreProject --no-cache "-p:RestorePackagesPath=$blockedRestoreRoot\packages\" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'MSBuild accepted a RestorePackagesPath outside the approved package root.'
+    }
+
+    if (Test-Path -LiteralPath $blockedRestoreRoot) {
+        throw "The rejected restore created an out-of-boundary directory: $blockedRestoreRoot"
+    }
+
+    $receiptVariables = @(
+        'QQAiDDriveReceiptPath',
+        'QQAiDDriveReceiptNonce',
+        'QQAiDDriveVolumeHash',
+        'QQAiDDriveSdkVersion',
+        'QQAiDDriveReceiptExpiresUtcTicks')
+    $savedReceiptEnvironment = @{}
+    foreach ($name in $receiptVariables) {
+        $savedReceiptEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    }
+    $env:QQAiDDrivePreflight = 'verified-v1'
+    try {
+        & $dotnetExe build $solutionPath --no-restore 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            throw 'MSBuild accepted the obsolete fixed preflight marker.'
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath 'Env:QQAiDDrivePreflight' -ErrorAction SilentlyContinue
+        foreach ($name in $receiptVariables) {
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                [string]$savedReceiptEnvironment[$name])
+        }
+    }
+
+    $savedNonce = $env:QQAiDDriveReceiptNonce
+    $env:QQAiDDriveReceiptNonce = '0' * 32
+    try {
+        & $dotnetExe build $solutionPath --no-restore 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            throw 'MSBuild accepted a nonce-mismatched build receipt.'
+        }
+    }
+    finally {
+        $env:QQAiDDriveReceiptNonce = $savedNonce
+    }
+
+    $originalReceipt = [IO.File]::ReadAllText($receipt.Path)
+    $originalExpiry = $env:QQAiDDriveReceiptExpiresUtcTicks
+    $expiredTicks = [DateTime]::UtcNow.AddMinutes(-1).Ticks
+    $env:QQAiDDriveReceiptExpiresUtcTicks = [string]$expiredTicks
+    [IO.File]::WriteAllText(
+        $receipt.Path,
+        "v1|$($receipt.Nonce)|$($receipt.VolumeHash)|$($receipt.SdkVersion)|$expiredTicks",
+        [Text.UTF8Encoding]::new($false))
+    try {
+        & $dotnetExe build $solutionPath --no-restore 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            throw 'MSBuild accepted an expired build receipt.'
+        }
+    }
+    finally {
+        $env:QQAiDDriveReceiptExpiresUtcTicks = $originalExpiry
+        [IO.File]::WriteAllText(
+            $receipt.Path,
+            $originalReceipt,
+            [Text.UTF8Encoding]::new($false))
+    }
+
+    & $dotnetExe restore $coreProject --no-cache '-p:RestorePackagesPath=' 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'MSBuild accepted an empty RestorePackagesPath override.'
+    }
+
+    Write-Host 'Build receipts and artifact path overrides failed closed.'
 }
 finally {
-    $env:QQAiDDrivePreflight = $savedPreflight
+    Remove-DDriveBuildReceipt -Path $receipt.Path
 }
-
-& $dotnetExe restore $coreProject --no-cache '-p:RestorePackagesPath=' 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    throw 'MSBuild accepted an empty RestorePackagesPath override.'
-}
-
-Write-Host 'Build and restore path overrides were rejected before creating artifacts.'

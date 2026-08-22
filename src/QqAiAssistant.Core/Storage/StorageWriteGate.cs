@@ -34,9 +34,14 @@ public sealed class StorageWriteDeniedException(
 /// crossing the 2 GiB floor latches the process into read-only mode until a
 /// new verified runtime is created after restart.
 /// </summary>
-public sealed class StorageWriteGate
+/// <remarks>
+/// This primitive is intentionally internal. Product code must obtain a
+/// path-bound storage service from the Windows platform layer instead of
+/// supplying an arbitrary callback and a self-reported byte estimate.
+/// </remarks>
+internal sealed class StorageWriteGate
 {
-    private readonly Lock _sync = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly IStorageCapacityProbe _capacityProbe;
     private bool _readOnlyLatched;
 
@@ -52,9 +57,14 @@ public sealed class StorageWriteGate
     {
         ValidateRequest(kind, plannedWriteBytes);
 
-        lock (_sync)
+        _writeLock.Wait();
+        try
         {
             return AuthorizeUnderLock(kind, plannedWriteBytes);
+        }
+        finally
+        {
+            _writeLock.Release();
         }
     }
 
@@ -65,8 +75,10 @@ public sealed class StorageWriteGate
     {
         ArgumentNullException.ThrowIfNull(write);
         ValidateRequest(kind, plannedWriteBytes);
+        RejectTaskLikeResult<T>();
 
-        lock (_sync)
+        _writeLock.Wait();
+        try
         {
             var authorization = AuthorizeUnderLock(kind, plannedWriteBytes);
             if (!authorization.IsAllowed)
@@ -85,6 +97,45 @@ public sealed class StorageWriteGate
                 throw;
             }
         }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async ValueTask<T> ExecuteAsync<T>(
+        StorageWriteKind kind,
+        long plannedWriteBytes,
+        Func<CancellationToken, ValueTask<T>> write,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        ValidateRequest(kind, plannedWriteBytes);
+
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var authorization = AuthorizeUnderLock(kind, plannedWriteBytes);
+            if (!authorization.IsAllowed)
+            {
+                throw new StorageWriteDeniedException(authorization);
+            }
+
+            try
+            {
+                return await write(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                _readOnlyLatched = true;
+                throw;
+            }
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     private static void ValidateRequest(
@@ -97,6 +148,21 @@ public sealed class StorageWriteGate
         }
 
         ArgumentOutOfRangeException.ThrowIfNegative(plannedWriteBytes);
+    }
+
+    private static void RejectTaskLikeResult<T>()
+    {
+        var resultType = typeof(T);
+        var isTask = typeof(Task).IsAssignableFrom(resultType);
+        var isValueTask = resultType == typeof(ValueTask) ||
+            resultType.IsGenericType &&
+            resultType.GetGenericTypeDefinition() == typeof(ValueTask<>);
+        if (isTask || isValueTask)
+        {
+            throw new ArgumentException(
+                "Synchronous storage writes cannot return Task or ValueTask. " +
+                "Use ExecuteAsync so the gate remains held until I/O completes.");
+        }
     }
 
     private StorageWriteAuthorization AuthorizeUnderLock(

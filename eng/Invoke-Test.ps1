@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 
 & (Join-Path $PSScriptRoot 'Bootstrap.ps1') | Out-Null
 $devEnvironment = & (Join-Path $PSScriptRoot 'Enter-DevEnvironment.ps1')
+Import-Module (Join-Path $PSScriptRoot 'DDrivePolicy.psm1') -Force
 $dotnetExe = Join-Path $devEnvironment.DotnetRoot 'dotnet.exe'
 $solutionPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'QqAiAssistant.sln'
 
@@ -20,5 +21,16 @@ if (-not (Test-Path -LiteralPath $solutionPath)) {
     throw 'Solution has not been created yet.'
 }
 
-& $dotnetExe test $solutionPath --configuration $Configuration --no-restore --no-build --results-directory $devEnvironment.TestResults
-exit $LASTEXITCODE
+$receipt = New-DDriveBuildReceipt `
+    -VolumeUniqueId $devEnvironment.VolumeUniqueId `
+    -SdkVersion '10.0.400' `
+    -LifetimeMinutes 30
+$result = 1
+try {
+    & $dotnetExe test $solutionPath --configuration $Configuration --no-restore --no-build --results-directory $devEnvironment.TestResults
+    $result = $LASTEXITCODE
+}
+finally {
+    Remove-DDriveBuildReceipt -Path $receipt.Path
+}
+exit $result

@@ -7,8 +7,8 @@
     Name="EnforceFixedArtifactBoundary"
     BeforeTargets="Restore;PrepareForBuild;CoreCompile;Publish;Pack;VSTest">
     <Error
-      Condition="'$(QQAiDDrivePreflight)' != 'verified-v1'"
-      Text="The D-drive preflight was not run. Use the repository eng scripts." />
+      Condition="'$(QQAiDDriveReceiptPath)' == '' or '$(QQAiDDriveReceiptNonce)' == '' or '$(QQAiDDriveVolumeHash)' == '' or '$(QQAiDDriveSdkVersion)' == '' or '$(QQAiDDriveReceiptExpiresUtcTicks)' == ''"
+      Text="A fresh D-drive build receipt is required. Use the repository eng scripts." />
     <Error
       Condition="'$(BaseOutputPath)' == '' or '$(BaseIntermediateOutputPath)' == '' or '$(MSBuildProjectExtensionsPath)' == '' or '$(OutputPath)' == '' or '$(IntermediateOutputPath)' == '' or '$(PublishDir)' == '' or '$(PackageOutputPath)' == '' or '$(TestResultsDirectory)' == '' or '$(VSTestResultsDirectory)' == '' or '$(RestorePackagesPath)' == ''"
       Text="Required D-drive artifact paths are empty." />
@@ -24,7 +24,21 @@
       <_TestResultsFull Condition="'$(TestResultsDirectory)' != ''">$([System.IO.Path]::GetFullPath('$(TestResultsDirectory)').ToUpperInvariant())</_TestResultsFull>
       <_VsTestResultsFull Condition="'$(VSTestResultsDirectory)' != ''">$([System.IO.Path]::GetFullPath('$(VSTestResultsDirectory)').ToUpperInvariant())</_VsTestResultsFull>
       <_RestorePackagesFull Condition="'$(RestorePackagesPath)' != ''">$([System.IO.Path]::GetFullPath('$(RestorePackagesPath)').ToUpperInvariant())</_RestorePackagesFull>
+      <_ReceiptFull Condition="'$(QQAiDDriveReceiptPath)' != ''">$([System.IO.Path]::GetFullPath('$(QQAiDDriveReceiptPath)').ToUpperInvariant())</_ReceiptFull>
+      <_ExpectedReceipt>v1|$(QQAiDDriveReceiptNonce)|$(QQAiDDriveVolumeHash)|$(QQAiDDriveSdkVersion)|$(QQAiDDriveReceiptExpiresUtcTicks)</_ExpectedReceipt>
     </PropertyGroup>
+
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(QQAiDDriveReceiptNonce)', '^[0-9a-f]{32}$'))" Text="The D-drive build receipt nonce is invalid." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(QQAiDDriveVolumeHash)', '^[0-9a-f]{64}$'))" Text="The D-drive volume identity hash is invalid." />
+    <Error Condition="'$(QQAiDDriveSdkVersion)' != '10.0.400' or '$(NETCoreSdkVersion)' != '10.0.400'" Text="The build receipt does not match the pinned SDK." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(QQAiDDriveReceiptExpiresUtcTicks)', '^[0-9]{15,19}$'))" Text="The D-drive build receipt expiry is invalid." />
+    <Error Condition="$([System.DateTime]::UtcNow.Ticks) &gt; $([System.Int64]::Parse('$(QQAiDDriveReceiptExpiresUtcTicks)'))" Text="The D-drive build receipt expired." />
+    <Error Condition="!$(_ReceiptFull.StartsWith('D:\QQ-AI-ASSISTANT\TEMP\PREFLIGHT-RECEIPTS\'))" Text="The D-drive build receipt escaped its approved directory." />
+    <Error Condition="!Exists('$(QQAiDDriveReceiptPath)')" Text="The D-drive build receipt file is missing." />
+    <ReadLinesFromFile File="$(QQAiDDriveReceiptPath)">
+      <Output TaskParameter="Lines" ItemName="_QQAiDDriveReceiptLine" />
+    </ReadLinesFromFile>
+    <Error Condition="'@(_QQAiDDriveReceiptLine)' != '$(_ExpectedReceipt)' or '@(_QQAiDDriveReceiptLine-&gt;Count())' != '1'" Text="The D-drive build receipt does not match this invocation." />
 
     <Error Condition="!$(_BaseOutputFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="BaseOutputPath escaped the approved D-drive boundary: $(_BaseOutputFull)" />
     <Error Condition="!$(_BaseIntermediateFull.StartsWith('D:\QQ-AI-ASSISTANT\BUILD\'))" Text="BaseIntermediateOutputPath escaped the approved D-drive boundary: $(_BaseIntermediateFull)" />

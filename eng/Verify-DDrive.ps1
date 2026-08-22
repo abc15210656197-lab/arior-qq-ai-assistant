@@ -16,7 +16,13 @@ if ($expectedRoot -cne 'D:\QQ-AI-Assistant') {
 
 $logicalDisk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='D:'"
 $volume = if ($null -ne $logicalDisk) { Get-Volume -DriveLetter D } else { $null }
-$systemDriveLetter = ([string]$env:SystemDrive).TrimEnd(':')
+$systemRoot = [System.IO.Path]::GetPathRoot([Environment]::SystemDirectory)
+$systemDriveLetter = if (-not [string]::IsNullOrWhiteSpace($systemRoot)) {
+    $systemRoot.TrimEnd('\').TrimEnd(':')
+}
+else {
+    ''
+}
 $systemVolume = if (-not [string]::IsNullOrWhiteSpace($systemDriveLetter)) {
     Get-Volume -DriveLetter $systemDriveLetter
 }
@@ -61,6 +67,7 @@ catch {
     Assert-DDriveRootAcl -Path $expectedRoot
 }
 Assert-DDrivePathChain -Root $expectedRoot -Candidate $expectedRoot
+Assert-DDriveManagedTreeAcl -Root $expectedRoot
 
 $probeName = ".write-probe-$([Guid]::NewGuid().ToString('N')).tmp"
 $probePath = Join-Path $expectedRoot $probeName
@@ -106,6 +113,8 @@ finally {
 
 $result = [ordered]@{
     RuntimeRoot = $expectedRoot
+    VolumeUniqueId = [string]$volume.UniqueId
+    SystemVolumeUniqueId = [string]$systemVolume.UniqueId
     DriveType = 'Fixed'
     FileSystem = $volume.FileSystem
     HealthStatus = [string]$volume.HealthStatus

@@ -9,11 +9,14 @@ public sealed class VerifiedRuntimeLayout
     internal VerifiedRuntimeLayout(
         FixedRuntimeLayout layout,
         IStorageCapacityProbe capacityProbe,
+        string dataVolumeId,
         DateTimeOffset verifiedAtUtc,
         long availableFreeBytes)
     {
         Layout = layout ?? throw new ArgumentNullException(nameof(layout));
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataVolumeId);
         WriteGate = new StorageWriteGate(capacityProbe);
+        DataVolumeId = dataVolumeId;
         VerifiedAtUtc = verifiedAtUtc;
         AvailableFreeBytesAtVerification = availableFreeBytes;
         VerificationId = Guid.NewGuid();
@@ -23,11 +26,17 @@ public sealed class VerifiedRuntimeLayout
 
     public Guid VerificationId { get; }
 
+    /// <summary>
+    /// Stable MSFT_Volume identity captured by the successful preflight. Every
+    /// later managed write must still resolve D: to this same identity.
+    /// </summary>
+    public string DataVolumeId { get; }
+
     public DateTimeOffset VerifiedAtUtc { get; }
 
     public long AvailableFreeBytesAtVerification { get; }
 
-    public StorageWriteGate WriteGate { get; }
+    internal StorageWriteGate WriteGate { get; }
 
     public string Root => Layout.Root;
 

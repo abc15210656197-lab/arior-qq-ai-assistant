@@ -11,6 +11,11 @@ $toolchainConfigPath = Join-Path $PSScriptRoot 'toolchain.json'
 $toolchain = Get-Content -LiteralPath $toolchainConfigPath -Raw | ConvertFrom-Json
 $sdk = $toolchain.dotnetSdk
 
+function Assert-BootstrapVolumeIdentity {
+    Assert-DDriveVolumeIdentityCurrent `
+        -ExpectedVolumeId $devEnvironment.VolumeUniqueId
+}
+
 $sdkVersion = [string]$sdk.version
 $sdkRid = [string]$sdk.rid
 $archiveName = [string]$sdk.archiveName
@@ -140,6 +145,7 @@ function Remove-ManagedBootstrapArtifact {
 if (Test-Path -LiteralPath $dotnetExe) {
     Assert-DDrivePathChain -Root 'D:\QQ-AI-Assistant' -Candidate $dotnetExe
     Assert-SdkManifest -SdkRoot $devEnvironment.DotnetRoot -Manifest $manifestPath
+    Assert-BootstrapVolumeIdentity
     $installedVersion = (& $dotnetExe --version).Trim()
     if ($installedVersion -ne $sdk.version) {
         throw "D-drive SDK directory contains $installedVersion, expected $($sdk.version). Refusing to overwrite it."
@@ -174,6 +180,7 @@ try {
         throw "SDK download failed with curl exit code $LASTEXITCODE."
     }
 
+    Assert-BootstrapVolumeIdentity
     $actualHash = (Get-FileHash -LiteralPath $partialPath -Algorithm SHA512).Hash
     $expectedHash = [string]$sdk.sha512
     Assert-Sha512Match -Expected $expectedHash -Actual $actualHash
@@ -183,6 +190,7 @@ try {
     Assert-DDrivePathChain -Root 'D:\QQ-AI-Assistant' -Candidate $stagingPath
     Expand-Archive -LiteralPath $archivePath -DestinationPath $stagingPath
     Assert-SdkManifest -SdkRoot $stagingPath -Manifest $manifestPath
+    Assert-BootstrapVolumeIdentity
     $stagedDotnet = Join-Path $stagingPath 'dotnet.exe'
     if (-not (Test-Path -LiteralPath $stagedDotnet)) {
         throw 'SDK archive did not contain dotnet.exe.'
@@ -206,6 +214,7 @@ try {
     Move-Item -LiteralPath $stagingPath -Destination $devEnvironment.DotnetRoot
     $installedThisRun = $true
     Assert-SdkManifest -SdkRoot $devEnvironment.DotnetRoot -Manifest $manifestPath
+    Assert-BootstrapVolumeIdentity
 }
 catch {
     $primaryError = $_
@@ -218,6 +227,7 @@ finally {
         }
 
         try {
+            Assert-BootstrapVolumeIdentity
             Assert-DDrivePathChain -Root 'D:\QQ-AI-Assistant' -Candidate $cleanupPath
             Remove-ManagedBootstrapArtifact -Path $cleanupPath
         }
@@ -233,6 +243,7 @@ finally {
             }
 
             try {
+                Assert-BootstrapVolumeIdentity
                 Assert-DDrivePathChain -Root 'D:\QQ-AI-Assistant' -Candidate $failedInstallPath
                 Remove-ManagedBootstrapArtifact -Path $failedInstallPath
             }
@@ -262,6 +273,7 @@ if ($null -ne $primaryError) {
 }
 
 Assert-SdkManifest -SdkRoot $devEnvironment.DotnetRoot -Manifest $manifestPath
+Assert-BootstrapVolumeIdentity
 $installedVersion = (& $dotnetExe --version).Trim()
 if ($installedVersion -ne $sdk.version) {
     throw "Installed SDK version $installedVersion does not match $($sdk.version)."

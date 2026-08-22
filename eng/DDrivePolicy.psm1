@@ -231,6 +231,216 @@ function Assert-DDriveRootAcl {
     }
 }
 
+function Assert-DDriveManagedChildAcl {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Root,
+
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    Assert-DDrivePathChain -Root $Root -Candidate $Path
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+    $fullPath = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($fullPath -ieq $fullRoot) {
+        throw 'Managed child ACL validation cannot be used for the runtime root.'
+    }
+
+    $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Managed child must not be a reparse point: $fullPath"
+    }
+
+    $acl = Get-Acl -LiteralPath $fullPath
+    if ($acl.AreAccessRulesProtected) {
+        throw "Managed child must inherit its ACL from the restricted root: $fullPath"
+    }
+
+    $approvedSids = @(Get-ApprovedAclSids)
+    $ownerSid = ([System.Security.Principal.NTAccount]$acl.Owner).Translate(
+        [System.Security.Principal.SecurityIdentifier])
+    if ($ownerSid.Value -cne $approvedSids[0].Value) {
+        throw "Managed child owner must be the current Windows user: $fullPath"
+    }
+
+    $approvedSidValues = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($sid in $approvedSids) {
+        [void]$approvedSidValues.Add($sid.Value)
+    }
+
+    $rules = @($acl.Access)
+    if ($rules.Count -ne $approvedSids.Count) {
+        throw "Managed child must contain exactly $($approvedSids.Count) inherited rules: $fullPath"
+    }
+
+    $seen = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
+    $expectedInheritance = if ($item.PSIsContainer) {
+        [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor `
+            [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    }
+    else {
+        [System.Security.AccessControl.InheritanceFlags]::None
+    }
+
+    foreach ($rule in $rules) {
+        $sid = $rule.IdentityReference.Translate(
+            [System.Security.Principal.SecurityIdentifier])
+        if (-not $approvedSidValues.Contains($sid.Value) -or
+            $rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
+            -not $rule.IsInherited -or
+            $rule.InheritanceFlags -ne $expectedInheritance -or
+            $rule.PropagationFlags -ne [System.Security.AccessControl.PropagationFlags]::None -or
+            ($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne
+                [System.Security.AccessControl.FileSystemRights]::FullControl) {
+            throw "Managed child contains a non-canonical access rule: $fullPath"
+        }
+
+        [void]$seen.Add($sid.Value)
+    }
+
+    foreach ($requiredSid in $approvedSidValues) {
+        if (-not $seen.Contains($requiredSid)) {
+            throw "Managed child is missing a required inherited trustee: $fullPath"
+        }
+    }
+}
+
+function Assert-DDriveManagedTreeAcl {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Root
+    )
+
+    Assert-DDriveRootAcl -Path $Root
+    Assert-DDriveTreeHasNoReparse -Root $Root -Tree $Root
+
+    $scannerSource = Join-Path $PSScriptRoot 'ManagedAclScanner.cs'
+    if (-not (Test-Path -LiteralPath $scannerSource)) {
+        throw "Managed ACL scanner source is missing: $scannerSource"
+    }
+
+    $scannerTemp = Join-Path $Root 'Temp\acl-scanner'
+    Assert-DDrivePathChain -Root $Root -Candidate $scannerTemp
+    New-Item -ItemType Directory -Path $scannerTemp -Force | Out-Null
+    Assert-DDriveManagedChildAcl -Root $Root -Path $scannerTemp
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    try {
+        $env:TEMP = $scannerTemp
+        $env:TMP = $scannerTemp
+        if (-not ('QqAiAssistant.Build.ManagedAclScanner' -as [type])) {
+            Add-Type -Path $scannerSource
+        }
+
+        $violation = [QqAiAssistant.Build.ManagedAclScanner]::FindFirstViolation(
+            [IO.Path]::GetFullPath($Root))
+        if (-not [string]::IsNullOrWhiteSpace($violation)) {
+            throw "Managed tree ACL validation failed: $violation"
+        }
+    }
+    finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
+function New-DDriveBuildReceipt {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$VolumeUniqueId,
+
+        [Parameter(Mandatory)]
+        [string]$SdkVersion,
+
+        [ValidateRange(1, 30)]
+        [int]$LifetimeMinutes = 5
+    )
+
+    if ([string]::IsNullOrWhiteSpace($VolumeUniqueId)) {
+        throw 'A verified D-drive volume identity is required for a build receipt.'
+    }
+    if ($SdkVersion -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Build receipt SDK version is invalid: $SdkVersion"
+    }
+
+    Assert-DDriveVolumeIdentityCurrent -ExpectedVolumeId $VolumeUniqueId
+
+    $runtimeRoot = 'D:\QQ-AI-Assistant'
+    $receiptDirectory = Join-Path $runtimeRoot 'Temp\preflight-receipts'
+    Assert-DDrivePathChain -Root $runtimeRoot -Candidate $receiptDirectory
+    New-Item -ItemType Directory -Path $receiptDirectory -Force | Out-Null
+    Assert-DDrivePathChain -Root $runtimeRoot -Candidate $receiptDirectory
+    Assert-DDriveManagedChildAcl -Root $runtimeRoot -Path $receiptDirectory
+
+    $nonce = [Guid]::NewGuid().ToString('N')
+    $expiresUtcTicks = [DateTime]::UtcNow.AddMinutes($LifetimeMinutes).Ticks
+    $volumeBytes = [Text.Encoding]::UTF8.GetBytes($VolumeUniqueId)
+    $volumeHash = [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData($volumeBytes)).ToLowerInvariant()
+    $receiptPath = Join-Path $receiptDirectory "$nonce.receipt"
+    Assert-DDrivePathChain -Root $runtimeRoot -Candidate $receiptPath
+    $receiptContent = "v1|$nonce|$volumeHash|$SdkVersion|$expiresUtcTicks"
+    [IO.File]::WriteAllText(
+        $receiptPath,
+        $receiptContent,
+        [Text.UTF8Encoding]::new($false))
+    Assert-DDrivePathChain -Root $runtimeRoot -Candidate $receiptPath
+    Assert-DDriveManagedChildAcl -Root $runtimeRoot -Path $receiptPath
+
+    $env:QQAiDDriveReceiptPath = $receiptPath
+    $env:QQAiDDriveReceiptNonce = $nonce
+    $env:QQAiDDriveVolumeHash = $volumeHash
+    $env:QQAiDDriveSdkVersion = $SdkVersion
+    $env:QQAiDDriveReceiptExpiresUtcTicks = [string]$expiresUtcTicks
+
+    [pscustomobject]@{
+        Path = $receiptPath
+        Nonce = $nonce
+        VolumeHash = $volumeHash
+        SdkVersion = $SdkVersion
+        ExpiresUtcTicks = $expiresUtcTicks
+    }
+}
+
+function Remove-DDriveBuildReceipt {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    $runtimeRoot = 'D:\QQ-AI-Assistant'
+    $receiptRoot = Join-Path $runtimeRoot 'Temp\preflight-receipts'
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $approvedPrefix = [IO.Path]::GetFullPath($receiptRoot).TrimEnd('\') + '\'
+    if (-not $fullPath.StartsWith(
+            $approvedPrefix,
+            [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetExtension($fullPath) -cne '.receipt') {
+        throw "Refusing to remove an invalid build receipt path: $fullPath"
+    }
+
+    if (Test-Path -LiteralPath $fullPath) {
+        Assert-DDrivePathChain -Root $runtimeRoot -Candidate $fullPath
+        Remove-Item -LiteralPath $fullPath -Force
+    }
+
+    foreach ($name in @(
+        'QQAiDDriveReceiptPath',
+        'QQAiDDriveReceiptNonce',
+        'QQAiDDriveVolumeHash',
+        'QQAiDDriveSdkVersion',
+        'QQAiDDriveReceiptExpiresUtcTicks')) {
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    }
+}
+
 function Assert-DDriveIsNotSystemVolume {
     [CmdletBinding()]
     param(
@@ -251,6 +461,42 @@ function Assert-DDriveIsNotSystemVolume {
             [System.StringComparison]::OrdinalIgnoreCase)) {
         throw 'D: resolves to the same physical volume as the Windows system drive.'
     }
+}
+
+function Assert-DDriveVolumeIdentityCurrent {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$ExpectedVolumeId
+    )
+
+    if ([string]::IsNullOrWhiteSpace($ExpectedVolumeId)) {
+        throw 'The expected D-drive volume identity is required.'
+    }
+
+    $volume = Get-Volume -DriveLetter D -ErrorAction Stop
+    $drive = [IO.DriveInfo]::new('D')
+    if ([string]$volume.UniqueId -cne $ExpectedVolumeId -or
+        -not $drive.IsReady -or
+        $drive.DriveType -ne [IO.DriveType]::Fixed -or
+        [string]$volume.FileSystem -cne 'NTFS' -or
+        [string]$volume.HealthStatus -cne 'Healthy') {
+        throw 'D: no longer matches the volume that passed preflight.'
+    }
+
+    $systemRoot = [IO.Path]::GetPathRoot([Environment]::SystemDirectory)
+    if ([string]::IsNullOrWhiteSpace($systemRoot)) {
+        throw 'The authoritative Windows system root is unavailable.'
+    }
+    $systemLetter = $systemRoot.TrimEnd('\').TrimEnd(':')
+    $systemVolume = Get-Volume -DriveLetter $systemLetter -ErrorAction Stop
+    Assert-DDriveIsNotSystemVolume `
+        -DVolumeId ([string]$volume.UniqueId) `
+        -SystemVolumeId ([string]$systemVolume.UniqueId)
+    Assert-DDrivePathChain `
+        -Root 'D:\QQ-AI-Assistant' `
+        -Candidate 'D:\QQ-AI-Assistant'
+    Assert-DDriveRootAcl -Path 'D:\QQ-AI-Assistant'
 }
 
 function Assert-DDrivePathChain {
@@ -326,6 +572,11 @@ Export-ModuleMember -Function `
     Assert-Sha512Match, `
     Protect-DDriveRootAcl, `
     Assert-DDriveRootAcl, `
+    Assert-DDriveManagedChildAcl, `
+    Assert-DDriveManagedTreeAcl, `
+    New-DDriveBuildReceipt, `
+    Remove-DDriveBuildReceipt, `
     Assert-DDrivePathChain, `
     Assert-DDriveIsNotSystemVolume, `
+    Assert-DDriveVolumeIdentityCurrent, `
     Assert-DDriveTreeHasNoReparse

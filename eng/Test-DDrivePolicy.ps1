@@ -50,6 +50,35 @@ Assert-Throws 'D drive aliases system volume' {
 Assert-DDriveRootAcl -Path 'D:\QQ-AI-Assistant'
 Write-Host 'PASS: restricted runtime ACL'
 
+$aclTestRoot = "D:\QQ-AI-Assistant\Temp\acl-tree-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $aclTestRoot | Out-Null
+try {
+    $security = Get-Acl -LiteralPath $aclTestRoot
+    $security.SetAccessRuleProtection($true, $true)
+    $security.AddAccessRule(
+        [System.Security.AccessControl.FileSystemAccessRule]::new(
+            [System.Security.Principal.SecurityIdentifier]::new(
+                [System.Security.Principal.WellKnownSidType]::WorldSid,
+                $null),
+            [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+                [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow))
+    Set-Acl -LiteralPath $aclTestRoot -AclObject $security
+    Assert-Throws 'protected child ACL' {
+        Assert-DDriveManagedTreeAcl -Root 'D:\QQ-AI-Assistant'
+    }
+}
+finally {
+    if (Test-Path -LiteralPath $aclTestRoot) {
+        [System.IO.Directory]::Delete($aclTestRoot, $true)
+    }
+}
+
+Assert-DDriveManagedTreeAcl -Root 'D:\QQ-AI-Assistant'
+Write-Host 'PASS: inherited managed-tree ACLs'
+
 $junctionTestRoot = "D:\QQ-AI-Assistant\Temp\path-chain-$([Guid]::NewGuid().ToString('N'))"
 $junctionPath = Join-Path $junctionTestRoot 'redirect'
 New-Item -ItemType Directory -Path $junctionTestRoot | Out-Null

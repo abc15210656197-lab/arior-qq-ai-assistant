@@ -8,15 +8,30 @@ namespace QqAiAssistant.Platform.Windows.Storage;
 /// </summary>
 public sealed class ManagedRuntimeFileSystem(VerifiedRuntimeLayout runtime)
 {
+    private const long DirectoryMetadataBudgetBytes = 64 * 1024;
+
     private readonly VerifiedRuntimeLayout _runtime = runtime ??
         throw new ArgumentNullException(nameof(runtime));
 
     public void CreateApplicationDirectories()
     {
-        foreach (var path in GetApplicationPaths())
-        {
-            ManagedPathGuard.CreateDirectory(_runtime.Layout, path);
-        }
+        _runtime.WriteGate.Execute(
+            StorageWriteKind.Database,
+            checked(DirectoryMetadataBudgetBytes * GetApplicationPaths().Count()),
+            () =>
+            {
+                foreach (var path in GetApplicationPaths())
+                {
+                    // The path chain is checked inside the same gated callback
+                    // that performs the write. This is a fail-closed boundary
+                    // against drive loss and accidental path redirection; it is
+                    // not advertised as protection from a malicious process
+                    // already running as this Windows user.
+                    ManagedPathGuard.CreateDirectory(_runtime.Layout, path);
+                }
+
+                return true;
+            });
     }
 
     private IEnumerable<string> GetApplicationPaths()

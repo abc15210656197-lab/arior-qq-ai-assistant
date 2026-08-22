@@ -100,6 +100,128 @@ public sealed class StorageWriteGateTests
         Assert.Equal(1, probe.CaptureCount);
     }
 
+    [Fact]
+    public void Execute_RejectsTaskReturningWriterBeforeItRuns()
+    {
+        var gate = new StorageWriteGate(new SequenceProbe(Available(10)));
+        var writerCalled = false;
+
+        Assert.Throws<ArgumentException>(() =>
+        {
+            _ = gate.Execute(
+                StorageWriteKind.Database,
+                1,
+                () =>
+                {
+                    writerCalled = true;
+                    return Task.CompletedTask;
+                });
+        });
+
+        Assert.False(writerCalled);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_HoldsTheGateUntilAwaitedIoCompletes()
+    {
+        var probe = new ConstantProbe(Available(10));
+        var gate = new StorageWriteGate(probe);
+        var firstStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var first = gate.ExecuteAsync(
+                StorageWriteKind.Database,
+                1,
+                async cancellationToken =>
+                {
+                    firstStarted.SetResult();
+                    await releaseFirst.Task.WaitAsync(cancellationToken);
+                    return 1;
+                })
+            .AsTask();
+        await firstStarted.Task;
+
+        var second = gate.ExecuteAsync(
+                StorageWriteKind.Database,
+                1,
+                cancellationToken =>
+                {
+                    secondStarted.SetResult();
+                    return ValueTask.FromResult(2);
+                })
+            .AsTask();
+
+        await Task.Delay(50);
+        Assert.False(secondStarted.Task.IsCompleted);
+        Assert.Equal(1, probe.CaptureCount);
+
+        releaseFirst.SetResult();
+        Assert.Equal(1, await first);
+        Assert.Equal(2, await second);
+        Assert.Equal(2, probe.CaptureCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LatchesReadOnlyAfterAwaitedIoFailure()
+    {
+        var probe = new ConstantProbe(Available(10));
+        var gate = new StorageWriteGate(probe);
+
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await gate.ExecuteAsync<int>(
+                StorageWriteKind.Database,
+                1,
+                async cancellationToken =>
+                {
+                    await Task.Yield();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new IOException("simulated asynchronous drive loss");
+                }));
+
+        Assert.False(gate.Authorize(StorageWriteKind.Database, 0).IsAllowed);
+        Assert.Equal(1, probe.CaptureCount);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CancelledWaitDoesNotLeakTheGate()
+    {
+        var gate = new StorageWriteGate(new ConstantProbe(Available(10)));
+        var firstStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = gate.ExecuteAsync(
+                StorageWriteKind.Database,
+                1,
+                async cancellationToken =>
+                {
+                    firstStarted.SetResult();
+                    await releaseFirst.Task.WaitAsync(cancellationToken);
+                    return 1;
+                })
+            .AsTask();
+        await firstStarted.Task;
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await gate.ExecuteAsync(
+                StorageWriteKind.Database,
+                1,
+                _ => ValueTask.FromResult(2),
+                cancellation.Token));
+
+        releaseFirst.SetResult();
+        Assert.Equal(1, await first);
+        Assert.Equal(
+            3,
+            gate.Execute(StorageWriteKind.Database, 1, () => 3));
+    }
+
     private static StorageCapacitySnapshot Available(long giB) =>
         new(
             IsAvailable: true,
@@ -124,5 +246,17 @@ public sealed class StorageWriteGateTests
     {
         public StorageCapacitySnapshot Capture() =>
             throw new IOException("simulated drive loss");
+    }
+
+    private sealed class ConstantProbe(StorageCapacitySnapshot snapshot) :
+        IStorageCapacityProbe
+    {
+        public int CaptureCount { get; private set; }
+
+        public StorageCapacitySnapshot Capture()
+        {
+            CaptureCount++;
+            return snapshot;
+        }
     }
 }

@@ -5,7 +5,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'DDrivePolicy.psm1') -Force
 
-& (Join-Path $PSScriptRoot 'Verify-DDrive.ps1') | Out-Null
+$verification = & (Join-Path $PSScriptRoot 'Verify-DDrive.ps1') -AsJson |
+    ConvertFrom-Json
 
 $runtimeRoot = 'D:\QQ-AI-Assistant'
 $paths = [ordered]@{
@@ -30,6 +31,7 @@ foreach ($path in $paths.Values) {
 
 Assert-DDriveTreeHasNoReparse -Root $runtimeRoot -Tree (Join-Path $runtimeRoot 'Toolchain')
 Assert-DDriveTreeHasNoReparse -Root $runtimeRoot -Tree (Join-Path $runtimeRoot 'Build')
+Assert-DDriveManagedTreeAcl -Root $runtimeRoot
 
 $env:DOTNET_ROOT = $paths.DotnetRoot
 $env:DOTNET_CLI_HOME = $paths.DotnetHome
@@ -45,6 +47,9 @@ $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
 $env:NUGET_XMLDOC_MODE = 'skip'
-$env:QQAiDDrivePreflight = 'verified-v1'
-
-[pscustomobject]$paths
+$result = [ordered]@{}
+foreach ($entry in $paths.GetEnumerator()) {
+    $result[$entry.Key] = $entry.Value
+}
+$result.VolumeUniqueId = [string]$verification.VolumeUniqueId
+[pscustomobject]$result

@@ -58,6 +58,54 @@ public sealed class WindowsAclTests
         }
     }
 
+    [Fact]
+    public void InspectManagedChild_AcceptsAChildThatOnlyInheritsCanonicalRules()
+    {
+        var parent = CreateTestDirectory();
+        var child = Path.Combine(parent, "child");
+        try
+        {
+            new DirectoryInfo(parent).SetAccessControl(CreateCanonicalAcl());
+            Directory.CreateDirectory(child);
+
+            Assert.True(WindowsAcl.InspectManagedChild(child).IsAcceptable);
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void InspectManagedChild_RejectsProtectedChildWithExtraTrustee()
+    {
+        var parent = CreateTestDirectory();
+        var child = Path.Combine(parent, "child");
+        try
+        {
+            new DirectoryInfo(parent).SetAccessControl(CreateCanonicalAcl());
+            Directory.CreateDirectory(child);
+            var childSecurity = new DirectoryInfo(child).GetAccessControl();
+            childSecurity.SetAccessRuleProtection(
+                isProtected: true,
+                preserveInheritance: true);
+            childSecurity.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.ReadAndExecute,
+                InheritanceFlags.ContainerInherit |
+                InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            new DirectoryInfo(child).SetAccessControl(childSecurity);
+
+            Assert.False(WindowsAcl.InspectManagedChild(child).IsAcceptable);
+        }
+        finally
+        {
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+
     private static string CreateTestDirectory()
     {
         var path = Path.Combine(

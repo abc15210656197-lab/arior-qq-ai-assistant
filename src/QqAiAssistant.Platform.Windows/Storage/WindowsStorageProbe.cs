@@ -26,37 +26,55 @@ public static class WindowsStorageProbe
 
         var volume = ReadVolumeFacts(layout);
         var root = ProbeRoot(layout);
-        var report = StoragePreflight.Validate(layout, volume, root);
+        var report = StoragePreflight.Validate(layout, volume.Facts, root);
 
-        foreach (var managedPath in GetManagedPaths(layout))
-        {
-            ManagedPathGuard.ValidateExistingPathChain(layout, managedPath);
-        }
+        ValidateManagedTree(layout);
 
         return new VerifiedRuntimeLayout(
             layout,
-            new WindowsStorageCapacityProbe(layout.Root),
+            new WindowsStorageCapacityProbe(layout.Root, volume.DataVolumeId),
+            volume.DataVolumeId,
             report.VerifiedAtUtc,
             report.AvailableFreeBytes);
     }
 
-    private static IEnumerable<string> GetManagedPaths(FixedRuntimeLayout layout)
+    private static void ValidateManagedTree(FixedRuntimeLayout layout)
     {
-        yield return layout.AppCurrent;
-        yield return layout.AppStaging;
-        yield return layout.Database;
-        yield return layout.Attachments;
-        yield return layout.State;
-        yield return layout.ManagedBackups;
-        yield return layout.ExportBackups;
-        yield return layout.Logs;
-        yield return layout.Temp;
-        yield return layout.ThirdParty;
-        yield return layout.Toolchain;
-        yield return layout.Build;
+        var options = new System.IO.EnumerationOptions
+        {
+            RecurseSubdirectories = false,
+            IgnoreInaccessible = false,
+            AttributesToSkip = 0,
+            ReturnSpecialDirectories = false
+        };
+        var pendingDirectories = new Stack<string>();
+        pendingDirectories.Push(layout.Root);
+
+        while (pendingDirectories.TryPop(out var directory))
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(
+                         directory,
+                         "*",
+                         options))
+            {
+                // Validate before enqueueing a directory so a junction is
+                // rejected without ever traversing its target.
+                ManagedPathGuard.ValidateExistingPathChain(layout, path);
+                if (!WindowsAcl.InspectManagedChild(path).IsAcceptable)
+                {
+                    throw new StoragePreflightException(
+                        $"Managed path has an untrusted owner or ACL: {path}");
+                }
+
+                if (Directory.Exists(path))
+                {
+                    pendingDirectories.Push(path);
+                }
+            }
+        }
     }
 
-    private static StorageVolumeFacts ReadVolumeFacts(FixedRuntimeLayout layout)
+    private static VolumeFactsWithIdentity ReadVolumeFacts(FixedRuntimeLayout layout)
     {
         var driveRoot = Path.GetPathRoot(layout.Root) ??
             throw new StoragePreflightException("The runtime root has no drive.");
@@ -78,13 +96,15 @@ public static class WindowsStorageProbe
         }
 
         var drive = new DriveInfo(driveRoot);
-        return new StorageVolumeFacts(
-            Exists: true,
-            DriveType: (DriveType)dataVolume.DriveType,
-            IsReady: drive.IsReady,
-            FileSystem: dataVolume.FileSystem,
-            IsHealthy: dataVolume.HealthStatus == HealthyVolumeStatus,
-            AvailableFreeBytes: checked((long)dataVolume.SizeRemaining));
+        return new VolumeFactsWithIdentity(
+            new StorageVolumeFacts(
+                Exists: true,
+                DriveType: (DriveType)dataVolume.DriveType,
+                IsReady: drive.IsReady,
+                FileSystem: dataVolume.FileSystem,
+                IsHealthy: dataVolume.HealthStatus == HealthyVolumeStatus,
+                AvailableFreeBytes: checked((long)dataVolume.SizeRemaining)),
+            dataVolume.UniqueId);
     }
 
     private static VolumeRecord ReadSingleVolume(
@@ -206,4 +226,8 @@ public static class WindowsStorageProbe
         ulong SizeRemaining,
         ushort HealthStatus,
         string UniqueId);
+
+    private sealed record VolumeFactsWithIdentity(
+        StorageVolumeFacts Facts,
+        string DataVolumeId);
 }
