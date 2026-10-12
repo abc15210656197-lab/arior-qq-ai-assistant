@@ -15,6 +15,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private readonly TimeZoneInfo _displayTimeZone;
     private readonly ObservableCollection<SearchHitViewModel> _mutableResults = [];
     private bool _isRejectingSelection;
+    private bool _isHelpVisible = true;
     private string _searchText = string.Empty;
     private string _statusMessage = "默认不处理任何群。请选择 1～3 个群并输入关键词。";
 
@@ -51,6 +52,8 @@ public sealed class MainWindowViewModel : ObservableObject
         Groups = new ReadOnlyObservableCollection<GroupOptionViewModel>(mutableGroups);
         Results = new ReadOnlyObservableCollection<SearchHitViewModel>(_mutableResults);
         SearchCommand = new RelayCommand(Search, () => CanSearch);
+        ShowHelpCommand = new RelayCommand(() => IsHelpVisible = true);
+        DismissHelpCommand = new RelayCommand(() => IsHelpVisible = false);
 
         foreach (var group in Groups)
         {
@@ -66,6 +69,16 @@ public sealed class MainWindowViewModel : ObservableObject
     public ReadOnlyObservableCollection<SearchHitViewModel> Results { get; }
 
     public RelayCommand SearchCommand { get; }
+
+    public RelayCommand ShowHelpCommand { get; }
+
+    public RelayCommand DismissHelpCommand { get; }
+
+    public bool IsHelpVisible
+    {
+        get => _isHelpVisible;
+        private set => SetProperty(ref _isHelpVisible, value);
+    }
 
     public string SearchText
     {

@@ -52,6 +52,13 @@ foreach ($sourceRoot in $sourceRoots) {
                         continue
                     }
 
+                    # The user requested a desktop entry; only this exact known-folder
+                    # lookup is permitted. All application/runtime artifacts stay on D:.
+                    if ($relativePath -eq 'eng\Install-Preview.ps1' -and
+                        $line -ceq '$desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)') {
+                        continue
+                    }
+
                     $violations.Add("${relativePath}:${lineNumber}: $line")
                 }
             }

@@ -134,4 +134,155 @@ public sealed class TimeRangeViewModelTests
             DateTimeOffset.Parse("2026-08-20T01:00:00Z"),
             range.StartUtcInclusive);
     }
+
+    [Fact]
+    public void TodayUsesCurrentDateInTheDisplayTimeZone()
+    {
+        var range = CalendarRange("2026-08-23T20:00:00Z");
+
+        range.TodayCommand.Execute(null);
+
+        Assert.Equal("今天", range.SelectedPreset);
+        Assert.Equal("2026-08-24 00:00", range.StartLocalText);
+        Assert.Equal("2026-08-25 00:00", range.EndLocalText);
+        Assert.Equal(DateTimeOffset.Parse("2026-08-23T16:00:00Z"), range.StartUtcInclusive);
+        Assert.Equal(DateTimeOffset.Parse("2026-08-24T16:00:00Z"), range.EndUtcExclusive);
+        Assert.True(range.IsValid);
+    }
+
+    [Theory]
+    [InlineData(3, "近 3 天", "2026-08-22 00:00")]
+    [InlineData(7, "近 7 天", "2026-08-18 00:00")]
+    public void RecentPresetsIncludeTodayAndThePrecedingCalendarDays(
+        int dayCount,
+        string label,
+        string expectedStart)
+    {
+        var range = CalendarRange("2026-08-24T03:00:00Z");
+
+        var command = dayCount == 3
+            ? range.LastThreeDaysCommand
+            : range.LastSevenDaysCommand;
+        command.Execute(null);
+
+        Assert.Equal(label, range.SelectedPreset);
+        Assert.Equal(expectedStart, range.StartLocalText);
+        Assert.Equal("2026-08-25 00:00", range.EndLocalText);
+        Assert.True(range.IsValid);
+    }
+
+    [Fact]
+    public void PresetClampsPartialLoadedCoverageAndExplainsIt()
+    {
+        var range = new TimeRangeViewModel(
+            DateTimeOffset.Parse("2026-08-23T02:00:00Z"),
+            DateTimeOffset.Parse("2026-08-24T04:00:00Z"),
+            UtcPlusEight,
+            new FixedTimeProvider(DateTimeOffset.Parse("2026-08-24T03:00:00Z")));
+
+        range.LastThreeDaysCommand.Execute(null);
+
+        Assert.Equal("2026-08-23 10:00", range.StartLocalText);
+        Assert.Equal("2026-08-24 12:00", range.EndLocalText);
+        Assert.Contains("重合的部分", range.PresetHint, StringComparison.Ordinal);
+        Assert.True(range.IsValid);
+    }
+
+    [Theory]
+    [InlineData(1, "今天")]
+    [InlineData(3, "近 3 天")]
+    [InlineData(7, "近 7 天")]
+    public void OldSamplesFallbackToTheirLatestDayWithoutCallingItToday(
+        int dayCount,
+        string label)
+    {
+        var range = new TimeRangeViewModel(
+            DateTimeOffset.Parse("2026-08-20T00:00:00Z"),
+            DateTimeOffset.Parse("2026-08-24T08:41:00Z"),
+            UtcPlusEight,
+            new FixedTimeProvider(DateTimeOffset.Parse("2026-10-12T02:00:00Z")));
+
+        var command = dayCount switch
+        {
+            1 => range.TodayCommand,
+            3 => range.LastThreeDaysCommand,
+            _ => range.LastSevenDaysCommand
+        };
+        command.Execute(null);
+
+        Assert.Equal(label, range.SelectedPreset);
+        Assert.Equal("2026-08-24 00:00", range.StartLocalText);
+        Assert.Equal("2026-08-24 16:41", range.EndLocalText);
+        Assert.Equal($"{label}没有已加载消息，显示最新样例日 2026-08-24。", range.PresetHint);
+        Assert.True(range.IsValid);
+    }
+
+    [Fact]
+    public void LatestSampleDayHonorsTheExclusiveMidnightBoundary()
+    {
+        var range = new TimeRangeViewModel(
+            DateTimeOffset.Parse("2026-08-20T00:00:00Z"),
+            DateTimeOffset.Parse("2026-08-23T16:00:00Z"),
+            UtcPlusEight,
+            new FixedTimeProvider(DateTimeOffset.Parse("2026-10-12T02:00:00Z")));
+
+        range.TodayCommand.Execute(null);
+
+        Assert.Equal("2026-08-23 00:00", range.StartLocalText);
+        Assert.Equal("2026-08-24 00:00", range.EndLocalText);
+        Assert.Contains("最新样例日 2026-08-23", range.PresetHint, StringComparison.Ordinal);
+        Assert.True(range.IsValid);
+    }
+
+    [Fact]
+    public void SelectingCustomPreservesTheRangeAndManualEditsSelectCustom()
+    {
+        var range = CalendarRange("2026-08-24T03:00:00Z");
+        range.TodayCommand.Execute(null);
+        var start = range.StartUtcInclusive;
+        var end = range.EndUtcExclusive;
+
+        range.CustomCommand.Execute(null);
+
+        Assert.Equal("自定义", range.SelectedPreset);
+        Assert.Equal(start, range.StartUtcInclusive);
+        Assert.Equal(end, range.EndUtcExclusive);
+
+        range.TodayCommand.Execute(null);
+        range.StartSliderValue -= 30;
+        Assert.Equal("自定义", range.SelectedPreset);
+        Assert.True(range.IsValid);
+
+        range.TodayCommand.Execute(null);
+        range.EndLocalText = "无效时间";
+        Assert.Equal("自定义", range.SelectedPreset);
+        Assert.False(range.IsValid);
+        Assert.Contains("有效", range.ValidationMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CalendarPresetRepairsInvalidTextAndRaisesOneRangeEvent()
+    {
+        var range = CalendarRange("2026-08-24T03:00:00Z");
+        range.StartLocalText = "无效时间";
+        var eventCount = 0;
+        range.RangeChanged += (_, _) => eventCount++;
+
+        range.TodayCommand.Execute(null);
+
+        Assert.True(range.IsValid);
+        Assert.Equal("2026-08-24 00:00", range.StartLocalText);
+        Assert.Equal(1, eventCount);
+    }
+
+    private static TimeRangeViewModel CalendarRange(string utcNow) => new(
+        DateTimeOffset.Parse("2026-08-16T16:00:00Z"),
+        DateTimeOffset.Parse("2026-08-26T16:00:00Z"),
+        UtcPlusEight,
+        new FixedTimeProvider(DateTimeOffset.Parse(utcNow)));
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
 }

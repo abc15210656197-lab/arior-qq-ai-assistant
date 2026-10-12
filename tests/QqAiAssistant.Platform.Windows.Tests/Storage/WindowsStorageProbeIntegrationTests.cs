@@ -8,6 +8,14 @@ public sealed class WindowsStorageProbeIntegrationTests
     [Fact]
     public void Run_VerifiesTheApprovedDVolumeWithoutFallback()
     {
+        var freeBytes = new DriveInfo("D").AvailableFreeSpace;
+        if (freeBytes < StoragePressurePolicy.InstallationMinimumBytes)
+        {
+            var exception = Assert.Throws<StoragePreflightException>(() => WindowsStorageProbe.Run());
+            Assert.Contains("15 GiB", exception.Message);
+            return;
+        }
+
         var verified = WindowsStorageProbe.Run();
         var fileSystem = new ManagedRuntimeFileSystem(verified);
         fileSystem.CreateApplicationDirectories();

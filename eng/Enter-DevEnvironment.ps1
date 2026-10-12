@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'DDrivePolicy.psm1') -Force
 
-$verification = & (Join-Path $PSScriptRoot 'Verify-DDrive.ps1') -AsJson |
+$verification = & (Join-Path $PSScriptRoot 'Verify-DDrive.ps1') -MinimumFreeBytes 2GB -AsJson |
     ConvertFrom-Json
 
 $runtimeRoot = 'D:\QQ-AI-Assistant'

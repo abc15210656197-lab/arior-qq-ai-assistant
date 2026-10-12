@@ -64,6 +64,17 @@ public sealed class StoragePreflightTests
             StoragePreflight.Validate(Layout, volume, ValidRoot));
     }
 
+    [Fact]
+    public void ValidateReadOnly_CanOpenExistingDataBelowInstallationCapacity()
+    {
+        var lowCapacityVolume = ValidVolume with { AvailableFreeBytes = 2L * StoragePressurePolicy.OneGiB };
+
+        var report = StoragePreflight.ValidateReadOnly(Layout, lowCapacityVolume, ValidRoot);
+
+        Assert.Equal(lowCapacityVolume.AvailableFreeBytes, report.AvailableFreeBytes);
+        Assert.Throws<StoragePreflightException>(() => StoragePreflight.Validate(Layout, lowCapacityVolume, ValidRoot));
+    }
+
     [Theory]
     [MemberData(nameof(InvalidRoots))]
     public void Validate_RejectsInvalidRoot(StorageRootFacts root)

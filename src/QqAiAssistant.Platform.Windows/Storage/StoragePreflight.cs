@@ -91,7 +91,8 @@ public static class StoragePreflight
             throw new StoragePreflightException("D drive health is not OK.");
         }
 
-        if (!StoragePressurePolicy.HasInstallationCapacity(volume.AvailableFreeBytes))
+        if (requireWriteProbe &&
+            !StoragePressurePolicy.HasInstallationCapacity(volume.AvailableFreeBytes))
         {
             throw new StoragePreflightException("D drive has less than 15 GiB free.");
         }

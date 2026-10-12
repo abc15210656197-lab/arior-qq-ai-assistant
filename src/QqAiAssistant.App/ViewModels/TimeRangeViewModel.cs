@@ -5,24 +5,31 @@ namespace QqAiAssistant.App.ViewModels;
 public sealed class TimeRangeViewModel : ObservableObject
 {
     private const string DisplayFormat = "yyyy-MM-dd HH:mm";
+    private const string CustomPreset = "自定义";
+    private const string CustomHint = "拖动滑块或填写精确时间，查询范围限于当前已加载消息。";
 
     private readonly DateTimeOffset _availableStartUtc;
     private readonly DateTimeOffset _availableEndUtc;
+    private readonly TimeProvider _timeProvider;
     private DateTimeOffset _startLocalInclusive;
     private DateTimeOffset _endLocalExclusive;
     private string _startLocalText;
     private string _endLocalText;
+    private string _selectedPreset = CustomPreset;
+    private string _presetHint = CustomHint;
 
     public TimeRangeViewModel(
         DateTimeOffset availableStart,
         DateTimeOffset availableEnd,
-        TimeZoneInfo? displayTimeZone = null)
+        TimeZoneInfo? displayTimeZone = null,
+        TimeProvider? timeProvider = null)
         : this(
             availableStart,
             availableEnd,
             availableStart,
             availableEnd,
-            displayTimeZone)
+            displayTimeZone,
+            timeProvider)
     {
     }
 
@@ -31,9 +38,11 @@ public sealed class TimeRangeViewModel : ObservableObject
         DateTimeOffset availableEnd,
         DateTimeOffset startInclusive,
         DateTimeOffset endExclusive,
-        TimeZoneInfo? displayTimeZone = null)
+        TimeZoneInfo? displayTimeZone = null,
+        TimeProvider? timeProvider = null)
     {
         DisplayTimeZone = displayTimeZone ?? TimeZoneInfo.Local;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _availableStartUtc = availableStart.ToUniversalTime();
         _availableEndUtc = availableEnd.ToUniversalTime();
         if (_availableEndUtc <= _availableStartUtc)
@@ -49,6 +58,15 @@ public sealed class TimeRangeViewModel : ObservableObject
         _endLocalExclusive = NormalizeAndClamp(endExclusive);
         _startLocalText = FormatLocal(_startLocalInclusive);
         _endLocalText = FormatLocal(_endLocalExclusive);
+        TodayCommand = new RelayCommand(() => SelectCalendarPreset("今天", 1));
+        LastThreeDaysCommand = new RelayCommand(() => SelectCalendarPreset("近 3 天", 3));
+        LastSevenDaysCommand = new RelayCommand(() => SelectCalendarPreset("近 7 天", 7));
+        CustomCommand = new RelayCommand(SelectCustomPreset);
+        AllAvailableCommand = new RelayCommand(() =>
+        {
+            SetRange(_availableStartUtc, _availableEndUtc);
+            PresetHint = $"全部已加载消息：{FormatLocal(AvailableStartLocal)} ～ {FormatLocal(AvailableEndLocal)}。";
+        });
     }
 
     public event EventHandler? RangeChanged;
@@ -56,6 +74,28 @@ public sealed class TimeRangeViewModel : ObservableObject
     public TimeZoneInfo DisplayTimeZone { get; }
 
     public string DisplayTimeZoneName => DisplayTimeZone.DisplayName;
+
+    public RelayCommand TodayCommand { get; }
+
+    public RelayCommand LastThreeDaysCommand { get; }
+
+    public RelayCommand LastSevenDaysCommand { get; }
+
+    public RelayCommand CustomCommand { get; }
+
+    public RelayCommand AllAvailableCommand { get; }
+
+    public string SelectedPreset
+    {
+        get => _selectedPreset;
+        private set => SetProperty(ref _selectedPreset, value);
+    }
+
+    public string PresetHint
+    {
+        get => _presetHint;
+        private set => SetProperty(ref _presetHint, value);
+    }
 
     public DateTimeOffset AvailableStartLocal =>
         TimeZoneInfo.ConvertTime(_availableStartUtc, DisplayTimeZone);
@@ -66,21 +106,29 @@ public sealed class TimeRangeViewModel : ObservableObject
     public DateTimeOffset StartLocalInclusive
     {
         get => _startLocalInclusive;
-        set => SetRangeCore(
-            value,
-            _endLocalExclusive,
-            synchronizeStartText: true,
-            synchronizeEndText: false);
+        set
+        {
+            SelectCustomPreset();
+            SetRangeCore(
+                value,
+                _endLocalExclusive,
+                synchronizeStartText: true,
+                synchronizeEndText: false);
+        }
     }
 
     public DateTimeOffset EndLocalExclusive
     {
         get => _endLocalExclusive;
-        set => SetRangeCore(
-            _startLocalInclusive,
-            value,
-            synchronizeStartText: false,
-            synchronizeEndText: true);
+        set
+        {
+            SelectCustomPreset();
+            SetRangeCore(
+                _startLocalInclusive,
+                value,
+                synchronizeStartText: false,
+                synchronizeEndText: true);
+        }
     }
 
     public string StartLocalText
@@ -93,6 +141,7 @@ public sealed class TimeRangeViewModel : ObservableObject
                 return;
             }
 
+            SelectCustomPreset();
             if (TryParseLocal(_startLocalText, out var parsed))
             {
                 SetRangeCore(
@@ -117,6 +166,7 @@ public sealed class TimeRangeViewModel : ObservableObject
                 return;
             }
 
+            SelectCustomPreset();
             if (TryParseLocal(_endLocalText, out var parsed))
             {
                 SetRangeCore(
@@ -192,12 +242,74 @@ public sealed class TimeRangeViewModel : ObservableObject
 
     public void SetRange(
         DateTimeOffset startInclusive,
-        DateTimeOffset endExclusive) =>
+        DateTimeOffset endExclusive)
+    {
+        SelectCustomPreset();
         SetRangeCore(
             startInclusive,
             endExclusive,
             synchronizeStartText: true,
             synchronizeEndText: true);
+    }
+
+    private void SelectCustomPreset()
+    {
+        SelectedPreset = CustomPreset;
+        PresetHint = CustomHint;
+    }
+
+    private void SelectCalendarPreset(string label, int dayCount)
+    {
+        var today = TimeZoneInfo.ConvertTime(
+            _timeProvider.GetUtcNow(), DisplayTimeZone).Date;
+        var desiredStart = CalendarBoundary(today.AddDays(1 - dayCount));
+        var desiredEnd = CalendarBoundary(today.AddDays(1));
+        var start = NormalizeAndClamp(desiredStart);
+        var end = NormalizeAndClamp(desiredEnd);
+
+        SelectedPreset = label;
+        if (end <= start)
+        {
+            // The exclusive end may be midnight; its preceding instant belongs
+            // to the last loaded calendar day rather than the following day.
+            var latestDay = TimeZoneInfo.ConvertTime(
+                _availableEndUtc.AddTicks(-1), DisplayTimeZone).Date;
+            start = NormalizeAndClamp(CalendarBoundary(latestDay));
+            end = NormalizeAndClamp(CalendarBoundary(latestDay.AddDays(1)));
+            PresetHint = $"{label}没有已加载消息，显示最新样例日 {latestDay:yyyy-MM-dd}。";
+        }
+        else if (start.ToUniversalTime() != desiredStart.ToUniversalTime() ||
+                 end.ToUniversalTime() != desiredEnd.ToUniversalTime())
+        {
+            PresetHint = $"{label}按显示时区的自然日计算；仅显示与当前已加载范围重合的部分。";
+        }
+        else
+        {
+            PresetHint = $"{label}按显示时区的自然日计算，结束于次日零点（不包含）。";
+        }
+
+        SetRangeCore(
+            start,
+            end,
+            synchronizeStartText: true,
+            synchronizeEndText: true);
+    }
+
+    private DateTimeOffset CalendarBoundary(DateTime date)
+    {
+        var local = DateTime.SpecifyKind(date, DateTimeKind.Unspecified);
+        // Some time zones move their clocks at midnight. Advance to the first
+        // valid minute of that date and choose the first occurrence if repeated.
+        while (DisplayTimeZone.IsInvalidTime(local))
+        {
+            local = local.AddMinutes(1);
+        }
+
+        var offset = DisplayTimeZone.IsAmbiguousTime(local)
+            ? DisplayTimeZone.GetAmbiguousTimeOffsets(local).Max()
+            : DisplayTimeZone.GetUtcOffset(local);
+        return new DateTimeOffset(local, offset);
+    }
 
     private double MinimumSliderGap =>
         Math.Min(SliderStepMinutes, SliderMaximum);

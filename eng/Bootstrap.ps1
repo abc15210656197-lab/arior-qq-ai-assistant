@@ -162,6 +162,9 @@ if (Test-Path -LiteralPath $devEnvironment.DotnetRoot) {
     }
 }
 
+# A new toolchain installation keeps the production capacity requirement.
+# Reusing an already verified SDK only needs the smaller development reserve.
+& (Join-Path $PSScriptRoot 'Verify-DDrive.ps1') -MinimumFreeBytes 15GB | Out-Null
 $runId = [Guid]::NewGuid().ToString('N')
 $partialPath = Join-Path $devEnvironment.Downloads "$archiveName.$runId.partial"
 $archivePath = Join-Path $devEnvironment.Downloads "$archiveName.$runId.verified"

@@ -8,6 +8,7 @@
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Brand\nju-app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,5 +24,11 @@
     <None Include="..\..\tests\Fixtures\SanitizedMessages\ui-extra-groups.ndjson" Link="Fixtures\ui-extra-groups.ndjson">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Brand\nju-emblem.png" />
+    <Resource Include="Assets\Brand\nju-app.ico" />
+    <None Update="Assets\Brand\nju-app.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
