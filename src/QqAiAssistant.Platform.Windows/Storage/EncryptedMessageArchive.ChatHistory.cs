@@ -1,0 +1,120 @@
+using System.Text;
+using System.Text.Json;
+using QqAiAssistant.Contracts.Messages;
+
+namespace QqAiAssistant.Platform.Windows.Storage;
+
+public sealed record ArchiveChatSession(string SessionId, string Title, DateTimeOffset CreatedAtUtc,
+    DateTimeOffset UpdatedAtUtc, long TurnCount);
+public sealed record ArchiveChatTurn(long Sequence, string TurnId, string Payload);
+public sealed record ArchiveChatTurnPage(IReadOnlyList<ArchiveChatTurn> Turns, long? OlderSequence);
+
+/// <summary>
+/// A full question-history quota is not a disk fault. It must never be an IOException:
+/// the shared storage write gate latches every archive write read-only on IOException,
+/// which would also stop realtime intake and history backfill until restart.
+/// </summary>
+public sealed class ChatHistoryLimitException()
+    : InvalidOperationException("Chat history storage limit reached; no history was removed.");
+
+public sealed partial class EncryptedMessageArchive
+{
+    public const int MaximumChatTurnBytes = 4 * 1024 * 1024;
+    public const long MaximumChatHistoryBytes = 256L * 1024 * 1024;
+
+    private void InitializeChatHistory()
+    {
+        _connection.Execute("CREATE TABLE IF NOT EXISTS chat_sessions(session_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, title TEXT NOT NULL, created_ticks INTEGER NOT NULL, updated_ticks INTEGER NOT NULL)");
+        _connection.Execute("CREATE INDEX IF NOT EXISTS chat_sessions_account_updated ON chat_sessions(account_id,updated_ticks DESC,session_id)");
+        _connection.Execute("CREATE TABLE IF NOT EXISTS chat_turns(sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES chat_sessions(session_id), turn_id TEXT NOT NULL, payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL, UNIQUE(session_id,turn_id))");
+        _connection.Execute("CREATE INDEX IF NOT EXISTS chat_turns_session_sequence ON chat_turns(session_id,sequence DESC)");
+    }
+
+    /// <summary>Question and answer payloads never leave the already encrypted database.</summary>
+    public void SaveChatHistoryTurn(string accountId, string sessionId, string title,
+        DateTimeOffset createdAtUtc, DateTimeOffset updatedAtUtc, string turnId, string payload)
+    {
+        accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
+        ValidateChatId(sessionId); ValidateChatId(turnId);
+        if (string.IsNullOrWhiteSpace(title) || title.Length > 160 || title.Contains('\0') ||
+            createdAtUtc == default || updatedAtUtc < createdAtUtc || string.IsNullOrEmpty(payload))
+            throw new ArgumentException("Invalid chat history metadata.");
+        var bytes = Encoding.UTF8.GetByteCount(payload);
+        if (bytes > MaximumChatTurnBytes) throw new ArgumentException("Chat history turn exceeds its storage limit.");
+        using (var json = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 32 }))
+            if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid chat history payload.");
+        Write(bytes * 3L + 65536, () =>
+        {
+            lock (_sync)
+            {
+                ThrowIfDisposed(); RequireBoundAccount(accountId);
+                _connection.Execute("BEGIN IMMEDIATE");
+                try
+                {
+                    var prior = _connection.Query("SELECT account_id,created_ticks FROM chat_sessions WHERE session_id=?", sessionId).FirstOrDefault();
+                    if (prior is not null && (prior[0] != accountId || ParseLong(prior[1]!) != createdAtUtc.UtcTicks))
+                        throw new InvalidDataException("Chat history identity does not match.");
+                    var oldBytes = _connection.Query("SELECT payload_bytes FROM chat_turns WHERE session_id=? AND turn_id=?", sessionId, turnId).FirstOrDefault();
+                    var totals = _connection.Query("SELECT count(*),coalesce(sum(payload_bytes),0) FROM chat_turns")[0];
+                    if ((oldBytes is null && ParseLong(totals[0]!) >= 100_000) ||
+                        ParseLong(totals[1]!) - (oldBytes is null ? 0 : ParseLong(oldBytes[0]!)) + bytes > MaximumChatHistoryBytes ||
+                        (prior is null && ParseLong(_connection.Query("SELECT count(*) FROM chat_sessions")[0][0]!) >= 5000))
+                        throw new ChatHistoryLimitException();
+                    _connection.Execute("INSERT INTO chat_sessions VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET updated_ticks=max(updated_ticks,excluded.updated_ticks)",
+                        sessionId, accountId, title, createdAtUtc.UtcTicks, updatedAtUtc.UtcTicks);
+                    _connection.Execute("INSERT INTO chat_turns(session_id,turn_id,payload,payload_bytes) VALUES(?,?,?,?) ON CONFLICT(session_id,turn_id) DO UPDATE SET payload=excluded.payload,payload_bytes=excluded.payload_bytes",
+                        sessionId, turnId, payload, bytes);
+                    _connection.Execute("COMMIT");
+                }
+                catch { _connection.Execute("ROLLBACK"); throw; }
+            }
+            return true;
+        });
+    }
+
+    public IReadOnlyList<ArchiveChatSession> ListChatHistorySessions(string accountId, int offset = 0, int count = 50)
+    {
+        accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
+        if (offset is < 0 or > 5000 || count is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(count));
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            return _connection.Query("SELECT s.session_id,s.title,s.created_ticks,s.updated_ticks,count(t.sequence) FROM chat_sessions s LEFT JOIN chat_turns t ON t.session_id=s.session_id WHERE s.account_id=? GROUP BY s.session_id ORDER BY s.updated_ticks DESC,s.session_id LIMIT ? OFFSET ?", accountId, count, offset)
+                .Select(row => new ArchiveChatSession(row[0]!, row[1]!, new DateTimeOffset(ParseLong(row[2]!), TimeSpan.Zero),
+                    new DateTimeOffset(ParseLong(row[3]!), TimeSpan.Zero), ParseLong(row[4]!))).ToArray();
+        }
+    }
+
+    public ArchiveChatTurnPage ReadChatHistoryTurns(string accountId, string sessionId, long? beforeSequence = null, int count = 50)
+    {
+        accountId = ConversationRef.RequireQqId(accountId, nameof(accountId)); ValidateChatId(sessionId);
+        if (count is < 1 or > 100 || beforeSequence is <= 0) throw new ArgumentOutOfRangeException(nameof(count));
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            var owner = _connection.Query("SELECT account_id FROM chat_sessions WHERE session_id=?", sessionId).FirstOrDefault();
+            if (owner is null || owner[0] != accountId) throw new InvalidDataException("Chat history session is unavailable.");
+            var rows = _connection.Query("SELECT sequence,turn_id,payload_bytes,length(CAST(payload AS BLOB)) FROM chat_turns WHERE session_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?", sessionId, beforeSequence ?? long.MaxValue, count + 1);
+            if (rows.Any(row => ParseLong(row[2]!) is < 1 or > MaximumChatTurnBytes || row[2] != row[3]))
+                throw new InvalidDataException("Chat history payload size is invalid.");
+            // Inspect lengths before loading payload bytes. A large page is shortened, never silently dropped.
+            var selected = new List<ArchiveChatTurn>();
+            long pageBytes = 0;
+            foreach (var row in rows.Take(count))
+            {
+                var bytes = ParseLong(row[2]!);
+                if (pageBytes + bytes > 32L * 1024 * 1024) break;
+                var payload = _connection.Query("SELECT payload FROM chat_turns WHERE sequence=?", ParseLong(row[0]!))[0][0]!;
+                selected.Add(new ArchiveChatTurn(ParseLong(row[0]!), row[1]!, payload));
+                pageBytes += bytes;
+            }
+            selected.Reverse();
+            return new(selected.ToArray(), rows.Count > selected.Count ? selected[0].Sequence : null);
+        }
+    }
+
+    private static void ValidateChatId(string id)
+    {
+        if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Invalid chat history identity.");
+    }
+}

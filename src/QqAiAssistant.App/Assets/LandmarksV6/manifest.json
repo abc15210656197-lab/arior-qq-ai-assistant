@@ -1,0 +1,155 @@
+{
+  "name": "南京大学地标线稿 · 束线风格",
+  "style": "金色细线成束：轮廓由多条平行细线汇聚、展开，竖向线条向下渐隐；透明背景，无文字/位图/滤镜。",
+  "defaultColor": "#A8834A",
+  "suggestedAltColor": "#6A005E",
+  "assets": [
+    {
+      "id": "nandaxing",
+      "name": "南大星",
+      "campus": "仙林校区",
+      "description": "南大星雕塑（拱圈 + 穿过拱顶的阶梯尖塔）与其后方的长条形教学楼；雕塑在前、偏左，建筑屋顶线在尖塔下部穿过。",
+      "svg": "svg/nju-nandaxing.svg",
+      "svgStatic": "svg-static/nju-nandaxing.svg",
+      "png2x": "png/nju-nandaxing@2x.png",
+      "viewBox": "129 43 634 532",
+      "width": 634,
+      "height": 532,
+      "aspectRatio": 1.1917,
+      "idPrefix": "ndxb4-",
+      "bytes": 24522
+    },
+    {
+      "id": "beidalou",
+      "name": "北大楼",
+      "campus": "鼓楼校区",
+      "description": "北大楼正立面：中央塔楼与十字脊歇山顶，两翼大屋顶的飞檐翘角，墙身竖线向下渐隐。",
+      "svg": "svg/nju-beidalou.svg",
+      "svgStatic": "svg-static/nju-beidalou.svg",
+      "png2x": "png/nju-beidalou@2x.png",
+      "viewBox": "72 128 656 321",
+      "width": 656,
+      "height": 321,
+      "aspectRatio": 2.0436,
+      "idPrefix": "bdlb1-",
+      "bytes": 12799
+    },
+    {
+      "id": "duxia",
+      "name": "杜厦图书馆",
+      "campus": "仙林校区",
+      "description": "杜厦图书馆（“打开的书”）：两侧弧形体量如书页展开，中间玻璃门厅与其下高大的台阶，左侧斜墙与门厅边框连为一束。",
+      "svg": "svg/nju-duxia.svg",
+      "svgStatic": "svg-static/nju-duxia.svg",
+      "png2x": "png/nju-duxia@2x.png",
+      "viewBox": "79 179 645 236",
+      "width": 645,
+      "height": 236,
+      "aspectRatio": 2.7331,
+      "idPrefix": "dxlb4-",
+      "bytes": 62763
+    },
+    {
+      "id": "suzhou",
+      "name": "苏州校区",
+      "campus": "苏州校区",
+      "description": "苏州校区标志建筑正立面：悬浮的折板玻璃盒子、贯通的薄屋顶板、柱廊与中央门洞，前方水池倒影。",
+      "svg": "svg/nju-suzhou.svg",
+      "svgStatic": "svg-static/nju-suzhou.svg",
+      "png2x": "png/nju-suzhou@2x.png",
+      "viewBox": "70 169 660 261",
+      "width": 660,
+      "height": 261,
+      "aspectRatio": 2.5287,
+      "idPrefix": "szcb1-",
+      "bytes": 20838
+    }
+  ],
+  "splash": {
+    "module": "splash/nju-splash.js",
+    "demo": "splash/demo.html",
+    "api": "animateIn(svg, name, {speed}) / animateOut(svg, name, {speed}) -> {animations, duration, finished}",
+    "entrances": [
+      {
+        "name": "draw",
+        "zh": "勾勒",
+        "ms": 2200,
+        "preview": "splash/previews/in-1-draw.mp4"
+      },
+      {
+        "name": "fan",
+        "zh": "展扇",
+        "ms": 2600,
+        "preview": "splash/previews/in-4-fan.mp4"
+      },
+      {
+        "name": "converge",
+        "zh": "汇聚",
+        "ms": 2000,
+        "preview": "splash/previews/in-2-converge.mp4"
+      },
+      {
+        "name": "rise",
+        "zh": "升起",
+        "ms": 2000,
+        "preview": "splash/previews/in-3-rise.mp4"
+      }
+    ],
+    "exits": [
+      {
+        "name": "erase",
+        "zh": "擦除",
+        "ms": 1200,
+        "default": true,
+        "preview": "splash/previews/out-4-erase.mp4"
+      },
+      {
+        "name": "fanOut",
+        "zh": "收扇",
+        "ms": 1500,
+        "preview": "splash/previews/out-5-fanOut.mp4"
+      },
+      {
+        "name": "undraw",
+        "zh": "收笔",
+        "ms": 900,
+        "preview": "splash/previews/out-1-undraw.mp4"
+      },
+      {
+        "name": "disperse",
+        "zh": "飘散",
+        "ms": 820,
+        "preview": "splash/previews/out-2-disperse.mp4"
+      },
+      {
+        "name": "zoom",
+        "zh": "穿越",
+        "ms": 720,
+        "preview": "splash/previews/out-3-zoom.mp4"
+      }
+    ],
+    "sequencePreviews": [
+      "splash/previews/seq-draw-erase.mp4",
+      "splash/previews/seq-fan-fanOut.mp4"
+    ],
+    "recommendedPairs": [
+      [
+        "draw",
+        "erase"
+      ],
+      [
+        "fan",
+        "fanOut"
+      ]
+    ],
+    "helpers": [
+      "fanAnchors(svg, {speed}) -> {start, end, pivot (client px), user, fanMs, fanOutMs}"
+    ],
+    "loader": {
+      "api": "createLoader(container, {svgs, color, headColor, width, aspect, startIndex, timing}) -> {start(), stop(): Promise, destroy(), index}",
+      "cycleMs": 4100,
+      "preview": "splash/previews/loader-loop.mp4"
+    }
+  },
+  "handoff": "HANDOFF-CODEX.md"
+}

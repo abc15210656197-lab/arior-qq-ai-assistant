@@ -111,10 +111,13 @@ public sealed class ActiveQueryScopeManagerTests
     }
 
     [Fact]
-    public void QueryScopeRejectsMoreThanThreeGroups()
+    public void QueryScopeSupportsMoreThanThreeConversationsButRetainsResourceGuard()
     {
+        var scope = Scope(["group-a", "group-b", "group-c", "group-d", "qqdm:123:456"], 1, 10);
+        Assert.Equal(5, scope.ConversationIds.Count);
+        Assert.Contains("qqdm:123:456", scope.ConversationIds);
         Assert.Throws<ArgumentException>(() =>
-            Scope(["group-a", "group-b", "group-c", "group-d"], 1, 10));
+            Scope(Enumerable.Range(0, 10001).Select(index => $"group-{index}"), 1, 10));
     }
 
     private static ActiveQueryScopeManager AuthorizedManager(

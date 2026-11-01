@@ -104,14 +104,37 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "qqaiassistant.contracts": {
+        "type": "Project"
+      },
       "qqaiassistant.core": {
         "type": "Project"
+      },
+      "qqaiassistant.mcp": {
+        "type": "Project",
+        "dependencies": {
+          "QqAiAssistant.Search": "[1.0.0, )"
+        }
+      },
+      "qqaiassistant.onebotgateway": {
+        "type": "Project",
+        "dependencies": {
+          "QqAiAssistant.Contracts": "[1.0.0, )"
+        }
       },
       "qqaiassistant.platform.windows": {
         "type": "Project",
         "dependencies": {
+          "QqAiAssistant.Contracts": "[1.0.0, )",
           "QqAiAssistant.Core": "[1.0.0, )",
+          "QqAiAssistant.Search": "[1.0.0, )",
           "System.Management": "[10.0.11, )"
+        }
+      },
+      "qqaiassistant.search": {
+        "type": "Project",
+        "dependencies": {
+          "QqAiAssistant.Contracts": "[1.0.0, )"
         }
       },
       "System.Management": {

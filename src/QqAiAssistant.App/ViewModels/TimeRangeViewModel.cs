@@ -11,25 +11,30 @@ public sealed class TimeRangeViewModel : ObservableObject
     private readonly DateTimeOffset _availableStartUtc;
     private readonly DateTimeOffset _availableEndUtc;
     private readonly TimeProvider _timeProvider;
+    private readonly bool _allowSampleFallback;
     private DateTimeOffset _startLocalInclusive;
     private DateTimeOffset _endLocalExclusive;
     private string _startLocalText;
     private string _endLocalText;
     private string _selectedPreset = CustomPreset;
     private string _presetHint = CustomHint;
+    private bool _followNow;
+    private bool _isTimelineInteracting;
 
     public TimeRangeViewModel(
         DateTimeOffset availableStart,
         DateTimeOffset availableEnd,
         TimeZoneInfo? displayTimeZone = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        bool allowSampleFallback = true)
         : this(
             availableStart,
             availableEnd,
             availableStart,
             availableEnd,
             displayTimeZone,
-            timeProvider)
+            timeProvider,
+            allowSampleFallback)
     {
     }
 
@@ -39,10 +44,13 @@ public sealed class TimeRangeViewModel : ObservableObject
         DateTimeOffset startInclusive,
         DateTimeOffset endExclusive,
         TimeZoneInfo? displayTimeZone = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        bool allowSampleFallback = true)
     {
         DisplayTimeZone = displayTimeZone ?? TimeZoneInfo.Local;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _allowSampleFallback = allowSampleFallback;
+        if (!allowSampleFallback) _presetHint = "指定参考时间；不代表对应日期已收录或完整。";
         _availableStartUtc = availableStart.ToUniversalTime();
         _availableEndUtc = availableEnd.ToUniversalTime();
         if (_availableEndUtc <= _availableStartUtc)
@@ -65,7 +73,9 @@ public sealed class TimeRangeViewModel : ObservableObject
         AllAvailableCommand = new RelayCommand(() =>
         {
             SetRange(_availableStartUtc, _availableEndUtc);
-            PresetHint = $"全部已加载消息：{FormatLocal(AvailableStartLocal)} ～ {FormatLocal(AvailableEndLocal)}。";
+            PresetHint = _allowSampleFallback
+                ? $"全部已加载消息：{FormatLocal(AvailableStartLocal)} ～ {FormatLocal(AvailableEndLocal)}。"
+                : "已选择整个可指定时间窗口；不代表这些日期的 QQ 历史已收录或完整。";
         });
     }
 
@@ -97,6 +107,42 @@ public sealed class TimeRangeViewModel : ObservableObject
         private set => SetProperty(ref _presetHint, value);
     }
 
+    /// <summary>Resolved on an explicit refresh/question, never by a timer during an AI request.</summary>
+    public bool FollowNow
+    {
+        get => _followNow;
+        set
+        {
+            if (!SetProperty(ref _followNow, value)) return;
+            if (value) RefreshFollowingNow();
+        }
+    }
+
+    public bool IsTimelineInteracting
+    {
+        get => _isTimelineInteracting;
+        private set => SetProperty(ref _isTimelineInteracting, value);
+    }
+
+    public void BeginTimelineInteraction() => IsTimelineInteracting = true;
+
+    public void EndTimelineInteraction() => IsTimelineInteracting = false;
+
+    public DateTimeOffset CaptureUtcNow() => _timeProvider.GetUtcNow();
+
+    public void RefreshFollowingNow()
+    {
+        if (!FollowNow) return;
+        var now = _timeProvider.GetUtcNow();
+        var days = SelectedPreset switch { "今天" => 1, "近 3 天" => 3, "近 7 天" => 7, _ => 0 };
+        // An invalid custom start must not silently revert to its previous valid value.
+        if (days == 0 && !TryParseLocal(StartLocalText, out _)) return;
+        var start = days == 0 ? StartUtcInclusive : CalendarBoundary(
+            TimeZoneInfo.ConvertTime(now, DisplayTimeZone).Date.AddDays(1 - days));
+        PresetHint = "截至本次操作时刻；提问或刷新前自动更新，运行中的回答范围保持固定。";
+        SetRangeCore(start, now, synchronizeStartText: true, synchronizeEndText: true);
+    }
+
     public DateTimeOffset AvailableStartLocal =>
         TimeZoneInfo.ConvertTime(_availableStartUtc, DisplayTimeZone);
 
@@ -122,6 +168,7 @@ public sealed class TimeRangeViewModel : ObservableObject
         get => _endLocalExclusive;
         set
         {
+            FollowNow = false;
             SelectCustomPreset();
             SetRangeCore(
                 _startLocalInclusive,
@@ -166,6 +213,7 @@ public sealed class TimeRangeViewModel : ObservableObject
                 return;
             }
 
+            FollowNow = false;
             SelectCustomPreset();
             if (TryParseLocal(_endLocalText, out var parsed))
             {
@@ -244,6 +292,7 @@ public sealed class TimeRangeViewModel : ObservableObject
         DateTimeOffset startInclusive,
         DateTimeOffset endExclusive)
     {
+        FollowNow = false;
         SelectCustomPreset();
         SetRangeCore(
             startInclusive,
@@ -255,20 +304,20 @@ public sealed class TimeRangeViewModel : ObservableObject
     private void SelectCustomPreset()
     {
         SelectedPreset = CustomPreset;
-        PresetHint = CustomHint;
+        PresetHint = _allowSampleFallback ? CustomHint : "填写或拖动指定参考时间；查询仅使用已收录原文，补查历史可能不完整。";
     }
 
     private void SelectCalendarPreset(string label, int dayCount)
     {
-        var today = TimeZoneInfo.ConvertTime(
-            _timeProvider.GetUtcNow(), DisplayTimeZone).Date;
+        var now = _timeProvider.GetUtcNow();
+        var today = TimeZoneInfo.ConvertTime(now, DisplayTimeZone).Date;
         var desiredStart = CalendarBoundary(today.AddDays(1 - dayCount));
-        var desiredEnd = CalendarBoundary(today.AddDays(1));
+        var desiredEnd = FollowNow ? now : CalendarBoundary(today.AddDays(1));
         var start = NormalizeAndClamp(desiredStart);
         var end = NormalizeAndClamp(desiredEnd);
 
         SelectedPreset = label;
-        if (end <= start)
+        if (end <= start && _allowSampleFallback)
         {
             // The exclusive end may be midnight; its preceding instant belongs
             // to the last loaded calendar day rather than the following day.
@@ -278,14 +327,21 @@ public sealed class TimeRangeViewModel : ObservableObject
             end = NormalizeAndClamp(CalendarBoundary(latestDay.AddDays(1)));
             PresetHint = $"{label}没有已加载消息，显示最新样例日 {latestDay:yyyy-MM-dd}。";
         }
+        else if (end <= start)
+        {
+            PresetHint = $"{label}不在可指定时间窗口内，请调整精确日期；不会替换成旧记录。";
+        }
         else if (start.ToUniversalTime() != desiredStart.ToUniversalTime() ||
                  end.ToUniversalTime() != desiredEnd.ToUniversalTime())
         {
-            PresetHint = $"{label}按显示时区的自然日计算；仅显示与当前已加载范围重合的部分。";
+            PresetHint = _allowSampleFallback
+                ? $"{label}按显示时区的自然日计算；仅显示与当前已加载范围重合的部分。"
+                : $"{label}按显示时区的自然日计算，已限制在可指定日期窗口内；这不是已收录范围。";
         }
         else
         {
-            PresetHint = $"{label}按显示时区的自然日计算，结束于次日零点（不包含）。";
+            PresetHint = FollowNow ? $"{label}按自然日起点计算，截至本次操作时刻；提问或刷新前更新。" :
+                $"{label}按显示时区的自然日计算，结束于次日零点（不包含）。";
         }
 
         SetRangeCore(

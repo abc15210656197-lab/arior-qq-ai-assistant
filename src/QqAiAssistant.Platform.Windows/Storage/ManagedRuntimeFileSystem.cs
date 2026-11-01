@@ -34,6 +34,20 @@ public sealed class ManagedRuntimeFileSystem(VerifiedRuntimeLayout runtime)
             });
     }
 
+    /// <summary>Creates an empty, bounded child profile for one owned private engine.</summary>
+    public string CreateHarnessProfile(string id)
+    {
+        if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Invalid engine profile identity.");
+        var profile = Path.Combine(_runtime.Temp, "Harness", id);
+        return _runtime.WriteGate.Execute(StorageWriteKind.Attachment, DirectoryMetadataBudgetBytes * 10, () =>
+        {
+            ManagedPathGuard.CreateDirectory(_runtime.Layout, profile);
+            foreach (var name in new[] { "work", "temp", "config", "data", "cache", "state", "home" })
+                ManagedPathGuard.CreateDirectory(_runtime.Layout, Path.Combine(profile, name));
+            return profile;
+        });
+    }
+
     private IEnumerable<string> GetApplicationPaths()
     {
         yield return _runtime.AppCurrent;

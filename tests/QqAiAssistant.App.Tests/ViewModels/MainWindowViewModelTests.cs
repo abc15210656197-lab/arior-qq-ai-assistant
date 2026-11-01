@@ -37,7 +37,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void FourthGroupIsRejectedAndRestoredToNone()
+    public void FourthGroupIsAllowedWithoutArtificialThreeGroupLimit()
     {
         var viewModel = CreateViewModel([]);
         foreach (var group in viewModel.Groups.Take(3))
@@ -47,14 +47,13 @@ public sealed class MainWindowViewModelTests
 
         viewModel.Groups[3].CollectionMode = GroupCollectionMode.Continuous;
 
-        Assert.Equal(3, viewModel.SelectedCount);
-        Assert.Equal(GroupCollectionMode.None, viewModel.Groups[3].CollectionMode);
-        Assert.False(viewModel.Groups[3].IsSelected);
-        Assert.Contains("最多只能选择 3 个群", viewModel.StatusMessage, StringComparison.Ordinal);
+        Assert.Equal(4, viewModel.SelectedCount);
+        Assert.Equal(GroupCollectionMode.Continuous, viewModel.Groups[3].CollectionMode);
+        Assert.True(viewModel.Groups[3].IsSelected);
     }
 
     [Fact]
-    public void SearchUsesSelectedGroupsAndHalfOpenUtcRange()
+    public async Task SearchUsesSelectedGroupsAndHalfOpenUtcRange()
     {
         var start = DateTimeOffset.Parse("2026-08-20T00:00:00Z");
         var end = DateTimeOffset.Parse("2026-08-20T02:00:00Z");
@@ -70,6 +69,7 @@ public sealed class MainWindowViewModelTests
         viewModel.SearchText = "课程通知";
 
         viewModel.SearchCommand.Execute(null);
+        await viewModel.SearchTask;
 
         Assert.Equal(2, viewModel.Results.Count);
         Assert.All(viewModel.Results, hit => Assert.Equal("group-a", hit.GroupId));
@@ -83,7 +83,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void RangeAndQueryChangesClearPreviousResults()
+    public async Task RangeAndQueryChangesClearPreviousResults()
     {
         var start = DateTimeOffset.Parse("2026-08-20T00:00:00Z");
         var end = DateTimeOffset.Parse("2026-08-20T02:00:00Z");
@@ -94,6 +94,7 @@ public sealed class MainWindowViewModelTests
         viewModel.Groups[0].IsSelected = true;
         viewModel.SearchText = "作业";
         viewModel.SearchCommand.Execute(null);
+        await viewModel.SearchTask;
         Assert.Single(viewModel.Results);
 
         viewModel.TimeRange.EndSliderValue = 90;
@@ -102,6 +103,7 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("时间范围已更改", viewModel.StatusMessage, StringComparison.Ordinal);
 
         viewModel.SearchCommand.Execute(null);
+        await viewModel.SearchTask;
         Assert.Single(viewModel.Results);
         viewModel.SearchText = "考试";
         Assert.Empty(viewModel.Results);
@@ -141,7 +143,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void InvalidVisibleTimeAndChangedValidQueryCannotReuseOldResults()
+    public async Task InvalidVisibleTimeAndChangedValidQueryCannotReuseOldResults()
     {
         var start = DateTimeOffset.Parse("2026-08-20T00:00:00Z");
         var end = DateTimeOffset.Parse("2026-08-20T02:00:00Z");
@@ -152,6 +154,7 @@ public sealed class MainWindowViewModelTests
         viewModel.Groups[0].IsSelected = true;
         viewModel.SearchText = "作业";
         viewModel.SearchCommand.Execute(null);
+        await viewModel.SearchTask;
         Assert.Single(viewModel.Results);
 
         viewModel.SearchText = "考试";

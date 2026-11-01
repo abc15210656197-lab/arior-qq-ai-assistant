@@ -3,6 +3,7 @@ using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.Platform.Windows.Tests.Storage;
 
+[Collection(ManagedRuntimeTreeInspectionCollection.Name)]
 public sealed class WindowsStorageProbeIntegrationTests
 {
     [Fact]
@@ -12,11 +13,11 @@ public sealed class WindowsStorageProbeIntegrationTests
         if (freeBytes < StoragePressurePolicy.InstallationMinimumBytes)
         {
             var exception = Assert.Throws<StoragePreflightException>(() => WindowsStorageProbe.Run());
-            Assert.Contains("15 GiB", exception.Message);
+            Assert.Contains("5 GiB", exception.Message);
             return;
         }
 
-        var verified = WindowsStorageProbe.Run();
+        var verified = WindowsStorageProbe.RunForManagedApplication(AppContext.BaseDirectory);
         var fileSystem = new ManagedRuntimeFileSystem(verified);
         fileSystem.CreateApplicationDirectories();
 
@@ -26,6 +27,36 @@ public sealed class WindowsStorageProbeIntegrationTests
         Assert.True(Directory.Exists(verified.Database));
         Assert.True(Directory.Exists(verified.Attachments));
         Assert.True(Directory.Exists(verified.Logs));
+    }
+
+    [Fact]
+    public void RunForManagedApplication_CancelledBeforeStartDoesNotCreateProbeFiles()
+    {
+        var before = Directory.GetFiles(FixedRuntimeLayout.ProductionRoot,
+            ".startup-probe-*", SearchOption.TopDirectoryOnly);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => WindowsStorageProbe.RunForManagedApplication(
+            AppContext.BaseDirectory, cancellation.Token));
+
+        var after = Directory.GetFiles(FixedRuntimeLayout.ProductionRoot,
+            ".startup-probe-*", SearchOption.TopDirectoryOnly);
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public void RunForManagedApplication_RejectsApplicationOutsideManagedRootBeforeProbeWrite()
+    {
+        var before = Directory.GetFiles(FixedRuntimeLayout.ProductionRoot,
+            ".startup-probe-*", SearchOption.TopDirectoryOnly);
+
+        Assert.Throws<StoragePreflightException>(() => WindowsStorageProbe.RunForManagedApplication(
+            Environment.SystemDirectory));
+
+        var after = Directory.GetFiles(FixedRuntimeLayout.ProductionRoot,
+            ".startup-probe-*", SearchOption.TopDirectoryOnly);
+        Assert.Equal(before, after);
     }
 
     [Fact]

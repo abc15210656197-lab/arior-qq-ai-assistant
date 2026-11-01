@@ -8,7 +8,10 @@ public enum MessageSourceType
     Fixture,
     UserImport,
     NapCatRealtime,
-    NapCatBackfill
+    NapCatBackfill,
+    // Persisted as integers: new kernels are appended so older rows keep their meaning.
+    SnowLumaRealtime,
+    SnowLumaBackfill
 }
 
 public enum ParserWarningCode

@@ -1,0 +1,266 @@
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using QqAiAssistant.Core.Storage;
+using QqAiAssistant.Platform.Windows.Security;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.Platform.Windows.Tests.Storage;
+
+/// <summary>Independent synthetic ciphertext files only. No live archive or user file is opened.</summary>
+[Collection(ManagedRuntimeTreeInspectionCollection.Name)]
+public sealed class ProtectedArtifactStoreTests
+{
+    private static readonly string First = new('A', 64);
+    private static readonly string Second = new('B', 64);
+    private const string Marker = "SYNTHETIC_ARTIFACT_SECRET_68404_NOT_USER_DATA";
+
+    [Theory]
+    [InlineData(ProtectedArtifactArea.OriginalAttachments, 65535)]
+    [InlineData(ProtectedArtifactArea.OriginalAttachments, 65536)]
+    [InlineData(ProtectedArtifactArea.OriginalAttachments, 65537)]
+    [InlineData(ProtectedArtifactArea.HarnessCheckpoints, 131393)]
+    public async Task CiphertextRoundtripCrossesChunkBoundariesWithoutPlaintext(ProtectedArtifactArea area, int length)
+    {
+        using var fixture = new SyntheticStore(area);
+        var original = Payload(length);
+        await fixture.Store.WriteAsync(First, original);
+        Assert.Equal(original, await fixture.Store.ReadAsync(First.ToLowerInvariant()));
+        var ciphertext = File.ReadAllBytes(fixture.ArtifactPath(First));
+        Assert.True(ciphertext.Length > original.Length);
+        Assert.Equal(-1, ciphertext.AsSpan().IndexOf(Encoding.UTF8.GetBytes(Marker)));
+        Assert.Equal(ciphertext.LongLength, fixture.Store.StoredBytes(First));
+        Assert.Equal(ciphertext.LongLength, fixture.Store.TotalStoredBytes());
+        Assert.True(WindowsAcl.InspectManagedChild(fixture.ArtifactPath(First)).IsAcceptable);
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Fact]
+    public async Task AtomicReplacementAndDuplicateWriteKeepExactlyOneCompletedCopy()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001); var replacement = Payload(150001);
+        await fixture.Store.WriteAsync(First, original);
+        var oldCiphertext = File.ReadAllBytes(fixture.ArtifactPath(First));
+        await fixture.Store.WriteAsync(First, replacement);
+        Assert.Equal(oldCiphertext, File.ReadAllBytes(fixture.ArtifactPath(First)));
+        Assert.Equal(original, await fixture.Store.ReadAsync(First));
+        await fixture.Store.WriteAsync(First, replacement, replace: true);
+        Assert.Equal(replacement, await fixture.Store.ReadAsync(First));
+        Assert.False(oldCiphertext.AsSpan().SequenceEqual(File.ReadAllBytes(fixture.ArtifactPath(First))));
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Theory]
+    [InlineData("tag", typeof(CryptographicException))]
+    [InlineData("ciphertext", typeof(CryptographicException))]
+    [InlineData("header", typeof(InvalidDataException))]
+    [InlineData("truncate", typeof(EndOfStreamException))]
+    [InlineData("append", typeof(InvalidDataException))]
+    public async Task DamagedOrTruncatedFileCannotReturnDecodedContent(string corruption, Type expected)
+    {
+        using var fixture = new SyntheticStore();
+        await fixture.Store.WriteAsync(First, Payload(70001));
+        var path = fixture.ArtifactPath(First);
+        var bytes = File.ReadAllBytes(path);
+        switch (corruption)
+        {
+            case "tag": bytes[^1] ^= 1; break;
+            case "ciphertext":
+                var wrappedKeyLength = BitConverter.ToInt32(bytes, 8);
+                bytes[8 + 4 + wrappedKeyLength + 8 + 4 + 12] ^= 1;
+                break;
+            case "header": bytes[0] ^= 1; break;
+            case "truncate": bytes = bytes[..^17]; break;
+            case "append": bytes = [..bytes, 0]; break;
+        }
+        File.WriteAllBytes(path, bytes);
+        var error = await Record.ExceptionAsync(() => fixture.Store.ReadAsync(First));
+        Assert.NotNull(error);
+        Assert.True(expected.IsAssignableFrom(error.GetType()), $"Expected {expected.Name}; received {error.GetType().Name}.");
+        Assert.DoesNotContain(Marker, error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CopyingCiphertextToAnotherIdentityOrAreaFailsAuthentication()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001);
+        await fixture.Store.WriteAsync(First, original);
+        File.Copy(fixture.ArtifactPath(First), fixture.ArtifactPath(Second));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => fixture.Store.ReadAsync(Second));
+        var checkpoint = fixture.CreateStore(ProtectedArtifactArea.HarnessCheckpoints);
+        await checkpoint.WriteAsync(First, Payload(64));
+        File.Copy(fixture.ArtifactPath(First), fixture.ArtifactPath(First, ProtectedArtifactArea.HarnessCheckpoints), overwrite: true);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => checkpoint.ReadAsync(First));
+        Assert.Equal(original, await fixture.Store.ReadAsync(First));
+    }
+
+    [Fact]
+    public async Task QuotaFailureAndInsufficientReserveCannotReplaceTheExistingCopy()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001);
+        await fixture.Store.WriteAsync(First, original);
+        var oldCiphertext = File.ReadAllBytes(fixture.ArtifactPath(First));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Store.WriteAsync(First, Payload(80000), replace: true, quotaBytes: 1));
+        Assert.Equal(oldCiphertext, File.ReadAllBytes(fixture.ArtifactPath(First)));
+        fixture.AvailableBytes = ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Store.WriteAsync(First, Payload(80000), replace: true));
+        Assert.Equal(oldCiphertext, File.ReadAllBytes(fixture.ArtifactPath(First)));
+        Assert.Equal(original, await fixture.Store.ReadAsync(First));
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Fact]
+    public async Task ReplacementQuotaCreditsTheOldCopyButPreservesAnotherIdentity()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(2 * 1024 * 1024); var other = Payload(200);
+        await fixture.Store.WriteAsync(First, original);
+        await fixture.Store.WriteAsync(Second, other);
+        var replacement = Payload(original.Length);
+        await fixture.Store.WriteAsync(First, replacement, replace: true, quotaBytes: 3 * 1024 * 1024);
+        Assert.Equal(replacement, await fixture.Store.ReadAsync(First));
+        Assert.Equal(other, await fixture.Store.ReadAsync(Second));
+        Assert.Equal(2, Directory.GetFiles(fixture.DirectoryPath, "*.qenc").Length);
+        AssertOnlyCompletedFiles(fixture, 2);
+    }
+
+    [Fact]
+    public async Task CancellationBeforeReplacementLeavesThePreviousCiphertextUnchanged()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001);
+        await fixture.Store.WriteAsync(First, original);
+        var oldCiphertext = File.ReadAllBytes(fixture.ArtifactPath(First));
+        using var cancellation = new CancellationTokenSource();
+        // Cancel after the replacement has checked size/quota, before it can acquire the write gate.
+        fixture.OnAvailableRead = cancellation.Cancel;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fixture.Store.WriteAsync(First, Payload(80000), replace: true, token: cancellation.Token));
+        Assert.Equal(oldCiphertext, File.ReadAllBytes(fixture.ArtifactPath(First)));
+        Assert.Equal(original, await fixture.Store.ReadAsync(First));
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Fact]
+    public async Task AFailedAtomicCommitRemovesPendingCiphertextAndPreservesThePreviousCopy()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001);
+        await fixture.Store.WriteAsync(First, original);
+        var oldCiphertext = File.ReadAllBytes(fixture.ArtifactPath(First));
+        // A synthetic reader that denies delete sharing prevents File.Replace without changing any ACL.
+        using (var held = new FileStream(fixture.ArtifactPath(First), FileMode.Open, FileAccess.Read, FileShare.Read))
+            await Assert.ThrowsAnyAsync<IOException>(() => fixture.Store.WriteAsync(First, Payload(150001), replace: true));
+        Assert.Equal(oldCiphertext, File.ReadAllBytes(fixture.ArtifactPath(First)));
+        Assert.Equal(original, await fixture.Store.ReadAsync(First));
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Fact]
+    public async Task ParallelStoreInstancesOnlyReadACompleteOldOrNewCopy()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001); var replacement = Payload(150001);
+        await fixture.Store.WriteAsync(First, original);
+        var secondView = fixture.CreateStore(ProtectedArtifactArea.OriginalAttachments);
+        var readsBefore = Enumerable.Range(0, 4).Select(_ => secondView.ReadAsync(First)).ToArray();
+        var write = fixture.Store.WriteAsync(First, replacement, replace: true);
+        var readsAfter = Enumerable.Range(0, 4).Select(_ => secondView.ReadAsync(First)).ToArray();
+        foreach (var read in readsBefore.Concat(readsAfter))
+        {
+            var value = await read;
+            Assert.True(value.AsSpan().SequenceEqual(original) || value.AsSpan().SequenceEqual(replacement));
+        }
+        await write;
+        Assert.Equal(replacement, await secondView.ReadAsync(First));
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Fact]
+    public async Task DeletionOnlyRemovesTheExactValidatedIdentity()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001); var other = Payload(97);
+        await fixture.Store.WriteAsync(First, original); await fixture.Store.WriteAsync(Second, other);
+        var expectedRemoved = fixture.Store.StoredBytes(First);
+        foreach (var invalid in new[] { "../" + First, First[..63], First + "suffix", new string('*', 64) })
+            await Assert.ThrowsAsync<ArgumentException>(() => fixture.Store.DeleteAsync(invalid));
+        Assert.Equal(expectedRemoved, await fixture.Store.DeleteAsync(First.ToLowerInvariant()));
+        Assert.False(fixture.Store.Contains(First));
+        Assert.Equal(0, await fixture.Store.DeleteAsync(First));
+        Assert.Equal(other, await fixture.Store.ReadAsync(Second));
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    private static byte[] Payload(int length)
+    {
+        var bytes = RandomNumberGenerator.GetBytes(length);
+        Encoding.UTF8.GetBytes(Marker).CopyTo(bytes, 0);
+        return bytes;
+    }
+    private static void AssertOnlyCompletedFiles(SyntheticStore fixture, int count = 1)
+    {
+        var paths = Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories);
+        Assert.Equal(count, paths.Length);
+        Assert.All(paths, path => Assert.Equal(".qenc", Path.GetExtension(path)));
+    }
+
+    private sealed class SyntheticStore : IDisposable
+    {
+        private const string Parent = @"D:\QQ-AI-Assistant\Temp\protected-artifact-tests";
+        private readonly VerifiedRuntimeLayout _runtime;
+        private readonly ProtectedArtifactArea _area;
+        public string Root { get; } = Path.Combine(Parent, Guid.NewGuid().ToString("N"));
+        public long AvailableBytes { get; set; } = 32L * 1024 * 1024 * 1024;
+        public Action? OnAvailableRead { get; set; }
+        public ProtectedArtifactStore Store { get; }
+        public string DirectoryPath => Path.GetDirectoryName(ArtifactPath(First))!;
+        public SyntheticStore(ProtectedArtifactArea area = ProtectedArtifactArea.OriginalAttachments)
+        {
+            _area = area;
+            ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), Root);
+            Directory.CreateDirectory(Root);
+            new DirectoryInfo(Root).SetAccessControl(CreateCanonicalAcl());
+            var layout = FixedRuntimeLayout.CreateForTests(Root);
+            _runtime = new VerifiedRuntimeLayout(layout, new Capacity(() => AvailableBytes),
+                "synthetic-artifact-volume", DateTimeOffset.UtcNow, AvailableBytes);
+            Store = CreateStore(area);
+        }
+        public ProtectedArtifactStore CreateStore(ProtectedArtifactArea area) => new(_runtime, area, () =>
+        {
+            OnAvailableRead?.Invoke();
+            return AvailableBytes;
+        });
+        public string ArtifactPath(string id, ProtectedArtifactArea? area = null) => Path.Combine(
+            (area ?? _area) == ProtectedArtifactArea.OriginalAttachments ? Path.Combine(_runtime.Layout.Attachments, "Originals") :
+                Path.Combine(_runtime.Layout.State, "HarnessCheckpoints"), id.ToUpperInvariant() + ".qenc");
+        public void Dispose()
+        {
+            var resolved = Path.GetFullPath(Root);
+            if (!string.Equals(Path.GetDirectoryName(resolved), Parent, StringComparison.OrdinalIgnoreCase) ||
+                !Guid.TryParseExact(Path.GetFileName(resolved), "N", out _)) throw new InvalidOperationException("Unsafe synthetic artifact cleanup path.");
+            ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), resolved);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(resolved, "*", SearchOption.AllDirectories))
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException("Synthetic artifact cleanup rejected a link.");
+            Directory.Delete(resolved, recursive: true);
+        }
+        private static DirectorySecurity CreateCanonicalAcl()
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var current = identity.User ?? throw new InvalidOperationException();
+            var acl = new DirectorySecurity();
+            acl.SetOwner(current); acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (var principal in new[] { current, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null) })
+                acl.AddAccessRule(new FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            return acl;
+        }
+    }
+    private sealed class Capacity(Func<long> availableBytes) : IStorageCapacityProbe
+    { public StorageCapacitySnapshot Capture() => new(true, availableBytes(), DateTimeOffset.UtcNow); }
+}

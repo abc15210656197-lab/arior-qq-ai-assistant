@@ -94,7 +94,7 @@ public static class StoragePreflight
         if (requireWriteProbe &&
             !StoragePressurePolicy.HasInstallationCapacity(volume.AvailableFreeBytes))
         {
-            throw new StoragePreflightException("D drive has less than 15 GiB free.");
+            throw new StoragePreflightException("D drive has less than 5 GiB free.");
         }
 
         var actualRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.FullPath));

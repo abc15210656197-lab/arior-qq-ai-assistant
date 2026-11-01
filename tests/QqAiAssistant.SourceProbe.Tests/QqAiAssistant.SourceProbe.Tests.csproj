@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <ProjectReference Include="..\..\src\QqAiAssistant.SourceProbe\QqAiAssistant.SourceProbe.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\eng\QQAiLoginPaths.wprp" Link="QQAiLoginPaths.wprp" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

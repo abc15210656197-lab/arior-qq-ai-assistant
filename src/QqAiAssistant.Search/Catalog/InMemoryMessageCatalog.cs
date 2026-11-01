@@ -6,13 +6,27 @@ namespace QqAiAssistant.Search.Catalog;
 public interface IMessageQueryStore
 {
     IReadOnlyList<CanonicalMessage> SnapshotMessages();
+
+    IReadOnlyList<CanonicalMessage> SnapshotMessages(Authorization.QueryScope scope) =>
+        SnapshotMessages().Where(message => scope.Contains(message.GroupId, message.ServerTimestampUtc)).ToArray();
+}
+
+public interface IOptimizedMessageQueryStore : IMessageQueryStore
+{
+    IReadOnlyList<CanonicalMessage> SearchCandidates(Authorization.QueryScope scope, string query, int maximumResults);
 }
 
 public sealed record IngestionReport(
     int NewMessages,
     int ExistingMessages,
     int NewObservations,
-    int ExistingObservations);
+    int ExistingObservations)
+{
+    /// <summary>New unavailable-source flags, not successful content revalidation or unique message count.</summary>
+    public int RetainedUnavailableObservations { get; init; }
+    /// <summary>Intentionally cleared local history is not silently recreated by replay or backfill.</summary>
+    public int SkippedByManualRetention { get; init; }
+}
 
 public sealed class MessageIdentityConflictException(string message) :
     InvalidOperationException(message);
@@ -154,13 +168,15 @@ public sealed class InMemoryMessageCatalog : IMessageQueryStore
             first.LastObservedAtUtc >= second.LastObservedAtUtc
                 ? first.LastObservedAtUtc
                 : second.LastObservedAtUtc,
-            first.Elements);
+            first.Elements,
+            first.Conversation ?? second.Conversation);
 
     private static bool CanonicalContentEquals(
         CanonicalMessage first,
         CanonicalMessage second) =>
         first.Identity == second.Identity &&
         first.GroupId == second.GroupId &&
+        (first.Conversation is null || second.Conversation is null || first.Conversation == second.Conversation) &&
         first.SenderId == second.SenderId &&
         first.ServerTimestampUtc == second.ServerTimestampUtc &&
         first.Elements.Count == second.Elements.Count &&

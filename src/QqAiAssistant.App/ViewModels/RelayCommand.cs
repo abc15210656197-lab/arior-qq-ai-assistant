@@ -1,4 +1,6 @@
 using System.Windows.Input;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.ViewModels;
 
@@ -11,6 +13,7 @@ public sealed class RelayCommand(
     private readonly Func<bool>? _canExecute = canExecute;
 
     public event EventHandler? CanExecuteChanged;
+    public DiagnosticOperation DiagnosticOperation { get; set; }
 
     public bool CanExecute(object? parameter) => _canExecute?.Invoke() ?? true;
 
@@ -18,7 +21,20 @@ public sealed class RelayCommand(
     {
         if (CanExecute(parameter))
         {
-            _execute();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            using var diagnosticOperation = DiagnosticEvents.BeginOperation();
+            DiagnosticEvents.Record(DiagnosticOperation, DiagnosticOutcome.Started);
+            try
+            {
+                _execute();
+                DiagnosticEvents.Record(DiagnosticOperation, DiagnosticOutcome.FinishedAttempt, milliseconds: clock.ElapsedMilliseconds);
+            }
+            catch
+            {
+                DiagnosticEvents.Record(DiagnosticOperation, DiagnosticOutcome.Failed, DiagnosticFailure.Unexpected,
+                    clock.ElapsedMilliseconds);
+                throw;
+            }
         }
     }
 

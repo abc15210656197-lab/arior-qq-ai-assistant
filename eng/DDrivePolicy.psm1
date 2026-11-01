@@ -231,6 +231,44 @@ function Assert-DDriveRootAcl {
     }
 }
 
+function Initialize-DDriveManagedAclPolicy {
+    [CmdletBinding()]
+    param()
+
+    $scannerType = 'QqAiAssistant.Build.ManagedAclScanner' -as [type]
+    $policyType = 'QqAiAssistant.SecurityPolicy.ManagedChildAclInspector' -as [type]
+    if ($scannerType -and $policyType) { return }
+    if ($scannerType -or $policyType) {
+        throw 'Only part of the managed ACL policy is loaded; start a fresh PowerShell process.'
+    }
+    $runtimeRoot = 'D:\QQ-AI-Assistant'
+    Assert-DDriveRootAcl -Path $runtimeRoot
+    $scannerSource = Join-Path $PSScriptRoot 'ManagedAclScanner.cs'
+    $policySource = Join-Path (Split-Path $PSScriptRoot -Parent) 'shared\ManagedChildAclPolicy.cs'
+    foreach ($source in @($scannerSource, $policySource)) {
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw "Managed ACL policy source is missing: $source"
+        }
+    }
+    $scannerTemp = Join-Path $runtimeRoot 'Temp\acl-scanner'
+    Assert-DDrivePathChain -Root $runtimeRoot -Candidate $scannerTemp
+    New-Item -ItemType Directory -Path $scannerTemp -Force | Out-Null
+    # Before compiling the shared policy, this exact bootstrap directory must
+    # pass the old, strictly three-inherited-trustee check. No browser exceptions.
+    Assert-DDriveManagedChildAcl -Root $runtimeRoot -Path $scannerTemp -BootstrapCanonical
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    try {
+        $env:TEMP = $scannerTemp
+        $env:TMP = $scannerTemp
+        Add-Type -Path @($policySource, $scannerSource)
+    }
+    finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
 function Assert-DDriveManagedChildAcl {
     [CmdletBinding()]
     param(
@@ -238,7 +276,9 @@ function Assert-DDriveManagedChildAcl {
         [string]$Root,
 
         [Parameter(Mandatory)]
-        [string]$Path
+        [string]$Path,
+
+        [switch]$BootstrapCanonical
     )
 
     Assert-DDrivePathChain -Root $Root -Candidate $Path
@@ -263,6 +303,16 @@ function Assert-DDriveManagedChildAcl {
         [System.Security.Principal.SecurityIdentifier])
     if ($ownerSid.Value -cne $approvedSids[0].Value) {
         throw "Managed child owner must be the current Windows user: $fullPath"
+    }
+
+    if (-not $BootstrapCanonical) {
+        Initialize-DDriveManagedAclPolicy
+        $inspector = [QqAiAssistant.SecurityPolicy.ManagedChildAclInspector]::new($approvedSids[0])
+        $decision = $inspector.Inspect($fullPath, [bool]$item.PSIsContainer, $acl)
+        if (-not $decision.IsAcceptable) {
+            throw "Managed child contains a non-canonical access rule: $fullPath"
+        }
+        return
     }
 
     $approvedSidValues = [System.Collections.Generic.HashSet[string]]::new(
@@ -319,33 +369,11 @@ function Assert-DDriveManagedTreeAcl {
     Assert-DDriveRootAcl -Path $Root
     Assert-DDriveTreeHasNoReparse -Root $Root -Tree $Root
 
-    $scannerSource = Join-Path $PSScriptRoot 'ManagedAclScanner.cs'
-    if (-not (Test-Path -LiteralPath $scannerSource)) {
-        throw "Managed ACL scanner source is missing: $scannerSource"
-    }
-
-    $scannerTemp = Join-Path $Root 'Temp\acl-scanner'
-    Assert-DDrivePathChain -Root $Root -Candidate $scannerTemp
-    New-Item -ItemType Directory -Path $scannerTemp -Force | Out-Null
-    Assert-DDriveManagedChildAcl -Root $Root -Path $scannerTemp
-    $savedTemp = $env:TEMP
-    $savedTmp = $env:TMP
-    try {
-        $env:TEMP = $scannerTemp
-        $env:TMP = $scannerTemp
-        if (-not ('QqAiAssistant.Build.ManagedAclScanner' -as [type])) {
-            Add-Type -Path $scannerSource
-        }
-
-        $violation = [QqAiAssistant.Build.ManagedAclScanner]::FindFirstViolation(
-            [IO.Path]::GetFullPath($Root))
-        if (-not [string]::IsNullOrWhiteSpace($violation)) {
-            throw "Managed tree ACL validation failed: $violation"
-        }
-    }
-    finally {
-        $env:TEMP = $savedTemp
-        $env:TMP = $savedTmp
+    Initialize-DDriveManagedAclPolicy
+    $violation = [QqAiAssistant.Build.ManagedAclScanner]::FindFirstViolation(
+        [IO.Path]::GetFullPath($Root))
+    if (-not [string]::IsNullOrWhiteSpace($violation)) {
+        throw "Managed tree ACL validation failed: $violation"
     }
 }
 

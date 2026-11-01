@@ -1,0 +1,391 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.ViewModels;
+
+public sealed record ApplicationNotice(string Time, string Text);
+
+public sealed partial class MainWindowViewModel
+{
+    private bool _settingsVisible;
+    private int _settingsPageIndex;
+    private bool _autoReceiveEnabled = true;
+    private bool _syncBeforeAsk = true;
+    private Action<bool>? _saveAutoReceive;
+    private Stopwatch? _aiStopwatch;
+    private AiTokenUsage? _answerTokenUsage;
+    private int _answerModelRequests;
+    private int _answerUsageRequests;
+    private CancellationTokenSource? _receptionCancellation;
+    private CancellationTokenSource? _restoreReceptionCancellation;
+    private long _receptionVersion;
+    private DesktopReceptionHealth _receptionHealth = new(ReceptionHealthState.Idle);
+    private string _receptionNoticeText = string.Empty;
+    private string _workspaceNoticeMessage = string.Empty;
+    private bool _workspaceNoticeIsError;
+    private bool _startupOfflineSelected;
+    public ObservableCollection<ApplicationNotice> ApplicationNotices { get; } = [];
+    public RelayCommand OpenSettingsCommand { get; private set; } = null!;
+    public RelayCommand CloseSettingsCommand { get; private set; } = null!;
+    public RelayCommand PauseHistoryCommand { get; private set; } = null!;
+    public RelayCommand DismissWorkspaceNoticeCommand { get; private set; } = null!;
+    public RelayCommand OpenModelSettingsFromNoticeCommand { get; private set; } = null!;
+    public bool IsSettingsVisible
+    {
+        get => _settingsVisible;
+        set
+        {
+            if (!SetProperty(ref _settingsVisible, value)) return;
+            if (value) IsHistoryVisible = false;
+            OnPropertyChanged(nameof(IsWorkspaceVisible));
+        }
+    }
+    public bool IsWorkspaceVisible => !IsSettingsVisible && !IsHistoryVisible;
+    public string WorkspaceNoticeMessage
+    {
+        get => _workspaceNoticeMessage;
+        private set
+        {
+            if (!SetProperty(ref _workspaceNoticeMessage, value)) return;
+            OnPropertyChanged(nameof(HasWorkspaceNotice));
+            OnPropertyChanged(nameof(CanConnectFromNotice));
+            OnPropertyChanged(nameof(CanRetrySyncFromNotice));
+            RetrySyncFromNoticeCommand?.NotifyCanExecuteChanged();
+            OnPropertyChanged(nameof(CanConnectModelFromNotice));
+            OnPropertyChanged(nameof(CanOpenModelSettingsFromNotice));
+            OnPropertyChanged(nameof(CanCancelFromNotice));
+        }
+    }
+    public bool WorkspaceNoticeIsError { get => _workspaceNoticeIsError; private set => SetProperty(ref _workspaceNoticeIsError, value); }
+    public bool HasWorkspaceNotice => !string.IsNullOrWhiteSpace(WorkspaceNoticeMessage);
+    public bool CanConnectFromNotice => IsLive && (!_isConnected ||
+        ReceptionHealth.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused) && !_disposed &&
+        (WorkspaceNoticeMessage.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
+         WorkspaceNoticeMessage.Contains("来源", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("补查", StringComparison.Ordinal));
+    public bool CanRetrySyncFromNotice => IsLive && (!_aiBusy || CanContinueWithArchived) && !_disposed && !IsStorageManagementBusy &&
+        (_liveSession is IArchiveRefreshSession || CanContinueWithArchived) &&
+        (WorkspaceNoticeMessage.Contains("同步", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("补查", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("历史", StringComparison.Ordinal));
+    public bool CanConnectModelFromNotice => IsLive && !_disposed &&
+        (WorkspaceNoticeMessage.Contains("模型", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("千问", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("订阅", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("凭据", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("授权", StringComparison.Ordinal));
+    public bool CanOpenModelSettingsFromNotice => CanConnectModelFromNotice;
+    public bool CanCancelFromNotice => CanContinueWithArchived || IsAiBusy;
+    public int SettingsPageIndex { get => _settingsPageIndex; set => SetProperty(ref _settingsPageIndex, Math.Clamp(value, 0, 7)); }
+    public bool SyncBeforeAsk
+    {
+        get => _syncBeforeAsk;
+        set
+        {
+            if (!SetProperty(ref _syncBeforeAsk, value)) return;
+            _automaticArchiveSync?.Cancel();
+            _automaticQueuedScopeKey = null;
+            if (value) ScheduleAutomaticRangeSync();
+        }
+    }
+    public bool AutoReceiveEnabled
+    {
+        get => _autoReceiveEnabled;
+        set
+        {
+            if (!SetProperty(ref _autoReceiveEnabled, value)) return;
+            _receptionVersion++;
+            _receptionCancellation?.Cancel();
+            _restoreReceptionCancellation?.Cancel();
+            try { _saveAutoReceive?.Invoke(value); }
+            catch { AddApplicationNotice("收件开关未能保存；本次选择已生效，请检查 D 盘后重试。"); }
+            if (!value)
+            {
+                SetReceptionHealth(new(ReceptionHealthState.Paused));
+                if (_liveSession is IAutomaticReceptionSession reception) reception.StopAutomaticReception();
+                else _liveSession?.StopCollection();
+                AddApplicationNotice("自动收件已关闭");
+            }
+            else
+            {
+                SetReceptionHealth(new(_isConnected ? ReceptionHealthState.Starting : ReceptionHealthState.Idle));
+                AddApplicationNotice(_isConnected ? "正在开启自动收件" : "自动收件已开启；连接 QQ 后生效");
+                if (_isConnected) ReceptionPreferenceTask = ApplyReceptionPreferenceAsync(_receptionVersion);
+            }
+            RefreshWorkspaceStatus();
+        }
+    }
+    public Task ReceptionPreferenceTask { get; private set; } = Task.CompletedTask;
+    public DesktopReceptionHealth ReceptionHealth => _receptionHealth;
+    public string ReceptionHealthText => !AutoReceiveEnabled ? "自动收件已关闭" : ReceptionHealth.State switch
+    {
+        ReceptionHealthState.Starting => "正在连接收件通道",
+        ReceptionHealthState.Receiving => "收件通道已连接" + (ReceptionHealth.HasPotentialGap ? " · 全局收件历史待核对" : string.Empty),
+        ReceptionHealthState.Reconnecting => $"收件重连中 · {ReceptionHealth.RetryAttempt}/5",
+        ReceptionHealthState.Paused => "收件已暂停 · 请重新连接",
+        ReceptionHealthState.Failed => "收件失败 · 已停止",
+        _ => "等待连接收件通道"
+    };
+    public string ReceptionHealthExplanation => "这是整个 QQ 收件通道的状态。全局待核对标记记录曾有断线、未知会话或无效事件，不表示当前所选群聊和时段仍有缺口。下方彩条只针对所选范围；绿色表示同步中或来源核对请求结束，不保证 QQ 历史完整。";
+    public string AiElapsedText => _aiStopwatch is null ? string.Empty : $"已等待 {_aiStopwatch.Elapsed:mm\\:ss}";
+    private string _loginPreparationStatus = string.Empty;
+    public void ReportLoginPreparation(string message)
+    {
+        if (_disposed) return;
+        _loginPreparationStatus = message;
+        OnPropertyChanged(nameof(WorkspaceStatus));
+    }
+    public string WorkspaceStatus => IsAiBusy ? AiStageLabel + " · " + AiElapsedText :
+        _loginPreparationStatus.Length != 0 ? _loginPreparationStatus :
+        AutoReceiveEnabled && ReceptionHealth.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused
+            ? ReceptionHealthText :
+        HistoryProgress.Phase is DesktopHistoryPhase.Starting or DesktopHistoryPhase.Reading ? $"同步中 · {HistoryProgress.Processed} 条" :
+        ReceptionHealthText;
+    public string AiStageLabel { get; private set; } = "准备中";
+    public string ReferenceTimeLabel => $"{TimeRange.StartLocalText} — {(TimeRange.FollowNow ? "现在" : TimeRange.EndLocalText)}";
+
+    private void InitializeWorkspace()
+    {
+        OpenSettingsCommand = new RelayCommand(() => IsSettingsVisible = true);
+        CloseSettingsCommand = new RelayCommand(() => IsSettingsVisible = false);
+        DismissWorkspaceNoticeCommand = new RelayCommand(() => SetWorkspaceNotice(string.Empty));
+        OpenModelSettingsFromNoticeCommand = new RelayCommand(() =>
+        {
+            SettingsPageIndex = 2;
+            IsSettingsVisible = true;
+        });
+        PauseHistoryCommand = new RelayCommand(() =>
+        {
+            _automaticSyncPaused = true;
+            _automaticArchiveSync?.Cancel();
+            _manualArchiveSync?.Cancel();
+            if (_liveSession is IHistoryCollectionSession history) history.StopHistoryCollection();
+            HistoryProgress = HistoryProgress with { Phase = DesktopHistoryPhase.Paused };
+            AddApplicationNotice("历史补查已暂停，自动收件开关不变");
+        }, () => !_disposed && IsLive);
+        AddApplicationNotice("工作台已就绪");
+    }
+    public void ConfigureReceptionPreference(bool enabled, Action<bool>? save)
+    {
+        _autoReceiveEnabled = enabled;
+        _saveAutoReceive = save;
+        SetReceptionHealth(new(enabled ? ReceptionHealthState.Idle : ReceptionHealthState.Paused));
+        OnPropertyChanged(nameof(AutoReceiveEnabled));
+        RefreshWorkspaceStatus();
+    }
+    private async Task ApplyReceptionPreferenceAsync(long version, CancellationToken operationCancellation = default)
+    {
+        if (_liveSession is not IConversationDesktopSession inbox) return;
+        _receptionCancellation?.Cancel();
+        _receptionCancellation?.Dispose();
+        _receptionCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, operationCancellation);
+        var token = _receptionCancellation.Token;
+        try
+        {
+            if (!AutoReceiveEnabled || version != _receptionVersion) return;
+            SetReceptionHealth(new(ReceptionHealthState.Starting));
+            await inbox.StartAllCollectionAsync(token);
+            // An older start must never stop a newer enabled generation.
+            if (!AutoReceiveEnabled)
+            {
+                if (_liveSession is IAutomaticReceptionSession reception) reception.StopAutomaticReception();
+                else _liveSession.StopCollection();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (version != _receptionVersion || !AutoReceiveEnabled || _disposed) return;
+            SetReceptionHealth(new(ReceptionHealthState.Failed));
+            AddApplicationNotice("自动收件尚未启动；已有本地归档保留。");
+            SetWorkspaceNotice("自动收件尚未启动。请检查 QQ 连接；本次没有确认连接成功，已有本地归档保留。");
+        }
+    }
+    public async Task StartAutomaticReceptionAsync(Func<CancellationToken, Task<bool>> restoreLogin,
+        CancellationToken startupCancellation = default)
+    {
+        if (!AutoReceiveEnabled || _disposed) return;
+        _startupOfflineSelected = false;
+        _restoreReceptionCancellation?.Cancel();
+        _restoreReceptionCancellation?.Dispose();
+        _restoreReceptionCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, startupCancellation);
+        var token = _restoreReceptionCancellation.Token;
+        var version = _receptionVersion;
+        LastLoginRestoreFailure = null;
+        try
+        {
+            SetReceptionHealth(new(ReceptionHealthState.Starting));
+            AddApplicationNotice("正在恢复 QQ 连接");
+            bool restored;
+            try { restored = await restoreLogin(token); }
+            catch (NapCatLoginException exception)
+            {
+                if (version != _receptionVersion || !AutoReceiveEnabled || _disposed) return;
+                LastLoginRestoreFailure = exception.Message;
+                SetReceptionHealth(new(ReceptionHealthState.Paused));
+                AddApplicationNotice("QQ 登录未恢复：" + exception.Message);
+                SetWorkspaceNotice("QQ 登录未恢复：" + exception.Message + " 自动收件尚未启动；已有归档仍可查询。");
+                return;
+            }
+            if (!restored)
+            {
+                if (version != _receptionVersion || !AutoReceiveEnabled || _disposed) return;
+                SetReceptionHealth(new(ReceptionHealthState.Paused));
+                AddApplicationNotice("QQ 需要重新登录");
+                SetWorkspaceNotice("QQ 登录未恢复，自动收件尚未启动。请从当前提示连接 QQ；已有归档仍可查询。");
+                return;
+            }
+            token.ThrowIfCancellationRequested();
+            if (version != _receptionVersion || !AutoReceiveEnabled) return;
+            await ConnectAsync(startInbox: true, loginAlreadyReady: true, operationCancellation: token);
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (version != _receptionVersion || !AutoReceiveEnabled || _disposed) return;
+            SetReceptionHealth(new(ReceptionHealthState.Failed));
+            AddApplicationNotice("QQ 未自动连接");
+            SetWorkspaceNotice("QQ 未自动连接，自动收件尚未启动。请从当前提示连接 QQ；已有归档仍可查询。");
+        }
+    }
+
+    /// <summary>One-session offline choice, never a change to the user's saved reception switch.</summary>
+    public void PauseReceptionForStartupOffline()
+    {
+        if (_disposed) return;
+        _startupOfflineSelected = true;
+        _receptionVersion++;
+        _receptionCancellation?.Cancel();
+        _restoreReceptionCancellation?.Cancel();
+        _automaticSyncPaused = true;
+        _automaticArchiveSync?.Cancel();
+        _manualArchiveSync?.Cancel();
+        if (_liveSession is IAutomaticReceptionSession reception) reception.StopAutomaticReception();
+        else _liveSession?.StopCollection();
+        _isConnected = false;
+        ConnectionStatus = "○ QQ 未连接";
+        SetReceptionHealth(new(ReceptionHealthState.Paused));
+        SetWorkspaceNotice("本次按已有归档进入；QQ 新消息尚未确认同步，自动收件开关偏好未改变。", isError: false);
+        AddApplicationNotice("本次按已有归档进入，未把同步缺口当作完成");
+        RefreshSearchAvailability();
+        RefreshWorkspaceStatus();
+    }
+    public async Task DrainStartupRangeSynchronizationAsync(CancellationToken token)
+    {
+        await AutomaticArchiveSyncTask.WaitAsync(token);
+        await _archiveSyncOperation.WaitAsync(token);
+        _archiveSyncOperation.Release();
+    }
+    public void RefreshWorkspaceStatus()
+    {
+        OnPropertyChanged(nameof(AiElapsedText));
+        OnPropertyChanged(nameof(WorkspaceStatus));
+        OnPropertyChanged(nameof(ReceptionHealthText));
+        OnPropertyChanged(nameof(AiStageLabel));
+        OnPropertyChanged(nameof(ReferenceTimeLabel));
+        OnPropertyChanged(nameof(CanConnectFromNotice));
+        OnPropertyChanged(nameof(CanRetrySyncFromNotice));
+        RetrySyncFromNoticeCommand?.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanCancelFromNotice));
+    }
+
+    // Invoked by the existing dispatched session-status observer. History/catalog
+    // messages do not carry reception health and cannot hide a failed receiver.
+    private void ObserveReceptionHealthStatus(DesktopSessionStatus status)
+    {
+        if (status.ReceptionHealth is not { } health || _disposed || !AutoReceiveEnabled || _startupOfflineSelected) return;
+        var previous = ReceptionHealth;
+        SetReceptionHealth(health);
+        if (previous.State == health.State && previous.HasPotentialGap == health.HasPotentialGap &&
+            previous.RetryAttempt == health.RetryAttempt) return;
+        if (health.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused or ReceptionHealthState.Reconnecting ||
+            health.HasPotentialGap)
+        {
+            _receptionNoticeText = status.Message;
+            SetWorkspaceNotice(_receptionNoticeText, isError: health.State == ReceptionHealthState.Failed);
+            AddApplicationNotice(status.Message);
+        }
+        else if (_receptionNoticeText.Length != 0 && WorkspaceNoticeMessage == _receptionNoticeText)
+        {
+            SetWorkspaceNotice(string.Empty, isError: false);
+            _receptionNoticeText = string.Empty;
+        }
+    }
+
+    private void SetReceptionHealth(DesktopReceptionHealth health)
+    {
+        if (SetProperty(ref _receptionHealth, health, nameof(ReceptionHealth))) RefreshWorkspaceStatus();
+    }
+    private void SetAiStage(string label)
+    {
+        AiStageLabel = label;
+        RefreshWorkspaceStatus();
+    }
+    private void AddApplicationNotice(string text)
+    {
+        if (_disposed) return;
+        if (ApplicationNotices.FirstOrDefault()?.Text == text) return;
+        ApplicationNotices.Insert(0, new(TimeRange.CaptureUtcNow().ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm"), text));
+        while (ApplicationNotices.Count > 6) ApplicationNotices.RemoveAt(ApplicationNotices.Count - 1);
+    }
+
+    private void SetWorkspaceNotice(string message, bool isError = true)
+    {
+        WorkspaceNoticeMessage = message ?? string.Empty;
+        WorkspaceNoticeIsError = isError && !string.IsNullOrWhiteSpace(message);
+    }
+
+    /// <summary>The fixed reason of the latest failed silent QQ restore, shown on the splash prompt.</summary>
+    public string? LastLoginRestoreFailure { get; private set; }
+
+    // The splash animation is cosmetic: its failure never replaces a banner that
+    // reports sync gaps, missing configuration or an offline choice.
+    public void ReportStartupAnimationFailure(string message)
+    {
+        if (string.IsNullOrWhiteSpace(WorkspaceNoticeMessage)) SetWorkspaceNotice(message, isError: false);
+        else AddApplicationNotice(message);
+    }
+
+    /// <summary>Limitations of a finished startup check stay in the notice list after the banner is closed.</summary>
+    public void ReportStartupSyncLimitations(string message)
+    {
+        SetWorkspaceNotice(message, isError: false);
+        AddApplicationNotice(message);
+    }
+
+    public bool ContinueStartupWithLiveReception(string gapNotice)
+    {
+        if (!AutoReceiveEnabled || ReceptionHealth.State != ReceptionHealthState.Receiving || !_isConnected) return false;
+        _startupOfflineSelected = false;
+        // The startup prompt already disclosed this gap and the user chose to
+        // continue. Acknowledge that exact notice only, not a newer unrelated error.
+        if (WorkspaceNoticeMessage == _receptionNoticeText || WorkspaceNoticeMessage == gapNotice ||
+            (_historyFailureNoticeText.Length != 0 && WorkspaceNoticeMessage == _historyFailureNoticeText))
+        {
+            SetWorkspaceNotice(string.Empty, isError: false);
+            _receptionNoticeText = string.Empty;
+        }
+        _historyFailureNoticeText = string.Empty;
+        AddApplicationNotice("实时收件继续；历史缺口仍保留，可在时间状态条或设置中重试。" +
+            (string.IsNullOrWhiteSpace(gapNotice) ? string.Empty : "\n" + gapNotice.Trim()));
+        return true;
+    }
+
+    public void ReportUnexpectedUiFailure(Exception? exception = null)
+    {
+        if (_disposed) return;
+        var question = IsAiBusy ? AiPendingQuestion : ChatTurns.LastOrDefault()?.Question;
+        if (_aiBusy)
+        {
+            _aiOperation?.Cancel();
+            AiStreamingText = string.Empty;
+            AiRuntimeStatus = "回答显示时发生意外错误；未展示不完整结果，问题草稿可恢复。";
+            AiEvidenceNotice = "本次回答未能完整显示，请恢复问题后重试。";
+        }
+        if (!string.IsNullOrWhiteSpace(question)) PreserveAiDraft(question);
+        var errorType = exception?.GetType().Name;
+        SetWorkspaceNotice($"界面处理时发生意外错误{(string.IsNullOrWhiteSpace(errorType) ? string.Empty : $"（{errorType}）")}。现有归档仍保留；如果刚才在提问，问题草稿可恢复后重试。");
+    }
+}

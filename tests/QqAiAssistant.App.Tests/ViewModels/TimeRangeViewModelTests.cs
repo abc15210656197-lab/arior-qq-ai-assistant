@@ -4,6 +4,29 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 
 public sealed class TimeRangeViewModelTests
 {
+    [Fact]
+    public void Timeline_interaction_is_idempotent_and_does_not_change_dates_or_following()
+    {
+        var start = DateTimeOffset.Parse("2026-10-20T00:00:00Z");
+        var range = new TimeRangeViewModel(start, start.AddDays(2), TimeZoneInfo.Utc);
+        var changes = new List<string?>();
+        var rangeChanges = 0;
+        range.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+        range.RangeChanged += (_, _) => rangeChanges++;
+        range.BeginTimelineInteraction();
+        range.BeginTimelineInteraction();
+        Assert.True(range.IsTimelineInteracting);
+        Assert.Equal(start, range.StartUtcInclusive);
+        Assert.Equal(0, rangeChanges);
+        range.StartLocalInclusive = start.AddMinutes(1);
+        Assert.Equal(1, rangeChanges);
+        range.EndTimelineInteraction();
+        range.EndTimelineInteraction();
+        Assert.False(range.IsTimelineInteracting);
+        Assert.False(range.FollowNow);
+        Assert.Equal(2, changes.Count(name => name == nameof(TimeRangeViewModel.IsTimelineInteracting)));
+    }
+
     private static readonly TimeZoneInfo UtcPlusEight =
         TimeZoneInfo.CreateCustomTimeZone(
             "qq-ai-test-utc-plus-eight",
@@ -108,6 +131,84 @@ public sealed class TimeRangeViewModelTests
             DateTimeOffset.Parse("2026-08-20T03:00:00Z"));
 
         Assert.Equal(1, eventCount);
+    }
+
+    [Fact]
+    public void TimelineInteractionStateIsObservableAndIdempotent()
+    {
+        var range = CalendarRange("2026-08-24T03:00:00Z");
+        var propertyChanges = new List<string?>();
+        range.PropertyChanged += (_, args) => propertyChanges.Add(args.PropertyName);
+
+        Assert.False(range.IsTimelineInteracting);
+        range.EndTimelineInteraction();
+        Assert.Empty(propertyChanges);
+
+        range.BeginTimelineInteraction();
+        Assert.True(range.IsTimelineInteracting);
+        range.BeginTimelineInteraction();
+        Assert.Equal(new[] { nameof(TimeRangeViewModel.IsTimelineInteracting) }, propertyChanges);
+
+        range.EndTimelineInteraction();
+        Assert.False(range.IsTimelineInteracting);
+        range.EndTimelineInteraction();
+        Assert.Equal(
+            new[]
+            {
+                nameof(TimeRangeViewModel.IsTimelineInteracting),
+                nameof(TimeRangeViewModel.IsTimelineInteracting)
+            },
+            propertyChanges);
+    }
+
+    [Fact]
+    public void TimelineInteractionDoesNotChangeRangeOrFollowingNow()
+    {
+        var range = CalendarRange("2026-08-24T03:00:00Z");
+        range.FollowNow = true;
+        range.TodayCommand.Execute(null);
+        var originalStart = range.StartUtcInclusive;
+        var originalEnd = range.EndUtcExclusive;
+        var originalStartText = range.StartLocalText;
+        var originalEndText = range.EndLocalText;
+        var originalPreset = range.SelectedPreset;
+        var originalHint = range.PresetHint;
+        var rangeChanges = 0;
+        range.RangeChanged += (_, _) => rangeChanges++;
+
+        range.BeginTimelineInteraction();
+        range.EndTimelineInteraction();
+
+        Assert.Equal(originalStart, range.StartUtcInclusive);
+        Assert.Equal(originalEnd, range.EndUtcExclusive);
+        Assert.Equal(originalStartText, range.StartLocalText);
+        Assert.Equal(originalEndText, range.EndLocalText);
+        Assert.Equal(originalPreset, range.SelectedPreset);
+        Assert.Equal(originalHint, range.PresetHint);
+        Assert.True(range.FollowNow);
+        Assert.Equal(0, rangeChanges);
+    }
+
+    [Fact]
+    public void DateChangesStillRaiseRangeEventsDuringTimelineInteraction()
+    {
+        var range = CalendarRange("2026-08-24T03:00:00Z");
+        range.TodayCommand.Execute(null);
+        var rangeChanges = 0;
+        range.RangeChanged += (_, _) => rangeChanges++;
+        range.BeginTimelineInteraction();
+
+        range.StartSliderValue += 60;
+        range.EndSliderValue -= 60;
+
+        Assert.True(range.IsTimelineInteracting);
+        Assert.Equal(2, rangeChanges);
+        Assert.Equal("2026-08-24 01:00", range.StartLocalText);
+        Assert.Equal("2026-08-24 23:00", range.EndLocalText);
+        Assert.True(range.IsValid);
+
+        range.EndTimelineInteraction();
+        Assert.Equal(2, rangeChanges);
     }
 
     [Fact]

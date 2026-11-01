@@ -23,7 +23,7 @@ public sealed record StoragePressureDecision(
 public static class StoragePressurePolicy
 {
     public const long OneGiB = 1024L * 1024L * 1024L;
-    public const long InstallationMinimumBytes = 15L * OneGiB;
+    public const long InstallationMinimumBytes = 5L * OneGiB;
     public const long OptionalWriteFloorBytes = 5L * OneGiB;
     public const long ReadOnlyFloorBytes = 2L * OneGiB;
 

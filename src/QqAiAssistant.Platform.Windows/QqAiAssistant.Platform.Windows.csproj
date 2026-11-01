@@ -7,9 +7,12 @@
 
   <ItemGroup>
     <PackageReference Include="System.Management" />
+    <Compile Include="..\..\shared\ManagedChildAclPolicy.cs" Link="Security\ManagedChildAclPolicy.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\QqAiAssistant.Core\QqAiAssistant.Core.csproj" />
+    <ProjectReference Include="..\QqAiAssistant.Contracts\QqAiAssistant.Contracts.csproj" />
+    <ProjectReference Include="..\QqAiAssistant.Search\QqAiAssistant.Search.csproj" />
   </ItemGroup>
 </Project>

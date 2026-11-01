@@ -38,6 +38,16 @@ public sealed record MessageIdentity
 
     public MessageIdentityKind Kind { get; }
 
+    public static MessageIdentity Restore(
+        string messageId, string correlationKey, string groupId, MessageIdentityKind kind)
+    {
+        if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+        var messagePrefix = kind == MessageIdentityKind.StableNative ? "msg_native_" : "msg_ambiguous_";
+        if (!messageId.StartsWith(messagePrefix, StringComparison.Ordinal))
+            throw new ArgumentException("Stored message identity has an invalid kind prefix.", nameof(messageId));
+        return new MessageIdentity(messageId, correlationKey, groupId, kind);
+    }
+
     public static MessageIdentity CreateStableNative(
         string groupId,
         string nativeMessageId)

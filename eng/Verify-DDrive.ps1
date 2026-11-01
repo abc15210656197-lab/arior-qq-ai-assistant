@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [UInt64]$MinimumFreeBytes = 15GB,
+    [UInt64]$MinimumFreeBytes = 5GB,
     [switch]$AsJson
 )
 

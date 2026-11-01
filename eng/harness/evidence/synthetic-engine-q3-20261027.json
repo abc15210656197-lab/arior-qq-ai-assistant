@@ -1,0 +1,70 @@
+{
+  "version": "1.19.4-qqai.3",
+  "sha256": "025FC4738DF3A40AF62E344247E375F595B9F9814D51AC8850F3F5F99DA057FE",
+  "checks": [
+    {
+      "check": "start",
+      "port": 4096,
+      "run": "first"
+    },
+    {
+      "check": "session-and-stream",
+      "deltas": 2
+    },
+    {
+      "check": "native-image-without-second-normalization"
+    },
+    {
+      "check": "mcp-tool",
+      "calls": 1
+    },
+    {
+      "check": "oversized-tool-rejected-without-disk"
+    },
+    {
+      "check": "manual-history-compaction",
+      "admissionCallsModel": false,
+      "unknownOriginRejected": true,
+      "immutableOrigin": true
+    },
+    {
+      "check": "compaction",
+      "calls": 2,
+      "immutableOrigin": true
+    },
+    {
+      "check": "abort",
+      "upstreamCancelled": true
+    },
+    {
+      "check": "start",
+      "port": 4096,
+      "run": "restored"
+    },
+    {
+      "check": "checkpoint-restore-and-no-plaintext",
+      "bytes": "385024",
+      "files": [],
+      "sessionRestored": true
+    },
+    {
+      "success": true,
+      "executable": "D:\\QQAI-HarnessBuild\\artifacts\\qqai.3\\qqai-opencode.exe",
+      "testRoot": "D:\\QQ-AI-Assistant\\Temp\\harness-synthetic-1793096358995",
+      "requests": 13,
+      "eventTypes": [
+        "server.connected",
+        "session.created",
+        "session.updated",
+        "message.updated",
+        "message.part.updated",
+        "session.status",
+        "session.diff",
+        "message.part.delta",
+        "session.idle",
+        "session.compacted",
+        "session.error"
+      ]
+    }
+  ]
+}

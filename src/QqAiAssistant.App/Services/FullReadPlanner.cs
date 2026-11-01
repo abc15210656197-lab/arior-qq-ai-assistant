@@ -1,0 +1,312 @@
+using System.Collections.ObjectModel;
+using System.Text;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Search.Authorization;
+using QqAiAssistant.Search.Catalog;
+using QqAiAssistant.Search.Query;
+
+namespace QqAiAssistant.App.Services;
+
+public sealed record FullReadBatch(int Index, IReadOnlyList<AiEvidence> Evidence, int MessageCount);
+
+public sealed class FullReadPlan
+{
+    private readonly ActiveQueryScopeManager _scopeManager;
+
+    internal FullReadPlan(ActiveQueryScopeManager scopeManager, Guid generation, string question,
+        int messageCount, int textMessageCount, IReadOnlyList<FullReadBatch> batches,
+        IReadOnlyDictionary<string, AiEvidence> sources, string notice,
+        IReadOnlyList<AiConversationTurn>? conversationTurns = null, int attachmentUnitCount = 0)
+    {
+        _scopeManager = scopeManager;
+        ScopeGeneration = generation;
+        Question = question;
+        MessageCount = messageCount;
+        TextMessageCount = textMessageCount;
+        AttachmentUnitCount = attachmentUnitCount;
+        Batches = batches;
+        Sources = sources;
+        Notice = notice;
+        ConversationTurns = conversationTurns ?? [];
+    }
+
+    public Guid ScopeGeneration { get; }
+    public string Question { get; }
+    public int MessageCount { get; }
+    public int TextMessageCount { get; }
+    public int AttachmentUnitCount { get; }
+    public int EvidenceUnitCount => MessageCount + AttachmentUnitCount;
+    public IReadOnlyList<FullReadBatch> Batches { get; }
+    public IReadOnlyDictionary<string, AiEvidence> Sources { get; }
+    public string Notice { get; }
+    public IReadOnlyList<AiConversationTurn> ConversationTurns { get; }
+    public void EnsureScopeStillActive() => _scopeManager.GetActive(ScopeGeneration);
+}
+
+/// <summary>Reads every authorized archived message and packs every visible character without keyword sampling.</summary>
+public sealed class FullReadPlanner
+{
+    public const int InstructionReserveBytes = 16_000;
+    public const int MaximumFullReadMessages = 100_000;
+    public const long MaximumFullReadTextBytes = 64L * 1024 * 1024;
+    private readonly ActiveQueryScopeManager _scopeManager;
+    private readonly IMessageQueryStore _store;
+    private readonly string _recipient;
+    private readonly bool _stableMaterialPacking;
+    public const int StableMaterialFramingReserveBytes = 64 * 1024;
+
+    public FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
+        int inputByteBudget = 760_000, string recipient = "OpenAI", bool stableMaterialPacking = false)
+    {
+        _scopeManager = scopeManager ?? throw new ArgumentNullException(nameof(scopeManager));
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        if (inputByteBudget <= InstructionReserveBytes || inputByteBudget > LocalAiRequestSizer.MaximumInputUtf8Bytes)
+            throw new ArgumentOutOfRangeException(nameof(inputByteBudget));
+        InputByteBudget = inputByteBudget;
+        if (stableMaterialPacking && inputByteBudget <= StableMaterialFramingReserveBytes + InstructionReserveBytes + 1024)
+            throw new ArgumentOutOfRangeException(nameof(inputByteBudget));
+        _stableMaterialPacking = stableMaterialPacking;
+        _recipient = recipient is "OpenAI" or "阿里云千问" ? recipient : throw new ArgumentException("Unknown data recipient.", nameof(recipient));
+    }
+
+    public int InputByteBudget { get; }
+
+    // Pure operation counts only. Internal synthetic-test seam; never receives content or identities.
+    internal Action<long, long>? ObserveWorkForTests { get; set; }
+
+    public FullReadPlanner ForProvider(int inputByteBudget, string recipient, bool stableMaterialPacking = false) =>
+        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking);
+
+    public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
+        IReadOnlyList<AiConversationTurn>? conversationTurns = null,
+        IReadOnlyList<AiEvidence>? attachmentEvidence = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(question);
+        if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
+            throw new ArgumentException("问题最多2000个字符。", nameof(question));
+        Check(generation, token);
+        var attachments = CaptureAttachmentEvidence(attachmentEvidence);
+        var scope = _scopeManager.GetActive(generation).Scope;
+        IReadOnlyList<CanonicalMessage> candidates;
+        try
+        {
+            candidates = _store is IFullScopeMessageQueryStore full
+                ? full.ReadFullScope(scope, token)
+                : _store.SnapshotMessages(scope);
+        }
+        catch (FullScopeReadLimitException)
+        {
+            Check(generation, token);
+            throw ResourceLimit();
+        }
+        Check(generation, token);
+        var unique = new Dictionary<string, CanonicalMessage>(StringComparer.Ordinal);
+        long bytes = 0;
+        foreach (var message in candidates)
+        {
+            Check(generation, token);
+            if (!scope.Contains(message.GroupId, message.ServerTimestampUtc)) continue;
+            if (!unique.TryGetValue(message.MessageId, out var previous) ||
+                message.LastObservedAtUtc > previous.LastObservedAtUtc)
+            {
+                if (previous is not null) bytes -= Encoding.UTF8.GetByteCount(previous.VisibleText);
+                bytes += Encoding.UTF8.GetByteCount(message.VisibleText);
+                unique[message.MessageId] = message;
+            }
+            if (unique.Count > MaximumFullReadMessages || bytes > MaximumFullReadTextBytes)
+                throw ResourceLimit();
+        }
+
+        foreach (var attachment in attachments)
+        {
+            Check(generation, token);
+            bytes += Encoding.UTF8.GetByteCount(attachment.Text) + Encoding.UTF8.GetByteCount(attachment.SourceLabel!);
+            if (unique.ContainsKey(attachment.MessageId)) throw InvalidAttachment();
+            if ((long)unique.Count + attachments.Length > MaximumFullReadMessages || bytes > MaximumFullReadTextBytes)
+                throw ResourceLimit();
+        }
+
+        Check(generation, token);
+        var unavailableSourceIds = _store is IMessageContentAvailabilityStore availability
+            ? availability.GetMessagesWithUnavailableSourceContent(scope, token)
+            : new HashSet<string>(StringComparer.Ordinal);
+        Check(generation, token);
+        var unavailableCount = unique.Keys.Count(unavailableSourceIds.Contains);
+        var sources = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
+        var batches = new List<FullReadBatch>();
+        var current = new List<AiEvidence>();
+        var currentIds = new HashSet<string>(StringComparer.Ordinal);
+        long membershipProbes = 0;
+        long sizingOperations = 0;
+        var textCount = 0;
+        var trimmedQuestion = question.Trim();
+        // Plan with the exact retained dialogue framing. A small evidence reserve
+        // prevents optional history from consuming the entire original-text budget.
+        var contextRequest = LocalAiRequestSizer.FitConversationTurns(
+            new AiRequest(LocalAiDefaults.PreferredModelId, trimmedQuestion, [])
+                { ConversationTurns = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns) },
+            Math.Max(0, InputByteBudget - InstructionReserveBytes - 1024));
+        var retainedContext = contextRequest.ConversationTurns;
+        var emptySize = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(
+            contextRequest);
+        // Stable evidence boundaries let repeated questions share the same material
+        // prefix. The reserve contains the optional dialogue and bounded question;
+        // actual larger framing still wins rather than dropping any evidence.
+        if (_stableMaterialPacking) emptySize = Math.Max(emptySize, StableMaterialFramingReserveBytes);
+        var currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
+        var packing = new CompactEvidenceTransport.PackingSizer();
+        foreach (var message in unique.Values.OrderBy(value => value.ServerTimestampUtc)
+                     .ThenBy(value => value.MessageId, StringComparer.Ordinal))
+        {
+            Check(generation, token);
+            var text = message.VisibleText;
+            if (message.Elements.Any(element => element.Kind is MessageElementKind.Text or MessageElementKind.Link
+                    or MessageElementKind.Mention or MessageElementKind.ReplyReference)) textCount++;
+            var citation = new MessageSearchHit(message.MessageId, message.GroupId, message.GroupDisplayName,
+                message.SenderDisplayName, message.ServerTimestampUtc, text).Citation;
+            if (unavailableSourceIds.Contains(message.MessageId))
+                citation = citation[..^(message.MessageId.Length + 1)] +
+                    "【历史留存；曾遇来源内容缺失或冲突，当前内容不确定】 | " + message.MessageId + "]";
+            var original = new AiEvidence(message.MessageId, text, citation, AiSourceMetadataFactory.Create(message));
+            sources.Add(message.MessageId, original);
+            AddOriginal(original);
+        }
+        foreach (var attachment in attachments)
+        {
+            Check(generation, token);
+            sources.Add(attachment.MessageId, attachment);
+            AddOriginal(attachment);
+        }
+        Flush();
+        ObserveWorkForTests?.Invoke(membershipProbes, sizingOperations);
+        Check(generation, token);
+        var notice = $"全量模式：所选会话和时间内共{unique.Count}条去重本机归档消息，含可读文字{textCount}条；" +
+            (attachments.Length > 0 ? $"另含{attachments.Length}个本次选定的用户附件文字单元；" : "") +
+            $"完整可见文本分{batches.Count}批处理，不按关键词筛选、不抽样、不截断。" +
+            (textCount < unique.Count ? attachments.Length == 0
+                ? $"其中{unique.Count - textCount}条仅含非文本/附件占位信息，附件正文未解析。"
+                : $"其中{unique.Count - textCount}条QQ消息仅含非文本/附件占位；这些消息中的原始附件正文未随QQ记录自动解析。" : "") +
+            (unavailableCount > 0 ? $"其中{unavailableCount}条使用较早历史留存：后来来源未返回可用内容，最新状态未知，不能据此认定未撤回或仍有效。" : "") +
+            $"范围内全部已归档可见文本将发送至{_recipient}；这不代表完整QQ历史，未收录的历史和未解析附件/网页不可见。" +
+            (attachments.Length > 0 ? "本次选定的附件文字单元也将发送至同一服务；这不表示已解析其他附件、图片或网页。" : "") +
+            "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
+        return new FullReadPlan(_scopeManager, generation, trimmedQuestion, unique.Count, textCount,
+            batches.AsReadOnly(), new ReadOnlyDictionary<string, AiEvidence>(sources), notice, retainedContext,
+            attachments.Length);
+
+        void AddOriginal(AiEvidence original)
+        {
+            var text = original.Text;
+            var offset = 0;
+            while (offset < text.Length)
+            {
+                Check(generation, token);
+                // Fragments from one evidence unit must not share a request: its original ID remains stable.
+                membershipProbes++;
+                if (currentIds.Contains(original.MessageId)) Flush();
+                var remaining = original with { Text = text[offset..] };
+                var entryBytes = EntrySize(remaining);
+                if (FitsNextSize(entryBytes))
+                {
+                    currentSize += entryBytes + (current.Count == 0 ? 0 : 1);
+                    current.Add(remaining);
+                    packing.Accept(remaining);
+                    currentIds.Add(remaining.MessageId);
+                    offset = text.Length;
+                    continue;
+                }
+                if (current.Count != 0) { Flush(); continue; }
+                var length = MaximumPrefixLength(remaining);
+                if (length == 0)
+                    throw new LocalAiException("full_read_budget_too_small",
+                        "本次全量读取预算不足以容纳单条消息的元数据和一个字符；没有抽样或上传部分消息，请缩短问题或明确缩小时间范围。");
+                current.Add(remaining with { Text = remaining.Text[..length] });
+                currentIds.Add(remaining.MessageId);
+                offset += length;
+                Flush();
+            }
+        }
+
+        int EntrySize(AiEvidence evidence)
+        {
+            sizingOperations++;
+            return packing.Measure(evidence);
+        }
+
+        bool FitsNextSize(int entryBytes) => currentSize + entryBytes +
+            (current.Count == 0 ? 0 : 1) <= InputByteBudget - InstructionReserveBytes;
+
+        bool FitsNext(AiEvidence evidence) => FitsNextSize(EntrySize(evidence));
+
+        int MaximumPrefixLength(AiEvidence evidence)
+        {
+            var low = 0;
+            var high = evidence.Text.Length;
+            while (low < high)
+            {
+                Check(generation, token);
+                var candidate = low + (high - low + 1) / 2;
+                var length = candidate;
+                if (length < evidence.Text.Length && char.IsHighSurrogate(evidence.Text[length - 1]) &&
+                    char.IsLowSurrogate(evidence.Text[length])) length--;
+                if (FitsNext(evidence with { Text = evidence.Text[..length] })) low = candidate;
+                else high = candidate - 1;
+            }
+            if (low < evidence.Text.Length && low > 0 && char.IsHighSurrogate(evidence.Text[low - 1]) &&
+                char.IsLowSurrogate(evidence.Text[low])) low--;
+            return low;
+        }
+
+        void Flush()
+        {
+            if (current.Count == 0) return;
+            batches.Add(new FullReadBatch(batches.Count + 1, current.AsReadOnly(), current.Count));
+            current = [];
+            currentIds.Clear();
+            currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
+            packing = new CompactEvidenceTransport.PackingSizer();
+        }
+    }
+
+    internal static AiEvidence[] CaptureAttachmentEvidence(IReadOnlyList<AiEvidence>? evidence)
+    {
+        if (evidence is null || evidence.Count == 0) return [];
+        if (evidence.Count > MaximumFullReadMessages) throw ResourceLimit();
+        var captured = evidence.ToArray();
+        if (captured.Length > MaximumFullReadMessages) throw ResourceLimit();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        long bytes = 0;
+        foreach (var item in captured)
+        {
+            if (item is null || !IsAttachmentId(item.MessageId) || !ids.Add(item.MessageId) ||
+                string.IsNullOrWhiteSpace(item.Text) || item.Text.Contains('\0') ||
+                string.IsNullOrWhiteSpace(item.SourceLabel) || item.SourceLabel.Length > 1024 ||
+                item.SourceLabel.Any(char.IsControl)) throw InvalidAttachment();
+            bytes += Encoding.UTF8.GetByteCount(item.Text) + Encoding.UTF8.GetByteCount(item.SourceLabel);
+            if (bytes > MaximumFullReadTextBytes) throw ResourceLimit();
+        }
+        return captured;
+    }
+
+    private static bool IsAttachmentId(string? id)
+    {
+        const string prefix = "attachment_";
+        if (id is null || id.Length is < 77 or > 160 || !id.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        if (id[prefix.Length..(prefix.Length + 64)].Any(character => !char.IsAsciiHexDigit(character)) ||
+            id[prefix.Length + 64] != '_') return false;
+        return id[(prefix.Length + 65)..].All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
+    }
+
+    private static LocalAiException InvalidAttachment() => new("full_read_invalid_attachment",
+        "附件文字材料未通过标识、内容或来源校验；未上传该次材料，请重新选择附件。");
+
+    private void Check(Guid generation, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        _scopeManager.GetActive(generation);
+    }
+
+    private static LocalAiException ResourceLimit() => new("full_read_resource_limit",
+        "所选范围超过本机全量读取保护上限（10万条或64 MiB）；请明确缩小时间范围，没有抽样或上传部分消息。");
+}

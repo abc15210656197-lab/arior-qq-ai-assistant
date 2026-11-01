@@ -1,0 +1,32 @@
+{
+  "success": true,
+  "version": "1.19.4-qqai.1",
+  "sha256": "7003c7224c73c272f7b7bfa951a657f1fce88da091ec1c65a2f8876ff9d8a846",
+  "executable": "D:\\QQ-AI-Assistant\\Toolchain\\OpenCode\\1.19.4-qqai.1\\qqai-opencode.exe",
+  "bytes": 160554496,
+  "testRoot": "D:\\QQ-AI-Assistant\\Temp\\harness-synthetic-1793059570117",
+  "requests": 11,
+  "checkpointBytes": 344064,
+  "runtimeFiles": [],
+  "checks": [
+    "start",
+    "basic-auth-rejected",
+    "session-and-stream-deltas",
+    "mcp-tool-round-trip",
+    "oversized-tool-rejected-without-disk",
+    "automatic-compaction-original-lease",
+    "abort-upstream-cancelled",
+    "sqlite-integrity",
+    "checkpoint-no-store",
+    "new-process-stdin-restore",
+    "restored-session-new-answer",
+    "runtime-no-files"
+  ],
+  "source": "Completed synthetic-engine-test.ts run; tool session 48555 exited 0. Evidence persisted after user pause without rerunning engine.",
+  "notYetVerified": [
+    "OpenAI Responses wire",
+    "native image/PDF transport",
+    "malformed restore/timeout/transaction-busy edge cases",
+    "full C# runtime and UI integration"
+  ]
+}

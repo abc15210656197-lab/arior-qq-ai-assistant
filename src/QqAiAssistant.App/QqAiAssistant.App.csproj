@@ -6,15 +6,27 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
+    <!-- Real-source acceptance is still outstanding; neither configuration is a production release. -->
     <IsPublishable>false</IsPublishable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Brand\nju-app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" />
+    <PackageReference Include="PdfPig" />
     <ProjectReference Include="..\QqAiAssistant.Platform.Windows\QqAiAssistant.Platform.Windows.csproj" />
     <ProjectReference Include="..\QqAiAssistant.Search\QqAiAssistant.Search.csproj" />
     <ProjectReference Include="..\QqAiAssistant.Sources.Import\QqAiAssistant.Sources.Import.csproj" />
+    <ProjectReference Include="..\QqAiAssistant.OneBotGateway\QqAiAssistant.OneBotGateway.csproj" />
+    <ProjectReference Include="..\QqAiAssistant.Mcp\QqAiAssistant.Mcp.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\third_party\opencode\LICENSE" Link="ThirdParty\OpenCode-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\third_party\PdfPig-LICENSE.txt" Link="ThirdParty\PdfPig-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\qqai-opencode.exe" Link="ThirdParty\Harness\qqai-opencode.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\qqai-opencode.exe')" />
+    <Content Include="D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\engine-manifest.json" Link="ThirdParty\Harness\engine-manifest.json" CopyToOutputDirectory="PreserveNewest" Condition="Exists('D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\engine-manifest.json')" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
@@ -29,6 +41,10 @@
   <ItemGroup>
     <Resource Include="Assets\Brand\nju-emblem.png" />
     <Resource Include="Assets\Brand\nju-app.ico" />
+    <None Update="Assets\LandmarksV6\splash\nju-splash.js" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets\LandmarksV6\svg\*.svg" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets\LandmarksV6\host.html" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets\LandmarksV6\host.js" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets\Brand\nju-app.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,605 @@
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Contracts.Sources;
+using QqAiAssistant.App.Models;
+using QqAiAssistant.Search.Authorization;
+using QqAiAssistant.Search.Catalog;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Services;
+
+public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutomaticReceptionSession, IHistoryCollectionSession
+{
+    private CancellationTokenSource? _historyCancellation;
+    private bool _allInboxRequested;
+    private readonly Lock _inboxIntent = new();
+    private ReceptionRunState? _receptionRun;
+    private bool _receptionPotentialGap;
+    private readonly SemaphoreSlim _catalogRefreshRequested = new(0, 1);
+    private readonly UnknownConversationRefreshGate _unknownConversationRefreshGate = new();
+
+    public void StopHistoryCollection() => _historyCancellation?.Cancel();
+
+    public void StopAutomaticReception()
+    {
+        lock (_inboxIntent)
+        {
+            _allInboxRequested = false;
+            _receptionRun = null;
+            _realtimeReceiving = false;
+            _collectionCancellation?.Cancel();
+            Publish(new(_client is not null, "自动收件已关闭；本地归档保留，手动补查不会重新开启。", "○ 自动收件关闭",
+                ReceptionHealth: new(ReceptionHealthState.Paused)));
+        }
+    }
+
+    private void ResumeInboxIfRequested(CancellationToken token)
+    {
+        lock (_inboxIntent)
+            if (_allInboxRequested && !token.IsCancellationRequested) StartInboxCore(token);
+    }
+    private readonly Lock _catalogPublicationLock = new();
+    private CatalogPublishCoalescer<IReadOnlyList<DesktopGroup>>? _catalogPublication;
+    private Task _catalogRefreshTask = Task.CompletedTask;
+    private readonly SemaphoreSlim _rangeReadinessOperation = new(1, 1);
+
+    public event Action<IReadOnlyList<DesktopGroup>>? CatalogChanged;
+
+    public IReadOnlyList<DesktopGroup> GetCachedConversations()
+    {
+        if (_archive.BoundAccountId is null)
+            return _archive.GetGroups().Select(item => new DesktopGroup(item.GroupId, item.DisplayName)).ToArray();
+        return _archive.GetConversations().Select(item => new DesktopGroup(item.Descriptor.Identity.ScopeKey,
+            item.Descriptor.DisplayName, item.Descriptor, item.UnreadMessages, item.Messages, item.LastMessageUtc)).ToArray();
+    }
+
+    /// <summary>
+    /// Recent contacts add unlisted (stranger) sessions and the latest activity of
+    /// listed groups/friends. Names and remarks from the authoritative lists win;
+    /// without merging, a friend's activity was dropped and startup could not tell
+    /// a never-used chat from one that received messages while the client was closed.
+    /// </summary>
+    internal static void MergeRecentContact(List<ConversationDescriptor> descriptors, ConversationRef identity,
+        QqAiAssistant.OneBotGateway.OneBotRecentContact contact)
+    {
+        var index = descriptors.FindIndex(item => item.Identity.ScopeKey == identity.ScopeKey);
+        if (index < 0)
+        {
+            descriptors.Add(new ConversationDescriptor(identity, contact.DisplayName, lastActivityUtc: contact.LastActivityUtc));
+            return;
+        }
+        var known = descriptors[index];
+        if (contact.LastActivityUtc is { } activity && (known.LastActivityUtc is null || activity > known.LastActivityUtc))
+            descriptors[index] = new ConversationDescriptor(known.Identity, known.DisplayName, known.Remark, known.IsCurrent, activity);
+    }
+
+    private void PublishCatalog(bool force = true)
+    {
+        // All callers, including former force callers, coalesce only display
+        // snapshots. Source intake, durable writes and validations are unchanged.
+        _ = force;
+        CatalogPublishCoalescer<IReadOnlyList<DesktopGroup>> publication;
+        lock (_catalogPublicationLock)
+        {
+            if (_disposed || _lifetime.IsCancellationRequested) return;
+            publication = _catalogPublication ??= new(GetCachedConversations, _dispatch,
+                catalog => { if (!_disposed) CatalogChanged?.Invoke(catalog); },
+                () => Publish(new(_client is not null,
+                    "通讯录显示刷新暂未完成；已保存消息不受影响，后续刷新会重试。", "○ 通讯录显示待刷新")),
+                _lifetime.Token);
+        }
+        publication.Request();
+    }
+
+    private Task DrainCatalogPublicationAsync()
+    {
+        lock (_catalogPublicationLock) return _catalogPublication?.Completion ?? Task.CompletedTask;
+    }
+
+    public Task StartAllCollectionAsync(CancellationToken cancellationToken) =>
+        HistoryBackgroundWork.RunAsync(() => StartAllCollectionCoreAsync(cancellationToken), cancellationToken);
+
+    private async Task StartAllCollectionCoreAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _operation.WaitAsync(cancellationToken);
+        try
+        {
+            if (_client is null || _archive.BoundAccountId is null)
+                throw new InvalidOperationException("Connect and verify QQ first.");
+            _collectionCancellation?.Cancel();
+            await DrainRealtimeAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_inboxIntent)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _allInboxRequested = true;
+                StartInboxCore(cancellationToken);
+            }
+        }
+        finally { _operation.Release(); }
+    }
+
+    private void StartInboxCore(CancellationToken cancellationToken)
+    {
+        _collectionCancellation?.Dispose();
+        _collectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        var client = _client!;
+        var accountId = _archive.BoundAccountId!;
+        var conversations = _archive.GetConversationDescriptors().Where(item => item.IsCurrent)
+            .ToDictionary(item => item.Identity.ScopeKey, StringComparer.Ordinal);
+        if (conversations.Count == 0) throw new InvalidOperationException("The verified conversation catalog is empty.");
+        var token = _collectionCancellation.Token;
+        var run = _receptionRun = new ReceptionRunState(_unknownConversationRefreshGate, _receptionPotentialGap);
+        PublishReception(run, run.Health, "正在连接全部会话的收件通道；尚未确认通道连接成功。" +
+            (_receptionPotentialGap ? "此前已提示的收件缺口仍需手动补查，重新连接不等于补齐历史。" : string.Empty), "○ 收件通道连接中");
+        _realtimeTask = Task.Run(async () =>
+        {
+            void Connected() => PublishReception(run, run.Connected(),
+                "QQ 收件通道已连接，正在等待新消息；断线或新会话的早期消息仍可能需要手动补查。", "● 收件通道已连接");
+            void UnknownConversation()
+            {
+                if (token.IsCancellationRequested || !run.ObserveUnknownConversation(DateTimeOffset.UtcNow)) return;
+                PublishReception(run, run.Health,
+                    "QQ 出现尚未核验的新会话，正在请求刷新通讯录。该会话的早期消息未归档，请在目录更新后手动补查；不会绕过身份校验。", "○ 新会话待核验 / 补查");
+                // At most one queued request and one per 30 seconds across restarts.
+                // The existing catalog worker still verifies the logged-in account.
+                try { _catalogRefreshRequested.Release(); }
+                catch (SemaphoreFullException) { }
+            }
+            void InvalidEvent(QqAiAssistant.OneBotGateway.OneBotGatewayException rejected)
+            {
+                if (token.IsCancellationRequested) return;
+                PublishReception(run, run.RejectedInvalidMessage(),
+                    "有 1 条实时消息未通过格式校验" + ConversationHistoryBackfill.ValidationDetail(rejected) +
+                    "，未归档；收件通道保持连接，该时段可能有缺口，可稍后手动补查。", "● 全部会话收件中");
+            }
+            client.EventStreamConnected += Connected;
+            client.UnknownConversationObserved += UnknownConversation;
+            client.InvalidEventRejected += InvalidEvent;
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await foreach (var envelope in client.ReadConversationEventsAsync(accountId, conversations, token))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            try
+                            {
+                                var report = _archive.Ingest([envelope]);
+                                if (report.NewMessages > 0) HistoryRetries?.ObserveProgress(envelope.Message.GroupId);
+                            }
+                            catch (MessageIdentityConflictException)
+                            {
+                                // Same native ID, different content (e.g. NapCat's 31-bit short-ID
+                                // hash colliding inside one conversation). The archived original is
+                                // kept and this message skipped; it is not a storage fault, so
+                                // reception must not stop and blame the disk.
+                                PublishReception(run, run.RejectedInvalidMessage(),
+                                    "有 1 条实时消息与已归档的同编号消息内容不一致，已保留原文并跳过这条；收件通道保持连接，该时段可能有缺口。",
+                                    "● 全部会话收件中");
+                                continue;
+                            }
+                            catch (Exception)
+                            {
+                                _historyCancellation?.Cancel();
+                                PublishReception(run, run.StorageFailed(),
+                                    "QQ 归档写入或账号校验失败，已停止自动收件。请检查 D 盘后重新连接；开关偏好未改变，期间可能有缺口。", "○ 收件失败，已停止");
+                                return;
+                            }
+                            PublishCatalog(force: false);
+                            PublishReception(run, run.Received(DateTimeOffset.UtcNow),
+                                "已收到并归档新消息；切换查询群或时间不会停止全部收件。", "● 全部会话收件中");
+                        }
+                        if (!token.IsCancellationRequested) throw new InvalidOperationException("The event source ended.");
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                    catch (Exception)
+                    {
+                        if (token.IsCancellationRequested) break;
+                        var health = run.Disconnected();
+                        if (health.State == ReceptionHealthState.Paused)
+                        {
+                            PublishReception(run, health,
+                                "QQ 自动收件五次重连仍未恢复，已暂停。请重新连接；已有消息和开关偏好保留，断线期间请补查。", "○ 收件已暂停");
+                            break;
+                        }
+                        PublishReception(run, health,
+                            $"QQ 收件通道断开，准备第 {health.RetryAttempt}/5 次重连；断线期间可能有缺口，请恢复后补查。", "○ 收件重连中");
+                        try { await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, health.RetryAttempt * 3)), token); }
+                        catch (OperationCanceledException) { break; }
+                    }
+                }
+            }
+            finally
+            {
+                client.EventStreamConnected -= Connected;
+                client.UnknownConversationObserved -= UnknownConversation;
+                client.InvalidEventRejected -= InvalidEvent;
+            }
+            PublishCatalog();
+        }, token);
+    }
+
+    private void PublishReception(ReceptionRunState run, DesktopReceptionHealth health, string message, string collector,
+        bool? connected = null)
+    {
+        lock (_inboxIntent)
+        {
+            // A stopped/superseded run cannot overwrite the next run's health.
+            if (!ReferenceEquals(_receptionRun, run) || !_allInboxRequested || _disposed ||
+                _collectionCancellation?.IsCancellationRequested != false) return;
+            _realtimeReceiving = health.State == ReceptionHealthState.Receiving;
+            _receptionPotentialGap |= health.HasPotentialGap;
+            if (health.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused) _allInboxRequested = false;
+            Publish(new(connected ?? (_client is not null), message, collector, ReceptionHealth: health));
+        }
+    }
+
+    public Task<long?> CountInboxWindowAsync(string scopeKey, string oldestShownMessageId, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return Task.Run(() => _archive.CountConversationMessagesFrom(scopeKey, oldestShownMessageId), cancellationToken);
+    }
+
+    public async Task<DesktopInboxPage> ReadInboxPageAsync(string scopeKey, string? olderCursor,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var imagePreviewPage = ImagePreviews.BeginPage(scopeKey);
+        var read = await Task.Run(() =>
+        {
+            var sourcePage = _archive.GetConversationPage(scopeKey, olderCursor, 100);
+            cancellationToken.ThrowIfCancellationRequested();
+            string? qualityNotice = null;
+            if (sourcePage.Messages.Count != 0)
+            {
+                try
+                {
+                    var first = sourcePage.Messages.Min(item => item.ServerTimestampUtc);
+                    var last = sourcePage.Messages.Max(item => item.ServerTimestampUtc);
+                    var unavailable = _archive.GetMessagesWithUnavailableSourceContent(
+                        new QueryScope([scopeKey], first, last.AddTicks(1)), cancellationToken);
+                    var count = sourcePage.Messages.Count(item => unavailable.Contains(item.MessageId));
+                    if (count > 0)
+                        qualityNotice = $"本页 {count} 条为历史留存：后来来源内容不可用，最新状态未知；不是本次重新核验，不能确定是否撤回。";
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) { qualityNotice = "本页来源内容可用状态暂未核实；显示的是本机历史归档，不保证当前仍有效。"; }
+            }
+            // Local unread writes use the same protected gate, but never run on
+            // the WPF dispatcher. Recheck foreground cancellation before writing.
+            if (olderCursor is null && sourcePage.Messages.Count != 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try { _archive.MarkConversationRead(scopeKey, sourcePage.Messages.Max(item => item.ServerTimestampUtc)); }
+                catch (Exception) { qualityNotice ??= "本地未读标记未能保存；原文仍可浏览。"; }
+            }
+            return (Page: sourcePage, QualityNotice: qualityNotice);
+        }, cancellationToken);
+        var page = read.Page;
+        cancellationToken.ThrowIfCancellationRequested();
+        // This changes only encrypted local unread state, never a QQ receipt.
+        string? notice = null;
+        try { PublishCatalog(); }
+        catch (Exception) { notice ??= "通讯录状态暂未刷新；本地原文仍可浏览。"; }
+        if (read.QualityNotice is not null)
+            notice = notice is null ? read.QualityNotice : notice + " " + read.QualityNotice;
+        ImagePreviews.RegisterPage(scopeKey, imagePreviewPage, page.Messages);
+        return new(page.Messages, page.OlderCursor, notice);
+    }
+
+    private async Task<ArchiveRangeReadiness> BackfillConversationsCoreAsync(IReadOnlyList<ConversationDescriptor> selected,
+        DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken, bool returnFailureResult = false)
+    {
+        var retained = selected.Select(item => (Item: item, Cutoff: _archive.GetManuallyClearedBefore(item.Identity.ScopeKey))).ToArray();
+        if (retained.Any(item => item.Cutoff > start))
+        {
+            var blocked = retained.Where(item => item.Cutoff > start)
+                .Select(item => new ArchiveSyncIssue(item.Item.Identity.ScopeKey, HistoryFailureCode.Incomplete)).ToList();
+            var warnings = new List<ArchiveSyncIssue>();
+            foreach (var batch in retained.Where(item => item.Cutoff is null || item.Cutoff < end)
+                         .GroupBy(item => item.Cutoff > start ? item.Cutoff!.Value : start))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var part = await BackfillConversationsAsync(batch.Select(item => item.Item).ToArray(), batch.Key, end,
+                    cancellationToken, returnFailureResult).ConfigureAwait(false);
+                blocked.AddRange(part.Issues); warnings.AddRange(part.Warnings);
+            }
+            Publish(new(_client is not null,
+                "已跳过主动清理的消息时段；如需重新拉取，请在存储管理中重新允许补查这些会话。", "○ 保留本机清理选择"));
+            return new ArchiveRangeReadiness(false, blocked.Distinct().ToArray()) { Warnings = warnings.Distinct().ToArray() };
+        }
+        using var timeline = BeginCoverageTimelineOperation(selected, start, end);
+        var run = new ArchiveRefreshRunTracker(selected.Select(item => item.Identity.ScopeKey));
+        var history = new DesktopHistoryProgress(DesktopHistoryPhase.Starting);
+        string? latestScopeKey = null;
+        var retainedUnavailable = 0;
+        PublishHistory(history);
+        try
+        {
+            var backfill = new ConversationHistoryBackfill(_client!, key =>
+            {
+                var checkpoint = _archive.GetHistoryCheckpoint(key, start, end);
+                return checkpoint is null ? null : new ConversationBackfillCheckpoint(checkpoint.OlderCursor, checkpoint.Completed, checkpoint.Status);
+            }, (key, checkpoint) => _archive.SaveHistoryCheckpoint(key, start, end,
+                checkpoint.OlderCursor, checkpoint.Completed, checkpoint.Status), messages =>
+            {
+                var report = _archive.IngestHistory(messages);
+                retainedUnavailable = checked(retainedUnavailable + report.RetainedUnavailableObservations);
+            }, update =>
+            {
+                latestScopeKey = update.ScopeKey;
+                // This callback runs only after the completed checkpoint was committed.
+                // Attempt-only coverage and realtime timestamps never create such receipts.
+                if (update.RequestFinished)
+                {
+                    HistoryRetries?.ObserveProgress(update.ScopeKey);
+                    _archive.RecordCoverage(update.ScopeKey, start, end,
+                        ArchiveRangeReadinessPlanner.FinishedRequestKind,
+                        ArchiveRangeReadinessPlanner.FinishedRequestStatus);
+                }
+                run.Observe(update);
+                timeline.Observe(update.ScopeKey, update.ErrorCode, update.RequestFinished);
+                history = new(DesktopHistoryPhase.Reading, update.Pages, update.Stored, ErrorCode: update.ErrorCode,
+                    RetainedUnavailableObservations: retainedUnavailable, ConflictedMessages: update.Conflicts);
+                lock (_statusLock) _syncStates[update.ScopeKey] = new(update.ScopeKey, DateTimeOffset.UtcNow,
+                    update.Status + (update.ErrorCode == HistoryFailureCode.None ? string.Empty : $" 错误码：{update.ErrorCode}"));
+                PublishHistory(history);
+                // The catalog snapshot aggregates every archived message under the
+                // archive lock (~1 s on a large archive). Per page it kept the next
+                // checkpoint write waiting; refresh it when a conversation ends.
+                if (update.RequestFinished || update.ErrorCode is not (HistoryFailureCode.None or HistoryFailureCode.MessageIdentityConflict))
+                    PublishCatalog(force: false);
+            }, storeWithReport: StoreHistoryPageWithReport);
+            var result = await backfill.RunAsync(selected, start, end, cancellationToken);
+            if (result.Paused) run.MarkUnvisitedIncomplete();
+            var readiness = run.Snapshot();
+            // A conversation finished in this run already has a Finished receipt for the
+            // exact same window; an extra attempt row only grows the never-compacted
+            // coverage table toward the timeline's bounded receipt limit.
+            var unfinished = readiness.Issues.Select(issue => issue.ScopeKey).ToHashSet(StringComparer.Ordinal);
+            foreach (var conversation in selected.Where(item => unfinished.Contains(item.Identity.ScopeKey)))
+                _archive.RecordCoverage(conversation.Identity.ScopeKey, start, end, "napcat-conversation-backfill",
+                    "逐页补查请求；只表示曾尝试，不保证来源保留完整历史。");
+            PublishCatalog();
+            var finalError = readiness.Issues.FirstOrDefault()?.ErrorCode ??
+                (result.Conflicts > 0 ? HistoryFailureCode.MessageIdentityConflict : HistoryFailureCode.None);
+            history = new(result.Paused ? DesktopHistoryPhase.Paused : result.Failed != 0 ? DesktopHistoryPhase.Failed :
+                DesktopHistoryPhase.Completed, result.Pages, result.Stored, result.Failed, finalError, retainedUnavailable,
+                result.Conflicts);
+            PublishHistory(history);
+            timeline.Complete(readiness);
+            return readiness;
+        }
+        catch (OperationCanceledException)
+        {
+            timeline.Pause();
+            PublishHistory(history with { Phase = DesktopHistoryPhase.Paused });
+            PublishCatalog(); // Pages stored before the pause must show in counts and the inbox.
+            throw;
+        }
+        catch (Exception exception)
+        {
+            history = history with { Phase = DesktopHistoryPhase.Failed, ErrorCode = HistoryFailureClassifier.Classify(exception) };
+            timeline.Fail(history.ErrorCode);
+            if (latestScopeKey is not null)
+                lock (_statusLock) _syncStates[latestScopeKey] = new(latestScopeKey, DateTimeOffset.UtcNow, history.DisplayText);
+            PublishHistory(history);
+            PublishCatalog();
+            run.FailLatest(latestScopeKey, history.ErrorCode);
+            if (!returnFailureResult) throw;
+            return run.Snapshot();
+        }
+
+        void PublishHistory(DesktopHistoryProgress update) => Publish(new(_client is not null, update.DisplayText,
+            _allInboxRequested ? "● 全部会话收件任务运行中" : "○ 历史补查任务", update));
+
+        HistoryPageStoreResult StoreHistoryPageWithReport(IReadOnlyList<SourceMessageEnvelope> messages)
+        {
+            return HistoryPageWriter.Store(messages, _archive.IngestHistory, _archive.RecordHistoryContentConflict,
+                report =>
+                {
+                    retainedUnavailable = checked(retainedUnavailable + report.RetainedUnavailableObservations);
+                    if (report.NewMessages > 0 && messages.Count != 0) HistoryRetries?.ObserveProgress(messages[0].Message.GroupId);
+                }, cancellationToken);
+        }
+    }
+
+    public Task<ArchiveRangeReadiness> RefreshArchiveRangeAsync(
+        IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(conversations);
+        var captured = conversations.ToArray();
+        return HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(captured, startUtcInclusive,
+            endUtcExclusive, cancellationToken, manualRetry: true), cancellationToken);
+    }
+
+    private async Task<ArchiveRangeReadiness> RefreshArchiveRangeCoreAsync(
+        IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool manualRetry = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(conversations);
+        var scope = new QueryScope(conversations.Select(item => item.GroupId), startUtcInclusive, endUtcExclusive);
+        if (conversations.Any(item => item.Mode == GroupCollectionMode.None) ||
+            scope.ConversationIds.Count != conversations.Count)
+            throw new ArgumentException("Choose distinct enabled conversations.", nameof(conversations));
+        await _rangeReadinessOperation.WaitAsync(cancellationToken);
+        try
+        {
+            await _operation.WaitAsync(cancellationToken);
+            try
+            {
+                if (_client is null)
+                    return new(false, conversations.Select(item => new ArchiveSyncIssue(item.GroupId,
+                        HistoryFailureCode.SourceUnavailable)).ToArray());
+                // Called per startup window gap: read directory rows, never the counted catalog.
+                var selected = _archive.GetConversationDescriptors()
+                    .Where(item => scope.ConversationIds.Contains(item.Identity.ScopeKey)).ToArray();
+                if (selected.Length != conversations.Count)
+                    return new(false, conversations.Select(item => new ArchiveSyncIssue(item.GroupId,
+                        HistoryFailureCode.StateInvalid)).ToArray());
+                if (manualRetry) HistoryRetries?.Reset(selected.Select(item => item.Identity.ScopeKey).ToArray());
+                _historyCancellation?.Dispose();
+                _historyCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+                // Completed exact-window checkpoints recheck newest; incomplete checkpoints resume.
+                // The return value only observes this run, never earlier successful receipts.
+                return await BackfillConversationsAsync(selected, startUtcInclusive, endUtcExclusive,
+                    _historyCancellation.Token, returnFailureResult: true);
+            }
+            finally { _operation.Release(); }
+        }
+        finally { _rangeReadinessOperation.Release(); }
+    }
+
+    public Task<ArchiveRangeReadiness> EnsureArchiveRangeAsync(
+        IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(conversations);
+        var captured = conversations.ToArray();
+        return HistoryBackgroundWork.RunAsync(() => EnsureArchiveRangeCoreAsync(captured, startUtcInclusive,
+            endUtcExclusive, cancellationToken), cancellationToken);
+    }
+
+    private async Task<ArchiveRangeReadiness> EnsureArchiveRangeCoreAsync(
+        IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool skipIfBusy = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(conversations);
+        var scope = new QueryScope(conversations.Select(item => item.GroupId), startUtcInclusive, endUtcExclusive);
+        if (conversations.Any(item => item.Mode == GroupCollectionMode.None) ||
+            conversations.Select(item => item.GroupId).Distinct(StringComparer.Ordinal).Count() != conversations.Count)
+            throw new ArgumentException("Choose distinct enabled conversations.", nameof(conversations));
+        if (skipIfBusy)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_rangeReadinessOperation.Wait(0)) return HistoryBusy(conversations);
+        }
+        else await _rangeReadinessOperation.WaitAsync(cancellationToken);
+        try
+        {
+            var missing = ReadMissing(scope);
+            if (missing.Count == 0) return new ArchiveRangeReadiness(true, [])
+                { Warnings = BuildConflictWarnings(scope) };
+            // No login UI or backend spawning at this boundary. A user can reconnect explicitly.
+            if (_client is null)
+                return new(false, missing.Select(item => new ArchiveSyncIssue(item.ScopeKey,
+                    HistoryFailureCode.SourceUnavailable)).Distinct().ToArray());
+            var issues = new List<ArchiveSyncIssue>();
+            var backgroundBusy = false;
+            foreach (var gap in missing)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (issues.Any(item => item.ScopeKey == gap.ScopeKey)) continue;
+                var choice = conversations.Single(item => item.GroupId == gap.ScopeKey);
+                ArchiveRangeReadiness? thisRun = null;
+                try { thisRun = await SynchronizeCoreAsync([choice], gap.StartUtc, gap.EndUtc, cancellationToken, skipIfBusy); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception exception)
+                {
+                    var code = HistoryFailureClassifier.Classify(exception);
+                    issues.Add(new(gap.ScopeKey, code));
+                    // Identity/persistence errors must not cause subsequent automatic writes.
+                    if (code is HistoryFailureCode.MessageIdentityConflict or HistoryFailureCode.StorageWriteDenied or
+                        HistoryFailureCode.StorageIo or HistoryFailureCode.AccessDenied or HistoryFailureCode.InvalidData)
+                        break;
+                }
+                if (thisRun?.BackgroundBusy == true) { backgroundBusy = true; break; }
+                var completed = ReadMissing(new QueryScope([gap.ScopeKey], gap.StartUtc, gap.EndUtc)).Count == 0;
+                if (!completed && issues.All(item => item.ScopeKey != gap.ScopeKey))
+                {
+                    // Read the typed status emitted by this run, not old UI text.
+                    var issue = thisRun?.Issues.FirstOrDefault(item => item.ScopeKey == gap.ScopeKey);
+                    issues.Add(issue is { ErrorCode: not HistoryFailureCode.None } ? issue : new(gap.ScopeKey, HistoryFailureCode.Incomplete));
+                }
+            }
+            var outstanding = ReadMissing(scope);
+            foreach (var gap in outstanding)
+                if (issues.All(item => item.ScopeKey != gap.ScopeKey))
+                    issues.Add(new(gap.ScopeKey, HistoryFailureCode.StateInvalid));
+            return new(outstanding.Count == 0, issues) { Warnings = BuildConflictWarnings(scope), BackgroundBusy = backgroundBusy };
+        }
+        finally { _rangeReadinessOperation.Release(); }
+
+        IReadOnlyList<ArchiveRequestedInterval> ReadMissing(QueryScope requested) =>
+            StartupHistoryReusePolicy.Missing(requested, requested.EndUtcExclusive,
+                _archive.ReadCoverageTimeline(requested, 1, cancellationToken), recheckConflicts: false);
+
+        IReadOnlyList<ArchiveSyncIssue> BuildConflictWarnings(QueryScope requestedScope) =>
+            _archive.GetHistoryContentConflictCounts(requestedScope)
+                .Select(item => new ArchiveSyncIssue(item.Key, HistoryFailureCode.MessageIdentityConflict)).ToArray();
+    }
+
+    private async Task ObserveCatalogRefreshAsync()
+    {
+        var token = _lifetime.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await _catalogRefreshRequested.WaitAsync(TimeSpan.FromMinutes(2), token);
+                if (!_allInboxRequested) continue;
+                await _operation.WaitAsync(token);
+                try
+                {
+                    if (!_allInboxRequested || _client is null || _archive.BoundAccountId is not { } account) continue;
+                    var login = await _client.GetLoginInfoAsync(token);
+                    if (login.UserId != account)
+                    {
+                        if (_receptionRun is { } run)
+                            PublishReception(run, run.StorageFailed(),
+                                "QQ 后台账号校验不匹配，已停止收件和补查；不会把其他账号消息混入归档。请重新连接正确账号。",
+                                "○ 账号不匹配，收件已停止", connected: false);
+                        _collectionCancellation?.Cancel();
+                        _historyCancellation?.Cancel();
+                        continue;
+                    }
+                    var groups = await _client.GetGroupsAsync(token);
+                    var friends = await _client.GetFriendsAsync(token);
+                    var descriptors = groups.Select(item => new ConversationDescriptor(
+                        new ConversationRef(account, ConversationKind.Group, item.GroupId), item.GroupName))
+                        .Concat(friends.Select(item => new ConversationDescriptor(
+                            new ConversationRef(account, ConversationKind.Private, item.UserId), item.Nickname, item.Remark))).ToList();
+                    var cached = _archive.GetConversationDescriptors().ToArray();
+                    // Keep cached recent/stranger private sessions even after they leave the bounded recent list.
+                    descriptors.AddRange(cached.Where(item => item.Identity.Kind == ConversationKind.Private && item.IsCurrent &&
+                        descriptors.All(current => current.Identity.ScopeKey != item.Identity.ScopeKey)));
+                    try
+                    {
+                        // Activity alone never counts as a directory change below, so a new
+                        // message cannot trigger a reception reconnect; it is stored with the next upsert.
+                        foreach (var recent in await _client.GetRecentContactsAsync(200, token))
+                            MergeRecentContact(descriptors, new ConversationRef(account, recent.Kind, recent.PeerId), recent);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception) { /* Authoritative group/friend lists still update; existing private sessions remain. */ }
+                    var before = cached.Where(item => item.IsCurrent).ToDictionary(item => item.Identity.ScopeKey, StringComparer.Ordinal);
+                    var changed = before.Count != descriptors.Count || descriptors.Any(item =>
+                        !before.TryGetValue(item.Identity.ScopeKey, out var previous) || previous.DisplayName != item.DisplayName || previous.Remark != item.Remark);
+                    if (!changed) continue;
+                    _archive.UpsertConversations(account, descriptors, complete: true);
+                    PublishCatalog();
+                    if (_allInboxRequested)
+                    {
+                        _collectionCancellation?.Cancel();
+                        await DrainRealtimeAsync();
+                        ResumeInboxIfRequested(_lifetime.Token);
+                    }
+                    Publish(new(true, "通讯录已自动刷新，新增群和好友已纳入收件；短暂重连期间历史仍可能有缺口。", "○ 全部会话收件重新连接中"));
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+                catch (Exception)
+                {
+                    Publish(new(_client is not null, "通讯录自动刷新暂不可用；现有会话收件状态不变，可手动点“连接并自动收件”重试。", "○ 目录刷新待重试"));
+                }
+                finally { _operation.Release(); }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+}

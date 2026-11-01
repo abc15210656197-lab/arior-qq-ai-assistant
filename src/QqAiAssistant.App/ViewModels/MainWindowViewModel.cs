@@ -1,35 +1,73 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using QqAiAssistant.App.Models;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Query;
+using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.App.ViewModels;
 
-public sealed class MainWindowViewModel : ObservableObject
+public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
-    public const int MaximumSelectedGroups = 3;
+    public const int MaximumSelectedGroups = ConversationLimits.MaximumSelected;
     public const int MaximumQueryLength = 200;
 
+    private const int SearchPageSize = 20;
+    private const string SearchingStatus = "正在本机搜索原文…";
     private readonly LocalMessageQueryService _queryService;
     private readonly TimeZoneInfo _displayTimeZone;
     private readonly ObservableCollection<SearchHitViewModel> _mutableResults = [];
+    private readonly ObservableCollection<GroupOptionViewModel> _mutableGroups;
+    private readonly ILiveDesktopSession? _liveSession;
+    private readonly Func<QueryScope, bool>? _confirmAiScope;
+    private readonly Action<bool>? _persistAutoAuthorizeSelectedScope;
+    private readonly Func<CancellationToken, Task>? _ensureQqLogin;
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _isConnected;
+    private bool _allowContext;
+    private bool _autoAuthorizeSelectedScope;
+    private bool _disposed;
+    private long _searchVersion;
+    private long _latestSearchVersion;
+    private bool _confirmingScope;
+    private string _connectionStatus = "○ QQ 未连接";
+    private string _collectorStatus = "○ NapCat 未启动";
+    private string _authorizationStatus = "AI 未授权 · 本地搜索不会上传消息";
     private bool _isRejectingSelection;
     private bool _isHelpVisible = true;
     private string _searchText = string.Empty;
-    private string _statusMessage = "默认不处理任何群。请选择 1～3 个群并输入关键词。";
+    private string _statusMessage = "请选择会话和参考时间；收件箱浏览、本地搜索不会上传消息。";
+    private DesktopHistoryProgress _historyProgress = new(DesktopHistoryPhase.NotStarted);
+    private string _historyFailureNoticeText = string.Empty;
 
     public MainWindowViewModel(
         LocalMessageQueryService queryService,
         IEnumerable<GroupOptionViewModel> groups,
         TimeRangeViewModel timeRange,
-        TimeZoneInfo? displayTimeZone = null)
+        TimeZoneInfo? displayTimeZone = null,
+        ILiveDesktopSession? liveSession = null,
+        Func<QueryScope, bool>? confirmAiScope = null,
+        bool autoAuthorizeSelectedScope = false,
+        Action<bool>? persistAutoAuthorizeSelectedScope = null,
+        Func<CancellationToken, Task>? ensureQqLogin = null,
+        Services.LocalAi.ILocalAiClient? aiClient = null,
+        LocalAiEvidenceBuilder? aiEvidenceBuilder = null,
+        Func<CancellationToken, Task>? ensureAiRuntime = null,
+        Func<CancellationToken, Task<bool>>? loginAiSubscription = null,
+        Func<QueryScope, LocalArchiveSnapshot>? readArchiveSnapshot = null,
+        FullReadAiService? fullReadAiService = null)
     {
         _queryService = queryService ??
             throw new ArgumentNullException(nameof(queryService));
         ArgumentNullException.ThrowIfNull(groups);
         TimeRange = timeRange ?? throw new ArgumentNullException(nameof(timeRange));
         _displayTimeZone = displayTimeZone ?? TimeRange.DisplayTimeZone;
+        _liveSession = liveSession;
+        _confirmAiScope = confirmAiScope;
+        _persistAutoAuthorizeSelectedScope = persistAutoAuthorizeSelectedScope;
+        _ensureQqLogin = ensureQqLogin;
+        _autoAuthorizeSelectedScope = _liveSession is not null && autoAuthorizeSelectedScope;
 
         var groupArray = groups.ToArray();
         if (groupArray.Any(group => group is null))
@@ -48,18 +86,41 @@ public sealed class MainWindowViewModel : ObservableObject
                 nameof(groups));
         }
 
-        var mutableGroups = new ObservableCollection<GroupOptionViewModel>(groupArray);
-        Groups = new ReadOnlyObservableCollection<GroupOptionViewModel>(mutableGroups);
+        _mutableGroups = new ObservableCollection<GroupOptionViewModel>(groupArray);
+        Groups = new ReadOnlyObservableCollection<GroupOptionViewModel>(_mutableGroups);
         Results = new ReadOnlyObservableCollection<SearchHitViewModel>(_mutableResults);
-        SearchCommand = new RelayCommand(Search, () => CanSearch);
+        // The search itself runs off the UI thread; overlapping runs are settled by _searchVersion.
+        SearchCommand = new RelayCommand(() => SearchTask = SearchCoreAsync(), () => CanSearch);
         ShowHelpCommand = new RelayCommand(() => IsHelpVisible = true);
         DismissHelpCommand = new RelayCommand(() => IsHelpVisible = false);
+        ConnectCommand = new AsyncRelayCommand(() => ConnectAsync(startInbox: true), () => IsLive);
+        SynchronizeCommand = new AsyncRelayCommand(SynchronizeAsync, () => CanSynchronize);
+        StopCollectionCommand = new RelayCommand(StopCollection, () => IsLive);
+        AuthorizeCommand = new RelayCommand(Authorize, () => CanAuthorize);
+        RevokeCommand = new RelayCommand(RevokeAuthorization, () => IsLive);
+        if (_liveSession is not null)
+        {
+            _liveSession.StatusChanged += OnSessionStatusChanged;
+            _statusMessage = "已有归档可直接选群、选时间查询，无需登录 QQ；只有获取新消息时才需连接。";
+            _collectorStatus = "○ 采集未开始";
+            if (_autoAuthorizeSelectedScope)
+                _authorizationStatus = "默认自动授权已开启 · 请选择参考会话和有效时间；当前尚未授权任何范围";
+        }
 
         foreach (var group in Groups)
         {
             group.PropertyChanged += OnGroupPropertyChanged;
         }
         TimeRange.RangeChanged += OnTimeRangeChanged;
+        InitializeLocalAi(aiClient, aiEvidenceBuilder, ensureAiRuntime, loginAiSubscription, fullReadAiService);
+        InitializeChat(readArchiveSnapshot);
+        InitializeInbox();
+        InitializeArchiveSync();
+        InitializeWorkspace();
+        InitializeReasoning();
+        InitializeConversationGrouping();
+        InitializeSelectionCost();
+        if (IsLive) _isHelpVisible = false;
     }
 
     public ReadOnlyObservableCollection<GroupOptionViewModel> Groups { get; }
@@ -73,6 +134,78 @@ public sealed class MainWindowViewModel : ObservableObject
     public RelayCommand ShowHelpCommand { get; }
 
     public RelayCommand DismissHelpCommand { get; }
+    public AsyncRelayCommand ConnectCommand { get; }
+    public AsyncRelayCommand SynchronizeCommand { get; }
+    public RelayCommand StopCollectionCommand { get; }
+    public RelayCommand AuthorizeCommand { get; }
+    public RelayCommand RevokeCommand { get; }
+    public bool IsLive => _liveSession is not null;
+    public bool CanSynchronize => IsLive && _isConnected && !IsStorageManagementBusy && SelectedCount is >= 1 and <= MaximumSelectedGroups && TimeRange.IsValid;
+    public bool CanAuthorize => IsLive && SelectedCount is >= 1 and <= MaximumSelectedGroups && TimeRange.IsValid &&
+        (_autoAuthorizeSelectedScope || _confirmAiScope is not null);
+    public string ConnectionStatus { get => _connectionStatus; private set => SetProperty(ref _connectionStatus, value); }
+    public string CollectorStatus { get => _collectorStatus; private set => SetProperty(ref _collectorStatus, value); }
+    public DesktopHistoryProgress HistoryProgress
+    {
+        get => _historyProgress;
+        private set
+        {
+            if (!SetProperty(ref _historyProgress, value)) return;
+            OnPropertyChanged(nameof(HistoryStatus));
+            RefreshWorkspaceStatus();
+            if (value.Phase == DesktopHistoryPhase.Completed) AddApplicationNotice($"补查结束 · {value.Processed} 条已处理");
+            else if (value.Phase == DesktopHistoryPhase.Failed)
+            {
+                AddApplicationNotice(value.DisplayText);
+                _historyFailureNoticeText = HistoryFailureNotice(value);
+                SetWorkspaceNotice(_historyFailureNoticeText);
+            }
+        }
+    }
+    private static string HistoryFailureNotice(DesktopHistoryProgress progress) =>
+        progress.DisplayText + "\n可以检查 QQ 连接后重试；已有本地归档不会删除。";
+    public string HistoryStatus => HistoryProgress.DisplayText;
+    public string AuthorizationStatus { get => _authorizationStatus; private set => SetProperty(ref _authorizationStatus, value); }
+    public string AiStatus => IsLive && _liveSession!.ScopeManager.GetCurrent() is not null
+        ? _autoAuthorizeSelectedScope ? "● AI 范围已授权（自动）" : "● AI 范围已授权"
+        : _autoAuthorizeSelectedScope ? "○ AI 待选有效范围（自动授权已开）" : "○ AI 未授权";
+    public bool AutoAuthorizeSelectedScope
+    {
+        get => _autoAuthorizeSelectedScope;
+        set
+        {
+            if (!IsLive || _disposed || value == _autoAuthorizeSelectedScope) return;
+            SetAutomaticAuthorization(value);
+        }
+    }
+    public bool AllowContext
+    {
+        get => _allowContext;
+        set
+        {
+            if (!SetProperty(ref _allowContext, value)) return;
+            RevokeScope();
+            ApplyAutomaticAuthorization();
+        }
+    }
+    public string ModeBanner => IsLive
+        ? $"主号第三方接入仍有封号风险。AI 接收方：{AiRecipient}；来源历史可能不完整。附件解析、腾讯文档和 AstrBot 尚未启用。"
+        : "脱敏演示 · 消息均为完全虚构的本地样例。当前可体验群聊与时间筛选、原文检索；真实 QQ 和 AI 接入尚未启用。";
+    public string WindowTitle => IsLive ? "南大 QQ AI 学业助手（接入候选版）" : "南大 QQ AI 学业助手（演示版）";
+    public string CollectionTitle => IsLive ? "收录与 AI 授权分开控制" : "这次仅在内存中体验";
+    public string CollectionExplanation => IsLive
+        ? "全部会话收件与搜索 / AI 参考分开。连接 QQ 后开始全部收件；勾选仅决定补查和查询范围。关闭客户端会停止收件。"
+        : "切换模式只演示设置；关闭窗口即退出，没有后台采集。";
+    public string FooterText => IsLive ? _autoAuthorizeSelectedScope
+        ? "D 盘加密归档 · 当前选中范围默认授权 AI（只读）" : "D 盘加密归档 · AI 需手动授权"
+        : "本地演示 · 不保存消息与设置";
+    public string AiHint => IsLive ? _autoAuthorizeSelectedScope
+        ? "选好群与有效时间后，可在 Codex 中提问" : "授权下方范围后，可在 Codex 中提问"
+        : "AI 总结 / 问答 · 等待后续接入";
+    public string HelpGroupText => IsLive ? "左侧显示全部已缓存的群、好友和最近会话，可按名称、备注或号码查找。点名称浏览原文，勾选用于搜索或 AI 总结；可全选，不再限制 3 个。刷新目录需先连接 QQ。" : "左侧勾选会话。当前展示的群聊和消息均为虚构样例。";
+    public string HelpTimeText => IsLive ? "按今天、近 3 天、近 7 天，或填写精确到分钟的参考区段。指定日期不代表 QQ 能提供完整历史。" : "选择今天、近 3 天、近 7 天，或用自定义文本与滑块精确到分钟。样例日期较早时，系统会说明并显示最新样例日。";
+    public string HelpModeText => IsLive ? "点“连接并自动收件”后持续记录全部当前会话的新消息；暂停后点“继续全部收件”。切换参考会话和时间不会停止收件。“补查所选历史”逐页翻找并保存断点。电脑、QQ、NapCat 和客户端需保持运行；退出客户端将停止。" : "打开后补查尽力翻找来源可提供的历史；持续采集需要电脑和客户端保持在线。";
+    public string HelpPrivacyText => IsLive ? $"本地搜索与同步不上传 AI。客户端提问会把所选会话和时间内全部已归档文本发送给 {AiRecipient}；超长时分段全读。同步失败须由你选择仅本次按已有归档回答。MCP 查询仍只返回命中片段。可以随时撤销，群成员资料不得对外分享。" : "当前 QQ、NapCat、AI 均未连接，模式只演示设置。";
 
     public bool IsHelpVisible
     {
@@ -117,7 +250,10 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public string TimeRangeExplanation => TimeRange.RangeExplanation;
 
-    private void Search()
+    /// <summary>The search started by the latest SearchCommand execution.</summary>
+    public Task SearchTask { get; private set; } = Task.CompletedTask;
+
+    private async Task SearchCoreAsync()
     {
         if (!CanSearch)
         {
@@ -128,29 +264,48 @@ public sealed class MainWindowViewModel : ObservableObject
             Groups.Where(group => group.IsSelected).Select(group => group.GroupId),
             TimeRange.StartUtcInclusive,
             TimeRange.EndUtcExclusive);
-        var hits = _queryService.Search(scope, SearchText.Trim());
+        var query = SearchText.Trim();
+        var version = _latestSearchVersion = ++_searchVersion;
+        StatusMessage = SearchingStatus;
+        IReadOnlyList<MessageSearchHit> hits;
+        // The archive read takes the shared archive lock, which a running backfill can hold;
+        // keep it off the UI thread. One extra hit only reveals whether more matches exist.
+        try { hits = await Task.Run(() => _queryService.Search(scope, query, SearchPageSize + 1)); }
+        catch (Exception)
+        {
+            if (DiscardStaleSearch(version)) return;
+            ClearResults();
+            StatusMessage = "本地归档读取失败，未返回任何原文；请检查存储状态。";
+            return;
+        }
+        if (DiscardStaleSearch(version)) return;
 
         _mutableResults.Clear();
-        foreach (var hit in hits)
+        foreach (var hit in hits.Take(SearchPageSize))
         {
             _mutableResults.Add(new SearchHitViewModel(hit, _displayTimeZone));
         }
 
         StatusMessage = hits.Count == 0
             ? "当前群聊和时间范围内没有找到匹配原文。"
-            : $"找到 {hits.Count} 条原文；结束时刻不包含在查询内。";
+            : hits.Count > SearchPageSize
+                ? $"显示最早的 {SearchPageSize} 条匹配原文；范围内还有更多，请缩小时间范围或换关键词。结束时刻不包含在查询内。"
+                : $"找到 {hits.Count} 条原文；结束时刻不包含在查询内。";
     }
 
     private void OnGroupPropertyChanged(
         object? sender,
         PropertyChangedEventArgs eventArgs)
     {
-        if (eventArgs.PropertyName != nameof(GroupOptionViewModel.IsSelected) ||
+        if (!_suspendSelectionUpdates && eventArgs.PropertyName == nameof(GroupOptionViewModel.IsSelected)) RefreshCategorySelection();
+        if (eventArgs.PropertyName != nameof(GroupOptionViewModel.CollectionMode) ||
             sender is not GroupOptionViewModel group ||
             _isRejectingSelection)
         {
             return;
         }
+
+        if (_suspendSelectionUpdates) return;
 
         if (SelectedCount > MaximumSelectedGroups)
         {
@@ -165,24 +320,27 @@ public sealed class MainWindowViewModel : ObservableObject
             }
 
             StatusMessage = WithActiveValidation(
-                "最多只能选择 3 个群；刚才的群已恢复为“不处理”。");
+                $"已达本轮会话资源上限 {MaximumSelectedGroups}，请分批选择。");
         }
         else
         {
             var groupMessage = SelectedCount == 0
                 ? "当前没有处理任何群。"
-                : $"已选择 {SelectedCount} 个群；模式说明会显示完整性和在线要求。";
+                : $"已选择 {SelectedCount} 个参考会话；全部会话收件不受此选择影响。";
             StatusMessage = WithActiveValidation(groupMessage);
         }
 
         ClearResults();
+        if (IsLive) { RevokeScope(); ApplyAutomaticAuthorization(); }
         OnPropertyChanged(nameof(SelectedCount));
         RefreshSearchAvailability();
     }
 
     private void OnTimeRangeChanged(object? sender, EventArgs eventArgs)
     {
+        RefreshWorkspaceStatus();
         ClearResults();
+        if (IsLive) { RevokeScope(); ApplyAutomaticAuthorization(); }
         RefreshSearchAvailability();
         var rangeMessage = TimeRange.IsValid
             ? "时间范围已更改，请重新搜索；结束时刻本身不包含。"
@@ -190,8 +348,20 @@ public sealed class MainWindowViewModel : ObservableObject
         StatusMessage = WithActiveValidation(rangeMessage);
     }
 
+    /// <summary>A changed keyword, scope or selection cleared the results while this read ran.</summary>
+    private bool DiscardStaleSearch(long version)
+    {
+        if (_disposed) return true;
+        if (version == _searchVersion) return false;
+        // A newer search owns the status; only a search cleared by a changed scope reports itself.
+        if (version == _latestSearchVersion && StatusMessage == SearchingStatus)
+            StatusMessage = "会话、时间或关键词已变化，本次搜索结果未显示；请重新搜索。";
+        return true;
+    }
+
     private void ClearResults()
     {
+        _searchVersion++;
         if (_mutableResults.Count != 0)
         {
             _mutableResults.Clear();
@@ -202,6 +372,285 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(CanSearch));
         SearchCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanSynchronize));
+        OnPropertyChanged(nameof(CanAuthorize));
+        SynchronizeCommand.NotifyCanExecuteChanged();
+        AuthorizeCommand.NotifyCanExecuteChanged();
+        RefreshLocalAiAvailability();
+        RefreshArchiveAvailability();
+        ScheduleAutomaticRangeSync();
+    }
+
+    private async Task ConnectAsync(bool startInbox = false, bool loginAlreadyReady = false,
+        CancellationToken? operationCancellation = null)
+    {
+        if (_liveSession is null || _disposed) return;
+        _startupOfflineSelected = false;
+        _automaticSyncPaused = false;
+        var cancellationToken = operationCancellation ?? _lifetime.Token;
+        try
+        {
+            StatusMessage = "正在准备 QQ 登录并验证本机连接；不会发送 QQ 消息。已有归档不依赖此连接。";
+            if (!loginAlreadyReady && _ensureQqLogin is not null) await _ensureQqLogin(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var groups = await _liveSession.ConnectAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            // A refresh merges in place. Only removing selected identities invalidates the scope.
+            OnSessionCatalogChanged(groups);
+            _isConnected = true;
+            OnPropertyChanged(nameof(SelectedCount));
+            ClearResults();
+            if (startInbox && AutoReceiveEnabled && _liveSession is IConversationDesktopSession)
+            {
+                await ApplyReceptionPreferenceAsync(_receptionVersion, cancellationToken);
+                StatusMessage = AutoReceiveEnabled
+                    ? $"已加载 {groups.Count} 个群、好友和最近会话，并按开关启用自动收件。"
+                    : $"已加载 {groups.Count} 个会话；自动收件保持关闭。";
+            }
+            else StatusMessage = $"已加载 {groups.Count} 个群、好友和最近会话。目录刷新保留查询选择；点名称可浏览本地原文。";
+            if (WorkspaceNoticeMessage.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
+                WorkspaceNoticeMessage.Contains("来源", StringComparison.Ordinal) ||
+                WorkspaceNoticeMessage.Contains("补查", StringComparison.Ordinal))
+                SetWorkspaceNotice(string.Empty, isError: false);
+        }
+        catch (OperationCanceledException)
+        {
+            _isConnected = false;
+            ConnectionStatus = "○ QQ 未连接";
+            StatusMessage = "QQ 连接已取消；仍可查询已有归档。";
+            ApplyAutomaticAuthorization();
+        }
+        catch (Exception exception)
+        {
+            _isConnected = false;
+            ConnectionStatus = "○ QQ 未连接";
+            StatusMessage = exception is NapCatLoginException
+                ? exception.Message + " 已有归档仍可查询。"
+                : "QQ 连接未就绪，未开始新消息收录；仍可查询已有归档。需要同步时请重新连接。";
+            SetWorkspaceNotice(StatusMessage);
+            ApplyAutomaticAuthorization();
+        }
+        finally { RefreshSearchAvailability(); RefreshWorkspaceStatus(); }
+    }
+
+    private async Task SynchronizeAsync()
+    {
+        if (_liveSession is null || !CanSynchronize) return;
+        PrepareQuestionRange();
+        if (!CanSynchronize) return;
+        var choices = Groups.Where(group => group.IsSelected).Select(group =>
+            new DesktopCollectionChoice(group.GroupId, group.DisplayName, group.CollectionMode)).ToArray();
+        try
+        {
+            HistoryProgress = new(DesktopHistoryPhase.Starting);
+            StatusMessage = "正在尽力补查指定时间；补查停止后仍可能有历史缺口。";
+            if (_liveSession is IReportingSynchronizeSession reporting)
+            {
+                var failureBefore = _historyFailureNoticeText;
+                var result = await reporting.SynchronizeWithReadinessAsync(choices, TimeRange.StartUtcInclusive,
+                    TimeRange.EndUtcExclusive, _lifetime.Token);
+                // Per-conversation failures end without an exception and raise their own banner
+                // through HistoryProgress. Only a fully finished run retires the banner of the
+                // earlier failed run, matched exactly so reception or other notices stay.
+                if (result.RequestsFinished && result.Issues.Count == 0 && failureBefore.Length != 0 &&
+                    WorkspaceNoticeMessage == failureBefore)
+                    SetWorkspaceNotice(string.Empty, isError: false);
+            }
+            else
+                await _liveSession.SynchronizeAsync(choices, TimeRange.StartUtcInclusive, TimeRange.EndUtcExclusive, _lifetime.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            HistoryProgress = HistoryProgress with { Phase = DesktopHistoryPhase.Paused };
+            StatusMessage = "采集任务已取消；已收录原文仍保留在加密归档。";
+        }
+        catch (Exception exception)
+        {
+            HistoryProgress = HistoryProgress with { Phase = DesktopHistoryPhase.Failed,
+                ErrorCode = HistoryFailureClassifier.Classify(exception) };
+            StatusMessage = HistoryStatus;
+            SetWorkspaceNotice(StatusMessage + "\n已有本地归档保留；请检查 QQ 连接、时间范围和 D 盘后重试。");
+        }
+    }
+
+    private void StopCollection()
+    {
+        var stoppedByPreference = !_disposed && AutoReceiveEnabled;
+        if (!_disposed) AutoReceiveEnabled = false;
+        _automaticSyncPaused = true;
+        _automaticArchiveSync?.Cancel();
+        _manualArchiveSync?.Cancel();
+        if (!stoppedByPreference || _liveSession is IAutomaticReceptionSession) _liveSession?.StopCollection();
+    }
+
+    private void Authorize()
+    {
+        if (_liveSession is null || !CanAuthorize) return;
+        ApplySelectedScope(useSavedConsent: _autoAuthorizeSelectedScope);
+    }
+
+    private void ApplySelectedScope(bool useSavedConsent)
+    {
+        if (_liveSession is null) return;
+        var scope = new QueryScope(Groups.Where(group => group.IsSelected).Select(group => group.GroupId),
+            TimeRange.StartUtcInclusive, TimeRange.EndUtcExclusive, AllowContext);
+        var proposal = _liveSession.ScopeManager.Propose(scope);
+        if (proposal.RequiresExplicitConsent && !useSavedConsent && !ConfirmScopeWithUser(scope))
+        {
+            _liveSession.ScopeManager.Revoke();
+            AuthorizationStatus = "AI 授权已拒绝 · 不返回消息片段";
+            OnPropertyChanged(nameof(AiStatus));
+            return;
+        }
+        var confirmation = proposal.RequiresExplicitConsent ? _liveSession.ScopeManager.Confirm(proposal) : null;
+        var active = _liveSession.ScopeManager.Apply(proposal, confirmation);
+        AuthorizationStatus = $"已授权 {SelectedCount} 个会话 · {TimeRange.StartLocalText} ～ {TimeRange.EndLocalText}（结束不含） · 代次 {active.Generation.ToString("N")[..8]}" +
+            (useSavedConsent ? " · 默认自动授权（只读，可关闭）" : string.Empty);
+        OnPropertyChanged(nameof(AiStatus));
+        RefreshLocalAiAvailability();
+    }
+
+    /// <summary>
+    /// "截至此刻" moves the end to the question time, which revokes a manually confirmed scope.
+    /// Ask once for the moved range instead of silently ignoring the click or widening consent.
+    /// </summary>
+    /// <summary>
+    /// The consent dialog runs a nested message loop. Background range resolution must not move
+    /// "截至此刻" meanwhile: that would revoke the pending proposal the user is answering.
+    /// </summary>
+    private bool ConfirmScopeWithUser(QueryScope scope)
+    {
+        _confirmingScope = true;
+        try { return _confirmAiScope!(scope); }
+        finally { _confirmingScope = false; }
+    }
+
+    private void ReconfirmMovedQuestionRange(bool hadScope)
+    {
+        if (!hadScope || _autoAuthorizeSelectedScope || _liveSession is null || _disposed ||
+            _liveSession.ScopeManager.GetCurrent() is not null) return;
+        if (CanAuthorize)
+        {
+            try { ApplySelectedScope(useSavedConsent: false); }
+            catch (Exception)
+            {
+                _liveSession.ScopeManager.Revoke();
+                AuthorizationStatus = "授权确认期间范围又有变化 · AI 保持撤销，请重新发送";
+                OnPropertyChanged(nameof(AiStatus));
+            }
+        }
+        if (_liveSession.ScopeManager.GetCurrent() is null)
+            SetWorkspaceNotice("“截至此刻”已把结束时间更新到本次提问时刻，新范围需要重新确认 AI 授权；问题未发送，草稿保留在输入框。",
+                isError: false);
+    }
+
+    private void RevokeAuthorization()
+    {
+        if (IsLive) SetAutomaticAuthorization(false);
+        else RevokeScope();
+    }
+
+    private void SetAutomaticAuthorization(bool enabled)
+    {
+        // Revoke first, including on persistence failure. A user revoke never
+        // rearms on the next selection/time/context event.
+        RevokeScope();
+        if (!enabled) SetAutomaticPreference(false);
+        try { _persistAutoAuthorizeSelectedScope?.Invoke(enabled); }
+        catch (Exception)
+        {
+            SetAutomaticPreference(false);
+            OnPropertyChanged(nameof(AutoAuthorizeSelectedScope));
+            AuthorizationStatus = enabled
+                ? "默认授权设置未能保存 · AI 保持撤销，请检查 D 盘配置"
+                : "AI 已撤销且本次默认授权已关闭 · 保存失败，请检查 D 盘配置后再重启";
+            OnPropertyChanged(nameof(AiStatus));
+            return;
+        }
+        if (enabled) SetAutomaticPreference(true);
+        RevokeScope();
+        ApplyAutomaticAuthorization();
+    }
+
+    private void SetAutomaticPreference(bool value)
+    {
+        SetProperty(ref _autoAuthorizeSelectedScope, value, nameof(AutoAuthorizeSelectedScope));
+        OnPropertyChanged(nameof(FooterText));
+        OnPropertyChanged(nameof(AiHint));
+        OnPropertyChanged(nameof(AiStatus));
+        RefreshSearchAvailability();
+    }
+
+    private void ApplyAutomaticAuthorization()
+    {
+        if (!_autoAuthorizeSelectedScope || _liveSession is null ||
+            SelectedCount is < 1 or > MaximumSelectedGroups || !TimeRange.IsValid || _disposed) return;
+        try
+        {
+            // The protected persistent preference is the user's prior consent;
+            // keep the existing proposal/confirmation/generation checks intact.
+            ApplySelectedScope(useSavedConsent: true);
+        }
+        catch (Exception)
+        {
+            _liveSession.ScopeManager.Revoke();
+            AuthorizationStatus = "当前范围未能自动授权 · AI 保持撤销，请重新选择有效范围";
+            OnPropertyChanged(nameof(AiStatus));
+        }
+    }
+
+    private void RevokeScope()
+    {
+        InvalidateArchiveReadiness();
+        InvalidateLocalAiAnswer(clearHistory: true);
+        _liveSession?.ScopeManager.Revoke();
+        AuthorizationStatus = _autoAuthorizeSelectedScope
+            ? "默认自动授权已开启 · 当前无有效授权范围，请选择群与有效时间"
+            : "AI 未授权 · 本地搜索不会上传消息";
+        OnPropertyChanged(nameof(AiStatus));
+        RefreshLocalAiAvailability();
+    }
+
+    private void OnSessionStatusChanged(DesktopSessionStatus status)
+    {
+        ObserveReceptionHealthStatus(status);
+        RecordReceptionDiagnostic(status);
+        _isConnected = !_startupOfflineSelected && status.Connected;
+        ConnectionStatus = _isConnected ? "● QQ 已连接" : "○ QQ 未连接";
+        CollectorStatus = _startupOfflineSelected ? "○ 本次按本地归档进入" :
+            AutoReceiveEnabled ? status.CollectorState : "○ 自动收件已关闭";
+        if (!_startupOfflineSelected)
+        {
+            if (status.HistoryProgress is not null) HistoryProgress = status.HistoryProgress;
+            StatusMessage = status.Message;
+        }
+        RefreshWorkspaceStatus();
+        if (_liveSession?.ScopeManager.GetCurrent() is null)
+            AuthorizationStatus = _autoAuthorizeSelectedScope
+                ? "默认自动授权已开启 · 当前无有效授权范围，请选择群与有效时间"
+                : "AI 未授权 · 本地搜索不会上传消息";
+        OnPropertyChanged(nameof(AiStatus));
+        RefreshSearchAvailability();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _lifetime.Cancel();
+        _receptionCancellation?.Cancel();
+        _restoreReceptionCancellation?.Cancel();
+        _automaticArchiveSync?.Cancel();
+        DisposeLocalAiOperation();
+        StopCollection(); RevokeScope();
+        _automaticArchiveSync?.Dispose();
+        _manualArchiveSync?.Dispose();
+        if (_liveSession is not null) _liveSession.StatusChanged -= OnSessionStatusChanged;
+        if (_liveSession is IConversationDesktopSession inbox) inbox.CatalogChanged -= OnSessionCatalogChanged;
+        CancelInboxPageRead();
+        foreach (var group in Groups) group.PropertyChanged -= OnGroupPropertyChanged;
+        TimeRange.RangeChanged -= OnTimeRangeChanged;
+        _lifetime.Dispose();
     }
 
     private string WithActiveValidation(string message)

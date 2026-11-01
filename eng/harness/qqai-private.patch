@@ -1,0 +1,1144 @@
+diff --git a/packages/core/src/database/database.ts b/packages/core/src/database/database.ts
+index d61adf0..e387542 100644
+--- a/packages/core/src/database/database.ts
++++ b/packages/core/src/database/database.ts
+@@ -9,6 +9,7 @@ import { isAbsolute, join } from "path"
+ import { DatabaseMigration } from "./migration"
+ import { InstallationChannel } from "../installation/version"
+ import { makeGlobalNode } from "../effect/app-node"
++import { QQAIPrivate } from "../qqai-private"
+ 
+ const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
+ type DatabaseShape = Effect.Success<typeof makeDatabase>
+@@ -24,12 +25,12 @@ const layer = Layer.effect(
+   Effect.gen(function* () {
+     const db = yield* makeDatabase
+ 
+-    yield* db.run("PRAGMA journal_mode = WAL")
++    yield* db.run(QQAIPrivate.enabled() ? "PRAGMA temp_store = MEMORY" : "PRAGMA journal_mode = WAL")
+     yield* db.run("PRAGMA synchronous = NORMAL")
+     yield* db.run("PRAGMA busy_timeout = 5000")
+     yield* db.run("PRAGMA cache_size = -64000")
+     yield* db.run("PRAGMA foreign_keys = ON")
+-    yield* db.run("PRAGMA wal_checkpoint(PASSIVE)")
++    if (!QQAIPrivate.enabled()) yield* db.run("PRAGMA wal_checkpoint(PASSIVE)")
+     yield* DatabaseMigration.apply(db)
+ 
+     return { db }
+@@ -41,6 +42,7 @@ export function layerFromPath(filename: string) {
+ }
+ 
+ export function path() {
++  if (QQAIPrivate.enabled()) return ":memory:"
+   if (Flag.OPENCODE_DB) {
+     if (Flag.OPENCODE_DB === ":memory:" || isAbsolute(Flag.OPENCODE_DB)) return Flag.OPENCODE_DB
+     return join(Global.Path.data, Flag.OPENCODE_DB)
+diff --git a/packages/core/src/database/sqlite.bun.ts b/packages/core/src/database/sqlite.bun.ts
+index e15f4c1..72d3376 100644
+--- a/packages/core/src/database/sqlite.bun.ts
++++ b/packages/core/src/database/sqlite.bun.ts
+@@ -14,6 +14,7 @@ import type { Connection } from "effect/unstable/sql/SqlConnection"
+ import { classifySqliteError, SqlError } from "effect/unstable/sql/SqlError"
+ import * as Statement from "effect/unstable/sql/Statement"
+ import { Sqlite } from "./sqlite"
++import { QQAIPrivate } from "../qqai-private"
+ 
+ const ATTR_DB_SYSTEM_NAME = "db.system.name"
+ 
+@@ -155,13 +156,28 @@ const nativeLayer = (config: Config) =>
+   Layer.effect(
+     Sqlite.Native,
+     Effect.gen(function* () {
+-      const native = new Database(config.filename, {
+-        readonly: config.readonly,
+-        readwrite: config.readwrite ?? true,
+-        create: config.create ?? true,
+-      })
+-      yield* Effect.addFinalizer(() => Effect.sync(() => native.close()))
+-      if (config.disableWAL !== true) native.run("PRAGMA journal_mode = WAL;")
++      const restore = yield* Effect.promise(QQAIPrivate.restoreStdin)
++      const native = (() => {
++        try {
++          return restore?.length ? Database.deserialize(restore) : new Database(QQAIPrivate.enabled() ? ":memory:" : config.filename, {
++            readonly: config.readonly,
++            readwrite: config.readwrite ?? true,
++            create: config.create ?? true,
++          })
++        } finally {
++          restore?.fill(0)
++        }
++      })()
++      if (QQAIPrivate.enabled()) native.run("PRAGMA temp_store = MEMORY;")
++      const unregister = QQAIPrivate.enabled() ? QQAIPrivate.registerCheckpoint(() => {
++        if (native.inTransaction) throw new QQAIPrivate.CheckpointBusy()
++        return native.serialize()
++      }) : undefined
++      yield* Effect.addFinalizer(() => Effect.sync(() => {
++        unregister?.()
++        native.close()
++      }))
++      if (!QQAIPrivate.enabled() && config.disableWAL !== true) native.run("PRAGMA journal_mode = WAL;")
+       return native
+     }),
+   )
+diff --git a/packages/core/src/database/sqlite.node.ts b/packages/core/src/database/sqlite.node.ts
+index 6eaecbe..27e4d57 100644
+--- a/packages/core/src/database/sqlite.node.ts
++++ b/packages/core/src/database/sqlite.node.ts
+@@ -148,6 +148,7 @@ const nativeLayer = (config: Config) =>
+   Layer.effect(
+     Sqlite.Native,
+     Effect.gen(function* () {
++      if (process.env.QQAI_PRIVATE_MODE === "1") throw new Error("QQAI_PRIVATE_MODE_REQUIRES_BUN")
+       const native = new DatabaseSync(config.filename, {
+         readOnly: config.readonly,
+         timeout: config.timeout,
+diff --git a/packages/core/src/observability.ts b/packages/core/src/observability.ts
+index 2228597..fedd98e 100644
+--- a/packages/core/src/observability.ts
++++ b/packages/core/src/observability.ts
+@@ -7,16 +7,18 @@ import { FetchHttpClient } from "effect/unstable/http"
+ import { OtlpSerialization } from "effect/unstable/observability"
+ import { Logging } from "./observability/logging"
+ import { Otlp } from "./observability/otlp"
++import { QQAIPrivate } from "./qqai-private"
+ 
+ export const layer = Layer.unwrap(
+   Effect.gen(function* () {
+-    const logs = Logger.layer([...Logging.loggers(), ...Otlp.loggers()], { mergeWithExisting: false }).pipe(
++    const logs = Logger.layer([...Logging.loggers(), ...(QQAIPrivate.enabled() ? [] : Otlp.loggers())], { mergeWithExisting: false }).pipe(
+       Layer.provide(NodeFileSystem.layer),
+       Layer.provide(OtlpSerialization.layerJson),
+       Layer.provide(FetchHttpClient.layer),
+       Layer.orDie,
+       Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
+     )
++    if (QQAIPrivate.enabled()) return logs
+     return Layer.merge(logs, yield* Effect.promise(Otlp.tracingLayer))
+   }),
+ )
+diff --git a/packages/core/src/observability/logging.ts b/packages/core/src/observability/logging.ts
+index 0047d8d..d491557 100644
+--- a/packages/core/src/observability/logging.ts
++++ b/packages/core/src/observability/logging.ts
+@@ -2,6 +2,7 @@ import { Formatter, Logger, type LogLevel } from "effect"
+ import path from "path"
+ import { Global } from "../global"
+ import { runID } from "./shared"
++import { QQAIPrivate } from "../qqai-private"
+ 
+ function formatter(id: string = runID) {
+   return Logger.map(Logger.formatStructured, (output) => {
+@@ -65,6 +66,8 @@ export function minimumLogLevel() {
+ }
+ 
+ export function loggers() {
++  // No free-form message, annotation, SQL, provider body, path or stack is emitted.
++  if (QQAIPrivate.enabled()) return [Logger.make(() => {})]
+   return process.env.OPENCODE_PRINT_LOGS === "1" ? [fileLogger(), stderrLogger] : [fileLogger()]
+ }
+ 
+diff --git a/packages/core/src/qqai-private.ts b/packages/core/src/qqai-private.ts
+new file mode 100644
+index 0000000..7aa284e
+--- /dev/null
++++ b/packages/core/src/qqai-private.ts
+@@ -0,0 +1,155 @@
++export * as QQAIPrivate from "./qqai-private"
++
++const MAX_CHECKPOINT_BYTES = 128 * 1024 * 1024
++const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "ascii")
++let checkpoint: (() => Uint8Array) | undefined
++let restored = false
++const questions = new Map<string, string>()
++const origins = new Map<string, string>()
++
++export function enabled() {
++  return process.env.QQAI_PRIVATE_MODE === "1"
++}
++
++export function beginQuestion(sessionID: string, messageID: string) {
++  if (!enabled()) return () => {}
++  if (questions.has(sessionID)) throw new Error("QQAI_QUESTION_ALREADY_RUNNING")
++  const key = JSON.stringify([sessionID, messageID])
++  if (origins.has(key) && origins.get(key) !== messageID) throw new Error("QQAI_QUESTION_ORIGIN_CONFLICT")
++  origins.set(key, messageID)
++  questions.set(sessionID, messageID)
++  return () => {
++    if (questions.get(sessionID) === messageID) questions.delete(sessionID)
++  }
++}
++
++export function userMessageID(sessionID: string, fallback: string) {
++  return origins.get(JSON.stringify([sessionID, fallback])) ?? fallback
++}
++
++export function inheritQuestion(sessionID: string, childID: string, parentID: string) {
++  if (!enabled()) return
++  const key = JSON.stringify([sessionID, childID])
++  const origin = userMessageID(sessionID, parentID)
++  if (origins.has(key) && origins.get(key) !== origin) throw new Error("QQAI_QUESTION_ORIGIN_CONFLICT")
++  origins.set(key, origin)
++}
++
++export class CheckpointBusy extends Error {
++  constructor() {
++    super("QQAI_CHECKPOINT_BUSY")
++  }
++}
++
++export function validateSnapshot(bytes: Uint8Array) {
++  if (bytes.byteLength === 0) return
++  if (
++    bytes.byteLength > MAX_CHECKPOINT_BYTES ||
++    bytes.byteLength < 512 ||
++    bytes.byteLength % 512 !== 0 ||
++    !Buffer.from(bytes.buffer, bytes.byteOffset, SQLITE_HEADER.length).equals(SQLITE_HEADER)
++  ) throw new Error("QQAI_INVALID_CHECKPOINT")
++}
++
++/** The parent decrypts in memory, writes raw SQLite bytes, then closes stdin. */
++export async function restoreStdin() {
++  if (!enabled() || process.env.QQAI_PRIVATE_RESTORE_STDIN !== "1") return
++  if (restored) throw new Error("QQAI_RESTORE_ALREADY_CONSUMED")
++  restored = true
++  const chunks: Buffer[] = []
++  let length = 0
++  const bytes = await new Promise<Buffer>((resolve, reject) => {
++    const clear = () => {
++      clearTimeout(timeout)
++      process.stdin.off("data", data)
++      process.stdin.off("end", end)
++      process.stdin.off("error", error)
++    }
++    const fail = (code: string) => {
++      clear()
++      process.stdin.pause()
++      chunks.forEach((chunk) => chunk.fill(0))
++      reject(new Error(code))
++    }
++    const data = (chunk: Buffer | string) => {
++      const value = Buffer.from(chunk)
++      length += value.byteLength
++      if (length > MAX_CHECKPOINT_BYTES) {
++        value.fill(0)
++        fail("QQAI_CHECKPOINT_TOO_LARGE")
++        return
++      }
++      chunks.push(value)
++    }
++    const end = () => {
++      clear()
++      const result = Buffer.concat(chunks, length)
++      chunks.forEach((chunk) => chunk.fill(0))
++      resolve(result)
++    }
++    const error = () => fail("QQAI_RESTORE_READ_FAILED")
++    const timeout = setTimeout(() => fail("QQAI_RESTORE_TIMEOUT"), 30_000)
++    process.stdin.on("data", data)
++    process.stdin.once("end", end)
++    process.stdin.once("error", error)
++    process.stdin.resume()
++  })
++  try {
++    validateSnapshot(bytes)
++    return bytes
++  } catch (error) {
++    bytes.fill(0)
++    throw error
++  }
++}
++
++export function registerCheckpoint(read: () => Uint8Array) {
++  if (!process.env.OPENCODE_SERVER_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD.length < 32)
++    throw new Error("QQAI_SERVER_PASSWORD_REQUIRED")
++  if (checkpoint) throw new Error("QQAI_MULTIPLE_PRIVATE_DATABASES")
++  checkpoint = read
++  return () => {
++    if (checkpoint === read) checkpoint = undefined
++  }
++}
++
++export function exportCheckpoint() {
++  if (!enabled()) throw new Error("QQAI_PRIVATE_MODE_REQUIRED")
++  if (!checkpoint) throw new Error("QQAI_DATABASE_NOT_READY")
++  const bytes = checkpoint()
++  if (bytes.byteLength > MAX_CHECKPOINT_BYTES) {
++    bytes.fill(0)
++    throw new Error("QQAI_CHECKPOINT_TOO_LARGE")
++  }
++  return bytes
++}
++
++export function assertModel(provider: string, model: string) {
++  if (!enabled()) return
++  const value = process.env.QQAI_PRIVATE_MODELS
++  if (!value || value.length > 16_384) throw new Error("QQAI_APPROVED_MODELS_REQUIRED")
++  const models: unknown = JSON.parse(value)
++  if (
++    !Array.isArray(models) ||
++    models.length === 0 ||
++    models.length > 256 ||
++    !models.every((item) => typeof item === "string" && item.length <= 512 && !/[\x00-\x20\x7f]/.test(item)) ||
++    !models.includes(`${provider}/${model}`)
++  ) throw new Error("QQAI_MODEL_NOT_APPROVED")
++}
++
++/** Called before importing server modules, which snapshot environment options. */
++export function configure() {
++  if (!enabled()) throw new Error("QQAI_PRIVATE_MODE_REQUIRED")
++  if (!process.env.OPENCODE_SERVER_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD.length < 32)
++    throw new Error("QQAI_SERVER_PASSWORD_REQUIRED")
++  process.env.OPENCODE_DB = ":memory:"
++  for (const key of [
++    "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_PROJECT_CONFIG",
++    "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_CLAUDE_CODE",
++    "OPENCODE_DISABLE_LSP_DOWNLOAD", "OPENCODE_DISABLE_TERMINAL_TITLE", "OPENCODE_DISABLE_EMBEDDED_WEB_UI",
++    "OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER",
++  ]) process.env[key] = "1"
++  for (const key of ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OPENCODE_AUTO_HEAP_SNAPSHOT"])
++    delete process.env[key]
++}
+diff --git a/packages/core/src/snapshot.ts b/packages/core/src/snapshot.ts
+index de5962b..308c9bd 100644
+--- a/packages/core/src/snapshot.ts
++++ b/packages/core/src/snapshot.ts
+@@ -122,6 +122,7 @@ const layer = Layer.effect(
+     })
+ 
+     const enabled = Effect.fnUntraced(function* () {
++      if (process.env.QQAI_PRIVATE_MODE === "1") return false
+       if (location.vcs?.type !== "git") return false
+       return Config.latest(yield* config.entries(), "snapshots") !== false
+     })
+diff --git a/packages/core/src/tool-output-store.ts b/packages/core/src/tool-output-store.ts
+index 1030ff2..3d5e038 100644
+--- a/packages/core/src/tool-output-store.ts
++++ b/packages/core/src/tool-output-store.ts
+@@ -1,6 +1,7 @@
+ export * as ToolOutputStore from "./tool-output-store"
+ 
+ import path from "path"
++import { QQAIPrivate } from "./qqai-private"
+ import { Context, Duration, Effect, Layer, Option, Schedule, Schema } from "effect"
+ import { Config } from "./config"
+ import { FSUtil } from "./fs-util"
+@@ -117,6 +118,7 @@ const layer = Layer.effect(
+     const config = yield* Effect.serviceOption(Config.Service)
+     const directory = path.join(global.data, MANAGED_DIRECTORY)
+     const limits = Effect.fn("ToolOutputStore.limits")(function* () {
++      if (QQAIPrivate.enabled()) return { maxLines: 2000, maxBytes: 8192 }
+       if (Option.isNone(config)) return { maxLines: MAX_LINES, maxBytes: MAX_BYTES }
+       const entries = yield* config.value.entries().pipe(Effect.catch(() => Effect.succeed([] as Config.Entry[])))
+       const configured = Object.assign(
+@@ -127,6 +129,7 @@ const layer = Layer.effect(
+     })
+ 
+     const write = Effect.fn("ToolOutputStore.write")(function* (content: string) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_TOOL_OUTPUT_REQUIRES_BOUNDED_PAGINATION")
+       const file = path.join(directory, `tool_${Identifier.ascending()}`)
+       yield* fs.ensureDir(directory).pipe(Effect.mapError((cause) => new StorageError({ operation: "write", cause })))
+       yield* fs
+@@ -155,6 +158,7 @@ const layer = Layer.effect(
+           outputPaths: [],
+         }
+ 
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_TOOL_OUTPUT_REQUIRES_BOUNDED_PAGINATION")
+       const outputPath = yield* write(contextual)
+       const marker = `... output truncated; full content saved to ${outputPath} ...`
+ 
+@@ -174,6 +178,7 @@ const layer = Layer.effect(
+     })
+ 
+     const cleanup = Effect.fn("ToolOutputStore.cleanup")(function* () {
++      if (QQAIPrivate.enabled()) return
+       const entries = yield* fs.readDirectory(directory).pipe(Effect.catch(() => Effect.succeed([])))
+       const cutoff = Date.now() - Duration.toMillis(RETENTION)
+       for (const entry of entries) {
+diff --git a/packages/opencode/src/auth/index.ts b/packages/opencode/src/auth/index.ts
+index a133e88..ab9e414 100644
+--- a/packages/opencode/src/auth/index.ts
++++ b/packages/opencode/src/auth/index.ts
+@@ -4,6 +4,7 @@ import { Effect, Layer, Record, Result, Schema, Context } from "effect"
+ import { NonNegativeInt } from "@opencode-ai/core/schema"
+ import { Global } from "@opencode-ai/core/global"
+ import { FSUtil } from "@opencode-ai/core/fs-util"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ export const OAUTH_DUMMY_KEY = "opencode-oauth-dummy-key"
+ 
+@@ -54,8 +55,10 @@ const layer = Layer.effect(
+   Effect.gen(function* () {
+     const fsys = yield* FSUtil.Service
+     const decode = Schema.decodeUnknownOption(Info)
++    const privateAuth: Record<string, Info> = {}
+ 
+     const all = Effect.fn("Auth.all")(function* () {
++      if (QQAIPrivate.enabled()) return structuredClone(privateAuth)
+       if (process.env.OPENCODE_AUTH_CONTENT) {
+         try {
+           return JSON.parse(process.env.OPENCODE_AUTH_CONTENT)
+@@ -72,6 +75,10 @@ const layer = Layer.effect(
+ 
+     const set = Effect.fn("Auth.set")(function* (key: string, info: Info) {
+       const norm = key.replace(/\/+$/, "")
++      if (QQAIPrivate.enabled()) {
++        privateAuth[norm] = structuredClone(info)
++        return
++      }
+       const data = yield* all()
+       if (norm !== key) delete data[key]
+       delete data[norm + "/"]
+@@ -82,6 +89,10 @@ const layer = Layer.effect(
+ 
+     const remove = Effect.fn("Auth.remove")(function* (key: string) {
+       const norm = key.replace(/\/+$/, "")
++      if (QQAIPrivate.enabled()) {
++        delete privateAuth[norm]
++        return
++      }
+       const data = yield* all()
+       delete data[key]
+       delete data[norm]
+diff --git a/packages/opencode/src/config/config.ts b/packages/opencode/src/config/config.ts
+index 9e10b67..97124df 100644
+--- a/packages/opencode/src/config/config.ts
++++ b/packages/opencode/src/config/config.ts
+@@ -35,6 +35,7 @@ import { ConfigPlugin } from "./plugin"
+ import { ConfigVariable } from "./variable"
+ import { ConfigV2Compat } from "./v2-compat"
+ import { Npm } from "@opencode-ai/core/npm"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ import { withTransientReadRetry } from "@/util/effect-http-client"
+ 
+ // Custom merge function that concatenates array fields instead of replacing them
+@@ -258,6 +259,7 @@ const layer = Layer.effect(
+     })
+ 
+     const loadGlobal = Effect.fnUntraced(function* (env?: Record<string, string>) {
++      if (QQAIPrivate.enabled()) return {} as Info
+       let result: Info = {}
+       // Seed the default global config with the schema for editor completion, but avoid writing when the user
+       // explicitly routes config through env-provided paths or content.
+@@ -327,6 +329,23 @@ const layer = Layer.effect(
+ 
+     const loadInstanceState = Effect.fn("Config.loadInstanceState")(
+       function* (ctx: InstanceContext) {
++        if (QQAIPrivate.enabled()) {
++          if (!process.env.OPENCODE_CONFIG_CONTENT) throw new Error("QQAI_IN_MEMORY_CONFIG_REQUIRED")
++          const result: Info = yield* loadConfig(process.env.OPENCODE_CONFIG_CONTENT, {
++            dir: ctx.directory,
++            source: "OPENCODE_CONFIG_CONTENT",
++          })
++          result.snapshot = false
++          result.autoupdate = false
++          result.plugin = []
++          result.plugin_origins = []
++          result.instructions = []
++          result.username = "user"
++          result.experimental = { ...result.experimental, openTelemetry: false }
++          return { config: result, directories: [], deps: [], consoleState: {
++            consoleManagedProviders: [], activeOrgName: undefined, switchableOrgCount: 0,
++          } }
++        }
+         const auth = yield* authSvc.all().pipe(Effect.orDie)
+ 
+         let result: Info = {}
+@@ -636,6 +655,7 @@ const layer = Layer.effect(
+     })
+ 
+     const update = Effect.fn("Config.update")(function* (config: Info) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_CONFIG_IS_PARENT_MANAGED")
+       const dir = yield* InstanceState.directory
+       const file = path.join(dir, "config.json")
+       const existing = yield* loadFile(file)
+@@ -654,6 +674,7 @@ const layer = Layer.effect(
+     })
+ 
+     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (config: Info) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_CONFIG_IS_PARENT_MANAGED")
+       const file = globalConfigFile()
+       const before = (yield* readConfigFile(file)) ?? "{}"
+       const patch = writableGlobal(config)
+diff --git a/packages/opencode/src/mcp/auth.ts b/packages/opencode/src/mcp/auth.ts
+index 808aa30..8b51a9d 100644
+--- a/packages/opencode/src/mcp/auth.ts
++++ b/packages/opencode/src/mcp/auth.ts
+@@ -5,6 +5,7 @@ import { Global } from "@opencode-ai/core/global"
+ import { Effect, Layer, Context, Option, Schema } from "effect"
+ import { FSUtil } from "@opencode-ai/core/fs-util"
+ import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ export const Tokens = Schema.Struct({
+   accessToken: Schema.mutableKey(Schema.String),
+@@ -61,8 +62,10 @@ const layer = Layer.effect(
+   Effect.gen(function* () {
+     const fs = yield* FSUtil.Service
+     const flock = yield* EffectFlock.Service
++    let privateAuth: AuthData = {}
+ 
+     const read = Effect.fn("McpAuth.read")(function* () {
++      if (QQAIPrivate.enabled()) return structuredClone(privateAuth)
+       return yield* fs.readJson(filepath).pipe(
+         Effect.map((data): AuthData => Option.getOrElse(decodeAuthData(data), () => ({}) as AuthData) as AuthData),
+         Effect.catch(() => Effect.succeed({} as AuthData)),
+@@ -70,10 +73,16 @@ const layer = Layer.effect(
+     })
+ 
+     const all = Effect.fn("McpAuth.all")(function* () {
++      if (QQAIPrivate.enabled()) return yield* read()
+       return yield* read().pipe(flock.withLock(lockKey), Effect.orDie)
+     })
+ 
+     const mutate = Effect.fn("McpAuth.mutate")(function* (update: (data: AuthData) => AuthData | undefined) {
++      if (QQAIPrivate.enabled()) {
++        const next = update(structuredClone(privateAuth))
++        if (next) privateAuth = next
++        return
++      }
+       yield* Effect.gen(function* () {
+         const next = update(yield* read())
+         if (!next) return
+diff --git a/packages/opencode/src/qqai-headless.ts b/packages/opencode/src/qqai-headless.ts
+new file mode 100644
+index 0000000..5f7f197
+--- /dev/null
++++ b/packages/opencode/src/qqai-headless.ts
+@@ -0,0 +1,31 @@
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
++
++// This entry intentionally avoids importing the CLI/TUI command tree.
++try {
++  QQAIPrivate.configure()
++  const silent = () => {}
++  console.log = silent
++  console.info = silent
++  console.warn = silent
++  console.error = silent
++  console.debug = silent
++  const port = Number(process.env.QQAI_PRIVATE_PORT ?? "0")
++  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("QQAI_INVALID_PORT")
++  const { Server } = await import("./server/server")
++  const server = await Server.listen({ hostname: "127.0.0.1", port, mdns: false })
++  process.stdout.write(JSON.stringify({ type: "qqai.ready", hostname: server.hostname, port: server.port }) + "\n")
++  const close = () => { void server.stop(true).finally(() => process.exit(0)) }
++  process.once("SIGINT", close)
++  process.once("SIGTERM", close)
++  process.once("uncaughtException", () => {
++    process.stderr.write("QQAI_UNCAUGHT_FAILURE\n")
++    process.exit(1)
++  })
++  process.once("unhandledRejection", () => {
++    process.stderr.write("QQAI_UNHANDLED_FAILURE\n")
++    process.exit(1)
++  })
++} catch {
++  process.stderr.write("QQAI_START_FAILED\n")
++  process.exit(1)
++}
+diff --git a/packages/opencode/src/server/routes/instance/httpapi/api.ts b/packages/opencode/src/server/routes/instance/httpapi/api.ts
+index f5076ad..b202ad4 100644
+--- a/packages/opencode/src/server/routes/instance/httpapi/api.ts
++++ b/packages/opencode/src/server/routes/instance/httpapi/api.ts
+@@ -29,6 +29,7 @@ import { makeApi } from "@opencode-ai/protocol/api"
+ import { LocationMiddleware } from "@opencode-ai/server/location"
+ import { SessionLocationMiddleware } from "@opencode-ai/server/middleware/session-location"
+ import { GlobalApi } from "./groups/global"
++import { QQAIPrivateApi } from "./groups/qqai-private"
+ import { Authorization } from "./middleware/authorization"
+ import { SchemaErrorMiddleware } from "./middleware/schema-error"
+ 
+@@ -55,6 +56,7 @@ export const RootHttpApi = HttpApi.make("opencode-root")
+   .addHttpApi(ControlApi)
+   .addHttpApi(ControlPlaneApi)
+   .addHttpApi(GlobalApi)
++  .addHttpApi(QQAIPrivateApi)
+   .middleware(SchemaErrorMiddleware)
+   .middleware(Authorization)
+ 
+diff --git a/packages/opencode/src/server/routes/instance/httpapi/groups/qqai-private.ts b/packages/opencode/src/server/routes/instance/httpapi/groups/qqai-private.ts
+new file mode 100644
+index 0000000..ffb1601
+--- /dev/null
++++ b/packages/opencode/src/server/routes/instance/httpapi/groups/qqai-private.ts
+@@ -0,0 +1,11 @@
++import { Schema } from "effect"
++import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/unstable/httpapi"
++
++// This route is owned by the parent application; it never accepts a file path.
++export const QQAIPrivateApi = HttpApi.make("qqai-private").add(
++  HttpApiGroup.make("qqai-private").add(
++    HttpApiEndpoint.get("checkpoint", "/qqai/private/checkpoint", {
++      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
++    }),
++  ),
++)
+diff --git a/packages/opencode/src/server/routes/instance/httpapi/handlers/qqai-private.ts b/packages/opencode/src/server/routes/instance/httpapi/handlers/qqai-private.ts
+new file mode 100644
+index 0000000..b9cdb58
+--- /dev/null
++++ b/packages/opencode/src/server/routes/instance/httpapi/handlers/qqai-private.ts
+@@ -0,0 +1,23 @@
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
++import { Effect } from "effect"
++import { HttpServerResponse } from "effect/unstable/http"
++import { HttpApiBuilder } from "effect/unstable/httpapi"
++import { RootHttpApi } from "../api"
++
++export const qqaiPrivateHandlers = HttpApiBuilder.group(RootHttpApi, "qqai-private", (handlers) =>
++  handlers.handleRaw("checkpoint", () => Effect.sync(() => {
++    const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
++    if (!QQAIPrivate.enabled()) return HttpServerResponse.empty({ status: 404, headers })
++    try {
++      return HttpServerResponse.uint8Array(QQAIPrivate.exportCheckpoint(), {
++        contentType: "application/octet-stream",
++        headers,
++      })
++    } catch (error) {
++      return HttpServerResponse.jsonUnsafe({ code: error instanceof QQAIPrivate.CheckpointBusy ? "QQAI_CHECKPOINT_BUSY" : "QQAI_CHECKPOINT_UNAVAILABLE" }, {
++        status: error instanceof QQAIPrivate.CheckpointBusy ? 409 : 503,
++        headers,
++      })
++    }
++  })),
++)
+diff --git a/packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts b/packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts
+index 6625850..da98ba2 100644
+--- a/packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts
++++ b/packages/opencode/src/server/routes/instance/httpapi/handlers/session.ts
+@@ -1,4 +1,5 @@
+ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ import { Agent } from "@/agent/agent"
+ import { SessionV1 } from "@opencode-ai/core/v1/session"
+ import { EventV2Bridge } from "@/event-v2-bridge"
+@@ -278,8 +279,15 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session",
+       const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
+       const defaultAgent = yield* agentSvc.defaultAgent()
+       const currentAgent = messages.findLast((message) => message.info.role === "user")?.info.agent ?? defaultAgent
+-
+-      yield* compactSvc.create({
++      const request = yield* HttpServerRequest.HttpServerRequest
++      const requestedOrigin = request.headers["x-qqai-user-message-id"]
++      const origin = QQAIPrivate.enabled()
++        ? messages.find((message) => message.info.role === "user" && message.info.id === requestedOrigin)?.info
++        : undefined
++      if (QQAIPrivate.enabled() && !origin) return yield* Effect.fail(new HttpApiError.BadRequest({}))
++      const endQuestion = origin ? QQAIPrivate.beginQuestion(ctx.params.sessionID, origin.id) : undefined
++      try {
++        yield* compactSvc.create({
+         sessionID: ctx.params.sessionID,
+         agent: currentAgent,
+         model: {
+@@ -287,9 +295,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session",
+           modelID: ctx.payload.modelID,
+         },
+         auto: ctx.payload.auto ?? false,
++        ...(origin ? { originMessageID: origin.id } : {}),
+       })
+-      yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
+-      return true
++        yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
++        return true
++      } finally {
++        endQuestion?.()
++      }
+     })
+ 
+     const prompt = Effect.fn("SessionHttpApi.prompt")(function* (ctx: {
+diff --git a/packages/opencode/src/server/routes/instance/httpapi/server.ts b/packages/opencode/src/server/routes/instance/httpapi/server.ts
+index 94555ca..3fad570 100644
+--- a/packages/opencode/src/server/routes/instance/httpapi/server.ts
++++ b/packages/opencode/src/server/routes/instance/httpapi/server.ts
+@@ -50,6 +50,7 @@ import { Worktree } from "@/worktree"
+ import { RuntimeFlags } from "@/effect/runtime-flags"
+ import { MoveSession } from "@opencode-ai/core/control-plane/move-session"
+ import { Database } from "@opencode-ai/core/database/database"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ import { AppNodeBuilderV1 } from "@/effect/app-node-builder-v1"
+ import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+ import { httpClient } from "@opencode-ai/core/effect/app-node-platform"
+@@ -87,6 +88,7 @@ import { controlPlaneHandlers } from "./handlers/control-plane"
+ import { experimentalHandlers } from "./handlers/experimental"
+ import { fileHandlers } from "./handlers/file"
+ import { globalHandlers } from "./handlers/global"
++import { qqaiPrivateHandlers } from "./handlers/qqai-private"
+ import { instanceHandlers } from "./handlers/instance"
+ import { mcpHandlers } from "./handlers/mcp"
+ import { permissionHandlers } from "./handlers/permission"
+@@ -138,7 +140,7 @@ const ptyConnectHttpApiAuthLayer = ptyConnectAuthorizationLayer.pipe(Layer.provi
+ const serverHttpApiAuthLayer = serverAuthorizationLayer.pipe(Layer.provide(ServerAuth.Config.layer))
+ const workspaceRoutingLive = workspaceRoutingLayer.pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal))
+ const rootApiRoutes = HttpApiBuilder.layer(RootHttpApi).pipe(
+-  Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers]),
++  Layer.provide([controlHandlers, controlPlaneHandlers, globalHandlers, qqaiPrivateHandlers]),
+   Layer.provide(schemaErrorLayer),
+   Layer.provide(httpApiAuthLayer),
+ )
+@@ -192,6 +194,10 @@ const docRoute = HttpRouter.use((router) => router.add("GET", "/doc", () => Effe
+ 
+ const uiRoute = HttpRouter.use((router) =>
+   Effect.gen(function* () {
++    if (QQAIPrivate.enabled()) {
++      yield* router.add("*", "/*", () => Effect.succeed(HttpServerResponse.empty({ status: 404 })))
++      return
++    }
+     const fs = yield* FSUtil.Service
+     const client = yield* HttpClient.HttpClient
+     const flags = yield* RuntimeFlags.Service
+@@ -276,7 +282,7 @@ export function createRoutes(
+     eventApiRoutes,
+     ptyConnectApiRoutes,
+     instanceRoutes,
+-    serverRoutes,
++    QQAIPrivate.enabled() ? Layer.empty : serverRoutes,
+     docRoute,
+     uiRoute,
+   ).pipe(
+diff --git a/packages/opencode/src/server/server.ts b/packages/opencode/src/server/server.ts
+index 440b992..6fbd2f5 100644
+--- a/packages/opencode/src/server/server.ts
++++ b/packages/opencode/src/server/server.ts
+@@ -13,6 +13,7 @@ import { WebSocketTracker } from "./routes/instance/httpapi/websocket-tracker"
+ import { PublicApi } from "./routes/instance/httpapi/public"
+ import type { CorsOptions } from "@opencode-ai/server/cors"
+ import { lazy } from "@/util/lazy"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ // @ts-ignore This global is needed to prevent ai-sdk from logging warnings to stdout https://github.com/vercel/ai/blob/2dc67e0ef538307f21368db32d5a12345d98831b/packages/ai/src/logger/log-warnings.ts#L85
+ globalThis.AI_SDK_LOG_WARNINGS = false
+@@ -71,6 +72,8 @@ export async function openapi() {
+ export let url: URL | undefined
+ 
+ export async function listen(opts: ListenOptions): Promise<Listener> {
++  if (QQAIPrivate.enabled() && (opts.hostname !== "127.0.0.1" || opts.mdns === true))
++    throw new Error("QQAI_PRIVATE_SERVER_REQUIRES_LOOPBACK")
+   const listener = await Effect.runPromise(listenEffect(opts))
+   return {
+     hostname: listener.hostname,
+diff --git a/packages/opencode/src/session/compaction.ts b/packages/opencode/src/session/compaction.ts
+index 75d6374..725dcda 100644
+--- a/packages/opencode/src/session/compaction.ts
++++ b/packages/opencode/src/session/compaction.ts
+@@ -6,6 +6,7 @@ import { SessionID, MessageID, PartID } from "./schema"
+ import { Provider } from "@/provider/provider"
+ import { MessageV2 } from "./message-v2"
+ import { Token } from "@/util/token"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ import { SessionProcessor } from "./processor"
+ import { Agent } from "@/agent/agent"
+ import { Plugin } from "@/plugin"
+@@ -322,6 +323,7 @@ const layer = Layer.effect(
+       sessionID: SessionID
+       auto: boolean
+       overflow?: boolean
++      originMessageID?: MessageID
+     }) {
+       const parent = input.messages.findLast((m) => m.info.id === input.parentID)
+       if (!parent || parent.info.role !== "user") {
+@@ -479,6 +481,7 @@ const layer = Layer.effect(
+             tools: original.tools,
+             system: original.system,
+           })
++          QQAIPrivate.inheritQuestion(input.sessionID, replayMsg.id, userMessage.id)
+           for (const part of replay.parts) {
+             if (part.type === "compaction") continue
+             const replayPart =
+@@ -524,6 +527,7 @@ const layer = Layer.effect(
+               agent: userMessage.agent,
+               model: userMessage.model,
+             })
++            QQAIPrivate.inheritQuestion(input.sessionID, continueMsg.id, userMessage.id)
+             const text =
+               (input.overflow
+                 ? "The previous request exceeded the provider's size limit due to large media attachments. The conversation was compacted and media files were removed from context. If the user was asking about attached images or files, explain that the attachments were too large to process and suggest they try again with smaller or fewer files.\n\n"
+@@ -562,6 +566,7 @@ const layer = Layer.effect(
+       model: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
+       auto: boolean
+       overflow?: boolean
++      originMessageID?: MessageID
+     }) {
+       const msg = yield* session.updateMessage({
+         id: MessageID.ascending(),
+@@ -571,6 +576,7 @@ const layer = Layer.effect(
+         agent: input.agent,
+         time: { created: Date.now() },
+       })
++      if (input.originMessageID) QQAIPrivate.inheritQuestion(input.sessionID, msg.id, input.originMessageID)
+       yield* session.updatePart({
+         id: PartID.ascending(),
+         messageID: msg.id,
+diff --git a/packages/opencode/src/session/instruction.ts b/packages/opencode/src/session/instruction.ts
+index 7f59355..ffe130e 100644
+--- a/packages/opencode/src/session/instruction.ts
++++ b/packages/opencode/src/session/instruction.ts
+@@ -108,6 +108,7 @@ const layer: Layer.Layer<
+     })
+ 
+     const systemPaths = Effect.fn("Instruction.systemPaths")(function* () {
++      if (process.env.QQAI_PRIVATE_MODE === "1") return new Set<string>()
+       const config = yield* cfg.get()
+       const ctx = yield* InstanceState.context
+       const paths = new Set<string>()
+@@ -153,6 +154,7 @@ const layer: Layer.Layer<
+     })
+ 
+     const system = Effect.fn("Instruction.system")(function* () {
++      if (process.env.QQAI_PRIVATE_MODE === "1") return [] as string[]
+       const config = yield* cfg.get()
+       const paths = yield* systemPaths()
+       const urls = (config.instructions ?? []).filter(
+@@ -169,6 +171,7 @@ const layer: Layer.Layer<
+     })
+ 
+     const find = Effect.fn("Instruction.find")(function* (dir: string) {
++      if (process.env.QQAI_PRIVATE_MODE === "1") return undefined
+       for (const file of instructionFiles) {
+         const filepath = path.resolve(path.join(dir, file))
+         if (yield* fs.existsSafe(filepath)) return filepath
+@@ -181,6 +184,7 @@ const layer: Layer.Layer<
+       filepath: string,
+       messageID: MessageID,
+     ) {
++      if (process.env.QQAI_PRIVATE_MODE === "1") return [] as { filepath: string; content: string }[]
+       const sys = yield* systemPaths()
+       const already = extract(messages)
+       const results: { filepath: string; content: string }[] = []
+diff --git a/packages/opencode/src/session/llm.ts b/packages/opencode/src/session/llm.ts
+index a99f8ac..066669b 100644
+--- a/packages/opencode/src/session/llm.ts
++++ b/packages/opencode/src/session/llm.ts
+@@ -29,6 +29,7 @@ import * as OtelTracer from "@effect/opentelemetry/Tracer"
+ import { LLMAISDK } from "./llm/ai-sdk"
+ import { LLMNativeRuntime } from "./llm/native-runtime"
+ import { LLMRequestPrep } from "./llm/request"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
+ 
+@@ -223,7 +224,7 @@ const live: Layer.Layer<
+ 
+       // Runtime seam: native is an opt-in adapter over @opencode-ai/llm. It
+       // either returns a ready LLMEvent stream or a concrete fallback reason.
+-      if (flags.experimentalNativeLlm) {
++      if (!QQAIPrivate.enabled() && flags.experimentalNativeLlm) {
+         const native = LLMNativeRuntime.stream({
+           model: input.model,
+           provider: item,
+@@ -320,7 +321,7 @@ const live: Layer.Layer<
+           maxOutputTokens: prepared.params.maxOutputTokens,
+           abortSignal: input.abort,
+           headers: prepared.headers,
+-          maxRetries: input.retries ?? 0,
++          maxRetries: QQAIPrivate.enabled() ? 0 : input.retries ?? 0,
+           messages: prepared.messages,
+           model: wrapLanguageModel({
+             model: language,
+@@ -342,7 +343,7 @@ const live: Layer.Layer<
+             ],
+           }),
+           experimental_telemetry: {
+-            isEnabled: cfg.experimental?.openTelemetry,
++            isEnabled: !QQAIPrivate.enabled() && cfg.experimental?.openTelemetry,
+             functionId: "session.llm",
+             tracer: telemetryTracer,
+             metadata: {
+diff --git a/packages/opencode/src/session/llm/request.ts b/packages/opencode/src/session/llm/request.ts
+index a945b66..14c087c 100644
+--- a/packages/opencode/src/session/llm/request.ts
++++ b/packages/opencode/src/session/llm/request.ts
+@@ -14,6 +14,7 @@ import { Effect, Record } from "effect"
+ import { jsonSchema, tool as aiTool, type ModelMessage, type Tool } from "ai"
+ import type { Plugin } from "@/plugin"
+ import { mergeDeep } from "remeda"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ const USER_AGENT = `opencode/${InstallationVersion}`
+ 
+@@ -54,6 +55,7 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
+   mergeDeep(target, source ?? {}) as Record<string, any>
+ 
+ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: PrepareInput) {
++  QQAIPrivate.assertModel(input.model.providerID, input.model.id)
+   const isOpenaiOauth = input.provider.id === "openai" && input.auth?.type === "oauth"
+   const system = [
+     [
+@@ -178,6 +180,12 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
+     ? (yield* InstanceState.context).project.id
+     : undefined
+ 
++  // Headers are case-insensitive on the wire. Remove every spelling supplied by
++  // models/plugins before applying the immutable parent budget-lease identity.
++  const customHeaders = Object.fromEntries(Object.entries({ ...input.model.headers, ...headers }).filter(([name]) =>
++    !QQAIPrivate.enabled() || !["x-opencode-session-id", "x-qqai-user-message-id"].includes(name.toLowerCase()),
++  ))
++
+   return {
+     system,
+     messages,
+@@ -201,8 +209,11 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
+             "User-Agent": USER_AGENT,
+           }),
+       ...(input.parentSessionID ? { "x-parent-session-id": input.parentSessionID } : {}),
+-      ...input.model.headers,
+-      ...headers,
++      ...customHeaders,
++      ...(QQAIPrivate.enabled() ? {
++        "x-opencode-session-id": input.sessionID,
++        "x-qqai-user-message-id": QQAIPrivate.userMessageID(input.sessionID, input.user.id),
++      } : {}),
+     },
+   }
+ })
+diff --git a/packages/opencode/src/session/prompt.ts b/packages/opencode/src/session/prompt.ts
+index 0f85d44..57021fb 100644
+--- a/packages/opencode/src/session/prompt.ts
++++ b/packages/opencode/src/session/prompt.ts
+@@ -49,6 +49,7 @@ import { SessionRunState } from "./run-state"
+ import { RuntimeFlags } from "@/effect/runtime-flags"
+ import { EventV2Bridge } from "@/event-v2-bridge"
+ import { Database } from "@opencode-ai/core/database/database"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ import { ModelV2 } from "@opencode-ai/core/model"
+ import { ProviderV2 } from "@opencode-ai/core/provider"
+ import { eq } from "drizzle-orm"
+@@ -196,6 +197,7 @@ const layer = Layer.effect(
+       providerID: ProviderV2.ID
+       modelID: ModelV2.ID
+     }) {
++      if (process.env.QQAI_PRIVATE_MODE === "1") return
+       if (input.session.parentID) return
+       if (!Session.isDefaultTitle(input.session.title)) return
+ 
+@@ -260,6 +262,7 @@ const layer = Layer.effect(
+       session: Session.Info
+       msgs: SessionV1.WithParts[]
+     }) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_SUBAGENTS_DISABLED")
+       const { task, model, lastUser, sessionID, session, msgs } = input
+       const ctx = yield* InstanceState.context
+       const promptOps = yield* ops()
+@@ -449,6 +452,7 @@ const layer = Layer.effect(
+     })
+ 
+     const shellImpl = Effect.fn("SessionPrompt.shellImpl")(function* (input: ShellInput, ready?: Latch.Latch) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_SHELL_DISABLED")
+       return yield* Effect.uninterruptibleMask((restore) =>
+         Effect.gen(function* () {
+           const markReady = ready ? ready.open.pipe(Effect.asVoid) : Effect.void
+@@ -1009,7 +1013,9 @@ const layer = Layer.effect(
+       )
+ 
+       const parts = yield* Effect.forEach(resolvedParts, (part) =>
+-        part.type === "file" && part.mime.startsWith("image/")
++        // Private host already normalizes and authorizes an exact image hash.
++        // A second resize would invalidate that authorization and duplicate native decoding.
++        !QQAIPrivate.enabled() && part.type === "file" && part.mime.startsWith("image/")
+           ? image.normalize(part).pipe(
+               Effect.catchIf(
+                 (error) => error instanceof Image.ResizerUnavailableError,
+@@ -1067,7 +1073,8 @@ const layer = Layer.effect(
+       }
+ 
+       if (input.noReply === true) return message
+-      return yield* loop({ sessionID: input.sessionID })
++      const finish = QQAIPrivate.beginQuestion(input.sessionID, message.info.id)
++      return yield* loop({ sessionID: input.sessionID }).pipe(Effect.ensuring(Effect.sync(finish)))
+     })
+ 
+     const lastAssistant = Effect.fnUntraced(function* (sessionID: SessionID) {
+@@ -1163,7 +1170,7 @@ const layer = Layer.effect(
+             lastFinished.summary !== true &&
+             (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
+           ) {
+-            yield* compaction.create({ sessionID, agent: lastUser.agent, model: lastUser.model, auto: true })
++            yield* compaction.create({ sessionID, agent: lastUser.agent, model: lastUser.model, auto: true, originMessageID: lastUser.id })
+             continue
+           }
+ 
+@@ -1324,6 +1331,7 @@ const layer = Layer.effect(
+                 model: lastUser.model,
+                 auto: true,
+                 overflow: !handle.message.finish,
++                originMessageID: lastUser.id,
+               })
+             }
+             return "continue" as const
+@@ -1354,6 +1362,7 @@ const layer = Layer.effect(
+     })
+ 
+     const command = Effect.fn("SessionPrompt.command")(function* (input: CommandInput) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_COMMANDS_DISABLED")
+       yield* Effect.logInfo("command", {
+         "session.id": input.sessionID,
+         command: input.command,
+diff --git a/packages/opencode/src/session/retry.ts b/packages/opencode/src/session/retry.ts
+index 284c0f0..930f4ff 100644
+--- a/packages/opencode/src/session/retry.ts
++++ b/packages/opencode/src/session/retry.ts
+@@ -190,7 +190,7 @@ export function policy(opts: {
+       const error = opts.parse(meta.input)
+       const retry = retryable(error, opts.provider)
+       if (!retry) return Cause.done(meta.attempt)
+-      if (meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
++      if (process.env.QQAI_PRIVATE_MODE === "1" || meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
+       return Effect.gen(function* () {
+         const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
+         const now = yield* Clock.currentTimeMillis
+diff --git a/packages/opencode/src/session/system.ts b/packages/opencode/src/session/system.ts
+index 61ab74d..1216fe7 100644
+--- a/packages/opencode/src/session/system.ts
++++ b/packages/opencode/src/session/system.ts
+@@ -24,6 +24,7 @@ import { LocationServiceMap, locationServiceMapLayer } from "@opencode-ai/core/l
+ import { Reference } from "@opencode-ai/core/reference"
+ import { MCP } from "@/mcp"
+ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ export function provider(model: Provider.Model) {
+   if (model.api.id.includes("muse")) {
+@@ -67,6 +68,10 @@ const layer = Layer.effect(
+ 
+     return Service.of({
+       environment: Effect.fn("SystemPrompt.environment")(function* (model: Provider.Model) {
++        if (QQAIPrivate.enabled()) return [
++          `Model: ${model.providerID}/${model.api.id}. Read-only, parent-authorized study material session.`,
++          `Only the supplied material tools are available. Local working directories are not material sources. Today's date: ${new Date().toDateString()}`,
++        ]
+         const ctx = yield* InstanceState.context
+         const references = yield* Effect.gen(function* () {
+           return (yield* (yield* Reference.Service).list()).filter((reference) => reference.description !== undefined)
+diff --git a/packages/opencode/src/skill/index.ts b/packages/opencode/src/skill/index.ts
+index 5a04ec2..fe61a2b 100644
+--- a/packages/opencode/src/skill/index.ts
++++ b/packages/opencode/src/skill/index.ts
+@@ -258,6 +258,7 @@ const layer = Layer.effect(
+     const flags = yield* RuntimeFlags.Service
+     const discovered = yield* InstanceState.make(
+       Effect.fn("Skill.discovery")(function* (ctx) {
++        if (process.env.QQAI_PRIVATE_MODE === "1") return { matches: [] as string[], dirs: [] as string[] }
+         return yield* discoverSkills(
+           config,
+           discovery,
+@@ -273,6 +274,7 @@ const layer = Layer.effect(
+     const state = yield* InstanceState.make(
+       Effect.fn("Skill.state")(function* () {
+         const s: State = { skills: {}, dirs: new Set() }
++        if (process.env.QQAI_PRIVATE_MODE === "1") return s
+         // Register the built-in skill BEFORE disk discovery so a user-disk
+         // skill with the same name can override it.
+         s.skills[CUSTOMIZE_OPENCODE_SKILL_NAME] = {
+diff --git a/packages/opencode/src/snapshot/index.ts b/packages/opencode/src/snapshot/index.ts
+index 4da9bc3..841aaf7 100644
+--- a/packages/opencode/src/snapshot/index.ts
++++ b/packages/opencode/src/snapshot/index.ts
+@@ -165,6 +165,7 @@ const layer: Layer.Layer<Service, never, FSUtil.Service | AppProcess.Service | C
+         const locked = <A, E, R>(fx: Effect.Effect<A, E, R>) => lock(state.gitdir).withPermits(1)(fx)
+ 
+         const enabled = Effect.fnUntraced(function* () {
++          if (process.env.QQAI_PRIVATE_MODE === "1") return false
+           if (state.vcs !== "git") return false
+           return (yield* config.get()).snapshot !== false
+         })
+diff --git a/packages/opencode/src/storage/storage.ts b/packages/opencode/src/storage/storage.ts
+index ddbd83d..fd11d07 100644
+--- a/packages/opencode/src/storage/storage.ts
++++ b/packages/opencode/src/storage/storage.ts
+@@ -5,6 +5,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
+ import { Effect, Exit, Layer, Option, RcMap, Schema, Context, TxReentrantLock } from "effect"
+ import { NonNegativeInt } from "@opencode-ai/core/schema"
+ import { Git } from "@/git"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ type Migration = (dir: string, fs: FSUtil.Interface, git: Git.Interface) => Effect.Effect<void, FSUtil.Error>
+ 
+@@ -213,6 +214,33 @@ const MIGRATIONS: Migration[] = [
+ const layer = Layer.effect(
+   Service,
+   Effect.gen(function* () {
++    if (QQAIPrivate.enabled()) {
++      // V1 revert still uses legacy session_diff JSON. Keep that compatibility
++      // cache in memory; do not read/migrate another application's disk storage.
++      const values = new Map<string, unknown>()
++      const read: Interface["read"] = <T>(key: string[]) => Effect.gen(function* () {
++        const name = JSON.stringify(key)
++        if (!values.has(name)) return yield* new NotFoundError({ message: "QQAI_STORAGE_NOT_FOUND" })
++        return structuredClone(values.get(name)) as T
++      })
++      const write: Interface["write"] = (key, value) => Effect.sync(() => {
++        values.set(JSON.stringify(key), structuredClone(value))
++      })
++      const update: Interface["update"] = <T>(key: string[], change: (draft: T) => void) => Effect.gen(function* () {
++        const value = yield* read<T>(key)
++        change(value)
++        yield* write(key, value)
++        return value
++      })
++      return Service.of({
++        read, write, update,
++        remove: (key) => Effect.sync(() => { values.delete(JSON.stringify(key)) }),
++        list: (prefix) => Effect.sync(() => Array.from(values.keys())
++          .map((key): string[] => JSON.parse(key))
++          .filter((key) => prefix.every((part, index) => key[index] === part))
++          .toSorted((a, b) => a.join("/").localeCompare(b.join("/")))),
++      })
++    }
+     const fs = yield* FSUtil.Service
+     const git = yield* Git.Service
+     const locks = yield* RcMap.make({
+diff --git a/packages/opencode/src/tool/truncate.ts b/packages/opencode/src/tool/truncate.ts
+index 0010636..7607202 100644
+--- a/packages/opencode/src/tool/truncate.ts
++++ b/packages/opencode/src/tool/truncate.ts
+@@ -8,6 +8,7 @@ import { evaluate } from "@/permission/evaluate"
+ import { Config } from "@/config/config"
+ import { ToolID } from "./schema"
+ import { TRUNCATION_DIR } from "./truncation-dir"
++import { QQAIPrivate } from "@opencode-ai/core/qqai-private"
+ 
+ const RETENTION = Duration.days(7)
+ 
+@@ -51,6 +52,7 @@ const layer = Layer.effect(
+     const fs = yield* FSUtil.Service
+ 
+     const cleanup = Effect.fn("Truncate.cleanup")(function* () {
++      if (QQAIPrivate.enabled()) return
+       const cutoff = Date.now() - Duration.toMillis(RETENTION)
+       const entries = yield* fs.readDirectory(TRUNCATION_DIR).pipe(
+         Effect.map((all) => all.filter((name) => name.startsWith("tool_"))),
+@@ -66,6 +68,7 @@ const layer = Layer.effect(
+     })
+ 
+     const write = Effect.fn("Truncate.write")(function* (text: string) {
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_TOOL_OUTPUT_REQUIRES_BOUNDED_PAGINATION")
+       const file = path.join(TRUNCATION_DIR, ToolID.ascending())
+       yield* fs.ensureDir(TRUNCATION_DIR).pipe(Effect.orDie)
+       yield* fs.writeFileString(file, text).pipe(Effect.orDie)
+@@ -73,6 +76,7 @@ const layer = Layer.effect(
+     })
+ 
+     const limits = Effect.fn("Truncate.limits")(function* () {
++      if (QQAIPrivate.enabled()) return { maxLines: 2000, maxBytes: 8192 }
+       const configSvc = yield* Effect.serviceOption(Config.Service)
+       if (Option.isNone(configSvc)) return { maxLines: MAX_LINES, maxBytes: MAX_BYTES }
+       const cfg = yield* configSvc.value.get().pipe(Effect.catch(() => Effect.succeed(undefined)))
+@@ -84,8 +88,8 @@ const layer = Layer.effect(
+ 
+     const output = Effect.fn("Truncate.output")(function* (text: string, options: Options = {}, agent?: Agent.Info) {
+       const resolved = yield* limits()
+-      const maxLines = options.maxLines ?? resolved.maxLines
+-      const maxBytes = options.maxBytes ?? resolved.maxBytes
++      const maxLines = QQAIPrivate.enabled() ? Math.min(options.maxLines ?? resolved.maxLines, resolved.maxLines) : options.maxLines ?? resolved.maxLines
++      const maxBytes = QQAIPrivate.enabled() ? Math.min(options.maxBytes ?? resolved.maxBytes, resolved.maxBytes) : options.maxBytes ?? resolved.maxBytes
+       const direction = options.direction ?? "head"
+       const lines = text.split("\n")
+       const totalBytes = Buffer.byteLength(text, "utf-8")
+@@ -93,6 +97,7 @@ const layer = Layer.effect(
+       if (lines.length <= maxLines && totalBytes <= maxBytes) {
+         return { content: text, truncated: false } as const
+       }
++      if (QQAIPrivate.enabled()) throw new Error("QQAI_TOOL_OUTPUT_REQUIRES_BOUNDED_PAGINATION")
+ 
+       const out: string[] = []
+       let i = 0

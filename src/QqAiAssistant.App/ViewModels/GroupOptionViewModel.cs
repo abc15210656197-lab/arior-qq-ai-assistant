@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using QqAiAssistant.App.Models;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.App.ViewModels;
 
@@ -14,6 +16,12 @@ public sealed class GroupOptionViewModel : ObservableObject
         ]);
 
     private GroupCollectionMode _collectionMode;
+    private string _displayName;
+    private string? _remark;
+    private long _unreadMessages;
+    private long _archivedMessages;
+    private bool _isCurrent = true;
+    public bool HasVerifiedConversation { get; private set; }
 
     public GroupOptionViewModel(
         string groupId,
@@ -24,13 +32,72 @@ public sealed class GroupOptionViewModel : ObservableObject
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
 
         GroupId = groupId.Trim();
-        DisplayName = displayName.Trim();
+        _displayName = displayName.Trim();
         MaskedNumber = CreateMaskedNumber(groupNumber);
+    }
+
+    public GroupOptionViewModel(DesktopGroup conversation)
+        : this(conversation.GroupId, conversation.DisplayName, conversation.Conversation?.Identity.PeerId ?? conversation.GroupId)
+    {
+        Update(conversation);
     }
 
     public string GroupId { get; }
 
-    public string DisplayName { get; }
+    public string DisplayName => _displayName;
+    public ConversationKind Kind { get; private set; } = ConversationKind.Group;
+    public string? Remark => _remark;
+    public string NameAndRemark => string.IsNullOrWhiteSpace(Remark) || Remark == DisplayName
+        ? DisplayName : $"{Remark}（{DisplayName}）";
+    public long UnreadMessages => _unreadMessages;
+    public long ArchivedMessages => _archivedMessages;
+    public bool IsCurrent => _isCurrent;
+    public string ConversationDetail => $"{(Kind == ConversationKind.Private ? "好友 / 私聊" : "群聊")} · 本地未读 {UnreadMessages} · 已存 {ArchivedMessages}" +
+        (IsCurrent ? string.Empty : " · 历史会话");
+
+    public void Update(DesktopGroup conversation)
+    {
+        if (!string.Equals(GroupId, conversation.GroupId, StringComparison.Ordinal))
+            throw new ArgumentException("Cannot replace a conversation identity.", nameof(conversation));
+        var remark = conversation.Conversation?.Remark;
+        var verified = conversation.Conversation is not null;
+        var kind = conversation.Conversation?.Identity.Kind ?? ConversationKind.Group;
+        var current = conversation.Conversation?.IsCurrent ?? true;
+        if (_displayName == conversation.DisplayName && _remark == remark && HasVerifiedConversation == verified &&
+            Kind == kind && _unreadMessages == conversation.UnreadMessages &&
+            _archivedMessages == conversation.ArchivedMessages && _isCurrent == current) return;
+
+        var previousName = NameAndRemark;
+        var previousDetail = ConversationDetail;
+        var nameChanged = _displayName != conversation.DisplayName;
+        var remarkChanged = _remark != remark;
+        var verifiedChanged = HasVerifiedConversation != verified;
+        var kindChanged = Kind != kind;
+        var unreadChanged = _unreadMessages != conversation.UnreadMessages;
+        var archivedChanged = _archivedMessages != conversation.ArchivedMessages;
+        var currentChanged = _isCurrent != current;
+        _displayName = conversation.DisplayName;
+        _remark = remark;
+        HasVerifiedConversation = verified;
+        Kind = kind;
+        _unreadMessages = conversation.UnreadMessages;
+        _archivedMessages = conversation.ArchivedMessages;
+        _isCurrent = current;
+        if (nameChanged)
+        {
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(EnableAutomationName));
+            OnPropertyChanged(nameof(ModeAutomationName));
+        }
+        if (remarkChanged) OnPropertyChanged(nameof(Remark));
+        if (previousName != NameAndRemark) OnPropertyChanged(nameof(NameAndRemark));
+        if (verifiedChanged) OnPropertyChanged(nameof(HasVerifiedConversation));
+        if (kindChanged) OnPropertyChanged(nameof(Kind));
+        if (unreadChanged) OnPropertyChanged(nameof(UnreadMessages));
+        if (archivedChanged) OnPropertyChanged(nameof(ArchivedMessages));
+        if (currentChanged) OnPropertyChanged(nameof(IsCurrent));
+        if (previousDetail != ConversationDetail) OnPropertyChanged(nameof(ConversationDetail));
+    }
 
     public string MaskedNumber { get; }
 
@@ -99,11 +166,11 @@ public sealed class GroupOptionViewModel : ObservableObject
     public string ModeHint => CollectionMode switch
     {
         GroupCollectionMode.None =>
-            "不处理：不会补查或持续收录这个群的新数据。",
+            "不处理：不作为本次补查 / AI 参考范围；独立的全部会话收件不受此选择影响。",
         GroupCollectionMode.BackfillOnOpen =>
             "打开后补查（实验性）：仅在客户端打开且 QQ/NapCat 可提供历史时尽力翻找，历史可能不完整。",
         GroupCollectionMode.Continuous =>
-            "持续采集：只有电脑、QQ、NapCat 与采集程序保持运行时，才会记录新消息。",
+            "持续采集：请使用“连接并自动收件”或“继续全部收件”；只有电脑、QQ、NapCat 与客户端保持运行时，才会记录新消息。",
         _ => throw new InvalidOperationException("Unknown group collection mode.")
     };
 

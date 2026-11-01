@@ -1,0 +1,195 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Contracts.Sources;
+using QqAiAssistant.OneBotGateway;
+
+namespace QqAiAssistant.OneBotGateway.Tests;
+
+/// <summary>Synthetic SnowLuma 2.3.2 shapes (measured on 2026-11-01); no network or real QQ data.</summary>
+public sealed class SnowLumaDialectTests
+{
+    private const string Account = "10001000";
+    private const string Peer = "123456";
+    private const long Time = 1787209200;
+    private static readonly DateTimeOffset ObservedAt = DateTimeOffset.Parse("2026-11-01T05:00:00Z");
+
+    [Fact]
+    public void ExternalIdsRoundTripAndOnlyGroupSequencesBecomeGroupIdentities()
+    {
+        var group = SourceNativeIdentity.SnowLumaExternalId("-511866213", "120288");
+        Assert.Equal("sl:-511866213:120288", group);
+        Assert.True(SourceNativeIdentity.TryParseSnowLuma(group, out var id, out var sequence));
+        Assert.Equal(("-511866213", "120288"), (id, sequence));
+        Assert.True(SourceNativeIdentity.TryGetApiMessageId(MessageSourceType.SnowLumaBackfill, group, out var api));
+        Assert.Equal("-511866213", api);
+
+        var groupIdentity = SourceNativeIdentity.TryCreate(MessageSourceType.SnowLumaRealtime, Peer, group, isGroup: true);
+        // Same QQ sequence, different 32-bit message_id: still the same message.
+        Assert.Equal(groupIdentity, SourceNativeIdentity.TryCreate(MessageSourceType.SnowLumaBackfill, Peer, "sl:42:120288", isGroup: true));
+        Assert.Null(SourceNativeIdentity.TryCreate(MessageSourceType.SnowLumaBackfill, Peer, "sl:42", isGroup: true));
+        Assert.Null(SourceNativeIdentity.TryCreate(MessageSourceType.SnowLumaBackfill, Peer, "42", isGroup: false));
+        Assert.Equal(MessageIdentity.CreateStableNative(Peer, "napcat:-7"),
+            SourceNativeIdentity.TryCreate(MessageSourceType.NapCatBackfill, Peer, "-7", isGroup: true));
+        Assert.False(SourceNativeIdentity.TryParseSnowLuma("sl:12:x", out _, out _));
+        Assert.False(SourceNativeIdentity.TryParseSnowLuma("sl:", out _, out _));
+    }
+
+    [Fact]
+    public void GroupMessageUsesTheQqSequenceAndDoesNotLinkKernelSpecificReplyIds()
+    {
+        using var doc = JsonDocument.Parse(GroupEvent("-511866213", "120288", reply: true));
+        var envelope = OneBotMessageNormalizer.NormalizeGroupMessage(doc.RootElement, "合成群", ObservedAt,
+            MessageSourceType.SnowLumaBackfill, "batch_snow");
+        Assert.Equal("sl:-511866213:120288", envelope.Observation.ExternalId);
+        Assert.Equal(MessageIdentity.CreateStableNative(Peer, "qqseq:120288").MessageId, envelope.Message.MessageId);
+        Assert.Equal("onebot11-snowluma/v1", envelope.Observation.SchemaVersion);
+        var reply = Assert.Single(envelope.Message.Elements, element => element.Kind == MessageElementKind.ReplyReference);
+        Assert.False(reply.Attributes.ContainsKey("message_id"));
+        Assert.Equal("777", reply.Attributes["native_id"]);
+    }
+
+    [Fact]
+    public void RawProtobufRichCardFallsBackToTheNicknameOnlyForSnowLuma()
+    {
+        // Byte layout measured on 2026-11-01 (text replaced): SnowLuma 2.3.2 passes a rich card through undecoded.
+        const string rawCard = "\n\v\u0012\t合成A\n\u0005\n\u0003合成\u0010\0";
+        using var doc = JsonDocument.Parse(GroupEvent("-511866213", "120288", card: rawCard));
+        var envelope = OneBotMessageNormalizer.NormalizeGroupMessage(doc.RootElement, "合成群", ObservedAt,
+            MessageSourceType.SnowLumaBackfill, "batch_snow");
+        Assert.Equal("合成同学", envelope.Message.SenderDisplayName);
+        // A readable SnowLuma card is still preferred.
+        using var plain = JsonDocument.Parse(GroupEvent("-511866213", "120289", card: "合成名片"));
+        Assert.Equal("合成名片", OneBotMessageNormalizer.NormalizeGroupMessage(plain.RootElement, "合成群", ObservedAt,
+            MessageSourceType.SnowLumaBackfill, "batch_snow").Message.SenderDisplayName);
+        // NapCat keeps the strict rejection of control characters.
+        var error = Assert.Throws<OneBotGatewayException>(() => OneBotMessageNormalizer.NormalizeGroupMessage(doc.RootElement, "合成群",
+            ObservedAt, MessageSourceType.NapCatBackfill, "batch_napcat"));
+        Assert.Equal(SourceValidationReason.UnsupportedControl, error.ValidationReason);
+    }
+
+    [Theory]
+    // Received: SnowLuma leaves target_id empty; user_id is the peer.
+    [InlineData(Peer, null)]
+    // Sent: user_id is this account and target_id the peer.
+    [InlineData(Account, Peer)]
+    // A received message addressed to this account still belongs to the peer conversation.
+    [InlineData(Peer, Account)]
+    public void PrivateMessagesAcceptSnowLumaAddressing(string userId, string? targetId)
+    {
+        using var doc = JsonDocument.Parse(PrivateEvent("451689350", userId, targetId));
+        var envelope = OneBotMessageNormalizer.NormalizePrivateMessage(doc.RootElement, Descriptor(ConversationKind.Private),
+            ObservedAt, MessageSourceType.SnowLumaRealtime, "batch_snow");
+        Assert.Equal("sl:451689350", envelope.Observation.ExternalId);
+        Assert.Equal(MessageIdentity.CreateStableNative(Descriptor(ConversationKind.Private).Identity.ScopeKey, "slp:451689350").MessageId,
+            envelope.Message.MessageId);
+    }
+
+    [Fact]
+    public void PrivateMessageForAnotherPeerIsStillRejected()
+    {
+        using var doc = JsonDocument.Parse(PrivateEvent("1", Account, "999999"));
+        Assert.Throws<OneBotGatewayException>(() => OneBotMessageNormalizer.NormalizePrivateMessage(doc.RootElement,
+            Descriptor(ConversationKind.Private), ObservedAt, MessageSourceType.SnowLumaRealtime, "batch_snow"));
+    }
+
+    [Fact]
+    public async Task UnanchoredEmptyGroupPageIsMissingAnchorNotASourceEnd()
+    {
+        var handler = new Handler(Messages());
+        using var client = Client(handler);
+        var error = await Assert.ThrowsAsync<OneBotGatewayException>(() =>
+            client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group)));
+        Assert.Equal(OneBotGatewayFailure.HistoryAnchorUnavailable, error.Failure);
+        Assert.Equal("0", Assert.Single(handler.Anchors));
+    }
+
+    [Fact]
+    public async Task GroupPagingAnchorsByMessageIdAndContinuesFromTheLowestSequence()
+    {
+        var handler = new Handler(
+            Messages(GroupEvent("30", "103"), GroupEvent("10", "101"), GroupEvent("20", "102")),
+            Messages(GroupEvent("10", "101"), GroupEvent("9", "100")),
+            Messages(GroupEvent("9", "100")));
+        using var client = Client(handler);
+        var first = await client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group));
+        Assert.Equal("sl:10:101", first.OlderCursor);
+        Assert.False(first.SourceEarliestReached);
+        var second = await client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group), first.OlderCursor);
+        Assert.Equal("sl:9:100", second.OlderCursor);
+        // The anchored read echoing only its anchor is the source's earliest record.
+        var last = await client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group), second.OlderCursor);
+        Assert.True(last.SourceEarliestReached);
+        Assert.Equal(new[] { "0", "10", "9" }, handler.Anchors);
+    }
+
+    [Theory]
+    [InlineData(ConversationKind.Group)]
+    [InlineData(ConversationKind.Private)]
+    public async Task AnchoredEmptyPageMeansTheKernelLostTheAnchor(ConversationKind kind)
+    {
+        using var client = Client(new Handler(Messages()));
+        var error = await Assert.ThrowsAsync<OneBotGatewayException>(() =>
+            client.GetConversationHistoryPageAsync(Descriptor(kind), "sl:10" + (kind == ConversationKind.Group ? ":101" : string.Empty)));
+        Assert.Equal(OneBotGatewayFailure.HistoryAnchorUnavailable, error.Failure);
+    }
+
+    [Fact]
+    public async Task RecentContactsAreUnknownAndNapCatCursorsAreNotResumed()
+    {
+        using var client = Client(new Handler());
+        var error = await Assert.ThrowsAsync<OneBotGatewayException>(() => client.GetRecentContactsAsync());
+        Assert.Equal(OneBotGatewayFailure.UnsupportedOperation, error.Failure);
+        Assert.False(client.AcceptsHistoryCursor("-511866213"));
+        Assert.True(client.AcceptsHistoryCursor("sl:-511866213:120288"));
+        using var napCat = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), new Handler());
+        Assert.True(napCat.AcceptsHistoryCursor("-511866213"));
+        Assert.False(napCat.AcceptsHistoryCursor("sl:1:2"));
+    }
+
+    private static ConversationDescriptor Descriptor(ConversationKind kind) =>
+        new(new ConversationRef(Account, kind, Peer), "合成会话");
+
+    private static LoopbackOneBotClient Client(Handler handler) => new(new LoopbackOneBotOptions(
+        new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), "synthetic-token",
+        dialect: OneBotSourceDialect.SnowLuma), handler);
+
+    private static string GroupEvent(string messageId, string sequence, bool reply = false, string card = "") => JsonSerializer.Serialize(new
+    {
+        time = Time, message_type = "group", sub_type = "normal", message_id = long.Parse(messageId), message_seq = long.Parse(sequence),
+        real_id = long.Parse(messageId), user_id = 20002000, group_id = long.Parse(Peer), target_id = (long?)null,
+        sender = new { user_id = 20002000, nickname = "合成同学", card },
+        message = reply
+            ? new object[] { new { type = "reply", data = new { id = "777" } }, new { type = "text", data = new { text = "合成回复" } } }
+            : new object[] { new { type = "text", data = new { text = "合成内容" } } }
+    });
+
+    private static string PrivateEvent(string messageId, string userId, string? targetId) => JsonSerializer.Serialize(new
+    {
+        time = Time, message_type = "private", sub_type = "friend", message_id = long.Parse(messageId), message_seq = 34031,
+        user_id = long.Parse(userId), target_id = targetId is null ? (long?)null : long.Parse(targetId),
+        sender = new { user_id = long.Parse(userId), nickname = "合成好友" },
+        message = new[] { new { type = "text", data = new { text = "合成私聊" } } }
+    });
+
+    private static string Messages(params string[] events) => "{\"messages\":[" + string.Join(',', events) + "]}";
+
+    private sealed class Handler(params string[] responses) : HttpMessageHandler
+    {
+        private readonly Queue<string> _responses = new(responses);
+        internal List<string> Anchors { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Contains(request.RequestUri!.AbsolutePath, new[] { "/get_group_msg_history", "/get_friend_msg_history" });
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            // SnowLuma anchors by message_id; NapCat's message_seq parameter must not be sent.
+            Assert.False(body.RootElement.TryGetProperty("message_seq", out _));
+            Anchors.Add(body.RootElement.GetProperty("message_id").GetString()!);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"status\":\"ok\",\"retcode\":0,\"data\":" + _responses.Dequeue() + "}", Encoding.UTF8, "application/json")
+            };
+        }
+    }
+}

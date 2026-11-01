@@ -11,10 +11,16 @@ public sealed record CanonicalMessage
         DateTimeOffset serverTimestamp,
         DateTimeOffset firstObservedAt,
         DateTimeOffset lastObservedAt,
-        IReadOnlyList<MessageElement> elements)
+        IReadOnlyList<MessageElement> elements,
+        ConversationRef? conversation = null)
     {
         Identity = identity ?? throw new ArgumentNullException(nameof(identity));
         GroupId = OpaqueIdentifierRules.Require(groupId, nameof(groupId));
+        if (conversation is not null && !conversation.ScopeKey.Equals(GroupId, StringComparison.Ordinal))
+            throw new ArgumentException("Conversation identity does not match the canonical scope key.", nameof(conversation));
+        if (GroupId.StartsWith("qqdm:", StringComparison.Ordinal) && conversation?.Kind != ConversationKind.Private)
+            throw new ArgumentException("Private messages require their account-qualified conversation identity.", nameof(conversation));
+        Conversation = conversation;
         SenderId = OpaqueIdentifierRules.Require(senderId, nameof(senderId));
         if (!Identity.GroupId.Equals(GroupId, StringComparison.Ordinal))
         {
@@ -35,6 +41,7 @@ public sealed record CanonicalMessage
                 "Message elements must be non-empty and use contiguous zero-based positions.",
                 nameof(elements));
         }
+        SourceTextEncoding.ValidateSequence(orderedElements);
 
         var firstUtc = firstObservedAt.ToUniversalTime();
         var lastUtc = lastObservedAt.ToUniversalTime();
@@ -63,6 +70,9 @@ public sealed record CanonicalMessage
 
     public string GroupId { get; }
 
+    /// <summary>Null only for legacy/imported group records; GroupId is the opaque scope alias for both kinds.</summary>
+    public ConversationRef? Conversation { get; }
+
     public string GroupDisplayName { get; }
 
     public string SenderId { get; }
@@ -78,7 +88,7 @@ public sealed record CanonicalMessage
     public IReadOnlyList<MessageElement> Elements { get; }
 
     public string VisibleText => string.Concat(
-        Elements.Select(element => element.Text));
+        Elements.Select(SourceTextEncoding.GetVisibleText));
 
     private static string RequireDisplayName(string value, string parameterName)
     {

@@ -19,7 +19,9 @@ public sealed class ScopedMessageQueryService(
     {
         var active = _scopeManager.GetActive(scopeGeneration);
         var hits = MessageQueryEngine.Search(
-            _messageStore.SnapshotMessages(),
+            _messageStore is IOptimizedMessageQueryStore optimized
+                ? optimized.SearchCandidates(active.Scope, query, maximumResults)
+                : _messageStore.SnapshotMessages(active.Scope),
             active.Scope,
             query,
             maximumResults);

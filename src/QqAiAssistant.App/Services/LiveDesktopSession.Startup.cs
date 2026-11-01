@@ -1,0 +1,117 @@
+using QqAiAssistant.App.Models;
+using QqAiAssistant.Search.Authorization;
+
+namespace QqAiAssistant.App.Services;
+
+public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
+{
+    private StartupIncrementalSyncLedger? _startupLedger;
+    private StartupIncrementalSyncCoordinator? _startupPreparation;
+    private bool _startupStatusSubscribed;
+
+    // Called under _operation after verified account/catalog binding and before
+    // any new receiver starts. Realtime intake must never advance this baseline.
+    private void CaptureStartupBaseline(string accountId, bool recentActivityKnown)
+    {
+        var snapshot = GetCachedConversations();
+        var captured = DateTimeOffset.UtcNow;
+        var coverage = _archive.GetCoverage().Where(receipt =>
+            receipt.Kind is ArchiveRangeReadinessPlanner.FinishedRequestKind or "napcat-conversation-backfill" or "coverage-timeline-outcome-v1")
+            .ToLookup(receipt => receipt.GroupId, StringComparer.Ordinal);
+        var earliest = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        foreach (var item in snapshot.Where(item => item.Conversation?.IsCurrent == true))
+        {
+            var first = _archive.GetSelectedGroupRangeSummary([item.GroupId]).FirstMessageUtc;
+            var previousAttempt = coverage[item.GroupId]
+                .Select(receipt => (DateTimeOffset?)receipt.StartUtc).Min();
+            var start = first is { } stored ? stored : captured.AddHours(-24);
+            if (previousAttempt is { } attempted && attempted < start) start = attempted;
+            earliest[item.GroupId] = start;
+        }
+        _startupLedger = StartupIncrementalSyncLedger.Capture(accountId, snapshot, captured, _startupLedger, earliest,
+            recentActivityKnown);
+        _startupPreparation?.Cancel();
+        StartupIncrementalSyncCoordinator? next = null;
+        next = new(_startupLedger, () => !_disposed && _client is not null &&
+            ReferenceEquals(_startupPreparation, next), RefreshStartupWindowAsync);
+        _startupPreparation = next;
+        if (!_startupStatusSubscribed)
+        {
+            StatusChanged += ObserveStartupPreparationStatus;
+            _startupStatusSubscribed = true;
+        }
+    }
+
+    private async Task<ArchiveRangeReadiness> RefreshStartupWindowAsync(StartupConversationWindow window,
+        CancellationToken cancellationToken)
+    {
+        // A user's local cleanup is a durable exclusion, not a green coverage receipt.
+        // Never pull the removed prefix back during the next startup.
+        var clearedBefore = _archive.GetManuallyClearedBefore(window.ScopeKey);
+        if (clearedBefore >= window.EndUtc)
+            return new ArchiveRangeReadiness(true, []) { NothingRequested = true };
+        if (clearedBefore > window.StartUtc)
+            window = window with { StartUtc = clearedBefore.Value };
+        var scope = new QueryScope([window.ScopeKey], window.StartUtc, window.EndUtc);
+        var metadata = await Task.Run(() => _archive.ReadCoverageTimeline(scope, CoverageTimelinePlanner.DisplayBucketCount, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var checkpoints = await Task.Run(() => _archive.GetResumableHistoryWindows(window.ScopeKey,
+            window.StartUtc, window.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var gaps = StartupHistoryReusePolicy.PlanStartup(scope, metadata, checkpoints);
+        var issues = new List<ArchiveSyncIssue>();
+        var warnings = new List<ArchiveSyncIssue>();
+        foreach (var gap in gaps)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var part = await HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(
+                [new(window.ScopeKey, "启动增量会话", GroupCollectionMode.BackfillOnOpen)],
+                gap.StartUtc, gap.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
+            issues.AddRange(part.Issues); warnings.AddRange(part.Warnings);
+            if (!part.RequestsFinished && part.Issues.Count == 0) issues.Add(new(window.ScopeKey, HistoryFailureCode.Incomplete));
+            if (issues.Any(issue => issue.ErrorCode is HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or
+                HistoryFailureCode.AccessDenied or HistoryFailureCode.InvalidData)) break;
+        }
+        // Read after every gap: a page stored before a later refusal is not "nothing to reconcile".
+        var empty = issues.Count != 0 && await Task.Run(() =>
+            _archive.GetSelectedGroupRangeSummary([window.ScopeKey]).FirstMessageUtc is null, cancellationToken).ConfigureAwait(false);
+        var result = new ArchiveRangeReadiness(issues.Count == 0, issues.Distinct().ToArray())
+            { Warnings = warnings.Distinct().ToArray(), HasNoArchivedMessages = empty };
+        // Preserve the existing dispatched StatusChanged contract. All page
+        // count signals queued by the source must arrive before this window ends.
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _dispatch(() => dispatched.TrySetResult());
+        await dispatched.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private void ObserveStartupPreparationStatus(DesktopSessionStatus status)
+    {
+        var preparation = _startupPreparation;
+        if (preparation is null || _disposed) return;
+        if (status.ReceptionHealth is not null)
+        {
+            lock (_inboxIntent)
+            {
+                // Already-queued signals from superseded receivers cannot mark
+                // a new connection as ready. Health records are immutable run snapshots.
+                if (_receptionRun is null || !ReferenceEquals(_receptionRun.Health, status.ReceptionHealth)) return;
+            }
+        }
+        preparation.ObserveStatus(status);
+    }
+
+    public Task<StartupReceptionReadiness> WaitForReceptionReadyAsync(CancellationToken cancellationToken = default) =>
+        _startupPreparation?.WaitForReceptionReadyAsync(cancellationToken) ??
+        Task.FromResult(new StartupReceptionReadiness(false, FailureCode: HistoryFailureCode.StateInvalid));
+
+    public Task<StartupIncrementalSyncResult> SyncStartupIncrementAsync(
+        IProgress<StartupIncrementalSyncProgress>? progress = null, CancellationToken cancellationToken = default) =>
+        _startupPreparation?.SyncAsync(progress, cancellationToken) ?? Task.FromResult(new StartupIncrementalSyncResult(
+            false, false, 0, 0, 0, 0, 0, [new("startup", HistoryFailureCode.StateInvalid)], []));
+
+    public async Task PauseStartupReceptionAsync(CancellationToken cancellationToken = default)
+    {
+        _startupPreparation?.Cancel();
+        StopAutomaticReception();
+        await DrainRealtimeAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+}

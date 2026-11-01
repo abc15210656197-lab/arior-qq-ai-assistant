@@ -73,6 +73,14 @@ public sealed class ActiveQueryScopeManager
     private readonly Dictionary<Guid, ScopeChangeConfirmation> _confirmationsByProposal = [];
     private ActiveQueryScope? _active;
 
+    public ActiveQueryScope? GetCurrent()
+    {
+        lock (_sync)
+        {
+            return _active;
+        }
+    }
+
     public ScopeChangeProposal Propose(QueryScope requestedScope)
     {
         ArgumentNullException.ThrowIfNull(requestedScope);

@@ -23,5 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\QqAiAssistant.Core\QqAiAssistant.Core.csproj" />
     <ProjectReference Include="..\..\src\QqAiAssistant.Platform.Windows\QqAiAssistant.Platform.Windows.csproj" />
+    <ProjectReference Include="..\..\src\QqAiAssistant.OneBotGateway\QqAiAssistant.OneBotGateway.csproj" />
+    <ProjectReference Include="..\..\src\QqAiAssistant.Mcp\QqAiAssistant.Mcp.csproj" />
   </ItemGroup>
 </Project>

@@ -52,10 +52,71 @@ foreach ($sourceRoot in $sourceRoots) {
                         continue
                     }
 
+                    # Exact read-only synthetic redaction/denial assertions, not
+                    # production destinations or general test-file exemptions.
+                    if ($relativePath -eq 'tests\QqAiAssistant.SourceProbe.Tests\TraceDiagnosticTests.cs' -and
+                        $line.Trim() -cin @(
+                            'Assert.Equal(@"C:\Users\<user>\Tencent\<id>\file_<id>.db",',
+                            'TracePathMapper.Sanitize(@"C:\Users\private-person\Tencent\123456789\file_ABCDEF0123456789.db"));',
+                            'Assert.DoesNotContain("\n", TracePathMapper.Sanitize("C:\\file\nname"));',
+                            '[InlineData(@"C:\unrelated.etl")]')) {
+                        continue
+                    }
+
+                    # Exact synthetic denial inputs. They must never become a
+                    # fallback location for the local-only animation browser.
+                    if (($relativePath -eq 'tests\QqAiAssistant.App.Tests\Presentation\SplashHostTests.cs' -and
+                        $line.Trim() -ceq '[InlineData(@"C:\Users\synthetic\AppData\Local\WebView2Splash")]') -or
+                        ($relativePath -eq 'tests\QqAiAssistant.Platform.Windows.Tests\Security\SplashManagedChildAclPolicyTests.cs' -and
+                        $line.Trim() -ceq '[InlineData(@"C:\QQ-AI-Assistant\Temp\WebView2Splash\EBWebView\Default\Cache")]') -or
+                        ($relativePath -eq 'eng\Test-ManagedChildAclPolicy.ps1' -and
+                        $line.Trim() -ceq '''C:\QQ-AI-Assistant\Temp\WebView2Splash\EBWebView\Default\Cache'')) {')) {
+                        continue
+                    }
+
+                    # Two exact synthetic negatives for transient cache scans;
+                    # neither is a runtime destination or a file-wide waiver.
+                    if (($relativePath -eq 'tests\QqAiAssistant.Platform.Windows.Tests\Security\SplashTransientMissingPolicyTests.cs' -and
+                        $line.Trim() -ceq '[InlineData(@"C:\QQ-AI-Assistant\Temp\WebView2Splash\removed")]') -or
+                        ($relativePath -eq 'eng\Test-ManagedChildAclPolicy.ps1' -and
+                        $line.Trim() -ceq '''C:\QQ-AI-Assistant\Temp\WebView2Splash\removed'',')) {
+                        continue
+                    }
+
                     # The user requested a desktop entry; only this exact known-folder
                     # lookup is permitted. All application/runtime artifacts stay on D:.
-                    if ($relativePath -eq 'eng\Install-Preview.ps1' -and
+                    if ($relativePath -in @('eng\Install-Preview.ps1', 'eng\Install-VersionedLive.ps1') -and
                         $line -ceq '$desktopPath = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)') {
+                        continue
+                    }
+
+                    # Exact read-only comparisons in the completed diagnostic,
+                    # plus a negative installer input. None is a write target.
+                    if ($relativePath -eq 'eng\Get-ProcmonGapFacts.ps1' -and $line.Trim() -cin @(
+                        'if(a[o]=="FileSystemControl"&&a[f].Equals(@"C:\Windows\System32\conhost.exe",StringComparison.OrdinalIgnoreCase))Add(result.ConhostControls,a[r]+" | "+a[d]);',
+                        'if(a[o]=="WriteFile"&&a[f].Equals(@"C:\$CachedWriteThrough",StringComparison.OrdinalIgnoreCase))Add(result.CachedWriteDetails,a[r]+" | "+a[d]);')) {
+                        continue
+                    }
+                    if ($relativePath -eq 'eng\Test-LiveAppUpdate.ps1' -and
+                        $line -ceq '$invalidPaths = @('''', '' '', ''.'', ''..'', ''\rooted.dll'', ''C:\rooted.dll'', ''\\server\share\file.dll'',') {
+                        continue
+                    }
+                    # Exact negative inputs and inherited-environment assertions for
+                    # the local proxy; these are synthetic, never storage targets.
+                    if ($relativePath -eq 'eng\Test-VersionedLive.ps1' -and $line.Trim() -cin @(
+                        'foreach ($badDirectory in @(''C:\QQ-AI-Assistant\App\release-20261018-010203-0123456789abcdef0123456789abcdef'',',
+                        'foreach ($badPath in @('''', '' '', ''.'', ''..'', ''\rooted.dll'', ''C:\bad.dll'', ''\\server\share\file.dll'',') ) {
+                        continue
+                    }
+                    if ($relativePath -eq 'tests\QqAiAssistant.App.Tests\Services\LocalProxyRuntimePolicyTests.cs' -and $line.Trim() -cin @(
+                        '[InlineData("binaryPath", "C:\\other.exe")]',
+                        '[InlineData("authDirectory", "C:\\existing-codex-auth")]',
+                        '["USERPROFILE"] = @"C:\Users\fictional-user",',
+                        '["TEMP"] = @"C:\Temp",',
+                        '["TMP"] = @"C:\Temp",',
+                        '["WRITABLE_PATH"] = @"C:\elsewhere"',
+                        'Assert.Equal(@"C:\Temp", inherited["TEMP"]);',
+                        '[InlineData("saved token C:\\Users\\fictional-user\\auth.json")]')) {
                         continue
                     }
 

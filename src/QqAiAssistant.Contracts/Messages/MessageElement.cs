@@ -61,6 +61,7 @@ public sealed record MessageElement
             copiedAttributes.Add(key, value);
         }
 
+        SourceTextEncoding.Validate(kind, text, copiedAttributes);
         Attributes = new ReadOnlyDictionary<string, string>(copiedAttributes);
     }
 

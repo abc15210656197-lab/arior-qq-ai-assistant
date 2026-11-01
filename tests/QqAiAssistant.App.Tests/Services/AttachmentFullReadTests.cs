@@ -1,0 +1,330 @@
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Search.Authorization;
+using QqAiAssistant.Search.Catalog;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+/// <summary>Synthetic attachment text only; no files, parser, network, QQ or model service.</summary>
+public sealed class AttachmentFullReadTests
+{
+    private const string Model = "gpt-6.1-sol";
+    private static readonly DateTimeOffset Start = new(2026, 10, 26, 0, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task MixedMessagesAndAttachmentUnitsKeepTheirDistinctOriginsAndCounts()
+    {
+        var message = Message("notice", "课程材料见附件");
+        var attachment = Attachment("page_2", "第二页：周五下午提交材料。", "用户附件 · 合成讲义.pdf · 第2页");
+        var fixture = Create([message]);
+        var plan = fixture.Planner.Build(fixture.Active.Generation, "总结", attachmentEvidence: [attachment]);
+
+        Assert.Equal(1, plan.MessageCount);
+        Assert.Equal(1, plan.TextMessageCount);
+        Assert.Equal(1, plan.AttachmentUnitCount);
+        Assert.Equal(2, plan.EvidenceUnitCount);
+        Assert.Equal(new[] { message.MessageId, attachment.MessageId }, plan.Sources.Keys);
+        Assert.Equal(attachment.SourceLabel, plan.Sources[attachment.MessageId].SourceLabel);
+
+        var client = new Client();
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结", attachmentEvidence: [attachment]);
+
+        Assert.Equal(2, result.TotalMessages);
+        Assert.Equal(2, result.ProcessedMessages);
+        Assert.Equal(new[] { message.MessageId, attachment.MessageId }, Assert.Single(client.Requests).Evidence.Select(item => item.MessageId));
+        Assert.Contains("1个本次选定的用户附件文字单元", result.Notice, StringComparison.Ordinal);
+        Assert.Contains(attachment.SourceLabel!, result.Citations, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AttachmentOnlyQuestionWorksWithAnActiveScopeAndZeroArchivedMessages()
+    {
+        var fixture = Create([]);
+        var client = new Client();
+        var updates = new List<FullReadProgress>();
+        var attachment = Attachment("paragraph_1", "合成资料正文");
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "这份文件说了什么？", new ProgressSink(updates.Add),
+            attachmentEvidence: [attachment]);
+
+        Assert.Single(client.Requests);
+        Assert.Equal(1, result.TotalMessages);
+        Assert.Equal(1, result.ProcessedMessages);
+        Assert.Equal("stop", result.Completion.FinishReason);
+        Assert.Equal("complete", updates[^1].Stage);
+        Assert.Equal(1, updates[^1].TotalMessages);
+        Assert.Equal(1, updates[^1].ProcessedMessages);
+        Assert.Equal(0, fixture.Store.UnscopedReads);
+        Assert.Equal(attachment, Assert.Single(result.SourceEvidence));
+    }
+
+    [Fact]
+    public async Task FilePlaceholderDoesNotSuppressSeparatelySelectedAttachmentText()
+    {
+        var fixture = Create([Message("file", "[文件 合成资料.pdf]", MessageElementKind.File)]);
+        var client = new Client();
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结", attachmentEvidence: [Attachment("p1", "文件中的合成正文")]);
+
+        Assert.Equal(2, result.TotalMessages);
+        Assert.Equal(2, result.ProcessedMessages);
+        Assert.Equal(1, result.RequestCount);
+        Assert.Contains(Assert.Single(client.Requests).Evidence, item => item.Text == "文件中的合成正文");
+    }
+
+    [Fact]
+    public async Task PreparationCapturesSelectionAndEveryFragmentIsReadBeforeTheUnitCompletes()
+    {
+        var fixture = Create([], 26_000);
+        var original = Attachment("large_page", string.Concat(Enumerable.Repeat("甲😀乙", 4000)));
+        var selected = new[] { original };
+        var client = new Client();
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
+            reasoningEffort: "high", attachmentEvidence: selected);
+        selected[0] = Attachment("replacement", "不应出现在已准备请求中的新选项");
+        var updates = new List<FullReadProgress>();
+
+        var result = await service.ExecutePreparedAsync(prepared, new ProgressSink(updates.Add));
+
+        var originals = client.Requests.Where(item => item.EvidenceKind == AiEvidenceKind.Original).ToArray();
+        Assert.True(originals.Length > 1);
+        Assert.Equal(original.Text, string.Concat(originals.SelectMany(item => item.Evidence).Select(item => item.Text)));
+        Assert.All(originals, request =>
+        {
+            var fragment = Assert.Single(request.Evidence);
+            Assert.Equal(original.MessageId, fragment.MessageId);
+            Assert.Equal(original.SourceLabel, fragment.SourceLabel);
+            Assert.False(char.IsLowSurrogate(fragment.Text[0]));
+            Assert.False(char.IsHighSurrogate(fragment.Text[^1]));
+        });
+        Assert.All(client.Requests, item => Assert.Equal("high", item.ReasoningEffort));
+        Assert.All(updates.Where(item => item.Stage == "reading" && item.BatchIndex < originals.Length),
+            item => Assert.Equal(0, item.ProcessedMessages));
+        Assert.Equal(1, result.ProcessedMessages);
+        Assert.Equal(original, Assert.Single(result.SourceEvidence));
+        Assert.DoesNotContain(client.Requests.SelectMany(item => item.Evidence), item => item.MessageId == selected[0].MessageId);
+    }
+
+    [Fact]
+    public async Task EveryAttachmentBlockSurvivesBatchingAndMergingWithoutSampling()
+    {
+        var attachments = Enumerable.Range(1, 12).Select(index => Attachment("unit_" + index,
+            $"合成第{index}页：" + new string('x', 3000), $"用户附件 · 合成讲义.pdf · 第{index}页")).ToArray();
+        var fixture = Create([], 26_000);
+        var client = new Client();
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结全部页", attachmentEvidence: attachments);
+
+        var originals = client.Requests.Where(item => item.EvidenceKind == AiEvidenceKind.Original).ToArray();
+        Assert.True(originals.Length > 1);
+        Assert.Contains(client.Requests, item => item.EvidenceKind == AiEvidenceKind.DerivedSummary);
+        Assert.Equal(attachments.Select(item => item.MessageId), originals.SelectMany(item => item.Evidence).Select(item => item.MessageId));
+        Assert.Equal(attachments.Select(item => item.Text), originals.SelectMany(item => item.Evidence).Select(item => item.Text));
+        Assert.All(client.Requests, request => Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, 26_000));
+        Assert.Equal(attachments.Length, result.ProcessedMessages);
+        Assert.Equal(attachments.Length, result.SourceEvidence.Count);
+        Assert.All(attachments, item => Assert.Contains(item.SourceLabel!, result.Citations, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnOriginalBatchCannotCiteAnAttachmentFromAnotherBatch()
+    {
+        var attachments = Enumerable.Range(1, 4).Select(index => Attachment("unit_" + index, new string('x', 7000))).ToArray();
+        var fixture = Create([], 26_000);
+        var client = new Client(_ => Complete(Cite(attachments[^1].MessageId)));
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", attachmentEvidence: attachments));
+
+        Assert.Equal("full_read_unknown_citation", error.Code);
+        Assert.DoesNotContain(Assert.Single(client.Requests).Evidence, item => item.MessageId == attachments[^1].MessageId);
+    }
+
+    [Fact]
+    public async Task HistorySourcesContainOnlyActuallyCitedAttachmentChunks()
+    {
+        var attachments = new[] { Attachment("p1", "合成第一页"), Attachment("p2", "合成第二页") };
+        var fixture = Create([]);
+        var client = new Client(_ => Complete(Cite(attachments[1].MessageId)));
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "第二页说了什么？", attachmentEvidence: attachments);
+
+        Assert.Equal(2, Assert.Single(client.Requests).Evidence.Count);
+        Assert.Equal(attachments[1], Assert.Single(result.SourceEvidence));
+        Assert.DoesNotContain(attachments[0].SourceLabel!, result.Citations, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AttachmentCallsUseTheExistingQuestionLedgerAndOutputCap()
+    {
+        var fixture = Create([]);
+        var client = new Client();
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
+            budgetSettings: new(25_000, 128), attachmentEvidence: [Attachment("p1", "合成正文")]);
+        Assert.Equal(1, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(128, prepared.Preview.OutputReservationTokens);
+        Assert.Empty(client.Requests);
+
+        var result = await service.ExecutePreparedAsync(prepared);
+
+        Assert.Equal(128, Assert.Single(client.Requests).MaximumOutputTokens);
+        Assert.Equal(1, result.BudgetStatus!.StartedRequests);
+        Assert.Equal(15, result.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, result.BudgetStatus.PendingReservationTokens);
+    }
+
+    [Fact]
+    public async Task InsufficientBudgetAndRevokedScopesNeverSendAttachmentText()
+    {
+        var fixture = Create([]);
+        var client = new Client();
+        var service = new FullReadAiService(client, fixture.Planner);
+        var limited = await service.PrepareAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new(5000, 1),
+            attachmentEvidence: [Attachment("p1", "合成正文")]);
+
+        var budgetError = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => service.ExecutePreparedAsync(limited));
+        Assert.Equal("full_read_token_budget_exceeded", budgetError.Code);
+        Assert.Empty(client.Requests);
+
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
+            attachmentEvidence: [Attachment("p2", "合成第二页")]);
+        fixture.Manager.Revoke();
+        await Assert.ThrowsAsync<NoActiveScopeException>(() => service.ExecutePreparedAsync(prepared));
+        Assert.Empty(client.Requests);
+    }
+
+    [Fact]
+    public void AttachmentCountsAndTextBytesAreBoundedBeforePacking()
+    {
+        var fixture = Create([]);
+        var one = Attachment("p1", "合成正文");
+        var tooMany = Enumerable.Repeat(one, FullReadPlanner.MaximumFullReadMessages + 1).ToArray();
+        Assert.Equal("full_read_resource_limit", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
+            fixture.Active.Generation, "总结", attachmentEvidence: tooMany)).Code);
+
+        var sharedText = new string('a', 64 * 1024);
+        var tooLarge = Enumerable.Range(0, 1024).Select(index => Attachment("unit_" + index, sharedText)).ToArray();
+        Assert.Equal("full_read_resource_limit", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
+            fixture.Active.Generation, "总结", attachmentEvidence: tooLarge)).Code);
+    }
+
+    [Fact]
+    public void ArchivedMessageBytesAndAttachmentBytesShareTheSameTotalLimit()
+    {
+        var shared = new string('a', 64 * 1024);
+        var at = Start.AddMinutes(1);
+        var largeMessage = new CanonicalMessage(MessageIdentity.CreateStableNative("group-a", "large"),
+            "group-a", "合成课程群", "student", "合成同学", at, at, at,
+            Enumerable.Range(0, 30).Select(index => new MessageElement(index, MessageElementKind.Text, shared)).ToArray());
+        var fixture = Create([largeMessage]);
+        var attachments = Enumerable.Range(0, 1000).Select(index => Attachment("unit_" + index, shared)).ToArray();
+
+        Assert.Equal("full_read_resource_limit", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
+            fixture.Active.Generation, "总结", attachmentEvidence: attachments)).Code);
+    }
+
+    [Theory]
+    [InlineData("not-an-attachment-id", "正文", "用户附件 · 合成资料 · 第1页")]
+    [InlineData(null, "正文", "用户附件 · 合成资料 · 第1页")]
+    [InlineData("valid", "", "用户附件 · 合成资料 · 第1页")]
+    [InlineData("valid", " ", "用户附件 · 合成资料 · 第1页")]
+    [InlineData("valid", "正文\0内容", "用户附件 · 合成资料 · 第1页")]
+    [InlineData("valid", "正文", null)]
+    [InlineData("valid", "正文", "")]
+    [InlineData("valid", "正文", "标签\n越界")]
+    public void InvalidAttachmentIdentifiersContentOrLabelsAreRejected(string? id, string text, string? label)
+    {
+        var fixture = Create([]);
+        var evidence = new AiEvidence(id == "valid" ? AttachmentId("unit_1") : id!, text, label);
+
+        var error = Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
+            fixture.Active.Generation, "总结", attachmentEvidence: [evidence]));
+
+        Assert.Equal("full_read_invalid_attachment", error.Code);
+    }
+
+    [Fact]
+    public void DuplicateIdsNullEntriesAndOversizedLabelsAreRejected()
+    {
+        var fixture = Create([]);
+        var one = Attachment("p1", "正文");
+        foreach (var evidence in new[] { new[] { one, one }, new AiEvidence[] { null! }, new[] { one with { SourceLabel = new string('x', 1025) } } })
+            Assert.Equal("full_read_invalid_attachment", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
+                fixture.Active.Generation, "总结", attachmentEvidence: evidence)).Code);
+    }
+
+    [Fact]
+    public void OmittedOrEmptyAttachmentsKeepTheLegacyPlanExactlyTheSame()
+    {
+        var fixture = Create([Message("notice", "合成课程通知")]);
+        var omitted = fixture.Planner.Build(fixture.Active.Generation, "总结");
+        var empty = fixture.Planner.Build(fixture.Active.Generation, "总结", attachmentEvidence: []);
+
+        Assert.Equal(0, omitted.AttachmentUnitCount);
+        Assert.Equal(omitted.MessageCount, omitted.EvidenceUnitCount);
+        Assert.Equal(omitted.Notice, empty.Notice);
+        Assert.Equal(omitted.Sources.Keys, empty.Sources.Keys);
+        Assert.Equal(omitted.Sources.Values.Select(item => (item.MessageId, item.Text, item.SourceLabel)),
+            empty.Sources.Values.Select(item => (item.MessageId, item.Text, item.SourceLabel)));
+        Assert.Equal(omitted.Batches.SelectMany(item => item.Evidence).Select(item => (item.MessageId, item.Text, item.SourceLabel)),
+            empty.Batches.SelectMany(item => item.Evidence).Select(item => (item.MessageId, item.Text, item.SourceLabel)));
+    }
+
+    private static Fixture Create(IReadOnlyList<CanonicalMessage> messages, int byteBudget = 760_000)
+    {
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(["group-a"], Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var store = new Store(messages);
+        return new(manager, active, new FullReadPlanner(manager, store, byteBudget), store);
+    }
+
+    private static CanonicalMessage Message(string id, string text, MessageElementKind kind = MessageElementKind.Text)
+    {
+        var at = Start.AddMinutes(1);
+        return new(MessageIdentity.CreateStableNative("group-a", id), "group-a", "合成课程群", "student", "合成同学",
+            at, at, at, [new MessageElement(0, kind, text)]);
+    }
+
+    private static string AttachmentId(string unit) => "attachment_" + new string('a', 64) + "_" + unit;
+    private static AiEvidence Attachment(string unit, string text, string? label = null) =>
+        new(AttachmentId(unit), text, label ?? "用户附件 · 合成资料.pdf · " + unit);
+    private static string Cite(string id) => "[message_id:" + id + "]";
+    private static AiCompletion Complete(string answer) => new(answer, AiCompletionStatus.Completed, "stop")
+        { Usage = new(10, 5, 15) };
+
+    private sealed record Fixture(ActiveQueryScopeManager Manager, ActiveQueryScope Active, FullReadPlanner Planner, Store Store);
+    private sealed class Store(IReadOnlyList<CanonicalMessage> messages) : IMessageQueryStore
+    {
+        public int UnscopedReads { get; private set; }
+        public IReadOnlyList<CanonicalMessage> SnapshotMessages()
+        { UnscopedReads++; throw new InvalidOperationException("Unscoped reads are forbidden."); }
+        public IReadOnlyList<CanonicalMessage> SnapshotMessages(QueryScope scope) => messages;
+    }
+
+    private sealed class Client(Func<AiRequest, AiCompletion>? complete = null) : ILocalAiClient
+    {
+        public List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new(Model)]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            var ids = request.EvidenceKind == AiEvidenceKind.Original
+                ? request.Evidence.Select(item => item.MessageId) : request.SourceMessageIds!;
+            return Task.FromResult(complete?.Invoke(request) ?? Complete(string.Concat(ids.Select(Cite))));
+        }
+    }
+
+    private sealed class ProgressSink(Action<FullReadProgress> report) : IProgress<FullReadProgress>
+    {
+        public void Report(FullReadProgress value) => report(value);
+    }
+}

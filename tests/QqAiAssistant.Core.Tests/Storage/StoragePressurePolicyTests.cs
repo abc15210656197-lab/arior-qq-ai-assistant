@@ -5,10 +5,10 @@ namespace QqAiAssistant.Core.Tests.Storage;
 public sealed class StoragePressurePolicyTests
 {
     [Theory]
-    [InlineData(15, true)]
-    [InlineData(16, true)]
-    [InlineData(14, false)]
-    public void InstallationCapacity_UsesFifteenGiBBoundary(
+    [InlineData(5, true)]
+    [InlineData(6, true)]
+    [InlineData(4, false)]
+    public void InstallationCapacity_UsesFiveGiBBoundary(
         long availableGiB,
         bool expected)
     {

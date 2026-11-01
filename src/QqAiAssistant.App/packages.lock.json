@@ -2,16 +2,42 @@
   "version": 2,
   "dependencies": {
     "net10.0-windows10.0.19041": {
+      "Microsoft.Web.WebView2": {
+        "type": "Direct",
+        "requested": "[1.0.4258.31, )",
+        "resolved": "1.0.4258.31",
+        "contentHash": "sHVZ2MQrHT1J3q5/6csn0fIP27rzpTO/RRC+wPQDrZheB7T4t2n+vVbY6SdCKr4WRV9s/gmBM3PPMWWJtoDzMg=="
+      },
+      "PdfPig": {
+        "type": "Direct",
+        "requested": "[0.1.16, )",
+        "resolved": "0.1.16",
+        "contentHash": "qQcbsNMYVY+K5ELptax2S8thNMk0+rSQq3H/KdYj3LLcko8yTCz8y5KIvsKxIyAuTN0ZYNnfsZkM+0EvxTwHVA=="
+      },
       "qqaiassistant.contracts": {
         "type": "Project"
       },
       "qqaiassistant.core": {
         "type": "Project"
       },
+      "qqaiassistant.mcp": {
+        "type": "Project",
+        "dependencies": {
+          "QqAiAssistant.Search": "[1.0.0, )"
+        }
+      },
+      "qqaiassistant.onebotgateway": {
+        "type": "Project",
+        "dependencies": {
+          "QqAiAssistant.Contracts": "[1.0.0, )"
+        }
+      },
       "qqaiassistant.platform.windows": {
         "type": "Project",
         "dependencies": {
+          "QqAiAssistant.Contracts": "[1.0.0, )",
           "QqAiAssistant.Core": "[1.0.0, )",
+          "QqAiAssistant.Search": "[1.0.0, )",
           "System.Management": "[10.0.11, )"
         }
       },

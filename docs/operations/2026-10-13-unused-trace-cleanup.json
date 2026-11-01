@@ -1,0 +1,18 @@
+{
+  "purpose": "Remove only completed diagnostic ETLs from the two sessions in which QQ was never launched; retain reports and the actual startup trace.",
+  "recoverable": false,
+  "files": [
+    {
+      "path": "D:\\QQ-AI-Assistant\\Temp\\login-path-traces\\1a78948b10004b30b5cc9b818a7a1878\\file-operations.etl",
+      "bytes": 1868562432
+    },
+    {
+      "path": "D:\\QQ-AI-Assistant\\Temp\\login-path-traces\\700e382680804dbe820db3cf1e5a25e4\\file-operations.etl",
+      "bytes": 2431647744
+    }
+  ],
+  "completed": true,
+  "performedBy": "user after the execution environment rejected the agent deletion command",
+  "verifiedAbsent": true,
+  "availableGiBAtVerification": 19.28
+}

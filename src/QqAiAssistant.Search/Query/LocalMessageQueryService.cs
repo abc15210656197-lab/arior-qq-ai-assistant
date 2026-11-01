@@ -17,7 +17,9 @@ public sealed class LocalMessageQueryService(IMessageQueryStore messageStore)
         string query,
         int maximumResults = 20) =>
         MessageQueryEngine.Search(
-            _messageStore.SnapshotMessages(),
+            _messageStore is IOptimizedMessageQueryStore optimized
+                ? optimized.SearchCandidates(scope, query, maximumResults)
+                : _messageStore.SnapshotMessages(scope),
             scope,
             query,
             maximumResults);

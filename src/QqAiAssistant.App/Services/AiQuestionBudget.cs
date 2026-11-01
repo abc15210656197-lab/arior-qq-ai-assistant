@@ -1,0 +1,175 @@
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Services;
+
+/// <summary>A per-question protection allowance, not a tokenizer or a billing limit.</summary>
+public sealed record AiQuestionBudgetSettings
+{
+    // Zero disables the optional cumulative allowance. It is not a context-window size.
+    public const long DefaultTokenLimit = 0;
+    public const long MinimumTokenLimit = 5_000;
+    public const long MaximumTokenLimit = 10_000_000;
+    public const int DefaultMaximumOutputTokens = 8192;
+    public const int InputFramingReserve = 8192;
+
+    public AiQuestionBudgetSettings(long tokenLimit = DefaultTokenLimit,
+        int maximumOutputTokens = DefaultMaximumOutputTokens)
+    {
+        if (tokenLimit != 0 && tokenLimit is < MinimumTokenLimit or > MaximumTokenLimit)
+            throw new ArgumentOutOfRangeException(nameof(tokenLimit));
+        if (maximumOutputTokens is < 1 or > DefaultMaximumOutputTokens)
+            throw new ArgumentOutOfRangeException(nameof(maximumOutputTokens));
+        TokenLimit = tokenLimit;
+        MaximumOutputTokens = maximumOutputTokens;
+    }
+
+    public long TokenLimit { get; }
+    public int MaximumOutputTokens { get; }
+}
+
+/// <summary>Known original requests only. Future model summaries and reduction rounds do not yet exist.</summary>
+public sealed record FullReadPreparationPreview(int MessageCount, int OriginalBatchCount,
+    int KnownOriginalRequests, long InputReservationTokens, long OutputReservationTokens,
+    bool RequiresReduction, long? TokenLimit, int? MaximumOutputTokens)
+{
+    public long KnownReservationTokens => checked(InputReservationTokens + OutputReservationTokens);
+    public bool MayExceedBudget => TokenLimit is > 0 and var limit && KnownReservationTokens > limit;
+    public string Summary => KnownOriginalRequests == 0
+        ? $"所选归档 {MessageCount:N0} 条；本次仅在本机检查，不调用模型。"
+        : $"所选归档 {MessageCount:N0} 条，原文分 {OriginalBatchCount:N0} 段；" +
+          $"首轮已知输入保护量 {InputReservationTokens:N0}、输出预留 {OutputReservationTokens:N0}。" +
+          (RequiresReduction ? "后续汇总的输入和请求数尚未知，会在每次发送前计入同一题预算。" : "本题无需额外汇总请求。") +
+          (TokenLimit is > 0 and var limit ? $"本题可选累计上限 {limit:N0} token。" : "本次未设置累计用量上限；仍按模型上下文分段与压缩。") +
+          (MayExceedBudget ? "已知原文保护量可能超过预算；实际按逐次请求检查，不据此删除或抽样消息。" : "") +
+          "保护量按模型可见 UTF-8 字节上界及每次 8,192 包装余量保守计算，不是精确分词或账单；缓存命中不打折。";
+}
+
+public sealed record AiQuestionBudgetStatus(long TokenLimit, AiTokenUsage? ActualUsage,
+    int StartedRequests, int UsageReportedRequests, long UncertainReservedTokens,
+    long PendingReservationTokens, long LastRequestedReservationTokens)
+{
+    public bool HasUncertainUsage => UncertainReservedTokens != 0;
+    public long ActualTotalTokens => ActualUsage?.TotalTokens ?? 0;
+    public long RemainingTokens => Math.Max(0, (TokenLimit == 0 ? long.MaxValue : TokenLimit) - ActualTotalTokens -
+        UncertainReservedTokens - PendingReservationTokens);
+    public string Summary => $"已报告累计 {ActualTotalTokens:N0} token（{UsageReportedRequests}/{StartedRequests} 次请求）；" +
+        (HasUncertainUsage ? $"另有消耗未确定，保留 {UncertainReservedTokens:N0} 保护量；已停止后续请求。" : "") +
+        (TokenLimit == 0 ? "未设置累计用量上限。" : $"剩余保护额度 {RemainingTokens:N0}。");
+}
+
+public interface IAiQuestionBudgetFailure
+{
+    AiQuestionBudgetStatus BudgetStatus { get; }
+}
+
+public sealed class AiQuestionBudgetException(string code, string message, AiQuestionBudgetStatus budgetStatus,
+    Exception? innerException = null) : Exception(message, innerException), IAiQuestionBudgetFailure
+{
+    public string Code { get; } = code;
+    public AiQuestionBudgetStatus BudgetStatus { get; } = budgetStatus;
+}
+
+public sealed class AiQuestionBudgetCanceledException(AiQuestionBudgetStatus budgetStatus,
+    OperationCanceledException innerException, CancellationToken cancellationToken)
+    : OperationCanceledException("本次问答已取消。" + budgetStatus.Summary, innerException, cancellationToken), IAiQuestionBudgetFailure
+{
+    public AiQuestionBudgetStatus BudgetStatus { get; } = budgetStatus;
+}
+
+/// <summary>A scope-bound, one-use preparation. Execution never rebuilds or widens its original plan.</summary>
+public sealed class PreparedFullReadAnswer
+{
+    private int _executionStarted;
+    private readonly FullReadAiService _owner;
+    internal PreparedFullReadAnswer(FullReadAiService owner, FullReadPlan plan, string modelId,
+        FullReadPreparationPreview preview, AiQuestionBudgetLedger? budget, string? reasoningEffort = null)
+    {
+        _owner = owner; Plan = plan; ModelId = modelId; Preview = preview; Budget = budget;
+        ReasoningEffort = reasoningEffort;
+    }
+
+    internal FullReadPlan Plan { get; }
+    internal AiQuestionBudgetLedger? Budget { get; }
+    public string ModelId { get; }
+    public string? ReasoningEffort { get; }
+    public Guid ScopeGeneration => Plan.ScopeGeneration;
+    public FullReadPreparationPreview Preview { get; }
+    public AiQuestionBudgetStatus? BudgetStatus => Budget?.Snapshot;
+    public void EnsureScopeStillActive() => Plan.EnsureScopeStillActive();
+    internal void BeginExecution(FullReadAiService owner)
+    {
+        if (!ReferenceEquals(owner, _owner)) throw new ArgumentException("Prepared answer belongs to a different service.");
+        if (Interlocked.CompareExchange(ref _executionStarted, 1, 0) != 0)
+            throw new InvalidOperationException("A prepared answer can only be executed once.");
+    }
+}
+
+internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, Func<AiRequest, long> inputSizer)
+{
+    private readonly Lock _sync = new();
+    private readonly AiTokenUsageAccumulator _usage = new();
+    private long _activeReservation;
+    private long _uncertainReservation;
+    private long _lastRequestedReservation;
+    private int _startedRequests;
+    internal AiQuestionBudgetSettings Settings { get; } = settings;
+    internal AiQuestionBudgetStatus Snapshot { get { lock (_sync) return SnapshotCore(); } }
+
+    internal long InputReservation(AiRequest request)
+    {
+        var bytes = inputSizer(request);
+        if (bytes < 0) throw new InvalidOperationException("Provider input size cannot be negative.");
+        return checked(bytes + AiQuestionBudgetSettings.InputFramingReserve);
+    }
+
+    internal int OutputReservation(AiRequest request) => QwenOutputPolicy.MaximumCompletionTokens(
+        request.ModelId, request.ReasoningEffort, request.MaximumOutputTokens ?? Settings.MaximumOutputTokens);
+
+    internal void Reserve(AiRequest request)
+    {
+        var reservation = checked(InputReservation(request) + OutputReservation(request));
+        lock (_sync)
+        {
+            if (_activeReservation != 0) throw new InvalidOperationException("A model reservation is already active.");
+            if (_uncertainReservation != 0) throw UnknownUsage();
+            _lastRequestedReservation = reservation;
+            if (reservation > SnapshotCore().RemainingTokens) throw Exceeded();
+            _activeReservation = reservation;
+            _startedRequests++;
+        }
+    }
+
+    internal void Complete(AiTokenUsage? usage)
+    {
+        lock (_sync)
+        {
+            if (_activeReservation == 0) throw new InvalidOperationException("No model reservation is active.");
+            if (usage is null || usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.TotalTokens < 0 ||
+                usage.InputTokens > usage.TotalTokens || usage.OutputTokens != usage.TotalTokens - usage.InputTokens)
+            {
+                MarkInterruptedCore();
+                throw UnknownUsage();
+            }
+            _usage.Add(usage);
+            _activeReservation = 0;
+            if (Settings.TokenLimit != 0 && SnapshotCore().ActualTotalTokens > Settings.TokenLimit) throw Exceeded();
+        }
+    }
+
+    internal void MarkInterrupted() { lock (_sync) MarkInterruptedCore(); }
+    private void MarkInterruptedCore()
+    {
+        // A possibly transmitted request is never refunded merely because no
+        // usable response arrived. Its one-use preparation cannot resume.
+        _uncertainReservation = checked(_uncertainReservation + _activeReservation);
+        _activeReservation = 0;
+    }
+    private AiQuestionBudgetStatus SnapshotCore() => new(Settings.TokenLimit, _usage.Usage,
+        _startedRequests, _usage.ReportedRequests, _uncertainReservation, _activeReservation, _lastRequestedReservation);
+    private AiQuestionBudgetException Exceeded() => new("full_read_token_budget_exceeded",
+        $"本题 token 预算不足，已停止发送下一次请求；已报告累计 {SnapshotCore().ActualTotalTokens:N0}，" +
+        $"本次需预留 {_lastRequestedReservation:N0}，剩余额度 {SnapshotCore().RemainingTokens:N0}。" +
+        "已有原文未删减；保护量是保守估算，不是精确分词或账单。", SnapshotCore());
+    private AiQuestionBudgetException UnknownUsage() => new("full_read_token_usage_unknown",
+        "其中一次请求未返回可核验的 token 用量，已停止后续请求，未释放该次保护量。" + SnapshotCore().Summary, SnapshotCore());
+}

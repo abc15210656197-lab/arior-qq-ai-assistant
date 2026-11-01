@@ -1,0 +1,57 @@
+using System.Collections.ObjectModel;
+
+namespace QqAiAssistant.App.Services.LocalAi;
+
+public sealed record AiReasoningOption(string Value, string Label);
+
+/// <summary>Verified request options only; a model's presence in a catalog is not evidence of every reasoning capability.</summary>
+public static class ReasoningEffortPolicy
+{
+    private static readonly ReadOnlyCollection<AiReasoningOption> CodexKnown = Array.AsReadOnly(new[]
+    {
+        new AiReasoningOption("low", "低"), new("medium", "中"), new("high", "高"),
+        new("xhigh", "超高"), new("max", "最高")
+    });
+    private static readonly ReadOnlyCollection<AiReasoningOption> CodexDefault = Array.AsReadOnly(new[]
+    {
+        new AiReasoningOption(LocalAiDefaults.ReasoningEffort, "低")
+    });
+    private static readonly ReadOnlyCollection<AiReasoningOption> CodexWithNone = Array.AsReadOnly(
+        new[] { new AiReasoningOption("none", "关闭思考") }.Concat(CodexKnown).ToArray());
+    private static readonly ReadOnlyCollection<AiReasoningOption> QwenKnown = Array.AsReadOnly(new[]
+    {
+        new AiReasoningOption("none", "关闭思考"), new("low", "低"), new("medium", "中"), new("xhigh", "超高")
+    });
+
+    // Official model pages, verified 2026-10-26:
+    // https://developers.openai.com/api/docs/models/gpt-6.1-sol
+    // https://developers.openai.com/api/docs/models/gpt-6-astra
+    // https://help.aliyun.com/en/model-studio/qwen-api-via-openai-chat-completions
+    public static IReadOnlyList<AiReasoningOption> GetOptions(bool isQwen, string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return [];
+        if (isQwen) return QwenAiDefaults.IsApprovedModel(model) ? QwenKnown : [];
+        if (IsVerifiedCodexModel(model, "gpt-6-sol") || IsVerifiedCodexModel(model, "gpt-6-luna") ||
+            IsVerifiedCodexModel(model, "gpt-5.6-sol") || model == "gpt-5.6") return CodexWithNone;
+        return IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra")
+            ? CodexKnown : CodexDefault;
+    }
+
+    public static string Resolve(bool isQwen, string model, string? effort)
+    {
+        var selected = effort ?? (isQwen ? "none" : LocalAiDefaults.ReasoningEffort);
+        if (!GetOptions(isQwen, model).Any(option => option.Value == selected))
+            throw new ArgumentException("This reasoning option is not supported for the selected model.", nameof(effort));
+        return selected;
+    }
+
+    internal static bool IsCapturedValue(string? value) => value is null or "none" or "low" or "medium" or "high" or "xhigh" or "max";
+
+    private static bool IsVerifiedCodexModel(string model, string family)
+    {
+        if (model == family) return true;
+        if (!model.StartsWith(family + "-", StringComparison.Ordinal)) return false;
+        return DateOnly.TryParseExact(model[(family.Length + 1)..], "yyyy-MM-dd",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _);
+    }
+}

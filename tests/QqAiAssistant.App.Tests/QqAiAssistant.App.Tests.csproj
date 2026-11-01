@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>QqAiAssistant.App.Tests</RootNamespace>
@@ -21,10 +22,17 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Include="System.IO" />
     <ProjectReference Include="..\..\src\QqAiAssistant.App\QqAiAssistant.App.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="..\..\src\QqAiAssistant.App\App.xaml" Link="Fixtures\App.styles.xaml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\..\src\QqAiAssistant.App\MainWindow.xaml" Link="Fixtures\MainWindow.layout.xaml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="..\Fixtures\SanitizedMessages\academic-group.ndjson" Link="Fixtures\academic-group.ndjson">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

@@ -16,8 +16,17 @@
         "resolved": "10.0.11",
         "contentHash": "v40pNeBoZTYsiVxz+PzyZmmIr2JIhpK4VsFpQqZSZCXa51PDlNXIN2ESm8kDU0voZYVfLhxF9HvmBsxCJmkiRg=="
       },
+      "qqaiassistant.contracts": {
+        "type": "Project"
+      },
       "qqaiassistant.core": {
         "type": "Project"
+      },
+      "qqaiassistant.search": {
+        "type": "Project",
+        "dependencies": {
+          "QqAiAssistant.Contracts": "[1.0.0, )"
+        }
       }
     }
   }

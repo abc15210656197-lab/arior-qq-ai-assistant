@@ -1,0 +1,301 @@
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Security;
+
+namespace QqAiAssistant.App.Services.Harness;
+
+/// <summary>Selected by the trusted host, never by an incoming request.</summary>
+public sealed class HarnessProviderGatewayUpstream(Uri endpoint, string apiKey)
+{
+    public Uri Endpoint { get; } = endpoint;
+    public string ApiKey { get; } = apiKey;
+    public override string ToString() => "Host-selected model upstream";
+}
+
+/// <summary>Loopback provider gateway. Every immutable origin shares its registered root lease.</summary>
+public sealed partial class HarnessProviderGateway : IAsyncDisposable
+{
+    private sealed class RootQuestion(HarnessQuestionLease lease)
+    {
+        internal HarnessQuestionLease Lease { get; } = lease;
+        internal CancellationTokenSource Cancellation { get; } = new();
+        internal HarnessImageMaterialView? Images;
+    }
+    private readonly record struct Origin(string SessionId, string UserMessageId);
+    private readonly Func<HarnessQuestionBinding, HarnessProviderRequestKind, HarnessProviderGatewayUpstream> _resolveUpstream;
+    private readonly HttpClient _http;
+    private readonly byte[] _sidecarToken;
+    private readonly TimeSpan _requestTimeout;
+    private readonly ConcurrentDictionary<Origin, RootQuestion> _origins = new();
+    private readonly ConcurrentDictionary<Guid, RootQuestion> _roots = new();
+    private readonly ConcurrentDictionary<int, TcpClient> _clients = new();
+    private readonly ConcurrentDictionary<int, Task> _requests = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Lock _lifecycle = new();
+    private TcpListener? _listener;
+    private Task? _acceptLoop;
+    private Uri? _baseUri;
+    private int _nextClient;
+    private bool _disposed;
+
+    public HarnessProviderGateway(HarnessQuestionBudget budget,
+        Func<HarnessQuestionBinding, HarnessProviderRequestKind, HarnessProviderGatewayUpstream> resolveUpstream,
+        string sidecarBearerToken, HttpMessageHandler? testHandler = null, TimeSpan? requestTimeout = null)
+    {
+        Budget = budget ?? throw new ArgumentNullException(nameof(budget));
+        _resolveUpstream = resolveUpstream ?? throw new ArgumentNullException(nameof(resolveUpstream));
+        if (sidecarBearerToken is not { Length: >= 16 and <= 256 } || sidecarBearerToken.Any(c => c is < '!' or > '~'))
+            throw new ArgumentException("Invalid sidecar authentication token.", nameof(sidecarBearerToken));
+        _sidecarToken = Encoding.ASCII.GetBytes(sidecarBearerToken);
+        _requestTimeout = requestTimeout ?? TimeSpan.FromMinutes(3);
+        if (_requestTimeout < TimeSpan.FromMilliseconds(50) || _requestTimeout > TimeSpan.FromMinutes(30))
+            throw new ArgumentOutOfRangeException(nameof(requestTimeout));
+        _http = new HttpClient(testHandler ?? new SocketsHttpHandler
+        {
+            UseProxy = false, AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.None,
+            ConnectTimeout = TimeSpan.FromSeconds(10), MaxConnectionsPerServer = 16
+        }, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    public HarnessProviderGateway(Func<Guid, bool> scopeIsActive, Func<string?> readQwenApiKey,
+        Func<string?> readLocalProxyClientKey, string sidecarBearerToken, HttpMessageHandler? testHandler = null,
+        TimeSpan? requestTimeout = null)
+        : this(new HarnessQuestionBudget(scopeIsActive), (binding, kind) => new(
+            GetApprovedEndpoint(binding.Provider, kind),
+            (binding.Provider == "qwen" ? readQwenApiKey() : readLocalProxyClientKey()) ?? string.Empty),
+            sidecarBearerToken, testHandler, requestTimeout)
+    { ArgumentNullException.ThrowIfNull(readQwenApiKey); ArgumentNullException.ThrowIfNull(readLocalProxyClientKey); }
+
+    public HarnessQuestionBudget Budget { get; }
+    public Uri BaseUri => _baseUri ?? throw new InvalidOperationException("Provider gateway is not running.");
+    public Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_listener is not null) return Task.CompletedTask;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start(32);
+            _baseUri = new($"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/v1/");
+            _acceptLoop = AcceptAsync(_listener, _shutdown.Token);
+            return Task.CompletedTask;
+        }
+    }
+
+    public HarnessQuestionLease BeginRootQuestion(HarnessQuestionBinding binding, bool providerAllowed) => RegisterQuestion(binding, providerAllowed);
+    public HarnessQuestionLease RegisterQuestion(HarnessQuestionBinding binding, bool providerAllowed)
+    {
+        _ = GetApprovedEndpoint(binding.Provider, HarnessProviderRequestKind.ChatCompletions);
+        var lease = Budget.BeginQuestion(binding, providerAllowed);
+        try { Register(binding.SessionId, binding.UserMessageId, lease); return lease; }
+        catch { Budget.Revoke(lease); throw; }
+    }
+    public void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId) => Register(sessionId, userMessageId, lease);
+    public void Register(string sessionId, string userMessageId, HarnessQuestionLease lease)
+    {
+        if (!HarnessQuestionBinding.Identifier(sessionId) || !HarnessQuestionBinding.Identifier(userMessageId))
+            throw new ArgumentException("Invalid sidecar origin.");
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Budget.GetStatus(lease).State != HarnessBudgetState.Open) throw new InvalidOperationException("Question lease is closed.");
+            _ = GetApprovedEndpoint(lease.Binding.Provider, HarnessProviderRequestKind.ChatCompletions);
+            if (_roots.Count >= 4096 && !_roots.ContainsKey(lease.Id) || _origins.Count >= 32768)
+                throw new InvalidOperationException("Provider gateway registration limit reached.");
+            var root = _roots.GetOrAdd(lease.Id, _ => new RootQuestion(lease));
+            var origin = new Origin(sessionId, userMessageId);
+            if (_origins.TryGetValue(origin, out var previous))
+            { if (!ReferenceEquals(previous, root)) throw new InvalidOperationException("Sidecar origin is already registered."); return; }
+            _origins[origin] = root;
+        }
+    }
+    public HarnessQuestionBudgetStatus GetStatus(HarnessQuestionLease lease) => Budget.GetStatus(lease);
+    internal void SetImageMaterials(HarnessQuestionLease lease, HarnessImageMaterialView? images)
+    {
+        if (!_roots.TryGetValue(lease.Id, out var root) || !ReferenceEquals(root.Lease, lease))
+            throw new InvalidOperationException("Question image owner is unavailable.");
+        root.Images = images;
+    }
+    public void CompleteQuestion(HarnessQuestionLease lease)
+    { Budget.CompleteQuestion(lease); if (_roots.TryGetValue(lease.Id, out var root)) root.Cancellation.Cancel(); }
+    public void RevokeQuestion(HarnessQuestionLease lease)
+    { Budget.Revoke(lease); if (_roots.TryGetValue(lease.Id, out var root)) root.Cancellation.Cancel(); }
+    public void RevokeScope(Guid scopeGeneration)
+    { foreach (var root in _roots.Values) if (root.Lease.Binding.ScopeGeneration == scopeGeneration) RevokeQuestion(root.Lease); }
+
+    private async Task AcceptAsync(TcpListener listener, CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var client = await listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                if (_clients.Count >= 32) { client.Dispose(); continue; }
+                client.NoDelay = true;
+                var id = Interlocked.Increment(ref _nextClient);
+                _clients[id] = client;
+                var request = HandleAsync(client, token);
+                _requests[id] = request;
+                _ = ObserveAsync(id, request);
+            }
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException) { }
+    }
+    private async Task ObserveAsync(int id, Task request)
+    {
+        try { await request.ConfigureAwait(false); } catch { }
+        finally { _clients.TryRemove(id, out _); _requests.TryRemove(id, out _); }
+    }
+
+    private async Task HandleAsync(TcpClient client, CancellationToken shutdown)
+    {
+        using (client)
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown))
+        {
+            timeout.CancelAfter(_requestTimeout);
+            var stream = client.GetStream();
+            var streaming = false;
+            try
+            {
+                var request = await ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
+                Authenticate(request);
+                if (request.Method == "GET" && request.Path == "/v1/models")
+                {
+                    var models = _roots.Values.Where(registered => Budget.GetStatus(registered.Lease).State == HarnessBudgetState.Open)
+                        .Select(registered => registered.Lease.Binding.Model).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                    var body = JsonSerializer.SerializeToUtf8Bytes(new { @object = "list", data = models.Select(id => new { id, @object = "model", owned_by = "local-approved" }) });
+                    await WriteJsonAsync(stream, 200, body, timeout.Token).ConfigureAwait(false);
+                    return;
+                }
+                if (request.Method != "POST") throw new GatewayFailure("harness_route_denied", 404);
+                var kind = request.Path switch
+                {
+                    "/v1/chat/completions" => HarnessProviderRequestKind.ChatCompletions,
+                    "/v1/responses" => HarnessProviderRequestKind.Responses,
+                    _ => throw new GatewayFailure("harness_route_denied", 404)
+                };
+                if (!request.Headers.TryGetValue("x-opencode-session-id", out var session) ||
+                    !request.Headers.TryGetValue("x-qqai-user-message-id", out var message) ||
+                    !_origins.TryGetValue(new(session, message), out var root)) throw new GatewayFailure("harness_origin_not_registered", 403);
+                using var operation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, root.Cancellation.Token);
+                var token = operation.Token;
+                var disconnected = MonitorDisconnectAsync(stream, operation);
+                try
+                {
+                    var callId = request.Headers.TryGetValue("x-qqai-call-id", out var supplied) ? supplied : Guid.NewGuid().ToString("N");
+                    var visual = root.Images;
+                    await using var call = await Budget.BeginCallWithImagesAsync(root.Lease, callId, kind, request.Body,
+                        visual?.Capture() ?? [], token).ConfigureAwait(false);
+                    var upstream = Resolve(root.Lease.Binding, kind);
+                    using var forward = new HttpRequestMessage(HttpMethod.Post, upstream.Endpoint)
+                    {
+                        Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                        Content = new StringContent(call.Request.Json, Encoding.UTF8, "application/json")
+                    };
+                    forward.Headers.ConnectionClose = true;
+                    forward.Headers.Authorization = new AuthenticationHeaderValue("Bearer", upstream.ApiKey);
+                    forward.Headers.Accept.Add(new("text/event-stream"));
+                    call.MarkSent();
+                    using var response = await _http.SendAsync(forward, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode) throw new GatewayFailure("harness_upstream_rejected", 502);
+                    visual?.MarkDelivered(call.Request.InjectedImageIds);
+                    if (response.Content.Headers.ContentEncoding.Count != 0) throw new GatewayFailure("harness_upstream_format", 502);
+                    var media = response.Content.Headers.ContentType?.MediaType;
+                    await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                    if (media == "text/event-stream")
+                    {
+                        await WriteHeadersAsync(stream, 200, "text/event-stream", null, token).ConfigureAwait(false);
+                        streaming = true;
+                        await ForwardEventsAsync(input, stream, kind, call, token).ConfigureAwait(false);
+                    }
+                    else if (media == "application/json")
+                    {
+                        var body = await ReadBoundedAsync(input, MaximumResponseBytes, token).ConfigureAwait(false);
+                        using var json = JsonDocument.Parse(body);
+                        if (json.RootElement.TryGetProperty("error", out _)) throw new GatewayFailure("harness_upstream_rejected", 502);
+                        call.Complete(ReadUsage(json.RootElement, kind));
+                        await WriteJsonAsync(stream, 200, body, token).ConfigureAwait(false);
+                    }
+                    else throw new GatewayFailure("harness_upstream_format", 502);
+                }
+                finally
+                {
+                    await operation.CancelAsync().ConfigureAwait(false);
+                    try { await disconnected.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                }
+            }
+            catch (Exception exception)
+            {
+                var (code, status) = exception switch
+                {
+                    HarnessQuestionBudgetException failure => (failure.Code, 422),
+                    HarnessProviderRequestException failure => (failure.Code, 400),
+                    GatewayFailure failure => (failure.Code, failure.Status),
+                    OperationCanceledException => ("harness_request_canceled", 422),
+                    _ => ("harness_upstream_unavailable", 502)
+                };
+                try { await WriteErrorAsync(stream, status, code, streaming, shutdown).ConfigureAwait(false); }
+                catch (Exception failure) when (failure is IOException or SocketException or ObjectDisposedException or OperationCanceledException) { }
+            }
+        }
+    }
+
+    private HarnessProviderGatewayUpstream Resolve(HarnessQuestionBinding binding, HarnessProviderRequestKind kind)
+    {
+        try
+        {
+            var upstream = _resolveUpstream(binding, kind);
+            if (upstream is null || upstream.Endpoint != GetApprovedEndpoint(binding.Provider, kind)) throw new GatewayFailure("harness_upstream_not_approved", 403);
+            var valid = binding.Provider == "qwen" ? QwenProtectedCredentialStore.IsValidApiKey(upstream.ApiKey) :
+                LocalProxyCredentialStore.IsValidDecodedKey(Encoding.ASCII.GetBytes(upstream.ApiKey ?? string.Empty));
+            if (!valid) throw new GatewayFailure("harness_credential_unavailable", 403);
+            return upstream;
+        }
+        catch (GatewayFailure) { throw; }
+        catch { throw new GatewayFailure("harness_credential_unavailable", 403); }
+    }
+    public static Uri GetApprovedEndpoint(string provider, HarnessProviderRequestKind kind)
+    {
+        var baseUrl = provider switch
+        { "qwen" => QwenAiDefaults.BaseEndpoint, "codex" => "http://127.0.0.1:8317/v1", _ => throw new ArgumentException("Provider channel is not approved.", nameof(provider)) };
+        if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+        return new(baseUrl + (kind == HarnessProviderRequestKind.ChatCompletions ? "/chat/completions" : "/responses"));
+    }
+    private void Authenticate(Incoming request)
+    {
+        if (request.Headers.ContainsKey("origin") || !request.Headers.TryGetValue("host", out var host) ||
+            host != $"127.0.0.1:{BaseUri.Port}" || !request.Headers.TryGetValue("authorization", out var authorization) ||
+            !authorization.StartsWith("Bearer ", StringComparison.Ordinal)) throw new GatewayFailure("harness_authentication_failed", 403);
+        var supplied = Encoding.UTF8.GetBytes(authorization[7..]);
+        try { if (!CryptographicOperations.FixedTimeEquals(_sidecarToken, supplied)) throw new GatewayFailure("harness_authentication_failed", 403); }
+        finally { CryptographicOperations.ZeroMemory(supplied); }
+    }
+    private static async Task MonitorDisconnectAsync(Stream stream, CancellationTokenSource cancellation)
+    {
+        try { _ = await stream.ReadAsync(new byte[1], cancellation.Token).ConfigureAwait(false); if (!cancellation.IsCancellationRequested) await cancellation.CancelAsync().ConfigureAwait(false); }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException)
+        { if (!cancellation.IsCancellationRequested) await cancellation.CancelAsync().ConfigureAwait(false); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lock (_lifecycle) { if (_disposed) return; _disposed = true; _shutdown.Cancel(); _listener?.Stop(); }
+        foreach (var root in _roots.Values) RevokeQuestion(root.Lease);
+        foreach (var client in _clients.Values) client.Dispose();
+        if (_acceptLoop is not null) await _acceptLoop.ConfigureAwait(false);
+        try { await Task.WhenAll(_requests.Values).ConfigureAwait(false); } catch { }
+        foreach (var root in _roots.Values) root.Cancellation.Dispose();
+        _http.Dispose(); _shutdown.Dispose(); CryptographicOperations.ZeroMemory(_sidecarToken);
+    }
+    private sealed class GatewayFailure(string code, int status) : Exception("Provider gateway rejected the operation.")
+    { internal string Code { get; } = code; internal int Status { get; } = status; }
+}

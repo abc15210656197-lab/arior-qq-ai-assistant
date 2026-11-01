@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="QQ AI Assistant">
+  <!-- File-operation metadata only. No stacks, registry, network, CPU samples,
+       managed-runtime payloads, or antivirus providers. The ETL remains local. -->
+  <Profiles>
+    <SystemCollector Id="QQAiFileCollector" Name="QQAi File Operations">
+      <BufferSize Value="1024" />
+      <Buffers Value="64" />
+    </SystemCollector>
+    <SystemProvider Id="QQAiFileProvider">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="FileIO" />
+        <Keyword Value="FileIOInit" />
+        <Keyword Value="Filename" />
+      </Keywords>
+      <!-- An already-running QQ process must be observed at trace start, not
+           guessed from a PID supplied after recording. End rundown is a snapshot. -->
+      <CaptureStateOnStart>
+        <Keyword Value="ProcessThread" RundownFlag="Start" />
+      </CaptureStateOnStart>
+    </SystemProvider>
+    <Profile Id="QQAiLoginPaths.Verbose.File" Name="QQAiLoginPaths"
+             Description="Bounded local QQ login file-operation diagnostic"
+             DetailLevel="Verbose" LoggingMode="File">
+      <Collectors>
+        <SystemCollectorId Value="QQAiFileCollector">
+          <SystemProviderId Value="QQAiFileProvider" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>
