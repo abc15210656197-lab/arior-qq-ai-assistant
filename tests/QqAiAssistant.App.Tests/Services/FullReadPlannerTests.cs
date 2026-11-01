@@ -113,7 +113,7 @@ public sealed class FullReadPlannerTests
         Assert.Equal(1, plan.MessageCount);
         Assert.Equal(0, plan.TextMessageCount);
         Assert.Equal("[图片]", Assert.Single(Assert.Single(plan.Batches).Evidence).Text);
-        Assert.Contains("1条仅含非文本/附件占位", plan.Notice);
+        Assert.Contains("1条仅含图片、文件等非文本占位", plan.Notice);
     }
 
     [Fact]

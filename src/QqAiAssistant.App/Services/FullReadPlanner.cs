@@ -185,11 +185,11 @@ public sealed class FullReadPlanner
             (attachments.Length > 0 ? $"另含{attachments.Length}个本次选定的用户附件文字单元；" : "") +
             $"完整可见文本分{batches.Count}批处理，不按关键词筛选、不抽样、不截断。" +
             (textCount < unique.Count ? attachments.Length == 0
-                ? $"其中{unique.Count - textCount}条仅含非文本/附件占位信息，附件正文未解析。"
-                : $"其中{unique.Count - textCount}条QQ消息仅含非文本/附件占位；这些消息中的原始附件正文未随QQ记录自动解析。" : "") +
+                ? $"其中{unique.Count - textCount}条仅含图片、文件等非文本占位；其内容只在提问时勾选关联、且模型实际读取后才会用到。"
+                : $"其中{unique.Count - textCount}条QQ消息仅含图片、文件等非文本占位；其内容只在提问时勾选关联、且模型实际读取后才会用到。" : "") +
             (unavailableCount > 0 ? $"其中{unavailableCount}条使用较早历史留存：后来来源未返回可用内容，最新状态未知，不能据此认定未撤回或仍有效。" : "") +
-            $"范围内全部已归档可见文本将发送至{_recipient}；这不代表完整QQ历史，未收录的历史和未解析附件/网页不可见。" +
-            (attachments.Length > 0 ? "本次选定的附件文字单元也将发送至同一服务；这不表示已解析其他附件、图片或网页。" : "") +
+            $"范围内全部已归档可见文本将发送至{_recipient}；这不代表完整QQ历史，未收录的历史和网页正文不可见。" +
+            (attachments.Length > 0 ? "本次选定的附件文字单元也将发送至同一服务；这不表示已读取其他附件、图片或网页。" : "") +
             "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
         return new FullReadPlan(_scopeManager, generation, trimmedQuestion, unique.Count, textCount,
             batches.AsReadOnly(), new ReadOnlyDictionary<string, AiEvidence>(sources), notice, retainedContext,

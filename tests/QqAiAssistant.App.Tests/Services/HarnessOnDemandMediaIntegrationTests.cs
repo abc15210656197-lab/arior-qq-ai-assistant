@@ -101,6 +101,27 @@ public sealed class HarnessOnDemandMediaIntegrationTests
     }
 
     [Fact]
+    public async Task ModelWithoutVerifiedVisionIsNeverOfferedImageOrPdfPageTools()
+    {
+        // Offering them produced only failing reads; the prompt must also say no images were provided.
+        await using var fixture = new Fixture("text", vision: false); var loads = 0;
+        var pdf = new HarnessFileMaterialSource(fixture.Scope, [new(FileId, FileSource, "synthetic.pdf", "synthetic", At, 2)], true,
+            (_, _, _, _, _) => throw new InvalidOperationException("not read"), (_, _, _) => throw new InvalidOperationException("not read"));
+        await fixture.Client.GetModelsAsync();
+        await using var question = await fixture.Client.BeginQuestionAsync(new(fixture.Scope, Model, "none", MaximumOutputTokens: 128)
+            { ImageMaterials = fixture.Images((_, _) => { loads++; return Task.FromResult(Image()); }), FileMaterials = pdf });
+        await question.CompleteAsync(Request());
+
+        Assert.Equal(new HarnessMediaOffer(false, true, false), question.MediaOffer);
+        Assert.False(fixture.Host.Configuration!.EnableImageTools);
+        Assert.False(fixture.Host.Configuration.EnableFilePageImageTool);
+        Assert.True(fixture.Host.Configuration.EnableFileTools);
+        Assert.Contains("本题没有提供QQ图片", fixture.Host.Instructions, StringComparison.Ordinal);
+        Assert.Contains("本题不能查看PDF页面画面", fixture.Host.Instructions, StringComparison.Ordinal);
+        Assert.Equal(0, loads);
+    }
+
+    [Fact]
     public async Task ForeignScopeMediaCapabilityIsRejectedBeforeAnyEngineOrRead()
     {
         await using var fixture = new Fixture("image"); await fixture.Client.GetModelsAsync();
@@ -125,13 +146,14 @@ public sealed class HarnessOnDemandMediaIntegrationTests
         internal HarnessProviderGateway Gateway { get; }
         internal HarnessMaterialMcpServer Materials { get; }
         internal HarnessLocalAiClient Client { get; }
-        internal Fixture(string mode)
+        internal Fixture(string mode, bool vision = true)
         {
             Host = new(mode);
             Gateway = new(new(generation => generation == Scope), (binding, kind) =>
                 new(HarnessProviderGateway.GetApprovedEndpoint(binding.Provider, kind), "synthetic-on-demand-upstream-key"), Token, Upstream);
             Materials = new(generation => generation == Scope, Token);
-            Client = new("qwen", new Catalog(), Gateway, Materials, Host, Token, Token, generation => generation == Scope, () => true);
+            Client = new("qwen", new Catalog(), Gateway, Materials, Host, Token, Token, generation => generation == Scope, () => true,
+                vision ? null : _ => false);
         }
         internal HarnessImageMaterialSource Images(Func<HarnessImageMaterialDescriptor, CancellationToken, Task<HarnessImageAsset>> read) =>
             new(Scope, [new(PhotoId, PhotoSource, "synthetic image metadata", At, 0)], true, read);
@@ -145,19 +167,21 @@ public sealed class HarnessOnDemandMediaIntegrationTests
     private sealed class Host(string mode) : IHarnessRuntimeHost
     {
         internal HarnessRuntimeConfiguration? Configuration;
+        internal string Instructions = string.Empty;
         public Task<IHarnessEngineClient> StartAsync(HarnessRuntimeConfiguration configuration, CancellationToken token = default)
-        { Configuration = configuration; return Task.FromResult<IHarnessEngineClient>(new Engine(configuration, mode)); }
+        { Configuration = configuration; return Task.FromResult<IHarnessEngineClient>(new Engine(configuration, mode, this)); }
         public Task SaveCheckpointAsync(string checkpointId, IHarnessEngineClient engine, CancellationToken token = default) => Task.CompletedTask;
         public Task<string?> ReadDerivedMemoryAsync(string key, CancellationToken token = default) => Task.FromResult<string?>(null);
         public Task SaveDerivedMemoryAsync(string key, string memory, CancellationToken token = default) => Task.CompletedTask;
     }
-    private sealed class Engine(HarnessRuntimeConfiguration configuration, string mode) : IHarnessEngineClient
+    private sealed class Engine(HarnessRuntimeConfiguration configuration, string mode, Host host) : IHarnessEngineClient
     {
         public Task StartAsync(ReadOnlyMemory<byte> restoredCheckpoint = default, CancellationToken token = default) => Task.CompletedTask;
         public Task<string> CreateSessionAsync(string title, CancellationToken token = default) => Task.FromResult("synthetic_session");
         public async Task<HarnessEngineAnswer> PromptAsync(string sessionId, string messageId, string provider, string model,
             IReadOnlyList<object> parts, string instructions, string? variant = null, IProgress<HarnessEngineProgress>? progress = null, CancellationToken token = default)
         {
+            host.Instructions = instructions;
             string source, content = "synthetic text request";
             if (mode is "image" or "file" or "pdf")
             {

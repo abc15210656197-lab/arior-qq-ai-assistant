@@ -442,7 +442,11 @@
                     <Button Content="添加图片或文件" Click="AddAttachment_OnClick" IsEnabled="{Binding CanAddLocalAttachments}" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Left" Padding="11,8" ToolTip="{Binding AttachmentDisclosure}" AutomationProperties.Name="添加图片或文件"/>
                     <Button Content="打开文件库" Command="{Binding OpenFileLibraryCommand}" Click="ComposerMenuAction_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Left" Padding="11,8" AutomationProperties.Name="打开文件库"/>
                     <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="7,5"/>
-                    <CheckBox Content="发送前先补查" IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" Margin="11,7,11,9" AutomationProperties.Name="发送前先补查"/>
+                    <CheckBox Content="发送前先补查" IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" Margin="11,7,11,5" AutomationProperties.Name="发送前先补查"/>
+                    <CheckBox Content="关联所选会话的图片" IsChecked="{Binding IncludeScopedImages, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" Margin="11,4,11,5"
+                        ToolTip="勾选后，模型可按需查看所选会话里的 QQ 图片（需支持看图的模型）；不勾选则本题不读取图片。" AutomationProperties.Name="关联所选会话的图片"/>
+                    <CheckBox Content="关联所选会话的文件" IsChecked="{Binding IncludeScopedFiles, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" Margin="11,4,11,9"
+                        ToolTip="勾选后，模型可按需阅读所选会话里的 QQ 文件（含 PDF 页面）；不勾选则本题不读取文件。" AutomationProperties.Name="关联所选会话的文件"/>
                   </StackPanel>
                 </Border>
               </Popup>

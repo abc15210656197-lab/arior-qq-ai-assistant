@@ -10,6 +10,18 @@ public sealed partial class MainWindowViewModel
     private Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<HarnessImageAsset>>>? _prepareHarnessImages;
     private Func<Guid, CancellationToken, Task<HarnessImageMaterialSource>>? _prepareHarnessImageMaterials;
     private Func<Guid, CancellationToken, Task<HarnessFileMaterialSource>>? _prepareHarnessFileMaterials;
+    private bool _includeScopedImages = true;
+    private bool _includeScopedFiles = true;
+
+    /// <summary>
+    /// Per-question choice to let the model read QQ images in the selected conversations. Captured
+    /// when a question starts; off withholds the image tools and tells the model none were provided.
+    /// Explicitly attached files and images are unaffected.
+    /// </summary>
+    public bool IncludeScopedImages { get => _includeScopedImages; set => SetProperty(ref _includeScopedImages, value); }
+
+    /// <summary>Same choice for QQ files, including PDF page images.</summary>
+    public bool IncludeScopedFiles { get => _includeScopedFiles; set => SetProperty(ref _includeScopedFiles, value); }
     public void ConfigureHarnessImageMaterials(Func<Guid, CancellationToken, Task<HarnessImageMaterialSource>> prepare) =>
         _prepareHarnessImageMaterials = prepare ?? throw new ArgumentNullException(nameof(prepare));
     public void ConfigureHarnessFileMaterials(Func<Guid, CancellationToken, Task<HarnessFileMaterialSource>> prepare) =>

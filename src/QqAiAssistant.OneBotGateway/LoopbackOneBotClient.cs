@@ -455,10 +455,21 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         return url;
     }
 
-    public async Task<Uri> GetPrivateFileUrlAsync(string fileId, CancellationToken cancellationToken = default)
+    public Task<Uri> GetPrivateFileUrlAsync(string fileId, CancellationToken cancellationToken = default) =>
+        GetPrivateFileUrlAsync(fileId, null, null, cancellationToken);
+
+    /// <summary>
+    /// SnowLuma builds a private-file URL only from the file hash (and peer); without it the
+    /// request fails. Both values come from the exact retained message, never from a caller path.
+    /// </summary>
+    public async Task<Uri> GetPrivateFileUrlAsync(string fileId, string? fileHash, string? peerId,
+        CancellationToken cancellationToken = default)
     {
         RequireReference(fileId, nameof(fileId), 2048);
-        var data = await InvokeAsync(ReadAction.PrivateFileUrl, new { file_id = fileId }, cancellationToken);
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["file_id"] = fileId };
+        if (fileHash is not null) parameters["file_hash"] = RequireFileHash(fileHash);
+        if (peerId is not null) parameters["user_id"] = JsonFields.RequireDigits(peerId);
+        var data = await InvokeAsync(ReadAction.PrivateFileUrl, parameters, cancellationToken);
         var text = JsonFields.Text(data, "url", 2048);
         if (!Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme is not "http" and not "https" || url.UserInfo.Length != 0)
             throw new OneBotGatewayException("OneBot returned an unsupported download URL.");
@@ -508,12 +519,35 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     public async Task<OneBotMessageFileReference> GetMessageFileReferenceAsync(CanonicalMessage expected,
         string nativeMessageId, int elementPosition, CancellationToken cancellationToken = default)
     {
+        string? fileHash = null;
+        // SnowLuma's normalized file element omits file_hash (it would change the content hash);
+        // read it from the same raw segment, matched by ordinal and exact file_id.
+        Action<JsonElement>? rawHash = SnowLuma && expected.Conversation?.Kind == ConversationKind.Private
+            ? raw => fileHash = RawFileHash(raw, expected, elementPosition) : null;
         var file = await ReadExactMessageElementAsync(expected, nativeMessageId, elementPosition,
-            MessageElementKind.File, cancellationToken);
+            MessageElementKind.File, cancellationToken, rawHash);
         _ = TryWebUrl(file.Attributes.GetValueOrDefault("url"), out var url);
         cancellationToken.ThrowIfCancellationRequested();
-        return new(file.Attributes["file_id"], url);
+        return new(file.Attributes["file_id"], url, fileHash);
     }
+
+    private static string? RawFileHash(JsonElement raw, CanonicalMessage expected, int elementPosition)
+    {
+        if (!raw.TryGetProperty("message", out var segments) || segments.ValueKind != JsonValueKind.Array) throw MediaSourceMismatch();
+        var ordinal = expected.Elements.Take(elementPosition).Count(element => element.Kind == MessageElementKind.File);
+        var files = segments.EnumerateArray().Where(segment => segment.ValueKind == JsonValueKind.Object &&
+            segment.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "file").ToArray();
+        if (ordinal >= files.Length || !files[ordinal].TryGetProperty("data", out var data) ||
+            JsonFields.Text(data, "file_id", 2048) != expected.Elements[elementPosition].Attributes.GetValueOrDefault("file_id"))
+            throw MediaSourceMismatch();
+        // A missing or unusable hash only loses SnowLuma's private URL route; it never discards the refresh.
+        var hash = data.TryGetProperty("file_hash", out var hashValue) && hashValue.ValueKind == JsonValueKind.String ? hashValue.GetString() : null;
+        return hash is { Length: > 0 and <= 128 } && hash.All(char.IsAsciiLetterOrDigit) ? hash : null;
+    }
+
+    private static string RequireFileHash(string value) =>
+        value.Length is > 0 and <= 128 && value.All(char.IsAsciiLetterOrDigit) ? value
+            : throw new OneBotGatewayException("The file hash is invalid.", OneBotGatewayFailure.InvalidShape);
 
     private async Task<MessageElement> ReadExactMessageElementAsync(CanonicalMessage expected, string nativeMessageId,
         int elementPosition, MessageElementKind requiredKind, CancellationToken cancellationToken,

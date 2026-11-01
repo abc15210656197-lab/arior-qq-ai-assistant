@@ -183,6 +183,8 @@ public sealed partial class MainWindowViewModel
         var questionBudgetSettings = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : null;
         var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
         var capturedAttachmentWorkspace = _attachmentWorkspace;
+        var includeImages = IncludeScopedImages;
+        var includeFiles = IncludeScopedFiles;
         var token = StartAiOperation();
         AiPendingQuestion = question;
         var operationVersion = _aiOperationVersion;
@@ -216,9 +218,9 @@ public sealed partial class MainWindowViewModel
                     imageAssets = await _prepareHarnessImages(capturedAttachments.Select(item => item.Id).ToArray(), token);
                 else if (capturedAttachments.Any(item => AttachmentWorkspace.IsImageFormat(item.Format)))
                     throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪；未将图片当成已读文字发送。");
-                var scopedImages = SelectedCount > 0 && _prepareHarnessImageMaterials is not null
+                var scopedImages = includeImages && SelectedCount > 0 && _prepareHarnessImageMaterials is not null
                     ? await _prepareHarnessImageMaterials(generation, token) : null;
-                var scopedFiles = SelectedCount > 0 && _prepareHarnessFileMaterials is not null
+                var scopedFiles = includeFiles && SelectedCount > 0 && _prepareHarnessFileMaterials is not null
                     ? await _prepareHarnessFileMaterials(generation, token) : null;
                 harnessQuestion = await lifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
                     questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit, CurrentChatSessionId, imageAssets,
@@ -234,7 +236,16 @@ public sealed partial class MainWindowViewModel
                 var attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedAttachmentWorkspace, token);
                 _liveSession.ScopeManager.GetActive(generation);
                 var unitLabel = attachmentEvidence.Count > 0 ? "条消息/附件分段" : "条归档消息";
-                AiRuntimeStatus = "正在准备所选范围的完整归档文本与图片、文件目录；媒体内容由模型按需读取。";
+                // What the model was actually given, not just the ticked boxes (vision, empty scope).
+                var offered = harnessQuestion?.MediaOffer ?? default;
+                AiRuntimeStatus = (offered.Images, offered.Files) switch
+                {
+                    (true, true) => "正在准备所选范围的完整归档文本与图片、文件目录；媒体内容由模型按需读取。",
+                    (true, false) => "正在准备所选范围的完整归档文本与图片目录；图片由模型按需读取，本题不读取QQ文件。",
+                    (false, true) => "正在准备所选范围的完整归档文本与文件目录；文件由模型按需读取，本题不读取QQ图片。",
+                    _ => "正在准备所选范围的完整归档文本；本题不读取QQ图片和文件。"
+                } + (includeImages && !offered.Images && harnessQuestion?.ImageReadStatus.CandidateImages > 0
+                    ? "当前模型不支持看图，图片未提供给模型。" : string.Empty);
                 var progressGate = new Lock();
                 var acceptingProgress = true;
                 var progress = new Progress<FullReadProgress>(update =>

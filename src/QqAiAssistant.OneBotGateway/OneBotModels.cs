@@ -37,7 +37,8 @@ public sealed record OneBotGroupFolder(string FolderId, string Name);
 public sealed record OneBotGroupFiles(IReadOnlyList<OneBotGroupFile> Files, IReadOnlyList<OneBotGroupFolder> Folders);
 
 /// <summary>A file reference refreshed only after the complete retained message identity was verified.</summary>
-public sealed record OneBotMessageFileReference(string FileId, Uri? Url);
+/// <remarks>FileHash is read only from SnowLuma's raw segment; its private-file URL API needs it.</remarks>
+public sealed record OneBotMessageFileReference(string FileId, Uri? Url, string? FileHash = null);
 
 // Forwarded nodes are evidence contained in a parent message. They are not
 // assigned native group identities or merged with ordinary group messages.

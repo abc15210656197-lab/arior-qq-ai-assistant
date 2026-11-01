@@ -10,6 +10,15 @@ public sealed record HarnessQuestionOptions(Guid ScopeGeneration, string ModelId
     public HarnessFileMaterialSource? FileMaterials { get; init; }
 }
 
+/// <summary>
+/// What one question actually lets the model read: tool lists, engine permissions and every
+/// prompt derive from this single value, so a prompt never mentions a tool that is not offered.
+/// </summary>
+public readonly record struct HarnessMediaOffer(bool Images, bool Files, bool PageImages)
+{
+    public bool Any => Images || Files;
+}
+
 /// <summary>Returns a distinct capability-bound client; no ambient/current question pointer is used.</summary>
 public interface IHarnessQuestionLifecycle
 {
@@ -25,6 +34,7 @@ public interface IHarnessQuestionSession : IStreamingLocalAiClient, ILocalAiRequ
     HarnessImageReadStatus ImageReadStatus => HarnessImageReadStatus.Empty;
     HarnessFileReadStatus FileReadStatus => HarnessFileReadStatus.Empty;
     IReadOnlySet<string> ReadFileSourceIds => new HashSet<string>(StringComparer.Ordinal);
+    HarnessMediaOffer MediaOffer => new(ImageReadStatus.CandidateImages > 0, FileReadStatus.CandidateFiles > 0, false);
     Task<string?> CompactHistoryAsync(IReadOnlyList<AiConversationTurn> olderHistory,
         CancellationToken cancellationToken = default);
 }

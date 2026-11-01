@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using QqAiAssistant.App.Services.Attachments;
@@ -108,6 +109,32 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
                 uri.IdnHost.Equals(domain, StringComparison.OrdinalIgnoreCase) || uri.IdnHost.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase))))
             throw QqAttachmentFailures.Create("qq_download_address_rejected");
         return uri.Scheme == "https" ? uri : new UriBuilder(uri) { Scheme = "https", Port = -1 }.Uri;
+    }
+
+    /// <summary>
+    /// QQ's file servers hand out plain-http IPv4 addresses (measured 2026-11-01: SnowLuma
+    /// get_private_file_url returned http://223.109.208.36/...). Only an address returned by a
+    /// file-URL API may use this rule, never a saved message URL: a public unicast IPv4 on the
+    /// default port, no user info or fragment, kept on its own scheme. Because such a download has
+    /// no TLS, the caller must match the downloaded length to the message's declared size.
+    /// </summary>
+    internal static Uri ValidateQqFileServerDownload(string? value)
+    {
+        try { return ValidateQqDownload(value); }
+        catch (AttachmentReadException) when (Uri.TryCreate(value, UriKind.Absolute, out var uri) && IsPublicFileServer(uri)) { return uri; }
+    }
+
+    internal static bool RequiresDeclaredSizeMatch(Uri download) => download.HostNameType != UriHostNameType.Dns;
+
+    private static bool IsPublicFileServer(Uri uri)
+    {
+        if (uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || uri.Scheme is not ("http" or "https") || !uri.IsDefaultPort ||
+            uri.HostNameType != UriHostNameType.IPv4 || !IPAddress.TryParse(uri.Host, out var address)) return false;
+        var b = address.GetAddressBytes();
+        return b.Length == 4 && !(b[0] is 0 or 10 or 127 || b[0] >= 224 || b[0] == 100 && b[1] is >= 64 and <= 127 ||
+            b[0] == 169 && b[1] == 254 || b[0] == 172 && b[1] is >= 16 and <= 31 || b[0] == 192 && b[1] == 168 ||
+            b[0] == 192 && b[1] == 0 && b[2] is 0 or 2 || b[0] == 198 && b[1] is 18 or 19 ||
+            b[0] == 198 && b[1] == 51 && b[2] == 100 || b[0] == 203 && b[1] == 0 && b[2] == 113);
     }
 
     private static string ImageExtension(string? mediaType, MemoryStream bytes)

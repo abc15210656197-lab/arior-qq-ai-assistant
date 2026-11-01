@@ -55,4 +55,33 @@ public sealed class QqAttachmentFailureTests
         Assert.Equal("qq_download_address_rejected", error.Code);
         Assert.DoesNotContain("127.0.0.1", error.Message);
     }
+
+    [Theory]
+    [InlineData("http://223.109.208.36/ftn_handler/synthetic", true)]
+    [InlineData("https://36.155.236.32/ftn_handler/synthetic", true)]
+    [InlineData("http://127.0.0.1/synthetic", false)]
+    [InlineData("http://10.1.2.3/synthetic", false)]
+    [InlineData("http://172.16.0.5/synthetic", false)]
+    [InlineData("http://192.168.1.10/synthetic", false)]
+    [InlineData("http://100.64.0.1/synthetic", false)]
+    [InlineData("http://169.254.1.1/synthetic", false)]
+    [InlineData("http://224.0.0.1/synthetic", false)]
+    [InlineData("http://223.109.208.36:8080/synthetic", false)]
+    [InlineData("http://user@223.109.208.36/synthetic", false)]
+    [InlineData("http://[2408:8000::1]/synthetic", false)]
+    public void FileServerAddressesAllowOnlyPublicUnicastIpv4OnTheDefaultPort(string address, bool accepted)
+    {
+        // Measured: QQ file servers answer private-file URL requests with plain-http public IPv4 addresses.
+        if (accepted)
+        {
+            var uri = LiveDesktopSession.ValidateQqFileServerDownload(address);
+            Assert.Equal(new Uri(address), uri);
+            Assert.True(LiveDesktopSession.RequiresDeclaredSizeMatch(uri));
+        }
+        else Assert.Equal("qq_download_address_rejected",
+            Assert.Throws<AttachmentReadException>(() => LiveDesktopSession.ValidateQqFileServerDownload(address)).Code);
+        // The strict rule for saved message and image URLs is unchanged.
+        Assert.Throws<AttachmentReadException>(() => LiveDesktopSession.ValidateQqDownload(address));
+        Assert.False(LiveDesktopSession.RequiresDeclaredSizeMatch(LiveDesktopSession.ValidateQqFileServerDownload("https://gzc-download.ftn.qq.com/synthetic")));
+    }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -15,7 +16,10 @@ public sealed partial class LiveDesktopSession
         var account = _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope");
         Verify();
         var native = _archive.ReadScopedNativeMessageReference(ScopeManager.GetActive(generation).Scope, source.MessageId, snowLuma: _kernel == QqKernel.SnowLuma);
-        Func<CancellationToken, Task<MemoryStream>>? nativeRead = _client is LoopbackOneBotClient client && native is not null
+        // SnowLuma has no second byte source for files (its stream action re-fetches the same URL),
+        // so the URL download's own failure is reported instead of a misleading native-stream error.
+        Func<CancellationToken, Task<MemoryStream>>? nativeRead = _kernel != QqKernel.SnowLuma &&
+            _client is LoopbackOneBotClient client && native is not null
             ? async cancellation =>
             {
                 try { return await client.ReadMessageFileStreamAsync(source, native, element.Position, cancellation).ConfigureAwait(false); }
@@ -48,12 +52,18 @@ public sealed partial class LiveDesktopSession
             MemoryStream? bytes = null;
             try
             {
-                using var response = await http.GetAsync(ValidateQqDownload(url.AbsoluteUri), HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+                // The resolver has already confined IP addresses to the file-URL API result.
+                var target = ValidateQqFileServerDownload(url.AbsoluteUri);
+                using var response = await http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) throw QqAttachmentFailures.Create("qq_download_rejected");
                 if (response.Content.Headers.ContentLength is > Attachments.AttachmentWorkspace.MaximumFileBytes) throw QqAttachmentFailures.Create("file_size");
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
                 bytes = new MemoryStream();
                 await Attachments.AttachmentWorkspace.CopyBoundedAsync(stream, bytes, cancellation).ConfigureAwait(false);
+                // Without a verified QQ host name or TLS, the exact declared size is the integrity check.
+                if (RequiresDeclaredSizeMatch(target) && !(element.Attributes.TryGetValue("size", out var declared) &&
+                    long.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out var size) && bytes.Length == size))
+                    throw QqAttachmentFailures.Create("source_changed");
                 var result = bytes; bytes = null; return result;
             }
             catch (HttpRequestException) { throw QqAttachmentFailures.Create("qq_download_transport"); }

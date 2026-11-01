@@ -144,7 +144,7 @@ public sealed class FullReadAiServiceTests
         Assert.Equal(2, result.TotalMessages);
         Assert.Equal(2, result.ProcessedMessages);
         Assert.Equal("local_no_text", result.Completion.FinishReason);
-        Assert.Contains("尚未解析", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Contains("本题没有可读取的QQ图片或文件", result.Completion.Answer, StringComparison.Ordinal);
         Assert.Empty(result.Citations);
     }
 

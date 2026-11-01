@@ -180,7 +180,8 @@ public sealed partial class MainWindowViewModel
             AiAnswer = $"我只能参考左侧选定的本机归档。\n参考会话：{groupNames}\n时间：{TimeRange.StartLocalText} 至 {TimeRange.EndLocalText}（结束不含）。\n" +
                 (scopedCount.HasValue ? $"这个范围目前有 {scopedCount} 条已归档消息。\n" : "当前数量尚未核对。\n") +
                 (scopedCount == 0 ? "普通提问前会尝试同步所选区段；连接失效时提示你连接，不会反复弹扫码。\n" : $"普通提问前会核对同步缺口，然后全量阅读这个范围的已归档文本，太长就分段全部处理；会发送所选范围全部文本给{AiRecipient}，历史仍可能缺失。\n") +
-                "我不能看到未授权会话、未归档消息，也不能读取尚未解析的附件/网页正文、操作 QQ 发消息。全部收件不等于全部历史完整可用；每次问题仍严格按选定会话和时间读取，旧对话不作为额外证据。";
+                "所选会话里的 QQ 图片和文件，在“+”菜单勾选“关联所选会话的图片/文件”后由模型按需读取（每题最多 4 张图片或 PDF 页）；取消勾选则本题不读取。\n" +
+                "我不能看到未授权会话、未归档消息，也不能读取网页正文、操作 QQ 发消息。全部收件不等于全部历史完整可用；每次问题仍严格按选定会话和时间读取，旧对话不作为额外证据。";
         }
         cancellationToken.ThrowIfCancellationRequested();
         AiEvidenceNotice = "本地能力与范围说明；未读取或上传消息正文。";

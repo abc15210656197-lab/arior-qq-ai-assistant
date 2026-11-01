@@ -14,17 +14,22 @@ public sealed partial class LiveDesktopSession
         var exact = new QueryScope([source.GroupId], source.ServerTimestampUtc, source.ServerTimestampUtc.AddTicks(1));
         var native = _archive.ReadScopedNativeMessageReference(exact, source.MessageId, snowLuma: _kernel == QqKernel.SnowLuma);
         var client = _client;
+        // SnowLuma resolves a private file only with its hash and peer; NapCat needs the file ID alone.
+        var peer = source.Conversation is { Kind: ConversationKind.Private } conversation ? conversation.PeerId : null;
+        Func<string, string?, CancellationToken, Task<Uri>>? privateFileUrl = client is null ? null
+            : _kernel == QqKernel.SnowLuma ? (fileId, hash, cancellation) => client.GetPrivateFileUrlAsync(fileId, hash, peer, cancellation)
+            : (fileId, _, cancellation) => client.GetPrivateFileUrlAsync(fileId, cancellation);
         return ResolveQqMessageFileUrlAsync(source, element, native, _archive.BoundAccountId,
             client is null ? null : client.GetMessageFileReferenceAsync,
             client is null ? null : client.GetGroupFileUrlAsync,
-            client is null ? null : client.GetPrivateFileUrlAsync, token);
+            privateFileUrl, token);
     }
 
     internal static async Task<Uri> ResolveQqMessageFileUrlAsync(CanonicalMessage source, MessageElement element,
         string? nativeMessageId, string? verifiedAccountId,
         Func<CanonicalMessage, string, int, CancellationToken, Task<OneBotMessageFileReference>>? refreshMessage,
         Func<string, string, CancellationToken, Task<Uri>>? groupFileUrl,
-        Func<string, CancellationToken, Task<Uri>>? privateFileUrl, CancellationToken token)
+        Func<string, string?, CancellationToken, Task<Uri>>? privateFileUrl, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (element.Kind != MessageElementKind.File || element.Position < 0 || element.Position >= source.Elements.Count ||
@@ -40,6 +45,8 @@ public sealed partial class LiveDesktopSession
 
         // NapCat stores file_uuid -> message/element metadata in memory. Reading the exact
         // retained message rebuilds that cache after a restart; the opaque file ID itself is unchanged.
+        // SnowLuma's refreshed message also carries the file hash its private-file URL API requires.
+        string? fileHash = null;
         if (refreshMessage is not null && nativeMessageId is not null)
         {
             var expected = source.Conversation is not null ? source : new CanonicalMessage(source.Identity,
@@ -51,6 +58,7 @@ public sealed partial class LiveDesktopSession
                 var fresh = await refreshMessage(expected, nativeMessageId, element.Position, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (fresh.FileId != fileId) throw QqAttachmentFailures.Create("source_changed");
+                fileHash = fresh.FileHash;
                 if (fresh.Url is { IsAbsoluteUri: true } url)
                 {
                     try { return ValidateQqDownload(url.AbsoluteUri); }
@@ -66,10 +74,11 @@ public sealed partial class LiveDesktopSession
         token.ThrowIfCancellationRequested();
         try
         {
-            var url = isPrivate ? await privateFileUrl!(fileId, token).ConfigureAwait(false)
+            var url = isPrivate ? await privateFileUrl!(fileId, fileHash, token).ConfigureAwait(false)
                 : await groupFileUrl!(source.GroupId, fileId, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return ValidateQqDownload(url.AbsoluteUri);
+            // QQ file servers may answer with a public IPv4 address; only this API result may use it.
+            return ValidateQqFileServerDownload(url.AbsoluteUri);
         }
         catch (OneBotGatewayException exception) when (exception.Failure == OneBotGatewayFailure.IdentityMismatch)
         { throw QqAttachmentFailures.Create("source_changed"); }

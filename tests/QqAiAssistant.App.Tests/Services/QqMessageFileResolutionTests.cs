@@ -77,10 +77,24 @@ public sealed class QqMessageFileResolutionTests
         var result = await Resolve(Source(isPrivate: true),
             refresh: (_, _, _, _) => Task.FromResult(new OneBotMessageFileReference(FileId, null)),
             group: (_, _, _) => throw new InvalidOperationException("wrong endpoint"),
-            privateUrl: (file, _) => { Assert.Equal(FileId, file); privateCalls++; return Task.FromResult(SafeUrl); });
+            privateUrl: (file, hash, _) => { Assert.Equal(FileId, file); Assert.Null(hash); privateCalls++; return Task.FromResult(SafeUrl); });
 
         Assert.Equal(SafeUrl, result);
         Assert.Equal(1, privateCalls);
+    }
+
+    [Fact]
+    public async Task SnowLumaPrivateFileHashFromTheExactRefreshReachesThePrivateEndpoint()
+    {
+        // SnowLuma builds a private-file URL only from the hash; it is never invented or taken from elsewhere.
+        string? sentHash = null;
+        var result = await Resolve(Source(isPrivate: true),
+            refresh: (_, _, _, _) => Task.FromResult(new OneBotMessageFileReference(FileId, null, "0a1b2c3d4e5f")),
+            group: (_, _, _) => throw new InvalidOperationException("wrong endpoint"),
+            privateUrl: (file, hash, _) => { Assert.Equal(FileId, file); sentHash = hash; return Task.FromResult(SafeUrl); });
+
+        Assert.Equal(SafeUrl, result);
+        Assert.Equal("0a1b2c3d4e5f", sentHash);
     }
 
     [Fact]
@@ -210,7 +224,7 @@ public sealed class QqMessageFileResolutionTests
     private static Task<Uri> Resolve(CanonicalMessage source,
         Func<CanonicalMessage, string, int, CancellationToken, Task<OneBotMessageFileReference>>? refresh = null,
         Func<string, string, CancellationToken, Task<Uri>>? group = null,
-        Func<string, CancellationToken, Task<Uri>>? privateUrl = null,
+        Func<string, string?, CancellationToken, Task<Uri>>? privateUrl = null,
         string? native = Native, string? account = "10001", CancellationToken token = default) =>
         LiveDesktopSession.ResolveQqMessageFileUrlAsync(source, source.Elements[1], native, account, refresh,
             group ?? ((_, _, _) => Task.FromResult(SafeUrl)), privateUrl, token);

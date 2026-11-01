@@ -95,6 +95,31 @@ public sealed class SnowLumaDialectTests
     }
 
     [Fact]
+    public async Task PrivateFileHashComesFromTheExactRawSegmentAndReachesThePrivateUrlRequest()
+    {
+        var message = PrivateFileEvent("451689350", "synthetic-file-uuid", "0a1b2c3d4e5f");
+        using var doc = JsonDocument.Parse(message);
+        var envelope = OneBotMessageNormalizer.NormalizePrivateMessage(doc.RootElement, Descriptor(ConversationKind.Private),
+            ObservedAt, MessageSourceType.SnowLumaBackfill, "batch_snow");
+        // The hash is not stored on the element, so it cannot change the archived content hash.
+        Assert.False(envelope.Message.Elements[0].Attributes.ContainsKey("file_hash"));
+        var handler = new MediaHandler(message, "{\"url\":\"https://gzc-download.ftn.qq.com/synthetic\"}");
+        using var client = new LoopbackOneBotClient(new LoopbackOneBotOptions(new Uri("http://127.0.0.1:3000/"),
+            new Uri("ws://127.0.0.1:3001/"), "synthetic-token", dialect: OneBotSourceDialect.SnowLuma), handler);
+
+        var reference = await client.GetMessageFileReferenceAsync(envelope.Message, envelope.Observation.ExternalId!, 0);
+        Assert.Equal("0a1b2c3d4e5f", reference.FileHash);
+        var url = await client.GetPrivateFileUrlAsync(reference.FileId, reference.FileHash, Peer);
+
+        Assert.Equal("https://gzc-download.ftn.qq.com/synthetic", url.AbsoluteUri);
+        Assert.Equal(new[] { "/get_msg", "/get_private_file_url" }, handler.Paths);
+        var body = handler.Bodies[1];
+        Assert.Equal("synthetic-file-uuid", body.GetProperty("file_id").GetString());
+        Assert.Equal("0a1b2c3d4e5f", body.GetProperty("file_hash").GetString());
+        Assert.Equal(Peer, body.GetProperty("user_id").GetString());
+    }
+
+    [Fact]
     public async Task UnanchoredEmptyGroupPageIsMissingAnchorNotASourceEnd()
     {
         var handler = new Handler(Messages());
@@ -172,6 +197,30 @@ public sealed class SnowLumaDialectTests
         sender = new { user_id = long.Parse(userId), nickname = "合成好友" },
         message = new[] { new { type = "text", data = new { text = "合成私聊" } } }
     });
+
+    private static string PrivateFileEvent(string messageId, string fileId, string fileHash) => JsonSerializer.Serialize(new
+    {
+        time = Time, message_type = "private", sub_type = "friend", message_id = long.Parse(messageId), message_seq = 34031,
+        user_id = long.Parse(Peer), target_id = (long?)null, sender = new { user_id = long.Parse(Peer), nickname = "合成好友" },
+        message = new[] { new { type = "file", data = new { file = "合成.pdf", file_id = fileId, file_size = "1234", name = "合成.pdf", url = "", file_hash = fileHash } } }
+    });
+
+    private sealed class MediaHandler(params string[] responses) : HttpMessageHandler
+    {
+        private readonly Queue<string> _responses = new(responses);
+        internal List<string> Paths { get; } = [];
+        internal List<JsonElement> Bodies { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Paths.Add(request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Bodies.Add(body.RootElement.Clone());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"status\":\"ok\",\"retcode\":0,\"data\":" + _responses.Dequeue() + "}", Encoding.UTF8, "application/json")
+            };
+        }
+    }
 
     private static string Messages(params string[] events) => "{\"messages\":[" + string.Join(',', events) + "]}";
 

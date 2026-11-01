@@ -228,6 +228,12 @@ public sealed class TimelineComposerPresentationTests
         Assert.Contains(plus.Descendants(Ui + "Button"), button => (string?)button.Attribute("Command") == "{Binding OpenFileLibraryCommand}");
         Assert.Contains(plus.Descendants(Ui + "CheckBox"), checkbox =>
             (string?)checkbox.Attribute("IsChecked") == "{Binding SyncBeforeAsk, Mode=TwoWay}");
+        Assert.Contains(plus.Descendants(Ui + "CheckBox"), checkbox =>
+            (string?)checkbox.Attribute("IsChecked") == "{Binding IncludeScopedImages, Mode=TwoWay}" &&
+            (string?)checkbox.Attribute("Content") == "关联所选会话的图片");
+        Assert.Contains(plus.Descendants(Ui + "CheckBox"), checkbox =>
+            (string?)checkbox.Attribute("IsChecked") == "{Binding IncludeScopedFiles, Mode=TwoWay}" &&
+            (string?)checkbox.Attribute("Content") == "关联所选会话的文件");
         var models = NamedMarkup(editor, "ComposerModelPopup");
         Assert.Empty(models.Descendants(Ui + "ComboBox"));
         Assert.Equal("{Binding ComposerProviderChoices}", (string?)NamedMarkup(models, "ComposerProviderChoices").Attribute("ItemsSource"));

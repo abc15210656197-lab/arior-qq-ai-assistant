@@ -30,6 +30,38 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.True(test.Session.ScopeManager.GetCurrent()!.Scope.HasSameCoverage(localScope)); AssertNoQqOperations(test);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task PerQuestionChoiceDecidesWhetherSelectedConversationImagesAndFilesAreOffered(bool images, bool files)
+    {
+        using var test = new Fixture(harness: true);
+        var imageCalls = 0; var fileCalls = 0;
+        test.ViewModel.ConfigureHarnessImageMaterials((generation, _) =>
+        {
+            imageCalls++;
+            return Task.FromResult(new HarnessImageMaterialSource(generation, [], true, (_, _) => throw new InvalidOperationException("not read")));
+        });
+        test.ViewModel.ConfigureHarnessFileMaterials((generation, _) =>
+        {
+            fileCalls++;
+            return Task.FromResult(new HarnessFileMaterialSource(generation, [], true, (_, _, _, _, _) => throw new InvalidOperationException("not read")));
+        });
+        Assert.True(test.ViewModel.IncludeScopedImages); Assert.True(test.ViewModel.IncludeScopedFiles);
+        test.ViewModel.IncludeScopedImages = images; test.ViewModel.IncludeScopedFiles = files;
+        await PrepareAsync(test);
+        Assert.True(test.ViewModel.SelectedCount > 0);
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var question = Assert.Single(test.Harness!.Questions);
+        Assert.Equal(images ? 1 : 0, imageCalls);
+        Assert.Equal(files ? 1 : 0, fileCalls);
+        Assert.Equal(images, question.Options.ImageMaterials is not null);
+        Assert.Equal(files, question.Options.FileMaterials is not null);
+    }
+
     private sealed class LocalMaterialWorkspace : IAttachmentWorkspace
     {
         internal AttachmentDocumentInfo Info { get; } = new(new string('A', 64), "合成笔记.txt", "txt", 1, 6, false, "");
