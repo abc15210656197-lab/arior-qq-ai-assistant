@@ -52,6 +52,18 @@ public sealed class LoopbackOneBotOptions
     }
 
     public OneBotSourceDialect Dialect { get; }
+
+    /// <summary>
+    /// Minimum spacing between the starts of requests that make the kernel contact QQ servers
+    /// (history, friend list, file URLs, forwarded messages). Zero disables pacing.
+    /// </summary>
+    public TimeSpan ServerRequestSpacing
+    {
+        get => _serverRequestSpacing;
+        init => _serverRequestSpacing = value >= TimeSpan.Zero && value <= TimeSpan.FromSeconds(30)
+            ? value : throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    private readonly TimeSpan _serverRequestSpacing;
     public Uri HttpEndpoint { get; }
     public Uri EventEndpoint { get; }
     // Intentionally no public token getter, record-generated ToString, or logging.

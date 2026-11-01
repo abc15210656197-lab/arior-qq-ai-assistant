@@ -120,6 +120,27 @@ public sealed class SnowLumaDialectTests
     }
 
     [Fact]
+    public async Task ServerBoundRequestsAreSpacedButKernelLocalReadsAreNot()
+    {
+        var friends = "[{\"user_id\":20002000,\"nickname\":\"合成好友\",\"remark\":\"\"}]";
+        var handler = new MediaHandler(friends, friends, "{\"user_id\":10001000,\"nickname\":\"合成\"}");
+        using var client = new LoopbackOneBotClient(new LoopbackOneBotOptions(new Uri("http://127.0.0.1:3000/"),
+            new Uri("ws://127.0.0.1:3001/"), "synthetic-token", dialect: OneBotSourceDialect.SnowLuma)
+            { ServerRequestSpacing = TimeSpan.FromMilliseconds(800) }, handler);
+        Assert.Equal(30, client.PreferredHistoryPageSize);
+
+        await client.GetFriendsAsync();
+        await client.GetFriendsAsync();
+        // Spacing is between request starts (the first request's own duration counts toward it).
+        var gap = System.Diagnostics.Stopwatch.GetElapsedTime(handler.Starts[0], handler.Starts[1]).TotalMilliseconds;
+        Assert.True(gap >= 500, $"second friend-list request started {gap} ms after the first");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await client.GetLoginInfoAsync();
+        Assert.True(watch.ElapsedMilliseconds < 500, $"kernel-local read waited {watch.ElapsedMilliseconds} ms");
+        Assert.Equal(new[] { "/get_friend_list", "/get_friend_list", "/get_login_info" }, handler.Paths);
+    }
+
+    [Fact]
     public async Task UnanchoredEmptyGroupPageIsMissingAnchorNotASourceEnd()
     {
         var handler = new Handler(Messages());
@@ -210,8 +231,10 @@ public sealed class SnowLumaDialectTests
         private readonly Queue<string> _responses = new(responses);
         internal List<string> Paths { get; } = [];
         internal List<JsonElement> Bodies { get; } = [];
+        internal List<long> Starts { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Starts.Add(System.Diagnostics.Stopwatch.GetTimestamp());
             Paths.Add(request.RequestUri!.AbsolutePath);
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             Bodies.Add(body.RootElement.Clone());

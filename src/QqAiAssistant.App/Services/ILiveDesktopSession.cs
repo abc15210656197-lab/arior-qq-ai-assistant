@@ -30,7 +30,10 @@ public enum HistoryFailureCode
     SourceApiRejected, SourcePayloadTooLarge, SourceInvalidJson, SourceInvalidShape,
     SourceIdentityMismatch, SourceInvalidMessage, SourceUnsupported,
     // SnowLuma has no stored paging anchor for the conversation yet; never a source end.
-    SourceNoHistoryAnchor
+    SourceNoHistoryAnchor,
+    // Deliberately not requested now (run page budget reached, or backing off after repeated
+    // QQ timeouts) to keep request volume low; the checkpoint resumes later.
+    RateLimitDeferred
 }
 
 /// <summary>Safe, independent history status. It contains no source messages or exception text.</summary>
@@ -47,10 +50,12 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
     /// so it is reported as such rather than as a failure.
     /// </summary>
     public bool IsSourceLimitation => Phase == DesktopHistoryPhase.Failed &&
-        (ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor || EmptyConversationRejected);
+        (ErrorCode is HistoryFailureCode.SourceNoHistoryAnchor or HistoryFailureCode.RateLimitDeferred || EmptyConversationRejected);
 
     public string DisplayText => (IsSourceLimitation
-        ? (ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor, EmptyConversationRejected) switch
+        ? ErrorCode == HistoryFailureCode.RateLimitDeferred
+            ? "暂缓补查：为减少对 QQ 的请求，本轮剩余部分稍后续传；已保存记录保留"
+            : (ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor, EmptyConversationRejected) switch
         {
             (true, true) => "暂不能补查：当前内核尚无翻页起点，或 QQ 不提供本地尚无消息会话的记录；已保存记录保留",
             (true, false) => "暂不能补查：当前内核尚无翻页起点，收到新消息后可再补查；已保存记录保留",

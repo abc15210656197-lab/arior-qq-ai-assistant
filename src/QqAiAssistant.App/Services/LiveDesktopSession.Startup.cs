@@ -7,6 +7,7 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
 {
     private StartupIncrementalSyncLedger? _startupLedger;
     private StartupIncrementalSyncCoordinator? _startupPreparation;
+    private HistoryPageBudget? _startupPageBudget;
     private bool _startupStatusSubscribed;
 
     // Called under _operation after verified account/catalog binding and before
@@ -29,7 +30,9 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
             earliest[item.GroupId] = start;
         }
         _startupLedger = StartupIncrementalSyncLedger.Capture(accountId, snapshot, captured, _startupLedger, earliest,
-            recentActivityKnown);
+            recentActivityKnown, emptyPrivateChatsNeverPage: _kernel == QqKernel.SnowLuma);
+        // One bounded request budget per startup reconciliation; the rest resumes on a later run.
+        _startupPageBudget = new(HistoryPageBudget.StartupExtraPages, HistoryPageBudget.StartupPagesPerConversation);
         _startupPreparation?.Cancel();
         StartupIncrementalSyncCoordinator? next = null;
         next = new(_startupLedger, () => !_disposed && _client is not null &&
@@ -64,7 +67,7 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
             cancellationToken.ThrowIfCancellationRequested();
             var part = await HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(
                 [new(window.ScopeKey, "启动增量会话", GroupCollectionMode.BackfillOnOpen)],
-                gap.StartUtc, gap.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
+                gap.StartUtc, gap.EndUtc, cancellationToken, budget: _startupPageBudget), cancellationToken).ConfigureAwait(false);
             issues.AddRange(part.Issues); warnings.AddRange(part.Warnings);
             if (!part.RequestsFinished && part.Issues.Count == 0) issues.Add(new(window.ScopeKey, HistoryFailureCode.Incomplete));
             if (issues.Any(issue => issue.ErrorCode is HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or

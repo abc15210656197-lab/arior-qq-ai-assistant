@@ -58,6 +58,22 @@ public sealed class QqImagePreviewServiceTests
     }
 
     [Fact]
+    public async Task FailedPreviewIsNotFetchedAgainWithinTheRetryDelay()
+    {
+        var message = Message("failing");
+        using var fixture = new Fixture([message], response: (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+        fixture.Show(message);
+        var first = await fixture.Service.ReadAsync(Conversation, message.MessageId, 0);
+        var calls = fixture.Transport.Calls;
+        Assert.Equal(QqImagePreviewState.Unavailable, first.State);
+        // Window activation re-requests visible previews; the remembered failure answers without a request.
+        var again = await fixture.Service.ReadAsync(Conversation, message.MessageId, 0);
+        Assert.Equal(QqImagePreviewState.Unavailable, again.State);
+        Assert.Equal(first.Notice, again.Notice);
+        Assert.Equal(calls, fixture.Transport.Calls);
+    }
+
+    [Fact]
     public async Task PausingDropsCachedAndInflightPreviewsButKeepsAlreadyDisplayedOlderPages()
     {
         var entered = NewSignal(); var calls = 0;

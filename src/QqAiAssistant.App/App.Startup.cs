@@ -154,7 +154,7 @@ public partial class App
                 // Source request completion never certifies QQ retained every
                 // historical message. Preserve limitations in the workspace.
                 if (sync.LimitedNewConversations > 0 || sync.Warnings.Count > 0 || sync.RejectedEmptyConversations.Count > 0 ||
-                    sync.AnchorUnavailableConversations.Count > 0)
+                    sync.AnchorUnavailableConversations.Count > 0 || sync.DeferredConversations.Count > 0)
                     viewModel.ReportStartupSyncLimitations(sync.DisplayText);
                 loading.SetStage(sync.DisplayText);
                 return true;

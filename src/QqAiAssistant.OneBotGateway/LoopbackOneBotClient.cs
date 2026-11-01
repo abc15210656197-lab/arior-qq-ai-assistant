@@ -38,6 +38,11 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
 
     public OneBotSourceDialect Dialect => _options.Dialect;
     private bool SnowLuma => _options.Dialect == OneBotSourceDialect.SnowLuma;
+    // SnowLuma fetches group/private history in 30-sequence server windows; 50 cost two
+    // requests and re-read 10 messages on the next page.
+    public int PreferredHistoryPageSize => SnowLuma ? 30 : 50;
+    private readonly SemaphoreSlim _serverPacer = new(1, 1);
+    private long _lastServerRequestTimestamp;
     private MessageSourceType BackfillSource => SnowLuma ? MessageSourceType.SnowLumaBackfill : MessageSourceType.NapCatBackfill;
     private MessageSourceType RealtimeSource => SnowLuma ? MessageSourceType.SnowLumaRealtime : MessageSourceType.NapCatRealtime;
 
@@ -865,9 +870,32 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         _http.Dispose();
     }
 
+    // Actions that make the kernel contact QQ servers (SnowLuma: friend list always, history with an
+    // anchor, file URLs). Kernel-local reads such as get_msg, get_image or the cached group list are not paced.
+    private static bool ReachesQqServer(ReadAction action) => action is ReadAction.Friends or ReadAction.GroupHistory or
+        ReadAction.FriendHistory or ReadAction.Forward or ReadAction.RootFiles or ReadAction.FileUrl or ReadAction.PrivateFileUrl;
+
+    private async Task PaceServerRequestAsync(ReadAction action, CancellationToken cancellationToken)
+    {
+        if (_options.ServerRequestSpacing <= TimeSpan.Zero || !ReachesQqServer(action)) return;
+        await _serverPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_lastServerRequestTimestamp != 0)
+            {
+                var wait = _options.ServerRequestSpacing - _timeProvider.GetElapsedTime(_lastServerRequestTimestamp);
+                if (wait > TimeSpan.Zero) await Task.Delay(wait, _timeProvider, cancellationToken).ConfigureAwait(false);
+            }
+            _lastServerRequestTimestamp = _timeProvider.GetTimestamp();
+        }
+        finally { _serverPacer.Release(); }
+    }
+
     private async Task<JsonElement> InvokeAsync(ReadAction action, object parameters, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // Spacing is waited before the request timeout starts.
+        await PaceServerRequestAsync(action, cancellationToken).ConfigureAwait(false);
         // The private closed enum is the complete allowlist. There is no string-action API.
         var route = action switch
         {

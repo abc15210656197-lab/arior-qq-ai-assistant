@@ -131,6 +131,9 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
                         descriptors.AddRange(_archive.GetConversationDescriptors().Where(item => item.Identity.AccountId == login.UserId &&
                                 descriptors.All(current => current.Identity.ScopeKey != item.Identity.ScopeKey)));
                     _archive.UpsertConversations(login.UserId, descriptors, complete: true);
+                    _lastCatalogRefreshUtc = DateTimeOffset.UtcNow;
+                    // A (re)connect is a fresh start: it ends any back-off after repeated QQ timeouts.
+                    _sourceBackoffUntil = null;
                     await Task.Run(() => CaptureStartupBaseline(login.UserId, recentAvailable), cancellationToken);
                     _client = candidate;
                     PublishCatalog();
@@ -299,7 +302,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
                 throw new InvalidDataException("The SnowLuma agreement has not been accepted by the user.");
             return new LoopbackOneBotClient(new LoopbackOneBotOptions(
                 new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), LocalOneBotCredentials.ReadToken(_runtime),
-                dialect: OneBotSourceDialect.SnowLuma));
+                dialect: OneBotSourceDialect.SnowLuma) { ServerRequestSpacing = ServerRequestSpacing });
         }
         // A token alone is not permission to access the main account. The marker
         // is created only after the separate real login-path acceptance checkpoint.
@@ -313,8 +316,12 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             !approved.TryGetProperty("verifiedAtUtc", out var verifiedAt) || !verifiedAt.TryGetDateTimeOffset(out _))
             throw new InvalidDataException("The approved NapCat login-path checkpoint is missing or invalid.");
         return new LoopbackOneBotClient(new LoopbackOneBotOptions(
-            new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), LocalOneBotCredentials.ReadToken(_runtime)));
+            new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), LocalOneBotCredentials.ReadToken(_runtime))
+            { ServerRequestSpacing = ServerRequestSpacing });
     }
+
+    // Spreads requests that reach QQ servers instead of bursting them (startup read 95 pages in minutes).
+    internal static readonly TimeSpan ServerRequestSpacing = TimeSpan.FromSeconds(1.5);
 
     private static bool IsPlainDDirectory(string path)
     {

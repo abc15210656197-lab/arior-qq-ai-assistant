@@ -52,6 +52,8 @@ public interface IReadOnlyOneBotClient
 {
     /// <summary>False for a stored cursor issued by another kernel, which must not be resumed.</summary>
     bool AcceptsHistoryCursor(string cursor) => true;
+    /// <summary>History page size that maps onto the kernel's own server request windows.</summary>
+    int PreferredHistoryPageSize => 50;
     Task<OneBotLoginInfo> GetLoginInfoAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<OneBotGroup>> GetGroupsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<OneBotFriend>> GetFriendsAsync(CancellationToken cancellationToken = default)

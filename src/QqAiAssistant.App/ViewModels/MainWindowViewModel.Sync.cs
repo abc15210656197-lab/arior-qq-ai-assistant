@@ -334,6 +334,7 @@ public sealed partial class MainWindowViewModel
         HistoryFailureCode.SourceHttpRejected => "本机历史接口拒绝请求；请查看错误代码，不必反复扫码",
         HistoryFailureCode.SourceApiRejected => "QQ 来源拒绝历史查询；已保存记录保留，可稍后重试",
         HistoryFailureCode.SourceUnsupported => "当前 QQ 接口不支持这项历史查询；实时连接不代表旧消息可查",
+        HistoryFailureCode.RateLimitDeferred => "为减少对 QQ 的请求，本轮暂缓补查这个会话；已保存断点，稍后自动续传或可手动补查",
         HistoryFailureCode.SourceNoHistoryAnchor => "当前内核尚无这个会话的翻页起点（启动后还没收到它的新消息）；收到新消息后可再补查，已有归档保留",
         HistoryFailureCode.SourcePayloadTooLarge => "来源单批响应超过安全上限，未将截断数据作为成功归档",
         HistoryFailureCode.SourceInvalidJson => "来源响应格式损坏，未能读取这一批",

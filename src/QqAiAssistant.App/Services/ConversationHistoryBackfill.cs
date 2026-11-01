@@ -19,8 +19,13 @@ public sealed class ConversationHistoryBackfill(
     Action<IReadOnlyList<SourceMessageEnvelope>> store,
     Action<ConversationBackfillProgress>? progress = null,
     int maximumPages = 10_000,
-    Func<IReadOnlyList<SourceMessageEnvelope>, HistoryPageStoreResult>? storeWithReport = null)
+    Func<IReadOnlyList<SourceMessageEnvelope>, HistoryPageStoreResult>? storeWithReport = null,
+    Action? sourceBackoff = null,
+    HistoryPageBudget? budget = null)
 {
+    // Consecutive QQ timeouts/transport failures across conversations before the run stops asking.
+    internal const int SourceFailuresBeforeBackoff = HistoryPageBudget.SourceFailuresBeforeBackoff;
+
     public async Task<ConversationBackfillResult> RunAsync(IReadOnlyList<ConversationDescriptor> conversations,
         DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken)
     {
@@ -31,6 +36,9 @@ public sealed class ConversationHistoryBackfill(
         var failed = 0;
         var totalConflicts = 0;
         var conversationOrdinal = 0;
+        var pageSize = client.PreferredHistoryPageSize;
+        var consecutiveSourceFailures = 0;
+        var backingOff = false;
         // The page limit counts the whole run. Windows that already completed are only
         // rechecked after unfinished ones, so a repeated run spends its budget on progress.
         var ordered = conversations.OrderBy(item => readCheckpoint(item.Identity.ScopeKey)?.Completed == true).ToArray();
@@ -56,10 +64,28 @@ public sealed class ConversationHistoryBackfill(
             var consecutiveOverlappingPages = 0;
             if (cursor is not null) seenCursors.Add(cursor);
             var savingCheckpoint = false;
+            if (backingOff || budget?.BackingOff == true)
+            {
+                // No request at all: the checkpoint stays resumable for a later run.
+                Save(false, "QQ 连续多次超时或中断，本轮已暂停其余补查以减少请求；已保存记录和断点保留，稍后续传。",
+                    HistoryFailureCode.RateLimitDeferred);
+                failed++;
+                continue;
+            }
             while (true)
             {
                 var persisting = false;
                 var readStarted = Stopwatch.GetTimestamp();
+                // Every attempted request counts, successful or not.
+                if (budget is not null && !budget.TryTake(key))
+                {
+                    Save(false, budget.BackingOff
+                        ? "QQ 连续多次超时或中断，本轮已暂停其余补查以减少请求；已保存记录和断点保留，稍后续传。"
+                        : "已达本轮请求上限，为减少对 QQ 的请求暂缓后续页；已保存记录和断点保留，稍后续传。",
+                        HistoryFailureCode.RateLimitDeferred);
+                    failed++;
+                    break;
+                }
                 if (pages >= maximumPages)
                 {
                     Save(false, "已达本轮页数上限；请再次补查以续传，尚未完成。");
@@ -68,9 +94,11 @@ public sealed class ConversationHistoryBackfill(
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var page = await client.GetConversationHistoryPageAsync(conversation, cursor, 50, cancellationToken);
+                    var page = await client.GetConversationHistoryPageAsync(conversation, cursor, pageSize, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                     pages++;
+                    budget?.ObserveSuccess();
+                    consecutiveSourceFailures = 0;
                     progress?.Invoke(new(key, pages, stored, "正在核验当前历史页；仅统计已完成写入的记录。"));
                     if (page.Messages.Any(item => item.Message.GroupId != key ||
                             item.Message.Conversation != conversation.Identity))
@@ -191,6 +219,21 @@ public sealed class ConversationHistoryBackfill(
                     DiagnosticEvents.RecordHistorySource(code, conversation.Identity.Kind, conversationOrdinal,
                         pages, stored, (long)Stopwatch.GetElapsedTime(readStarted).TotalMilliseconds, source);
                     failed++;
+                    // Repeated timeouts or broken transport across conversations can mean QQ is
+                    // throttling this account: stop asking. A run budget counts across all its
+                    // windows; any other failure is a definite answer and resets the count.
+                    bool startsBackoff;
+                    if (budget is not null) startsBackoff = budget.ObserveFailure(code);
+                    else
+                    {
+                        consecutiveSourceFailures = HistoryPageBudget.IsSourceTransportFailure(code) ? consecutiveSourceFailures + 1 : 0;
+                        startsBackoff = consecutiveSourceFailures >= SourceFailuresBeforeBackoff && !backingOff;
+                    }
+                    if (startsBackoff)
+                    {
+                        backingOff = true;
+                        sourceBackoff?.Invoke();
+                    }
                     break;
                 }
             }

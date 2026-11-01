@@ -21,6 +21,8 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
         token.ThrowIfCancellationRequested();
         var current = _archive.GetConversationDescriptors().Select(item => item.Identity.ScopeKey).ToHashSet(StringComparer.Ordinal);
         if (conversationIds.Any(id => !current.Contains(id))) throw new ArgumentException("Only verified conversations can be retried.");
+        // An explicit retry also ends the back-off after repeated QQ timeouts.
+        _sourceBackoffUntil = null;
         HistoryRetries?.Reset(conversationIds); return Task.CompletedTask;
     }
 
@@ -32,13 +34,14 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
     }
 
     private async Task<ArchiveRangeReadiness> BackfillConversationsAsync(IReadOnlyList<ConversationDescriptor> selected,
-        DateTimeOffset start, DateTimeOffset end, CancellationToken token, bool returnFailureResult = false)
+        DateTimeOffset start, DateTimeOffset end, CancellationToken token, bool returnFailureResult = false,
+        HistoryPageBudget? budget = null)
     {
         var retry = HistoryRetries;
-        if (retry is null) return await BackfillConversationsCoreAsync(selected, start, end, token, returnFailureResult).ConfigureAwait(false);
+        if (retry is null) return await BackfillConversationsCoreAsync(selected, start, end, token, returnFailureResult, budget).ConfigureAwait(false);
         return await retry.RunAsync(selected.Select(item => item.Identity.ScopeKey).ToArray(),
             (allowed, cancellation) => BackfillConversationsCoreAsync(selected.Where(item => allowed.Contains(item.Identity.ScopeKey,
-                StringComparer.Ordinal)).ToArray(), start, end, cancellation, returnFailureResult), token).ConfigureAwait(false);
+                StringComparer.Ordinal)).ToArray(), start, end, cancellation, returnFailureResult, budget), token).ConfigureAwait(false);
     }
 
     private static ArchiveRangeReadiness HistoryBusy(IReadOnlyList<DesktopCollectionChoice> conversations) =>

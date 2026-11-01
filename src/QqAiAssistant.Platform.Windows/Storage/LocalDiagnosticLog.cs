@@ -14,7 +14,7 @@ public enum DiagnosticOutcome { Started, Succeeded, Failed, Cancelled, Changed, 
 public enum DiagnosticFailure { None, Cancelled, SourceUnavailable, StorageDenied, Authentication, InvalidData, Unexpected,
     CursorMissing, CursorRepeated, Incomplete, SourceTimeout, SourceTransport, SourceHttpRejected, SourceApiRejected,
     SourcePayloadTooLarge, SourceInvalidJson, SourceInvalidShape, SourceIdentityMismatch, SourceInvalidMessage, SourceUnsupported,
-    SourceNoHistoryAnchor }
+    SourceNoHistoryAnchor, RateLimitDeferred }
 public enum DiagnosticSourceKind { None, Group, Private }
 
 /// <summary>Closed fields only. There is deliberately no arbitrary text/exception/URL field.</summary>

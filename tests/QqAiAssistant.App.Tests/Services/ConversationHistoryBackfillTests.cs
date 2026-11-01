@@ -62,6 +62,82 @@ public sealed class ConversationHistoryBackfillTests
     }
 
     [Fact]
+    public async Task RunBudgetGivesEveryConversationItsFirstRequestThenDefersPastTheSharedPool()
+    {
+        var third = new ConversationDescriptor(new ConversationRef("55555", ConversationKind.Group, "20002"), "社团");
+        var client = new Client();
+        client.Pages.Enqueue(new([Message(Private, "p0", End.AddHours(-1))], "cursor0"));
+        client.Pages.Enqueue(new([Message(Private, "p1", End.AddHours(-1).AddMinutes(-1))], "cursor1"));
+        client.Pages.Enqueue(new([Message(Group, "g0", End.AddHours(-1))], "group-cursor0"));
+        client.Pages.Enqueue(new([Message(third, "t0", End.AddHours(-1))], "third-cursor0"));
+        var saved = new Dictionary<string, ConversationBackfillCheckpoint>();
+        var progress = new List<ConversationBackfillProgress>();
+        var budget = new HistoryPageBudget(extraPages: 1, pagesPerConversation: 2);
+
+        var result = await new ConversationHistoryBackfill(client, _ => null, (key, checkpoint) => saved[key] = checkpoint,
+            _ => { }, progress.Add, budget: budget).RunAsync([Private, Group, third], Start, End, CancellationToken.None);
+
+        // Private: first page plus the only shared extra page; the others still get their first page.
+        Assert.Equal(4, result.Pages);
+        Assert.Equal(4, client.Requested.Count);
+        Assert.Equal(3, result.Failed);
+        Assert.All(new[] { Private, Group, third }, conversation =>
+            Assert.Contains(progress, item => item.ScopeKey == conversation.Identity.ScopeKey && item.ErrorCode == HistoryFailureCode.RateLimitDeferred));
+        Assert.Equal("cursor1", saved[Private.Identity.ScopeKey].OlderCursor);
+        Assert.Equal("third-cursor0", saved[third.Identity.ScopeKey].OlderCursor);
+        // The per-conversation share counts across separate runs (one per gap), not per run.
+        Assert.False(budget.TryTake(Private.Identity.ScopeKey));
+    }
+
+    [Fact]
+    public async Task BudgetCountsConsecutiveTimeoutsAcrossSingleConversationRunsAndThenStopsAsking()
+    {
+        // Startup runs one conversation per window; the count must span runs to ever trigger.
+        var budget = new HistoryPageBudget(extraPages: 40, pagesPerConversation: 3);
+        var backoffs = 0;
+        var client = new Client { ThrowTimeout = true };
+        var conversations = Enumerable.Range(0, 4).Select(index =>
+            new ConversationDescriptor(new ConversationRef("55555", ConversationKind.Group, "4000" + index), "合成群" + index)).ToArray();
+        var codes = new List<HistoryFailureCode>();
+        foreach (var conversation in conversations)
+        {
+            var progress = new List<ConversationBackfillProgress>();
+            await new ConversationHistoryBackfill(client, _ => null, (_, _) => { }, _ => { }, progress.Add,
+                sourceBackoff: () => backoffs++, budget: budget).RunAsync([conversation], Start, End, CancellationToken.None);
+            codes.Add(progress.Last(item => item.ErrorCode != HistoryFailureCode.None).ErrorCode);
+        }
+
+        Assert.Equal(1, backoffs);
+        Assert.Equal(HistoryPageBudget.SourceFailuresBeforeBackoff, client.Requested.Count);
+        Assert.Equal(HistoryFailureCode.RateLimitDeferred, codes[^1]);
+        Assert.True(budget.BackingOff);
+        // A definite answer between timeouts resets the count.
+        var fresh = new HistoryPageBudget(extraPages: 0, pagesPerConversation: 1);
+        Assert.False(fresh.ObserveFailure(HistoryFailureCode.SourceTimeout));
+        Assert.False(fresh.ObserveFailure(HistoryFailureCode.SourceTimeout));
+        Assert.False(fresh.ObserveFailure(HistoryFailureCode.SourceApiRejected));
+        Assert.False(fresh.ObserveFailure(HistoryFailureCode.SourceTimeout));
+        Assert.False(fresh.BackingOff);
+    }
+
+    [Fact]
+    public async Task RepeatedQqTimeoutsStopTheRunAndRequestABackoff()
+    {
+        var others = Enumerable.Range(0, 3).Select(index =>
+            new ConversationDescriptor(new ConversationRef("55555", ConversationKind.Group, "3000" + index), "合成群" + index)).ToArray();
+        var client = new Client { ThrowTimeout = true };
+        var backoffs = 0;
+        var progress = new List<ConversationBackfillProgress>();
+        var result = await new ConversationHistoryBackfill(client, _ => null, (_, _) => { }, _ => { }, progress.Add,
+            sourceBackoff: () => backoffs++).RunAsync([Private, Group, .. others], Start, End, CancellationToken.None);
+
+        Assert.Equal(1, backoffs);
+        Assert.Equal(ConversationHistoryBackfill.SourceFailuresBeforeBackoff, client.Requested.Count);
+        Assert.Equal(5, result.Failed);
+        Assert.Equal(2, progress.Where(item => item.ErrorCode == HistoryFailureCode.RateLimitDeferred).Select(item => item.ScopeKey).Distinct().Count());
+    }
+
+    [Fact]
     public async Task ExplicitRepeatRechecksCompletedWindowFromNewestPage()
     {
         var client = new Client();
@@ -618,6 +694,7 @@ public sealed class ConversationHistoryBackfillTests
         public List<ConversationDescriptor> Requested { get; } = [];
         public bool FailFirst { get; init; }
         public bool AlwaysUnavailable { get; init; }
+        public bool ThrowTimeout { get; init; }
         public Func<string, bool>? Accepts { get; init; }
         public bool AcceptsHistoryCursor(string cursor) => Accepts?.Invoke(cursor) ?? true;
         public Task<OneBotHistoryPage> GetConversationHistoryPageAsync(ConversationDescriptor conversation,
@@ -626,6 +703,7 @@ public sealed class ConversationHistoryBackfillTests
             cancellationToken.ThrowIfCancellationRequested();
             Requested.Add(conversation);
             Cursors.Add(olderCursor);
+            if (ThrowTimeout) throw new OneBotGatewayException("synthetic timeout", OneBotGatewayFailure.Timeout);
             if (AlwaysUnavailable || FailFirst && Requested.Count == 1) throw new OneBotGatewayException("source unavailable");
             return Task.FromResult(Pages.Dequeue());
         }

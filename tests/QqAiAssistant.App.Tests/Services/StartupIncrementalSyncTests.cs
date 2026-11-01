@@ -55,6 +55,13 @@ public sealed class StartupIncrementalSyncTests
             [neverChatted, longQuiet, recentlyActive, archived, emptyGroup], Now, recentActivityKnown: false);
         unknown.CaptureEnd(Now.AddSeconds(1));
         Assert.Equal(5, unknown.Count);
+
+        // SnowLuma: QQ refuses the newest page of every empty private chat; requesting them only adds load.
+        var snowLuma = StartupIncrementalSyncLedger.Capture("12345",
+            [neverChatted, longQuiet, recentlyActive, archived, emptyGroup], Now, recentActivityKnown: false,
+            emptyPrivateChatsNeverPage: true);
+        snowLuma.CaptureEnd(Now.AddSeconds(1));
+        Assert.Equal(new[] { archived.GroupId, emptyGroup.GroupId }, snowLuma.Snapshot().Select(item => item.ScopeKey));
     }
 
     [Fact]
@@ -479,6 +486,43 @@ public sealed class StartupIncrementalSyncTests
         Assert.Equal(quiet.GroupId, Assert.Single(result.AnchorUnavailableConversations).ScopeKey);
         Assert.False(ledger.Snapshot().Single(item => item.ScopeKey == quiet.GroupId).Completed);
         Assert.Contains("尚无翻页起点", result.DisplayText, StringComparison.Ordinal);
+        coordinator.Cancel();
+    }
+
+    [Fact]
+    public async Task RequestBudgetDeferralNeitherHoldsStartupNorCountsAsCompleted()
+    {
+        var deferredGroup = Group("12345", "10001", Now.AddHours(-2));
+        var busy = Group("12345", "10002", Now.AddHours(-1));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [deferredGroup, busy], Now);
+        var coordinator = Coordinator(ledger, refresh: (window, _) => Task.FromResult(window.ScopeKey == deferredGroup.GroupId
+            ? new ArchiveRangeReadiness(false, [new(window.ScopeKey, HistoryFailureCode.RateLimitDeferred)])
+            : ArchiveRangeReadiness.Ready));
+        coordinator.ObserveStatus(Status(ReceptionHealthState.Receiving));
+
+        var result = await coordinator.SyncAsync(null, default);
+
+        Assert.True(result.RequestsFinished);
+        Assert.Empty(result.Issues);
+        Assert.Equal(deferredGroup.GroupId, Assert.Single(result.DeferredConversations).ScopeKey);
+        Assert.False(ledger.Snapshot().Single(item => item.ScopeKey == deferredGroup.GroupId).Completed);
+        Assert.Contains("减少对 QQ 的请求", result.DisplayText, StringComparison.Ordinal);
+        coordinator.Cancel();
+    }
+
+    [Fact]
+    public async Task DeferralMixedWithAMissingAnchorDoesNotHoldStartup()
+    {
+        var group = Group("12345", "10001", Now.AddHours(-2));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [group], Now);
+        var coordinator = Coordinator(ledger, refresh: (window, _) => Task.FromResult(new ArchiveRangeReadiness(false,
+            [new(window.ScopeKey, HistoryFailureCode.SourceNoHistoryAnchor), new(window.ScopeKey, HistoryFailureCode.RateLimitDeferred)])));
+        coordinator.ObserveStatus(Status(ReceptionHealthState.Receiving));
+
+        var result = await coordinator.SyncAsync(null, default);
+
+        Assert.True(result.RequestsFinished);
+        Assert.Equal(group.GroupId, Assert.Single(result.DeferredConversations).ScopeKey);
         coordinator.Cancel();
     }
 

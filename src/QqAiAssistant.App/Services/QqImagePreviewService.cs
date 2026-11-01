@@ -113,6 +113,16 @@ internal sealed class QqImagePreviewService : IDisposable
         }
     }
 
+    // Window activation and scrolling re-request every visible preview; a failed image would be
+    // fetched again each time. Remember only the key and the notice, never image bytes.
+    internal static readonly TimeSpan FailureRetryDelay = TimeSpan.FromMinutes(10);
+    private readonly Dictionary<PreviewKey, (DateTimeOffset RetryAfter, string Notice)> _failures = new();
+    private const string OversizeNotice = "这张图片超过预览大小上限；可单独选择“用于提问”读取原件。";
+    private static readonly HashSet<string> DeterministicFailureNotices = new(StringComparer.Ordinal)
+    {
+        QqAttachmentFailures.Explain("qq_download_rejected")!, QqAttachmentFailures.Explain("qq_image_invalid")!, OversizeNotice
+    };
+
     internal async Task<QqImagePreview> ReadAsync(string conversationId, string messageId, int position,
         CancellationToken token = default)
     {
@@ -123,6 +133,11 @@ internal sealed class QqImagePreviewService : IDisposable
         lock (_sync)
         {
             if (!CurrentLocked(key)) return Outside();
+            if (_failures.TryGetValue(key, out var failure))
+            {
+                if (failure.RetryAfter > DateTimeOffset.UtcNow) return new([], QqImagePreviewState.Unavailable, failure.Notice);
+                _failures.Remove(key);
+            }
             if (_cache.TryGetValue(key, out var cached))
             {
                 _lru.Remove(cached.Node); _lru.AddLast(cached.Node);
@@ -146,8 +161,18 @@ internal sealed class QqImagePreviewService : IDisposable
             var preview = await pending.Work.WaitAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             lock (_sync)
+            {
+                // Only definite answers (rejected/expired address, invalid image, over the size limit) are
+                // remembered; timeouts, transport errors and queue waits may succeed on the next request.
+                if (preview.State == QqImagePreviewState.Unavailable && !_disposed && CurrentLocked(key, pending.Generation) &&
+                    DeterministicFailureNotices.Contains(preview.Notice))
+                {
+                    if (_failures.Count >= 512) _failures.Clear();
+                    _failures[key] = (DateTimeOffset.UtcNow + FailureRetryDelay, preview.Notice);
+                }
                 return CurrentLocked(key, pending.Generation)
                     ? preview with { JpegBytes = preview.JpegBytes.ToArray() } : Outside();
+            }
         }
         finally
         {
@@ -173,7 +198,7 @@ internal sealed class QqImagePreviewService : IDisposable
             var (sourceMessage, element) = current.Value;
             if (element.Attributes.TryGetValue("size", out var size) &&
                 long.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out var declared) && declared > MaximumDownloadBytes)
-                return Unavailable("这张图片超过预览大小上限；可单独选择“用于提问”读取原件。");
+                return Unavailable(OversizeNotice);
             using var response = await QqImageDownload.ReadAsync(_http, cancellation => _resolveImage(sourceMessage, element, cancellation), element,
                 () => QqImageDownload.VerifySameSource(sourceMessage, element, ReadCurrentSource(key, pending)?.Source), token,
                 _readNative is null ? null : cancellation => _readNative(sourceMessage, element, cancellation)).ConfigureAwait(false);
@@ -265,7 +290,7 @@ internal sealed class QqImagePreviewService : IDisposable
         _generation++; _conversation = conversation;
         var previous = _view; _view = new();
         previous.Cancel(); previous.Dispose();
-        if (!preserveShown) { _loaded.Clear(); _loadedOrder.Clear(); }
+        if (!preserveShown) { _loaded.Clear(); _loadedOrder.Clear(); _failures.Clear(); }
         _pending.Clear();
         foreach (var cached in _cache.Values) CryptographicOperations.ZeroMemory(cached.Bytes);
         _cache.Clear(); _lru.Clear(); _cachedBytes = 0;

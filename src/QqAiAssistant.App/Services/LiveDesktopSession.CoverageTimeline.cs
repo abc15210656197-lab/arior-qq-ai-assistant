@@ -100,7 +100,8 @@ public sealed partial class LiveDesktopSession : ICoverageTimelineSource
         {
             if (_closed) return;
             Close(result.Issues.Select(issue => Outcome(issue.ScopeKey,
-                issue.ErrorCode is HistoryFailureCode.CursorMissing or HistoryFailureCode.CursorRepeated or HistoryFailureCode.Incomplete
+                issue.ErrorCode is HistoryFailureCode.CursorMissing or HistoryFailureCode.CursorRepeated or HistoryFailureCode.Incomplete or
+                    HistoryFailureCode.RateLimitDeferred
                     ? ArchiveTimelineReceiptState.Paused : ArchiveTimelineReceiptState.Failed, Map(issue.ErrorCode))).ToArray());
         }
         internal void Pause() => Close(keys.Where(key => !_completed.Contains(key))
@@ -127,7 +128,7 @@ public sealed partial class LiveDesktopSession : ICoverageTimelineSource
             HistoryFailureCode.StateInvalid => ArchiveTimelineReason.StateInvalid,
             HistoryFailureCode.CursorMissing => ArchiveTimelineReason.CursorMissing,
             HistoryFailureCode.CursorRepeated => ArchiveTimelineReason.CursorRepeated,
-            HistoryFailureCode.Incomplete => ArchiveTimelineReason.Incomplete,
+            HistoryFailureCode.Incomplete or HistoryFailureCode.RateLimitDeferred => ArchiveTimelineReason.Incomplete,
             HistoryFailureCode.SourceTimeout => ArchiveTimelineReason.SourceTimeout,
             HistoryFailureCode.SourceTransport => ArchiveTimelineReason.SourceTransport,
             HistoryFailureCode.SourceHttpRejected => ArchiveTimelineReason.SourceHttpRejected,

@@ -48,6 +48,8 @@ public sealed record StartupIncrementalSyncResult(bool RequestsFinished, bool Ti
     public IReadOnlyList<ArchiveSyncIssue> RejectedEmptyConversations { get; init; } = [];
     /// <summary>The kernel has no paging anchor yet (SnowLuma): unchecked and non-green, not holding startup.</summary>
     public IReadOnlyList<ArchiveSyncIssue> AnchorUnavailableConversations { get; init; } = [];
+    /// <summary>Deferred to keep QQ request volume low; resumes on a later run, not holding startup.</summary>
+    public IReadOnlyList<ArchiveSyncIssue> DeferredConversations { get; init; } = [];
     public string DisplayText => new StartupIncrementalSyncProgress(RequestsFinished
         ? StartupIncrementalSyncPhase.Completed : TimedOut ? StartupIncrementalSyncPhase.TimedOut : StartupIncrementalSyncPhase.Failed,
         TotalConversations, CompletedConversations, ProcessedMessages, Pages).DisplayText +
@@ -56,6 +58,8 @@ public sealed record StartupIncrementalSyncResult(bool RequestsFinished, bool Ti
             $" {RejectedEmptyConversations.Count} 个本地尚无消息的会话被 QQ 拒绝读取最新记录，保持未核对，可在工作台重试。") +
         (AnchorUnavailableConversations.Count == 0 ? "" :
             $" {AnchorUnavailableConversations.Count} 个会话在当前内核尚无翻页起点（启动后还没收到这些会话的新消息），保持未核对；收到新消息后可在工作台补查。") +
+        (DeferredConversations.Count == 0 ? "" :
+            $" {DeferredConversations.Count} 个会话为减少对 QQ 的请求只核对了一部分或暂缓核对，已保存断点，之后的启动或工作台补查会续传。") +
         (Warnings.Count == 0 ? "" : " 部分来源存在内容冲突，已保留归档原文并标记不确定性。") +
         (HasPotentialRealtimeGap ? " 实时通道曾报告缺口，本次固定截止时刻之后仍可能需要补查。" : "");
 }
@@ -79,7 +83,8 @@ internal sealed class StartupIncrementalSyncLedger
 
     internal static StartupIncrementalSyncLedger Capture(string accountId, IReadOnlyList<DesktopGroup> catalog,
         DateTimeOffset capturedUtc, StartupIncrementalSyncLedger? previous = null,
-        IReadOnlyDictionary<string, DateTimeOffset>? earliestRequested = null, bool recentActivityKnown = true)
+        IReadOnlyDictionary<string, DateTimeOffset>? earliestRequested = null, bool recentActivityKnown = true,
+        bool emptyPrivateChatsNeverPage = false)
     {
         accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
         var ledger = previous is not null && previous.AccountId == accountId && !previous.IsFinished
@@ -97,6 +102,11 @@ internal sealed class StartupIncrementalSyncLedger
         // be read this connection, activity is unknown and nothing is skipped.
         if (recentActivityKnown)
             current = current.Where(item => !IsQuietEmptyPrivate(item, capturedUtc)).ToArray();
+        // A kernel that never pages an empty private chat (SnowLuma: QQ refuses its newest page on every
+        // startup) would only add QQ requests. Realtime intake still archives a first message and an
+        // explicit backfill can still ask. Other kernels keep the rule above: unknown activity skips nothing.
+        else if (emptyPrivateChatsNeverPage)
+            current = current.Where(item => !(item.Conversation!.Identity.Kind == ConversationKind.Private && item.LastMessageUtc is null)).ToArray();
         lock (ledger._sync)
         {
             ledger._current = current.Select(item => item.GroupId).ToArray();
@@ -387,13 +397,23 @@ internal sealed class StartupIncrementalSyncCoordinator
             .Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
         var noAnchor = pending.Where(issue => anchorless.Contains(issue.ScopeKey)).ToArray();
         pending.RemoveAll(issue => anchorless.Contains(issue.ScopeKey));
-        return new(windows.Count == _ledger.Count && completed + rejected.Length + noAnchor.Length == _ledger.Count && !timedOut && fallback == HistoryFailureCode.None,
+        // Budgeted or backed-off on purpose to keep QQ requests low: resumable, never green, not holding startup.
+        // A window mixing this with a missing anchor (another by-design limit) does not hold startup either.
+        var deferredKeys = windows.Where(item => !item.Completed && !rejectedEmpty.Contains(item.ScopeKey) && !anchorless.Contains(item.ScopeKey) &&
+                issues.Any(issue => issue.ScopeKey == item.ScopeKey && issue.ErrorCode == HistoryFailureCode.RateLimitDeferred) &&
+                issues.Where(issue => issue.ScopeKey == item.ScopeKey).All(issue =>
+                    issue.ErrorCode is HistoryFailureCode.RateLimitDeferred or HistoryFailureCode.SourceNoHistoryAnchor))
+            .Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
+        var deferred = pending.Where(issue => deferredKeys.Contains(issue.ScopeKey)).ToArray();
+        pending.RemoveAll(issue => deferredKeys.Contains(issue.ScopeKey));
+        return new(windows.Count == _ledger.Count && completed + rejected.Length + noAnchor.Length + deferred.Length == _ledger.Count && !timedOut && fallback == HistoryFailureCode.None,
             timedOut, _ledger.Count, completed, processed, pages, windows.Count(item => item.IsLimitedNewConversation),
             pending.AsReadOnly(), _ledger.Warnings)
         {
             CapturedEndUtc = windows.FirstOrDefault()?.EndUtc, HasPotentialRealtimeGap = _hasPotentialRealtimeGap,
             RejectedEmptyConversations = Array.AsReadOnly(rejected),
-            AnchorUnavailableConversations = Array.AsReadOnly(noAnchor)
+            AnchorUnavailableConversations = Array.AsReadOnly(noAnchor),
+            DeferredConversations = Array.AsReadOnly(deferred)
         };
     }
 }

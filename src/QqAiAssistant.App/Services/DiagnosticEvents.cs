@@ -59,6 +59,7 @@ public static class DiagnosticEvents
         HistoryFailureCode.SourceInvalidMessage => DiagnosticFailure.SourceInvalidMessage,
         HistoryFailureCode.SourceUnsupported => DiagnosticFailure.SourceUnsupported,
         HistoryFailureCode.SourceNoHistoryAnchor => DiagnosticFailure.SourceNoHistoryAnchor,
+        HistoryFailureCode.RateLimitDeferred => DiagnosticFailure.RateLimitDeferred,
         _ => DiagnosticFailure.Unexpected
     };
 

@@ -80,9 +80,9 @@ public sealed class ReceptionRunStateTests
         for (var index = 0; index < 1000; index++)
             Assert.False(first.ObserveUnknownConversation(Now.AddSeconds(1)));
         var restarted = new ReceptionRunState(gate);
-        Assert.False(restarted.ObserveUnknownConversation(Now.AddSeconds(29)));
+        Assert.False(restarted.ObserveUnknownConversation(Now.AddSeconds(599)));
         Assert.True(restarted.Health.HasPotentialGap);
-        Assert.True(restarted.ObserveUnknownConversation(Now.AddSeconds(30)));
+        Assert.True(restarted.ObserveUnknownConversation(Now.AddMinutes(10)));
         Assert.False(restarted.ObserveUnknownConversation(Now.AddSeconds(-1)));
     }
 

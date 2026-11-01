@@ -15,6 +15,14 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
     private ReceptionRunState? _receptionRun;
     private bool _receptionPotentialGap;
     private readonly SemaphoreSlim _catalogRefreshRequested = new(0, 1);
+    // SnowLuma fetches the whole friend list from QQ servers on every get_friend_list; a signal
+    // (unknown conversation) still refreshes sooner. Was 2 minutes (about 720 fetches a day).
+    internal static readonly TimeSpan CatalogRefreshInterval = TimeSpan.FromMinutes(30);
+    // The kernel-local account check keeps its short interval.
+    internal static readonly TimeSpan AccountCheckInterval = TimeSpan.FromMinutes(2);
+    private DateTimeOffset _lastCatalogRefreshUtc = DateTimeOffset.UtcNow;
+    internal static readonly TimeSpan SourceBackoffDuration = TimeSpan.FromMinutes(30);
+    private DateTimeOffset? _sourceBackoffUntil;
     private readonly UnknownConversationRefreshGate _unknownConversationRefreshGate = new();
 
     public void StopHistoryCollection() => _historyCancellation?.Cancel();
@@ -141,7 +149,7 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                 if (token.IsCancellationRequested || !run.ObserveUnknownConversation(DateTimeOffset.UtcNow)) return;
                 PublishReception(run, run.Health,
                     "QQ 出现尚未核验的新会话，正在请求刷新通讯录。该会话的早期消息未归档，请在目录更新后手动补查；不会绕过身份校验。", "○ 新会话待核验 / 补查");
-                // At most one queued request and one per 30 seconds across restarts.
+                // At most one queued request and one per 10 minutes across restarts (each fetches the friend list).
                 // The existing catalog worker still verifies the logged-in account.
                 try { _catalogRefreshRequested.Release(); }
                 catch (SemaphoreFullException) { }
@@ -291,8 +299,14 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
     }
 
     private async Task<ArchiveRangeReadiness> BackfillConversationsCoreAsync(IReadOnlyList<ConversationDescriptor> selected,
-        DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken, bool returnFailureResult = false)
+        DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken, bool returnFailureResult = false,
+        HistoryPageBudget? budget = null)
     {
+        // After repeated QQ timeouts no further history is requested until the back-off ends
+        // (an explicit retry clears it); the checkpoints stay resumable.
+        if (_sourceBackoffUntil is { } backoff && DateTimeOffset.UtcNow < backoff)
+            return new ArchiveRangeReadiness(false, selected.Select(item =>
+                new ArchiveSyncIssue(item.Identity.ScopeKey, HistoryFailureCode.RateLimitDeferred)).ToArray());
         var retained = selected.Select(item => (Item: item, Cutoff: _archive.GetManuallyClearedBefore(item.Identity.ScopeKey))).ToArray();
         if (retained.Any(item => item.Cutoff > start))
         {
@@ -304,7 +318,7 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var part = await BackfillConversationsAsync(batch.Select(item => item.Item).ToArray(), batch.Key, end,
-                    cancellationToken, returnFailureResult).ConfigureAwait(false);
+                    cancellationToken, returnFailureResult, budget).ConfigureAwait(false);
                 blocked.AddRange(part.Issues); warnings.AddRange(part.Warnings);
             }
             Publish(new(_client is not null,
@@ -352,7 +366,8 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                 // checkpoint write waiting; refresh it when a conversation ends.
                 if (update.RequestFinished || update.ErrorCode is not (HistoryFailureCode.None or HistoryFailureCode.MessageIdentityConflict))
                     PublishCatalog(force: false);
-            }, storeWithReport: StoreHistoryPageWithReport);
+            }, storeWithReport: StoreHistoryPageWithReport,
+                sourceBackoff: () => _sourceBackoffUntil = DateTimeOffset.UtcNow + SourceBackoffDuration, budget: budget);
             var result = await backfill.RunAsync(selected, start, end, cancellationToken);
             if (result.Paused) run.MarkUnvisitedIncomplete();
             var readiness = run.Snapshot();
@@ -368,11 +383,13 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
             // failure in the same run still decides the reported code.
             bool EmptyRejected(ArchiveSyncIssue issue) => issue.ErrorCode == HistoryFailureCode.SourceApiRejected &&
                 _archive.GetSelectedGroupRangeSummary([issue.ScopeKey]).FirstMessageUtc is null;
+            static bool Limited(HistoryFailureCode code) => code is HistoryFailureCode.SourceNoHistoryAnchor or HistoryFailureCode.RateLimitDeferred;
             var limitation = readiness.Issues.Count > 0 &&
-                readiness.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor || EmptyRejected(issue));
+                readiness.Issues.All(issue => Limited(issue.ErrorCode) || EmptyRejected(issue));
             var finalError = (limitation
-                    ? readiness.Issues.FirstOrDefault(issue => issue.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor)
-                    : readiness.Issues.FirstOrDefault(issue => issue.ErrorCode != HistoryFailureCode.SourceNoHistoryAnchor))?.ErrorCode ??
+                    ? readiness.Issues.FirstOrDefault(issue => issue.ErrorCode == HistoryFailureCode.RateLimitDeferred) ??
+                        readiness.Issues.FirstOrDefault(issue => issue.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor)
+                    : readiness.Issues.FirstOrDefault(issue => !Limited(issue.ErrorCode)))?.ErrorCode ??
                 readiness.Issues.FirstOrDefault()?.ErrorCode ??
                 (result.Conflicts > 0 ? HistoryFailureCode.MessageIdentityConflict : HistoryFailureCode.None);
             history = new(result.Paused ? DesktopHistoryPhase.Paused : result.Failed != 0 ? DesktopHistoryPhase.Failed :
@@ -428,7 +445,8 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
 
     private async Task<ArchiveRangeReadiness> RefreshArchiveRangeCoreAsync(
         IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
-        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool manualRetry = false)
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool manualRetry = false,
+        HistoryPageBudget? budget = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(conversations);
@@ -451,13 +469,18 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                 if (selected.Length != conversations.Count)
                     return new(false, conversations.Select(item => new ArchiveSyncIssue(item.GroupId,
                         HistoryFailureCode.StateInvalid)).ToArray());
-                if (manualRetry) HistoryRetries?.Reset(selected.Select(item => item.Identity.ScopeKey).ToArray());
+                if (manualRetry)
+                {
+                    // Every explicit refresh or retry also ends the back-off after repeated QQ timeouts.
+                    _sourceBackoffUntil = null;
+                    HistoryRetries?.Reset(selected.Select(item => item.Identity.ScopeKey).ToArray());
+                }
                 _historyCancellation?.Dispose();
                 _historyCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
                 // Completed exact-window checkpoints recheck newest; incomplete checkpoints resume.
                 // The return value only observes this run, never earlier successful receipts.
                 return await BackfillConversationsAsync(selected, startUtcInclusive, endUtcExclusive,
-                    _historyCancellation.Token, returnFailureResult: true);
+                    _historyCancellation.Token, returnFailureResult: true, budget: budget);
             }
             finally { _operation.Release(); }
         }
@@ -551,7 +574,7 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
         {
             while (!token.IsCancellationRequested)
             {
-                await _catalogRefreshRequested.WaitAsync(TimeSpan.FromMinutes(2), token);
+                var signaled = await _catalogRefreshRequested.WaitAsync(AccountCheckInterval, token);
                 if (!_allInboxRequested) continue;
                 await _operation.WaitAsync(token);
                 try
@@ -568,6 +591,8 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                         _historyCancellation?.Cancel();
                         continue;
                     }
+                    if (!signaled && DateTimeOffset.UtcNow - _lastCatalogRefreshUtc < CatalogRefreshInterval) continue;
+                    _lastCatalogRefreshUtc = DateTimeOffset.UtcNow;
                     var groups = await _client.GetGroupsAsync(token);
                     var friends = await _client.GetFriendsAsync(token);
                     var descriptors = groups.Select(item => new ConversationDescriptor(

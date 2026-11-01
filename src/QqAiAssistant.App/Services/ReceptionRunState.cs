@@ -80,7 +80,9 @@ internal sealed class UnknownConversationRefreshGate
     {
         lock (_sync)
         {
-            if (_lastRequestUtc is { } last && observedUtc - last < TimeSpan.FromSeconds(30)) return false;
+            // Each refresh fetches the friend list from QQ servers; strangers and temporary chats never
+            // appear there, so a short interval only repeated useless requests.
+            if (_lastRequestUtc is { } last && observedUtc - last < TimeSpan.FromMinutes(10)) return false;
             _lastRequestUtc = observedUtc;
             return true;
         }
