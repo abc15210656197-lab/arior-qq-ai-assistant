@@ -66,6 +66,26 @@ public sealed class WorkspaceInteractionTests
         Assert.Contains("补查失败", test.ViewModel.WorkspaceNoticeMessage, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(HistoryFailureCode.SourceNoHistoryAnchor, false, "当前内核尚无翻页起点")]
+    [InlineData(HistoryFailureCode.SourceApiRejected, true, "本地尚无消息")]
+    public void SourceLimitationIsReportedPlainlyWithoutAFailureBanner(HistoryFailureCode code, bool emptyRejected, string reason)
+    {
+        using var test = new Fixture(_ => true);
+        test.Connect();
+        var progress = new DesktopHistoryProgress(DesktopHistoryPhase.Failed, 0, 0, 1, code) { EmptyConversationRejected = emptyRejected };
+        test.Session.Emit(new(true, "补查结束", "○ 历史补查任务", progress));
+
+        Assert.True(progress.IsSourceLimitation);
+        Assert.Contains("暂不能补查", progress.DisplayText, StringComparison.Ordinal);
+        Assert.Contains(reason, progress.DisplayText, StringComparison.Ordinal);
+        Assert.DoesNotContain("失败", progress.DisplayText, StringComparison.Ordinal);
+        Assert.DoesNotContain("错误码", progress.DisplayText, StringComparison.Ordinal);
+        Assert.False(test.ViewModel.HasWorkspaceNotice);
+        // The same code without the empty-conversation proof stays a failure.
+        Assert.False(new DesktopHistoryProgress(DesktopHistoryPhase.Failed, 0, 0, 1, HistoryFailureCode.SourceApiRejected).IsSourceLimitation);
+    }
+
     [Fact]
     public void CompletedSynchronizeRunClearsAnOlderSourceFailureBanner()
     {

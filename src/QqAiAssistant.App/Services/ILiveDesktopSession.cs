@@ -38,7 +38,25 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
     int FailedConversations = 0, HistoryFailureCode ErrorCode = HistoryFailureCode.None,
     int RetainedUnavailableObservations = 0, int ConflictedMessages = 0)
 {
-    public string DisplayText => (Phase switch
+    /// <summary>QQ refused the newest page of conversations that have no archived message.</summary>
+    public bool EmptyConversationRejected { get; init; }
+
+    /// <summary>
+    /// Every unfinished conversation hit a by-design source limit (no kernel paging anchor yet, or an
+    /// empty conversation QQ will not page). Checking the QQ connection or retrying cannot change it,
+    /// so it is reported as such rather than as a failure.
+    /// </summary>
+    public bool IsSourceLimitation => Phase == DesktopHistoryPhase.Failed &&
+        (ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor || EmptyConversationRejected);
+
+    public string DisplayText => (IsSourceLimitation
+        ? (ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor, EmptyConversationRejected) switch
+        {
+            (true, true) => "暂不能补查：当前内核尚无翻页起点，或 QQ 不提供本地尚无消息会话的记录；已保存记录保留",
+            (true, false) => "暂不能补查：当前内核尚无翻页起点，收到新消息后可再补查；已保存记录保留",
+            _ => "暂不能补查：QQ 不提供本地尚无消息的会话的最新记录；已保存记录保留"
+        }
+        : Phase switch
     {
         DesktopHistoryPhase.NotStarted => "尚未补查历史",
         DesktopHistoryPhase.Starting => "历史补查正在启动",
@@ -51,7 +69,7 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
         (FailedConversations > 0 ? $" · {FailedConversations} 个会话未完成" : string.Empty) +
         (RetainedUnavailableObservations > 0 ? $" · 保留历史原文 {RetainedUnavailableObservations} 次（本次来源内容不可用）" : string.Empty) +
         (ConflictedMessages > 0 ? $" · {ConflictedMessages} 条同 ID 内容冲突，已保留原文并继续其他页" : string.Empty) +
-        (ErrorCode is HistoryFailureCode.None or HistoryFailureCode.MessageIdentityConflict ? string.Empty : $" · 错误码：{ErrorCode}");
+        (IsSourceLimitation || ErrorCode is HistoryFailureCode.None or HistoryFailureCode.MessageIdentityConflict ? string.Empty : $" · 错误码：{ErrorCode}");
 }
 
 public static class HistoryFailureClassifier

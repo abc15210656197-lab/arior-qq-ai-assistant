@@ -364,11 +364,20 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                 _archive.RecordCoverage(conversation.Identity.ScopeKey, start, end, "napcat-conversation-backfill",
                     "逐页补查请求；只表示曾尝试，不保证来源保留完整历史。");
             PublishCatalog();
-            var finalError = readiness.Issues.FirstOrDefault()?.ErrorCode ??
+            // Source limits (no kernel anchor, QQ refusing an empty conversation) are not faults; a real
+            // failure in the same run still decides the reported code.
+            bool EmptyRejected(ArchiveSyncIssue issue) => issue.ErrorCode == HistoryFailureCode.SourceApiRejected &&
+                _archive.GetSelectedGroupRangeSummary([issue.ScopeKey]).FirstMessageUtc is null;
+            var limitation = readiness.Issues.Count > 0 &&
+                readiness.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor || EmptyRejected(issue));
+            var finalError = (limitation
+                    ? readiness.Issues.FirstOrDefault(issue => issue.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor)
+                    : readiness.Issues.FirstOrDefault(issue => issue.ErrorCode != HistoryFailureCode.SourceNoHistoryAnchor))?.ErrorCode ??
+                readiness.Issues.FirstOrDefault()?.ErrorCode ??
                 (result.Conflicts > 0 ? HistoryFailureCode.MessageIdentityConflict : HistoryFailureCode.None);
             history = new(result.Paused ? DesktopHistoryPhase.Paused : result.Failed != 0 ? DesktopHistoryPhase.Failed :
                 DesktopHistoryPhase.Completed, result.Pages, result.Stored, result.Failed, finalError, retainedUnavailable,
-                result.Conflicts);
+                result.Conflicts) { EmptyConversationRejected = limitation && readiness.Issues.Any(issue => issue.ErrorCode == HistoryFailureCode.SourceApiRejected) };
             PublishHistory(history);
             timeline.Complete(readiness);
             return readiness;

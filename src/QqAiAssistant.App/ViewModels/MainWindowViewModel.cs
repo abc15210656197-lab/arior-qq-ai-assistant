@@ -157,8 +157,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             else if (value.Phase == DesktopHistoryPhase.Failed)
             {
                 AddApplicationNotice(value.DisplayText);
-                _historyFailureNoticeText = HistoryFailureNotice(value);
-                SetWorkspaceNotice(_historyFailureNoticeText);
+                // A source limit is recorded, but "check QQ and retry" would be wrong advice.
+                if (!value.IsSourceLimitation)
+                {
+                    _historyFailureNoticeText = HistoryFailureNotice(value);
+                    SetWorkspaceNotice(_historyFailureNoticeText);
+                }
             }
         }
     }
