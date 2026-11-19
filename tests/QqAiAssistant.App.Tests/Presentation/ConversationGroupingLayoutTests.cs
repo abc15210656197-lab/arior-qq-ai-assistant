@@ -380,8 +380,14 @@ public sealed class ConversationGroupingLayoutTests
             Assert.InRange(bounds.Left, 0, host.ActualWidth);
             Assert.InRange(bounds.Right, bounds.Left + 1, host.ActualWidth);
         }
+        var slash = Assert.IsType<System.Windows.Shapes.Path>(ignore.Template.FindName("IgnoreEyeSlash", ignore));
+        Assert.Equal(Visibility.Collapsed, slash.Visibility);
+        Assert.DoesNotContain(Descendants(ignore).OfType<TextBlock>(), text => text.Text == "✓");
         ignore.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        host.UpdateLayout();
         Assert.True(group.Conversation.IsBulkSelectionIgnored);
+        Assert.Equal(Visibility.Visible, slash.Visibility);
+        Assert.DoesNotContain(Descendants(ignore).OfType<TextBlock>(), text => text.Text == "✓");
     });
 
     [Fact]

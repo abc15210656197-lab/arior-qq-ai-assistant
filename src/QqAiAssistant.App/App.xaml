@@ -370,6 +370,56 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- Slashed-eye toggle for ignoring a group chat, matching the sidebar and coverage board instead of a checkmark. -->
+    <Style x:Key="IgnoreCheckBox" TargetType="CheckBox">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}" />
+      <Setter Property="Foreground" Value="{StaticResource MutedInkBrush}" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="IgnorePill" CornerRadius="10" Padding="6,3" Background="Transparent"
+                    BorderBrush="Transparent" BorderThickness="1">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid Width="14" Height="14" VerticalAlignment="Center">
+                  <Path Data="M1,7 C4,2 10,2 13,7 C10,12 4,12 1,7 Z"
+                        Stroke="{TemplateBinding Foreground}" StrokeThickness="1.2" StrokeLineJoin="Round" />
+                  <Ellipse Width="3.5" Height="3.5"
+                           Stroke="{TemplateBinding Foreground}" StrokeThickness="1.2" />
+                  <Path x:Name="IgnoreEyeSlash" Data="M2,12 L12,2"
+                        Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed" />
+                </Grid>
+                <ContentPresenter Margin="5,0,0,0" VerticalAlignment="Center" />
+              </StackPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="IgnorePill" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                <Setter TargetName="IgnorePill" Property="BorderBrush" Value="#D6BDD3" />
+                <Setter TargetName="IgnoreEyeSlash" Property="Visibility" Value="Visible" />
+                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="IgnorePill" Property="Background" Value="#F3EEF3" />
+              </Trigger>
+              <MultiTrigger>
+                <MultiTrigger.Conditions>
+                  <Condition Property="IsChecked" Value="True" />
+                  <Condition Property="IsMouseOver" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter TargetName="IgnorePill" Property="Background" Value="#ECE0EB" />
+              </MultiTrigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.45" />
+                <Setter Property="Cursor" Value="Arrow" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="SliderTrackButton" TargetType="RepeatButton">
       <Setter Property="Focusable" Value="False" />
       <Setter Property="Height" Value="4" />

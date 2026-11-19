@@ -1649,7 +1649,8 @@
                               </ContextMenu>
                             </Border.ContextMenu>
                             <DockPanel>
-                              <CheckBox DockPanel.Dock="Right" Content="忽略" IsChecked="{Binding Conversation.IsBulkSelectionIgnored, Mode=TwoWay}"
+                              <CheckBox DockPanel.Dock="Right" Content="忽略" Style="{StaticResource IgnoreCheckBox}"
+                                        IsChecked="{Binding Conversation.IsBulkSelectionIgnored, Mode=TwoWay}"
                                         Visibility="{Binding Conversation.IsGroup, Converter={StaticResource BooleanVisibility}}"
                                         Margin="5,0,0,0" VerticalAlignment="Center" ToolTip="忽略后，此群不会被批量选中，也不参与自动整理与记忆总结。"
                                         AutomationProperties.Name="{Binding Conversation.NameAndRemark, StringFormat=忽略群聊 {0}}"/>
