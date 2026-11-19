@@ -17,9 +17,11 @@ public sealed class FullReadPlan
     internal FullReadPlan(ActiveQueryScopeManager scopeManager, Guid generation, string question,
         int messageCount, int textMessageCount, IReadOnlyList<FullReadBatch> batches,
         IReadOnlyDictionary<string, AiEvidence> sources, string notice,
-        IReadOnlyList<AiConversationTurn>? conversationTurns = null, int attachmentUnitCount = 0)
+        IReadOnlyList<AiConversationTurn>? conversationTurns = null, int attachmentUnitCount = 0, string background = "",
+        string? workspaceMemory = null, string? dynamicContextMemory = null)
     {
         _scopeManager = scopeManager;
+        Background = background;
         ScopeGeneration = generation;
         Question = question;
         MessageCount = messageCount;
@@ -29,10 +31,14 @@ public sealed class FullReadPlan
         Sources = sources;
         Notice = notice;
         ConversationTurns = conversationTurns ?? [];
+        WorkspaceMemory = workspaceMemory;
+        DynamicContextMemory = dynamicContextMemory;
     }
 
     public Guid ScopeGeneration { get; }
     public string Question { get; }
+    /// <summary>Locally generated question time, reading range, selection counts and calendar; empty in old plans.</summary>
+    public string Background { get; }
     public int MessageCount { get; }
     public int TextMessageCount { get; }
     public int AttachmentUnitCount { get; }
@@ -41,6 +47,8 @@ public sealed class FullReadPlan
     public IReadOnlyDictionary<string, AiEvidence> Sources { get; }
     public string Notice { get; }
     public IReadOnlyList<AiConversationTurn> ConversationTurns { get; }
+    internal string? WorkspaceMemory { get; }
+    internal string? DynamicContextMemory { get; }
     public void EnsureScopeStillActive() => _scopeManager.GetActive(ScopeGeneration);
 }
 
@@ -48,17 +56,22 @@ public sealed class FullReadPlan
 public sealed class FullReadPlanner
 {
     public const int InstructionReserveBytes = 16_000;
+    /// <summary>Whole-request byte budget for the approved 1M-window GPT models; Qwen uses QwenAiDefaults.InputByteBudget.</summary>
+    public const int DefaultInputByteBudget = 860_000;
     public const int MaximumFullReadMessages = 100_000;
     public const long MaximumFullReadTextBytes = 64L * 1024 * 1024;
     private readonly ActiveQueryScopeManager _scopeManager;
     private readonly IMessageQueryStore _store;
     private readonly string _recipient;
     private readonly bool _stableMaterialPacking;
+    private readonly TimeProvider _timeProvider;
     public const int StableMaterialFramingReserveBytes = 64 * 1024;
 
     public FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
-        int inputByteBudget = 760_000, string recipient = "OpenAI", bool stableMaterialPacking = false)
+        int inputByteBudget = DefaultInputByteBudget, string recipient = "OpenAI", bool stableMaterialPacking = false,
+        TimeProvider? timeProvider = null)
     {
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _scopeManager = scopeManager ?? throw new ArgumentNullException(nameof(scopeManager));
         _store = store ?? throw new ArgumentNullException(nameof(store));
         if (inputByteBudget <= InstructionReserveBytes || inputByteBudget > LocalAiRequestSizer.MaximumInputUtf8Bytes)
@@ -76,11 +89,23 @@ public sealed class FullReadPlanner
     internal Action<long, long>? ObserveWorkForTests { get; set; }
 
     public FullReadPlanner ForProvider(int inputByteBudget, string recipient, bool stableMaterialPacking = false) =>
-        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking);
+        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking, _timeProvider);
+
+    /// <summary>
+    /// The same planner packing to a smaller whole-request budget, for a client whose request carries
+    /// more than the generic sizer counts. Never raises the budget; never below what packing needs.
+    /// </summary>
+    internal FullReadPlanner WithInputByteBudget(int inputByteBudget)
+    {
+        var minimum = InstructionReserveBytes + 1 + (_stableMaterialPacking ? StableMaterialFramingReserveBytes + 1024 : 0);
+        var budget = Math.Max(minimum, inputByteBudget);
+        return budget >= InputByteBudget ? this :
+            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider) { ObserveWorkForTests = ObserveWorkForTests };
+    }
 
     public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null,
-        IReadOnlyList<AiEvidence>? attachmentEvidence = null)
+        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -133,6 +158,7 @@ public sealed class FullReadPlanner
             : new HashSet<string>(StringComparer.Ordinal);
         Check(generation, token);
         var unavailableCount = unique.Keys.Count(unavailableSourceIds.Contains);
+        var replyTargets = ScopedReplyEvidence.Resolve(unique, scope, _store, () => Check(generation, token));
         var sources = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
         var batches = new List<FullReadBatch>();
         var current = new List<AiEvidence>();
@@ -141,11 +167,13 @@ public sealed class FullReadPlanner
         long sizingOperations = 0;
         var textCount = 0;
         var trimmedQuestion = question.Trim();
+        var background = QuestionBackground.Build(_timeProvider.GetUtcNow(), scope, unique.Values);
         // Plan with the exact retained dialogue framing. A small evidence reserve
         // prevents optional history from consuming the entire original-text budget.
         var contextRequest = LocalAiRequestSizer.FitConversationTurns(
-            new AiRequest(LocalAiDefaults.PreferredModelId, trimmedQuestion, [])
-                { ConversationTurns = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns) },
+            new AiRequest(LocalAiDefaults.PreferredModelId, background + trimmedQuestion, [])
+                { ConversationTurns = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns), WorkspaceMemory = workspaceMemory,
+                    DynamicContextMemory = dynamicContextMemory },
             Math.Max(0, InputByteBudget - InstructionReserveBytes - 1024));
         var retainedContext = contextRequest.ConversationTurns;
         var emptySize = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(
@@ -155,9 +183,9 @@ public sealed class FullReadPlanner
         // actual larger framing still wins rather than dropping any evidence.
         if (_stableMaterialPacking) emptySize = Math.Max(emptySize, StableMaterialFramingReserveBytes);
         var currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
-        var packing = new CompactEvidenceTransport.PackingSizer();
-        foreach (var message in unique.Values.OrderBy(value => value.ServerTimestampUtc)
-                     .ThenBy(value => value.MessageId, StringComparer.Ordinal))
+        var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(dynamicContextMemory);
+        var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
+        foreach (var message in ReadingOrder(unique.Values))
         {
             Check(generation, token);
             var text = message.VisibleText;
@@ -168,7 +196,8 @@ public sealed class FullReadPlanner
             if (unavailableSourceIds.Contains(message.MessageId))
                 citation = citation[..^(message.MessageId.Length + 1)] +
                     "【历史留存；曾遇来源内容缺失或冲突，当前内容不确定】 | " + message.MessageId + "]";
-            var original = new AiEvidence(message.MessageId, text, citation, AiSourceMetadataFactory.Create(message));
+            var original = new AiEvidence(message.MessageId, text, citation, AiSourceMetadataFactory.Create(message))
+            { ReplyToMessageIds = replyTargets.GetValueOrDefault(message.MessageId) ?? [] };
             sources.Add(message.MessageId, original);
             AddOriginal(original);
         }
@@ -193,7 +222,7 @@ public sealed class FullReadPlanner
             "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
         return new FullReadPlan(_scopeManager, generation, trimmedQuestion, unique.Count, textCount,
             batches.AsReadOnly(), new ReadOnlyDictionary<string, AiEvidence>(sources), notice, retainedContext,
-            attachments.Length);
+            attachments.Length, background, workspaceMemory, dynamicContextMemory);
 
         void AddOriginal(AiEvidence original)
         {
@@ -265,9 +294,19 @@ public sealed class FullReadPlanner
             current = [];
             currentIds.Clear();
             currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
-            packing = new CompactEvidenceTransport.PackingSizer();
+            packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         }
     }
+
+    /// <summary>
+    /// Each conversation in time order, conversations one after another: a chat reads as a whole (replies
+    /// and corrections stay next to what they answer), the material groups into long conversation/date
+    /// runs, and a split falls between conversations rather than through them.
+    /// </summary>
+    internal static IOrderedEnumerable<CanonicalMessage> ReadingOrder(IEnumerable<CanonicalMessage> messages) =>
+        messages.OrderBy(message => message.GroupId, StringComparer.Ordinal)
+            .ThenBy(message => message.ServerTimestampUtc)
+            .ThenBy(message => message.MessageId, StringComparer.Ordinal);
 
     internal static AiEvidence[] CaptureAttachmentEvidence(IReadOnlyList<AiEvidence>? evidence)
     {

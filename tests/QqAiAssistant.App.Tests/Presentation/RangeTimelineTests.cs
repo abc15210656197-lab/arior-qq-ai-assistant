@@ -68,6 +68,85 @@ public sealed class RangeTimelineTests
     });
 
     [Fact]
+    public void Following_now_stays_at_the_right_edge_after_redraw_and_resize_without_changing_the_captured_range() => InSta(() =>
+    {
+        var clock = new Clock(Start.AddDays(2).AddSeconds(23));
+        var range = new TimeRangeViewModel(Start.AddDays(-30), Start.AddDays(30), Start,
+            clock.Now, TimeZoneInfo.Utc, clock, allowSampleFallback: false) { FollowNow = true };
+        var timeline = new RangeTimeline { DataContext = range };
+        Layout(timeline);
+        AssertEndPinned(timeline, range);
+        var capturedEnd = range.EndUtcExclusive;
+        var changes = 0;
+        range.RangeChanged += (_, _) => changes++;
+
+        clock.Now = clock.Now.AddHours(12);
+        timeline.SegmentsSource = new[] { new CoverageTimelineSegment(Start, capturedEnd, CoverageTimelineState.Archived, []) };
+        Layout(timeline, 1200);
+        AssertEndPinned(timeline, range);
+        Assert.Equal(capturedEnd, range.EndUtcExclusive);
+        Assert.Equal(0, changes);
+
+        range.RefreshFollowingNow();
+        Layout(timeline, 1200);
+        Assert.Equal(clock.Now, range.EndUtcExclusive);
+        Assert.Equal(1, changes);
+        AssertEndPinned(timeline, range);
+    });
+
+    [Fact]
+    public void A_manual_historical_end_keeps_its_time_position_instead_of_being_pinned() => InSta(() =>
+    {
+        var clock = new Clock(Start.AddDays(2));
+        var range = new TimeRangeViewModel(Start.AddDays(-30), Start.AddDays(30), Start,
+            clock.Now, TimeZoneInfo.Utc, clock, allowSampleFallback: false) { FollowNow = true };
+        range.EndLocalExclusive = Start.AddDays(1);
+        var timeline = new RangeTimeline { DataContext = range };
+        Layout(timeline);
+        var previousPosition = timeline.OverviewX(range.EndUtcExclusive);
+        Assert.False(range.FollowNow);
+        Assert.True(previousPosition < timeline.ActualWidth - RangeTimeline.Gutter);
+
+        clock.Now = clock.Now.AddHours(12);
+        timeline.SegmentsSource = Array.Empty<CoverageTimelineSegment>();
+        Layout(timeline);
+        Assert.Equal(Start.AddDays(1), range.EndUtcExclusive);
+        Assert.True(timeline.OverviewX(range.EndUtcExclusive) < previousPosition);
+        var endHandle = Descendants(timeline).OfType<Thumb>().Single(handle =>
+            AutomationProperties.GetAutomationId(handle) == "OverviewEnd");
+        Assert.Equal(timeline.OverviewX(range.EndUtcExclusive), endHandle.Margin.Left + endHandle.Width / 2, 6);
+    });
+
+    [Fact]
+    public void Dragging_the_start_preserves_the_pinned_now_end_but_dragging_the_end_left_selects_history() => InSta(() =>
+    {
+        var clock = new Clock(Start.AddDays(2));
+        var range = new TimeRangeViewModel(Start.AddDays(-30), Start.AddDays(30), Start,
+            clock.Now, TimeZoneInfo.Utc, clock, allowSampleFallback: false) { FollowNow = true };
+        var capturedEnd = range.EndUtcExclusive;
+        var timeline = new RangeTimeline { DataContext = range };
+        Layout(timeline);
+        clock.Now = clock.Now.AddHours(2);
+
+        timeline.BeginInteraction(false, false);
+        timeline.MoveInteraction(RangeTimeline.Gutter + (900 - RangeTimeline.Gutter * 2) * .8);
+        Assert.True(range.FollowNow);
+        AssertEndPinned(timeline, range);
+        timeline.EndInteraction();
+        Assert.True(range.StartUtcInclusive > Start);
+        Assert.True(range.FollowNow);
+        Assert.Equal(capturedEnd, range.EndUtcExclusive);
+        AssertEndPinned(timeline, range);
+
+        timeline.BeginInteraction(false, true);
+        timeline.MoveInteraction(RangeTimeline.Gutter + (900 - RangeTimeline.Gutter * 2) * .9);
+        timeline.EndInteraction();
+        Assert.False(range.FollowNow);
+        Assert.True(range.EndUtcExclusive < capturedEnd);
+        Assert.True(timeline.OverviewX(range.EndUtcExclusive) < timeline.ActualWidth - RangeTimeline.Gutter);
+    });
+
+    [Fact]
     public void Native_handles_and_segment_buttons_preserve_accessible_clicks_and_fixed_height() => InSta(() =>
     {
         var range = Range();
@@ -132,8 +211,23 @@ public sealed class RangeTimelineTests
     }
 
     private static TimeRangeViewModel Range() => new(Start.AddDays(-30), Start.AddDays(30), Start, Start.AddDays(2), TimeZoneInfo.Utc);
-    private static void Layout(FrameworkElement element)
-    { element.Measure(new Size(900, 132)); element.Arrange(new Rect(0, 0, 900, 132)); element.UpdateLayout(); }
+    private static void Layout(FrameworkElement element, double width = 900)
+    { element.Measure(new Size(width, 132)); element.Arrange(new Rect(0, 0, width, 132)); element.UpdateLayout(); }
+    private static void AssertEndPinned(RangeTimeline timeline, TimeRangeViewModel range)
+    {
+        var rightEdge = timeline.ActualWidth - RangeTimeline.Gutter;
+        var endHandle = Descendants(timeline).OfType<Thumb>().Single(handle =>
+            AutomationProperties.GetAutomationId(handle) == "OverviewEnd");
+        Assert.Equal(rightEdge, endHandle.Margin.Left + endHandle.Width / 2, 6);
+        Assert.Equal(rightEdge, timeline.OverviewX(range.EndUtcExclusive), 6);
+        Assert.Equal(rightEdge, timeline.ConnectionGeometry[1].Overview.X, 6);
+        Assert.Equal(rightEdge, timeline.ConnectionGeometry[1].Detail.X, 6);
+    }
+    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
     private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
     {
         yield return root;

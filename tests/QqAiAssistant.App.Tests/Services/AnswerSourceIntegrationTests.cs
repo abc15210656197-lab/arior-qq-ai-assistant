@@ -1,5 +1,7 @@
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
@@ -28,11 +30,11 @@ public sealed class AnswerSourceIntegrationTests
         Assert.Equal(message.ServerTimestampUtc, metadata.ServerTimestampUtc);
         Assert.Collection(metadata.Resources,
             file => Assert.Equal(new AiSourceResource("开学安排（修订版）.pdf",
-                "https://files.example.test/schedule.pdf", "群文件"), file),
+                "https://files.example.test/schedule.pdf", "群文件", 1), file),
             link => Assert.Equal(new AiSourceResource("学校通知",
                 "https://campus.example.test/notice", "网页"), link),
             image => Assert.Equal(new AiSourceResource("[图片]",
-                "https://images.example.test/notice.jpg", "图片"), image));
+                "https://images.example.test/notice.jpg", "图片", 3), image));
     }
 
     [Theory]
@@ -61,7 +63,22 @@ public sealed class AnswerSourceIntegrationTests
         var metadata = AiSourceMetadataFactory.Create(Message("missing-url",
             new MessageElement(0, kind, text, new Dictionary<string, string> { ["file_id"] = "synthetic-id" })));
 
-        Assert.Equal(new AiSourceResource(expectedTitle, null, expectedKind), Assert.Single(metadata.Resources));
+        Assert.Equal(new AiSourceResource(expectedTitle, null, expectedKind, kind == MessageElementKind.Link ? null : 0), Assert.Single(metadata.Resources));
+    }
+
+    [Fact]
+    public void AnswerAttachmentMatchesAnExactPositionAndRejectsAmbiguousLegacyTitles()
+    {
+        var first = Element(0, MessageElementKind.File, "[文件 讲义.pdf]", "https://files.example.test/first");
+        var second = Element(1, MessageElementKind.File, "[文件 讲义.pdf]", "https://files.example.test/second");
+        var source = Message("repeated-filename", first, second);
+        var attachment = new PresentationAttachment(source.MessageId, 1, "讲义.pdf", false);
+
+        Assert.Same(second, LiveDesktopSession.MatchAnswerAttachment(source, attachment));
+        Assert.Null(LiveDesktopSession.MatchAnswerAttachment(source, attachment with { ElementPosition = null }));
+        Assert.Null(LiveDesktopSession.MatchAnswerAttachment(source, attachment with { MessageId = "other-message" }));
+        Assert.Null(LiveDesktopSession.MatchAnswerAttachment(source, attachment with { IsImage = true }));
+        Assert.Null(LiveDesktopSession.MatchAnswerAttachment(source, attachment with { Title = "另一份讲义.pdf" }));
     }
 
     [Fact]
@@ -87,15 +104,18 @@ public sealed class AnswerSourceIntegrationTests
             new MessageElement(0, MessageElementKind.Text, "活动时间以网页为准。"),
             Element(1, MessageElementKind.Link, "活动通知", "https://campus.example.test/event"));
         var fixture = Create([first, unreferenced, second]);
-        var client = new SyntheticClient(_ => Completed(
-            $"先看网页{Cite(second.MessageId)}，再看文件{Cite(first.MessageId)}。重复核对{Cite(second.MessageId)}"));
+        var client = new SyntheticClient(_ => Findings(
+            Finding("先看活动网页。", second.MessageId, "活动时间以网页为准。"),
+            Finding("再看课程文件。", first.MessageId, "请查看通知。"),
+            Finding("重复核对活动网页。", second.MessageId, "活动时间以网页为准。")));
 
         var result = await new FullReadAiService(client, fixture.Planner)
             .AnswerAsync(fixture.Generation, Model, "总结通知");
 
-        Assert.Equal(3, Assert.Single(client.Requests).Evidence.Count);
+        Assert.Equal(3, Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence.Count);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(3, result.ProcessedMessages);
-        Assert.Equal(1, result.RequestCount);
+        Assert.Equal(2, result.RequestCount);
         Assert.Equal(new[] { second.MessageId, first.MessageId },
             result.SourceEvidence.Select(source => source.MessageId));
         Assert.DoesNotContain(result.SourceEvidence, source => source.MessageId == unreferenced.MessageId);
@@ -108,19 +128,21 @@ public sealed class AnswerSourceIntegrationTests
     public async Task FullServiceNoFindingsResultHasNoSourcesEvenThoughOriginalsWereRead()
     {
         var fixture = Create([Message("not-relevant", new MessageElement(0, MessageElementKind.Text, "合成闲聊"))]);
-        var client = new SyntheticClient(_ => Completed("【本段无相关发现】"));
+        var client = new SyntheticClient(_ => Findings());
 
         var result = await new FullReadAiService(client, fixture.Planner)
             .AnswerAsync(fixture.Generation, Model, "通知是什么？");
 
-        Assert.Single(client.Requests);
+        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(2, result.RequestCount);
         Assert.Equal(1, result.ProcessedMessages);
         Assert.Empty(result.SourceEvidence);
         Assert.Empty(result.Citations);
     }
 
     [Fact]
-    public async Task MergedAnswerSourcesExcludeReferencesDroppedByTheFinalSummary()
+    public async Task ArrangementCannotDropCitedSourcesOrTheirLocalMetadata()
     {
         var messages = Enumerable.Range(0, 15).Select(index => Message($"merge-{index}",
             new MessageElement(0, MessageElementKind.Text, new string('a', 1800)),
@@ -129,22 +151,41 @@ public sealed class AnswerSourceIntegrationTests
         var proposal = manager.Propose(new QueryScope(["group-a"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
         var planner = new FullReadPlanner(manager, new SyntheticStore(messages), 26_000);
-        var client = new SyntheticClient(request => Completed(request.EvidenceKind == AiEvidenceKind.Original
-            ? string.Concat(request.Evidence.Select(source => Cite(source.MessageId)))
-            : $"最终保留一项{Cite(request.SourceMessageIds![0])}"));
+        var client = new SyntheticClient(request =>
+        {
+            if (FullReadReviewTestReply.IsExtraction(request))
+                return Findings(request.Evidence.Select(source =>
+                    Finding("合成通知", source.MessageId, new string('a', 32))).ToArray());
+
+            Assert.Equal(FullReadResponseKind.Arrangement, request.FullReadResponse);
+            Assert.Empty(request.SourceMessageIds!);
+            using var firstFinding = JsonDocument.Parse(request.Evidence[0].Text);
+            return Completed(JsonSerializer.Serialize(new
+            {
+                sections = new[] { new
+                {
+                    title = "只编排第一项",
+                    finding_ids = new[] { firstFinding.RootElement.GetProperty("finding_id").GetString()! }
+                } }
+            }));
+        });
 
         var result = await new FullReadAiService(client, planner)
             .AnswerAsync(active.Generation, Model, "总结通知");
 
-        Assert.True(client.Requests.Count(request => request.EvidenceKind == AiEvidenceKind.Original) > 1);
-        var finalRequest = client.Requests[^1];
-        Assert.Equal(AiEvidenceKind.DerivedSummary, finalRequest.EvidenceKind);
-        var source = Assert.Single(result.SourceEvidence);
-        Assert.Equal(finalRequest.SourceMessageIds![0], source.MessageId);
-        var original = Assert.Single(messages, message => message.MessageId == source.MessageId);
-        var resource = Assert.Single(Assert.IsType<AiSourceMetadata>(source.Metadata).Resources);
-        Assert.Equal(original.Elements[1].Text, resource.Title);
-        Assert.Equal(original.Elements[1].Attributes["url"], resource.Url);
+        var extractionCount = client.Requests.Count(FullReadReviewTestReply.IsExtraction);
+        Assert.True(extractionCount > 1);
+        Assert.Equal(extractionCount, client.Requests.Count(request => request.IsEvidenceReview));
+        Assert.Contains(client.Requests, request => request.FullReadResponse == FullReadResponseKind.Arrangement);
+        Assert.Equal(messages.Select(message => message.MessageId).Order(),
+            result.SourceEvidence.Select(source => source.MessageId).Order());
+        Assert.Equal(messages.Length, result.FindingCount);
+        Assert.Equal(result.FindingCount, result.PresentedFindingCount);
+        foreach (var source in result.SourceEvidence)
+        {
+            var original = Assert.Single(messages, message => message.MessageId == source.MessageId);
+            AssertSource(source, original, original.Elements[1].Text!, original.Elements[1].Attributes["url"], "网页");
+        }
         Assert.Equal(messages.Length, result.ProcessedMessages);
     }
 
@@ -203,7 +244,7 @@ public sealed class AnswerSourceIntegrationTests
         Assert.Equal(message.GroupDisplayName, metadata.GroupDisplayName);
         Assert.Equal(message.SenderDisplayName, metadata.SenderDisplayName);
         Assert.Equal(message.ServerTimestampUtc, metadata.ServerTimestampUtc);
-        Assert.Equal(new AiSourceResource(title, url, kind), Assert.Single(metadata.Resources));
+        Assert.Equal(new AiSourceResource(title, url, kind, kind == "群文件" ? 1 : null), Assert.Single(metadata.Resources));
     }
 
     private static MessageElement Element(int position, MessageElementKind kind, string text, string url) =>
@@ -213,7 +254,19 @@ public sealed class AnswerSourceIntegrationTests
         new(MessageIdentity.CreateStableNative("group-a", id), "group-a", "合成课程群", "synthetic-student",
             "合成同学", Start.AddMinutes(1), Start.AddMinutes(1), Start.AddMinutes(1), elements);
 
-    private static string Cite(string id) => $"[message_id:{id}]";
+    private static FullReadFinding Finding(string text, string messageId, string quote) =>
+        new("fixture", text, [new FullReadFindingSource(messageId, quote)]);
+
+    private static AiCompletion Findings(params FullReadFinding[] findings) => Completed(JsonSerializer.Serialize(new
+    {
+        findings = findings.Select(finding => new
+        {
+            text = finding.Text,
+            sources = finding.Sources.Select(source => new { message_id = source.MessageId, quote = source.Quote })
+        }),
+        sections = Array.Empty<object>()
+    }));
+
     private static AiCompletion Completed(string answer) => new(answer, AiCompletionStatus.Completed, "stop");
 
     private static (FullReadPlanner Planner, Guid Generation) Create(IReadOnlyList<CanonicalMessage> messages)
@@ -241,6 +294,7 @@ public sealed class AnswerSourceIntegrationTests
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
+            if (request.IsEvidenceReview) return Task.FromResult(FullReadReviewTestReply.NoChanges(request));
             return Task.FromResult(complete(request));
         }
     }

@@ -25,6 +25,33 @@ public sealed class TimelineComposerPresentationTests
     private static readonly DateTimeOffset Start = new(2026, 10, 25, 0, 0, 0, TimeSpan.Zero);
     private const string Draft = "保留这份中文草稿\n第二行 😀，尚未发送。";
 
+    [Theory]
+    [InlineData("SidebarSearchInput", "搜索会话")]
+    [InlineData("QuestionInput", "{Binding AiQuestionHint}")]
+    [InlineData("FileLibrarySearchBox", "搜索文件名、格式或来源")]
+    public void InputHintIsVisibleOnlyWhenItsEditorIsEmptyAndUnfocused(string inputName, string hintText)
+    {
+        var input = NamedMarkup(ReadLayout(), inputName);
+        var hint = Assert.Single(input.Parent!.Elements(Ui + "TextBlock"), text => (string?)text.Attribute("Text") == hintText);
+        Assert.Null(hint.Attribute("Visibility"));
+        var style = Assert.Single(hint.Descendants(Ui + "Style"));
+        Assert.Contains(style.Elements(Ui + "Setter"), setter =>
+            (string?)setter.Attribute("Property") == "Visibility" && (string?)setter.Attribute("Value") == "Collapsed");
+        var trigger = Assert.Single(style.Element(Ui + "Style.Triggers")!.Elements());
+        Assert.Equal(Ui + "MultiDataTrigger", trigger.Name);
+        Assert.Contains(trigger.Elements(Ui + "Setter"), setter =>
+            (string?)setter.Attribute("Property") == "Visibility" && (string?)setter.Attribute("Value") == "Visible");
+        var conditions = trigger.Descendants(Ui + "Condition").ToArray();
+        Assert.Equal(2, conditions.Length);
+        Assert.Contains(conditions, condition =>
+            (string?)condition.Attribute("Binding") == $"{{Binding Text, ElementName={inputName}}}" &&
+            (string?)condition.Attribute("Value") == "");
+        Assert.Contains(conditions, condition =>
+            (string?)condition.Attribute("Binding") == $"{{Binding IsKeyboardFocusWithin, ElementName={inputName}}}" &&
+            (string?)condition.Attribute("Value") == "False");
+        Assert.Equal("False", (string?)hint.Attribute("IsHitTestVisible"));
+    }
+
     [Fact]
     public void LayoutKeepsOneMountedTimelineAndHidesRatherThanRemovesTheBoundEditor()
     {
@@ -228,12 +255,20 @@ public sealed class TimelineComposerPresentationTests
         Assert.Contains(plus.Descendants(Ui + "Button"), button => (string?)button.Attribute("Command") == "{Binding OpenFileLibraryCommand}");
         Assert.Contains(plus.Descendants(Ui + "CheckBox"), checkbox =>
             (string?)checkbox.Attribute("IsChecked") == "{Binding SyncBeforeAsk, Mode=TwoWay}");
-        Assert.Contains(plus.Descendants(Ui + "CheckBox"), checkbox =>
-            (string?)checkbox.Attribute("IsChecked") == "{Binding IncludeScopedImages, Mode=TwoWay}" &&
-            (string?)checkbox.Attribute("Content") == "关联所选会话的图片");
-        Assert.Contains(plus.Descendants(Ui + "CheckBox"), checkbox =>
-            (string?)checkbox.Attribute("IsChecked") == "{Binding IncludeScopedFiles, Mode=TwoWay}" &&
-            (string?)checkbox.Attribute("Content") == "关联所选会话的文件");
+        var web = NamedMarkup(plus, "ComposerPublicWebOption");
+        Assert.Equal("{Binding PublicWebEnabled, Mode=TwoWay}", (string?)web.Attribute("IsChecked"));
+        Assert.Single(editor.Descendants(), element =>
+            (string?)element.Attribute("IsChecked") == "{Binding PublicWebEnabled, Mode=TwoWay}");
+        // Images and files are no longer one switch for the whole question: each conversation and each category
+        // in the sidebar has its own icon (11-15).
+        Assert.DoesNotContain(plus.Descendants(Ui + "CheckBox"), checkbox =>
+            ((string?)checkbox.Attribute("Content"))?.Contains("关联", StringComparison.Ordinal) == true);
+        var sidebar = NamedMarkup(ReadLayout(), "GroupedConversationList");
+        Assert.Contains(sidebar.Descendants(Ui + "Button"), button =>
+            (string?)button.Attribute("Command") == "{Binding CycleMediaModeCommand}" &&
+            (string?)button.Attribute("Style") == "{StaticResource SidebarMediaToggle}");
+        Assert.Contains(sidebar.Descendants(Ui + "Button"), button =>
+            (string?)button.Attribute("Command") == "{Binding ToggleMediaAssociationCommand}");
         var models = NamedMarkup(editor, "ComposerModelPopup");
         Assert.Empty(models.Descendants(Ui + "ComboBox"));
         Assert.Equal("{Binding ComposerProviderChoices}", (string?)NamedMarkup(models, "ComposerProviderChoices").Attribute("ItemsSource"));
@@ -250,6 +285,34 @@ public sealed class TimelineComposerPresentationTests
         Assert.Equal("32", (string?)NamedMarkup(editor, "ComposerActionSlot").Attribute("Height"));
         Assert.Equal("32", (string?)NamedMarkup(editor, "ComposerActionSlot").Attribute("Width"));
     }
+
+    [Fact]
+    public void QuickPromptsShowTheirExactCaptionsAndAreDisabledWithoutAnArchiveQuestionScope() => InSta(() =>
+    {
+        using var fixture = CreateComposer(520);
+        var (root, vm, _, _, editor, input, _) = fixture;
+        var summary = Named<Button>(root, "ComposerSummaryPrompt");
+        var unusual = Named<Button>(root, "ComposerUnusualPrompt");
+        var options = Named<Popup>(root, "ComposerPlusPopup");
+        var web = Assert.Single(Descendants(options.Child).OfType<CheckBox>(), item => item.Name == "ComposerPublicWebOption");
+        Assert.Null(input.FocusVisualStyle);
+        Assert.True(BoundsIn(summary, editor).Right <= BoundsIn(unusual, editor).Left);
+        Assert.True(BoundsIn(unusual, editor).Right <= BoundsIn(Named<ContentControl>(root, "ComposerContextRing"), editor).Left);
+
+        Assert.Equal("总结内容", summary.Content);
+        Assert.Equal("最近有什么猎奇消息", unusual.Content);
+        Assert.Same(vm.SendSummaryQuestionCommand, summary.Command);
+        Assert.Same(vm.SendUnusualQuestionCommand, unusual.Command);
+        Assert.False(summary.IsEnabled);
+        Assert.False(unusual.IsEnabled);
+        Assert.Empty(vm.ChatTurns);
+        web.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        Assert.True(vm.PublicWebEnabled);
+        Assert.False(summary.IsEnabled);
+        web.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        Assert.False(vm.PublicWebEnabled);
+        Assert.False(summary.IsEnabled);
+    });
 
     [Theory]
     [InlineData(false)]
@@ -287,13 +350,20 @@ public sealed class TimelineComposerPresentationTests
         var document = ReadLayout();
         var markup = new XElement(NamedMarkup(document, "TimelineComposer"));
         markup.SetAttributeValue(XNamespace.Xmlns + "x", Xaml);
+        WpfFixtureMarkup.LinkApplicationControls(markup);
         // Use the production composer and its triggers. Only event hookups that
         // require the real Window are replaced; no Window is created or shown.
         NamedMarkup(markup, "TimelineHost").Attribute("Loaded")!.Remove();
         NamedMarkup(markup, "ComposerContextRing").Attribute("Loaded")!.Remove();
         NamedMarkup(markup, "QuestionInput").Attribute("PreviewKeyDown")!.Remove();
         foreach (var button in markup.Descendants(Ui + "Button")) button.Attribute("Click")?.Remove();
-        foreach (var popup in markup.Descendants(Ui + "Popup")) popup.Attribute("Opened")?.Remove();
+        // The model picker pages refresh through MainWindow handlers; the loose XAML has no such code-behind.
+        foreach (var handler in markup.Descendants().Attributes("IsVisibleChanged").ToArray()) handler.Remove();
+        foreach (var popup in markup.Descendants(Ui + "Popup"))
+        {
+            popup.Attribute("Loaded")?.Remove();
+            popup.Attribute("Opened")?.Remove();
+        }
         var application = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "App.styles.xaml"));
         var resources = new XElement(Ui + "ResourceDictionary",
             application.Root!.Element(Ui + "Application.Resources")!.Elements().Select(element => new XElement(element)),

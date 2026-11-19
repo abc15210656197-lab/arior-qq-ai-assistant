@@ -14,7 +14,7 @@ public static class ReasoningEffortPolicy
     });
     private static readonly ReadOnlyCollection<AiReasoningOption> CodexDefault = Array.AsReadOnly(new[]
     {
-        new AiReasoningOption(LocalAiDefaults.ReasoningEffort, "低")
+        new AiReasoningOption("low", "低")
     });
     private static readonly ReadOnlyCollection<AiReasoningOption> CodexWithNone = Array.AsReadOnly(
         new[] { new AiReasoningOption("none", "关闭思考") }.Concat(CodexKnown).ToArray());
@@ -22,6 +22,8 @@ public static class ReasoningEffortPolicy
     {
         new AiReasoningOption("none", "关闭思考"), new("low", "低"), new("medium", "中"), new("xhigh", "超高")
     });
+    // A model of another API service: its reasoning settings are unknown, so no reasoning field is sent.
+    private static readonly ReadOnlyCollection<AiReasoningOption> ApiDefault = Array.AsReadOnly(new[] { new AiReasoningOption("none", "默认") });
 
     // Official model pages, verified 2026-10-26:
     // https://developers.openai.com/api/docs/models/gpt-6.1-sol
@@ -30,20 +32,25 @@ public static class ReasoningEffortPolicy
     public static IReadOnlyList<AiReasoningOption> GetOptions(bool isQwen, string? model)
     {
         if (string.IsNullOrWhiteSpace(model)) return [];
-        if (isQwen) return QwenAiDefaults.IsApprovedModel(model) ? QwenKnown : [];
+        if (isQwen) return QwenAiDefaults.IsApprovedModel(model) ? QwenKnown : QwenAiDefaults.IsWorkspaceModel(model) ? ApiDefault : [];
         if (IsVerifiedCodexModel(model, "gpt-6-sol") || IsVerifiedCodexModel(model, "gpt-6-luna") ||
             IsVerifiedCodexModel(model, "gpt-5.6-sol") || model == "gpt-5.6") return CodexWithNone;
-        return IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra")
+        return IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra") ||
+            IsVerifiedCodexModel(model, LocalAiDefaults.PreferredModelId)
             ? CodexKnown : CodexDefault;
     }
 
     public static string Resolve(bool isQwen, string model, string? effort)
     {
-        var selected = effort ?? (isQwen ? "none" : LocalAiDefaults.ReasoningEffort);
+        var selected = effort ?? DefaultEffort(isQwen, model);
         if (!GetOptions(isQwen, model).Any(option => option.Value == selected))
             throw new ArgumentException("This reasoning option is not supported for the selected model.", nameof(effort));
         return selected;
     }
+
+    public static string DefaultEffort(bool isQwen, string? model) =>
+        isQwen && !(QwenAiDefaults.IsApprovedModel(model) && model is QwenAiDefaults.FlashModelId) ? "none" :
+        model == LocalAiDefaults.PreferredModelId ? LocalAiDefaults.ReasoningEffort : "low";
 
     internal static bool IsCapturedValue(string? value) => value is null or "none" or "low" or "medium" or "high" or "xhigh" or "max";
 

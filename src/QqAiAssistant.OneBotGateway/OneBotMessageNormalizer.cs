@@ -315,6 +315,12 @@ public static class OneBotMessageNormalizer
                 attributes["url"] = url;
                 text = (JsonFields.OptionalText(data, "title") ?? "链接") + " " + url;
                 break;
+            case "json" when ReadSharedWebCard(data) is { } card:
+                kind = MessageElementKind.Link;
+                attributes["segment_type"] = type;
+                attributes["url"] = card.Url;
+                text = card.Title is { } title ? $"{title} {card.Url}" : card.Url;
+                break;
             case "forward":
                 kind = MessageElementKind.Unknown;
                 AddAttribute(attributes, "forward_id", JsonFields.OptionalText(data, "id"));
@@ -329,6 +335,69 @@ public static class OneBotMessageNormalizer
         }
         foreach (var (name, value) in attributes) ValidateAttribute(name, value);
         AppendElement(kind, text, attributes, sourceSegmentIndex, budget, result);
+    }
+
+    private static (string Url, string? Title)? ReadSharedWebCard(JsonElement data)
+    {
+        if (CardField(data, "data") is not { } payload) return null;
+        if (payload.ValueKind == JsonValueKind.Object) return Read(payload);
+        if (payload.ValueKind != JsonValueKind.String || payload.GetString() is not { Length: > 0 and <= 32 * 1024 } json)
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 24 });
+            return Read(document.RootElement);
+        }
+        catch (JsonException)
+        {
+            // Unknown or malformed cards remain placeholders without dropping their message.
+            return null;
+        }
+
+        static (string Url, string? Title)? Read(JsonElement root)
+        {
+            if (CardField(root, "meta") is not { } meta) return null;
+            var detail = CardText(root, "app", 64) switch
+            {
+                "com.tencent.structmsg" => CardField(meta, "news") ?? CardField(meta, "detail"),
+                "com.tencent.tuwen.lua" when CardText(root, "view", 64) == "news" => CardField(meta, "news"),
+                "com.tencent.miniapp_01" => CardField(meta, "detail_1"),
+                _ => null
+            };
+            if (detail is not { } item) return null;
+
+            // Prefer the web address over an app launch link. Thumbnail, avatar and arbitrary
+            // nested URLs are not the content the sender shared.
+            foreach (var key in new[] { "qqdocurl", "webUrl", "jumpUrl", "url" })
+            {
+                var url = CardText(item, key, 2048);
+                if (url is null || url.Any(char.IsWhiteSpace) ||
+                    !Uri.TryCreate(url, UriKind.Absolute, out var parsed) || !parsed.IsWellFormedOriginalString() ||
+                    parsed.Scheme is not ("http" or "https") || parsed.UserInfo.Length != 0 || parsed.IsLoopback)
+                    continue;
+                return (url, CardText(item, "title", 300));
+            }
+            return null;
+        }
+
+        static string? CardText(JsonElement item, string key, int maximumLength) =>
+            CardField(item, key) is { ValueKind: JsonValueKind.String } field &&
+            field.GetString() is { Length: > 0 } text && text.Length <= maximumLength &&
+            !text.Any(char.IsControl) && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+
+        static JsonElement? CardField(JsonElement item, string key)
+        {
+            if (item.ValueKind != JsonValueKind.Object) return null;
+            JsonElement? match = null;
+            foreach (var property in item.EnumerateObject())
+            {
+                if (!property.NameEquals(key)) continue;
+                if (match is not null) return null;
+                match = property.Value;
+            }
+            return match;
+        }
     }
 
     private static void ParseCqString(

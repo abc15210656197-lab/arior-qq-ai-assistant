@@ -9,7 +9,7 @@ public sealed partial class LiveDesktopSession
         _archive, _runtime, (Attachments.FileLibraryService)FileLibrary, OriginalStore,
         new ProtectedArtifactStore(_runtime, ProtectedArtifactArea.HarnessCheckpoints), () =>
         {
-            ScopeManager.Revoke();
+            RevokeAllChatScopes();
             PublishCatalog();
         }, AcquireStorageMaintenance);
 
@@ -17,7 +17,12 @@ public sealed partial class LiveDesktopSession
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_operation.Wait(0)) throw new ArchiveStoragePlanException("正在连接或补查消息，请结束或暂停后再清理。", "busy");
-        return new StorageOperationLease(_operation);
+        try
+        {
+            RevokeAllChatScopes();
+            return new StorageOperationLease(_operation);
+        }
+        catch { _operation.Release(); throw; }
     }
     private sealed class StorageOperationLease(SemaphoreSlim gate) : IDisposable
     {

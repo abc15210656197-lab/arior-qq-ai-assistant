@@ -9,9 +9,13 @@ public sealed partial class MainWindowViewModel
     private readonly ObservableCollection<ConversationCategoryViewModel> _conversationCategories = [];
     private readonly ObservableCollection<ConversationGroupingAssignmentViewModel> _groupingAssignments = [];
     private readonly Dictionary<string, string> _conversationCategoryAssignments = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _bulkIgnoredGroupIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ConversationSidebarRowViewModel> _conversationSidebarRows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ConversationSidebarRowViewModel> _categorySidebarRows = new(StringComparer.Ordinal);
-    private IReadOnlyList<ConversationSidebarRowViewModel> _sidebarRows = [];
+    private readonly Dictionary<string, ConversationGroupingSettingsRow> _settingsCards = new(StringComparer.Ordinal);
+    private readonly ObservableCollection<ConversationSidebarRowViewModel> _sidebarRows = [];
+    private IReadOnlyList<ConversationGroupingSettingsRow> _settingsGroupingRows = [];
+    private bool _groupingDragActive;
     private ConversationCategoryViewModel? _friendsCategory;
     private ConversationCategoryViewModel? _selectedManagedCategory;
     private string _newCategoryName = string.Empty;
@@ -26,10 +30,12 @@ public sealed partial class MainWindowViewModel
     public ReadOnlyObservableCollection<ConversationGroupingAssignmentViewModel> GroupingAssignments { get; private set; } = null!;
     public IReadOnlyList<ConversationCategoryViewModel> ConversationCategoryChoices => _friendsCategory is null
         ? _conversationCategories.ToArray() : _conversationCategories.Append(_friendsCategory).ToArray();
-    public IReadOnlyList<ConversationSidebarRowViewModel> SidebarRows => _sidebarRows;
+    public IReadOnlyList<ConversationSidebarRowViewModel> SidebarRows { get; private set; } = [];
+    public IReadOnlyList<ConversationGroupingSettingsRow> SettingsGroupingRows => _settingsGroupingRows;
     public RelayCommand CreateCategoryCommand { get; private set; } = null!;
     public RelayCommand RenameCategoryCommand { get; private set; } = null!;
     public RelayCommand DeleteCategoryCommand { get; private set; } = null!;
+    public RelayCommand OpenAcademicGroupNatureSettingsCommand { get; private set; } = null!;
     public string GroupingStatus { get => _groupingStatus; private set => SetProperty(ref _groupingStatus, value); }
     public string NewCategoryName
     {
@@ -55,9 +61,11 @@ public sealed partial class MainWindowViewModel
     {
         ConversationCategories = new(_conversationCategories);
         GroupingAssignments = new(_groupingAssignments);
+        SidebarRows = new ReadOnlyObservableCollection<ConversationSidebarRowViewModel>(_sidebarRows);
         CreateCategoryCommand = new(CreateConversationCategory, () => _conversationCategories.Count < 32 && IsValidCategoryName(NewCategoryName));
-        RenameCategoryCommand = new(RenameConversationCategory, () => SelectedManagedCategory is not null && IsValidCategoryName(NewCategoryName, SelectedManagedCategory.Id));
+        RenameCategoryCommand = new(RenameConversationCategory, () => SelectedManagedCategory is { } category && CanRenameConversationCategory(category, NewCategoryName));
         DeleteCategoryCommand = new(DeleteConversationCategory, () => SelectedManagedCategory is { IsBuiltIn: false });
+        OpenAcademicGroupNatureSettingsCommand = new(() => OpenConversationGrouping());
         InitializeGroupingDiscoveryCommands();
         _groupingInitialized = true;
         LoadConversationGrouping(ConversationGroupingDefaults.CreateState());
@@ -94,7 +102,12 @@ public sealed partial class MainWindowViewModel
         {
             _conversationCategories.Clear();
             _conversationCategoryAssignments.Clear();
+            _bulkIgnoredGroupIds.Clear();
+            _bulkIgnoredGroupIds.UnionWith(state.BulkIgnoredGroupIds);
+            foreach (var group in Groups) group.IsBulkSelectionIgnored = _bulkIgnoredGroupIds.Contains(group.GroupId);
+            LoadMediaAssociations(state.MediaAssociations);
             _categorySidebarRows.Clear();
+            _settingsCards.Clear();
             _groupingAssignments.Clear();
             LoadGroupingDiscovery(state.Discovery);
             foreach (var category in state.Categories)
@@ -114,9 +127,9 @@ public sealed partial class MainWindowViewModel
     private ConversationCategoryViewModel CreateCategory(string id, string name, bool builtIn, bool expanded) =>
         new(id, name, builtIn, expanded, _ =>
         {
-            RefreshConversationGrouping();
+            RefreshSidebarRows();
             SaveConversationGrouping();
-        }, selected => SetCategorySelection(id, selected));
+        }, selected => SetCategorySelection(id, selected), mode => SetCategoryMediaAssociation(id, mode));
 
     private void RefreshConversationGrouping()
     {
@@ -145,11 +158,26 @@ public sealed partial class MainWindowViewModel
             _groupingAssignments.Remove(removed);
         var currentKeys = Groups.Select(item => item.GroupId).ToHashSet(StringComparer.Ordinal);
         foreach (var key in _conversationSidebarRows.Keys.Where(key => !currentKeys.Contains(key)).ToArray()) _conversationSidebarRows.Remove(key);
-        var visible = FilteredConversations;
+        ApplyMediaAssociations();
+        RefreshSidebarRows();
+        if (addedAssignment) SaveConversationGrouping();
+        RefreshMediaAssociationCounts();
+        OnPropertyChanged(nameof(SelectionHasMediaAssociation));
+        RefreshGroupingDiscoveryProperties();
+        RefreshSettingsGroupingRows();
+        RefreshMemoryConversationSelection();
+        ApplyQuestionDefaults();
+        RefreshCoverageBoardStructure();
+        AcademicGroupsChanged?.Invoke();
+    }
+
+    private void RefreshSidebarRows()
+    {
+        var visible = FilteredConversations.ToLookup(CategoryId, StringComparer.Ordinal);
         var rows = new List<ConversationSidebarRowViewModel>();
         foreach (var category in _conversationCategories.Append(_friendsCategory!))
         {
-            var members = visible.Where(item => CategoryId(item) == category.Id).ToArray();
+            var members = visible[category.Id].ToArray();
             category.UpdateCounts(members.Length, members.Count(item => item.IsSelected));
             if (members.Length == 0) continue;
             if (!_categorySidebarRows.TryGetValue(category.Id, out var header))
@@ -163,13 +191,22 @@ public sealed partial class MainWindowViewModel
                 rows.Add(row);
             }
         }
-        if (!_sidebarRows.SequenceEqual(rows))
+        if (_sidebarRows.SequenceEqual(rows)) return;
+
+        // Remove vanished rows before inserting or moving anything. A fold only removes
+        // its members, so the other categories keep their realized containers and scroll anchor.
+        var desired = rows.ToHashSet();
+        for (var index = _sidebarRows.Count - 1; index >= 0; index--)
+            if (!desired.Contains(_sidebarRows[index])) _sidebarRows.RemoveAt(index);
+
+        var retained = _sidebarRows.ToHashSet();
+        for (var index = 0; index < rows.Count; index++)
         {
-            _sidebarRows = rows.ToArray();
-            OnPropertyChanged(nameof(SidebarRows));
+            var row = rows[index];
+            if (index < _sidebarRows.Count && ReferenceEquals(_sidebarRows[index], row)) continue;
+            if (retained.Contains(row)) _sidebarRows.Move(_sidebarRows.IndexOf(row), index);
+            else _sidebarRows.Insert(index, row);
         }
-        if (addedAssignment) SaveConversationGrouping();
-        RefreshGroupingDiscoveryProperties();
     }
 
     private string CategoryId(GroupOptionViewModel conversation) => _conversationCategoryAssignments.GetValueOrDefault(
@@ -183,28 +220,53 @@ public sealed partial class MainWindowViewModel
             var members = FilteredConversations.Where(item => CategoryId(item) == category.Id).ToArray();
             category.UpdateCounts(members.Length, members.Count(item => item.IsSelected));
         }
+        RefreshCoverageBoardSelection();
     }
 
-    private void SetCategorySelection(string categoryId, bool selected)
+    private void SetCategorySelection(string categoryId, bool selected) =>
+        SetConversationSelection(FilteredConversations.Where(item => CategoryId(item) == categoryId).ToArray(), selected);
+
+    private void SetConversationSelection(IReadOnlyList<GroupOptionViewModel> members, bool selected)
     {
-        var members = FilteredConversations.Where(item => CategoryId(item) == categoryId).ToArray();
         _suspendSelectionUpdates = true;
         try
         {
             var remaining = Math.Max(0, MaximumSelectedGroups - SelectedCount);
             foreach (var conversation in members)
             {
+                if (selected && conversation.IsBulkSelectionIgnored) continue;
                 if (selected && !conversation.IsSelected && remaining-- <= 0) break;
                 conversation.IsSelected = selected;
             }
         }
         finally { _suspendSelectionUpdates = false; }
         ClearResults();
-        if (IsLive) { RevokeScope(); ApplyAutomaticAuthorization(); }
+        UpdateScopeForNextQuestion();
         OnPropertyChanged(nameof(SelectedCount));
         RefreshCategorySelection();
         RefreshSearchAvailability();
         StatusMessage = $"已选择 {SelectedCount} 个参考会话；全部会话收件不受此选择影响。";
+    }
+
+    private void UpdateBulkSelectionIgnore(GroupOptionViewModel group)
+    {
+        if (_loadingGrouping || _disposed) return;
+        if (group.IsBulkSelectionIgnored)
+        {
+            _bulkIgnoredGroupIds.Add(group.GroupId);
+            group.IsSelected = false;
+            if (HasActiveQuestion && _chatScopeManager?.GetCurrent()?.Scope.GroupIds.Contains(group.GroupId) == true)
+            {
+                RevokeScope();
+                ApplyAutomaticAuthorization();
+            }
+        }
+        else _bulkIgnoredGroupIds.Remove(group.GroupId);
+        // The board's summary bar counts only chats that are not ignored: read this category again.
+        QueueCoverageBoardCategoryRefresh(group);
+        SaveConversationGrouping();
+        RefreshMemoryConversationSelection();
+        AcademicGroupsChanged?.Invoke();
     }
 
     private void MoveConversationCategory(ConversationGroupingAssignmentViewModel assignment, ConversationCategoryViewModel category)
@@ -218,12 +280,64 @@ public sealed partial class MainWindowViewModel
         SaveConversationGrouping();
     }
 
+    private void RefreshSettingsGroupingRows()
+    {
+        var members = VisibleGroupingAssignments.ToLookup(item => item.SelectedCategory.Id, StringComparer.Ordinal);
+        var rows = new List<ConversationGroupingSettingsRow>();
+        foreach (var category in ConversationCategoryChoices)
+        {
+            if (!_settingsCards.TryGetValue(category.Id, out var row))
+                _settingsCards[category.Id] = row = new(category, RenameConversationCategory, CanRenameConversationCategory, DeleteConversationCategory);
+            row.UpdateMembers(members[category.Id].ToArray());
+            rows.Add(row);
+        }
+        if (_settingsGroupingRows.SequenceEqual(rows)) return;
+        _settingsGroupingRows = rows;
+        OnPropertyChanged(nameof(SettingsGroupingRows));
+    }
+
+    internal bool BeginGroupingDrag(ConversationGroupingAssignmentViewModel assignment)
+    {
+        if (_disposed || _groupingDragActive || !_groupingAssignments.Contains(assignment)) return false;
+        _groupingDragActive = true;
+        return true;
+    }
+
+    internal bool CanDropGroupingAssignment(ConversationGroupingAssignmentViewModel assignment, ConversationCategoryViewModel category) =>
+        !_disposed && _groupingDragActive && _groupingAssignments.Contains(assignment) &&
+        !ReferenceEquals(assignment.SelectedCategory, category) && ConversationCategoryChoices.Contains(category);
+
+    internal void FinishGroupingDrag(ConversationGroupingAssignmentViewModel assignment, ConversationCategoryViewModel? target)
+    {
+        if (!_groupingDragActive) return;
+        try
+        {
+            if (target is null || !CanDropGroupingAssignment(assignment, target)) return;
+            MoveConversationCategory(assignment, target);
+            if (_settingsCards.TryGetValue(target.Id, out var card)) card.IsExpanded = true;
+            ShowOnlyPendingConversationGrouping = false;
+        }
+        finally
+        {
+            _groupingDragActive = false;
+        }
+    }
+
     public void OpenConversationGrouping(GroupOptionViewModel? conversation = null)
     {
+        var owner = NavigateToWorkspaceOwner();
+        if (!ReferenceEquals(owner, this))
+        {
+            owner.OpenConversationGrouping(conversation is null ? null : owner.Groups.FirstOrDefault(group => group.GroupId == conversation.GroupId));
+            return;
+        }
         ShowOnlyPendingConversationGrouping = false;
         if (conversation is not null)
+        {
             SelectedManagedCategory = _conversationCategories.FirstOrDefault(item => item.Id == CategoryId(conversation));
-        SettingsPageIndex = 5;
+            if (_settingsCards.TryGetValue(CategoryId(conversation), out var card)) card.IsExpanded = true;
+        }
+        SettingsPageIndex = SettingsGroupingPage;
         IsSettingsVisible = true;
     }
 
@@ -240,29 +354,41 @@ public sealed partial class MainWindowViewModel
         var category = CreateCategory("custom-" + Guid.NewGuid().ToString("N"), NewCategoryName.Trim(), false, true);
         _conversationCategories.Add(category);
         OnPropertyChanged(nameof(ConversationCategoryChoices));
+        RefreshSettingsGroupingRows();
+        _settingsCards[category.Id].IsExpanded = true;
         SelectedManagedCategory = category;
         GroupingStatus = $"已新建“{category.Name}”。";
         RefreshCategoryCommands();
         SaveConversationGrouping();
     }
 
-    private void RenameConversationCategory()
+    private bool CanRenameConversationCategory(ConversationCategoryViewModel category, string name) =>
+        category.Id != "friends" && _conversationCategories.Contains(category) &&
+        IsValidCategoryName(name, category.Id) && !string.Equals(category.Name, name.Trim(), StringComparison.Ordinal);
+
+    private void RenameConversationCategory() => RenameConversationCategory(SelectedManagedCategory, NewCategoryName);
+
+    private void RenameConversationCategory(ConversationCategoryViewModel? category, string name)
     {
-        if (SelectedManagedCategory is not { } category) return;
-        category.Name = NewCategoryName.Trim();
+        if (category is null || !CanRenameConversationCategory(category, name)) return;
+        category.Name = name.Trim();
+        if (_settingsCards.TryGetValue(category.Id, out var card)) card.NameDraft = category.Name;
         GroupingStatus = "分组已重命名。";
         RefreshCategoryCommands();
         SaveConversationGrouping();
     }
 
-    private void DeleteConversationCategory()
+    private void DeleteConversationCategory() => DeleteConversationCategory(SelectedManagedCategory);
+
+    private void DeleteConversationCategory(ConversationCategoryViewModel? category)
     {
-        if (SelectedManagedCategory is not { IsBuiltIn: false } category) return;
+        if (category is not { IsBuiltIn: false } || !_conversationCategories.Contains(category)) return;
         foreach (var key in _conversationCategoryAssignments.Where(item => item.Value == category.Id).Select(item => item.Key).ToArray())
             _conversationCategoryAssignments[key] = "unclassified";
         _conversationCategories.Remove(category);
         OnPropertyChanged(nameof(ConversationCategoryChoices));
         _categorySidebarRows.Remove(category.Id);
+        _settingsCards.Remove(category.Id);
         SelectedManagedCategory = _conversationCategories.First(item => item.Id == "unclassified");
         RefreshConversationGrouping();
         GroupingStatus = "分组已删除，其中的会话已移入待分类。";
@@ -275,6 +401,7 @@ public sealed partial class MainWindowViewModel
         CreateCategoryCommand?.NotifyCanExecuteChanged();
         RenameCategoryCommand?.NotifyCanExecuteChanged();
         DeleteCategoryCommand?.NotifyCanExecuteChanged();
+        foreach (var card in _settingsCards.Values) card.RenameCommand.NotifyCanExecuteChanged();
     }
 
     private void SaveConversationGrouping()
@@ -287,16 +414,46 @@ public sealed partial class MainWindowViewModel
         }
         try
         {
-            _groupingPreferences.Save(_groupingAccountKey, new(
-                _conversationCategories.Select(item => new ConversationCategory(item.Id, item.Name, item.IsBuiltIn)).ToArray(),
-                new Dictionary<string, string>(_conversationCategoryAssignments, StringComparer.Ordinal),
-                _conversationCategories.Append(_friendsCategory!).Where(item => !item.IsExpanded).Select(item => item.Id).ToHashSet(StringComparer.Ordinal))
-                { Discovery = CaptureGroupingDiscovery() });
+            _groupingPreferences.Save(_groupingAccountKey, CaptureConversationGrouping());
         }
         catch
         {
             GroupingStatus = "本次分组已生效，但未能保存到 D 盘；下次启动可能无法恢复，请重试。";
             AddApplicationNotice(GroupingStatus);
         }
+    }
+
+    private ConversationGroupingState CaptureConversationGrouping() => new(
+        _conversationCategories.Select(item => new ConversationCategory(item.Id, item.Name, item.IsBuiltIn)).ToArray(),
+        new Dictionary<string, string>(_conversationCategoryAssignments, StringComparer.Ordinal),
+        _conversationCategories.Append(_friendsCategory!).Where(item => !item.IsExpanded).Select(item => item.Id).ToHashSet(StringComparer.Ordinal))
+    {
+        Discovery = CaptureGroupingDiscovery(),
+        BulkIgnoredGroupIds = _bulkIgnoredGroupIds.ToHashSet(StringComparer.Ordinal),
+        MediaAssociations = new Dictionary<string, ConversationMediaMode>(_mediaAssociations, StringComparer.Ordinal)
+    };
+
+    internal void CopyChatGroupingFrom(MainWindowViewModel source, bool preserveLocalChoices = false)
+    {
+        if (_disposed) return;
+        var snapshot = source.CaptureConversationGrouping();
+        if (!preserveLocalChoices)
+        {
+            LoadConversationGrouping(snapshot);
+            return;
+        }
+        var local = CaptureConversationGrouping();
+        if (snapshot.Categories.SequenceEqual(local.Categories) &&
+            snapshot.BulkIgnoredGroupIds.SetEquals(local.BulkIgnoredGroupIds) &&
+            snapshot.MediaAssociations.Count == local.MediaAssociations.Count &&
+            snapshot.MediaAssociations.All(item => local.MediaAssociations.TryGetValue(item.Key, out var value) && value == item.Value) &&
+            snapshot.Assignments.Count == local.Assignments.Count &&
+            snapshot.Assignments.All(item => local.Assignments.GetValueOrDefault(item.Key) == item.Value)) return;
+
+        // Applying the shared classification keeps this window's expanded categories. Paperclip choices are one
+        // shared setting per conversation (saved by the workspace owner), so they follow the shared state.
+        LoadConversationGrouping(snapshot with { CollapsedCategoryIds = local.CollapsedCategoryIds });
+        foreach (var group in Groups.Where(group => group.IsBulkSelectionIgnored && !local.BulkIgnoredGroupIds.Contains(group.GroupId)))
+            UpdateBulkSelectionIgnore(group);
     }
 }

@@ -13,18 +13,21 @@ public static class HarnessConversationHistory
 
     public static Task<IReadOnlyList<AiConversationTurn>> ReadEligibleAsync(IChatHistoryStore store,
         string nativeSessionId, QueryScope currentScope, CancellationToken token = default,
-        IReadOnlySet<string>? selectedAttachmentIds = null)
+        IReadOnlySet<string>? selectedAttachmentIds = null, bool qqImages = false, bool qqFiles = false,
+        IReadOnlySet<string>? mediaGroupIds = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(currentScope);
         if (string.IsNullOrWhiteSpace(nativeSessionId) || nativeSessionId.Length > 160 || nativeSessionId.Any(char.IsControl))
             throw new ArgumentException("A bounded history session identity is required.", nameof(nativeSessionId));
         var attachments = new HashSet<string>(selectedAttachmentIds ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
-        return Task.Run<IReadOnlyList<AiConversationTurn>>(() => ReadAll(store, nativeSessionId, currentScope, attachments, token), token);
+        return Task.Run<IReadOnlyList<AiConversationTurn>>(() =>
+            ReadAll(store, nativeSessionId, currentScope, attachments, qqImages, qqFiles, token, mediaGroupIds), token);
     }
 
     private static IReadOnlyList<AiConversationTurn> ReadAll(IChatHistoryStore store, string sessionId,
-        QueryScope currentScope, IReadOnlySet<string> selectedAttachmentIds, CancellationToken token)
+        QueryScope currentScope, IReadOnlySet<string> selectedAttachmentIds, bool qqImages, bool qqFiles, CancellationToken token,
+        IReadOnlySet<string>? mediaGroupIds = null)
     {
         try
         {
@@ -64,7 +67,9 @@ public static class HarnessConversationHistory
                     if (turn.Status != ChatHistoryTurnStatus.Completed || turn.Scope is not { } saved ||
                         !string.Equals(saved.AccountId, account, StringComparison.Ordinal) ||
                         !saved.ToQueryScope().IsCoverageSubsetOf(currentScope)) continue;
-                    if (!AttachmentsRemainSelected(turn, selectedAttachmentIds, token)) continue;
+                    if (turn.Sources is null) throw InvalidHistory();
+                    if (!MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice, selectedAttachmentIds,
+                        qqImages, qqFiles, token, mediaGroupIds)) continue;
                     if (string.IsNullOrWhiteSpace(turn.Question) || string.IsNullOrWhiteSpace(turn.Answer) ||
                         turn.Question.Contains('\0') || turn.Answer.Contains('\0')) throw InvalidHistory();
                     eligible.Add(new(turn.Question, turn.Answer));
@@ -92,11 +97,27 @@ public static class HarnessConversationHistory
     {
         if (!string.Equals(store.AccountId, expected, StringComparison.Ordinal)) throw InvalidHistory();
     }
-    private static bool AttachmentsRemainSelected(ChatHistoryTurn turn, IReadOnlySet<string> selected, CancellationToken token)
+    internal static bool MediaRemainsSelected(ChatHistoryMediaScope? previous, IReadOnlyList<AiEvidence>? sources,
+        string evidenceNotice, IReadOnlySet<string> selected, bool qqImages, bool qqFiles, CancellationToken token = default,
+        IReadOnlySet<string>? mediaGroupIds = null)
     {
+        if (previous is { } captured &&
+            (captured.AttachmentIds is null || captured.AttachmentIds.Any(id => !selected.Contains(id)) ||
+                captured.QqImages && !qqImages || captured.QqFiles && !qqFiles ||
+                // An answer that used a conversation's images or files stays out once that paperclip is off.
+                captured.MediaGroupIds is { Length: > 0 } groups && (mediaGroupIds is null || groups.Any(id => !mediaGroupIds.Contains(id)))))
+            return false;
+        // Older turns only saved the final citations. A notice reporting attachment text
+        // cannot prove which uncited files were supplied, so keep that turn local.
+        if (previous is null && (evidenceNotice.Contains("个用户附件文字单元", StringComparison.Ordinal) ||
+            !qqImages && evidenceNotice.Contains("QQ 图片：已向模型发送 ", StringComparison.Ordinal) ||
+            // Older builds wrote "QQ 文件：目录"; newer notices say "文件材料：目录".
+            !qqFiles && (evidenceNotice.Contains("文件材料：目录", StringComparison.Ordinal) ||
+                evidenceNotice.Contains("QQ 文件：目录", StringComparison.Ordinal) ||
+                evidenceNotice.Contains("PDF 视觉页：已向模型发送 ", StringComparison.Ordinal))))
+            return false;
         const string prefix = "attachment_";
-        if (turn.Sources is null) throw InvalidHistory();
-        foreach (var source in turn.Sources)
+        foreach (var source in sources ?? [])
         {
             token.ThrowIfCancellationRequested();
             if (source?.MessageId is not { } id) throw InvalidHistory();

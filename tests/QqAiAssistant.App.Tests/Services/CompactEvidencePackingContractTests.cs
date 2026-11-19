@@ -89,7 +89,7 @@ public sealed class CompactEvidencePackingContractTests
     }
 
     [Fact]
-    public void AcceptPaysSharedNamesOnceButNeverReordersOrChangesTheirIndex()
+    public void AcceptPaysTheGroupHeaderOnceAndKeepsRowsInOrder()
     {
         using var culture = new InvariantCultureLease();
         var first = CompactEvidenceTransportLosslessTests.Canonical("first", "same text");
@@ -101,8 +101,8 @@ public sealed class CompactEvidencePackingContractTests
 
         Assert.True(shared < initial);
         using var payload = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(new(LocalAiDefaults.PreferredModelId, "总结", [first, second])));
-        var rows = payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
-        Assert.All(rows, row => { Assert.Equal(0, row[2].GetInt32()); Assert.Equal(0, row[3].GetInt32()); Assert.Equal(0, row[4].GetInt32()); });
+        var group = Assert.Single(payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
+        Assert.Equal(new[] { "first", "other" }, group.GetProperty("rows").EnumerateArray().Select(row => row[0].GetString()));
     }
 
     [Fact]
@@ -119,7 +119,8 @@ public sealed class CompactEvidencePackingContractTests
         var longSource = Message("long", longText, Start.AddSeconds(3));
         var whiteSpace = Message("whitespace", " \r\n\t ", Start.AddSeconds(4), group: "group-b");
         var image = Message("image", "[图片]", Start.AddSeconds(5), kind: MessageElementKind.Image);
-        CanonicalMessage[] expected = [first, latest, longSource, whiteSpace, image];
+        // Each conversation in time order, conversations one after another (group-a, then group-b).
+        CanonicalMessage[] expected = [first, latest, longSource, image, whiteSpace];
         CanonicalMessage[] input = [image, old, longSource, first, latest, whiteSpace, first,
             Message("other-group", "不能进入请求", Start, group: "not-authorized"),
             Message("before", "开始前不能进入", Start.AddTicks(-1)),
@@ -160,15 +161,22 @@ public sealed class CompactEvidencePackingContractTests
         var result = await new FullReadAiService(client, planner).AnswerAsync(active.Generation,
             LocalAiDefaults.PreferredModelId, "完整总结，不抽样");
         Assert.Equal(expected.Length, result.ProcessedMessages);
-        var originalRequests = client.Requests.Where(item => item.EvidenceKind == AiEvidenceKind.Original).ToArray();
+        var originalRequests = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
         Assert.Equal(plan.Batches.Count, originalRequests.Length);
+        var reviewRequests = client.Requests.Where(request => request.IsEvidenceReview).ToArray();
+        Assert.Equal(originalRequests.Length, reviewRequests.Length);
+        Assert.Equal(originalRequests.Length, result.ReviewRequestCount);
+        // Review rereads each batch's same original text; it is not another extraction pass.
+        for (var index = 0; index < originalRequests.Length; index++)
+            Assert.Equal(originalRequests[index].Evidence, reviewRequests[index].Evidence);
         Assert.Equal(expectedIds, originalRequests.SelectMany(request => request.Evidence).Select(item => item.MessageId).Distinct(StringComparer.Ordinal));
         foreach (var source in expected)
             Assert.Equal(source.VisibleText, string.Concat(originalRequests.SelectMany(request => request.Evidence)
                 .Where(item => item.MessageId == source.MessageId).Select(item => item.Text)));
         Assert.All(client.Requests, request =>
         {
-            Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, planner.InputByteBudget);
+            Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1,
+                request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes : planner.InputByteBudget);
             using var payload = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(request));
             if (request.EvidenceKind == AiEvidenceKind.DerivedSummary)
             {
@@ -199,7 +207,9 @@ public sealed class CompactEvidencePackingContractTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request);
-            return Task.FromResult(new AiCompletion("【本段无相关发现】", AiCompletionStatus.Completed, "stop"));
+            if (request.IsEvidenceReview) return Task.FromResult(FullReadReviewTestReply.NoChanges(request));
+            Assert.True(FullReadReviewTestReply.IsExtraction(request));
+            return Task.FromResult(new AiCompletion("{\"findings\":[]}", AiCompletionStatus.Completed, "stop"));
         }
     }
 

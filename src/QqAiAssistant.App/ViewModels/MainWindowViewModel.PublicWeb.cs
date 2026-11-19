@@ -1,0 +1,133 @@
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.ViewModels;
+
+public sealed partial class MainWindowViewModel
+{
+    private bool _publicWebEnabled;
+
+    public bool PublicWebEnabled
+    {
+        get => _publicWebEnabled;
+        set
+        {
+            if (_aiBusy || !SetProperty(ref _publicWebEnabled, value)) return;
+            OnPropertyChanged(nameof(AiQuestionHint));
+            RefreshLocalAiAvailability();
+        }
+    }
+
+    public string AiQuestionHint => PublicWebEnabled ? "提问或粘贴公开网页链接…" : "问问这段聊天…";
+
+    private async Task AskPublicWebAsync(string question, string model, ILocalAiClient client,
+        Func<CancellationToken, Task>? ensureRuntime)
+    {
+        var reasoningEffort = CaptureAiReasoningEffort();
+        var modelLabel = $"{model} · {AiEffortLabel} · 联网";
+        var settings = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : new();
+        AiQuestion = string.Empty;
+        _failedAiDraft = string.Empty;
+        OnPropertyChanged(nameof(HasRecoverableAiDraft));
+        var token = StartAiOperation(question: true);
+        var version = _aiOperationVersion;
+        AiPendingQuestion = question;
+        AiAnswer = string.Empty;
+        AiCitations = string.Empty;
+        AiEvidenceNotice = string.Empty;
+        SetAiStage("准备联网回答");
+        AiLoadingDetail = "仅发送当前问题。";
+        IHarnessQuestionSession? session = null;
+        AiQuestionBudgetLedger? budget = null;
+        try
+        {
+            if (!await BeginPendingChatTurnAsync(question, includeInModelContext: false))
+            {
+                PreserveAiDraft(question);
+                return;
+            }
+            token.ThrowIfCancellationRequested();
+            if (ensureRuntime is not null) await ensureRuntime(token);
+            if (client is IHarnessQuestionLifecycle lifecycle)
+            {
+                var options = new HarnessQuestionOptions(Guid.NewGuid(), model, reasoningEffort, settings.TokenLimit,
+                    MaximumOutputTokens: settings.MaximumOutputTokens) { EnablePublicWeb = true };
+                session = await lifecycle.BeginQuestionAsync(options, token);
+                client = session;
+            }
+            else
+            {
+                budget = new(settings, request => client is ILocalAiRequestInputSizer sizer
+                    ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
+            }
+
+            var webRequest = new AiRequest(model, question, [])
+            {
+                EnablePublicWeb = true,
+                ReasoningEffort = reasoningEffort,
+                MaximumOutputTokens = settings.MaximumOutputTokens
+            };
+            var progress = new Progress<AiStreamingProgress>(update =>
+            {
+                if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
+                if (update.HasContent)
+                {
+                    SetAiStage("正在组织联网回答");
+                    AiStreamingText = update.Text;
+                }
+                else if (update.Stage is { Length: > 0 } stage) SetAiStage(stage);
+            });
+            SetAiStage("正在联网回答");
+            var response = await CompleteChatRouteRequestAsync(client, webRequest, budget, null, token, progress);
+            if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
+                throw new LocalAiException("incomplete", "联网回答没有完整返回，可恢复问题后重试。");
+            var sources = AnswerLinkPolicy.CapturePublicSources(response.PublicWebSources);
+            token.ThrowIfCancellationRequested();
+            AiAnswer = response.Answer;
+            var opened = sources.Count(source => source.WasOpened);
+            AiEvidenceNotice = opened > 0 ? $"联网模式 · 已打开 {opened} 个网页"
+                : sources.Length > 0 ? "联网模式 · 已取得搜索出处" : "联网模式 · 本轮没有可核验的网页出处";
+            AiRuntimeStatus = "联网回答已返回。";
+            CaptureRoutingUsage(budget);
+            CaptureHarnessUsage(session);
+            AddChatTurn(question, modelLabel, null, token, includeInModelContext: false, publicWebSources: sources);
+            DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Succeeded,
+                milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
+        }
+        catch (OperationCanceledException error)
+        {
+            if (error is IAiQuestionBudgetFailure failure) ReportAiBudgetFailure(failure);
+            PreserveAiDraft(question);
+            AiRuntimeStatus = "联网回答已取消，可恢复问题。";
+            DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled);
+        }
+        catch (Exception error)
+        {
+            var harnessFailure = CaptureHarnessBudgetFailure(session);
+            if (((IAiQuestionBudgetFailure?)harnessFailure ?? error as IAiQuestionBudgetFailure) is { } failure)
+                ReportAiBudgetFailure(failure);
+            PreserveAiDraft(question);
+            AiRuntimeStatus = harnessFailure?.Message ?? (error is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException
+                ? error.Message : "联网请求未完成，可恢复问题后重试。");
+            AiEvidenceNotice = AiRuntimeStatus;
+            SetWorkspaceNotice(AiRuntimeStatus);
+            DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error));
+        }
+        finally
+        {
+            CaptureRoutingUsage(budget);
+            CaptureHarnessUsage(session);
+            if (session is not null)
+            {
+                try { await session.DisposeAsync(); }
+                catch { SetWorkspaceNotice("本次联网会话的结束清理未能确认。"); }
+            }
+            await MarkPendingChatTurnInterruptedAsync();
+            await ChatHistorySaveTask;
+            FinishAiOperation();
+        }
+    }
+}

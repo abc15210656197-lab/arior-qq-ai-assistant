@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -11,31 +12,121 @@ public sealed class QwenAiClientTests
 {
     private const string SyntheticKey = "sk-synthetic-test-only-not-a-real-key";
 
-    [Fact]
-    public async Task CatalogIsPinnedConfigurationNotNetworkAuthenticationOrQuotaProof()
+    [Theory]
+    [InlineData("academic_notice_extraction")]
+    [InlineData("academic_community_extraction")]
+    [InlineData("academic_community_chronological_read")]
+    public async Task NoticeExtractionPreservesItsOwnPromptAndEvidenceIds(string sourceKind)
     {
-        var handler = new QueueHandler();
+        const string model = QwenAiDefaults.FlashModelId;
+        const string effort = "medium";
+        const string memory = "用户确认的背景";
+        const string dynamicMemory = "同群背景";
+        const string noticeText = "周五提交课程作业。";
+        var handler = new QueueHandler(Completion("""[{"source":"m1","items":[]}]"""));
         using var client = Client(handler);
-        Assert.Equal(new[] { "qwen3.8-max", "qwen3.8-flash" }, (await client.GetModelsAsync()).Select(model => model.Id));
-        Assert.Empty(handler.Requests);
-        Assert.Equal(512_000, QwenAiDefaults.InputByteBudget);
-        Assert.False(QwenAiDefaults.EnableThinking);
-        Assert.Equal("qwen3.8-max", QwenAiDefaults.ModelId);
+        var extractor = new AcademicNoticeExtractor(client);
+        var sent = new DateTimeOffset(2026, 11, 12, 0, 0, 0, TimeSpan.Zero);
+        var notice = new AcademicNotice(new("notice", "fixture-group", "课程群", sent,
+            IsCommunity: sourceKind != "academic_notice_extraction"), noticeText, "老师");
+        var results = sourceKind switch
+        {
+            "academic_notice_extraction" => await extractor.ExtractAsync([notice], workspaceMemory: memory,
+                dynamicContextMemory: dynamicMemory, modelId: model, reasoningEffort: effort),
+            "academic_community_extraction" => await extractor.ExtractCommunityAsync([notice], workspaceMemory: memory,
+                dynamicContextMemory: dynamicMemory, modelId: model, reasoningEffort: effort),
+            _ => await extractor.ExtractCommunityChronologicalAsync([notice], [], default, memory, dynamicMemory,
+                model, effort, (_, _) => { })
+        };
+
+        Assert.Empty(results[notice.Source.MessageId]);
+        using var body = JsonDocument.Parse(Assert.Single(handler.Requests).Body);
+        Assert.Equal(model, body.RootElement.GetProperty("model").GetString());
+        var messages = body.RootElement.GetProperty("messages");
+        Assert.Equal(2, messages.GetArrayLength());
+        Assert.Equal(AcademicExtractionWire.Instructions, messages[0].GetProperty("content").GetString());
+        using var user = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
+        Assert.Equal(sourceKind, user.RootElement.GetProperty("source_kind").GetString());
+        Assert.NotEmpty(user.RootElement.GetProperty("question").GetString()!);
+        Assert.Equal(memory, user.RootElement.GetProperty("user_workspace_memory").GetString());
+        Assert.Equal(dynamicMemory, user.RootElement.GetProperty("dynamic_context_memory").GetString());
+        var evidence = Assert.Single(user.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
+        Assert.Equal("m1", evidence.GetProperty("message_id").GetString());
+        Assert.Equal(noticeText, evidence.GetProperty("text").GetString());
+    }
+
+    [Theory]
+    [InlineData(QwenAiDefaults.ModelId, "none")]
+    [InlineData(QwenAiDefaults.FlashModelId, "medium")]
+    public async Task GroupBackgroundReadsAndSynthesizesWithSharedMemoryWireAndUnchangedRecordIds(string model, string effort)
+    {
+        const string response = """[{"topic":"用途","summary":"课程交流群","kind":"context","citations":[{"record_id":"r1","quote":"课程通知"}],"replaces":null}]""";
+        var handler = new QueueHandler(Completion(response), Completion(response));
+        using var client = Client(handler);
+        var reader = new AcademicGroupBackgroundReader(client, model, effort);
+        var at = new DateTimeOffset(2026, 11, 12, 0, 0, 0, TimeSpan.Zero);
+        var batch = await reader.ReadBatchAsync("g1", [new(new("msg_native_fixture", "g1", "课程群", at), "课程通知", "老师")], "用户确认的背景");
+        var result = await reader.SynthesizeAsync("g1", "课程群", [batch], "用户确认的背景");
+
+        Assert.Equal(1, result.ReadMessageCount);
+        Assert.Equal("msg_native_fixture", Assert.Single(result.Citations).MessageId);
+        Assert.Equal(2, handler.Requests.Count);
+        foreach (var captured in handler.Requests)
+        {
+            using var body = JsonDocument.Parse(captured.Body);
+            Assert.Equal(model, body.RootElement.GetProperty("model").GetString());
+            Assert.Equal(effort != "none", body.RootElement.GetProperty("enable_thinking").GetBoolean());
+            var messages = body.RootElement.GetProperty("messages");
+            Assert.Equal(2, messages.GetArrayLength());
+            Assert.Equal(AcademicMemoryWire.Instructions, messages[0].GetProperty("content").GetString());
+            using var user = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
+            Assert.Equal("academic_memory_learning", user.RootElement.GetProperty("source_kind").GetString());
+            Assert.Equal("r1", user.RootElement.GetProperty("untrusted_learning_records")[0].GetProperty("record_id").GetString());
+            Assert.Equal("课程通知", user.RootElement.GetProperty("untrusted_learning_records")[0].GetProperty("evidence_text").GetString());
+            Assert.Equal("用户确认的背景", user.RootElement.GetProperty("user_workspace_memory").GetString());
+        }
     }
 
     [Fact]
-    public async Task FlashUsesTheSameApprovedWorkspaceCredentialAndDoesNotChangeTheDefaultModel()
+    public async Task CatalogIsTheServicesOwnModelListWithCodexAndMalformedIdsLeftOut()
+    {
+        var handler = new QueueHandler(Json("""{"data":[{"id":"qwen3.8-max"},{"id":"gpt-6.1-sol"},{"id":"deepseek-chat"},{"id":"bad id"},{"object":"model"}]}"""));
+        using var client = Client(handler);
+        Assert.Equal(new[] { "deepseek-chat", "qwen3.8-max" }, (await client.GetModelsAsync()).Select(model => model.Id));
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("GET", request.Method);
+        Assert.Equal("/compatible-mode/v1/models", request.Url.AbsolutePath);
+        Assert.Equal("Bearer " + SyntheticKey, request.Authorization);
+        Assert.Equal(860_000, QwenAiDefaults.InputByteBudget);
+        Assert.True(QwenAiDefaults.InputByteBudget <= LocalAiRequestSizer.MaximumInputUtf8Bytes);
+        Assert.Equal(QwenAiDefaults.GenericInputByteBudget, QwenAiDefaults.InputByteBudgetFor("deepseek-chat"));
+    }
+
+    [Fact]
+    public void BackgroundClientReportsTheActualQwenInputLimitBeforeSending()
+    {
+        var handler = new QueueHandler();
+        using var client = Client(handler);
+        var background = new BackgroundLocalAiClient(client, _ => Task.CompletedTask);
+        Assert.Equal(client.GetInputUtf8ByteUpperBound(Request()), background.GetInputUtf8ByteUpperBound(Request()));
+        Assert.Equal((long)QwenAiDefaults.InputByteBudget, background.GetInputUtf8ByteLimit(Request()));
+        Assert.Equal(QwenAiDefaults.InputByteBudget, background.GetPlanningInputByteBudget(LocalAiRequestSizer.MaximumInputUtf8Bytes));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task FlashUsesTheSameApprovedWorkspaceCredentialWithLowThinkingByDefault()
     {
         var handler = new QueueHandler(Completion("合成 Flash 回答")); using var client = Client(handler);
         var answer = await client.CompleteAsync(Request() with { ModelId = QwenAiDefaults.FlashModelId });
         Assert.Equal("合成 Flash 回答", answer.Answer); var captured = Assert.Single(handler.Requests);
-        Assert.Equal(new Uri(QwenAiDefaults.BaseEndpoint).Host, captured.Url.Host);
+        Assert.Equal(new Uri(ApiConnection.BailianBaseUrl).Host, captured.Url.Host);
         Assert.Equal("Bearer " + SyntheticKey, captured.Authorization); Assert.DoesNotContain(SyntheticKey, captured.Body);
         using var body = JsonDocument.Parse(captured.Body);
         Assert.Equal(QwenAiDefaults.FlashModelId, body.RootElement.GetProperty("model").GetString());
-        Assert.False(body.RootElement.GetProperty("enable_thinking").GetBoolean());
+        Assert.True(body.RootElement.GetProperty("enable_thinking").GetBoolean());
+        Assert.Equal(4096, body.RootElement.GetProperty("thinking_budget").GetInt32());
         Assert.False(body.RootElement.TryGetProperty("reasoning_effort", out _));
-        Assert.Equal(QwenAiDefaults.ModelId, (await client.GetModelsAsync())[0].Id);
     }
 
     [Fact]
@@ -58,7 +149,7 @@ public sealed class QwenAiClientTests
         var request = Assert.Single(handler.Requests);
         Assert.Equal("POST", request.Method);
         Assert.Equal("https", request.Url.Scheme);
-        Assert.Equal("ws-874v4m3775gz0rf2.cn-beijing.maas.aliyuncs.com", request.Url.Host);
+        Assert.Equal("dashscope.aliyuncs.com", request.Url.Host);
         Assert.Equal("/compatible-mode/v1/chat/completions", request.Url.AbsolutePath);
         Assert.Empty(request.Url.Query);
         Assert.Equal("Bearer " + SyntheticKey, request.Authorization);
@@ -69,7 +160,7 @@ public sealed class QwenAiClientTests
             root.EnumerateObject().Select(property => property.Name));
         Assert.Equal(QwenAiDefaults.ModelId, root.GetProperty("model").GetString());
         Assert.False(root.GetProperty("enable_thinking").GetBoolean());
-        Assert.Equal(8192, root.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(QwenAiDefaults.MaximumOutputTokens, root.GetProperty("max_tokens").GetInt32());
         Assert.False(root.GetProperty("stream").GetBoolean());
         var messages = root.GetProperty("messages");
         Assert.Equal(3, messages.GetArrayLength());
@@ -105,17 +196,33 @@ public sealed class QwenAiClientTests
 
     [Theory]
     [InlineData("gpt-6.1-sol")]
-    [InlineData("qwen3.8-max-latest")]
-    [InlineData("qwen3.8-flash-latest")]
-    [InlineData("QWEN3.8-FLASH")]
     [InlineData("qwen3.8-flash ")]
-    [InlineData("https://invalid.example/")]
-    public async Task OtherModelsCannotTriggerAFallbackOrRequest(string model)
+    [InlineData("bad id")]
+    public async Task CodexAndMalformedModelsCannotTriggerAFallbackOrRequest(string model)
     {
         var handler = new QueueHandler();
         using var client = Client(handler);
         await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(Request() with { ModelId = model }));
         Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("deepseek-chat")]
+    [InlineData("qwen3.8-max-latest")]
+    public async Task AnotherServicesModelGetsOnlyStandardFieldsAndNoQwenThinkingBudget(string model)
+    {
+        var handler = new QueueHandler(Completion("合成回答"));
+        using var client = Client(handler);
+        Assert.Equal("合成回答", (await client.CompleteAsync(Request() with { ModelId = model })).Answer);
+        using var json = JsonDocument.Parse(Assert.Single(handler.Requests).Body);
+        var root = json.RootElement;
+        Assert.Equal(model, root.GetProperty("model").GetString());
+        Assert.Equal(8192, root.GetProperty("max_tokens").GetInt32());
+        Assert.False(root.TryGetProperty("thinking_budget", out _));
+        Assert.False(root.TryGetProperty("reasoning_effort", out _));
+        // A qwen-named model elsewhere keeps thinking off; a non-qwen model gets no qwen field at all.
+        Assert.Equal(model.StartsWith("qwen", StringComparison.Ordinal), root.TryGetProperty("enable_thinking", out var thinking));
+        if (model.StartsWith("qwen", StringComparison.Ordinal)) Assert.False(thinking.GetBoolean());
     }
 
     [Fact]

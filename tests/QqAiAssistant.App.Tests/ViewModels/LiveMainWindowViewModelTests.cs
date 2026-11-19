@@ -112,11 +112,13 @@ public sealed class LiveMainWindowViewModelTests
         var login = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var viewModel = Create(session, null, autoAuthorize: true, login: _ => login.Task);
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // A disposed window can never connect again, so the command never re-enables: wait for it to finish.
         viewModel.ConnectCommand.CanExecuteChanged += (_, _) =>
         {
-            if (viewModel.ConnectCommand.CanExecute(null)) completed.TrySetResult();
+            if (!viewModel.ConnectCommand.IsRunning) completed.TrySetResult();
         };
         viewModel.ConnectCommand.Execute(null);
+        Assert.True(viewModel.ConnectCommand.IsRunning);
         viewModel.Groups[0].IsSelected = true;
         viewModel.Dispose();
         login.SetResult();
@@ -124,6 +126,7 @@ public sealed class LiveMainWindowViewModelTests
 
         Assert.Equal(0, session.ConnectCalls);
         Assert.Null(session.ScopeManager.GetCurrent());
+        Assert.False(viewModel.ConnectCommand.CanExecute(null));
     }
 
     [Fact]

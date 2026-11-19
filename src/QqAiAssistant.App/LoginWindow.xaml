@@ -1,7 +1,8 @@
 <Window x:Class="QqAiAssistant.App.LoginWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        FontFamily="{DynamicResource AppReadingFont}" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="QQ 登录 · 南大学业助手" Width="450" Height="620"
+        xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
+        Title="QQ 登录 · Arior" Icon="Assets/Brand/FinalMotion/Arior.ico" Width="450" Height="620"
         ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
         Closing="OnClosing" Closed="OnClosed">
   <Grid Margin="28">
@@ -22,7 +23,11 @@
         <Image x:Name="QrImage" Stretch="Uniform" MaxWidth="280" MaxHeight="280"/>
       </Grid>
     </Border>
-    <TextBlock x:Name="StatusText" Grid.Row="2" Text="正在进行安全检查…" TextWrapping="Wrap" Margin="0,0,0,18"/>
+    <DockPanel Grid.Row="2" Margin="0,0,0,18">
+      <p:BrandLoadingView x:Name="LoginLoading" DockPanel.Dock="Left" Width="28" Height="28" Margin="0,0,8,0"
+                          VerticalAlignment="Center" Visibility="Collapsed"/>
+      <TextBlock x:Name="StatusText" Text="正在进行安全检查…" TextWrapping="Wrap" VerticalAlignment="Center"/>
+    </DockPanel>
     <StackPanel Grid.Row="3">
       <TextBlock Text="二维码失效时可点下方刷新；不会清除已保存登录或聊天归档。"
                  TextWrapping="Wrap" Foreground="{StaticResource MutedInkBrush}" Margin="0,0,0,12"/>

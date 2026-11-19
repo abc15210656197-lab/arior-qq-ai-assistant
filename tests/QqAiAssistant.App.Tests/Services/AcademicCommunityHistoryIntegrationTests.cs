@@ -1,0 +1,293 @@
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Contracts.Sources;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed class AcademicCommunityHistoryIntegrationTests
+{
+    private static readonly DateTimeOffset Sent = new(2026, 11, 11, 14, 0, 0, TimeSpan.Zero);
+    private const string Answer = "有的有的，和之前安排一样，周六晚上在东区。";
+    private const string Standing = "星空观测活动固定安排：每周六19:00–20:30，地点：东区。";
+
+    [Fact]
+    public async Task IncrementalCommunityReadRecoversBoundHistoryAndPersistsItsEvidenceAcrossTheCursor()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var question = Message("question", "这周还有星空观测活动吗？", Sent.AddHours(-4));
+        var anchor = Message("answer", Answer, Sent, replyId: question.MessageId);
+        var history = Message("history", Standing, Sent.AddDays(-6));
+        var unauthorized = Message("too-old", Standing, Sent.AddDays(-8));
+        var foreign = Message("foreign", Standing, Sent.AddDays(-1), group: "10003");
+        archive.Ingest([Envelope(question), Envelope(anchor), Envelope(history), Envelope(unauthorized), Envelope(foreign)]);
+
+        // No runtime or QQ connection is started. These actual reader methods only use this synthetic archive.
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        var cursor = Sent.AddHours(-3);
+        var notice = Assert.Single(session.ReadCommunityAcademicNotices("10001", [new(anchor.GroupId, "合成社团群")],
+            cursor, Sent.AddMinutes(1), Sent.AddDays(-7), default, out var skipped));
+        Assert.Equal(0, skipped);
+        Assert.Equal(anchor.MessageId, notice.Source.MessageId);
+        Assert.Contains(notice.Context!, item => item.Source.MessageId == question.MessageId && item.IsExplicitReplyContext);
+        Assert.Contains(notice.Context!, item => item.Source.MessageId == history.MessageId && item.IsHistoricalReferenceContext);
+        Assert.DoesNotContain(notice.Context!, item => item.Source.MessageId == unauthorized.MessageId || item.Source.GroupId != anchor.GroupId);
+        Assert.All(notice.Context!, item => Assert.True(item.Source.SentAtUtc < cursor));
+
+        var client = new GroundedClient();
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(client).ExtractCommunityAsync([notice]))[anchor.MessageId]);
+        Assert.Equal("星空观测活动", candidate.Title);
+        Assert.Equal(new DateOnly(2026, 11, 14), candidate.Date);
+        Assert.Equal(new TimeOnly(19, 0), candidate.Time);
+        Assert.NotEqual(AcademicCandidate.CommunityReviewReason, candidate.ReviewReason);
+        var prepared = CodexCliAiClient.Prepare(Assert.IsType<AiRequest>(client.Request));
+        using (var body = JsonDocument.Parse(prepared.Prompt[prepared.Prompt.IndexOf('{')..]))
+        {
+            var evidence = body.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
+            Assert.Equal("notice", evidence[0].GetProperty("kind").GetString());
+            Assert.All(evidence.Skip(1), item =>
+            {
+                Assert.Equal("context", item.GetProperty("kind").GetString());
+                Assert.Equal("m1", item.GetProperty("notice_message_id").GetString());
+                Assert.Equal("g1", item.GetProperty("group_id").GetString());
+            });
+        }
+
+        var store = new AcademicWorkflowStore(archive, "10001");
+        store.Enable(["10009"], Sent);
+        store.SetCommunityScope([anchor.GroupId], Sent);
+        var scope = store.Snapshot();
+        Assert.True(store.TryApplyCommunityBatch(scope.CommunityAuthorizationVersion, scope.CommunityThroughUtc!.Value, cursor, []));
+        Assert.True(store.TryApplyCommunityBatch(scope.CommunityAuthorizationVersion, cursor, Sent.AddMinutes(1),
+            [(notice.Source, [candidate])], [notice]));
+        var saved = Assert.Single(new AcademicWorkflowStore(fixture.Open(), "10001").Snapshot().Items);
+        // The status follows the extracted doubt only; another group as origin does not force review.
+        Assert.Equal(candidate.NeedsReview ? AcademicItemStatus.Review : AcademicItemStatus.Active, saved.Status);
+        Assert.Equal(candidate.Date, saved.Value.Date);
+        Assert.Equal(candidate.Time, saved.Value.Time);
+        Assert.Equal(history.MessageId, saved.Value.ScheduleEvidence?.Source.MessageId);
+        Assert.True(saved.Value.ScheduleEvidence?.Source.IsCommunity);
+    }
+
+    [Fact]
+    public void RawCommunityReadKeepsOldQuestionAndNewAnswerInScopeWithoutGuessingTheirTopic()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var question = Message("question", "上次说的怎么弄？", Sent.AddDays(-2));
+        var answer = Message("answer", "没有，下周出", Sent, replyId: question.MessageId);
+        var earlier = Message("earlier", "以前的旧消息", Sent.AddDays(-4));
+        var foreign = Message("foreign", "其他群的消息", Sent.AddDays(-1), group: "10003");
+        archive.Ingest([Envelope(answer), Envelope(earlier), Envelope(question), Envelope(foreign)]);
+
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        var rows = session.ReadCommunityAcademicMessages("10001", [new(answer.GroupId, "合成社团群")],
+            Sent.AddDays(-3), Sent.AddMinutes(1), default, out var skipped);
+
+        Assert.Equal(0, skipped);
+        Assert.Equal(new[] { question.MessageId, answer.MessageId }, rows.Select(row => row.Source.MessageId));
+        Assert.All(rows, row =>
+        {
+            Assert.True(row.Source.IsCommunity);
+            Assert.Null(row.Context);
+        });
+        Assert.Equal(question.MessageId, Assert.Single(rows[1].ArchiveReplyIds));
+
+        var batch = Assert.Single(AcademicCommunityReadBatch.Plan(rows, Sent.AddHours(-1), new HashSet<string>()));
+        Assert.Same(rows[1], Assert.Single(batch.Anchors));
+        Assert.Same(rows[0], Assert.Single(batch.Transcript));
+    }
+
+    [Fact]
+    public void RawCommunityReadRecoversAnExactOlderCanonicalReplyButNeverWidensBeyondAuthorization()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var older = Message("older-question", "上次讨论的活动要报名吗？", Sent.AddDays(-4));
+        var denied = Message("denied-question", "这是超出授权范围的问句吗？", Sent.AddDays(-8));
+        var foreign = Message("foreign-question", "另一个群的问句", Sent.AddDays(-4), group: "10003");
+        var unrelated = Message("unrelated", "同期无关消息", Sent.AddDays(-4).AddMinutes(1));
+        var answer = Message("reply", "这次不用报名", Sent, replyId: older.MessageId);
+        var deniedAnswer = Message("denied-reply", "没有", Sent.AddSeconds(1), replyId: denied.MessageId);
+        var foreignAnswer = Message("foreign-reply", "不清楚", Sent.AddSeconds(2), replyId: foreign.MessageId);
+        archive.Ingest([Envelope(older), Envelope(denied), Envelope(foreign), Envelope(unrelated),
+            Envelope(answer), Envelope(deniedAnswer), Envelope(foreignAnswer)]);
+
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        var rows = session.ReadCommunityAcademicMessages("10001", [new(answer.GroupId, "合成社团群")],
+            Sent.AddDays(-3), Sent.AddMinutes(1), default, out var skipped, authorizedFromUtc: Sent.AddDays(-7));
+
+        Assert.Equal(0, skipped);
+        Assert.Equal(new[] { older.MessageId, answer.MessageId, deniedAnswer.MessageId, foreignAnswer.MessageId },
+            rows.Select(row => row.Source.MessageId));
+        Assert.Equal(older.MessageId, Assert.Single(rows[1].ArchiveReplyIds));
+        Assert.Empty(rows[2].ArchiveReplyIds);
+        Assert.Empty(rows[3].ArchiveReplyIds);
+        var batch = Assert.Single(AcademicCommunityReadBatch.Plan(rows, Sent.AddHours(-1), new HashSet<string>()));
+        Assert.DoesNotContain(batch.Anchors, row => row.Source.MessageId == older.MessageId);
+        Assert.Equal(older.MessageId, Assert.Single(batch.Transcript).Source.MessageId);
+    }
+
+    [Fact]
+    public void ChronologicalBatchesUseTheWholeWindowWhenItFitsAndNeverReplayCompletedRows()
+    {
+        var history = Notice("prior", 1200, -30);
+        var pending = Enumerable.Range(0, 241).Select(i => Notice("pending-" + i, 1, i)).ToArray();
+        var completed = Notice("done", 5, 0);
+        var foreign = Notice("foreign", 1, 15, group: "10003");
+        var batches = AcademicCommunityReadBatch.Plan([foreign, completed, .. pending.Reverse(), history],
+            Sent, new HashSet<string> { completed.Source.MessageId }).ToArray();
+
+        var local = batches.Where(batch => batch.Anchors[0].Source.GroupId == "10002").ToArray();
+        Assert.Equal(new[] { 240, 1 }, local.Select(batch => batch.Anchors.Count));
+        Assert.Equal(pending, local.SelectMany(batch => batch.Anchors));
+        Assert.Equal(new[] { history, completed, pending[^1] }, local[0].Transcript);
+        Assert.Equal(history, local[1].Transcript[0]);
+        Assert.All(local.SelectMany(batch => batch.Transcript), row => Assert.Equal("10002", row.Source.GroupId));
+        var split = local[0].Split()!.Value;
+        Assert.Equal(local[0].Anchors, split.First.Anchors.Concat(split.Second.Anchors));
+        Assert.Contains(split.First.Anchors[^1], split.Second.Transcript);
+        Assert.Contains(split.Second.Anchors[0], split.First.Transcript);
+        Assert.Null(local[1].Split());
+    }
+
+    [Fact]
+    public void DenseTranscriptKeepsOldVerifiedReplyAndDoesNotDropNewAnchorMessages()
+    {
+        var oldQuestion = Notice("question", 20, -100);
+        var pending = Enumerable.Range(0, 14).Select(i => Notice("pending-" + i, 28_000, i)
+            with { ArchiveReplyIds = [oldQuestion.Source.MessageId] }).ToArray();
+        var batches = AcademicCommunityReadBatch.Plan([oldQuestion, .. pending], Sent, new HashSet<string>()).ToArray();
+
+        Assert.True(batches.Length > 1);
+        Assert.Equal(pending, batches.SelectMany(batch => batch.Anchors));
+        Assert.All(batches, batch =>
+        {
+            Assert.Contains(oldQuestion, batch.Transcript);
+            Assert.DoesNotContain(batch.Transcript, row => batch.Anchors.Contains(row));
+            Assert.InRange(batch.Anchors.Concat(batch.Transcript).Sum(row => row.Text.Length), 1,
+                AcademicCommunityReadBatch.MaximumCombinedCharacters);
+        });
+    }
+
+    private static AcademicNotice Notice(string id, int length, int offset, string group = "10002") =>
+        new(new AcademicSource(id, group, "合成社团群", Sent.AddMinutes(offset), IsCommunity: true), new string('字', length));
+
+    [Fact]
+    public void CompleteNoticeWithNativeReplyStillReadsTheEarlierQuestion()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var question = Message("question", "线代期中考试什么时候举行？", Sent.AddHours(-2));
+        var source = Message("answer", "线代期中考试周五14:00举行，新教107。", Sent);
+        var elements = source.Elements.Append(new MessageElement(1, MessageElementKind.ReplyReference, "[回复]",
+            new Dictionary<string, string> { ["native_id"] = "12345" })).ToArray();
+        var anchor = new CanonicalMessage(source.Identity, source.GroupId, source.GroupDisplayName, source.SenderId,
+            source.SenderDisplayName, Sent, Sent, Sent, elements, source.Conversation);
+        archive.Ingest([Envelope(question), Envelope(anchor)]);
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        Assert.Contains(session.ReadAcademicContextCandidates("10001", anchor, Sent.AddDays(-7), Sent.AddMinutes(1), default),
+            candidate => candidate.MessageId == question.MessageId);
+    }
+
+    [Theory]
+    [InlineData("foreign")]
+    [InlineData("before-authorization")]
+    [InlineData("unbound")]
+    [InlineData("quote-mismatch")]
+    public void PersistingHistoricalCommunityEvidenceRejectsScopeAndBindingViolations(string violation)
+    {
+        using var fixture = new ArchiveFixture();
+        var store = new AcademicWorkflowStore(fixture.Open(), "10001");
+        store.Enable(["10009"], Sent);
+        store.SetCommunityScope(["10002"], Sent);
+        var snapshot = store.Snapshot();
+        var cursor = Sent.AddHours(-3);
+        Assert.True(store.TryApplyCommunityBatch(snapshot.CommunityAuthorizationVersion, snapshot.CommunityThroughUtc!.Value, cursor, []));
+        var source = new AcademicSource("answer", "10002", "合成社团群", Sent, IsCommunity: true);
+        var earlier = new AcademicSource("history", violation == "foreign" ? "10003" : "10002", "合成社团群",
+            violation == "before-authorization" ? Sent.AddDays(-8) : Sent.AddDays(-6), IsCommunity: true);
+        var bound = new AcademicNotice(earlier, Standing, IsHistoricalReferenceContext: true);
+        var notice = new AcademicNotice(source, Answer, Context: violation == "unbound" ? [] : [bound]);
+        var candidate = new AcademicCandidate("星空观测活动", AcademicItemKind.Event, "周六晚上在东区",
+            Date: new(2026, 11, 14), Time: new(19, 0), Location: "东区", NeedsReview: true,
+            ScheduleEvidence: new(earlier, violation == "quote-mismatch" ? "未在原文出现的时刻" : Standing));
+        Assert.Throws<ArgumentException>(() => store.TryApplyCommunityBatch(snapshot.CommunityAuthorizationVersion,
+            cursor, Sent.AddMinutes(1), [(source, [candidate])], [notice]));
+        Assert.Empty(store.Snapshot().Items);
+        Assert.Equal(cursor, store.Snapshot().CommunityThroughUtc);
+    }
+
+    private static CanonicalMessage Message(string id, string text, DateTimeOffset at, string group = "10002", string? replyId = null)
+    {
+        var conversation = new ConversationRef("10001", ConversationKind.Group, group);
+        var elements = new List<MessageElement> { new(0, MessageElementKind.Text, text) };
+        if (replyId is not null) elements.Add(new(1, MessageElementKind.ReplyReference, "[回复]",
+            new Dictionary<string, string> { ["message_id"] = replyId }));
+        return new(MessageIdentity.CreateStableNative(conversation.ScopeKey, "synthetic:" + id), conversation.ScopeKey,
+            "合成社团群", "10008", "合成发言人", at, at, at, elements, conversation);
+    }
+
+    private static SourceMessageEnvelope Envelope(CanonicalMessage message)
+    {
+        var sent = message.ServerTimestampUtc;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(message.MessageId))).ToLowerInvariant();
+        return new(message, new MessageObservation("history-observation-" + message.MessageId, message.MessageId,
+            MessageSourceType.NapCatRealtime, "synthetic-history", message.MessageId, hash, "synthetic/v1", "synthetic/1",
+            new(sent.ToString("O", CultureInfo.InvariantCulture), SourceTimestampKind.Iso8601,
+                SourceTimeZoneStatus.ExplicitOffset, originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], sent));
+    }
+
+    private sealed class GroundedClient : ILocalAiClient
+    {
+        internal AiRequest? Request { get; private set; }
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Request = request;
+            var history = Assert.Single(request.Evidence, evidence => evidence.Text == Standing).MessageId;
+            var answer = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+            {
+                title = "星空观测活动", kind = "event", evidence = "周六晚上在东区", change = "create", location = "东区",
+                date = "2026-11-14", date_quote = "周六", time = "19:00", time_quote = "19:00",
+                end_time = "20:30", end_time_quote = "20:30", schedule_source = history,
+                schedule_evidence = "每周六19:00–20:30，地点：东区"
+            } } } });
+            return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop"));
+        }
+    }
+
+    private sealed class ArchiveFixture : IDisposable
+    {
+        private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+        private readonly string _path = Path.Combine(Path.GetTempPath(), "academic-history-" + Guid.NewGuid().ToString("N") + ".db");
+        private EncryptedMessageArchive? _archive;
+        internal EncryptedMessageArchive Open()
+        {
+            _archive?.Dispose();
+            _archive = EncryptedMessageArchive.OpenForTests(_path, _key);
+            _archive.BindAccount("10001");
+            return _archive;
+        }
+        public void Dispose()
+        {
+            _archive?.Dispose();
+            CryptographicOperations.ZeroMemory(_key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(_path + suffix);
+        }
+    }
+}

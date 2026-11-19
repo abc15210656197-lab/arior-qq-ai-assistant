@@ -14,7 +14,7 @@ $hostModelPath = Join-Path $runtimeRoot 'Toolchain\dotnet\sdk\10.0.400\Microsoft
 $appHostTemplate = Join-Path $runtimeRoot 'Toolchain\dotnet\packs\Microsoft.NETCore.App.Host.win-x64\10.0.11\runtimes\win-x64\native\apphost.exe'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $markerName = '.qq-ai-live.json'
-$shortcutName = '南大 QQ AI 学业助手.lnk'
+$shortcutName = 'Arior.lnk'
 $liveDll = Join-Path $liveRoot 'QqAiAssistant.App.dll'
 $liveExe = Join-Path $liveRoot 'QqAiAssistant.App.exe'
 $liveIcon = Join-Path $liveRoot 'Assets\Brand\nju-app.ico'
@@ -329,7 +329,7 @@ try {
     $shortcut.Arguments = $shortcutArguments
     $shortcut.WorkingDirectory = $liveRoot
     $shortcut.IconLocation = "$liveIcon,0"
-    $shortcut.Description = '南大 QQ AI 学业助手：正式客户端；收录与 AI 查询范围需分别授权。'
+    $shortcut.Description = 'Arior：正式客户端；收录与 AI 查询范围需分别授权。'
     $shortcut.WindowStyle = 1
     $shortcutTouched = $true
     $shortcut.Save()

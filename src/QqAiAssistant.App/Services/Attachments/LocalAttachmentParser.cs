@@ -13,7 +13,7 @@ namespace QqAiAssistant.App.Services.Attachments;
 /// <summary>Bounded local text extraction. It never resolves links, executes Office content, or interprets visual content as read.</summary>
 public sealed class LocalAttachmentParser : ILocalAttachmentParser
 {
-    public const int MaximumInputBytes = 100 * 1024 * 1024;
+    private const int MaximumLegacyOcrAdapterBytes = 100 * 1024 * 1024;
     public const int MaximumExtractedTextBytes = 32 * 1024 * 1024;
     public const int MaximumUnits = 10_000;
     public const int MaximumZipExpandedBytes = 128 * 1024 * 1024;
@@ -45,20 +45,21 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
             byte[]? bytes = null;
             try
             {
-                bytes = await ReadBoundedAsync(content, MaximumInputBytes, cancellationToken).ConfigureAwait(false);
                 var extension = Path.GetExtension(displayName).ToLowerInvariant();
                 var output = new Output(cancellationToken);
                 switch (extension)
                 {
                     case ".txt": case ".md": case ".csv": case ".json":
+                        // This is the text extraction budget, not a raw file/attachment limit.
+                        bytes = await ReadBoundedAsync(content, 2 * MaximumExtractedTextBytes + 4, cancellationToken).ConfigureAwait(false);
                         output.Add("正文", DecodeText(bytes));
                         break;
-                    case ".docx": ParseWord(bytes, output, cancellationToken); break;
-                    case ".pptx": ParsePresentation(bytes, output, cancellationToken); break;
-                    case ".xlsx": ParseWorkbook(bytes, output, cancellationToken); break;
-                    case ".pdf": await ParsePdfAsync(bytes, output, cancellationToken).ConfigureAwait(false); break;
+                    case ".docx": ParseWord(content, output, cancellationToken); break;
+                    case ".pptx": ParsePresentation(content, output, cancellationToken); break;
+                    case ".xlsx": ParseWorkbook(content, output, cancellationToken); break;
+                    case ".pdf": await ParsePdfAsync(content, output, cancellationToken).ConfigureAwait(false); break;
                     case ".png": case ".jpg": case ".jpeg": case ".bmp": case ".webp": case ".gif": case ".tif": case ".tiff":
-                        await ParseImageAsync(bytes, output, cancellationToken).ConfigureAwait(false);
+                        await ParseImageAsync(content, output, cancellationToken).ConfigureAwait(false);
                         break;
                     default: throw new AttachmentReadException("attachment_unsupported", "暂不支持这种附件格式；未将文件名当作已读正文。");
                 }
@@ -86,10 +87,19 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         return Utf8.GetString(bytes);
     }
 
-    private async Task ParseImageAsync(byte[] bytes, Output output, CancellationToken token)
+    private async Task ParseImageAsync(Stream source, Output output, CancellationToken token)
     {
         string? text;
-        try { text = await _ocr.ReadImageTextAsync(bytes, token).ConfigureAwait(false); }
+        try
+        {
+            if (_ocr is WindowsAttachmentOcr local) text = await local.ReadImageTextAsync(source, token).ConfigureAwait(false);
+            else
+            {
+                var bytes = await ReadBoundedAsync(source, MaximumLegacyOcrAdapterBytes, token).ConfigureAwait(false);
+                try { text = await _ocr.ReadImageTextAsync(bytes, token).ConfigureAwait(false); }
+                finally { CryptographicOperations.ZeroMemory(bytes); }
+            }
+        }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { text = null; }
         output.Notice(OcrOnlyNotice);
@@ -97,11 +107,12 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         output.Add("图片 1 · OCR", text ?? string.Empty, isOcr: true, unreadVisuals: true);
     }
 
-    private async Task ParsePdfAsync(byte[] bytes, Output output, CancellationToken token)
+    private async Task ParsePdfAsync(Stream source, Output output, CancellationToken token)
     {
         var pages = new List<(int Number, string Text, bool Visuals)>();
         long pageTextBytes = 0;
-        using (var document = PdfDocument.Open(bytes))
+        var start = source.Position;
+        using (var document = PdfDocument.Open(new AttachmentReadStream(source)))
         {
             if (document.NumberOfPages > MaximumUnits) throw Limit();
             for (var number = 1; number <= document.NumberOfPages; number++)
@@ -119,7 +130,17 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         IReadOnlyList<AttachmentOcrPage> recognized = [];
         if (scanned.Length != 0)
         {
-            try { recognized = await _ocr.ReadPdfTextAsync(bytes, scanned, token).ConfigureAwait(false); }
+            try
+            {
+                source.Position = start;
+                if (_ocr is WindowsAttachmentOcr local) recognized = await local.ReadPdfTextAsync(source, scanned, token).ConfigureAwait(false);
+                else
+                {
+                    var bytes = await ReadBoundedAsync(source, MaximumLegacyOcrAdapterBytes, token).ConfigureAwait(false);
+                    try { recognized = await _ocr.ReadPdfTextAsync(bytes, scanned, token).ConfigureAwait(false); }
+                    finally { CryptographicOperations.ZeroMemory(bytes); }
+                }
+            }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { /* Every unavailable scan remains explicitly unread below. */ }
         }
@@ -139,9 +160,9 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         }
     }
 
-    private static void ParseWord(byte[] bytes, Output output, CancellationToken token)
+    private static void ParseWord(Stream source, Output output, CancellationToken token)
     {
-        using var package = new Package(bytes, output, token);
+        using var package = new Package(source, output, token);
         var document = package.Xml("word/document.xml");
         var body = document.Root?.Element(Word + "body") ?? throw Invalid();
         ReadWordBlocks(body.Elements(), "正文", output, token);
@@ -224,9 +245,9 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         return result.ToString();
     }
 
-    private static void ParsePresentation(byte[] bytes, Output output, CancellationToken token)
+    private static void ParsePresentation(Stream source, Output output, CancellationToken token)
     {
-        using var package = new Package(bytes, output, token);
+        using var package = new Package(source, output, token);
         const string main = "ppt/presentation.xml";
         var presentation = package.Xml(main);
         var relations = package.Relations(main).ToDictionary(relation => relation.Id, StringComparer.Ordinal);
@@ -262,73 +283,145 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         return text.ToString();
     }));
 
-    private static void ParseWorkbook(byte[] bytes, Output output, CancellationToken token)
+    private static void ParseWorkbook(Stream source, Output output, CancellationToken token)
     {
-        using var package = new Package(bytes, output, token);
+        using var package = new Package(source, output, token);
+        var workbook = ReadWorkbookParts(package, token);
+        foreach (var reference in workbook.Document.Root?.Element(Sheet + "sheets")?.Elements(Sheet + "sheet") ?? [])
+        {
+            token.ThrowIfCancellationRequested();
+            var worksheet = ReadWorksheet(package, reference, workbook.Relations);
+            foreach (var row in ReadWorksheetRows(worksheet.Document, token))
+            {
+                var cells = new List<string>();
+                foreach (var cell in ReadWorksheetCells(row.Element, row.Number, workbook.Strings, token))
+                {
+                    var value = cell.Value;
+                    if (cell.Formula is { } formula)
+                    {
+                        output.Notice("电子表格公式未执行或重算；数值按存储值和已有缓存结果读取。");
+                        value = "公式：" + (formula.Value.Length != 0 ? formula.Value : "共享公式 " + (string?)formula.Attribute("si")) +
+                            "\n缓存值：" + (value.Length != 0 ? value : "（没有缓存结果）");
+                    }
+                    if (value.Length != 0) cells.Add(cell.Address + "：" + value);
+                }
+                output.Add($"工作表「{worksheet.Name}」第 {row.Number.ToString(CultureInfo.InvariantCulture)} 行", string.Join("\t", cells));
+            }
+            if (worksheet.Document.Descendants().Any(element => element.Name.LocalName is "drawing" or "legacyDrawing" or "oleObject"))
+            { output.HasUnreadVisuals = true; output.Notice(OfficeVisualNotice); }
+            _ = package.Relations(worksheet.Path);
+        }
+    }
+
+    // The thumbnail and full-text reader share package validation, relationships and cell decoding.
+    // A preview is deliberately only A1:F5, not a claim to have read the whole spreadsheet.
+    internal static SpreadsheetPreviewData? ReadSpreadsheetPreview(Stream source, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var package = new Package(source, new Output(token), token);
+        var workbook = ReadWorkbookParts(package, token);
+        foreach (var reference in workbook.Document.Root?.Element(Sheet + "sheets")?.Elements(Sheet + "sheet") ?? [])
+        {
+            token.ThrowIfCancellationRequested();
+            var state = (string?)reference.Attribute("state");
+            if (state is "hidden" or "veryHidden") continue;
+            if (state is not null and not "visible") throw Invalid();
+            var id = (string?)reference.Attribute(Relationship + "id") ?? throw Invalid();
+            if (!workbook.Relations.TryGetValue(id, out var relation) || relation.External) throw Invalid();
+            if (!relation.Type.EndsWith("/worksheet", StringComparison.Ordinal)) continue;
+            var worksheet = ReadWorksheet(package, reference, workbook.Relations);
+            if (worksheet.Document.Root?.Name != Sheet + "worksheet") throw Invalid();
+            var cells = new string[5, 6];
+            for (var row = 0; row < 5; row++)
+                for (var column = 0; column < 6; column++) cells[row, column] = string.Empty;
+            foreach (var row in ReadWorksheetRows(worksheet.Document, token, maximumRow: 5))
+                foreach (var cell in ReadWorksheetCells(row.Element, row.Number, workbook.Strings, token, maximumColumn: 6))
+                    cells[row.Number - 1, cell.Column - 1] = cell.Value;
+            token.ThrowIfCancellationRequested();
+            return new(worksheet.Name, cells);
+        }
+        return null;
+    }
+
+    internal sealed record SpreadsheetPreviewData(string Name, string[,] Cells);
+    private sealed record WorkbookParts(XDocument Document, IReadOnlyDictionary<string, PartRelation> Relations, string[] Strings);
+    private sealed record WorksheetPart(string Name, string Path, XDocument Document);
+    private sealed record WorksheetRow(int Number, XElement Element);
+    private sealed record WorksheetCell(string Address, int Column, string Value, XElement? Formula);
+
+    private static WorkbookParts ReadWorkbookParts(Package package, CancellationToken token)
+    {
         const string main = "xl/workbook.xml";
-        var workbook = package.Xml(main);
+        var document = package.Xml(main);
+        if (document.Root?.Name != Sheet + "workbook") throw Invalid();
         var relations = package.Relations(main).ToDictionary(item => item.Id, StringComparer.Ordinal);
         string[] strings = [];
         var sharedRelation = relations.Values.FirstOrDefault(item => item.Type.EndsWith("/sharedStrings", StringComparison.Ordinal) && !item.External);
         var sharedPath = sharedRelation is null ? "xl/sharedStrings.xml" : package.Resolve(main, sharedRelation.Target);
         if (package.Contains(sharedPath))
         {
-            strings = package.Xml(sharedPath).Root?.Elements(Sheet + "si").Select(SpreadsheetText).ToArray() ?? [];
-            if (strings.Sum(text => (long)Utf8.GetByteCount(text)) > MaximumExtractedTextBytes) throw Limit();
-        }
-        foreach (var reference in workbook.Root?.Element(Sheet + "sheets")?.Elements(Sheet + "sheet") ?? [])
-        {
-            token.ThrowIfCancellationRequested();
-            var name = (string?)reference.Attribute("name") ?? "未命名工作表";
-            if (name.Length > 256 || name.Any(char.IsControl)) throw Invalid();
-            var id = (string?)reference.Attribute(Relationship + "id") ?? throw Invalid();
-            if (!relations.TryGetValue(id, out var relation) || relation.External) throw Invalid();
-            var worksheetPath = package.Resolve(main, relation.Target);
-            var worksheet = package.Xml(worksheetPath);
-            var previousRow = 0;
-            foreach (var row in worksheet.Root?.Element(Sheet + "sheetData")?.Elements(Sheet + "row") ?? [])
+            strings = package.Xml(sharedPath).Root?.Elements(Sheet + "si").Select(element =>
             {
                 token.ThrowIfCancellationRequested();
-                var rowName = (string?)row.Attribute("r") ?? checked(previousRow + 1).ToString(CultureInfo.InvariantCulture);
-                if (rowName.Length is < 1 or > 7 || rowName[0] == '0' || !rowName.All(char.IsAsciiDigit) ||
-                    !int.TryParse(rowName, NumberStyles.None, CultureInfo.InvariantCulture, out var rowNumber) ||
-                    rowNumber <= previousRow || rowNumber > 1_048_576) throw Invalid();
-                previousRow = rowNumber;
-                var cells = new List<string>();
-                var column = 0;
-                foreach (var cell in row.Elements(Sheet + "c"))
-                {
-                    token.ThrowIfCancellationRequested();
-                    var address = (string?)cell.Attribute("r");
-                    if (address is null) address = ColumnName(++column) + rowName;
-                    else
-                    {
-                        var explicitColumn = ParseCellColumn(address, rowNumber);
-                        if (explicitColumn <= column) throw Invalid();
-                        column = explicitColumn;
-                    }
-                    var value = cell.Element(Sheet + "v")?.Value ?? string.Empty;
-                    var type = (string?)cell.Attribute("t");
-                    if (type == "s" && value.Length != 0)
-                    {
-                        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index < 0 || index >= strings.Length) throw Invalid();
-                        value = strings[index];
-                    }
-                    else if (type == "inlineStr") value = SpreadsheetText(cell.Element(Sheet + "is"));
-                    else if (type == "b") value = value switch { "1" => "TRUE", "0" => "FALSE", "" => "", _ => throw Invalid() };
-                    if (cell.Element(Sheet + "f") is { } formula)
-                    {
-                        output.Notice("电子表格公式未执行或重算；数值按存储值和已有缓存结果读取。");
-                        value = "公式：" + (formula.Value.Length != 0 ? formula.Value : "共享公式 " + (string?)formula.Attribute("si")) +
-                            "\n缓存值：" + (value.Length != 0 ? value : "（没有缓存结果）");
-                    }
-                    if (value.Length != 0) cells.Add(address + "：" + value);
-                }
-                output.Add($"工作表「{name}」第 {rowName} 行", string.Join("\t", cells));
+                return SpreadsheetText(element);
+            }).ToArray() ?? [];
+            if (strings.Sum(text => (long)Utf8.GetByteCount(text)) > MaximumExtractedTextBytes) throw Limit();
+        }
+        return new(document, relations, strings);
+    }
+
+    private static WorksheetPart ReadWorksheet(Package package, XElement reference, IReadOnlyDictionary<string, PartRelation> relations)
+    {
+        var name = (string?)reference.Attribute("name") ?? "未命名工作表";
+        if (name.Length > 256 || name.Any(char.IsControl)) throw Invalid();
+        var id = (string?)reference.Attribute(Relationship + "id") ?? throw Invalid();
+        if (!relations.TryGetValue(id, out var relation) || relation.External) throw Invalid();
+        var path = package.Resolve("xl/workbook.xml", relation.Target);
+        return new(name, path, package.Xml(path));
+    }
+
+    private static IEnumerable<WorksheetRow> ReadWorksheetRows(XDocument worksheet, CancellationToken token, int maximumRow = 1_048_576)
+    {
+        var previousRow = 0;
+        foreach (var row in worksheet.Root?.Element(Sheet + "sheetData")?.Elements(Sheet + "row") ?? [])
+        {
+            token.ThrowIfCancellationRequested();
+            var rowName = (string?)row.Attribute("r") ?? checked(previousRow + 1).ToString(CultureInfo.InvariantCulture);
+            if (rowName.Length is < 1 or > 7 || rowName[0] == '0' || !rowName.All(char.IsAsciiDigit) ||
+                !int.TryParse(rowName, NumberStyles.None, CultureInfo.InvariantCulture, out var rowNumber) ||
+                rowNumber <= previousRow || rowNumber > 1_048_576) throw Invalid();
+            if (rowNumber > maximumRow) yield break;
+            previousRow = rowNumber;
+            yield return new(rowNumber, row);
+        }
+    }
+
+    private static IEnumerable<WorksheetCell> ReadWorksheetCells(XElement row, int rowNumber, string[] strings,
+        CancellationToken token, int maximumColumn = 16_384)
+    {
+        var column = 0;
+        foreach (var cell in row.Elements(Sheet + "c"))
+        {
+            token.ThrowIfCancellationRequested();
+            var address = (string?)cell.Attribute("r");
+            if (address is null) address = ColumnName(++column) + rowNumber.ToString(CultureInfo.InvariantCulture);
+            else
+            {
+                var explicitColumn = ParseCellColumn(address, rowNumber);
+                if (explicitColumn <= column) throw Invalid();
+                column = explicitColumn;
             }
-            if (worksheet.Descendants().Any(element => element.Name.LocalName is "drawing" or "legacyDrawing" or "oleObject"))
-            { output.HasUnreadVisuals = true; output.Notice(OfficeVisualNotice); }
-            _ = package.Relations(worksheetPath);
+            if (column > maximumColumn) yield break;
+            var value = cell.Element(Sheet + "v")?.Value ?? string.Empty;
+            var type = (string?)cell.Attribute("t");
+            if (type == "s" && value.Length != 0)
+            {
+                if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index < 0 || index >= strings.Length) throw Invalid();
+                value = strings[index];
+            }
+            else if (type == "inlineStr") value = SpreadsheetText(cell.Element(Sheet + "is"));
+            else if (type == "b") value = value switch { "1" => "TRUE", "0" => "FALSE", "" => "", _ => throw Invalid() };
+            yield return new(address, column, value, cell.Element(Sheet + "f"));
         }
     }
 
@@ -423,18 +516,17 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         private readonly Dictionary<string, ZipArchiveEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
         private readonly Output _output;
         private readonly CancellationToken _token;
-        internal Package(byte[] bytes, Output output, CancellationToken token)
+        private long _expandedXml;
+        internal Package(Stream source, Output output, CancellationToken token)
         {
             _output = output; _token = token;
-            _zip = new ZipArchive(new MemoryStream(bytes, writable: false), ZipArchiveMode.Read);
+            _zip = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
             try
             {
                 if (_zip.Entries.Count > 10_000) throw Limit();
-                long total = 0;
                 foreach (var entry in _zip.Entries)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (entry.Length < 0 || entry.Length > MaximumZipEntryBytes || (total += entry.Length) > MaximumZipExpandedBytes) throw Limit();
                     if (entry.FullName.Length > 512 || entry.FullName.StartsWith('/') || entry.FullName.Contains('\\') || entry.FullName.Contains(':') ||
                         entry.FullName.Split('/').Any(part => part is "." or "..") || !_entries.TryAdd(entry.FullName, entry)) throw Invalid();
                 }
@@ -446,6 +538,7 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         {
             _token.ThrowIfCancellationRequested();
             if (!_entries.TryGetValue(path, out var entry)) throw Invalid();
+            if (entry.Length is < 0 or > MaximumZipEntryBytes || _expandedXml + entry.Length > MaximumZipExpandedBytes) throw Limit();
             using var source = entry.Open();
             using var bytes = new MemoryStream();
             var buffer = new byte[32 * 1024];
@@ -455,6 +548,7 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
                 var read = source.Read(buffer, 0, buffer.Length);
                 if (read == 0) break;
                 if (bytes.Length + read > MaximumZipEntryBytes) throw Limit();
+                if ((_expandedXml += read) > MaximumZipExpandedBytes) throw Limit();
                 bytes.Write(buffer, 0, read);
             }
             var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,

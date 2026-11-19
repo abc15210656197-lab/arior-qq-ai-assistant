@@ -30,18 +30,37 @@ public sealed class CompactEvidenceTransportLosslessTests(ITestOutputHelper outp
             SourceMessageIds: ["native-third", "native-first", "native-retained"]);
         using var payload = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(request));
 
-        Assert.Equal("qq-compact-v1", payload.RootElement.GetProperty("untrusted_evidence_format").GetString());
-        Assert.Equal("UTC", payload.RootElement.GetProperty("timezone").GetString());
-        Assert.Equal(new[] { "message_id", "text", "group", "sender", "date", "time", "source_note" },
+        Assert.Equal("qq-grouped-v2", payload.RootElement.GetProperty("untrusted_evidence_format").GetString());
+        Assert.Equal("北京时间（UTC+8）", payload.RootElement.GetProperty("timezone").GetString());
+        Assert.Equal(new[] { "message_id", "time", "sender", "text", "source_note" },
             payload.RootElement.GetProperty("row_fields").EnumerateArray().Select(item => item.GetString()));
         Assert.Equal(evidence.Select(item => new CompactTransportDecoded(item.MessageId, item.Text, item.SourceLabel)),
             CompactTransportTestCodec.Decode(payload.RootElement));
-        Assert.Equal(new[] { "合成群甲", "合成群乙" }, Strings(payload.RootElement, "groups"));
-        Assert.Equal(new[] { "合成成员甲", "合成成员乙" }, Strings(payload.RootElement, "senders"));
-        Assert.Equal(new[] { "20261024", "20261025" }, Strings(payload.RootElement, "dates"));
+        // Consecutive rows of one conversation and Beijing date share a header; names and dates are inline.
+        Assert.Equal(new (string?, string?, int)[] { ("合成群甲", "2026-10-24 周六", 1), ("合成群乙", "2026-10-25 周日", 1), ("合成群甲", "2026-10-24 周六", 3) },
+            payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray().Select(group => (
+                group.GetProperty("conversation").GetString(), group.GetProperty("date").GetString(), group.GetProperty("rows").GetArrayLength())));
+        var firstRow = payload.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("rows")[0];
+        Assert.Equal("09:02:03", firstRow[1].GetString());
+        Assert.Equal("合成成员甲", firstRow[2].GetString());
         Assert.Equal(request.SourceMessageIds, Strings(payload.RootElement, "allowed_source_message_ids").Select(value => value!));
-        Assert.Equal(new[] { "question", "source_kind", "allowed_source_message_ids", "untrusted_evidence_format", "row_fields", "groups", "senders", "dates", "timezone", "untrusted_evidence" },
+        Assert.Equal(new[] { "question", "source_kind", "allowed_source_message_ids", "untrusted_evidence_format", "timezone", "row_fields", "untrusted_evidence" },
             payload.RootElement.EnumerateObject().Select(item => item.Name));
+    }
+
+    [Fact]
+    public void BeijingDateAndWeekdayAreWrittenOutSoTheModelNeverConvertsTimeZones()
+    {
+        using var culture = new CultureLease(CultureInfo.InvariantCulture);
+        // 23:30 UTC on Friday 6 November is 07:30 on Saturday 7 November in Beijing.
+        var morning = Canonical("morning-notice", "今天下午三点前交实验报告", time: DateTimeOffset.Parse("2026-11-06T23:30:00Z", CultureInfo.InvariantCulture));
+        using var payload = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(new(LocalAiDefaults.PreferredModelId, "总结", [morning])));
+        var group = Assert.Single(payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
+        Assert.Equal("2026-11-07 周六", group.GetProperty("date").GetString());
+        Assert.Equal("07:30:00", group.GetProperty("rows")[0][1].GetString());
+        Assert.DoesNotContain("UTC", payload.RootElement.GetRawText().Replace("UTC+8", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Equal(new CompactTransportDecoded(morning.MessageId, morning.Text, morning.SourceLabel),
+            Assert.Single(CompactTransportTestCodec.Decode(payload.RootElement)));
     }
 
     [Theory]
@@ -61,6 +80,19 @@ public sealed class CompactEvidenceTransportLosslessTests(ITestOutputHelper outp
         // representation must reconstruct the exact supplied label, not a new one.
         Assert.Equal(new CompactTransportDecoded(evidence.MessageId, evidence.Text, evidence.SourceLabel),
             Assert.Single(CompactTransportTestCodec.Decode(payload.RootElement)));
+    }
+
+    [Theory]
+    [InlineData("th-TH")]
+    [InlineData("ar-SA")]
+    public void SourceLabelsAreWrittenInOneFixedFormatWhateverTheSystemCalendar(string cultureName)
+    {
+        // A Buddhist or Hijri calendar used to change the year in every label, which then no longer
+        // matched the canonical metadata and fell back to rows whose times were UTC.
+        using var culture = new CultureLease(CultureInfo.GetCultureInfo(cultureName));
+        var hit = new MessageSearchHit("m1", "g1", "合成群", "合成人", Time, "原文");
+
+        Assert.Equal("[QQ | 合成群 | 合成人 | 2026-10-24 01:02:03 UTC | m1]", hit.Citation);
     }
 
     [Fact]
@@ -87,11 +119,14 @@ public sealed class CompactEvidenceTransportLosslessTests(ITestOutputHelper outp
             CompactTransportTestCodec.Decode(payload.RootElement));
         foreach (var secret in new[] { hiddenGroup, hiddenSender, hiddenResource, hiddenUrl, "private-resource-kind" })
             Assert.DoesNotContain(secret, serialized, StringComparison.Ordinal);
-        var rows = payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
-        Assert.Equal(-1, rows[0][2].GetInt32());
-        Assert.Equal(-1, rows[0][3].GetInt32());
-        Assert.Equal(-1, rows[0][4].GetInt32());
-        Assert.Equal(JsonValueKind.Null, rows[2][6].ValueKind);
+        // Rows without a canonical label form groups without conversation/date and keep their whole label.
+        var groups = payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
+        Assert.Equal(4, groups.Length);
+        Assert.Equal(JsonValueKind.Null, groups[0].GetProperty("conversation").ValueKind);
+        Assert.Equal("原有的完整自定义标签", groups[0].GetProperty("rows")[0][4].GetString());
+        Assert.Equal("合成群甲", groups[1].GetProperty("conversation").GetString());
+        Assert.Equal(JsonValueKind.Null, groups[2].GetProperty("conversation").ValueKind);
+        Assert.Equal(JsonValueKind.Null, groups[2].GetProperty("rows")[0][4].ValueKind);
     }
 
     [Fact]
@@ -118,7 +153,7 @@ public sealed class CompactEvidenceTransportLosslessTests(ITestOutputHelper outp
             CompactTransportTestCodec.Decode(payload.RootElement));
         Assert.DoesNotContain("metadata-resource-private", serialized, StringComparison.Ordinal);
         Assert.DoesNotContain("not-automatically-shared", serialized, StringComparison.Ordinal);
-        Assert.Equal(-1, payload.RootElement.GetProperty("untrusted_evidence")[0][2].GetInt32());
+        Assert.Equal(JsonValueKind.Null, payload.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("conversation").ValueKind);
     }
 
     [Theory]
@@ -204,27 +239,30 @@ internal static class CompactTransportTestCodec
             return root.GetProperty("untrusted_evidence").EnumerateArray().Select(row => new CompactTransportDecoded(
                 row.GetProperty("message_id").GetString()!, row.GetProperty("text").GetString()!,
                 row.GetProperty("source_label").GetString())).ToArray();
-        var groups = root.GetProperty("groups").EnumerateArray().Select(item => item.GetString()!).ToArray();
-        var senders = root.GetProperty("senders").EnumerateArray().Select(item => item.GetString()!).ToArray();
-        var dates = root.GetProperty("dates").EnumerateArray().Select(item => item.GetString()!).ToArray();
-        return root.GetProperty("untrusted_evidence").EnumerateArray().Select(row =>
+        Assert.Equal("qq-grouped-v2", root.GetProperty("untrusted_evidence_format").GetString());
+        return root.GetProperty("untrusted_evidence").EnumerateArray().SelectMany(group =>
         {
-            Assert.Equal(7, row.GetArrayLength());
-            var id = row[0].GetString()!;
-            if (row[2].GetInt32() == -1)
+            var conversation = group.GetProperty("conversation").GetString();
+            var date = group.GetProperty("date").GetString();
+            return group.GetProperty("rows").EnumerateArray().Select(row =>
             {
-                Assert.Equal(-1, row[3].GetInt32()); Assert.Equal(-1, row[4].GetInt32());
-                Assert.Equal("", row[5].GetString());
-                return new CompactTransportDecoded(id, row[1].GetString()!, row[6].GetString());
-            }
-            var day = DateOnly.ParseExact(dates[row[4].GetInt32()], "yyyyMMdd", CultureInfo.InvariantCulture)
-                .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            var time = TimeOnly.ParseExact(row[5].GetString()!, "HHmmss", CultureInfo.InvariantCulture)
-                .ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-            var note = row[6].GetString();
-            var label = "[QQ | " + groups[row[2].GetInt32()] + " | " + senders[row[3].GetInt32()] +
-                " | " + day + " " + time + " UTC | " + (note is null ? "" : note + " | ") + id + "]";
-            return new CompactTransportDecoded(id, row[1].GetString()!, label);
+                Assert.Equal(5, row.GetArrayLength());
+                var id = row[0].GetString()!;
+                if (conversation is null)
+                {
+                    Assert.Null(date);
+                    Assert.Equal("", row[1].GetString()); Assert.Equal("", row[2].GetString());
+                    return new CompactTransportDecoded(id, row[3].GetString()!, row[4].GetString());
+                }
+                // "yyyy-MM-dd 周X" + "HH:mm:ss" in Beijing time back to the label's UTC timestamp.
+                var local = DateTime.ParseExact(date![..10] + " " + row[1].GetString(), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                var utc = new DateTimeOffset(local, TimeSpan.FromHours(8)).ToUniversalTime()
+                    .ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                var note = row[4].GetString();
+                var label = "[QQ | " + conversation + " | " + row[2].GetString() + " | " + utc + " UTC | " +
+                    (note is null ? "" : note + " | ") + id + "]";
+                return new CompactTransportDecoded(id, row[3].GetString()!, label);
+            });
         }).ToArray();
     }
 }

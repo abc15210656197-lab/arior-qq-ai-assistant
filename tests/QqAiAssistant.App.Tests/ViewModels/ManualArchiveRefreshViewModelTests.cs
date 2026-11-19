@@ -89,7 +89,7 @@ public sealed class ManualArchiveRefreshViewModelTests
     }
 
     [Fact]
-    public async Task SendingAQuestionDoesNotCancelOrWaitBehindTheUsersRunningHistoryRecheck()
+    public async Task SendingAQuestionWaitsForTheUsersRunningHistoryRecheckThenChecksCoverage()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var complete = new TaskCompletionSource<ArchiveRangeReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -97,12 +97,16 @@ public sealed class ManualArchiveRefreshViewModelTests
         using var vm = Create(session); vm.Groups[0].IsSelected = true;
         var running = ExecuteAsync(vm.RefreshMessagesCommand); await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         var generation = session.ScopeManager.GetCurrent()!.Generation;
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)));
-        Assert.True(vm.QuestionUsedArchivedOnly); Assert.Contains("后台仍在补查", vm.AutoSyncStatus);
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.False(pending.IsCompleted);
+        Assert.False(vm.QuestionUsedArchivedOnly);
         Assert.False(session.RefreshToken.IsCancellationRequested); Assert.False(running.IsCompleted);
         Assert.Equal(1, session.RefreshCalls); Assert.Equal(0, session.EnsureCalls); Assert.Equal(0, session.StopCalls);
         Assert.Equal(generation, session.ScopeManager.GetCurrent()!.Generation);
         complete.TrySetResult(ArchiveRangeReadiness.Ready); await running.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(vm.QuestionUsedArchivedOnly);
+        Assert.Equal(1, session.EnsureCalls);
         Assert.False(session.RefreshToken.IsCancellationRequested); Assert.Equal(1, session.RefreshCalls);
     }
 
@@ -120,6 +124,29 @@ public sealed class ManualArchiveRefreshViewModelTests
         Assert.False(vm.HasWorkspaceNotice);
         Assert.Contains(vm.ApplicationNotices, item => item.Text.Contains("来源核对请求已结束", StringComparison.Ordinal));
         Assert.Equal(1, session.RefreshCalls);
+    }
+
+    [Fact]
+    public async Task BoardSegmentRetryCoversOnlyThatChatAndPeriodAndLeavesTheSelectionAlone()
+    {
+        var session = new Session();
+        using var vm = Create(session, new GroupOptionViewModel("10002", "合成乙群"));
+        vm.ConfigureCoverageTimeline(session);
+        vm.IsCoverageBoardVisible = true;
+        await vm.CoverageBoardRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        var row = vm.CoverageBoardCategories.SelectMany(category => category.Rows).Single(item => item.Conversation.GroupId == "10002");
+        var segment = Assert.Single(row.Segments);
+        Assert.Equal(CoverageTimelineState.Unknown, segment.State);
+
+        vm.SelectCoverageBoardSegmentCommand.Execute(segment);
+        Assert.True(vm.HasCoverageBoardDetails);
+        Assert.Contains("合成乙群", vm.CoverageBoardDetails);
+        Assert.Equal("补查这段", vm.RetryCoverageBoardSegmentLabel);
+        await ExecuteAsync(vm.RetryCoverageBoardSegmentCommand);
+
+        Assert.Equal(["10002"], Assert.Single(session.Conversations));
+        Assert.Equal((segment.StartUtc, segment.EndUtc), Assert.Single(session.Ranges));
+        Assert.Equal(0, vm.SelectedCount);
     }
 
     [Fact]
@@ -179,8 +206,8 @@ public sealed class ManualArchiveRefreshViewModelTests
         Assert.Contains("合成甲群", vm.WorkspaceNoticeMessage);
     }
 
-    private static MainWindowViewModel Create(Session session) => new(
-        new LocalMessageQueryService(new InMemoryMessageCatalog()), [new GroupOptionViewModel("10001", "合成甲群")],
+    private static MainWindowViewModel Create(Session session, params GroupOptionViewModel[] more) => new(
+        new LocalMessageQueryService(new InMemoryMessageCatalog()), [new GroupOptionViewModel("10001", "合成甲群"), .. more],
         new TimeRangeViewModel(Start, Start.AddDays(20), Start, Start.AddDays(1), TimeZoneInfo.Utc,
             new Clock(), allowSampleFallback: false), liveSession: session, autoAuthorizeSelectedScope: true);
 
@@ -209,6 +236,7 @@ public sealed class ManualArchiveRefreshViewModelTests
         public int StopCalls { get; private set; }
         public CancellationToken RefreshToken { get; private set; }
         public List<(DateTimeOffset, DateTimeOffset)> Ranges { get; } = [];
+        public List<string[]> Conversations { get; } = [];
         public ArchiveRangeReadiness Result { get; init; } = ArchiveRangeReadiness.Ready;
         public Func<CancellationToken, Task<ArchiveRangeReadiness>>? Handler { get; init; }
         public event Action? CoverageTimelineChanged { add { } remove { } }
@@ -223,6 +251,7 @@ public sealed class ManualArchiveRefreshViewModelTests
         {
             RefreshCalls++;
             RefreshToken = cancellationToken;
+            Conversations.Add(conversations.Select(item => item.GroupId).ToArray());
             Ranges.Add((startUtcInclusive, endUtcExclusive));
             return Handler?.Invoke(cancellationToken) ?? Task.FromResult(Result);
         }

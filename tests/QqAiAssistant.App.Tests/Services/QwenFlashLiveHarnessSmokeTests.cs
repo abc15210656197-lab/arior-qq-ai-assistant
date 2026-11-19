@@ -160,7 +160,7 @@ public sealed class QwenFlashLiveHarnessSmokeTests(ITestOutputHelper output)
             var completion = await question.CompleteAsync(new(QwenAiDefaults.FlashModelId,
                 vision ? "Use the QQ image reading tool to look at the supplied synthetic image. Reply with the six-digit number visible in the pixels and its source citation only. The number is not supplied as text."
                     : pdf ? "Use the QQ PDF page image tool to look at page 1 of the supplied synthetic image-only PDF. Reply with the six-digit number visible in the page pixels and its source citation only. The PDF has no text layer and the number is not supplied in the question or filename."
-                    : file ? "Use the QQ file reading tool to read the supplied synthetic file. Reply with the six-digit code in the file content and its source citation only. The code is not supplied in the question or filename."
+                    : file ? "Call materials_qqai_file_list first. Copy the full file_id value from its directory output into materials_qqai_file_read and read unit 1. Reply with the six-digit code from the returned file content and its source citation only. The code is not supplied in the question or filename."
                     : "Read the supplied synthetic material. Reply with its exact test code and its source citation only.",
                 vision ? [new(imageEvidence, "[图片] Synthetic visual fixture; use the image tool to inspect the pixels.", "Synthetic non-personal image")]
                     : file ? [new(fileEvidence, "[文件 synthetic-code.txt] Use the file tool to read its content.", "Synthetic non-personal file")]

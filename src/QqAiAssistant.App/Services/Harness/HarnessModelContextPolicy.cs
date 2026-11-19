@@ -14,4 +14,11 @@ public static class HarnessModelContextPolicy
         provider == "qwen" && QwenAiDefaults.IsApprovedModel(model) || provider == "codex" && model is
             "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-astra" or "gpt-6-sol" or "gpt-6-luna"
             ? DefaultContextWindow : 131_072;
+
+    /// <summary>
+    /// Output tokens a request sets aside from the window. A model outside the 1M list keeps the former 8,192, or the
+    /// larger answer allowance would leave its conservative 131,072 window almost no room for input.
+    /// </summary>
+    public static int CompletionReserve(string provider, string model, int requested) =>
+        Window(provider, model) < DefaultContextWindow ? Math.Min(requested, 8192) : requested;
 }

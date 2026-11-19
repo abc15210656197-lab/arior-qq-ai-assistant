@@ -5,14 +5,17 @@ using QqAiAssistant.App.Services.Attachments;
 namespace QqAiAssistant.App.Services.Harness;
 
 public sealed record HarnessFileMaterialDescriptor(string Id, string SourceMessageId, string DisplayName,
-    string SourceLabel, DateTimeOffset SentAtUtc, int ElementPosition, long? DeclaredBytes = null);
+    string SourceLabel, DateTimeOffset SentAtUtc, int ElementPosition, long? DeclaredBytes = null)
+{
+    public bool IsExplicitAttachment { get; init; }
+}
 public sealed record HarnessFileMaterialPage(string FileId, string SourceMessageId, int UnitNumber, string Locator,
     string Text, int? NextOffset, int? NextUnitNumber, int TotalUnits, bool HasUnreadVisuals, string Notice);
 public sealed record HarnessFileReadStatus(int CandidateFiles, bool ListingIsComplete, int PreparedFiles, int ReturnedPages, int FailedFiles)
 {
     public static HarnessFileReadStatus Empty { get; } = new(0, true, 0, 0, 0);
     public string Summary => CandidateFiles == 0 && ListingIsComplete ? string.Empty :
-        $"QQ 文件：目录{(ListingIsComplete ? "共" : "当前列出")} {CandidateFiles} 个，已获取并解析 {PreparedFiles} 个，已向模型返回 {ReturnedPages} 个分段页面。" +
+        $"文件材料：目录{(ListingIsComplete ? "共" : "当前列出")} {CandidateFiles} 个，已获取并解析 {PreparedFiles} 个，已向模型返回 {ReturnedPages} 个分段页面。" +
         "返回过分段不代表文件全文已读；未读取的部分和图表画面不能视为已理解。" +
         (!ListingIsComplete ? "目录未完整列出，请缩小会话或时间范围继续。" : "") +
         (FailedFiles > 0 ? $"{FailedFiles} 个文件读取未完成，未用文件名冒充正文。" : "");
@@ -31,12 +34,14 @@ public sealed class HarnessFileMaterialSource
     private readonly Dictionary<string, string> _terminalFailures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _returnedSources = new(StringComparer.Ordinal);
     private int _returnedPages;
+    // The whole scope; the list tool pages through it. Only the full-read storage guard bounds it.
+    internal const int MaximumCatalogItems = 100_000;
     public HarnessFileMaterialSource(Guid scopeGeneration, IReadOnlyList<HarnessFileMaterialDescriptor> items,
         bool listingIsComplete, Func<HarnessFileMaterialDescriptor, int, int, int, CancellationToken, Task<HarnessFileMaterialPage>> read,
         Func<HarnessFileMaterialDescriptor, int, CancellationToken, Task<HarnessImageAsset>>? readPageImage = null)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (scopeGeneration == Guid.Empty || items.Count > 512 || items.Any(item => item is null ||
+        if (scopeGeneration == Guid.Empty || items.Count > MaximumCatalogItems || items.Any(item => item is null ||
             item.Id is not { Length: 64 } || !item.Id.All(char.IsAsciiHexDigit) || !HarnessQuestionBinding.Identifier(item.SourceMessageId) ||
             item.SourceMessageId.Length > 160 || item.SourceMessageId.Any(c => c is '[' or ']') ||
             string.IsNullOrWhiteSpace(item.DisplayName) || item.DisplayName.Length > 256 || item.DisplayName.Any(char.IsControl) ||

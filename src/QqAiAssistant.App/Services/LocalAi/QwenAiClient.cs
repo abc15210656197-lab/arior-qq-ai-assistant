@@ -9,15 +9,16 @@ using QqAiAssistant.Platform.Windows.Security;
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>
-/// Tool-free client for the single approved Aliyun workspace. No endpoint override,
-/// credential persistence, automatic retry, provider fallback or billing-setting API.
+/// Tool-free client for the user's OpenAI-compatible API connection (Aliyun Bailian, DeepSeek, OpenAI or another
+/// service). No credential persistence, automatic retry, provider fallback or billing-setting API.
 /// </summary>
-public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, IDisposable
+public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IDisposable
 {
+    private static readonly TimeSpan DefaultRequestTimeout = LocalAiClient.DefaultRequestTimeout;
     // SSE repeats its JSON envelope for each token; bound it separately from the
     // assembled answer and from the size of any individual event.
-    public const int MaximumStreamingResponseBytes = 4 * 1024 * 1024;
-    private static readonly Uri CompletionEndpoint = new(QwenAiDefaults.BaseEndpoint + "/chat/completions");
+    // Every streamed token carries a JSON envelope: a 65,536-token answer plus its thinking can exceed 10 MiB on the wire.
+    public const int MaximumStreamingResponseBytes = 32 * 1024 * 1024;
     private readonly HttpClient _http;
     private readonly Func<string?> _readApiKey;
     private readonly TimeSpan _requestTimeout;
@@ -28,23 +29,64 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         TimeSpan? requestTimeout = null)
     {
         _readApiKey = readApiKey ?? throw new ArgumentNullException(nameof(readApiKey));
-        _requestTimeout = requestTimeout ?? TimeSpan.FromMinutes(3);
-        if (_requestTimeout < TimeSpan.FromMilliseconds(50) || _requestTimeout > TimeSpan.FromMinutes(3))
+        _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+        if (_requestTimeout < TimeSpan.FromMilliseconds(50) || _requestTimeout > DefaultRequestTimeout)
             throw new ArgumentOutOfRangeException(nameof(requestTimeout));
         _http = new HttpClient(handler ?? CreateHandler(), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
-    /// <summary>
-    /// Returns the pinned configuration only. No network request, model discovery,
-    /// authentication success or available free quota is implied by this result.
-    /// </summary>
+    /// <summary>The service's own model list (GET /models); a successful listing also confirms the key.</summary>
     public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        _ = ReadApiKey();
-        return Task.FromResult<IReadOnlyList<AiModel>>(Array.AsReadOnly(QwenAiDefaults.ApprovedModelIds.Select(model => new AiModel(model)).ToArray()));
+        return GetModelsCoreAsync(ReadApiKey(), cancellationToken);
     }
+
+    private async Task<IReadOnlyList<AiModel>> GetModelsCoreAsync(string key, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        using var message = new HttpRequestMessage(HttpMethod.Get, ApiConnection.ModelsEndpoint);
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        try
+        {
+            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            ValidateResponseStatus(response);
+            if (response.Content.Headers.ContentLength > MaximumModelListBytes) throw Error("response_too_large");
+            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            if (bytes.Length > MaximumModelListBytes) throw Error("response_too_large");
+            var ids = ParseModelIds(bytes);
+            if (ids.Length == 0) throw Error("invalid_models");
+            ApiConnection.SetModels(ids);
+            return Array.AsReadOnly(ids.Select(id => new AiModel(id)).ToArray());
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (OperationCanceledException) { throw Error("timeout"); }
+        catch (Exception exception) when (exception is HttpRequestException or IOException) { throw Error("connection_failed"); }
+        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
+        { throw Error("invalid_models"); }
+    }
+
+    private const int MaximumModelListBytes = 4 * 1024 * 1024;
+
+    /// <summary>OpenAI-style {"data":[{"id":...}]}; ids outside the model-id vocabulary are skipped.</summary>
+    internal static string[] ParseModelIds(ReadOnlyMemory<byte> bytes)
+    {
+        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 16 });
+        return document.RootElement.GetProperty("data").EnumerateArray()
+            .Select(item => item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) &&
+                id.ValueKind == JsonValueKind.String ? id.GetString() : null)
+            .Where(QwenAiDefaults.IsWorkspaceModel).Select(id => id!).Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).Take(500).ToArray();
+    }
+
+    internal Task<IReadOnlyList<AiModel>> GetInteractiveModelsAsync(bool tokenPlanConfigured, CancellationToken token) =>
+        GetModelsAsync(token);
 
     public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
@@ -74,7 +116,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             using var document = JsonDocument.Parse(output.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
             var completion = AiCompletionParser.Parse(document.RootElement, cancellationToken, Error);
             cancellationToken.ThrowIfCancellationRequested();
-            return citations.Restore(completion);
+            return citations?.Restore(completion) ?? completion;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -114,7 +156,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             var completion = await SseCompletionReader.ReadAsync(input, progress, timeout.Token, Error,
                 discardReasoning: ReasoningEffortPolicy.Resolve(true, request.ModelId, request.ReasoningEffort) != "none");
             cancellationToken.ThrowIfCancellationRequested();
-            return citations.Restore(completion);
+            return citations?.Restore(completion) ?? completion;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -137,39 +179,53 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         return PrepareRequest(request, streaming: false, enforceInputBudget: false).InputUtf8ByteUpperBound;
     }
 
-    private (CitationAliasTransport Citations, byte[] Payload, long InputUtf8ByteUpperBound) PrepareRequest(
+    public long GetInputUtf8ByteLimit(AiRequest request) => QwenAiDefaults.InputByteBudgetFor(request.ModelId);
+
+    public int GetPlanningInputByteBudget(int requestedBudget) => Math.Min(requestedBudget,
+        QwenAiDefaults.InputByteBudgetFor(ApiConnection.Current?.Model));
+
+    private (CitationAliasTransport? Citations, byte[] Payload, long InputUtf8ByteUpperBound) PrepareRequest(
         AiRequest request, bool streaming, bool enforceInputBudget = true)
     {
         var validated = AiRequestPolicy.ValidateAndCapture(request,
-            QwenAiDefaults.IsApprovedModel, Error);
+            QwenAiDefaults.IsWorkspaceModel, Error);
         try { validated = validated with { ReasoningEffort = ReasoningEffortPolicy.Resolve(true, validated.ModelId, validated.ReasoningEffort) }; }
         catch (ArgumentException) { throw Error("invalid_input"); }
-        var captured = LocalAiRequestSizer.FitConversationTurns(validated, QwenAiDefaults.InputByteBudget, 2048);
-        var citations = _wireCache.CreateCitations(captured);
-        var wire = LocalAiRequestSizer.FitConversationTurns(AiRequestPolicy.ValidateAndCapture(citations.WireRequest,
-            QwenAiDefaults.IsApprovedModel, Error),
-            QwenAiDefaults.InputByteBudget, 2048);
+        var budget = QwenAiDefaults.InputByteBudgetFor(validated.ModelId);
+        var captured = LocalAiRequestSizer.FitConversationTurns(validated, budget, 2048);
+        // Academic extraction and learning validate their own m1 and r1 record IDs.
+        var citations = captured.IsMemoryEditing || captured.IsAcademicMemoryLearning || captured.IsAcademicExtraction
+            ? null : _wireCache.CreateCitations(captured);
+        var wire = LocalAiRequestSizer.FitConversationTurns(AiRequestPolicy.ValidateAndCapture(citations?.WireRequest ?? captured,
+            QwenAiDefaults.IsWorkspaceModel, Error),
+            budget, 2048);
         // Use one explicit thinking budget, never pair it with reasoning_effort.
         // Historical thinking is not retained or read on the next call.
         var messages = QwenWireCachePolicy.BuildMessages(wire);
         var inputBytes = QwenWireCachePolicy.InputUtf8ByteUpperBound(messages);
-        if (enforceInputBudget && inputBytes > QwenAiDefaults.InputByteBudget) throw Error("input_too_large");
+        if (enforceInputBudget && inputBytes > budget) throw Error("input_too_large");
         var maximumOutputTokens = Math.Min(wire.MaximumOutputTokens ?? QwenAiDefaults.MaximumOutputTokens,
             QwenAiDefaults.MaximumOutputTokens);
-        var thinking = wire.ReasoningEffort != "none";
-        var body = new Dictionary<string, object?>
+        var body = new Dictionary<string, object?> { ["model"] = wire.ModelId, ["messages"] = messages };
+        if (QwenAiDefaults.IsApprovedModel(wire.ModelId))
         {
-            ["model"] = wire.ModelId,
-            ["messages"] = messages,
-            ["enable_thinking"] = thinking
-        };
-        if (thinking)
-        {
-            body["thinking_budget"] = QwenOutputPolicy.ThinkingTokens(wire.ModelId, wire.ReasoningEffort);
-            body["preserve_thinking"] = false;
-            body["max_completion_tokens"] = QwenOutputPolicy.MaximumCompletionTokens(wire.ModelId, wire.ReasoningEffort, maximumOutputTokens);
+            // Bailian qwen3.8: one explicit thinking budget, never paired with reasoning_effort.
+            var thinking = wire.ReasoningEffort != "none";
+            body["enable_thinking"] = thinking;
+            if (thinking)
+            {
+                body["thinking_budget"] = QwenOutputPolicy.ThinkingTokens(wire.ModelId, wire.ReasoningEffort);
+                body["preserve_thinking"] = false;
+                body["max_completion_tokens"] = QwenOutputPolicy.MaximumCompletionTokens(wire.ModelId, wire.ReasoningEffort, maximumOutputTokens);
+            }
+            else body["max_tokens"] = maximumOutputTokens;
         }
-        else body["max_tokens"] = maximumOutputTokens;
+        else
+        {
+            // Another service: standard fields only. Its reasoning options are unknown, so none is set.
+            body["max_tokens"] = Math.Min(maximumOutputTokens, 8192);
+            if (wire.ModelId.StartsWith("qwen", StringComparison.OrdinalIgnoreCase)) body["enable_thinking"] = false;
+        }
         body["stream"] = streaming;
         if (streaming) body["stream_options"] = new { include_usage = true };
         var payload = JsonSerializer.SerializeToUtf8Bytes(body);
@@ -180,7 +236,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     private HttpRequestMessage CreateMessage(byte[] payload, bool streaming)
     {
         var key = ReadApiKey();
-        var message = new HttpRequestMessage(HttpMethod.Post, CompletionEndpoint);
+        var message = new HttpRequestMessage(HttpMethod.Post, ApiConnection.ChatCompletionsEndpoint);
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(streaming ? "text/event-stream" : "application/json"));
         message.Content = new ByteArrayContent(payload);
@@ -213,13 +269,14 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         string? key;
         try { key = _readApiKey(); }
         catch { throw Error("credential_unavailable"); }
-        if (!QwenProtectedCredentialStore.IsValidApiKey(key)) throw Error("credential_unavailable");
+        if (!QwenProtectedCredentialStore.IsWorkspaceApiKey(key)) throw Error("credential_unavailable");
         return key!;
     }
 
     private static SocketsHttpHandler CreateHandler() => new()
     {
-        UseProxy = false,
+        // The system proxy applies: a service abroad is usually reached through it.
+        UseProxy = true,
         AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.None,
         ConnectTimeout = TimeSpan.FromSeconds(10),
@@ -228,20 +285,21 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
 
     private static LocalAiException Error(string code) => new(code, code switch
     {
-        "credential_unavailable" => "千问 API Key 尚未配置或无法由当前 Windows 用户解锁；请在本机配置，勿发到聊天。",
-        "authentication_failed" => "千问未接受 API 凭据或当前模型权限；请检查百炼配置，没有切换其他模型或服务。",
-        "model_not_listed" => "千问入口仅允许已确认的 qwen3.8-max 和 qwen3.8-flash；未改用其他模型。",
-        "input_too_large" => "千问本次输入超过保守字节预算；请分段阅读或缩小时间范围，没有截断或抽样。",
-        "invalid_input" => "千问问题或证据格式无效；未发送请求。",
-        "rate_limited" => "千问免费额度、余额或请求频率受限；本次已停止，不自动重试、切换服务或开启付费。",
-        "redirect_rejected" => "千问接口返回重定向；已拒绝跟随，未向其他地址转发凭据。",
-        "response_too_large" => "千问响应超过大小限制；已停止接收。",
-        "unsupported_response" => "千问返回工具调用或不支持的结果；未将其当作回答。",
-        "empty_response" => "千问没有返回可用正文；此次问答未完成。",
-        "invalid_response" => "千问响应格式无效；此次问答未完成。",
-        "incomplete_stream" => "千问流式响应中断或缺少完成标记；本次未完成，没有把已生成片段当作完整回答。",
-        "timeout" => "千问请求超时；未自动重试或切换服务。",
-        "connection_failed" => "无法连接已配置的千问接口；未自动重试或切换服务。",
-        _ => "千问请求未完成；请检查百炼模型权限及免费额度。本次没有自动重试、切换服务或改变计费设置。"
+        "credential_unavailable" => "API Key 尚未设置或无法由当前 Windows 用户解锁；请在「模型」设置里设置，勿发到聊天。",
+        "authentication_failed" => "API 服务未接受这个 Key 或当前模型权限；请检查 Key 和接口地址。",
+        "model_not_listed" => "所选模型不在这个 API 服务的模型列表里，请换一个模型。",
+        "invalid_models" => "API 服务没有返回可用的模型列表；请检查接口地址。",
+        "input_too_large" => "本次输入超过这个模型的字节预算；请分段阅读或缩小时间范围，没有截断或抽样。",
+        "invalid_input" => "问题或证据格式无效；未发送请求。",
+        "rate_limited" => "API 服务的额度、余额或请求频率受限；本次已停止，不自动重试或切换服务。",
+        "redirect_rejected" => "API 接口返回重定向；已拒绝跟随，未向其他地址转发 Key。",
+        "response_too_large" => "API 响应超过大小限制；已停止接收。",
+        "unsupported_response" => "API 服务返回了工具调用或不支持的结果；未将其当作回答。",
+        "empty_response" => "API 服务没有返回可用正文；此次问答未完成。",
+        "invalid_response" => "API 响应格式无效；此次问答未完成。",
+        "incomplete_stream" => "API 流式响应中断或缺少完成标记；本次未完成，没有把已生成片段当作完整回答。",
+        "timeout" => "API 请求超时；未自动重试或切换服务。",
+        "connection_failed" => "无法连接这个 API 接口；请检查网络、代理和接口地址。",
+        _ => "API 请求未完成；请检查模型权限和额度。本次没有自动重试或切换服务。"
     });
 }

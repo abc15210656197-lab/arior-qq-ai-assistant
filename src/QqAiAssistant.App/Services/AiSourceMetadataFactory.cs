@@ -34,9 +34,10 @@ public static class AiSourceMetadataFactory
             // The canonical file placeholder retains its original filename even when no download URL was archived.
             var title = element.Kind == MessageElementKind.File && visible.StartsWith("[文件 ", StringComparison.Ordinal)
                 && visible.EndsWith(']') ? visible[4..^1] : visible;
-            resources.Add(new AiSourceResource(title, url, kind));
+            resources.Add(new AiSourceResource(title, url, kind,
+                element.Kind is MessageElementKind.File or MessageElementKind.Image ? element.Position : null));
         }
         return new AiSourceMetadata(message.GroupDisplayName, message.SenderDisplayName,
-            message.ServerTimestampUtc, resources.AsReadOnly());
+            message.ServerTimestampUtc, resources.AsReadOnly()) { GroupId = message.GroupId };
     }
 }

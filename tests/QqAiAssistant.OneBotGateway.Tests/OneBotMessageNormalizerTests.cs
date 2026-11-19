@@ -113,6 +113,59 @@ public sealed class OneBotMessageNormalizerTests
     }
 
     [Theory]
+    [InlineData("com.tencent.structmsg", "news", true)]
+    [InlineData("com.tencent.structmsg", "detail", true)]
+    [InlineData("com.tencent.tuwen.lua", "news", true)]
+    [InlineData("com.tencent.miniapp_01", "detail_1", false)]
+    public void JsonShareCardsKeepTheirExplicitWebDestination(string app, string field, bool stringEncoded)
+    {
+        var card = new
+        {
+            app,
+            view = "news",
+            meta = new Dictionary<string, object>
+            {
+                [field] = new
+                {
+                    title = "合成讲座公告",
+                    webUrl = "https://campus.example.com/notice/42?view=full",
+                    jumpUrl = "mqqapi://open/notice",
+                    preview = "https://cdn.example.com/thumbnail.jpg"
+                }
+            }
+        };
+        var json = JsonSerializer.SerializeToElement(new[]
+        {
+            new { type = "json", data = new { data = stringEncoded ? (object)JsonSerializer.Serialize(card) : card } }
+        });
+        var warnings = new List<ParserWarning>();
+        var element = Assert.Single(OneBotMessageNormalizer.ParseElements(json, "123456", warnings));
+        Assert.Equal(MessageElementKind.Link, element.Kind);
+        Assert.Equal("json", element.Attributes["segment_type"]);
+        Assert.Equal("https://campus.example.com/notice/42?view=full", element.Attributes["url"]);
+        Assert.Equal("合成讲座公告 https://campus.example.com/notice/42?view=full", element.Text);
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("""{"app":"com.tencent.structmsg","meta":{"news":{"preview":"https://example.com/cover.jpg"}}}""")]
+    [InlineData("""{"app":"com.tencent.structmsg","meta":{"news":{"jumpUrl":"https://name@example.com/article"}}}""")]
+    [InlineData("""{"app":"com.tencent.structmsg","meta":{"news":{"jumpUrl":"http://localhost:8080/private"}}}""")]
+    [InlineData("""{"app":"com.tencent.structmsg","meta":{"news":{"jumpUrl":"https://example.com/one","jumpUrl":"https://example.com/two"}}}""")]
+    [InlineData("""{"app":"com.tencent.multimsg","meta":{"news":{"jumpUrl":"https://example.com/unrelated"}}}""")]
+    [InlineData("""{"app":"com.tencent.tuwen.lua","view":"thumbnail","meta":{"news":{"jumpUrl":"https://example.com/unrelated"}}}""")]
+    public void JsonShareWithoutAnUnambiguousWebDestinationStaysAnUnknownSegment(string card)
+    {
+        var json = JsonSerializer.SerializeToElement(new[] { new { type = "json", data = new { data = card } } });
+        var warnings = new List<ParserWarning>();
+        var element = Assert.Single(OneBotMessageNormalizer.ParseElements(json, "123456", warnings));
+        Assert.Equal(MessageElementKind.Unknown, element.Kind);
+        Assert.Equal("json", element.Attributes["segment_type"]);
+        Assert.False(element.Attributes.ContainsKey("url"));
+        Assert.Equal(ParserWarningCode.UnknownElementOmitted, Assert.Single(warnings).Code);
+    }
+
+    [Theory]
     [InlineData("\"time\":1787209200", "\"time\":\"bad-timestamp\"")]
     [InlineData("\"group_id\":123456", "\"group_id\":\"not-a-group\"")]
     [InlineData("\"message_id\":-123456", "\"message_id\":\"unsafe/id\"")]

@@ -54,7 +54,7 @@ public static class WindowsStorageProbe
     /// neither persisted nor reused by another startup operation.
     /// </summary>
     public static VerifiedRuntimeLayout RunForManagedApplication(
-        string applicationDirectory, CancellationToken cancellationToken = default)
+        string applicationDirectory, CancellationToken cancellationToken = default, bool limitedEntry = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(applicationDirectory);
         cancellationToken.ThrowIfCancellationRequested();
@@ -73,7 +73,9 @@ public static class WindowsStorageProbe
         ValidateManagedTree(layout, aclContext, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var root = ProbeRoot(layout, aclContext);
-        var report = StoragePreflight.Validate(layout, volume.Facts, root);
+        var report = limitedEntry
+            ? StoragePreflight.ValidateForLimitedEntry(layout, volume.Facts, root)
+            : StoragePreflight.Validate(layout, volume.Facts, root);
         cancellationToken.ThrowIfCancellationRequested();
         return new VerifiedRuntimeLayout(layout,
             new WindowsStorageCapacityProbe(layout.Root, volume.DataVolumeId),

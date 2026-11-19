@@ -580,6 +580,34 @@ public sealed class StartupIncrementalSyncTests
             isCurrent: current, lastActivityUtc: activity);
         return new(descriptor.Identity.ScopeKey, "合成会话", descriptor, LastMessageUtc: last);
     }
+    [Fact]
+    public void PendingWindowsCoverOnlyTheRunningCheckAndDropEachConcludedConversation()
+    {
+        var first = Group("12345", "10001", Now.AddDays(-1));
+        var second = Group("12345", "10002", Now.AddDays(-2));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [first, second], Now);
+        Assert.Empty(ledger.PendingWindows(Now));
+
+        ledger.BeginRun();
+        // Before reception is confirmed the end is unknown, so a pending window runs to the present.
+        Assert.Equal(2, ledger.PendingWindows(Now.AddSeconds(5)).Count);
+        Assert.All(ledger.PendingWindows(Now.AddSeconds(5)), item => Assert.Equal(Now.AddSeconds(5), item.EndUtc));
+        ledger.CaptureEnd(Now.AddSeconds(8));
+        // A failure concludes a conversation without completing it.
+        ledger.MarkConcluded(first.GroupId);
+        var pending = Assert.Single(ledger.PendingWindows(Now.AddMinutes(1)));
+        Assert.Equal(second.GroupId, pending.ScopeKey);
+        Assert.Equal(Now.AddDays(-2).AddSeconds(-1), pending.StartUtc);
+        Assert.Equal(Now.AddSeconds(8), pending.EndUtc);
+        ledger.EndRun();
+        Assert.Empty(ledger.PendingWindows(Now.AddMinutes(1)));
+
+        // A retry shows the unfinished conversation as loading again; a completed one stays settled.
+        ledger.MarkCompleted(second.GroupId, []);
+        ledger.BeginRun();
+        Assert.Equal(first.GroupId, Assert.Single(ledger.PendingWindows(Now.AddMinutes(1))).ScopeKey);
+    }
+
     private sealed class InlineProgress(Action<StartupIncrementalSyncProgress> report) : IProgress<StartupIncrementalSyncProgress>
     { public void Report(StartupIncrementalSyncProgress value) => report(value); }
 }

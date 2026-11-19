@@ -43,6 +43,24 @@ public static class StoragePreflight
             requireWriteProbe: true,
             verifiedAtUtc: verifiedAtUtc);
 
+    /// <summary>
+    /// A user-chosen limited entry below the 5 GiB requirement, so storage can be cleaned from inside the program.
+    /// Everything else is checked as usual; at least the read-only floor must remain, and the live write gate keeps
+    /// optional writes paused until space returns.
+    /// </summary>
+    public static StoragePreflightReport ValidateForLimitedEntry(
+        FixedRuntimeLayout layout,
+        StorageVolumeFacts volume,
+        StorageRootFacts root,
+        DateTimeOffset? verifiedAtUtc = null) =>
+        ValidateCore(
+            layout,
+            volume,
+            root,
+            requireWriteProbe: true,
+            verifiedAtUtc: verifiedAtUtc,
+            minimumFreeBytes: StoragePressurePolicy.ReadOnlyFloorBytes);
+
     public static StoragePreflightReport ValidateReadOnly(
         FixedRuntimeLayout layout,
         StorageVolumeFacts volume,
@@ -60,7 +78,8 @@ public static class StoragePreflight
         StorageVolumeFacts volume,
         StorageRootFacts root,
         bool requireWriteProbe,
-        DateTimeOffset? verifiedAtUtc)
+        DateTimeOffset? verifiedAtUtc,
+        long minimumFreeBytes = StoragePressurePolicy.InstallationMinimumBytes)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(volume);
@@ -91,10 +110,10 @@ public static class StoragePreflight
             throw new StoragePreflightException("D drive health is not OK.");
         }
 
-        if (requireWriteProbe &&
-            !StoragePressurePolicy.HasInstallationCapacity(volume.AvailableFreeBytes))
+        if (requireWriteProbe && volume.AvailableFreeBytes < minimumFreeBytes)
         {
-            throw new StoragePreflightException("D drive has less than 5 GiB free.");
+            throw new StoragePreflightException(minimumFreeBytes >= StoragePressurePolicy.InstallationMinimumBytes
+                ? "D drive has less than 5 GiB free." : "D drive has less than 2 GiB free.");
         }
 
         var actualRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.FullPath));

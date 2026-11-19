@@ -13,7 +13,11 @@ namespace QqAiAssistant.App.Services;
 /// <summary>A local-only snapshot request. It grants no model access and never invokes synchronization.</summary>
 public sealed record SelectionCostEstimateRequest(QueryScope Scope, string Provider, string ModelId,
     string Question, IReadOnlyList<AiConversationTurn>? ConversationTurns = null,
-    IReadOnlyList<AiEvidence>? AttachmentEvidence = null);
+    IReadOnlyList<AiEvidence>? AttachmentEvidence = null)
+{
+    public string? WorkspaceMemory { get; init; }
+    internal string? DynamicContextMemory { get; init; }
+}
 
 /// <summary>Heuristic input estimates, not tokenization results, budget reservations or a cloud bill.</summary>
 public sealed record SelectionCostEstimate(int MessageCount, long InputTokenEstimateLower,
@@ -106,21 +110,22 @@ public static class SelectionCostEstimator
         var unavailable = store is IMessageContentAvailabilityStore availability
             ? availability.GetMessagesWithUnavailableSourceContent(request.Scope, token)
             : new HashSet<string>(StringComparer.Ordinal);
-        var budget = isQwen ? QwenAiDefaults.InputByteBudget : 760_000;
+        var budget = isQwen ? QwenAiDefaults.InputByteBudget : FullReadPlanner.DefaultInputByteBudget;
         var baseline = new AiRequest(request.ModelId ?? string.Empty, string.Empty, []);
-        var baselineSize = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(baseline);
+        var baselineSize = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(baseline with { WorkspaceMemory = request.WorkspaceMemory,
+            DynamicContextMemory = request.DynamicContextMemory });
         // Fixed framing room stabilizes this local approximate batch count while
         // a draft changes. This byte allowance is never added to estimated tokens.
         baselineSize = Math.Max(baselineSize, FullReadPlanner.StableMaterialFramingReserveBytes);
         var currentSize = baselineSize + CompactEvidenceTransport.HeaderReserveBytes;
-        var packing = new CompactEvidenceTransport.PackingSizer();
+        var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(request.DynamicContextMemory);
+        var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         var current = new List<AiEvidence>();
         var currentIds = new HashSet<string>(StringComparer.Ordinal);
         var batches = 0;
         long lower = 0;
         long upper = 0;
-        foreach (var message in unique.Values.OrderBy(value => value.ServerTimestampUtc)
-                     .ThenBy(value => value.MessageId, StringComparer.Ordinal))
+        foreach (var message in FullReadPlanner.ReadingOrder(unique.Values))
         {
             token.ThrowIfCancellationRequested();
             var text = message.VisibleText;
@@ -140,9 +145,10 @@ public static class SelectionCostEstimator
         Flush();
         token.ThrowIfCancellationRequested();
         var materialResult = Result(lower, upper, batches,
-            "仅本机估算：按完整选区的压缩材料、系统说明、当前问题、保留的追问及分段提示计算经验区间；" +
+            "仅本机估算：按完整选区的压缩材料、系统说明、当前问题、保留的追问、记忆文档与动态背景（如有）及分段提示计算经验区间；" +
             (attachments.Length > 0 ? $"另含{attachments.Length}个附件文字单元，已按完整文字、来源标签和分段包装计入输入估算。" : "") +
             "未调用模型或补查。该区间不是精确分词，也不是UTF-8字节保护量。" +
+            "这里只估算首轮原文读取；如果本题开启复核，每段还会再发送一次同批原文和初稿，其输入及输出用量另计。" +
             (batches > 1 ? "原文预计分多段；后续汇总的输入尚未知，未计入此数。" : "") +
             "未含输出费用；按未命中的输入原价估算，不预测缓存、免费额度或优惠抵扣。" +
             (pricing?.Description ?? "当前入口或模型没有已核实的适用按量价格，因此费用显示未知。"));
@@ -238,7 +244,7 @@ public static class SelectionCostEstimator
             lower = checked(lower + 250);
             upper = checked(upper + 700);
             batches++;
-            current = []; currentIds.Clear(); packing = new();
+            current = []; currentIds.Clear(); packing = new(includeBackgroundBindings);
             currentSize = baselineSize + CompactEvidenceTransport.HeaderReserveBytes;
         }
     }
@@ -264,7 +270,8 @@ public static class SelectionCostEstimator
         if (material.OriginalBatchCount != 0)
         {
             var empty = new AiRequest(request.ModelId ?? string.Empty, string.Empty, []);
-            var dialogue = empty with { Question = question, ConversationTurns = context };
+            var dialogue = empty with { Question = question, ConversationTurns = context, WorkspaceMemory = request.WorkspaceMemory,
+                DynamicContextMemory = request.DynamicContextMemory };
             var isQwen = request.Provider == QwenProvider;
             var emptyWire = isQwen ? QwenWireCachePolicy.BuildMessages(empty) : LocalAiRequestSizer.BuildMessages(empty);
             var dialogueWire = isQwen ? QwenWireCachePolicy.BuildMessages(dialogue) : LocalAiRequestSizer.BuildMessages(dialogue);

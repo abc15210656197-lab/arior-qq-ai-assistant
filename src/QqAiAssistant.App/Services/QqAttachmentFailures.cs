@@ -1,3 +1,4 @@
+using System.IO;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.OneBotGateway;
 
@@ -18,6 +19,11 @@ internal static class QqAttachmentFailures
         _ => "qq_attachment_unavailable"
     });
 
+    /// <summary>A full local disk (or the store's working headroom running out) is not a QQ connection problem.</summary>
+    internal static bool IsLocalStorageFull(IOException error) =>
+        error.HResult is unchecked((int)0x80070070) or unchecked((int)0x80070027) ||
+        error.Message == "Attachment scratch disk is full.";
+
     internal static AttachmentReadException Create(string code) => new(code,
         Explain(code) ?? "QQ 附件暂不可用，请重试。");
 
@@ -35,7 +41,8 @@ internal static class QqAttachmentFailures
         "qq_download_transport" => "QQ 附件下载连接中断，请重试。",
         "qq_image_invalid" => "图片已下载，但未能解析成可显示的画面。可在 QQ 中检查原图后重试。",
         "source_changed" => "QQ 当前返回的附件与已保存消息不一致；没有读取其他附件，请重新核对来源。",
-        "file_size" => "文件为空或过大，请选择不超过 100 MiB 的附件。",
+        "file_size" => "附件没有可读取的内容，请重试。",
+        "local_storage_full" => "本机磁盘空间不足，附件未能保存。请清理 D 盘空间后重试。",
         _ => null
     };
 }

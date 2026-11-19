@@ -11,6 +11,18 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed class PersistentChatHistoryTests
 {
     private static readonly DateTimeOffset Start = new(2026, 10, 23, 0, 0, 0, TimeSpan.Zero);
+
+    // The command clears its running flag after the read it awaited; a second open issued before that
+    // is ignored by design. Under parallel test load the flag could still be set.
+    private static async Task OpenHistoryAsync(MainWindowViewModel vm)
+    {
+        vm.OpenSelectedHistoryCommand.Execute(null);
+        await vm.HistoryRefreshTask;
+        var deadline = Environment.TickCount64 + 5000;
+        while (vm.OpenSelectedHistoryCommand.IsRunning && Environment.TickCount64 < deadline) await Task.Delay(1);
+        Assert.False(vm.OpenSelectedHistoryCommand.IsRunning);
+    }
+
     private static MainWindowViewModel Create() => new(new LocalMessageQueryService(new InMemoryMessageCatalog()),
         [new GroupOptionViewModel("synthetic-group", "合成群")],
         new TimeRangeViewModel(Start.AddDays(-1), Start.AddDays(30), Start, Start.AddDays(1), TimeZoneInfo.Utc));
@@ -28,7 +40,7 @@ public sealed class PersistentChatHistoryTests
         Assert.Empty(vm.ChatTurns); Assert.Null(vm.CurrentChatSessionId); Assert.False(vm.HasOlderChatTurns);
         Assert.Equal(0, store.Reads); Assert.Equal(session.SessionId, Assert.Single(vm.HistorySessions).SessionId);
         Assert.Empty(vm.GetConversationContext(new QueryScope(["synthetic-group"], Start, Start.AddDays(1))));
-        vm.SelectedHistorySession = session; vm.OpenSelectedHistoryCommand.Execute(null); await vm.HistoryRefreshTask;
+        vm.SelectedHistorySession = session; await OpenHistoryAsync(vm);
         Assert.Equal(session.SessionId, vm.CurrentChatSessionId); Assert.Equal(20, vm.ChatTurns.Count);
         Assert.Equal("合成问题35", vm.ChatTurns.First().Question); Assert.True(vm.HasOlderChatTurns);
         vm.LoadOlderChatTurnsCommand.Execute(null); await vm.HistoryRefreshTask;
@@ -43,11 +55,11 @@ public sealed class PersistentChatHistoryTests
     {
         var store = new FakeStore(); var session = store.Seed([Turn()]);
         using var vm = Create(); vm.ConfigureChatHistory(store); await vm.HistoryRefreshTask;
-        vm.SelectedHistorySession = session; vm.OpenSelectedHistoryCommand.Execute(null); await vm.HistoryRefreshTask;
+        vm.SelectedHistorySession = session; await OpenHistoryAsync(vm);
         Assert.Single(vm.ChatTurns);
         vm.NewChatCommand.Execute(null);
         Assert.Empty(vm.ChatTurns); Assert.Null(vm.CurrentChatSessionId); Assert.Equal(1, store.TotalTurns);
-        vm.SelectedHistorySession = session; vm.OpenSelectedHistoryCommand.Execute(null); await vm.HistoryRefreshTask;
+        vm.SelectedHistorySession = session; await OpenHistoryAsync(vm);
         Assert.Single(vm.ChatTurns); Assert.Equal(session.SessionId, vm.CurrentChatSessionId);
         Assert.Equal(0, store.Writes);
     }
@@ -66,7 +78,7 @@ public sealed class PersistentChatHistoryTests
         using var restored = Create(); restored.ConfigureChatHistory(store); await restored.HistoryRefreshTask;
         Assert.Empty(restored.ChatTurns); Assert.Null(restored.CurrentChatSessionId); Assert.Equal(0, store.Reads);
         restored.SelectedHistorySession = Assert.Single(restored.HistorySessions);
-        restored.OpenSelectedHistoryCommand.Execute(null); await restored.HistoryRefreshTask;
+        await OpenHistoryAsync(restored);
         var turn = Assert.Single(restored.ChatTurns);
         Assert.Equal(ChatHistoryTurnStatus.Interrupted, turn.HistoryStatus);
         Assert.Contains("未自动重发", turn.Answer, StringComparison.Ordinal); Assert.Equal(writes, store.Writes);
@@ -74,7 +86,7 @@ public sealed class PersistentChatHistoryTests
     }
 
     [Fact]
-    public async Task ContextExcludesOtherAccountsAndNoLongerCoveredRangesAndKeepsOnlyEightRecentEligibleTurns()
+    public async Task ContextExcludesOtherAccountsAndNoLongerCoveredRangesAndKeepsEveryEligibleTurnThatFits()
     {
         var store = new FakeStore();
         var turns = Enumerable.Range(0, 12).Select(index => Turn(index)).ToList();
@@ -82,11 +94,31 @@ public sealed class PersistentChatHistoryTests
         turns.Add(Turn(21, ChatHistoryScope.Capture("10001", new QueryScope(["other-group"], Start, Start.AddDays(1)))));
         store.Seed(turns.ToArray());
         using var vm = Create(); vm.ConfigureChatHistory(store); await vm.HistoryRefreshTask;
-        vm.OpenSelectedHistoryCommand.Execute(null); await vm.HistoryRefreshTask;
+        await OpenHistoryAsync(vm);
         var context = vm.GetConversationContext(new QueryScope(["synthetic-group"], Start, Start.AddDays(2)));
-        Assert.Equal(8, context.Count); Assert.Equal("合成问题4", context[0].Question); Assert.Equal("合成问题11", context[^1].Question);
+        Assert.Equal(12, context.Count); Assert.Equal("合成问题0", context[0].Question); Assert.Equal("合成问题11", context[^1].Question);
         Assert.Empty(vm.GetConversationContext(new QueryScope(["synthetic-group"], Start.AddHours(1), Start.AddDays(2))));
         Assert.Equal(14, vm.ChatTurns.Count);
+    }
+
+    [Fact]
+    public async Task DirectContextLeavesUnselectedMediaTurnsInVisibleHistoryOnly()
+    {
+        var store = new FakeStore();
+        var document = new string('A', 64);
+        store.Seed([Turn(0),
+            Turn(1) with { MediaScope = new([document], false, false) },
+            Turn(2) with { Sources = [new AiEvidence($"attachment_{document}_1", "旧附件")] },
+            Turn(3) with { MediaScope = new([], false, true) }]);
+        using var vm = Create();
+        vm.ConfigureChatHistory(store);
+        await vm.HistoryRefreshTask;
+        vm.OpenSelectedHistoryCommand.Execute(null);
+        await vm.HistoryRefreshTask;
+
+        var scope = new QueryScope(["synthetic-group"], Start, Start.AddDays(1));
+        Assert.Equal("合成问题0", Assert.Single(vm.GetConversationContext(scope)).Question);
+        Assert.Equal(4, vm.ChatTurns.Count);
     }
 
     [Fact]
@@ -130,7 +162,7 @@ public sealed class PersistentChatHistoryTests
         using (var previous = Create())
         {
             previous.ConfigureChatHistory(store); await previous.HistoryRefreshTask;
-            previous.OpenSelectedHistoryCommand.Execute(null); await previous.HistoryRefreshTask;
+            await OpenHistoryAsync(previous);
             Assert.Equal(session.SessionId, previous.CurrentChatSessionId);
         }
         var reads = store.Reads; using var next = Create(); next.AiQuestion = "未发送的合成草稿";
@@ -144,7 +176,7 @@ public sealed class PersistentChatHistoryTests
     {
         var store = new FakeStore(); var session = store.Seed([Turn()]); using var vm = Create();
         vm.ConfigureChatHistory(store); await vm.HistoryRefreshTask;
-        vm.OpenSelectedHistoryCommand.Execute(null); await vm.HistoryRefreshTask;
+        await OpenHistoryAsync(vm);
         var displayed = Assert.Single(vm.ChatTurns); vm.AiQuestion = "继续编辑的合成草稿";
         vm.OpenSettingsCommand.Execute(null); vm.CloseSettingsCommand.Execute(null);
         vm.OpenHistoryCommand.Execute(null); await vm.HistoryRefreshTask; vm.CloseHistoryCommand.Execute(null);

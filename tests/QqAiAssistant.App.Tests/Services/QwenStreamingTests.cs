@@ -31,7 +31,7 @@ public sealed class QwenStreamingTests
         Assert.Equal(updates[^1].Text.Length, updates[^1].ReceivedCharacters);
         Assert.DoesNotContain("fixture:42", updates[^1].Text, StringComparison.Ordinal);
         Assert.Equal(1, handler.Calls);
-        Assert.Equal(QwenAiDefaults.BaseEndpoint + "/chat/completions", handler.Endpoint!.AbsoluteUri);
+        Assert.Equal(ApiConnection.BailianBaseUrl + "/chat/completions", handler.Endpoint!.AbsoluteUri);
         Assert.Equal("Bearer " + SyntheticKey, handler.Authorization);
         Assert.Equal("text/event-stream", handler.Accept);
         Assert.DoesNotContain(SyntheticKey, handler.Body!, StringComparison.Ordinal);
@@ -41,7 +41,7 @@ public sealed class QwenStreamingTests
         Assert.True(wire.RootElement.GetProperty("stream").GetBoolean());
         Assert.True(wire.RootElement.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
         Assert.False(wire.RootElement.GetProperty("enable_thinking").GetBoolean());
-        Assert.Equal(8192, wire.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.Equal(QwenAiDefaults.MaximumOutputTokens, wire.RootElement.GetProperty("max_tokens").GetInt32());
     }
 
     [Fact]
@@ -138,12 +138,14 @@ public sealed class QwenStreamingTests
     }
 
     [Fact]
-    public async Task UnknownCitationAfterPreviewStillRejectsFinalAnswer()
+    public async Task UnknownCitationAfterPreviewIsRemovedFromTheFinalAnswer()
     {
         var previews = new List<AiStreamingProgress>();
         using var client = Client(new StreamHandler(_ => Bytes(Chunk("看似回答[message_id:unknown]") + Finish() + Done)));
-        Assert.Equal("citation_unknown", (await Assert.ThrowsAsync<LocalAiException>(() =>
-            client.CompleteStreamingAsync(Request(), new InlineProgress(previews.Add)))).Code);
+        var completion = await client.CompleteStreamingAsync(Request(), new InlineProgress(previews.Add));
+        // The previewed marker never reaches the final answer as a source; it is counted for disclosure.
+        Assert.Equal("看似回答", completion.Answer);
+        Assert.Equal(1, completion.DroppedCitations);
         Assert.NotEmpty(previews);
     }
 
@@ -176,9 +178,9 @@ public sealed class QwenStreamingTests
     [Fact]
     public async Task ExactAnswerLimitIsAllowedButLargerAnswerIsRejected()
     {
-        using var exact = Client(new StreamHandler(_ => Bytes(Chunk(new string('x', 24000)) + Finish() + Done)));
-        Assert.Equal(24000, (await exact.CompleteStreamingAsync(Request())).Answer.Length);
-        using var oversized = Client(new StreamHandler(_ => Bytes(Chunk(new string('x', 24001)) + Finish() + Done)));
+        using var exact = Client(new StreamHandler(_ => Bytes(Chunk(new string('x', 400_000)) + Finish() + Done)));
+        Assert.Equal(400_000, (await exact.CompleteStreamingAsync(Request())).Answer.Length);
+        using var oversized = Client(new StreamHandler(_ => Bytes(Chunk(new string('x', 400_001)) + Finish() + Done)));
         Assert.Equal("response_too_large", (await Assert.ThrowsAsync<LocalAiException>(() =>
             oversized.CompleteStreamingAsync(Request()))).Code);
     }
@@ -290,7 +292,7 @@ public sealed class QwenStreamingTests
         using var client = Client(handler);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.CompleteStreamingAsync(Request(),
             cancellationToken: new CancellationToken(true)));
-        await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteStreamingAsync(Request() with { ModelId = "other" }));
+        await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteStreamingAsync(Request() with { ModelId = "gpt-6.1-sol" }));
         using var missing = new QwenAiClient(() => null, handler);
         await Assert.ThrowsAsync<LocalAiException>(() => missing.CompleteStreamingAsync(Request()));
         client.Dispose();

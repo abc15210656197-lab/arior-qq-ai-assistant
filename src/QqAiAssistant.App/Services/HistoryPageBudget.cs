@@ -1,22 +1,32 @@
 namespace QqAiAssistant.App.Services;
 
 /// <summary>
-/// The request budget of one automatic history run (startup reconciliation), passed explicitly down
-/// the backfill chain. Every request makes the kernel contact QQ servers. Each conversation always
-/// gets its first request, so none is starved; further pages draw from a shared pool and are capped
-/// per conversation across all of its gaps. Failed requests count too, and consecutive QQ
-/// timeouts/transport failures across the whole run start a back-off.
+/// Tracks QQ requests and consecutive transport failures across a history run and its gaps.
+/// Startup reconciliation also shares a limited pool of requests between conversations.
 /// </summary>
-public sealed class HistoryPageBudget(int extraPages, int pagesPerConversation)
+public sealed class HistoryPageBudget
 {
     internal const int StartupExtraPages = 40;
     internal const int StartupPagesPerConversation = 3;
     internal const int SourceFailuresBeforeBackoff = 3;
     private readonly Lock _sync = new();
     private readonly Dictionary<string, int> _requests = new(StringComparer.Ordinal);
-    private int _extraRemaining = extraPages;
+    private readonly int? _pagesPerConversation;
+    private int _extraRemaining;
+    private int _remaining;
     private int _consecutiveSourceFailures;
     private bool _backingOff;
+
+    public HistoryPageBudget(int extraPages, int pagesPerConversation, int maximumPages = int.MaxValue)
+    {
+        _pagesPerConversation = pagesPerConversation;
+        _extraRemaining = extraPages;
+        _remaining = maximumPages;
+    }
+
+    private HistoryPageBudget() { }
+
+    internal static HistoryPageBudget WithoutPageLimit() => new();
 
     internal bool BackingOff { get { lock (_sync) return _backingOff; } }
 
@@ -26,6 +36,8 @@ public sealed class HistoryPageBudget(int extraPages, int pagesPerConversation)
         lock (_sync)
         {
             if (_backingOff) return false;
+            if (_pagesPerConversation is not { } pagesPerConversation) return true;
+            if (_remaining <= 0) return false;
             var used = _requests.GetValueOrDefault(scopeKey);
             if (used >= pagesPerConversation) return false;
             if (used >= 1)
@@ -34,6 +46,7 @@ public sealed class HistoryPageBudget(int extraPages, int pagesPerConversation)
                 _extraRemaining--;
             }
             _requests[scopeKey] = used + 1;
+            _remaining--;
             return true;
         }
     }

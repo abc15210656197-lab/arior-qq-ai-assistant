@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -70,6 +71,13 @@ public sealed class WheelScrollBehaviorTests
         inner.ScrollToVerticalOffset(inner.ScrollableHeight);
         Drain(root);
         var edge = inner.VerticalOffset;
+        // Reaching the edge in the same gesture keeps the wheel there, so the page does not move with it.
+        Assert.True(Wheel(content, -120).Handled);
+        Drain(root);
+        Assert.Equal(edge, inner.VerticalOffset);
+        Assert.Equal(0, outer.VerticalOffset);
+        // A fresh gesture after a pause at the edge scrolls the parent.
+        Thread.Sleep(500);
         Assert.True(Wheel(content, -120).Handled);
         Drain(root);
         Assert.Equal(edge, inner.VerticalOffset);
@@ -142,8 +150,76 @@ public sealed class WheelScrollBehaviorTests
         XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         var lists = document.Descendants(presentation + "ListBox").ToArray();
         Assert.Equal(6, lists.Length);
-        Assert.Single(lists, list => (string?)list.Attribute("ItemsSource") == "{Binding FileLibraryItems}");
+        Assert.Single(lists, list => (string?)list.Attribute("ItemsSource") == "{Binding FileLibraryGalleryRows}");
         Assert.All(lists, list => Assert.Equal("Pixel", (string?)list.Attribute("VirtualizingPanel.ScrollUnit")));
+    }
+
+    [Fact]
+    public void Scroll_edges_follow_overflow_and_leave_scrollbars_unmasked() => InSta(() =>
+    {
+        ScrollEdgeFade.Register();
+        var content = new Border { Height = 600 };
+        var viewer = Scroller(content);
+        var root = Host(viewer);
+        var viewport = Assert.IsType<ScrollContentPresenter>(viewer.Template.FindName("PART_ScrollContentPresenter", viewer));
+        var bar = Assert.IsType<ScrollBar>(viewer.Template.FindName("PART_VerticalScrollBar", viewer));
+        Assert.NotEqual(Visibility.Collapsed, bar.Visibility);
+        Assert.Null(bar.OpacityMask);
+        if (SystemParameters.HighContrast)
+        {
+            Assert.Null(viewport.OpacityMask);
+            return;
+        }
+
+        var gradient = Assert.IsType<LinearGradientBrush>(viewport.OpacityMask);
+        Assert.Equal(255, gradient.GradientStops[0].Color.A);
+        Assert.Equal(0, gradient.GradientStops[3].Color.A);
+        Assert.Equal(BrushMappingMode.Absolute, gradient.MappingMode);
+        Assert.Equal(viewport.ActualHeight, gradient.EndPoint.Y, 1);
+        Assert.Equal(24, gradient.EndPoint.Y * gradient.GradientStops[1].Offset, 1);
+        viewer.ScrollToVerticalOffset(12);
+        Drain(root);
+        Assert.Same(gradient, viewport.OpacityMask);
+        Assert.InRange(gradient.GradientStops[0].Color.A, 127, 128);
+        viewer.ScrollToVerticalOffset(200);
+        Drain(root);
+        Assert.Equal(0, gradient.GradientStops[0].Color.A);
+        Assert.Equal(0, gradient.GradientStops[3].Color.A);
+        viewer.ScrollToEnd();
+        Drain(root);
+        Assert.Equal(0, gradient.GradientStops[0].Color.A);
+        Assert.Equal(255, gradient.GradientStops[3].Color.A);
+        content.Height = 120;
+        Drain(root);
+        Assert.Null(viewport.OpacityMask);
+    });
+
+    [Fact]
+    public void Template_list_and_multiline_editor_share_the_scroll_effect() => InSta(() =>
+    {
+        ScrollEdgeFade.Register();
+        if (SystemParameters.HighContrast) return;
+        var list = new ListBox();
+        for (var index = 0; index < 20; index++) list.Items.Add(new Border { Height = 28 });
+        AssertTemplateViewportFades(list);
+        var editor = new TextBox { AcceptsReturn = true, Text = string.Join('\n', Enumerable.Repeat("测试文本", 30)) };
+        ScrollViewer.SetVerticalScrollBarVisibility(editor, ScrollBarVisibility.Auto);
+        AssertTemplateViewportFades(editor);
+    });
+
+    private static void AssertTemplateViewportFades(FrameworkElement element)
+    {
+        var root = Host(element);
+        var viewer = Assert.Single(Descendants(root).OfType<ScrollViewer>());
+        var viewport = Assert.IsType<ScrollContentPresenter>(viewer.Template.FindName("PART_ScrollContentPresenter", viewer));
+        Assert.True(viewer.ScrollableHeight > 0);
+        var gradient = Assert.IsType<LinearGradientBrush>(viewport.OpacityMask);
+        Assert.Equal(255, gradient.GradientStops[0].Color.A);
+        Assert.Equal(0, gradient.GradientStops[3].Color.A);
+        viewer.ScrollToEnd();
+        Drain(root);
+        Assert.Equal(0, gradient.GradientStops[0].Color.A);
+        Assert.Equal(255, gradient.GradientStops[3].Color.A);
     }
 
     private static ScrollViewer Scroller(UIElement content) => new()

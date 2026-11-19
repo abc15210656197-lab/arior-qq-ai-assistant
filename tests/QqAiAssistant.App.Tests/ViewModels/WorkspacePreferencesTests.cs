@@ -10,6 +10,91 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed class WorkspacePreferencesTests
 {
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
+
+    [Fact]
+    public void ExistingPreferencesKeepReceptionStateAndDefaultToBrad()
+    {
+        var old = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false}"""u8.ToArray();
+        var updated = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false,"displayName":"  林同学  "}"""u8.ToArray();
+        Assert.Equal((false, "Brad"), ClientPreferences.Parse(old));
+        Assert.Equal((false, "林同学"), ClientPreferences.Parse(updated));
+    }
+
+    [Fact]
+    public void SavingANameUpdatesTheExistingGreetingAndRejectsAnEmptyName()
+    {
+        using var vm = Create(new Session());
+        var saves = new List<string>();
+        vm.ConfigureDisplayName("Brad", saves.Add);
+        var morning = new DateTimeOffset(new DateTime(2026, 11, 5, 9, 0, 0));
+        for (var index = 0; index < 5 && !vm.WorkspaceGreeting.Contains("Brad", StringComparison.Ordinal); index++)
+            vm.RefreshGreeting(morning, force: true);
+        var before = vm.WorkspaceGreeting;
+        vm.DisplayNameDraft = "  林同学  ";
+        vm.SaveDisplayNameCommand.Execute(null);
+        Assert.Equal(before.Replace("Brad", "林同学", StringComparison.Ordinal), vm.WorkspaceGreeting);
+        vm.DisplayNameDraft = " ";
+        vm.SaveDisplayNameCommand.Execute(null);
+        Assert.Equal(new[] { "林同学" }, saves);
+        Assert.Contains("林同学", vm.WorkspaceGreeting);
+    }
+
+    [Fact]
+    public void GreetingChangesEveryHalfHourAndImmediatelyOnANewChat()
+    {
+        using var vm = Create(new Session());
+        var now = DateTimeOffset.Now;
+        vm.RefreshGreeting(now, force: true);
+        var first = vm.WorkspaceGreeting;
+        vm.RefreshGreeting(now.AddMinutes(29));
+        Assert.Equal(first, vm.WorkspaceGreeting);
+        vm.RefreshGreeting(now.AddMinutes(30));
+        Assert.NotEqual(first, vm.WorkspaceGreeting);
+        var second = vm.WorkspaceGreeting;
+        var notices = 0;
+        vm.NewChatStarting += (_, _) => notices++;
+        vm.NewChatCommand.Execute(null);
+        Assert.Equal(1, notices);
+        Assert.NotEqual(second, vm.WorkspaceGreeting);
+        Assert.Empty(vm.ChatTurns);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(5, true)]
+    [InlineData(6, false)]
+    [InlineData(12, false)]
+    [InlineData(17, false)]
+    [InlineData(20, false)]
+    [InlineData(21, true)]
+    [InlineData(23, true)]
+    public void NightOwlBelongsToTheOvernightWindow(int hour, bool expected)
+    {
+        var choices = MainWindowViewModel.GreetingChoices(new DateTime(2026, 11, 5, hour, 0, 0));
+        Assert.Equal(expected, choices.Any(text => text.Contains("night owl", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void MorningWeekdayGreetingsMatchTheDayAndAllAfternoonOptionsAppearBeforeRepeating()
+    {
+        var friday = MainWindowViewModel.GreetingChoices(new DateTime(2026, 11, 6, 9, 0, 0));
+        Assert.Contains("Happy Friday, {name}", friday);
+        Assert.Contains("That Friday feeling", friday);
+        Assert.DoesNotContain("Happy Monday, {name}", friday);
+        var sunday = MainWindowViewModel.GreetingChoices(new DateTime(2026, 11, 8, 9, 0, 0));
+        Assert.Contains("Sunday session?", sunday);
+
+        var afternoon = new DateTime(2026, 11, 5, 14, 0, 0);
+        var seen = new HashSet<string>();
+        var cycle = new HashSet<string>();
+        string? last = null;
+        for (var index = 0; index < 4; index++)
+        {
+            last = MainWindowViewModel.ChooseGreeting(afternoon, last, cycle);
+            Assert.True(seen.Add(last));
+        }
+        Assert.NotEqual(last, MainWindowViewModel.ChooseGreeting(afternoon, last, cycle));
+    }
     [Fact]
     public async Task SavedOffStaysOffWhenConnectingAndManuallyRefreshing()
     {
@@ -125,6 +210,26 @@ public sealed class WorkspacePreferencesTests
         await vm.StartAutomaticReceptionAsync(_ => { called = true; return Task.FromResult(true); });
         Assert.False(called);
     }
+
+    [Fact]
+    public async Task StartupReceptionKeepsOneConnectionWhileTheWorkspaceIsAvailable()
+    {
+        var session = new Session();
+        using var vm = Create(session);
+        var restore = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = vm.StartAutomaticReceptionAsync(_ => restore.Task);
+        Assert.Equal(ReceptionHealthState.Starting, vm.ReceptionHealth.State);
+        Assert.False(vm.ConnectCommand.CanExecute(null));
+        Assert.False(vm.StartAllCollectionCommand.CanExecute(null));
+        var duplicateCalled = false;
+        await vm.StartAutomaticReceptionAsync(_ => { duplicateCalled = true; return Task.FromResult(true); });
+        Assert.False(duplicateCalled);
+        restore.SetResult(true);
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(1, session.ConnectCalls);
+        Assert.Equal(1, session.StartCalls);
+        Assert.True(vm.ConnectCommand.CanExecute(null));
+    }
     [Fact]
     public async Task SilentRestoreBlockedByAFixedReasonShowsThatReasonInsteadOfAskingToLogInAgain()
     {
@@ -152,6 +257,28 @@ public sealed class WorkspacePreferencesTests
         Assert.Contains("仅核对最近 24 小时", vm.WorkspaceNoticeMessage, StringComparison.Ordinal);
         Assert.Contains(vm.ApplicationNotices, item => item.Text.Contains("开屏动画", StringComparison.Ordinal));
         Assert.Contains(vm.ApplicationNotices, item => item.Text.Contains("仅核对最近 24 小时", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("启动新消息核对请求结束 · 42/57 个会话（不代表 QQ 历史完整）")]
+    [InlineData("启动新消息核对尚未完成；已有归档保留，可重试或离线进入。\n未完成 1 个会话：测试课程群。")]
+    public void StartupSyncResultExpiresWithoutClearingTheNoticeLogOrNewerPersistentBanner(string result)
+    {
+        using var vm = Create(new Session());
+        const string warning = "QQ 后台清理未能确认，已按已有归档进入。";
+        vm.ReportStartupSyncLimitations(result);
+
+        Assert.True(vm.WorkspaceNoticeAutoDismiss);
+        vm.DismissTransientWorkspaceNotice();
+        Assert.False(vm.HasWorkspaceNotice);
+        Assert.Contains(vm.ApplicationNotices, item => item.Text == result);
+
+        vm.ReportStartupSyncLimitations(result);
+        vm.ReportStartupSyncLimitations(warning, autoDismiss: false);
+        vm.DismissTransientWorkspaceNotice();
+
+        Assert.False(vm.WorkspaceNoticeAutoDismiss);
+        Assert.Equal(warning, vm.WorkspaceNoticeMessage);
     }
 
     [Fact]

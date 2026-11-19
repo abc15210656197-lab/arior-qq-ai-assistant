@@ -24,7 +24,7 @@ public interface IDesktopQqImageSession
 /// <summary>
 /// Holds only IDs/timestamps from locally displayed inbox pages. QueryScope is an exact local
 /// archive read constraint; it is never installed in ActiveQueryScopeManager or exposed to AI.
-/// No original retention, OCR, file-library grant, disk cache, or proactive download occurs.
+/// The view can display an already retained original. It does not retain originals, run OCR, or grant AI access.
 /// </summary>
 internal sealed class QqImagePreviewService : IDisposable
 {
@@ -36,7 +36,9 @@ internal sealed class QqImagePreviewService : IDisposable
     internal const int MaximumPending = 64;
     private readonly Func<QueryScope, string, CanonicalMessage?> _readMessage;
     private readonly Func<CanonicalMessage, MessageElement, CancellationToken, Task<Uri>> _resolveImage;
-    private readonly Func<CanonicalMessage, MessageElement, CancellationToken, Task<MemoryStream>>? _readNative;
+    private readonly Func<CanonicalMessage, MessageElement, CancellationToken, Task<Stream>>? _readNative;
+    private readonly Func<Stream, CancellationToken, Task<Stream>>? _snapshot;
+    private readonly Func<CanonicalMessage, MessageElement, CancellationToken, Stream?>? _openRetained;
     private readonly Func<byte[], CancellationToken, Task<QqImagePreview>> _encode;
     private readonly HttpClient _http;
     private readonly Lock _sync = new();
@@ -65,11 +67,15 @@ internal sealed class QqImagePreviewService : IDisposable
         Func<CanonicalMessage, MessageElement, CancellationToken, Task<Uri>> resolveImage, CancellationToken lifetime = default,
         HttpMessageHandler? testTransport = null,
         Func<byte[], CancellationToken, Task<QqImagePreview>>? testEncoder = null,
-        Func<CanonicalMessage, MessageElement, CancellationToken, Task<MemoryStream>>? readNative = null)
+        Func<CanonicalMessage, MessageElement, CancellationToken, Task<Stream>>? readNative = null,
+        Func<Stream, CancellationToken, Task<Stream>>? snapshot = null,
+        Func<CanonicalMessage, MessageElement, CancellationToken, Stream?>? openRetained = null)
     {
         _readMessage = readMessage ?? throw new ArgumentNullException(nameof(readMessage));
         _resolveImage = resolveImage ?? throw new ArgumentNullException(nameof(resolveImage));
         _readNative = readNative;
+        _snapshot = snapshot;
+        _openRetained = openRetained;
         _encode = testEncoder ?? QqImagePreviewEncoder.EncodeAsync;
         _lifetime = lifetime;
         _http = new(testTransport ?? new SocketsHttpHandler
@@ -97,20 +103,41 @@ internal sealed class QqImagePreviewService : IDisposable
         lock (_sync)
         {
             if (_disposed || _generation != generation || _conversation != conversationId) return;
-            foreach (var message in messages)
+            RegisterMessagesLocked(conversationId, messages);
+        }
+    }
+
+    internal void ReplacePage(string conversationId, IReadOnlyList<CanonicalMessage> messages)
+    {
+        _ = new QueryScope([conversationId], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddTicks(1));
+        lock (_sync)
+        {
+            if (_disposed) return;
+            ResetViewLocked(conversationId);
+            RegisterMessagesLocked(conversationId, messages);
+        }
+    }
+
+    private void RegisterMessagesLocked(string conversationId, IReadOnlyList<CanonicalMessage> messages)
+    {
+        foreach (var message in messages)
+        {
+            if (message.GroupId != conversationId || _loaded.ContainsKey(message.MessageId)) continue;
+            _loaded.Add(message.MessageId, new(message.ServerTimestampUtc, message.Elements
+                .Where(element => element.Kind == MessageElementKind.Image).Select(element => element.Position).ToHashSet()));
+            _loadedOrder.AddLast(message.MessageId);
+            while (_loaded.Count > MaximumLoadedMessages)
             {
-                if (message.GroupId != conversationId || _loaded.ContainsKey(message.MessageId)) continue;
-                _loaded.Add(message.MessageId, new(message.ServerTimestampUtc, message.Elements
-                    .Where(element => element.Kind == MessageElementKind.Image).Select(element => element.Position).ToHashSet()));
-                _loadedOrder.AddLast(message.MessageId);
-                while (_loaded.Count > MaximumLoadedMessages)
-                {
-                    var old = _loadedOrder.First!.Value;
-                    _loadedOrder.RemoveFirst(); _loaded.Remove(old);
-                    foreach (var key in _cache.Keys.Where(key => key.Message == old).ToArray()) RemoveCachedLocked(key);
-                }
+                var old = _loadedOrder.First!.Value;
+                _loadedOrder.RemoveFirst(); _loaded.Remove(old);
+                foreach (var key in _cache.Keys.Where(key => key.Message == old).ToArray()) RemoveCachedLocked(key);
             }
         }
+    }
+
+    internal void RetainedOriginalAvailable(string conversationId, string messageId, int position)
+    {
+        lock (_sync) _failures.Remove(new PreviewKey(conversationId, messageId, position));
     }
 
     // Window activation and scrolling re-request every visible preview; a failed image would be
@@ -196,36 +223,52 @@ internal sealed class QqImagePreviewService : IDisposable
             var current = ReadCurrentSource(key, pending);
             if (current is null) return Outside();
             var (sourceMessage, element) = current.Value;
-            if (element.Attributes.TryGetValue("size", out var size) &&
-                long.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out var declared) && declared > MaximumDownloadBytes)
-                return Unavailable(OversizeNotice);
-            using var response = await QqImageDownload.ReadAsync(_http, cancellation => _resolveImage(sourceMessage, element, cancellation), element,
-                () => QqImageDownload.VerifySameSource(sourceMessage, element, ReadCurrentSource(key, pending)?.Source), token,
-                _readNative is null ? null : cancellation => _readNative(sourceMessage, element, cancellation)).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return Unavailable(QqAttachmentFailures.Explain("qq_download_rejected")!);
-            if (response.Content.Headers.ContentEncoding.Count != 0 ||
-                response.Content.Headers.ContentLength is > MaximumDownloadBytes) return Unavailable();
-            await using (var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-            using (var buffer = new MemoryStream())
+            using var retained = _openRetained?.Invoke(sourceMessage, element, token);
+            QqImagePreview preview;
+            if (retained is not null)
             {
-                var block = new byte[32768];
-                try
+                preview = await QqImagePreviewEncoder.EncodeAsync(retained, token).ConfigureAwait(false);
+            }
+            else
+            {
+                if (_snapshot is null && element.Attributes.TryGetValue("size", out var size) &&
+                    long.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out var declared) && declared > MaximumDownloadBytes)
+                    return Unavailable(OversizeNotice);
+                using var response = await QqImageDownload.ReadAsync(_http, cancellation => _resolveImage(sourceMessage, element, cancellation), element,
+                    () => QqImageDownload.VerifySameSource(sourceMessage, element, ReadCurrentSource(key, pending)?.Source), token,
+                    _readNative is null ? null : cancellation => _readNative(sourceMessage, element, cancellation)).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) return Unavailable(QqAttachmentFailures.Explain("qq_download_rejected")!);
+                if (response.Content.Headers.ContentEncoding.Count != 0 ||
+                    _snapshot is null && response.Content.Headers.ContentLength is > MaximumDownloadBytes) return Unavailable();
+                await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                if (_snapshot is not null)
                 {
-                    while (await source.ReadAsync(block, token).ConfigureAwait(false) is var read && read != 0)
-                    {
-                        if (buffer.Length + read > MaximumDownloadBytes) return Unavailable();
-                        await buffer.WriteAsync(block.AsMemory(0, read), token).ConfigureAwait(false);
-                    }
-                    original = buffer.ToArray();
+                    using var snapshot = await _snapshot(source, token).ConfigureAwait(false);
+                    if (ReadCurrentElement(key, pending) is null) return Outside();
+                    preview = await QqImagePreviewEncoder.EncodeAsync(snapshot, token).ConfigureAwait(false);
                 }
-                finally
+                else
                 {
-                    CryptographicOperations.ZeroMemory(block);
-                    if (buffer.TryGetBuffer(out var bytes)) CryptographicOperations.ZeroMemory(bytes.AsSpan());
+                    using var buffer = new MemoryStream();
+                    var block = new byte[32768];
+                    try
+                    {
+                        while (await source.ReadAsync(block, token).ConfigureAwait(false) is var read && read != 0)
+                        {
+                            if (buffer.Length + read > MaximumDownloadBytes) return Unavailable();
+                            await buffer.WriteAsync(block.AsMemory(0, read), token).ConfigureAwait(false);
+                        }
+                        original = buffer.ToArray();
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(block);
+                        if (buffer.TryGetBuffer(out var bytes)) CryptographicOperations.ZeroMemory(bytes.AsSpan());
+                    }
+                    if (ReadCurrentElement(key, pending) is null) return Outside();
+                    preview = await _encode(original, token).ConfigureAwait(false);
                 }
             }
-            if (ReadCurrentElement(key, pending) is null) return Outside();
-            var preview = await _encode(original, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (preview.State != QqImagePreviewState.Ready || preview.JpegBytes.Length is < 1 or > MaximumPreviewBytes)
                 return Unavailable(QqAttachmentFailures.Explain("qq_image_invalid")!);

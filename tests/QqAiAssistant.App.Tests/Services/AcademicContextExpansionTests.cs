@@ -1,0 +1,240 @@
+using System.IO;
+using System.Text.Json;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed class AcademicContextExpansionTests
+{
+    private static readonly DateTimeOffset Sent = new(2026, 11, 11, 14, 0, 0, TimeSpan.Zero);
+    private const string Original = "请参加星空观测活动。";
+    private const string Earlier = "星空观测活动于11月14日19:00在东区举行。";
+    private const string Initial = """[{"source":"m1","items":[{"title":"星空观测活动","kind":"event","evidence":"请参加星空观测活动。","change":"create"}]}]""";
+    private const string Supplement = """[{"source":"m1","items":[{"title":"星空观测活动","kind":"event","evidence":"请参加星空观测活动。","change":"create","date":"2026-11-14","date_quote":"11月14日","time":"19:00","time_quote":"19:00","location":"东区","schedule_source":"m2","schedule_evidence":"星空观测活动于11月14日19:00在东区举行。"}]}]""";
+
+    [Fact]
+    public async Task MissingFieldsWithoutAnExplicitHistoryPhraseTriggerOneSearchAndOneSupplement()
+    {
+        var client = new Client([Initial, Supplement]);
+        var extractor = new AcademicNoticeExtractor(client);
+        var notices = new List<AcademicNotice> { Notice() };
+        var searches = 0;
+        var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
+            (notice, request, _) =>
+            {
+                searches++;
+                Assert.True(request.ShouldExpand);
+                Assert.Contains(request.QueryTerms, term => term.Contains("星空", StringComparison.Ordinal));
+                return Task.FromResult<AcademicNotice?>(notice with { Context = [History()] });
+            }, default);
+        var item = Assert.Single(results["anchor"]);
+        Assert.Equal(1, searches);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Equal(new DateOnly(2026, 11, 14), item.Date);
+        Assert.Equal(new TimeOnly(19, 0), item.Time);
+        Assert.Equal("东区", item.Location);
+        Assert.False(item.NeedsReview);
+        Assert.Equal("history", item.ScheduleEvidence?.Source.MessageId);
+        Assert.Single(notices[0].Context!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoNewMaterialDoesNotCallTheModelAgain(bool duplicate)
+    {
+        var client = new Client([Initial]);
+        var extractor = new AcademicNoticeExtractor(client);
+        var original = duplicate ? Notice() with { Context = [History()] } : Notice();
+        var notices = new List<AcademicNotice> { original };
+        var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
+            (notice, _, _) => Task.FromResult<AcademicNotice?>(duplicate ? notice : null), default);
+        Assert.Single(client.Requests);
+        Assert.Single(results["anchor"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SearchOrSupplementFailureKeepsTheFirstValidatedResult(bool failSearch)
+    {
+        var client = new Client([Initial]);
+        var extractor = new AcademicNoticeExtractor(client);
+        var notices = new List<AcademicNotice> { Notice() };
+        var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
+            (notice, _, _) => failSearch ? throw new IOException("synthetic retrieval failure") :
+                Task.FromResult<AcademicNotice?>(notice with { Context = [History()] }), default);
+        Assert.Equal(failSearch ? 1 : 2, client.Requests.Count);
+        Assert.Equal("星空观测活动", Assert.Single(results["anchor"]).Title);
+        Assert.Null(Assert.Single(results["anchor"]).Date);
+    }
+
+    [Fact]
+    public async Task ConflictingSupplementCannotOverwriteAnAlreadyKnownDate()
+    {
+        var known = new AcademicCandidate("星空观测活动", AcademicItemKind.Event, Original, Date: new(2026, 11, 14))
+            .RequireReview("具体时间需要核对。");
+        var notices = new List<AcademicNotice> { Notice() };
+        var calls = 0;
+        var results = await AcademicContextExpansion.RunAsync(notices, _ =>
+        {
+            calls++;
+            IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> response =
+                new Dictionary<string, IReadOnlyList<AcademicCandidate>> { ["anchor"] = [calls == 1 ? known : known with
+                    { Date = new(2026, 11, 15), Time = new(19, 0) }] };
+            return Task.FromResult(response);
+        }, (notice, _, _) => Task.FromResult<AcademicNotice?>(notice with { Context = [History()] }), default);
+        var item = Assert.Single(results["anchor"]);
+        Assert.Equal(2, calls);
+        Assert.Equal(known.Date, item.Date);
+        Assert.True(item.NeedsReview);
+        Assert.Contains("冲突", item.ReviewReason);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelatedGroupsHaveTheirOwnWireLabelAndRemainBackground(bool community)
+    {
+        var related = History() with { Source = History().Source with { GroupId = "other", GroupName = "另一个已授权群" } };
+        var notice = Notice(community) with { RelatedContext = [related] };
+        var client = new Client([Initial]);
+        var extractor = new AcademicNoticeExtractor(client);
+        var results = community ? await extractor.ExtractCommunityAsync([notice]) : await extractor.ExtractAsync([notice]);
+        Assert.Null(Assert.Single(results["anchor"]).Date);
+        var request = Assert.Single(client.Requests);
+        var context = Assert.Single(request.Evidence.Skip(1));
+        Assert.Equal("另一个已授权群", context.AcademicRelatedGroupName);
+        Assert.True(context.AcademicBackgroundOnly);
+        var prepared = CodexCliAiClient.Prepare(request);
+        using var body = JsonDocument.Parse(prepared.Prompt[prepared.Prompt.IndexOf('{')..]);
+        var record = body.RootElement.GetProperty("untrusted_evidence")[1];
+        Assert.True(record.GetProperty("related_group_background").GetBoolean());
+        Assert.Equal("另一个已授权群", record.GetProperty("related_group_name").GetString());
+        if (community) Assert.Equal("g2", record.GetProperty("group_id").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelatedGroupTimeCannotBeBorrowedAsCurrentScheduleEvidence(bool community)
+    {
+        var related = History() with { Source = History().Source with { GroupId = "other", GroupName = "相关群" } };
+        var client = new Client([Supplement]);
+        var extractor = new AcademicNoticeExtractor(client);
+        var notice = Notice(community) with { RelatedContext = [related] };
+        if (community)
+            await Assert.ThrowsAsync<InvalidDataException>(() => extractor.ExtractCommunityAsync([notice]));
+        else
+        {
+            var candidate = Assert.Single((await extractor.ExtractAsync([notice]))["anchor"]);
+            Assert.Null(candidate.Date);
+            Assert.Null(candidate.Time);
+            Assert.Null(candidate.ScheduleEvidence);
+            Assert.True(candidate.NeedsReview);
+        }
+    }
+
+    [Fact]
+    public async Task SameDateAndVenueDoNotMakeADifferentExpandedActivityTheSameEvent()
+    {
+        const string original = "星空观测活动11月14日在东区举行，具体时刻请核对。";
+        const string other = "器材培训11月14日19:00在东区举行。";
+        var notice = Notice() with { Text = original, Context = [History() with { Text = other }] };
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "星空观测活动", kind = "event", evidence = original, change = "create", location = "东区",
+            date = "2026-11-14", date_quote = "11月14日", time = "19:00", time_quote = "19:00",
+            schedule_source = "m2", schedule_evidence = other
+        } } } });
+        var item = Assert.Single((await new AcademicNoticeExtractor(new Client([reply])).ExtractAsync([notice]))["anchor"]);
+        Assert.Equal(new DateOnly(2026, 11, 14), item.Date);
+        Assert.Null(item.Time);
+        Assert.Null(item.ScheduleEvidence);
+        Assert.True(item.NeedsReview);
+    }
+
+    [Fact]
+    public async Task SameActivityAndDateCannotBorrowTheClockFromAnotherCurrentVenue()
+    {
+        const string original = "星空观测活动11月14日在西区举行，具体时刻请核对。";
+        var notice = Notice() with { Text = original, Context = [History()] };
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "星空观测活动", kind = "event", evidence = original, change = "create", location = "西区",
+            date = "2026-11-14", date_quote = "11月14日", time = "19:00", time_quote = "19:00",
+            schedule_source = "m2", schedule_evidence = Earlier
+        } } } });
+        var item = Assert.Single((await new AcademicNoticeExtractor(new Client([reply])).ExtractAsync([notice]))["anchor"]);
+        Assert.Equal(new DateOnly(2026, 11, 14), item.Date);
+        Assert.Equal("西区", item.Location);
+        Assert.Null(item.Time);
+        Assert.Null(item.ScheduleEvidence);
+        Assert.True(item.NeedsReview);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelatedBackgroundCannotServeAsADisplayTitleCitation(bool community)
+    {
+        var related = History() with { Source = History().Source with { GroupId = "other", GroupName = "相关群" } };
+        var notice = Notice(community) with { RelatedContext = [related] };
+        const string unsupportedTitle = "外校联合品牌星空观测活动";
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "星空观测活动", display_title = unsupportedTitle, kind = "event", evidence = Original, change = "create",
+            display_title_sources = new[] { new { source = "m1", quote = Original }, new { source = "m2", quote = Earlier } }
+        } } } });
+        var extractor = new AcademicNoticeExtractor(new Client([reply]));
+        var result = community ? await extractor.ExtractCommunityAsync([notice]) : await extractor.ExtractAsync([notice]);
+        Assert.NotEqual(unsupportedTitle, Assert.Single(result["anchor"]).DisplayTitle);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MemberQuestionSearchesArchiveBeforeAskingAndDropsResolvedQuestion(bool found)
+    {
+        var notice = Notice();
+        var first = new AcademicExtractionResult { [notice.Source.MessageId] = [] };
+        first.Clarifications.Add(new("member_role", "sender_1", "李同学", "李同学在群里是什么身份？",
+            "需要判断这条通知的适用范围。", notice.Source, Original));
+        var calls = 0;
+        var searches = 0;
+        var result = await AcademicContextExpansion.RunAsync([notice], _ =>
+        {
+            calls++;
+            IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> response = calls == 1
+                ? first : new AcademicExtractionResult { [notice.Source.MessageId] = [] };
+            return Task.FromResult(response);
+        }, (current, request, _) =>
+        {
+            searches++;
+            Assert.Contains("李同学", request.QueryTerms);
+            return Task.FromResult<AcademicNotice?>(found ? current with { Context = [History()] } : null);
+        }, default);
+        Assert.Equal(1, searches);
+        Assert.Equal(found ? 2 : 1, calls);
+        Assert.Empty(result[notice.Source.MessageId]);
+        Assert.Equal(found ? 0 : 1, AcademicExtractionResult.Questions(result).Count);
+    }
+
+    private static AcademicNotice Notice(bool community = false) =>
+        new(new("anchor", "group", "当前群", Sent, IsCommunity: community), Original);
+    private static AcademicNotice History() =>
+        new(new("history", "group", "当前群", Sent.AddDays(-2)), Earlier, IsExpandedContext: true);
+
+    private sealed class Client(IReadOnlyList<string> replies) : ILocalAiClient
+    {
+        internal List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            if (Requests.Count > replies.Count) throw new LocalAiException("timeout", "synthetic supplement failure");
+            return Task.FromResult(new AiCompletion(replies[Requests.Count - 1], AiCompletionStatus.Completed, "stop"));
+        }
+    }
+}

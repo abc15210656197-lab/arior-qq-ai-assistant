@@ -24,6 +24,7 @@ public sealed class CatalogPublishCoalescer<T>
     private long _readVersion;
     private bool _hasRead;
     private TimeSpan _lastReadFinished;
+    private TimeSpan _lastReadDuration;
     private bool _uiQueued;
     private bool _hasUiValue;
     private T? _uiValue;
@@ -84,8 +85,9 @@ public sealed class CatalogPublishCoalescer<T>
                     {
                         // Measured from the end of the last read: a snapshot that takes
                         // longer than the interval must not run back to back.
-                        wait = _minimumInterval - (_clock() - _lastReadFinished);
-                        if (wait > _minimumInterval) wait = _minimumInterval;
+                        var spacing = SpacingAfterLastRead();
+                        wait = spacing - (_clock() - _lastReadFinished);
+                        if (wait > spacing) wait = spacing;
                     }
                 }
                 if (pulse is not null)
@@ -100,11 +102,13 @@ public sealed class CatalogPublishCoalescer<T>
                 }
 
                 long version;
+                TimeSpan started;
                 lock (_sync)
                 {
                     _lifetime.ThrowIfCancellationRequested();
                     version = _requestedVersion;
                     _hasRead = true;
+                    started = _clock();
                 }
                 try
                 {
@@ -114,7 +118,15 @@ public sealed class CatalogPublishCoalescer<T>
                 }
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { throw; }
                 catch (Exception) { ReportError(); Request(); }
-                finally { lock (_sync) { _readVersion = version; _lastReadFinished = _clock(); } }
+                finally
+                {
+                    lock (_sync)
+                    {
+                        _readVersion = version;
+                        _lastReadFinished = _clock();
+                        _lastReadDuration = _lastReadFinished - started;
+                    }
+                }
             }
             catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
             catch (Exception)
@@ -126,6 +138,21 @@ public sealed class CatalogPublishCoalescer<T>
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
             }
         }
+    }
+
+    /// <summary>
+    /// The snapshot holds the archive lock while it reads (about 0.3–1 s on a large archive).
+    /// Idle for at least twice that long between reads, so a burst of requests (a backfill
+    /// finishing conversations, realtime messages) leaves the lock free most of the time for
+    /// a page read the user is waiting on. Bounded so counts never lag far behind.
+    /// </summary>
+    internal static readonly TimeSpan MaximumAdaptiveInterval = TimeSpan.FromSeconds(4);
+
+    private TimeSpan SpacingAfterLastRead()
+    {
+        var adaptive = _lastReadDuration * 2;
+        if (adaptive > MaximumAdaptiveInterval) adaptive = MaximumAdaptiveInterval;
+        return adaptive > _minimumInterval ? adaptive : _minimumInterval;
     }
 
     private void QueueLatest(T snapshot)

@@ -1,6 +1,8 @@
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.Tests.Services;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Catalog;
@@ -36,6 +38,10 @@ public sealed class AttachmentWorkflowTests
         while (model.IsAiBusy) await Task.Delay(5, deadline.Token);
         Assert.Empty(model.AiQuestion);
         Assert.Contains("附件已读", Assert.Single(model.ChatTurns).Answer);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        var review = Assert.Single(client.Requests, item => item.IsEvidenceReview);
+        Assert.Equal(request.Evidence, review.Evidence);
     }
 
     [Fact]
@@ -90,6 +96,36 @@ public sealed class AttachmentWorkflowTests
         Assert.Contains("未发送", model.AttachmentStatus);
     }
 
+    [Fact]
+    public async Task UnreadableSelectedPictureReportsTheLocalFailureWithoutCallingAModel()
+    {
+        var start = DateTimeOffset.Parse("2026-10-26T00:00:00Z");
+        var store = new Store();
+        var session = new Session();
+        var client = new Client();
+        using var model = new MainWindowViewModel(new LocalMessageQueryService(store), [new GroupOptionViewModel("10001", "合成群")],
+            new TimeRangeViewModel(start, start.AddDays(1), TimeZoneInfo.Utc), liveSession: session,
+            confirmAiScope: _ => true, autoAuthorizeSelectedScope: true, aiClient: client,
+            aiEvidenceBuilder: new LocalAiEvidenceBuilder(session.ScopeManager, store),
+            fullReadAiService: new FullReadAiService(client, new FullReadPlanner(session.ScopeManager, store)));
+        model.SyncBeforeAsk = false;
+        model.ConfigureAttachmentWorkspace(new Workspace { Info = new(new string('B', 64), "合成图.png", "png", 1, 4, true, "") });
+        model.ConfigureHarnessImagePreparation((_, _) => throw new AttachmentReadException("image_unavailable", "SECRET_PATH"));
+        model.Groups[0].IsSelected = true;
+        await ModelCatalogTestSupport.RefreshAsync(model);
+        await model.AddLocalAttachmentsAsync([@"D:\synthetic\image.png"]);
+        model.AiQuestion = "看附加图片";
+        Assert.True(model.AskAiCommand.CanExecute(null));
+        model.AskAiCommand.Execute(null);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (model.IsAiBusy) await Task.Delay(5, deadline.Token);
+
+        Assert.Contains("无法读取这张图片的画面", model.AiRuntimeStatus);
+        Assert.DoesNotContain("SECRET_PATH", model.AiRuntimeStatus);
+        Assert.True(model.HasRecoverableAiDraft);
+        Assert.Empty(client.Requests);
+    }
+
     private static MainWindowViewModel Model()
     {
         var start = DateTimeOffset.Parse("2026-10-26T00:00:00Z");
@@ -107,17 +143,26 @@ public sealed class AttachmentWorkflowTests
     private sealed class Client : ILocalAiClient
     {
         public TaskCompletionSource<AiRequest> Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public System.Collections.Concurrent.ConcurrentQueue<AiRequest> Requests { get; } = new();
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken token = default) =>
             Task.FromResult<IReadOnlyList<AiModel>>([new(LocalAiDefaults.PreferredModelId)]);
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken token = default)
         {
+            Requests.Enqueue(request);
             Received.TrySetResult(request);
-            return Task.FromResult(new AiCompletion("附件已读 [message_id:" + request.Evidence[0].MessageId + "]", AiCompletionStatus.Completed, "stop"));
+            if (request.IsEvidenceReview) return Task.FromResult(FullReadReviewTestReply.NoChanges(request));
+            Assert.True(FullReadReviewTestReply.IsExtraction(request));
+            return Task.FromResult(new AiCompletion(JsonSerializer.Serialize(new
+            {
+                findings = new[] { new { text = "附件已读", sources = new[] {
+                    new { message_id = request.Evidence[0].MessageId, quote = request.Evidence[0].Text } } } },
+                sections = Array.Empty<object>()
+            }), AiCompletionStatus.Completed, "stop"));
         }
     }
     private sealed class Workspace : IAttachmentWorkspace
     {
-        public AttachmentDocumentInfo Info { get; } = new(new string('A',64), "合成文件.txt", "txt", 1, 4, false, "");
+        public AttachmentDocumentInfo Info { get; init; } = new(new string('A',64), "合成文件.txt", "txt", 1, 4, false, "");
         public Exception? Failure { get; init; }
         public Task<AttachmentDocumentInfo>? Pending { get; init; }
         public bool Missing { get; init; }

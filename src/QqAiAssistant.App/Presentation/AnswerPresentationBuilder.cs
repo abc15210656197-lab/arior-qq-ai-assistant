@@ -23,9 +23,48 @@ public static class AnswerPresentationBuilder
     private static readonly Regex SourceUrlPattern = new("https?://[^\\s<>\"'\\[\\]{}]+",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    public static PresentationDocument Build(string answer, IReadOnlyList<AiEvidence>? sources = null)
+    public static PresentationDocument Build(string answer, IReadOnlyList<AiEvidence>? sources = null,
+        IReadOnlyList<AiPublicWebSource>? webSources = null) =>
+        Build(answer, sources, streaming: false, webSources);
+
+    internal static PresentationDocument BuildStreaming(string answer) => Build(answer, null, streaming: true, null);
+
+    // Ids of alias-shaped text that the cited sources themselves contain, in their text or label.
+    private static HashSet<string> SourceLiterals(IReadOnlyList<AiEvidence>? sources)
+    {
+        var literals = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in (sources ?? []).Take(MaximumSources))
+        {
+            if (source is null) continue;
+            foreach (Match match in CitationAliasTransport.TransportId.Matches(source.Text ?? string.Empty))
+                literals.Add(match.Groups["id"].Value);
+            if (source.SourceLabel is { } label)
+                foreach (Match match in CitationAliasTransport.TransportId.Matches(label)) literals.Add(match.Groups["id"].Value);
+        }
+        return literals;
+    }
+
+    private static PresentationDocument Build(string answer, IReadOnlyList<AiEvidence>? sources, bool streaming,
+        IReadOnlyList<AiPublicWebSource>? webSources)
     {
         answer ??= string.Empty;
+        // Request-local transport ids mean nothing to the reader. A streaming draft is not restored yet, so
+        // every alias shape is hidden there (the final answer restores them). In a finished answer a shape
+        // that a cited source itself contains is that source's wording and stays; any other is left over
+        // from an answer saved before ids written without the prefix were restored: hidden and disclosed.
+        var hiddenIds = 0;
+        var sourceLiterals = streaming ? null : SourceLiterals(sources);
+        var original = answer;
+        answer = CitationAliasTransport.TransportIdRun.Replace(answer, match =>
+        {
+            // The id inside a citation token is the citation itself (rendered as a numbered placeholder while
+            // streaming), not stray text: removing it turned every live citation into "未核实引用".
+            if (streaming && original.AsSpan(0, match.Index).TrimEnd().EndsWith("message_id:", StringComparison.Ordinal)) return match.Value;
+            var ids = match.Groups["id"].Captures.Select(capture => capture.Value).ToArray();
+            if (sourceLiterals is not null && ids.Any(sourceLiterals.Contains)) return match.Value;
+            hiddenIds += ids.Length;
+            return string.Empty;
+        });
         var verified = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
         if (sources is not null)
             foreach (var source in sources.Take(MaximumSources))
@@ -33,6 +72,7 @@ public static class AnswerPresentationBuilder
                     verified.TryAdd(source.MessageId, source);
 
         var citations = new Dictionary<string, PresentationCitation>(StringComparer.Ordinal);
+        var publicSources = AnswerLinkPolicy.CapturePublicSources(webSources);
         var sections = new List<PresentationSection>();
         var pending = new List<string>();
         string? heading = null;
@@ -49,24 +89,45 @@ public static class AnswerPresentationBuilder
             {
                 foreach (var token in ReadCitationTokens(line))
                 {
+                    if (streaming)
+                    {
+                        if (token.Id.Length != 0 && !citations.ContainsKey(token.Id))
+                            citations.Add(token.Id, new PresentationCitation(citations.Count + 1, string.Empty, string.Empty, string.Empty));
+                        continue;
+                    }
                     if (!verified.TryGetValue(token.Id, out var source)) continue;
                     if (!citations.TryGetValue(token.Id, out var citation))
                     {
                         citation = new PresentationCitation(citations.Count + 1, token.Id,
-                            SourceLabel(source), source.Text ?? string.Empty);
+                            SourceLabel(source), source.Text ?? string.Empty)
+                        {
+                            GroupId = source.Metadata?.GroupId,
+                            IsLocalAttachment = IsLocalAttachmentSource(source)
+                        };
                         citations.Add(token.Id, citation);
                     }
                     if (seen.Add(token.Id)) { sectionSources.Add(source); sectionCitations.Add(citation); }
                 }
             }
 
-            var allowedLinks = new HashSet<string>(StringComparer.Ordinal);
+            var allowedLinks = new HashSet<string>(publicSources.SelectMany(source =>
+                new[] { source.Url, AnswerLinkPolicy.PublicSourceIdentity(source.Url) }), StringComparer.Ordinal);
             var resources = new List<PresentationResource>();
             var seenResources = new HashSet<string>(StringComparer.Ordinal);
+            var attachmentUrls = sectionSources.SelectMany(source => source.Metadata?.Resources ?? [])
+                .Where(resource => resource is not null && IsAttachmentKind(resource.Kind))
+                .Select(resource => AnswerLinkPolicy.TryGetWebUri(resource.Url, out var uri) ? uri!.AbsoluteUri : null)
+                .OfType<string>().ToHashSet(StringComparer.Ordinal);
             var omittedResources = false;
             foreach (var source in sectionSources)
             {
                 var number = citations[source.MessageId].Number;
+                if (source.LocalAttachment is { } local)
+                    AddResource(local.DisplayName, null, local.IsImage ? "图片" : "文件", number,
+                        new PresentationAttachment(source.MessageId, null, local.DisplayName, local.IsImage)
+                        {
+                            DocumentId = local.DocumentId
+                        });
                 if (source.Metadata?.Resources is not null)
                 {
                     if (source.Metadata.Resources.Count > MaximumResourcesPerSection) omittedResources = true;
@@ -74,46 +135,80 @@ public static class AnswerPresentationBuilder
                     {
                         if (resource is null) continue;
                         var title = string.IsNullOrWhiteSpace(resource.Title) ? "附件" : resource.Title;
-                        var safe = AnswerLinkPolicy.TryGetWebUri(resource.Url, out var uri);
+                        var kind = resource.Kind ?? "file";
+                        if (IsAttachmentKind(kind))
+                        {
+                            AddResource(title, null, kind, number,
+                                new PresentationAttachment(source.MessageId, resource.ElementPosition, resource.Title ?? string.Empty,
+                                    kind.Equals("image", StringComparison.OrdinalIgnoreCase) || kind == "图片"));
+                            continue;
+                        }
+                        var safe = TryGetResourceWebUri(resource.Url, out var uri);
                         if (safe) allowedLinks.Add(resource.Url!);
-                        AddResource(title, safe ? uri!.AbsoluteUri : null, resource.Kind ?? "file", number);
+                        AddResource(title, safe ? uri!.AbsoluteUri : null, kind, number);
                     }
                 }
                 foreach (Match match in SourceUrlPattern.Matches(source.Text ?? string.Empty))
                 {
                     var raw = TrimUrlPunctuation(match.Value);
-                    if (!AnswerLinkPolicy.TryGetWebUri(raw, out var uri)) continue;
+                    if (!TryGetResourceWebUri(raw, out var uri)) continue;
                     allowedLinks.Add(raw);
                     AddResource(uri!.IdnHost, uri.AbsoluteUri, "web", number);
                     if (omittedResources) break;
                 }
             }
-            void AddResource(string title, string? url, string kind, int number)
+            bool TryGetResourceWebUri(string? raw, out Uri? uri) =>
+                AnswerLinkPolicy.TryGetWebUri(raw, out uri) && !IsAttachmentLink(uri!, attachmentUrls);
+
+            void AddResource(string title, string? url, string kind, int number, PresentationAttachment? attachment = null)
             {
                 // A share URL can occur in both the canonical element metadata and visible text.
                 // Keep the first (usually human-readable) descriptor instead of showing two cards.
-                if (!seenResources.Add(url is not null ? "url:" + url : "title:" + title + "\0" + kind)) return;
+                var key = attachment is null
+                    ? url is not null ? "url:" + url : "title:" + title + "\0" + kind
+                    : attachment.DocumentId is { } documentId ? "document:" + documentId
+                    : $"attachment:{number}:{attachment.ElementPosition?.ToString(CultureInfo.InvariantCulture) ?? title}:{kind}";
+                if (!seenResources.Add(key)) return;
                 if (resources.Count >= MaximumResourcesPerSection || resourceCount >= MaximumResourcesPerDocument)
                 {
                     omittedResources = true;
                     return;
                 }
-                resources.Add(new PresentationResource(title, url, kind, number));
+                resources.Add(new PresentationResource(title, url, kind, number) { Attachment = attachment });
                 resourceCount++;
             }
 
             var blocks = new List<PresentationBlock>();
-            foreach (var line in pending)
+            for (var lineIndex = 0; lineIndex < pending.Count; lineIndex++)
             {
+                var line = pending[lineIndex];
+                if (line.Length == 0) continue;
+                if (IsTableLine(line))
+                {
+                    var tableLines = new List<string>();
+                    while (lineIndex < pending.Count && IsTableLine(pending[lineIndex])) tableLines.Add(pending[lineIndex++]);
+                    lineIndex--;
+                    if (TryBuildTable(tableLines, citations, allowedLinks, attachmentUrls) is { } table)
+                    {
+                        blocks.Add(table);
+                        continue;
+                    }
+                    // Not a table (e.g. "|x - 1| < 2" or a "||" code line): every line verbatim.
+                    foreach (var literal in tableLines)
+                        blocks.Add(new PresentationBlock(ParseInlines(literal, citations, allowedLinks, attachmentUrls)));
+                    continue;
+                }
                 var content = line;
                 var trimmed = line.TrimStart();
                 var bullet = trimmed.Length >= 2 && trimmed[0] is '-' or '*' or '•' && char.IsWhiteSpace(trimmed[1]);
                 if (bullet) content = trimmed[2..];
-                blocks.Add(new PresentationBlock(ParseInlines(content, citations, allowedLinks), bullet));
+                blocks.Add(new PresentationBlock(ParseInlines(content, citations, allowedLinks, attachmentUrls), bullet));
             }
-            var cleanHeading = heading is null ? null : string.Concat(ParseInlines(heading, citations, allowedLinks).Select(value => value.Text));
+            var headingInlines = heading is null ? null : ParseInlines(heading, citations, allowedLinks, attachmentUrls);
+            var cleanHeading = headingInlines is null ? null : string.Concat(headingInlines.Select(value => value.Text));
             sections.Add(new PresentationSection(cleanHeading, blocks, sectionCitations, resources,
-                omittedResources ? "资料较多，部分入口未展开；可从本章原文查看完整列表。" : string.Empty));
+                omittedResources ? "资料较多，部分入口未展开；可从本章原文查看完整列表。" : string.Empty)
+                { HeadingInlines = headingInlines });
             pending.Clear();
         }
 
@@ -128,11 +223,31 @@ public static class AnswerPresentationBuilder
                 heading = nextHeading;
             }
             else if (!string.IsNullOrWhiteSpace(line)) pending.Add(line);
+            // A blank line is kept once as a boundary (two tables are not merged); it renders nothing.
+            else if (pending.Count > 0 && pending[^1].Length != 0) pending.Add(string.Empty);
         }
         FinishSection();
+        if (streaming) return new PresentationDocument(sections, [], string.Empty);
+        if (publicSources.Length != 0)
+        {
+            var referenced = SourceUrlPattern.Matches(answer).Select(match => AnswerLinkPolicy.PublicSourceIdentity(TrimUrlPunctuation(match.Value)))
+                .ToHashSet(StringComparer.Ordinal);
+            var selected = publicSources.Where(source => source.WasOpened || referenced.Contains(AnswerLinkPolicy.PublicSourceIdentity(source.Url))).ToArray();
+            var resources = selected.Length == 0 ? publicSources.Take(4) : selected;
+            sections.Add(new(null, [], [], resources.Select(source => new PresentationResource(source.Title, source.Url,
+                source.WasOpened ? "web" : "搜索出处", 0)).ToArray()));
+        }
         var resultCitations = citations.Values.OrderBy(value => value.Number).ToArray();
-        return new PresentationDocument(sections, resultCitations, BuildCopyText(sections, resultCitations));
+        return new PresentationDocument(sections, resultCitations, BuildCopyText(sections, resultCitations))
+        {
+            Notice = hiddenIds == 0 ? string.Empty : $"有 {hiddenIds} 处内部引用编号未能还原为原文出处，已隐藏。"
+        };
     }
+
+    private static bool IsAttachmentKind(string? kind) => kind?.ToLowerInvariant() is "file" or "文件" or "群文件" or "image" or "图片";
+
+    private static bool IsAttachmentLink(Uri uri, HashSet<string> attachmentUrls) =>
+        AnswerLinkPolicy.IsQqAttachmentHost(uri) || attachmentUrls.Contains(uri.AbsoluteUri);
 
     private static string? GetHeading(string line)
     {
@@ -147,7 +262,7 @@ public static class AnswerPresentationBuilder
     }
 
     private static IReadOnlyList<PresentationInline> ParseInlines(string text,
-        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks)
+        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks, HashSet<string> attachmentUrls)
     {
         var result = new List<PresentationInline>();
         var plain = new StringBuilder();
@@ -174,9 +289,11 @@ public static class AnswerPresentationBuilder
             if (!code && text[index] == '[' && TryReadMarkdownLink(text, index, out var end, out var label, out var link))
             {
                 Flush();
-                var safe = allowedLinks.Contains(link) && AnswerLinkPolicy.TryGetWebUri(link, out _);
-                result.Add(new PresentationInline(safe ? label : $"{label}（{link}）", bold, false,
-                    Url: safe ? new Uri(link).AbsoluteUri : null));
+                var valid = AnswerLinkPolicy.TryGetWebUri(link, out var uri);
+                var attachment = valid && IsAttachmentLink(uri!, attachmentUrls);
+                var safe = valid && !attachment && allowedLinks.Contains(link);
+                result.Add(new PresentationInline(safe || attachment ? label : $"{label}（{link}）", bold, false,
+                    Url: safe ? uri!.AbsoluteUri : null));
                 index = end;
                 continue;
             }
@@ -195,10 +312,17 @@ public static class AnswerPresentationBuilder
                 var urlEnd = index;
                 while (urlEnd < text.Length && !char.IsWhiteSpace(text[urlEnd]) && text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}')) urlEnd++;
                 var raw = TrimUrlPunctuation(text[index..urlEnd]);
-                if (allowedLinks.Contains(raw) && AnswerLinkPolicy.TryGetWebUri(raw, out var uri))
+                if (AnswerLinkPolicy.TryGetWebUri(raw, out var uri))
                 {
-                    Flush(); result.Add(new PresentationInline(raw, bold, false, Url: uri!.AbsoluteUri));
-                    index += raw.Length; continue;
+                    var attachment = IsAttachmentLink(uri!, attachmentUrls);
+                    if (attachment || allowedLinks.Contains(raw))
+                    {
+                        Flush();
+                        result.Add(new PresentationInline(attachment ? "QQ 附件" : raw, bold, false,
+                            Url: attachment ? null : uri!.AbsoluteUri));
+                        index += raw.Length;
+                        continue;
+                    }
                 }
             }
             plain.Append(text[index++]);
@@ -206,6 +330,69 @@ public static class AnswerPresentationBuilder
         Flush();
         return result;
     }
+
+    private static bool IsTableLine(string line)
+    {
+        var trimmed = line.Trim();
+        return trimmed.Length >= 2 && trimmed[0] == '|';
+    }
+
+    /// <summary>
+    /// GitHub-style pipe tables, conservatively. A table is either (a) a header row followed by a delimiter
+    /// row (|---|:--:|) with the same number of cells, or (b) a headerless continuation after a blank line:
+    /// at least two rows, each fully enclosed in pipes, all with the same number (>= 2) of cells. Anything
+    /// else (e.g. "|x - 1| < 2", a "||" code line) is not a table and the caller keeps it verbatim.
+    /// A later "---" row carries no text and is skipped; a data row of single "-" cells stays data.
+    /// </summary>
+    private static PresentationBlock? TryBuildTable(IReadOnlyList<string> lines,
+        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks, HashSet<string> attachmentUrls)
+    {
+        if (lines.Count < 2) return null;
+        var rows = lines.Select(SplitTableRow).ToList();
+        var header = rows[0].Count >= 2 && rows[1].Count == rows[0].Count && IsDelimiterRow(rows[1], minimumDashes: 1);
+        if (!header && !(rows.All(row => row.Count >= 2 && row.Count == rows[0].Count) &&
+            lines.All(line => line.Trim() is { Length: >= 2 } trimmed && trimmed[^1] == '|' && trimmed[^2] != '\\')))
+            return null;
+        var data = rows.Where((row, index) => !(header && index == 1) && !IsDelimiterRow(row, minimumDashes: 3)).ToList();
+        if (data.Count == 0) return null;
+        var columns = Math.Min(MaximumTableColumns, data.Max(row => row.Count));
+        return new PresentationBlock([])
+        {
+            TableHasHeader = header,
+            TableRows = data.Select(row => (IReadOnlyList<IReadOnlyList<PresentationInline>>)Enumerable.Range(0, columns)
+                .Select(column => column < row.Count
+                    // Cells beyond the column cap are kept in the last column, never dropped.
+                    ? ParseInlines(column == columns - 1 && row.Count > columns ? string.Join(" | ", row.Skip(column)) : row[column],
+                        citations, allowedLinks, attachmentUrls)
+                    : (IReadOnlyList<PresentationInline>)[])
+                .ToArray()).ToArray()
+        };
+    }
+
+    private const int MaximumTableColumns = 12;
+
+    private static List<string> SplitTableRow(string line)
+    {
+        var trimmed = line.Trim();
+        var cells = new List<string>();
+        var cell = new StringBuilder();
+        var code = false;
+        for (var index = 1; index < trimmed.Length; index++)
+        {
+            var character = trimmed[index];
+            if (character == '\\' && index + 1 < trimmed.Length && trimmed[index + 1] == '|') { cell.Append('|'); index++; continue; }
+            // Same rule as inline code: an unmatched backtick is literal and does not swallow later pipes.
+            if (character == '`' && (code || trimmed.IndexOf('`', index + 1) >= 0)) code = !code;
+            if (character == '|' && !code) { cells.Add(cell.ToString().Trim()); cell.Clear(); continue; }
+            cell.Append(character);
+        }
+        // A row without a closing pipe still ends its last cell.
+        if (cell.ToString().Trim() is { Length: > 0 } last) cells.Add(last);
+        return cells;
+    }
+
+    private static bool IsDelimiterRow(IReadOnlyList<string> cells, int minimumDashes) => cells.Count > 0 && cells.All(cell =>
+        cell.Trim(':') is { Length: > 0 } dashes && dashes.Length >= minimumDashes && dashes.All(character => character == '-'));
 
     private static bool TryReadMarkdownLink(string text, int index, out int end, out string label, out string url)
     {
@@ -245,14 +432,20 @@ public static class AnswerPresentationBuilder
 
     private static string SourceLabel(AiEvidence source)
     {
+        if (IsLocalAttachmentSource(source))
+            return SafeLabel(source.SourceLabel, source.LocalAttachment?.DisplayName ?? "本地附件", source.MessageId);
         if (source.Metadata is not { } metadata) return "已核实原文";
         var group = SafeLabel(metadata.GroupDisplayName, "所选群聊", source.MessageId);
         var sender = SafeLabel(metadata.SenderDisplayName, "群成员", source.MessageId);
         string time;
         try { time = metadata.ServerTimestampUtc.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture); }
         catch (ArgumentOutOfRangeException) { time = "时间未提供"; }
-        return $"{group} · {sender} · {time}（北京时间）";
+        return $"{group} · {sender} · {time}";
     }
+
+    // Earlier saved turns have the verified attachment evidence ID but lack the new display metadata.
+    private static bool IsLocalAttachmentSource(AiEvidence source) => source.LocalAttachment is not null ||
+        source.Metadata is null && source.MessageId.StartsWith("attachment_", StringComparison.Ordinal);
 
     private static string SafeLabel(string? label, string fallback, string id)
     {
@@ -273,12 +466,27 @@ public static class AnswerPresentationBuilder
             if (section.Heading is not null) copy.AppendLine(section.Heading);
             foreach (var block in section.Blocks)
             {
+                if (block.TableRows is { } rows)
+                {
+                    foreach (var row in rows)
+                        copy.AppendLine(string.Join(" | ", row.Select(cell => string.Concat(cell.Select(inline => inline.Text)))));
+                    continue;
+                }
                 if (block.IsBullet) copy.Append("• ");
                 foreach (var inline in block.Inlines) copy.Append(inline.Text);
                 copy.AppendLine();
             }
             foreach (var resource in section.Resources)
-                copy.AppendLine($"{resource.Title}：{resource.Url ?? "暂无可用链接"} [{resource.CitationNumber}]");
+            {
+                copy.Append($"{resource.Title}：{resource.Url ?? (resource.Attachment switch
+                {
+                    null => "查看引用原文",
+                    { DocumentId: not null } => "本地附件",
+                    _ => "QQ 附件"
+                })}");
+                if (resource.CitationNumber > 0) copy.Append($" [{resource.CitationNumber}]");
+                copy.AppendLine();
+            }
             if (section.ResourceNotice.Length > 0) copy.AppendLine(section.ResourceNotice);
             copy.AppendLine();
         }

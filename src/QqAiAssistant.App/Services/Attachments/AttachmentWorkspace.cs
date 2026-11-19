@@ -13,11 +13,15 @@ namespace QqAiAssistant.App.Services.Attachments;
 public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQueryScopeManager scopes,
     ILocalAttachmentParser parser, ProtectedArtifactStore? originals = null) : IAttachmentWorkspace, IExplicitAttachmentGrantStore
 {
-    public const long MaximumFileBytes = 100L * 1024 * 1024;
     public const string ParserVersion = "local-reader-v1";
     public const int MaximumSelected = 16;
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly SemaphoreSlim _imports = new(1, 1);
+
+    internal AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQueryScopeManager scopes,
+        ILocalAttachmentParser parser, ProtectedArtifactStore originals, SemaphoreSlim imports)
+        : this(archive, scopes, parser, originals) => _imports = imports;
+
     internal IDisposable AcquireStorageMaintenance()
     {
         if (!_imports.Wait(0)) throw new ArchiveStoragePlanException("正在读取或导入文件，请结束后再清理。", "busy");
@@ -31,15 +35,37 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _librarySelections = new(StringComparer.Ordinal);
     public void GrantLibrarySelection(string id) { _ = archive.ReadAttachmentInfo(Account(), id) ?? throw Error("attachment_unavailable", "附件缓存不可用。"); _librarySelections[id] = 0; }
     public void RevokeLibrarySelection(string id) => _librarySelections.TryRemove(id, out _);
+    internal bool IsLibrarySelected(string id) => _librarySelections.ContainsKey(id);
     public void ClearLibrarySelections() => _librarySelections.Clear();
     internal long CacheQuotaBytes
     {
         get
         {
             var saved = archive.GetState("file-library-quota-v1");
-            if (saved is null) return 512L * 1024 * 1024;
+            if (saved is null or "unlimited") return long.MaxValue;
             return long.TryParse(saved, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var quota) && quota is >= 0 and <= 64L * 1024 * 1024 * 1024
                 ? quota : throw Error("storage_quota", "文件库配额配置无效，请在文件库中重新保存限额。");
+        }
+    }
+
+    internal const string OtherMediaRollingStateKey = "other-media-rolling-v1";
+    /// <summary>Default rolling limit for QQ images and files of conversations outside "通知与学业": 5 GiB.</summary>
+    internal const long DefaultOtherMediaRollingBytes = 5L * 1024 * 1024 * 1024;
+    internal const long MaximumOtherMediaRollingBytes = 1024L * 1024 * 1024 * 1024;
+
+    /// <summary>
+    /// Saved QQ originals of non-official conversations beyond this total are removed oldest message first.
+    /// Official groups and files the user chose from this computer are never removed by it.
+    /// </summary>
+    internal long OtherMediaRollingBytes
+    {
+        get
+        {
+            var saved = archive.GetState(OtherMediaRollingStateKey);
+            if (saved is null) return DefaultOtherMediaRollingBytes;
+            return long.TryParse(saved, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var bytes) &&
+                bytes is >= 0 and <= MaximumOtherMediaRollingBytes
+                ? bytes : throw Error("storage_quota", "其他会话的滚动保存上限配置无效，请在文件库中重新保存。");
         }
     }
 
@@ -54,16 +80,14 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
             return await Task.Run(async () =>
             {
                 using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-                if (source.Length is < 1 or > MaximumFileBytes) throw Error("file_size", "单个附件须大于 0 且不超过 100 MiB。");
-                using var bytes = new MemoryStream(checked((int)source.Length));
-                await CopyBoundedAsync(source, bytes, cancellationToken).ConfigureAwait(false);
-                return await ImportSnapshotAsync(bytes, Path.GetFileName(path), null, null, cancellationToken).ConfigureAwait(false);
+                if (source.Length < 1) throw Error("file_empty", "这个文件是空的。");
+                return await ImportSnapshotAsync(source, Path.GetFileName(path), null, null, cancellationToken).ConfigureAwait(false);
             }, cancellationToken).ConfigureAwait(false);
         }
         finally { _imports.Release(); }
     }
 
-    internal async Task<AttachmentDocumentInfo> ImportQqSnapshotAsync(MemoryStream bytes, string displayName,
+    internal async Task<AttachmentDocumentInfo> ImportQqSnapshotAsync(Stream bytes, string displayName,
         string messageId, Guid generation, CancellationToken token, int? sourcePosition = null)
     {
         await _imports.WaitAsync(token).ConfigureAwait(false);
@@ -71,19 +95,40 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         finally { _imports.Release(); }
     }
 
-    private async Task<AttachmentDocumentInfo> ImportSnapshotAsync(MemoryStream bytes, string displayName,
+    internal async Task<string> RetainQqOriginalAsync(Stream bytes, string displayName, PendingQqAttachmentDownload item,
+        Action verifySource, CancellationToken token)
+    {
+        await _imports.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            verifySource();
+            var account = Account();
+            var name = NormalizeDisplayName(displayName);
+            bytes.Position = 0;
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(bytes, token).ConfigureAwait(false));
+            var id = AttachmentId(account, item.MessageId, name, hash, item.Position);
+            var cached = archive.ReadAttachmentInfo(account, id);
+            var info = cached is null
+                ? new AttachmentDocumentInfo(id, name, Path.GetExtension(name).TrimStart('.').ToLowerInvariant(), 0, 0, false,
+                    "QQ 原件已保存在本机。", item.MessageId)
+                : DecodeManifest(cached);
+            verifySource();
+            await RetainOriginalAsync(bytes, hash, info, 0, token, item.Position).ConfigureAwait(false);
+            return id;
+        }
+        finally { _imports.Release(); }
+    }
+
+    private async Task<AttachmentDocumentInfo> ImportSnapshotAsync(Stream bytes, string displayName,
         string? sourceId, Guid? generation, CancellationToken token, int? sourcePosition = null)
     {
         token.ThrowIfCancellationRequested();
         var account = Account();
         if (generation is { } captured) CheckSource(sourceId!, captured);
-        var name = new string(displayName.Where(c => !char.IsControl(c)).Take(180).ToArray());
-        if (string.IsNullOrWhiteSpace(name)) name = "附件";
+        var name = NormalizeDisplayName(displayName);
         bytes.Position = 0;
         var contentHash = Convert.ToHexString(await SHA256.HashDataAsync(bytes, token).ConfigureAwait(false));
-        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            account + "\n" + (sourceId ?? "local") + "\n" + name + "\n" + ParserVersion + "\n" + contentHash +
-            (sourcePosition is { } position ? "\nposition:" + position.ToString(System.Globalization.CultureInfo.InvariantCulture) : ""))));
+        var id = AttachmentId(account, sourceId, name, contentHash, sourcePosition);
         var cached = archive.ReadAttachmentInfo(account, id);
         if (cached is not null)
         {
@@ -156,7 +201,10 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
                         ? "\n[附件解析说明：" + info.Notice + "]" : "") + (unit.HasUnreadVisuals || info.HasUnreadVisuals
                         ? unit.IsStatusOnly ? "\n[附件读取限制：未提取到文字；图片、图表和页面画面尚待读取。]" :
                             "\n[附件读取限制：本段仅提取文字，图片、图表、版式等视觉内容未被完整审阅。]" : "");
-                    evidence.Add(new AiEvidence($"attachment_{info.Id}_{unit.Number}", text, label));
+                    evidence.Add(new AiEvidence($"attachment_{info.Id}_{unit.Number}", text, label)
+                    {
+                        LocalAttachment = new AiLocalAttachmentSource(info.Id, info.DisplayName, IsImageFormat(info.Format))
+                    });
                     offset++;
                 }
             }
@@ -189,6 +237,23 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         return info;
     }
 
+    internal AttachmentDocumentInfo RequireOriginalInfo(string id, Guid generation)
+    {
+        scopes.GetActive(generation);
+        var account = Account();
+        var asset = archive.ReadLibraryAsset(account, id);
+        if (asset?.BlobId is null)
+            throw Error("original_unavailable", "原件副本不存在，请从来源重新添加。");
+        var info = JsonSerializer.Deserialize<AttachmentDocumentInfo>(asset.Manifest) ?? throw new InvalidDataException();
+        if (info.Id != id || string.IsNullOrWhiteSpace(info.DisplayName) || info.UnitCount is < 1 or > 10000)
+            throw new InvalidDataException("Invalid original attachment manifest.");
+        if (info.SourceMessageId is { } sourceId && !_librarySelections.ContainsKey(id))
+            CheckSource(sourceId, generation);
+        scopes.GetActive(generation);
+        if (Account() != account) throw Error("outside_scope", "当前归档账号已切换。");
+        return info;
+    }
+
     private void CheckSource(string sourceId, Guid generation)
     {
         var active = scopes.GetActive(generation);
@@ -204,6 +269,15 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     internal async Task<AttachmentDocumentInfo?> TryReadPreparedQqAsync(string sourceId, int sourcePosition, Guid generation, CancellationToken token)
     {
         CheckSource(sourceId, generation);
+        if (archive.ReadRetainedQqAttachment(Account(), sourceId, sourcePosition) is { BlobId: { } blobId } retained &&
+            originals?.Contains(blobId) == true)
+        {
+            var prepared = retained.ParsedUnits == 0
+                ? await ReparseLibraryAsync(retained, token, explicitSelection: false, generation).ConfigureAwait(false)
+                : RequireInfo(retained.Id);
+            CheckSource(sourceId, generation);
+            return prepared;
+        }
         foreach (var asset in archive.ReadLibraryAssets(Account()).Where(item => item.SourcePosition == sourcePosition))
         {
             token.ThrowIfCancellationRequested();
@@ -216,37 +290,32 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         return null;
     }
 
-    internal async Task<AttachmentDocumentInfo> ReparseLibraryAsync(ArchiveLibraryAsset asset, CancellationToken token, bool explicitSelection = true)
+    internal async Task<AttachmentDocumentInfo> ReparseLibraryAsync(ArchiveLibraryAsset asset, CancellationToken token, bool explicitSelection = true,
+        Guid? generation = null)
     {
         if (originals is null || asset.BlobId is null || !originals.Contains(asset.BlobId))
             throw Error("original_unavailable", "没有保留这份文件的原件，请从原始来源重新添加。");
         var info = JsonSerializer.Deserialize<AttachmentDocumentInfo>(asset.Manifest) ?? throw new InvalidDataException();
-        var plaintext = await originals.ReadAsync(asset.BlobId, token).ConfigureAwait(false);
+        await _imports.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            using var bytes = new MemoryStream(plaintext, writable: false);
-            await _imports.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                // The user selected this exact account-bound asset in the local library.
-                var prepared = await ImportSnapshotAsync(bytes, info.DisplayName, info.SourceMessageId, null, token, asset.SourcePosition).ConfigureAwait(false);
-                if (explicitSelection) GrantLibrarySelection(prepared.Id);
-                return prepared;
-            }
-            finally { _imports.Release(); }
+            using var bytes = originals.OpenOriginal(asset.BlobId, token);
+            // The user selected this exact account-bound asset in the local library.
+            var prepared = await ImportSnapshotAsync(bytes, info.DisplayName, info.SourceMessageId, generation, token, asset.SourcePosition).ConfigureAwait(false);
+            if (explicitSelection) GrantLibrarySelection(prepared.Id);
+            return prepared;
         }
-        finally { CryptographicOperations.ZeroMemory(plaintext); }
+        finally { _imports.Release(); }
     }
-    private async Task RetainOriginalAsync(MemoryStream bytes, string contentHash, AttachmentDocumentInfo info,
+    private async Task RetainOriginalAsync(Stream bytes, string contentHash, AttachmentDocumentInfo info,
         long newParsedBytes, CancellationToken token, int? sourcePosition = null)
     {
         if (originals is null) return;
         var account = Account();
         var blobId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\nraw\n" + contentHash)));
         // Reading an already retained copy needs no new storage allowance.
-        if (newParsedBytes == 0 && originals.Contains(blobId) &&
-            archive.ReadLibraryAssets(account).Any(item => item.Id == info.Id && item.BlobId == blobId)) return;
-        var currentParsed = archive.ReadLibraryAssets(account).Sum(item => item.ParsedPayloadBytes);
+        if (newParsedBytes == 0 && originals.Contains(blobId) && archive.HasLibraryBlob(account, info.Id, blobId)) return;
+        var currentParsed = archive.GetParsedAttachmentBytes(account);
         var extraOriginal = originals.Contains(blobId) ? 0 : bytes.Length + 65536;
         if (originals.TotalStoredBytes() + currentParsed + newParsedBytes + extraOriginal > CacheQuotaBytes ||
             originals.AvailableBytes - extraOriginal - newParsedBytes * 3 - 1024 * 1024 < ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes)
@@ -255,14 +324,8 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         {
             if (!originals.Contains(blobId))
             {
-                if (bytes.TryGetBuffer(out var content))
-                    await originals.WriteAsync(blobId, content.AsMemory(0, checked((int)bytes.Length)), quotaBytes: Math.Max(0, CacheQuotaBytes - currentParsed - newParsedBytes), token: token).ConfigureAwait(false);
-                else
-                {
-                    var snapshot = bytes.ToArray();
-                    try { await originals.WriteAsync(blobId, snapshot, quotaBytes: Math.Max(0, CacheQuotaBytes - currentParsed - newParsedBytes), token: token).ConfigureAwait(false); }
-                    finally { CryptographicOperations.ZeroMemory(snapshot); }
-                }
+                bytes.Position = 0;
+                await originals.WriteOriginalAsync(blobId, bytes, bytes.Length, Math.Max(0, CacheQuotaBytes - currentParsed - newParsedBytes), token).ConfigureAwait(false);
             }
             archive.SaveLibraryAsset(account, info.Id, blobId, bytes.Length, JsonSerializer.Serialize(info, JsonOptions), sourcePosition);
         }
@@ -270,6 +333,17 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException)
         { throw Error("storage_quota", "附件副本未能加密保存，请检查配额和 D 盘保留空间后重试。"); }
     }
+
+    private static string NormalizeDisplayName(string displayName)
+    {
+        var name = new string(displayName.Where(character => !char.IsControl(character)).Take(180).ToArray());
+        return string.IsNullOrWhiteSpace(name) ? "附件" : name;
+    }
+
+    private static string AttachmentId(string account, string? sourceId, string name, string contentHash, int? sourcePosition) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\n" + (sourceId ?? "local") + "\n" + name +
+            "\n" + ParserVersion + "\n" + contentHash + (sourcePosition is { } position
+                ? "\nposition:" + position.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty))));
     private static AttachmentDocumentInfo DecodeManifest(ArchiveAttachmentInfo entry)
     {
         var value = JsonSerializer.Deserialize<AttachmentDocumentInfo>(entry.Manifest) ?? throw new InvalidDataException();
@@ -287,17 +361,6 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
             (unit.IsStatusOnly ? unit.Number != 1 || unit.Text.Length != 0 || !unit.HasUnreadVisuals || unit.IsOcr : unit.Text.Length < 1))
             throw new InvalidDataException("Invalid attachment unit.");
         return unit;
-    }
-    internal static async Task CopyBoundedAsync(Stream source, Stream target, CancellationToken token)
-    {
-        var buffer = new byte[65536];
-        long copied = 0;
-        while (await source.ReadAsync(buffer, token).ConfigureAwait(false) is var count && count != 0)
-        {
-            copied += count;
-            if (copied > MaximumFileBytes) throw Error("file_size", "附件实际大小超过 100 MiB，已停止读取。");
-            await target.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
-        }
     }
     private static AttachmentReadException Error(string code, string message) => new(code, message);
 }

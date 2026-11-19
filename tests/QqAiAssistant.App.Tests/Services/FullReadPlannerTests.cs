@@ -58,7 +58,7 @@ public sealed class FullReadPlannerTests
         var manager = new ActiveQueryScopeManager();
         var active = Authorize(manager);
         var messages = Enumerable.Range(0, 80).Select(index => Message(index.ToString(), new string('课', 900))).ToArray();
-        var planner = new FullReadPlanner(manager, new FullStore(messages), 22_000);
+        var planner = new FullReadPlanner(manager, new FullStore(messages), 30_000);
         var plan = planner.Build(active.Generation, "总结全部");
 
         Assert.True(plan.Batches.Count > 10);
@@ -81,7 +81,7 @@ public sealed class FullReadPlannerTests
         var active = Authorize(manager);
         var text = string.Concat(Enumerable.Repeat("课🌸\"\\\r\n", 3000));
         var message = Message("long", text);
-        var plan = new FullReadPlanner(manager, new FullStore([message]), 22_000).Build(active.Generation, "总结");
+        var plan = new FullReadPlanner(manager, new FullStore([message]), 30_000).Build(active.Generation, "总结");
         var parts = plan.Batches.SelectMany(value => value.Evidence).ToArray();
 
         Assert.True(parts.Length > 3);
@@ -135,10 +135,10 @@ public sealed class FullReadPlannerTests
         var store = new FullStore([]);
         var planner = new FullReadPlanner(manager, store);
         Assert.Throws<OperationCanceledException>(() => planner.Build(active.Generation, "总结", new CancellationToken(true)));
-        Assert.Throws<ArgumentException>(() => planner.Build(active.Generation, new string('问', 2001)));
+        Assert.Throws<ArgumentException>(() => planner.Build(active.Generation, new string('问', LocalAiEvidenceBuilder.MaximumQuestionCharacters + 1)));
         Assert.Equal(0, store.FullReads);
         Assert.Throws<ArgumentOutOfRangeException>(() => new FullReadPlanner(manager, store, 16_000));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new FullReadPlanner(manager, store, 800_001));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FullReadPlanner(manager, store, LocalAiRequestSizer.MaximumInputUtf8Bytes + 1));
     }
 
     [Fact]

@@ -1,5 +1,32 @@
 # Local read-only MCP host
 
+## Separate Arior control host
+
+Run `QqAiAssistant.Mcp.exe --arior-control` (or `--stdio --arior-control`)
+to expose only `arior_status`, `arior_list_group_memories`,
+`arior_get_group_memory`, `arior_retry_failed_recent_week`,
+`arior_pause_memory`, `arior_reset_review_rule_learning`, `arior_retry_group_backfill`, and `arior_list_backfill_issues`. This mode does not expose the eight archive tools,
+read an archive itself, launch the desktop app, or operate windows or input devices.
+Retry and pause return the accepted job state promptly; query status to observe
+completion. A timeout can occur after acceptance, so check status before retrying.
+The review-rule reset clears only the current account's learned review rules and
+learning records, after the application has safely stopped rule learning. It leaves
+group backgrounds and user additions intact and reports verification counts.
+The tool takes no account, group, filesystem, or reset-scope argument.
+
+`arior_retry_group_backfill` requires the group ID and exact UTC bounds of an existing failed or paused request for a visible group in the current account. `arior_list_backfill_issues` lists those requests (visible groups, last 14 days, at most 100): group ID, exact bounds, state and reason code only. It uses the saved checkpoint when available. `arior_status` reports the terminal receipt and archived message count without returning message content.
+
+The already-running app owns a CurrentUserOnly named pipe named
+`arior-control-v1-` plus the lowercase SHA-256 of the current Windows user's SID
+encoded as UTF-8. One connection carries one newline-delimited JSON request
+`{"tool":"arior_status","arguments":{}}` and a complete MCP `CallToolResult`.
+Requests are limited to 16 KiB and responses to 2 MiB. Connection and request
+timeouts default to two and ten seconds. The local client never accepts a remote
+server address; unavailable service errors contain no paths or exception details.
+All groups and mutations are validated by the live app before returning results.
+
+## Authorized archive read host
+
 The executable accepts `--stdio` and emits only newline-delimited JSON-RPC on
 stdout. This standalone composition deliberately has an empty archive and no
 authorized scope. Production uses `--stdio --pipe qq_ai_archive_v1`: only the

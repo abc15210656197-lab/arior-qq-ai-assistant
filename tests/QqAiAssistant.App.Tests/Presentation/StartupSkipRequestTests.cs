@@ -5,25 +5,34 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class StartupSkipRequestTests
 {
     [Fact]
-    public void SkipRecordsIntentWithoutCancellingMandatoryLocalLifetime()
+    public async Task SkipReleasesOnlyTheForegroundWaitAndLeavesTheConnectionRunning()
     {
-        using var local = new CancellationTokenSource();
+        using var lifetime = new CancellationTokenSource();
         using var skip = new StartupSkipRequest();
-        using var online = CancellationTokenSource.CreateLinkedTokenSource(local.Token, skip.OnlineCancellation);
+        var connection = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backend = connection.Task.WaitAsync(lifetime.Token);
+        var splash = backend.WaitAsync(skip.ForegroundCancellation);
         Assert.False(skip.IsRequested);
         Assert.True(skip.Request());
         Assert.True(skip.IsRequested);
-        Assert.True(online.IsCancellationRequested);
-        Assert.False(local.IsCancellationRequested);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => splash);
+        Assert.False(backend.IsCompleted);
+        Assert.False(lifetime.IsCancellationRequested);
         Assert.False(skip.Request());
+        connection.SetResult();
+        await backend;
     }
 
     [Fact]
-    public void SkipChosenBeforeLocalPreparationStillCancelsLaterOnlineWork()
+    public async Task SkipChosenBeforeLocalPreparationDoesNotBlockLaterBackgroundConnection()
     {
         using var skip = new StartupSkipRequest();
         skip.Request();
-        using var online = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken.None, skip.OnlineCancellation);
-        Assert.True(online.IsCancellationRequested);
+        using var lifetime = new CancellationTokenSource();
+        var backend = Task.Delay(Timeout.InfiniteTimeSpan, lifetime.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => backend.WaitAsync(skip.ForegroundCancellation));
+        Assert.False(backend.IsCompleted);
+        lifetime.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => backend);
     }
 }

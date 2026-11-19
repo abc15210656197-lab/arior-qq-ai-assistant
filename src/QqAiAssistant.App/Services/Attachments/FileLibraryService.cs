@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Windows.Media.Imaging;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.Attachments;
@@ -15,30 +16,103 @@ internal sealed class FileLibraryPartialCleanupException(long removedFileBytes, 
 
 /// <summary>Only assistant-owned copies and caches. Never deletes a user's source path.</summary>
 public sealed class FileLibraryService(EncryptedMessageArchive archive, AttachmentWorkspace workspace,
-    ProtectedArtifactStore originals, ProtectedArtifactStore checkpoints) : IFileLibraryService
+    ProtectedArtifactStore originals, ProtectedArtifactStore checkpoints,
+    OpenedAttachmentStore? openedFiles = null) : IFileLibraryService
 {
     private readonly SemaphoreSlim _actions = new(1, 1);
+    internal bool GrantWorkspaceSelection { get; init; } = true;
     private string Account => archive.BoundAccountId ?? throw new AttachmentReadException("account_required", "文件库尚未绑定账号。");
     public Task<FileLibrarySnapshot> ReadSnapshotAsync(CancellationToken token = default) => Task.Run(() =>
     {
         token.ThrowIfCancellationRequested();
-        var assets = archive.ReadLibraryAssets(Account);
-        var rows = assets.Select(asset =>
+        var account = Account;
+        var assets = archive.ReadLibraryAssets(account);
+        var files = assets.Select(asset =>
         {
             token.ThrowIfCancellationRequested();
-            var info = Decode(asset);
+            return (Asset: asset, Info: Decode(asset));
+        }).ToArray();
+        var sources = archive.ReadLibrarySources(account,
+            files.Select(file => file.Info.SourceMessageId).OfType<string>(), token);
+        var rows = files.Select(file =>
+        {
+            token.ThrowIfCancellationRequested();
+            var (asset, info) = file;
+            var source = info.SourceMessageId is { } messageId ? sources.GetValueOrDefault(messageId) : null;
             var retained = asset.BlobId is not null && originals.Contains(asset.BlobId);
             return new FileLibraryItem(asset.Id, info.DisplayName, info.Format, info.SourceMessageId is null ? "本机选择" : "QQ 附件",
                 retained ? originals.StoredBytes(asset.BlobId!) : 0, asset.ParsedPayloadBytes, asset.ParsedUnits,
-                retained, asset.ParsedUnits != 0 && !info.IsStatusOnly, info.HasUnreadVisuals, info.Notice, info.SourceMessageId);
+                retained, asset.ParsedUnits != 0 && !info.IsStatusOnly, info.HasUnreadVisuals, info.Notice, info.SourceMessageId)
+            {
+                SourceConversationKey = source?.ConversationKey,
+                SourceConversationName = source?.ConversationName,
+                FileDate = info.SourceMessageId is null ? asset.ImportedAt : source?.SentAt
+            };
         }).OrderBy(item => item.DisplayName, StringComparer.CurrentCultureIgnoreCase).ThenBy(item => item.Id, StringComparer.Ordinal).ToArray();
         var database = Path.Combine(originals.RuntimeRoot, "Data", "Database", "messages.db");
         var databaseBytes = (File.Exists(database) ? new FileInfo(database).Length : 0) +
             (File.Exists(database + "-wal") ? new FileInfo(database + "-wal").Length : 0);
         return new FileLibrarySnapshot(rows, originals.TotalStoredBytes(), assets.Sum(a => a.ParsedPayloadBytes), 0,
             databaseBytes, checkpoints.TotalStoredBytes(), originals.AvailableBytes, ProtectedArtifactStore.StartupReserveBytes,
-            ProtectedArtifactStore.WorkingReserveBytes, workspace.CacheQuotaBytes);
+            ProtectedArtifactStore.WorkingReserveBytes, workspace.CacheQuotaBytes)
+        { OtherMediaRollingBytes = workspace.OtherMediaRollingBytes };
     }, token);
+
+    public Task SetOtherMediaRollingBytesAsync(long bytes, CancellationToken token = default)
+    {
+        if (bytes is < 0 or > AttachmentWorkspace.MaximumOtherMediaRollingBytes)
+            throw new AttachmentReadException("storage_quota", "其他会话的滚动保存上限须在 0–1024 GB 内。");
+        return Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            archive.SetState(AttachmentWorkspace.OtherMediaRollingStateKey, bytes.ToString(CultureInfo.InvariantCulture));
+            if (workspace.OtherMediaRollingBytes != bytes) throw new IOException("Rolling limit readback failed.");
+        }, token);
+    }
+
+    /// <summary>
+    /// Keeps the saved QQ originals of conversations outside <paramref name="protectedScopes"/> within the rolling limit,
+    /// removing the copies of the oldest messages first. A copy also used by a protected conversation is never removed
+    /// or counted, nor is one the user has chosen for a question. Returns how many library entries were removed and the
+    /// send time of the newest message whose copy was removed.
+    /// </summary>
+    internal async Task<(int Removed, DateTimeOffset? NewestRemoved)> EnforceOtherMediaRollingLimitAsync(IReadOnlySet<string> protectedScopes,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(protectedScopes);
+        var account = Account;
+        var limit = workspace.OtherMediaRollingBytes;
+        var originalsBySource = await Task.Run(() => archive.ReadQqLibraryOriginalsByMessageTime(account), token).ConfigureAwait(false);
+        var protectedBlobs = originalsBySource.Where(item => protectedScopes.Contains(item.ScopeKey) || workspace.IsLibrarySelected(item.AssetId))
+            .Select(item => item.BlobId).ToHashSet(StringComparer.Ordinal);
+        // One stored copy may back several entries (the same image forwarded); count and remove it once.
+        var copies = originalsBySource.Where(item => !protectedBlobs.Contains(item.BlobId) && originals.Contains(item.BlobId))
+            .GroupBy(item => item.BlobId, StringComparer.Ordinal)
+            // A copy also used by a file the user added from this computer is never removed here, so its bytes
+            // would not be freed: leave it out of both the count and the removal.
+            .Where(group => archive.CountLibraryBlobReferences(account, group.Key) <= group.Count())
+            .Select(group => (Entries: group.ToArray(), Bytes: group.Max(item => item.OriginalBytes),
+                Oldest: group.Min(item => item.SentAtUtc)))
+            .OrderBy(copy => copy.Oldest).ToArray();
+        var total = copies.Sum(copy => copy.Bytes);
+        var removed = 0;
+        DateTimeOffset? newestRemoved = null;
+        foreach (var copy in copies)
+        {
+            if (total <= limit) break;
+            token.ThrowIfCancellationRequested();
+            foreach (var entry in copy.Entries)
+            {
+                // The library may have changed since it was listed; an entry already gone needs nothing.
+                if (archive.ReadLibraryAsset(account, entry.AssetId)?.BlobId != copy.Entries[0].BlobId) continue;
+                await DeleteManagedCopyAsync(entry.AssetId, token).ConfigureAwait(false);
+                removed++;
+                if (newestRemoved is null || entry.SentAtUtc > newestRemoved) newestRemoved = entry.SentAtUtc;
+            }
+            total -= copy.Bytes;
+        }
+        return (removed, newestRemoved);
+    }
 
     public async Task<AttachmentDocumentInfo> PrepareForQuestionAsync(string id, CancellationToken token = default)
     {
@@ -46,9 +120,10 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         try
         {
             var asset = RequireAsset(id);
-            if (asset.ParsedUnits == 0) return await workspace.ReparseLibraryAsync(asset, token).ConfigureAwait(false);
+            if (asset.ParsedUnits == 0)
+                return await workspace.ReparseLibraryAsync(asset, token, explicitSelection: GrantWorkspaceSelection).ConfigureAwait(false);
             var cache = archive.ReadAttachmentInfo(Account, id) ?? throw new AttachmentReadException("cache_unavailable", "文件缓存不可用。");
-            workspace.GrantLibrarySelection(id);
+            if (GrantWorkspaceSelection) workspace.GrantLibrarySelection(id);
             return JsonSerializer.Deserialize<AttachmentDocumentInfo>(cache.Manifest) ?? throw new InvalidDataException();
         }
         finally { _actions.Release(); }
@@ -140,24 +215,88 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
 
     public Task SetCacheQuotaAsync(long bytes, CancellationToken token = default)
     {
-        if (bytes is < 0 or > 64L * 1024 * 1024 * 1024) throw new AttachmentReadException("storage_quota", "文件库限额须在 0–65536 MiB 内。");
+        if (bytes != long.MaxValue && (bytes is < 0 or > 64L * 1024 * 1024 * 1024)) throw new AttachmentReadException("storage_quota", "文件库限额须在 0–65536 MiB 内。");
         return Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
-            archive.SetState("file-library-quota-v1", bytes.ToString(CultureInfo.InvariantCulture));
+            archive.SetState("file-library-quota-v1", bytes == long.MaxValue ? "unlimited" : bytes.ToString(CultureInfo.InvariantCulture));
             if (workspace.CacheQuotaBytes != bytes) throw new IOException("File library quota readback failed.");
         }, token);
     }
 
-    internal async Task<byte[]> ReadOriginalAsync(string id, CancellationToken token)
+    internal Stream OpenOriginal(string id, CancellationToken token)
     {
         var asset = RequireAsset(id);
         if (asset.BlobId is null || !originals.Contains(asset.BlobId)) throw new AttachmentReadException("original_unavailable", "原件副本不存在，请从来源重新添加。");
-        return await originals.ReadAsync(asset.BlobId, token).ConfigureAwait(false);
+        return originals.OpenOriginal(asset.BlobId, token);
     }
 
-    public async Task<IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset>> PrepareImageAssetsAsync(
-        IReadOnlyList<string> explicitlySelectedIds, CancellationToken token = default)
+    public Task<string> MaterializeForOpeningAsync(string id, CancellationToken token = default)
+    {
+        var account = Account;
+        return Task.Run(async () =>
+        {
+            await _actions.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (openedFiles is null || archive.BoundAccountId != account ||
+                    archive.ReadLibraryAsset(account, id) is not { BlobId: { } blobId } asset ||
+                    !originals.Contains(blobId))
+                    throw new AttachmentReadException("file_open_original_unavailable", "本机原件不可用。可以从来源重新保存。");
+
+                using var original = originals.OpenOriginal(blobId, token);
+                return await openedFiles.MaterializeAsync(account + "\nfile-library\n" + id,
+                    Decode(asset).DisplayName, original, VerifySource, token).ConfigureAwait(false);
+
+                void VerifySource()
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (archive.BoundAccountId != account || archive.ReadLibraryAsset(account, id)?.BlobId != blobId)
+                        throw new AttachmentReadException("file_open_source_changed", "文件来源已改变，请刷新文件库。");
+                }
+            }
+            finally { _actions.Release(); }
+        }, token);
+    }
+
+    /// <summary>Read a display-only preview from the retained encrypted copy; never grants model access.</summary>
+    public Task<BitmapSource?> ReadThumbnailAsync(string id, CancellationToken token = default)
+    {
+        string? account;
+        try { account = archive.BoundAccountId; }
+        catch { return Task.FromResult<BitmapSource?>(null); }
+        if (account is null) return Task.FromResult<BitmapSource?>(null);
+        return Task.Run(async () =>
+        {
+            var acquired = false;
+            try
+            {
+                await _actions.WaitAsync(token).ConfigureAwait(false);
+                acquired = true;
+                token.ThrowIfCancellationRequested();
+                if (archive.BoundAccountId != account) return null;
+                var asset = archive.ReadLibraryAsset(account, id);
+                if (asset?.BlobId is null || !originals.Contains(asset.BlobId)) return null;
+                var info = Decode(asset);
+                if (!FileLibraryThumbnailReader.Supports(info.Format)) return null;
+                using var original = originals.OpenOriginal(asset.BlobId, token);
+                var image = await FileLibraryThumbnailReader.ReadAsync(original, info.Format, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                // A queued preview must not survive an account switch or a concurrently replaced entry.
+                return archive.BoundAccountId == account && archive.ReadLibraryAsset(account, id) == asset ? image : null;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch { return null; } // Missing, corrupt, oversized or unsupported previews use the file-type placeholder.
+            finally { if (acquired) _actions.Release(); }
+        }, token);
+    }
+
+    public Task<IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset>> PrepareImageAssetsAsync(
+        IReadOnlyList<string> explicitlySelectedIds, CancellationToken token = default) =>
+        PrepareImageAssetsAsync(workspace, explicitlySelectedIds, token);
+
+    internal async Task<IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset>> PrepareImageAssetsAsync(
+        AttachmentWorkspace authorizedWorkspace, IReadOnlyList<string> explicitlySelectedIds, CancellationToken token)
     {
         if (explicitlySelectedIds.Count > AttachmentWorkspace.MaximumSelected ||
             explicitlySelectedIds.Distinct(StringComparer.Ordinal).Count() != explicitlySelectedIds.Count)
@@ -169,25 +308,21 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
             foreach (var id in explicitlySelectedIds)
             {
                 token.ThrowIfCancellationRequested();
-                var info = workspace.RequireInfo(id);
+                var info = authorizedWorkspace.RequireInfo(id);
                 if (!AttachmentWorkspace.IsImageFormat(info.Format)) continue;
-                var raw = await ReadOriginalAsync(id, token).ConfigureAwait(false);
-                try
-                {
-                    var image = await AttachmentImageReader.PrepareAsync(info, raw, token).ConfigureAwait(false);
-                    selected.Add(image);
-                    total += image.EncodedBytes.Length;
-                    if (total > 5 * 1024 * 1024) throw new AttachmentReadException("image_size", "所选图片总量过大，请分批提问；没有发送给模型。");
-                }
-                finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(raw); }
-                _ = workspace.RequireInfo(id);
+                using var raw = OpenOriginal(id, token);
+                var image = await AttachmentImageReader.PrepareAsync(info, raw, token).ConfigureAwait(false);
+                selected.Add(image);
+                total += image.EncodedBytes.Length;
+                if (total > 5 * 1024 * 1024) throw new AttachmentReadException("image_size", "本次模型请求的图片总量过大，请分批提问；没有发送给模型。");
+                _ = authorizedWorkspace.RequireInfo(id);
             }
             token.ThrowIfCancellationRequested();
             return selected.AsReadOnly();
         }
         catch { foreach (var image in selected) image.Dispose(); throw; }
     }
-    private ArchiveLibraryAsset RequireAsset(string id) => archive.ReadLibraryAssets(Account).SingleOrDefault(item => item.Id == id) ??
+    private ArchiveLibraryAsset RequireAsset(string id) => archive.ReadLibraryAsset(Account, id) ??
         throw new AttachmentReadException("attachment_unavailable", "文件库中找不到这份文件。");
     private static AttachmentDocumentInfo Decode(ArchiveLibraryAsset row)
     {

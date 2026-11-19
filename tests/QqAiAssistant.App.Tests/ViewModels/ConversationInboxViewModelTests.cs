@@ -87,6 +87,37 @@ public sealed class ConversationInboxViewModelTests
     }
 
     [Fact]
+    public async Task CatalogPushesRecountTheLocalArchiveOnlyWhenASelectedConversationChanged()
+    {
+        var session = new InboxSession();
+        var reads = 0;
+        using var vm = new MainWindowViewModel(new LocalMessageQueryService(new Store([])),
+            session.Catalog.Select(item => new GroupOptionViewModel(item)),
+            new TimeRangeViewModel(Start, Start.AddDays(2), TimeZoneInfo.Utc, allowSampleFallback: false),
+            liveSession: session,
+            readArchiveSnapshot: _ => { Interlocked.Increment(ref reads); return new LocalArchiveSnapshot(1, 1, Start, Start); });
+        vm.Groups[0].IsSelected = true;
+        await vm.ArchiveAvailabilityRefreshTask;
+        // The first push records each chat's latest message time.
+        session.EmitCatalog(session.Catalog);
+        await vm.ArchiveAvailabilityRefreshTask;
+        var baseline = Volatile.Read(ref reads);
+        Assert.True(baseline > 0);
+
+        // Opening a chat or a backfill finishing an unselected chat pushes the catalog too; each
+        // recount reads the archive under the lock a sidebar click is waiting for.
+        for (var count = 1; count <= 20; count++)
+            session.EmitCatalog(session.Catalog.Select((item, index) => index == 1 ? item with { ArchivedMessages = count } : item).ToArray());
+        await vm.ArchiveAvailabilityRefreshTask;
+        Assert.Equal(baseline, Volatile.Read(ref reads));
+        Assert.Contains("1 条已归档消息", vm.ArchiveAvailabilityText, StringComparison.Ordinal);
+
+        session.EmitCatalog(session.Catalog.Select((item, index) => index == 0 ? item with { ArchivedMessages = 5 } : item).ToArray());
+        await vm.ArchiveAvailabilityRefreshTask;
+        Assert.Equal(baseline + 1, Volatile.Read(ref reads));
+    }
+
+    [Fact]
     public void RenameWithoutMembershipChangeKeepsFilteredItemsSourceButUpdatesDisplayedName()
     {
         var session = new InboxSession();
@@ -754,7 +785,230 @@ public sealed class ConversationInboxViewModelTests
         public IReadOnlyList<CanonicalMessage> SnapshotMessages() => messages;
     }
 
-    private sealed class InboxSession : IConversationDesktopSession, IInboxWindowCountSession
+    [Fact]
+    public async Task OpeningAnArchivedCitationKeepsItsExactContextUntilReturningToNewest()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session);
+        var conversation = session.Catalog[0].Conversation!.Identity;
+        var older = Message(conversation, "older", Start);
+        var target = Message(conversation, "target", Start.AddMinutes(1));
+        var newer = Message(conversation, "newer", Start.AddMinutes(2));
+        session.Context = (groupId, messageId, _) =>
+        {
+            Assert.Null(groupId);
+            Assert.Equal(target.MessageId, messageId);
+            return Task.FromResult<DesktopInboxMessageContext?>(new(conversation.ScopeKey,
+                new([older, target, newer], older.MessageId)));
+        };
+        session.Page = (_, cursor, _) => Task.FromResult(cursor is null ? new DesktopInboxPage([newer], null) :
+            new DesktopInboxPage([Message(conversation, "earlier", Start.AddMinutes(-1))], null));
+
+        // The owner can still be inactive just after an attachment modal closes.
+        vm.IsInboxForeground = false;
+        var row = await vm.NavigateToInboxMessageAsync(null, target.MessageId);
+        Assert.True(vm.IsInboxMode);
+        Assert.True(vm.IsInboxMessageContext);
+        Assert.Equal(conversation.ScopeKey, vm.ActiveConversation?.GroupId);
+        Assert.Equal(new[] { newer.MessageId, target.MessageId, older.MessageId }, vm.InboxMessages.Select(item => item.MessageId));
+        Assert.Same(row, Assert.Single(vm.InboxMessages, item => item.IsReferenceTarget));
+        Assert.Empty(session.PageRequests);
+        vm.IsInboxForeground = true;
+        Assert.Empty(session.PageRequests);
+        vm.LoadOlderInboxCommand.Execute(null);
+        Assert.Equal((conversation.ScopeKey, older.MessageId), Assert.Single(session.PageRequests));
+        Assert.Contains(row!, vm.InboxMessages);
+
+        vm.RefreshInboxCommand.Execute(null);
+        Assert.False(vm.IsInboxMessageContext);
+        Assert.Equal(newer.MessageId, Assert.Single(vm.InboxMessages).MessageId);
+        Assert.Equal((conversation.ScopeKey, null), session.PageRequests[^1]);
+    }
+
+    [Fact]
+    public async Task MissingArchivedCitationFallsBackToKnownConversationOrShowsAnInAppNotice()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session);
+        var conversation = session.Catalog[0].Conversation!.Identity;
+        var newest = Message(conversation, "newest", Start);
+        session.Page = (_, _, _) => Task.FromResult(new DesktopInboxPage([newest], null));
+
+        Assert.Null(await vm.NavigateToInboxMessageAsync(null, "missing"));
+        Assert.True(vm.IsAiMode);
+        Assert.Contains("找不到", vm.WorkspaceNoticeMessage, StringComparison.Ordinal);
+        Assert.Empty(session.PageRequests);
+        Assert.Null(await vm.NavigateToInboxMessageAsync(conversation.ScopeKey, "missing"));
+        Assert.True(vm.IsInboxMode);
+        Assert.False(vm.IsInboxMessageContext);
+        Assert.Equal(newest.MessageId, Assert.Single(vm.InboxMessages).MessageId);
+        Assert.Contains("最近消息", vm.WorkspaceNoticeMessage, StringComparison.Ordinal);
+        Assert.Equal((conversation.ScopeKey, null), Assert.Single(session.PageRequests));
+        Assert.Equal(0, session.ConnectCalls);
+    }
+
+    [Fact]
+    public async Task SelectingAnotherConversationSupersedesAnInFlightCitationLookup()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session, autoAuthorize: true);
+        vm.Groups[0].IsSelected = true;
+        var generation = session.ScopeManager.GetCurrent()!.Generation;
+        var origin = session.Catalog[0].Conversation!.Identity;
+        var destination = session.Catalog[1].Conversation!.Identity;
+        var quoted = Message(origin, "quote", Start);
+        var newest = Message(destination, "newest", Start);
+        var slowContext = new TaskCompletionSource<DesktopInboxMessageContext?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Context = (_, _, _) => slowContext.Task;
+        session.Page = (_, _, _) => Task.FromResult(new DesktopInboxPage([newest], null));
+
+        var navigation = vm.NavigateToInboxMessageAsync(origin.ScopeKey, quoted.MessageId);
+        vm.ActiveConversation = vm.Groups[1];
+        slowContext.SetResult(new(origin.ScopeKey, new([quoted], null)));
+        Assert.Null(await navigation);
+        Assert.False(vm.IsInboxMessageContext);
+        Assert.Equal(destination.ScopeKey, vm.ActiveConversation?.GroupId);
+        Assert.Equal(newest.MessageId, Assert.Single(vm.InboxMessages).MessageId);
+        Assert.Equal(generation, session.ScopeManager.GetCurrent()!.Generation);
+    }
+
+    [Fact]
+    public async Task ExactArchiveLocationWorksWhenTheCatalogHasNotCaughtUp()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session);
+        var unlisted = new ConversationRef("55555", ConversationKind.Group, "22000");
+        var quoted = Message(unlisted, "quote", Start);
+        session.Context = (_, _, _) => Task.FromResult<DesktopInboxMessageContext?>(new(unlisted.ScopeKey, new([quoted], null)));
+
+        var row = await vm.NavigateToInboxMessageAsync(unlisted.ScopeKey, quoted.MessageId);
+        Assert.Equal(quoted.MessageId, row?.MessageId);
+        Assert.Equal(unlisted.ScopeKey, vm.ActiveConversation?.GroupId);
+        Assert.DoesNotContain(vm.Groups, group => group.GroupId == unlisted.ScopeKey);
+        Assert.Equal(0, vm.SelectedCount);
+    }
+
+    [Fact]
+    public void Memory_sidebar_selection_does_not_open_inbox_or_change_reference_selection_and_authorization()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session, autoAuthorize: true);
+        vm.Groups[0].IsSelected = true;
+        var generation = session.ScopeManager.GetCurrent()!.Generation;
+        vm.IsInboxForeground = false;
+
+        vm.OpenMemoryManagementCommand.Execute(null);
+        Assert.True(vm.IsMemoryManagementVisible);
+        Assert.True(vm.IsWorkspaceVisible);
+        Assert.True(vm.IsMemoryDataVisible);
+        Assert.False(vm.IsAiMode);
+        Assert.False(vm.IsInboxMode);
+        Assert.False(vm.IsInboxForeground);
+        Assert.Equal(vm.Groups[0].GroupId, vm.SelectedMemoryGroupId);
+        vm.SelectMemoryConversation(vm.Groups[1]);
+        Assert.Equal(vm.Groups[1].GroupId, vm.SelectedMemoryGroupId);
+        Assert.Same(vm.Groups[1], Assert.Single(vm.Groups, group => group.IsMemorySelected));
+        vm.SelectMemoryConversation(vm.Groups[3]); // A private conversation is never a group-memory target.
+        vm.SelectMemoryConversation(new GroupOptionViewModel(vm.Groups[0].GroupId, "不在目录中的另一个对象"));
+        Assert.Equal(vm.Groups[1].GroupId, vm.SelectedMemoryGroupId);
+        Assert.Null(vm.ActiveConversation);
+        Assert.Empty(session.PageRequests);
+        Assert.Same(vm.Groups[0], Assert.Single(vm.Groups, group => group.IsSelected));
+        Assert.Equal(generation, session.ScopeManager.GetCurrent()!.Generation);
+    }
+
+    [Fact]
+    public async Task Entering_memory_cancels_an_inflight_inbox_read_before_it_can_update_unread_or_display_late_messages()
+    {
+        var session = new InboxSession();
+        var reply = new TaskCompletionSource<DesktopInboxPage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken readToken = default;
+        session.Page = (_, _, token) => { readToken = token; return reply.Task; };
+        using var vm = Create(session);
+        vm.ActiveConversation = vm.Groups[0];
+        var reading = vm.InboxRefreshTask;
+        vm.OpenMemoryManagementCommand.Execute(null);
+        Assert.True(readToken.IsCancellationRequested);
+        vm.SelectMemoryConversation(vm.Groups[1]);
+        reply.SetResult(new([Message(session.Catalog[0].Conversation!.Identity, "late-memory", Start)], null));
+        await reading;
+        Assert.Empty(vm.InboxMessages);
+        Assert.Single(session.PageRequests);
+        Assert.True(vm.IsMemoryManagementVisible);
+    }
+
+    [Theory]
+    [InlineData("ai")]
+    [InlineData("inbox")]
+    [InlineData("new")]
+    [InlineData("settings")]
+    [InlineData("history")]
+    [InlineData("close")]
+    public void Existing_navigation_leaves_memory_without_overlapping_workspace_pages(string destination)
+    {
+        using var vm = Create(new InboxSession());
+        var notifications = new List<string?>();
+        vm.PropertyChanged += (_, change) => notifications.Add(change.PropertyName);
+        vm.OpenMemoryManagementCommand.Execute(null);
+        vm.MemoryDocumentDraft = "尚未保存的整体记忆草稿";
+        switch (destination)
+        {
+            case "ai": vm.ShowAiCommand.Execute(null); break;
+            case "inbox": vm.ShowInboxCommand.Execute(null); break;
+            case "new": vm.NewChatCommand.Execute(null); break;
+            case "settings": vm.OpenSettingsCommand.Execute(null); break;
+            case "history": vm.IsHistoryVisible = true; break;
+            case "close": vm.CloseMemoryManagementCommand.Execute(null); break;
+        }
+        Assert.False(vm.IsMemoryManagementVisible);
+        Assert.DoesNotContain(vm.Groups, group => group.IsMemorySelected);
+        Assert.Equal(destination is not ("settings" or "history"), vm.IsWorkspaceVisible);
+        Assert.Equal(destination == "settings", vm.IsMemoryDataVisible);
+        Assert.Equal("尚未保存的整体记忆草稿", vm.MemoryDocumentDraft);
+        Assert.Contains(nameof(vm.IsMemoryDataVisible), notifications);
+        Assert.Contains(nameof(vm.IsAiMode), notifications);
+    }
+
+    [Fact]
+    public async Task Citation_navigation_from_memory_opens_the_original_without_starting_an_unrelated_inbox_page()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session);
+        var original = Message(session.Catalog[0].Conversation!.Identity, "memory-citation", Start);
+        session.Context = (_, _, _) => Task.FromResult<DesktopInboxMessageContext?>(
+            new(original.GroupId, new([original], null)));
+        vm.OpenMemoryManagementCommand.Execute(null);
+        vm.IsInboxForeground = false;
+        var opened = await vm.NavigateToInboxMessageAsync(original.GroupId, original.MessageId);
+        Assert.Equal(original.MessageId, opened?.MessageId);
+        Assert.False(vm.IsMemoryManagementVisible);
+        Assert.True(vm.IsInboxMode);
+        Assert.True(vm.IsInboxMessageContext);
+        Assert.Empty(session.PageRequests);
+    }
+
+    [Fact]
+    public async Task Catalog_removal_and_hiding_current_memory_group_preserve_mode_and_never_open_messages()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session);
+        var first = vm.Groups[0];
+        var second = vm.Groups[1];
+        vm.ActiveConversation = first;
+        await vm.InboxRefreshTask;
+        vm.OpenMemoryManagementCommand.Execute(null);
+        vm.SelectMemoryConversation(second);
+        session.EmitCatalog(session.Catalog.Where(group => group.GroupId != first.GroupId).ToArray());
+        Assert.True(vm.IsMemoryManagementVisible);
+        Assert.Equal(second.GroupId, vm.SelectedMemoryGroupId);
+        second.IsBulkSelectionIgnored = true;
+        Assert.NotEqual(second.GroupId, vm.SelectedMemoryGroupId);
+        Assert.False(second.IsMemorySelected);
+        Assert.True(vm.IsMemoryManagementVisible);
+        Assert.Single(session.PageRequests);
+    }
+
+    private sealed class InboxSession : IConversationDesktopSession, IInboxWindowCountSession, IInboxMessageContextSession
     {
         public IReadOnlyList<DesktopGroup> Catalog { get; } = Enumerable.Range(1, 6).Select(index =>
         {
@@ -772,6 +1026,10 @@ public sealed class ConversationInboxViewModelTests
         public int StopCalls { get; private set; }
         public List<(string Key, string? Cursor)> PageRequests { get; } = [];
         public Func<string, string?, CancellationToken, Task<DesktopInboxPage>> Page { get; set; } = (_, _, _) => Task.FromResult(new DesktopInboxPage([], null));
+        public Func<string?, string, CancellationToken, Task<DesktopInboxMessageContext?>> Context { get; set; } =
+            (_, _, _) => Task.FromResult<DesktopInboxMessageContext?>(null);
+        public Task<DesktopInboxMessageContext?> ReadInboxMessageContextAsync(string? scopeKey, string messageId,
+            CancellationToken cancellationToken) => Context(scopeKey, messageId, cancellationToken);
         public void EmitCatalog(IReadOnlyList<DesktopGroup> catalog) => CatalogChanged?.Invoke(catalog);
         public Func<string, long?>? WindowCount { get; set; }
         public Task<long?> CountInboxWindowAsync(string scopeKey, string oldestShownMessageId, CancellationToken cancellationToken) =>

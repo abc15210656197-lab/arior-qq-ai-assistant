@@ -1,0 +1,146 @@
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+public sealed partial class AcademicWorkflowStore
+{
+    internal void SetItemDisposition(string itemId, AcademicItemDisposition disposition, string? unrelatedReason = null)
+    {
+        if (!Enum.IsDefined(disposition)) throw new ArgumentOutOfRangeException(nameof(disposition));
+        lock (_sync)
+        {
+            var (items, index) = FindDispositionItem(itemId);
+            var item = items[index];
+            var previous = item.GetDisposition(unrelatedReason is not null);
+            if (previous == disposition) return;
+            if (previous == AcademicItemDisposition.Read)
+                throw new InvalidOperationException("请先恢复这条已读事项。");
+
+            items[index] = item with
+            {
+                Disposition = disposition,
+                MarkedUnrelated = disposition == AcademicItemDisposition.Unrelated,
+                ReadReturnDisposition = disposition == AcademicItemDisposition.Read ? previous : null,
+                CalendarPlacement = disposition == AcademicItemDisposition.Read ? CaptureCalendarPlacement(item) : null,
+                Participation = disposition == AcademicItemDisposition.Read ? item.Participation : null
+            };
+            var next = _state with { Items = items };
+            if (disposition == AcademicItemDisposition.Unrelated)
+                next = WithFeedback(next, item, AcademicFeedbackAction.Ignored, reason: "忽略并移到与我无关", markedUnrelated: true);
+            else if (previous == AcademicItemDisposition.Unrelated && disposition == AcademicItemDisposition.Pending)
+                next = WithFeedback(next, item, AcademicFeedbackAction.Accepted, reason: "将与我无关中的事项移回待确认",
+                    forceLearningFeedback: true);
+            else if (previous == AcademicItemDisposition.Pending &&
+                disposition is AcademicItemDisposition.Read or AcademicItemDisposition.Held)
+                next = WithInAppLearningComparison(next, item, disposition);
+            Persist(next);
+        }
+    }
+
+    internal void RestoreReadItem(string itemId, AcademicCandidate? recovered = null)
+    {
+        lock (_sync)
+        {
+            var (items, index) = FindDispositionItem(itemId);
+            var item = items[index];
+            if (item.GetDisposition() != AcademicItemDisposition.Read) return;
+            var value = item.Value;
+            var placement = item.CalendarPlacement;
+            // Legacy dismissed records predate the folder field. Their original dated entries were
+            // shown on the week even if their other details still needed review.
+            if (item.Disposition is null && item.Status == AcademicItemStatus.Dismissed && value.Change == AcademicChange.Create)
+            {
+                if (value.Date is null && recovered is { HasSingleDayCalendarSchedule: true })
+                {
+                    ValidateCandidate(recovered, requireEvidence: true);
+                    value = recovered;
+                }
+                placement ??= SourceCalendarPlacement(value);
+            }
+            var destination = item.ReadReturnDisposition ??
+                (placement is null ? AcademicItemDisposition.Pending : AcademicItemDisposition.Held);
+            // A cancelled arrangement the user restores comes back for checking, not still cancelled: a Cancelled
+            // status could never reach the calendar and left the user with no way forward.
+            var restoringCancelled = item.Status == AcademicItemStatus.Cancelled;
+            if (restoringCancelled) value = value.RequireReview("这项安排此前被通知取消；恢复后请核对它是否仍然有效。");
+            items[index] = item with
+            {
+                Disposition = destination,
+                ReadReturnDisposition = null,
+                CalendarPlacement = destination == AcademicItemDisposition.Held ? placement : null,
+                Participation = destination == AcademicItemDisposition.Held && item.Participation == AcademicParticipationDecision.Participating
+                    ? item.Participation : null,
+                Value = value,
+                Status = restoringCancelled ? AcademicItemStatus.Review
+                    : item.Status == AcademicItemStatus.Dismissed
+                        ? destination == AcademicItemDisposition.Held && !value.NeedsReview ? AcademicItemStatus.Active : AcademicItemStatus.Review
+                        : item.Status
+            };
+            Persist(_state with { Items = items });
+        }
+    }
+
+    private static AcademicCalendarPlacement? SourceCalendarPlacement(AcademicCandidate value) =>
+        value is { Change: AcademicChange.Create, HasSingleDayCalendarSchedule: true, Date: { } date }
+            ? new(date, value.Time) { PreserveSourceTiming = true } : null;
+
+    private HashSet<string> LegacyDismissedItemIds() => (_state.Feedback ?? []).DistinctBy(entry => entry.ItemId)
+        .Where(entry => entry is { Action: AcademicFeedbackAction.Ignored, WasPendingReview: true, MarkedUnrelated: false })
+        .Select(entry => entry.ItemId).ToHashSet(StringComparer.Ordinal);
+
+    private static bool NeedsLegacyCalendarRepair(AcademicItem item, IReadOnlySet<string> legacyDismissed) =>
+        item is { Disposition: AcademicItemDisposition.Held, CalendarPlacement: null, IsManual: false, IsCompleted: false,
+            Status: AcademicItemStatus.Review, Value: { Change: AcademicChange.Create, Date: null, DateOptions: null, UnrepresentableRange: null } } &&
+        legacyDismissed.Contains(item.Id);
+
+    internal void PlaceHeldItem(string itemId, DateOnly date, TimeOnly? time)
+    {
+        if (date == default || time == AcademicClockTime.EndOfDay)
+            throw new ArgumentException("请指定有效的日期和时刻。");
+        lock (_sync)
+        {
+            var (items, index) = FindDispositionItem(itemId);
+            var item = items[index];
+            if (item.GetDisposition() != AcademicItemDisposition.Held ||
+                item.Status is AcademicItemStatus.Cancelled or AcademicItemStatus.Dismissed)
+                throw new InvalidOperationException("请先将事项挂起，再拖入周历。");
+            var placement = new AcademicCalendarPlacement(date, time);
+            if (item.CalendarPlacement == placement) return;
+            items[index] = item with { Disposition = AcademicItemDisposition.Held, CalendarPlacement = placement };
+            Persist(_state with { Items = items });
+        }
+    }
+
+    private (AcademicItem[] Items, int Index) FindDispositionItem(string itemId)
+    {
+        if (!ValidIdentifier(itemId)) throw new ArgumentException("无效的学业事项标识。", nameof(itemId));
+        var index = Array.FindIndex(_state.Items, item => item.Id == itemId && !item.RemovedFromUnrelated && item.Timetable is null);
+        if (index < 0) throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+        return (_state.Items.ToArray(), index);
+    }
+
+    private static AcademicCalendarPlacement? CaptureCalendarPlacement(AcademicItem item)
+    {
+        if (item.CalendarPlacement is { } placement) return placement;
+        var existing = item.GetCalendarItem()?.Value;
+        return existing?.Date is { } date ? new(date, existing.Time) { PreserveSourceTiming = true } : null;
+    }
+
+    private static bool ValidItemDisposition(AcademicItem? item) => item is not null &&
+        (item.Disposition is not { } disposition || Enum.IsDefined(disposition)) &&
+        (item.Participation is not { } participation || Enum.IsDefined(participation)) &&
+        (item.ReadReturnDisposition is null || item.Disposition == AcademicItemDisposition.Read &&
+            item.ReadReturnDisposition is AcademicItemDisposition.Pending or AcademicItemDisposition.Unrelated or AcademicItemDisposition.Held) &&
+        (item.CalendarPlacement is not { } placed || placed.Date != default &&
+            (placed.PreserveSourceTiming || placed.Time != AcademicClockTime.EndOfDay) &&
+            (item.Disposition == AcademicItemDisposition.Held || item.Disposition == AcademicItemDisposition.Read &&
+                item.ReadReturnDisposition == AcademicItemDisposition.Held));
+
+    private static AcademicItem[] RestoreLegacyAdoptions(AcademicWorkflowState state)
+    {
+        var reviewed = (state.Feedback ?? []).Where(entry => entry.WasPendingReview &&
+                entry.Action == AcademicFeedbackAction.Accepted && entry.Reason != "放回事项")
+            .Select(entry => entry.ItemId).ToHashSet(StringComparer.Ordinal);
+        return reviewed.Count == 0 ? state.Items : state.Items.Select(item =>
+            item.Disposition is null && item.Status == AcademicItemStatus.Active && reviewed.Contains(item.Id)
+                ? item with { IsAdopted = true } : item).ToArray();
+    }
+}

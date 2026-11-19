@@ -76,8 +76,8 @@ public sealed class LocalAiMainWindowViewModelTests
         test.ViewModel.ConfigureQwenProvider(qwen, new FullReadAiService(qwen,
             new FullReadPlanner(test.Session.ScopeManager, test.Store, QwenAiDefaults.InputByteBudget, "阿里云千问")), _ => Task.FromResult(false));
         test.ViewModel.SelectedAiProvider = MainWindowViewModel.QwenProvider;
-        Assert.Equal("阿里云千问", test.ViewModel.AiRecipient);
-        Assert.Contains("阿里云千问", test.ViewModel.AiDataDisclosure, StringComparison.Ordinal);
+        Assert.Equal("dashscope.aliyuncs.com", test.ViewModel.AiRecipient);
+        Assert.Contains("dashscope.aliyuncs.com", test.ViewModel.AiDataDisclosure, StringComparison.Ordinal);
         Assert.DoesNotContain("OpenAI", test.ViewModel.HelpPrivacyText, StringComparison.Ordinal);
         Assert.False(test.ViewModel.LoginAiSubscriptionCommand.CanExecute(null));
         await PrepareAsync(test);
@@ -192,6 +192,50 @@ public sealed class LocalAiMainWindowViewModelTests
     }
 
     [Fact]
+    public async Task PublicWebModeWorksWithoutQqAuthorizationAndKeepsOnlyToolLinks()
+    {
+        using var test = new Fixture(autoAuthorize: false);
+        var memoryReads = 0;
+        test.ViewModel.ConfigureWorkspaceMemory(() => { memoryReads++; return "不得发送的合成资料"; });
+        await RunAsync(test.ViewModel, test.ViewModel.ConnectAiModelCommand);
+        test.ViewModel.Groups[0].IsSelected = true;
+        test.ViewModel.AiQuestion = "公开机构如何说明这件事？";
+        Assert.False(test.ViewModel.CanAskAi);
+        Assert.Equal("问问这段聊天…", test.ViewModel.AiQuestionHint);
+        test.ViewModel.PublicWebEnabled = true;
+        Assert.True(test.ViewModel.CanAskAi);
+        Assert.Equal("提问或粘贴公开网页链接…", test.ViewModel.AiQuestionHint);
+        test.Client.CompletionHandler = (_, _) => Task.FromResult(new AiCompletion(
+            "[查阅出处](https://www.iana.org/help/example-domains) 和 [模型写的链接](https://example.org/other)",
+            AiCompletionStatus.Completed, "stop")
+        {
+            Usage = new(10, 5, 15),
+            PublicWebSources =
+            [
+                new("https://www.iana.org/help/example-domains?utm_source=public-test", "IANA") { WasOpened = true },
+                new("http://127.0.0.1/synthetic", "本机")
+            ]
+        });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var request = Assert.Single(test.Client.Requests);
+        Assert.Equal("公开机构如何说明这件事？", request.Question);
+        Assert.True(request.EnablePublicWeb);
+        Assert.True(AiRequestPolicy.IsIsolatedPublicWebRequest(request));
+        Assert.Equal(0, memoryReads);
+        Assert.Equal(0, test.Store.BoundedReads + test.Store.ScopedReads + test.Store.UnscopedReads);
+        Assert.Equal(0, test.Session.SynchronizeCalls);
+        Assert.Null(test.Session.ScopeManager.GetCurrent());
+        var turn = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Null(turn.ScopeSnapshot);
+        Assert.True(turn.IsPublicWebAnswer);
+        Assert.Equal("IANA", Assert.Single(turn.Presentation.Sections.SelectMany(section => section.Resources)).Title);
+        Assert.Equal("https://www.iana.org/help/example-domains", Assert.Single(turn.Presentation.Sections.SelectMany(
+            section => section.Blocks).SelectMany(block => block.Inlines), inline => inline.Url is not null).Url);
+    }
+
+    [Fact]
     public async Task ExplicitQuestionSendsOnlyMatchingEvidenceInCurrentGroupAndInclusiveExclusiveTime()
     {
         var atStart = Message("at-start", "课程从起点开始", Start);
@@ -267,12 +311,8 @@ public sealed class LocalAiMainWindowViewModelTests
         Assert.Equal(1, test.Client.CompletionCalls);
     }
 
-    [Theory]
-    [InlineData("revoke")]
-    [InlineData("group")]
-    [InlineData("time")]
-    [InlineData("model")]
-    public async Task ChangingScopeQuestionOrModelCancelsAndRejectsLateResponseEvenIfProviderIgnoresCancellation(string mutation)
+    [Fact]
+    public async Task ExplicitRevocationCancelsAndRejectsLateResponseEvenIfProviderIgnoresCancellation()
     {
         using var test = new Fixture();
         await PrepareAsync(test);
@@ -286,7 +326,7 @@ public sealed class LocalAiMainWindowViewModelTests
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         await requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Mutate(test.ViewModel, mutation);
+        Mutate(test.ViewModel, "revoke");
 
         Assert.True(test.Client.LastCompletionToken.IsCancellationRequested);
         Assert.Empty(test.ViewModel.AiAnswer);
@@ -299,6 +339,36 @@ public sealed class LocalAiMainWindowViewModelTests
         Assert.DoesNotContain("回答已返回", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
         Assert.Equal(1, test.Client.CompletionCalls);
         await AssertLocalSearchStillWorksAsync(test);
+    }
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("time")]
+    [InlineData("model")]
+    public async Task ActiveQuestionFinishesBeforeScopeChangesAndBackgroundModelWork(string mutation)
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        var original = test.Session.ScopeManager.GetCurrent()!;
+        var response = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Client.CompletionHandler = (_, _) => { requested.TrySetResult(); return response.Task; };
+        var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        await requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var background = test.ViewModel.WaitForActiveQuestionAsync(CancellationToken.None);
+        Mutate(test.ViewModel, mutation);
+
+        Assert.False(test.Client.LastCompletionToken.IsCancellationRequested);
+        Assert.False(background.IsCompleted);
+        Assert.Equal(original.Generation, test.Session.ScopeManager.GetCurrent()!.Generation);
+        response.SetResult(new("本轮已完成", AiCompletionStatus.Completed, "stop"));
+        await operation;
+        await background.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("本轮已完成", Assert.Single(test.ViewModel.ChatTurns).Answer);
+        Assert.Equal("本轮已完成", test.ViewModel.AiAnswer);
+        if (mutation != "model") Assert.NotEqual(original.Generation, test.Session.ScopeManager.GetCurrent()!.Generation);
     }
 
     [Fact]

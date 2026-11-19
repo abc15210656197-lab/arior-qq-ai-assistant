@@ -12,12 +12,26 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     public string TurnId { get; init; } = Guid.NewGuid().ToString("N");
     public DateTimeOffset? StartedAtUtc { get; init; }
     public ChatHistoryScope? ScopeSnapshot { get; init; }
+    internal ChatHistoryMediaScope? MediaScope { get; init; }
+    internal ChatHistoryMediaReceipt? MediaReceipt { get; init; }
+    internal AiPublicWebSource[]? PublicWebSources { get; init; }
     public ChatHistoryTurnStatus HistoryStatus { get; init; } = ChatHistoryTurnStatus.Completed;
     public DateTimeOffset? CompletedAtUtc { get; init; }
     public TimeSpan Elapsed { get; init; }
     public AiTokenUsage? TokenUsage { get; init; }
     public int ModelRequests { get; init; }
     public int UsageReportedRequests { get; init; }
+    public string SourceWarning => EvidenceNotice.Contains("处引用编号不属于本次材料", StringComparison.Ordinal)
+        ? "部分结论的出处未核实。请打开原文核对。"
+        : string.Empty;
+    public bool HasSourceWarning => SourceWarning.Length > 0;
+    public bool HasMediaReceipt => MediaReceipt is not null;
+    public bool IsPublicWebAnswer => PublicWebSources is not null;
+    public string MediaReceiptText => MediaReceipt is { } receipt
+        ? $"本轮材料 · QQ 图片 {receipt.SentQqImages} 张 · PDF 画面 {receipt.SentPdfPages} 页 · " +
+          $"文件文字 {receipt.ReturnedFileTextPages + receipt.SentAttachedTextUnits} 段 · 手动附图 {receipt.SentAttachedImages} 张"
+        : string.Empty;
+    private bool UsedExistingArchive => EvidenceNotice.Contains("本题按已有归档回答；部分历史未核对", StringComparison.Ordinal);
     public string UsageText => ModelRequests == 0 ? "未调用模型" : $"{ModelRequests} 次请求累计 · " +
         (TokenUsage is not { } usage ? "token 未报告" :
             $"{usage.TotalTokens:N0} token（输入 {usage.InputTokens:N0} / 输出 {usage.OutputTokens:N0}" +
@@ -28,12 +42,21 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
                 : "，缓存用量未报告") + "）");
     public string CompletionSummary => HistoryStatus != ChatHistoryTurnStatus.Completed ?
         "上次未完成 · 未自动重发" + (ModelRequests > 0 ? " · " + UsageText : string.Empty) :
-        CompletedAtUtc is not { } at ? string.Empty :
-        $"{at.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm:ss} · {Elapsed.TotalSeconds:F1} 秒 · " + UsageText;
+        (CompletedAtUtc is { } at
+            ? $"{at.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm:ss} · {Elapsed.TotalSeconds:F1} 秒 · " + UsageText
+            : string.Empty) +
+        (UsedExistingArchive ? (CompletedAtUtc.HasValue ? " · " : string.Empty) + "基于已有归档，部分历史待补查" : string.Empty);
 
     // Keep the presentation out of value equality, and avoid carrying a stale cache through `with` clones.
     private static readonly ConditionalWeakTable<ChatTurnViewModel, PresentationDocument> PresentationCache = new();
 
+    // Only newly completed turns opt in. This transient marker is not persisted, compared,
+    // or copied by record clones, and a remounted view cannot consume it a second time.
+    private static readonly ConditionalWeakTable<ChatTurnViewModel, object> PendingEntrances = new();
+
+    internal void RequestCompletionEntrance() => PendingEntrances.GetValue(this, static _ => new object());
+    internal bool TryConsumeCompletionEntrance() => PendingEntrances.Remove(this);
+
     public PresentationDocument Presentation => PresentationCache.GetValue(this,
-        static turn => AnswerPresentationBuilder.Build(turn.Answer, turn.Sources));
+        static turn => AnswerPresentationBuilder.Build(turn.Answer, turn.Sources, turn.PublicWebSources));
 }

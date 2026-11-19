@@ -8,10 +8,10 @@ public sealed record ArchiveScopedImageMessages(IReadOnlyList<CanonicalMessage> 
 public sealed partial class EncryptedMessageArchive
 {
     /// <summary>Newest bounded metadata candidates in the explicit scope, never an entire-archive snapshot.</summary>
-    public ArchiveScopedImageMessages ReadScopedImageMessages(QueryScope scope, int maximum = 256, CancellationToken token = default)
+    public ArchiveScopedImageMessages ReadScopedImageMessages(QueryScope scope, int maximum = MaximumFullReadMessages, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        if (maximum is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(maximum));
+        if (maximum is < 1 or > MaximumFullReadMessages) throw new ArgumentOutOfRangeException(nameof(maximum));
         token.ThrowIfCancellationRequested();
         lock (_sync)
         {
@@ -28,7 +28,7 @@ public sealed partial class EncryptedMessageArchive
             foreach (var row in rows.Take(maximum))
             {
                 token.ThrowIfCancellationRequested(); var size = ParseLong(row[1]!);
-                if (size > 1024 * 1024 || bytes + size > 8 * 1024 * 1024) { complete = false; continue; }
+                if (bytes + size > MaximumFullReadPayloadBytes) { complete = false; continue; }
                 bytes += size;
                 var message = StoredMessageCodec.Decode(_connection.Query("SELECT payload FROM messages WHERE id=?", row[0]!)[0][0]!);
                 if (message.Elements.Any(element => element.Kind == MessageElementKind.Image)) candidates.Add(message);

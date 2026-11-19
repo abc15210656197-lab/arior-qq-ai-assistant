@@ -1,0 +1,84 @@
+<Window x:Class="QqAiAssistant.App.Presentation.AcademicLearningReviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:ClassModifier="internal" Title="待确认规则" AutomationProperties.Name="待确认规则"
+        AutomationProperties.AutomationId="AcademicLearningReviewWindow"
+        Width="720" Height="640" MinWidth="460" MinHeight="380" WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" UseLayoutRounding="True" FontFamily="{DynamicResource AppReadingFont}"
+        Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource InkBrush}">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Border Background="{StaticResource MemoryLavender}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="22,15">
+      <StackPanel>
+        <TextBlock Text="事项规则学习" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+        <TextBlock Text="{Binding PendingLearningProposalCountLabel}" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"
+                   AutomationProperties.AutomationId="LearningProposalCount"
+                   AutomationProperties.LiveSetting="Polite" Margin="0,5,0,0"/>
+        <TextBlock Text="这些规则来自你对事项的处理。确认后可用于判断类似的新事项。"
+                   Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      </StackPanel>
+    </Border>
+    <Grid Grid.Row="1" Margin="21,13,18,10">
+      <ListBox x:Name="PendingRuleList" ItemsSource="{Binding PendingLearningProposals}"
+               AutomationProperties.AutomationId="PendingLearningRuleList" AutomationProperties.Name="待确认规则列表"
+               Background="Transparent" BorderThickness="0" FocusVisualStyle="{x:Null}" Padding="0"
+               ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
+               VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
+               Visibility="{Binding HasPendingLearningProposals, Converter={StaticResource BooleanVisibility}}">
+        <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0,0,4,0"/>
+            <Setter Property="Margin" Value="0"/>
+          </Style>
+        </ListBox.ItemContainerStyle>
+        <ListBox.ItemTemplate>
+          <DataTemplate>
+            <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
+                    BorderThickness="1" CornerRadius="9" Padding="13,10" Margin="0,0,0,8">
+              <StackPanel>
+                <TextBlock Text="{Binding Summary}" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="22"/>
+                <TextBlock Text="{Binding SourceGroups}" Style="{StaticResource Caption}" Foreground="{StaticResource AcademicGoldInk}"
+                           TextWrapping="Wrap" Margin="0,5,0,0"/>
+                <Expander Header="处理依据" Margin="-3,4,0,0" Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
+                  <TextBlock Text="{Binding Evidence}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="19,1,0,5"/>
+                </Expander>
+                <WrapPanel HorizontalAlignment="Right" Margin="0,5,0,0">
+                  <Button Content="不采用" Command="{Binding RejectCommand}" Style="{StaticResource QuietButton}"
+                          MinHeight="30" Padding="10,4" Margin="0,0,6,0" AutomationProperties.Name="{Binding Topic, StringFormat=不采用：{0}}"/>
+                  <Button Content="确认生效" Command="{Binding ApproveCommand}" Style="{StaticResource SecondaryButton}"
+                          MinHeight="30" Padding="10,4" AutomationProperties.Name="{Binding Topic, StringFormat=确认生效：{0}}"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <TextBlock Text="目前没有待确认的规则。" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 AutomationProperties.AutomationId="LearningReviewEmpty">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding HasPendingLearningProposals}" Value="True">
+                <Setter Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+    </Grid>
+    <Border Grid.Row="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="21,9">
+      <DockPanel>
+        <Button x:Name="CloseButton" DockPanel.Dock="Right" Content="关闭" Click="Close_OnClick" Style="{StaticResource QuietButton}"
+                AutomationProperties.AutomationId="CloseLearningReviewButton" Margin="8,0,0,0"/>
+        <TextBlock Text="{Binding LearningReviewStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center"/>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

@@ -1,16 +1,16 @@
 namespace QqAiAssistant.App.Presentation;
 
-/// <summary>Records intent immediately; only online preparation observes this token.</summary>
+/// <summary>Records intent immediately and cancels splash waits and prompts only.</summary>
 internal sealed class StartupSkipRequest : IDisposable
 {
-    private readonly CancellationTokenSource _online = new();
-    internal bool IsRequested => _online.IsCancellationRequested;
-    internal CancellationToken OnlineCancellation => _online.Token;
+    private readonly CancellationTokenSource _foreground = new();
+    internal bool IsRequested => _foreground.IsCancellationRequested;
+    internal CancellationToken ForegroundCancellation => _foreground.Token;
     internal bool Request()
     {
         if (IsRequested) return false;
-        _online.Cancel();
+        _foreground.Cancel();
         return true;
     }
-    public void Dispose() => _online.Dispose();
+    public void Dispose() => _foreground.Dispose();
 }

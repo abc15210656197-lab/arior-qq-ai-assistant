@@ -1,0 +1,157 @@
+using QqAiAssistant.Contracts.Messages;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+internal sealed partial class AcademicWorkflowController
+{
+    private CancellationTokenSource? _itemRecheckRun;
+
+    public Task RecheckItemAsync(string itemId) => RecheckItemAsync(itemId, afterParticipation: false);
+
+    /// <param name="afterParticipation">Started by "I will take part": re-reads the notice and its linked pages for the
+    /// registration deadline and sessions, and never hides the item the user just chose.</param>
+    internal async Task RecheckItemAsync(string itemId, bool afterParticipation)
+    {
+        AcademicWorkflowStore store;
+        AcademicItemRecheckBatch batch;
+        string account;
+        DateTimeOffset enabledAt;
+        CancellationTokenSource operation;
+        AcademicGroupBackgroundModelSelection? selectedProvider;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_itemRecheckRun is not null) throw new InvalidOperationException("正在核对另一条通知，请稍候。");
+            if (_store is not { } current || _account is not { } active ||
+                current.GetItemRecheckBatch(itemId, LearningGroups(current), DateTimeOffset.UtcNow) is not { } selected)
+                throw new InvalidOperationException("此事项已变化，或其来源群已隐藏、未授权；请刷新后重试。");
+            store = current;
+            account = active;
+            selectedProvider = CaptureProviderOverride();
+            batch = selected;
+            enabledAt = current.Snapshot(false).EnabledAtUtc!.Value;
+            _running?.Cancel();
+            // Stopping those runs for one recheck must not also lift their back-off after model failures.
+            var (communityRetry, communityFailures) = (_communityRetryAfter, _communityFailures);
+            var (learningRetry, learningFailures) = (_learningRetryAfter, _learningFailures);
+            ResetCommunityRun();
+            ResetLearningRun();
+            (_communityRetryAfter, _communityFailures) = (communityRetry, communityFailures);
+            (_learningRetryAfter, _learningFailures) = (learningRetry, learningFailures);
+            operation = _itemRecheckRun = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _notice = afterParticipation ? "已记下你的选择，正在读取通知和附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
+        }
+        Changed?.Invoke();
+        var token = operation.Token;
+        try
+        {
+            var (archived, text, neighbors, end) = await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                var message = _session.ReadAcademicSource(account, batch.Source);
+                var original = AcademicNoticeContextSelector.PlainText(message);
+                if (message is null || string.IsNullOrWhiteSpace(original))
+                    throw new InvalidOperationException("本机尚未保存这条通知的完整原文。");
+                if (original.Length > AcademicNoticeExtractor.MaximumBatchCharacters / 2)
+                    throw new InvalidOperationException("这条通知过长，暂时无法单独核对；原事项已保留。");
+                var through = DateTimeOffset.UtcNow;
+                return (message, original, _session.ReadAcademicContextCandidates(account, message, enabledAt.AddDays(-7), through, token), through);
+            }, token).ConfigureAwait(false);
+            var priorCards = AcademicNoticeContextSelector.UnparsedMaterialCarriers(archived, batch.Source.GroupName, neighbors)
+                .Where(LiveDesktopSession.HasUnparsedAcademicShare).ToArray();
+            var pendingCards = priorCards.Append(archived).Where(LiveDesktopSession.HasUnparsedAcademicShare).ToArray();
+            var recovered = await Task.WhenAll(pendingCards.Select(message => _session.RecoverAcademicSharesAsync(account, message, token)))
+                .ConfigureAwait(false);
+            var repairs = recovered.Where((message, index) => !ReferenceEquals(message, pendingCards[index]))
+                .ToDictionary(message => message.MessageId, StringComparer.Ordinal);
+            var anchor = repairs.GetValueOrDefault(archived.MessageId) ?? archived;
+            if (pendingCards.Length != 0)
+                SetNotice(repairs.Count == 0 ? "QQ 分享卡片未返回可用网页，正在核对已读到的原文…" :
+                    $"从 QQ 重新读到 {repairs.Count} 条分享消息，正在核对正文与网页资料…", true);
+            var notices = new List<AcademicNotice> { new(batch.Source, text, anchor.SenderDisplayName)
+            {
+                LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(anchor)
+            } };
+            var refreshedNeighbors = neighbors.Select(message => repairs.GetValueOrDefault(message.MessageId) ?? message).ToArray();
+            var recheckContext = _session.SelectAcademicContext(account, anchor, batch.Source.GroupName, refreshedNeighbors,
+                enabledAt.AddDays(-7), end, AcademicNoticeExtractor.MaximumBatchCharacters - text.Length, token);
+            if (recheckContext.Count != 0) notices[0] = notices[0] with { Context = recheckContext };
+            var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
+            if (memory.Unavailable) throw new InvalidOperationException("记忆文档暂不可读，原事项已保留。");
+            var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
+            if (!await PrepareModelAsync(model, token).ConfigureAwait(false))
+                throw new InvalidOperationException("模型暂不可用，原事项已保留。");
+            token.ThrowIfCancellationRequested();
+            var groups = LearningGroups(store);
+            var dynamicMemory = BuildNoticeMemory(store, notices, groups);
+            var extracted = await ExtractWithContextExpansionAsync(account, store, notices, part => batch.Source.IsCommunity
+                ? model.Extractor.ExtractCommunityAsync(part, token, memory.Text, null, dynamicMemory,
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true)
+                : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true), token).ConfigureAwait(false);
+            var matches = MatchItemRecheckCandidates(batch, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_disposed || !ReferenceEquals(store, _store) || account != _account ||
+                    store.ApplyItemRecheckBatch(batch, matches, LearningGroups(store), DateTimeOffset.UtcNow, notices, extracted,
+                        allowDismiss: !afterParticipation) is not { } result)
+                    throw new InvalidOperationException("读取范围或事项已变化，核对结果未写入。");
+                _notice = result.Updated + result.Dismissed == 0
+                    ? "这条通知未找到可唯一核实的新安排，原事项已保留。"
+                    : $"已核对此通知的 {batch.Targets.Count} 项安排。" +
+                        (result.Updated > 0 ? $" 更新 {result.Updated} 项。" : "") +
+                        (result.Dismissed > 0 ? $" {result.Dismissed} 项经核对属于背景信息，已从事项列表收起。" : "") +
+                        (result.Conflicted > 0 ? $" {result.Conflicted} 项有冲突，已保留原安排并标为待核对。" : "") +
+                        (result.Unmatched + result.Skipped > 0 ? " 无法唯一匹配或已被修改的事项保持原样。" : "");
+                SaveClarificationResults(store, extracted, result.Skipped < batch.Targets.Count ? [batch.Source] : []);
+                SignalLearning();
+            }
+        }
+        catch
+        {
+            lock (_gate)
+                if (!_disposed && ReferenceEquals(_itemRecheckRun, operation))
+                    _notice = token.IsCancellationRequested ? "本次核对已停止，原事项已保留，可重试。" : "这条通知暂未核对完成，原事项已保留，可重试。";
+            throw;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_itemRecheckRun, operation)) _itemRecheckRun = null;
+                operation.Dispose();
+                if (!_disposed) Signal();
+            }
+            Changed?.Invoke();
+        }
+    }
+
+    internal static IReadOnlyList<(AcademicResummaryTarget Target, AcademicCandidate? Candidate)> MatchItemRecheckCandidates(
+        AcademicItemRecheckBatch batch, IReadOnlyList<AcademicCandidate> candidates)
+    {
+        var matches = batch.Targets.Select(target => (Target: target, Candidate: Match(target))).ToArray();
+        var contested = matches.Where(result => result.Candidate is not null).GroupBy(result => result.Candidate)
+            .Where(group => group.Skip(1).Any()).Select(group => group.Key).ToHashSet();
+        return matches.Select(result => contested.Contains(result.Candidate)
+            ? (result.Target, (AcademicCandidate?)null) : result).ToArray();
+
+        AcademicCandidate? Match(AcademicResummaryTarget target)
+        {
+            var original = target.Original.Value;
+            var compatible = candidates.Where(candidate => candidate.Kind == original.Kind && candidate.Change == AcademicChange.Create).ToArray();
+            var strong = compatible.Where(candidate => candidate.Title == original.Title ||
+                candidate.Evidence.Length >= 12 && original.Evidence.Contains(candidate.Evidence, StringComparison.Ordinal) ||
+                original.Evidence.Length >= 12 && candidate.Evidence.Contains(original.Evidence, StringComparison.Ordinal)).ToArray();
+            if (strong is [var only]) return only;
+            if (strong.Length == 0) return target.IsOnlyItemForSource && compatible is [var single] ? single : null;
+            var ranked = strong.Select(candidate => (Candidate: candidate, Score:
+                (original.Location is { Length: > 0 } && candidate.Location is { Length: > 0 }
+                    ? AcademicWorkflowStore.RecheckLocationsCompatible(original.Location, candidate.Location) ? 8 : -8 : 0) +
+                (original.Date is { } date && candidate.Date is { } nextDate ? date == nextDate ? 4 : -4 : 0) +
+                (original.Time is { } time && candidate.Time is { } nextTime ? time == nextTime ? 2 : -2 : 0)))
+                .OrderByDescending(entry => entry.Score).ToArray();
+            return ranked[0].Score > 0 && ranked[0].Score > ranked[1].Score ? ranked[0].Candidate : null;
+        }
+    }
+}

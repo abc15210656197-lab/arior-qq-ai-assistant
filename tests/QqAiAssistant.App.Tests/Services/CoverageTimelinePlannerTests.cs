@@ -57,13 +57,40 @@ public sealed class CoverageTimelinePlannerTests
         Assert.Equal(CoverageTimelineState.RequestFinished, CoverageTimelinePlanner.Build(recovered)[0].State);
     }
     [Fact]
+    public void AnUnconcludedStartupCheckShowsLoadingRatherThanTheEarlierResult()
+    {
+        // The last session finished this time; this session's check has not concluded yet.
+        var pending = new CoverageTimelineActivity("1", Start, Start.AddHours(2), IsActive: false, IsPending: true);
+        var result = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4)], activities: [pending], count: 1));
+        Assert.Equal(CoverageTimelineState.Loading, result[0].State);
+        Assert.Equal(CoverageTimelineState.Loading, result[1].State);
+        Assert.Equal(CoverageTimelineState.RequestFinished, result[2].State);
+        Assert.Equal(CoverageTimelineSegment.LoadingColor, result[0].Color);
+
+        // An older failure does not show through either, and live work there reads as synchronizing.
+        var failed = new ArchiveTimelineReceipt("1", Start, Start.AddHours(1), ArchiveTimelineReceiptState.Failed,
+            ArchiveTimelineReason.CursorRepeated, Start.AddDays(-1));
+        Assert.Equal(CoverageTimelineState.Loading,
+            CoverageTimelinePlanner.Build(Snapshot([failed], activities: [pending], count: 1))[0].State);
+        var running = new CoverageTimelineActivity("1", Start, Start.AddHours(1), IsActive: true);
+        Assert.Equal(CoverageTimelineState.Synchronizing,
+            CoverageTimelinePlanner.Build(Snapshot([], activities: [pending, running], count: 1))[0].State);
+
+        // One loading conversation keeps the aggregate from turning green.
+        var mixed = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4), Done("2", 0, 4)],
+            activities: [pending with { ScopeKey = "2" }]));
+        Assert.Equal(CoverageTimelineState.Loading, mixed[0].State);
+    }
+
+    [Fact]
     public void ActiveWorkOnlyMarksItsCapturedTimeAndConflictCannotBecomeGreen()
     {
         var snapshot = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)],
             [new("1", Start.AddHours(1), Start.AddHours(2), true)], 1);
         var result = CoverageTimelinePlanner.Build(snapshot);
         Assert.Equal(CoverageTimelineState.RequestFinished, result[0].State);
-        Assert.Equal(CoverageTimelineState.RequestFinished, result[1].State);
+        Assert.Equal(CoverageTimelineState.Synchronizing, result[1].State);
+        Assert.NotEqual(result[0].Color, result[1].Color);
         Assert.Equal(CoverageTimelineState.NeedsContinuation, result[2].State);
     }
     [Theory]
@@ -82,19 +109,25 @@ public sealed class CoverageTimelinePlannerTests
         Assert.NotEqual("#348163", segment.Color);
     }
     [Fact]
-    public void ActiveRetryCannotHideAContentConflictOrInvalidatePreviouslyFinishedCoverage()
+    public void ActiveRetryCannotHideAContentConflictOrDisplayOldCompletion()
     {
         var snapshot = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)],
             [new("1", Start, Start.AddHours(4), true)], 1);
         var segments = CoverageTimelinePlanner.Build(snapshot);
-        Assert.Equal(CoverageTimelineState.RequestFinished, segments[0].State);
+        Assert.Equal(CoverageTimelineState.Synchronizing, segments[0].State);
+        Assert.Equal(0, segments[0].Finished);
         Assert.Equal(CoverageTimelineState.NeedsContinuation, segments[2].State);
     }
     [Fact]
-    public void AnUnverifiedIntervalCanStillShowItsCurrentSynchronizationActivity()
+    public void UnverifiedInProgressAndCompletedIntervalsHaveDistinctColors()
     {
         var snapshot = Snapshot(activities: [new("1", Start, Start.AddHours(1), true)], count: 1);
-        Assert.Equal(CoverageTimelineState.Synchronizing, CoverageTimelinePlanner.Build(snapshot)[0].State);
+        var result = CoverageTimelinePlanner.Build(snapshot);
+        Assert.Equal(CoverageTimelineState.Synchronizing, result[0].State);
+        Assert.Equal(CoverageTimelineState.Unknown, result[1].State);
+        var completed = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4)], count: 1));
+        Assert.Equal(CoverageTimelineState.RequestFinished, completed[0].State);
+        Assert.Equal(3, new[] { result[0].Color, result[1].Color, completed[0].Color }.Distinct().Count());
     }
     [Fact]
     public void EscapedMetadataAndUnboundedBucketsAreRejected()

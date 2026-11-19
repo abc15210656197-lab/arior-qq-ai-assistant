@@ -124,6 +124,31 @@ public sealed class AttachmentSelectionCostEstimatorTests
     }
 
     [Fact]
+    public void DynamicMemoryIsIncludedInEveryEstimatedRequestAndDialogueRecalculation()
+    {
+        foreach (var provider in new[] { SelectionCostEstimator.QwenProvider, "Codex 订阅" })
+        {
+            var request = Request([Attachment("p1", "本题合成附件正文")]) with
+            { Provider = provider, ModelId = provider == SelectionCostEstimator.QwenProvider ? QwenAiDefaults.ModelId : "gpt-6.1-terra" };
+            var message = Message("one", "本题合成通知");
+            var baseline = SelectionCostEstimator.Estimate(new Store([message]), request);
+            var remembered = request with { DynamicContextMemory = "背景：" + new string('课', 1200) };
+            var fresh = SelectionCostEstimator.Estimate(new Store([message]), remembered);
+            var reused = SelectionCostEstimator.RecalculateDialogue(baseline, remembered);
+
+            Assert.Equal(1, fresh.MessageCount);
+            Assert.Equal(1, fresh.AttachmentUnitCount);
+            Assert.True(fresh.InputTokenEstimateLower > baseline.InputTokenEstimateLower);
+            Assert.True(fresh.InputTokenEstimateUpper > baseline.InputTokenEstimateUpper);
+            Assert.Equal(fresh.InputTokenEstimateLower, reused.InputTokenEstimateLower);
+            Assert.Equal(fresh.InputTokenEstimateUpper, reused.InputTokenEstimateUpper);
+            Assert.Equal(baseline.MaterialInputTokenEstimateUpper, fresh.MaterialInputTokenEstimateUpper);
+            Assert.Equal(baseline.InputTokenEstimateUpper,
+                SelectionCostEstimator.RecalculateDialogue(reused, request).InputTokenEstimateUpper);
+        }
+    }
+
+    [Fact]
     public void UnknownSubscriptionPriceStaysUnknownEvenWhenAttachmentInputIsNonzero()
     {
         var request = Request([Attachment("p1", "合成正文")]) with { Provider = "Codex 订阅", ModelId = "gpt-6.1-sol" };

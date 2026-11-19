@@ -1,17 +1,34 @@
 using System.IO;
 using System.Text.Json;
+using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Platform.Windows.Security;
 
 namespace QqAiAssistant.App.Services;
 
-/// <summary>Non-secret local switch; never changes AI consent or chooses messages.</summary>
+/// <summary>Non-secret local preferences for the desktop client.</summary>
 public sealed class ClientPreferences
 {
+    public const string DefaultDisplayName = "Brad";
+    internal const int DefaultGroupMemoryParallelism = 3;
+    internal const int MaximumGroupMemoryParallelism = 6;
     private const string State = @"D:\QQ-AI-Assistant\Data\State";
     private const string PathName = State + @"\client-preferences.json";
     public bool AutoReceiveEnabled { get; private set; } = true;
+    public string DisplayName { get; private set; } = DefaultDisplayName;
+    public bool ShowTimetable { get; private set; } = true;
+    public QuestionMaterialDefaults QuestionDefaults { get; private set; } = new();
+    internal int GroupMemoryParallelism { get; private set; } = DefaultGroupMemoryParallelism;
+    internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
 
-    public static bool ParseAutoReceive(ReadOnlyMemory<byte> bytes)
+    public static bool ParseAutoReceive(ReadOnlyMemory<byte> bytes) => Parse(bytes).AutoReceive;
+
+    internal static (bool AutoReceive, string DisplayName) Parse(ReadOnlyMemory<byte> bytes)
+    {
+        var state = ParseState(bytes);
+        return (state.AutoReceive, state.DisplayName);
+    }
+
+    internal static (bool AutoReceive, string DisplayName, bool ShowTimetable) ParseState(ReadOnlyMemory<byte> bytes)
     {
         if (bytes.Length is < 1 or > 4096) throw new InvalidDataException();
         using var json = JsonDocument.Parse(bytes);
@@ -20,7 +37,53 @@ public sealed class ClientPreferences
             root.EnumerateObject().Select(item => item.Name).Distinct(StringComparer.Ordinal).Count() != root.EnumerateObject().Count() ||
             root.GetProperty("schema").GetString() != "qq-ai-client-preferences/v1" ||
             root.GetProperty("autoReceive").ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new InvalidDataException();
-        return root.GetProperty("autoReceive").GetBoolean();
+        var name = root.TryGetProperty("displayName", out var saved) && saved.ValueKind == JsonValueKind.String
+            ? NormalizeDisplayName(saved.GetString()) : null;
+        var showTimetable = true;
+        if (root.TryGetProperty("showTimetable", out var timetable))
+        {
+            if (timetable.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new InvalidDataException();
+            showTimetable = timetable.GetBoolean();
+        }
+        return (root.GetProperty("autoReceive").GetBoolean(), name ?? DefaultDisplayName, showTimetable);
+    }
+
+    /// <summary>Optional; an archive written before this setting existed keeps the defaults.</summary>
+    internal static QuestionMaterialDefaults ParseQuestionDefaults(ReadOnlyMemory<byte> bytes)
+    {
+        _ = ParseState(bytes);
+        using var json = JsonDocument.Parse(bytes);
+        if (!json.RootElement.TryGetProperty("questionDefaults", out var saved)) return new();
+        if (saved.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        bool Read(string name, bool fallback) => !saved.TryGetProperty(name, out var value) ? fallback :
+            value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : throw new InvalidDataException();
+        var defaults = new QuestionMaterialDefaults();
+        return new(Read("officialImages", defaults.OfficialImages), Read("officialFiles", defaults.OfficialFiles),
+            Read("officialReview", defaults.OfficialReview), Read("otherImages", defaults.OtherImages),
+            Read("otherFiles", defaults.OtherFiles), Read("otherReview", defaults.OtherReview),
+            Read("officialSave", defaults.OfficialSave), Read("otherSave", defaults.OtherSave));
+    }
+
+    internal static string? NormalizeDisplayName(string? value)
+    {
+        var name = value?.Trim();
+        return name is { Length: >= 1 and <= 40 } && !name.Any(char.IsControl) ? name : null;
+    }
+
+    internal static int ParseGroupMemoryParallelism(ReadOnlyMemory<byte> bytes)
+    {
+        using var json = JsonDocument.Parse(bytes);
+        return json.RootElement.TryGetProperty("groupMemoryParallelism", out var saved) &&
+            saved.ValueKind == JsonValueKind.Number && saved.TryGetInt32(out var count) &&
+            count is >= 1 and <= MaximumGroupMemoryParallelism ? count : DefaultGroupMemoryParallelism;
+    }
+
+    internal static string ParseGlobalAiProvider(ReadOnlyMemory<byte> bytes)
+    {
+        using var json = JsonDocument.Parse(bytes);
+        return json.RootElement.TryGetProperty("globalAiProvider", out var saved) &&
+            saved.ValueKind == JsonValueKind.String && saved.GetString() == "qwen"
+            ? MainWindowViewModel.QwenProvider : MainWindowViewModel.CodexProvider;
     }
 
     public static ClientPreferences Load()
@@ -36,19 +99,55 @@ public sealed class ClientPreferences
                 if (stream.Length is < 1 or > 4096) throw new InvalidDataException();
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
-                preferences.AutoReceiveEnabled = ParseAutoReceive(bytes);
+                (preferences.AutoReceiveEnabled, preferences.DisplayName, preferences.ShowTimetable) = ParseState(bytes);
+                preferences.QuestionDefaults = ParseQuestionDefaults(bytes);
+                preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(bytes);
+                preferences.GlobalAiProvider = ParseGlobalAiProvider(bytes);
             }
         }
         catch { preferences.AutoReceiveEnabled = false; }
         return preferences;
     }
 
-    public void SaveAutoReceive(bool enabled)
+    public void SaveAutoReceive(bool enabled) => Save(enabled, DisplayName, ShowTimetable);
+
+    public void SaveDisplayName(string displayName)
+        => Save(AutoReceiveEnabled, NormalizeDisplayName(displayName) ?? throw new ArgumentException("Invalid display name.", nameof(displayName)), ShowTimetable);
+
+    public void SaveShowTimetable(bool showTimetable) => Save(AutoReceiveEnabled, DisplayName, showTimetable);
+
+    public void SaveQuestionDefaults(QuestionMaterialDefaults defaults) =>
+        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, defaults ?? throw new ArgumentNullException(nameof(defaults)));
+
+    internal void SaveGroupMemoryParallelism(int count)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, MaximumGroupMemoryParallelism);
+        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, groupMemoryParallelism: count);
+    }
+
+    internal void SaveGlobalAiProvider(string provider)
+    {
+        if (provider is not (MainWindowViewModel.CodexProvider or MainWindowViewModel.QwenProvider))
+            throw new ArgumentOutOfRangeException(nameof(provider));
+        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, globalAiProvider: provider);
+    }
+
+    private void Save(bool enabled, string displayName, bool showTimetable, QuestionMaterialDefaults? questionDefaults = null,
+        int? groupMemoryParallelism = null, string? globalAiProvider = null)
+    {
+        var material = questionDefaults ?? QuestionDefaults;
+        var parallelism = groupMemoryParallelism ?? GroupMemoryParallelism;
+        var provider = globalAiProvider ?? GlobalAiProvider;
         Check(State);
         if (File.Exists(PathName)) Check(PathName);
         var pending = System.IO.Path.Combine(State, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { schema = "qq-ai-client-preferences/v1", autoReceive = enabled });
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { schema = "qq-ai-client-preferences/v1", autoReceive = enabled, displayName, showTimetable,
+            groupMemoryParallelism = parallelism,
+            globalAiProvider = provider == MainWindowViewModel.QwenProvider ? "qwen" : "codex",
+            questionDefaults = new { officialImages = material.OfficialImages, officialFiles = material.OfficialFiles,
+                officialReview = material.OfficialReview, otherImages = material.OtherImages, otherFiles = material.OtherFiles,
+                otherReview = material.OtherReview, officialSave = material.OfficialSave, otherSave = material.OtherSave } });
         using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
         { stream.Write(bytes); stream.Flush(true); }
         Check(pending);
@@ -60,9 +159,16 @@ public sealed class ClientPreferences
             if (readback.Length is < 1 or > 4096) throw new InvalidDataException();
             var saved = new byte[(int)readback.Length];
             readback.ReadExactly(saved);
-            if (ParseAutoReceive(saved) != enabled) throw new IOException("Preference readback failed.");
+            if (ParseState(saved) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(saved) != material ||
+                ParseGroupMemoryParallelism(saved) != parallelism || ParseGlobalAiProvider(saved) != provider)
+                throw new IOException("Preference readback failed.");
         }
         AutoReceiveEnabled = enabled;
+        DisplayName = displayName;
+        ShowTimetable = showTimetable;
+        QuestionDefaults = material;
+        GroupMemoryParallelism = parallelism;
+        GlobalAiProvider = provider;
     }
 
     private static void Check(string path)
@@ -80,4 +186,19 @@ public sealed class ClientPreferences
                 !WindowsAcl.InspectManagedChild(current).IsAcceptable) throw new InvalidDataException();
         }
     }
+}
+
+/// <summary>
+/// What a new question reads by default. A selection that includes an official ("通知与学业") group uses
+/// the official values; any other selection uses the other values. The composer can still change each one.
+/// </summary>
+public sealed record QuestionMaterialDefaults(bool OfficialImages = true, bool OfficialFiles = true, bool OfficialReview = true,
+    bool OtherImages = false, bool OtherFiles = false, bool OtherReview = false,
+    bool OfficialSave = true, bool OtherSave = false)
+{
+    // Only the review values are still used. Since 11-15 images and files follow each conversation's sidebar
+    // icon and every visible conversation is saved in the background; the image, file and save fields stay so
+    // the saved file keeps its format and older builds can still read it.
+    internal (bool Images, bool Files, bool Review) For(bool includesOfficial) => includesOfficial
+        ? (OfficialImages, OfficialFiles, OfficialReview) : (OtherImages, OtherFiles, OtherReview);
 }

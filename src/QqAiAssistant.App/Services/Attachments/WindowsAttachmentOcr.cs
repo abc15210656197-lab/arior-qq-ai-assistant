@@ -1,3 +1,4 @@
+using System.IO;
 using Windows.Data.Pdf;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
@@ -22,14 +23,20 @@ public interface IAttachmentOcr
 /// </summary>
 public sealed class WindowsAttachmentOcr : IAttachmentOcr
 {
-    public const int MaximumInputBytes = 100 * 1024 * 1024;
-    public const ulong MaximumSourcePixels = 40_000_000;
     public const uint MaximumRenderDimension = 2048;
     private const int MaximumPdfPages = 10_000;
 
     public Task<string?> ReadImageTextAsync(byte[] image, CancellationToken cancellationToken = default)
     {
-        ValidateInput(image);
+        ArgumentNullException.ThrowIfNull(image);
+        return ReadImageTextAsync(new MemoryStream(image, writable: false), cancellationToken);
+    }
+
+    internal Task<string?> ReadImageLinesAsync(byte[] image, CancellationToken cancellationToken) =>
+        ReadImageTextAsync(new MemoryStream(image, writable: false), cancellationToken, preserveLines: true);
+
+    internal Task<string?> ReadImageTextAsync(Stream image, CancellationToken cancellationToken = default, bool preserveLines = false)
+    {
         return Task.Run(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -37,8 +44,8 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
             {
                 var engine = OcrEngine.TryCreateFromUserProfileLanguages();
                 if (engine is null) return null;
-                using var input = await OpenMemoryAsync(image, cancellationToken).ConfigureAwait(false);
-                return await RecognizeAsync(input, engine, cancellationToken).ConfigureAwait(false);
+                using var input = new AttachmentReadStream(image).AsRandomAccessStream();
+                return await RecognizeAsync(input, engine, cancellationToken, preserveLines).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception) { return null; }
@@ -48,7 +55,13 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
     public Task<IReadOnlyList<AttachmentOcrPage>> ReadPdfTextAsync(byte[] pdf, IReadOnlyList<int> pages,
         CancellationToken cancellationToken = default)
     {
-        ValidateInput(pdf);
+        ArgumentNullException.ThrowIfNull(pdf);
+        return ReadPdfTextAsync(new MemoryStream(pdf, writable: false), pages, cancellationToken);
+    }
+
+    internal Task<IReadOnlyList<AttachmentOcrPage>> ReadPdfTextAsync(Stream pdf, IReadOnlyList<int> pages,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(pages);
         if (pages.Count > MaximumPdfPages || pages.Any(page => page < 1) || pages.Distinct().Count() != pages.Count)
             throw new AttachmentReadException("invalid_attachment_pages", "附件页码范围无效。");
@@ -61,7 +74,7 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
             {
                 var engine = OcrEngine.TryCreateFromUserProfileLanguages();
                 if (engine is null) return UnreadPages(requested);
-                using var input = await OpenMemoryAsync(pdf, cancellationToken).ConfigureAwait(false);
+                using var input = new AttachmentReadStream(pdf).AsRandomAccessStream();
                 var document = await PdfDocument.LoadFromStreamAsync(input).AsTask(cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 var results = new List<AttachmentOcrPage>(requested.Length);
@@ -93,12 +106,8 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
                             DestinationHeight = height
                         }).AsTask(cancellationToken).ConfigureAwait(false);
                         cancellationToken.ThrowIfCancellationRequested();
-                        // Rendering has a fixed pixel ceiling; retain a separate encoded-byte ceiling as well.
-                        if (rendered.Size <= MaximumInputBytes)
-                        {
-                            rendered.Seek(0);
-                            text = await RecognizeAsync(rendered, engine, cancellationToken).ConfigureAwait(false);
-                        }
+                        rendered.Seek(0);
+                        text = await RecognizeAsync(rendered, engine, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                     catch (Exception) { /* Keep this page explicitly without OCR text and continue other pages. */ }
@@ -112,13 +121,13 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
     }
 
     private static async Task<string?> RecognizeAsync(IRandomAccessStream stream, OcrEngine engine,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool preserveLines = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var decoder = await BitmapDecoder.CreateAsync(stream).AsTask(cancellationToken).ConfigureAwait(false);
         var width = decoder.PixelWidth;
         var height = decoder.PixelHeight;
-        if (width == 0 || height == 0 || (ulong)width * height > MaximumSourcePixels) return null;
+        if (!CanDecode(width, height)) return null;
         var maximum = Math.Min(MaximumRenderDimension, OcrEngine.MaxImageDimension);
         if (maximum == 0) return null;
         var scale = Math.Min(1d, maximum / (double)Math.Max(width, height));
@@ -133,33 +142,33 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
         cancellationToken.ThrowIfCancellationRequested();
         var result = await engine.RecognizeAsync(bitmap).AsTask(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return string.IsNullOrWhiteSpace(result.Text) ? null : result.Text;
+        return string.IsNullOrWhiteSpace(result.Text) ? null :
+            preserveLines ? string.Join('\n', result.Lines.Select(line => line.Text)) : result.Text;
     }
 
-    private static async Task<InMemoryRandomAccessStream> OpenMemoryAsync(byte[] bytes,
-        CancellationToken cancellationToken)
+    internal static bool CanDecode(uint width, uint height)
     {
-        var input = new InMemoryRandomAccessStream();
-        try
-        {
-            using var writer = new DataWriter(input.GetOutputStreamAt(0));
-            writer.WriteBytes(bytes);
-            await writer.StoreAsync().AsTask(cancellationToken).ConfigureAwait(false);
-            await writer.FlushAsync().AsTask(cancellationToken).ConfigureAwait(false);
-            using var detached = writer.DetachStream();
-            input.Seek(0);
-            return input;
-        }
-        catch { input.Dispose(); throw; }
+        if (width == 0 || height == 0) return false;
+        var memory = new NativeMemoryStatus { Length = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMemoryStatus>() };
+        var budget = GlobalMemoryStatusEx(ref memory)
+            ? Math.Min(memory.AvailablePhysical, memory.AvailableCommit) / 2
+            : (ulong)Math.Max(0, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes) / 3;
+        // WIC may decode the whole source before applying the scaled transform.
+        return (ulong)width * height <= budget / 8;
     }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeMemoryStatus
+    {
+        public uint Length, Load;
+        public ulong TotalPhysical, AvailablePhysical, TotalCommit, AvailableCommit, TotalVirtual, AvailableVirtual, AvailableExtendedVirtual;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref NativeMemoryStatus status);
 
     private static IReadOnlyList<AttachmentOcrPage> UnreadPages(IEnumerable<int> pages) =>
         Array.AsReadOnly(pages.Select(page => new AttachmentOcrPage(page, null)).ToArray());
 
-    private static void ValidateInput(byte[] bytes)
-    {
-        ArgumentNullException.ThrowIfNull(bytes);
-        if (bytes.Length > MaximumInputBytes)
-            throw new AttachmentReadException("attachment_too_large", "附件超过本机解析大小限制。");
-    }
 }

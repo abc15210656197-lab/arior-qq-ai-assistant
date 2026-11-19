@@ -140,7 +140,7 @@ public sealed class QqImageDownloadTests
         using var transport = new Handler((_, index) => Task.FromResult(Response(index == 1 ? HttpStatusCode.BadRequest : HttpStatusCode.NotFound)));
         using var client = new HttpClient(transport);
         using (var result = await QqImageDownload.SendAsync(client, Primary, Image(), () => { }, default,
-            _ => { calls++; return Task.FromResult(snapshot); }))
+            _ => { calls++; return Task.FromResult<Stream>(snapshot); }))
         { Assert.True(result.IsSuccessStatusCode); Assert.Equal(new byte[] { 7, 8, 9 }, await result.Content.ReadAsByteArrayAsync()); }
         Assert.Equal(1, calls); Assert.Equal(2, transport.Requests.Count); Assert.All(raw, value => Assert.Equal(0, value));
         Assert.Throws<ObjectDisposedException>(() => snapshot.ReadByte());
@@ -154,7 +154,7 @@ public sealed class QqImageDownloadTests
         using var transport = new Handler((_, _) => Task.FromResult(Response((HttpStatusCode)status)));
         using var client = new HttpClient(transport);
         using var result = await QqImageDownload.SendAsync(client, Primary, Image(), () => { }, default,
-            _ => { calls++; return Task.FromResult(new MemoryStream([1])); });
+            _ => { calls++; return Task.FromResult<Stream>(new MemoryStream([1])); });
         Assert.Equal(0, calls); Assert.Single(transport.Requests);
     }
 
@@ -165,7 +165,7 @@ public sealed class QqImageDownloadTests
         using var transport = new Handler((_, _) => Task.FromResult(Response(HttpStatusCode.NotFound)));
         using var client = new HttpClient(transport);
         using var result = await QqImageDownload.SendAsync(client, Primary, Image("../synthetic.jpg"), () => { }, default,
-            _ => { calls++; return Task.FromResult(new MemoryStream([1])); });
+            _ => { calls++; return Task.FromResult<Stream>(new MemoryStream([1])); });
         Assert.Equal(0, calls); Assert.Single(transport.Requests);
     }
 
@@ -179,22 +179,21 @@ public sealed class QqImageDownloadTests
         using var client = new HttpClient(transport);
         var error = await Record.ExceptionAsync(() => QqImageDownload.SendAsync(client, Primary, Image(), () =>
         { if (returned && !cancel) throw new AttachmentReadException("outside_scope", "synthetic"); }, cancellation.Token,
-            _ => { returned = true; if (cancel) cancellation.Cancel(); return Task.FromResult(snapshot); }));
+            _ => { returned = true; if (cancel) cancellation.Cancel(); return Task.FromResult<Stream>(snapshot); }));
         Assert.NotNull(error);
         if (cancel) Assert.IsAssignableFrom<OperationCanceledException>(error);
         else Assert.Equal("outside_scope", Assert.IsType<AttachmentReadException>(error).Code);
         Assert.All(raw, value => Assert.Equal(0, value)); Assert.Throws<ObjectDisposedException>(() => snapshot.ReadByte());
     }
 
-    [Theory]
-    [InlineData(0)] [InlineData(12582913)]
-    public async Task EmptyOrOversizedNativeSnapshotCannotBecomeAResponse(int size)
+    [Fact]
+    public async Task EmptyNativeSnapshotCannotBecomeAResponse()
     {
-        var snapshot = new MemoryStream(); snapshot.SetLength(size); var raw = snapshot.GetBuffer();
+        var snapshot = new MemoryStream(); var raw = snapshot.GetBuffer();
         using var transport = new Handler((_, _) => Task.FromResult(Response(HttpStatusCode.NotFound)));
         using var client = new HttpClient(transport);
         var error = await Assert.ThrowsAsync<AttachmentReadException>(() => QqImageDownload.SendAsync(client, Primary, Image(), () => { }, default,
-            _ => Task.FromResult(snapshot)));
+            _ => Task.FromResult<Stream>(snapshot)));
         Assert.Equal("file_size", error.Code); Assert.All(raw, value => Assert.Equal(0, value));
         Assert.Throws<ObjectDisposedException>(() => snapshot.ReadByte());
     }
@@ -211,7 +210,7 @@ public sealed class QqImageDownloadTests
             testTransport: transport, testEncoder: (bytes, _) =>
             { Assert.Equal(new byte[] { 7, 8, 9 }, bytes); return Task.FromResult(new QqImagePreview([255, 216, 255], QqImagePreviewState.Ready, "synthetic")); },
             readNative: (message, image, _) =>
-            { Assert.Same(source, message); Assert.Same(source.Elements[0], image); calls++; return Task.FromResult(snapshot); });
+            { Assert.Same(source, message); Assert.Same(source.Elements[0], image); calls++; return Task.FromResult<Stream>(snapshot); });
         var generation = previews.BeginPage(source.GroupId); previews.RegisterPage(source.GroupId, generation, [source]);
         var result = await previews.ReadAsync(source.GroupId, source.MessageId, 0);
         Assert.Equal(QqImagePreviewState.Ready, result.State); Assert.Equal(1, calls); Assert.All(raw, value => Assert.Equal(0, value));

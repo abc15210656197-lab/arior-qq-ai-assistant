@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Search.Catalog;
 
 namespace QqAiAssistant.App.ViewModels;
@@ -130,6 +131,13 @@ public sealed partial class MainWindowViewModel
                 _selectionCostLastRead = DateTimeOffset.UtcNow;
                 try
                 {
+                    if (_readWorkspaceMemory is not null || _academicFeedback is not null)
+                    {
+                        var memory = await Task.Run(ReadWorkspaceMemoryForQuestion, cancellation.Token);
+                        var dynamicMemory = await Task.Run(
+                            () => _academicFeedback?.ReadDynamicMemoryPrompt(scope, request.Question), cancellation.Token);
+                        request = request with { WorkspaceMemory = memory, DynamicContextMemory = dynamicMemory };
+                    }
                     if (HasAttachments)
                     {
                         if (_attachmentWorkspace is null) throw new InvalidOperationException("Attachment workspace unavailable.");
@@ -147,10 +155,18 @@ public sealed partial class MainWindowViewModel
                         : request.Provider == CodexProvider ? "订阅额度，暂无按量价格" : "输入价格待确认";
                     SelectionCostText = $"已选 {result.MessageCount:N0} 条归档消息" +
                         (result.AttachmentUnitCount > 0 ? $"、{result.AttachmentUnitCount:N0} 个附件分段" : "") +
-                        $" · 预计输入 {tokens} token · {cost}";
+                        $" · 首轮预计输入 {tokens} token · {cost}" + (EvidenceReviewEnabled ? " · 复核另计" : "");
                     SelectionCostDetails = result.Details;
                 }
                 catch (OperationCanceledException) { }
+                catch (LocalAiException exception) when (exception.Code == "workspace_memory_unreadable")
+                {
+                    if (!_disposed && version == _selectionCostVersion)
+                    {
+                        SelectionCostText = "记忆文档暂未读取，输入费用待估算";
+                        SelectionCostDetails = exception.Message;
+                    }
+                }
                 catch (FullScopeReadLimitException)
                 {
                     if (!_disposed && version == _selectionCostVersion)

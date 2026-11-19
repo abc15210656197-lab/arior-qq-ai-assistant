@@ -2,7 +2,10 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
@@ -15,6 +18,81 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class FileLibraryWorkspaceIntegrationTests
 {
     private const string Text = "SYNTHETIC_FILE_LIBRARY_ONLY_6e6caa\n中文资料😀";
+
+    [Fact]
+    public async Task SelectedOriginalSurvivesParsingCitationAndModelFramingWithoutSendingLocalReferences()
+    {
+        using var fixture = new Fixture(new LocalAttachmentParser(new NoTextOcr()));
+        var info = await fixture.Workspace.ImportLocalAsync(fixture.Input("课程资料.txt", Text));
+        var evidence = fixture.Workspace.ReadEvidence([info.Id]);
+        var first = evidence[0];
+        Assert.Equal(new AiLocalAttachmentSource(info.Id, info.DisplayName, false), first.LocalAttachment);
+        var presentation = AnswerPresentationBuilder.Build("文件内容 [message_id:" + first.MessageId + "]", evidence);
+        var resource = Assert.Single(Assert.Single(presentation.Sections).Resources);
+        Assert.Equal(info.Id, resource.Attachment!.DocumentId);
+        Assert.Equal(info.DisplayName, resource.Attachment.Title);
+        Assert.Null(resource.Url);
+        Assert.Contains(info.DisplayName, Assert.Single(presentation.Citations).Label, StringComparison.Ordinal);
+        Assert.DoesNotContain("北京时间", Assert.Single(presentation.Citations).Label, StringComparison.Ordinal);
+
+        var request = new AiRequest("synthetic-model", "总结", evidence);
+        var wire = LocalAiRequestSizer.BuildUserContent(request);
+        var withoutLocalReferences = request with { Evidence = evidence.Select(value => value with { LocalAttachment = null }).ToArray() };
+        Assert.Equal(LocalAiRequestSizer.BuildUserContent(withoutLocalReferences), wire);
+        Assert.DoesNotContain("localAttachment", wire, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task OpeningAnEncryptedOriginalReusesOnlyUnchangedCopiesWithTheOriginalName()
+    {
+        using var fixture = new Fixture(new LocalAttachmentParser(new NoTextOcr()));
+        const string name = "课程讲义（修订版）.pdf";
+        var builder = new PdfDocumentBuilder();
+        builder.AddPage(PageSize.A4);
+        var bytes = builder.Build();
+        var info = await fixture.Workspace.ImportLocalAsync(fixture.Input(name, bytes));
+        var first = await fixture.Library.MaterializeForOpeningAsync(info.Id);
+        Assert.Equal(name, Path.GetFileName(first));
+        Assert.StartsWith(Path.Combine(fixture.Runtime.Root, "Temp", "OpenedAttachments") + Path.DirectorySeparatorChar,
+            first, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(bytes, File.ReadAllBytes(first));
+        Assert.Equal(first, await fixture.Library.MaterializeForOpeningAsync(info.Id));
+
+        // An editor may save over the opened copy while leaving its original unchanged.
+        var edited = bytes.ToArray();
+        edited[0] ^= 1;
+        File.WriteAllBytes(first, edited);
+        var restored = await fixture.Library.MaterializeForOpeningAsync(info.Id);
+        Assert.NotEqual(first, restored);
+        Assert.Equal(name, Path.GetFileName(restored));
+        Assert.Equal(edited, File.ReadAllBytes(first));
+        Assert.Equal(bytes, File.ReadAllBytes(restored));
+        Assert.Equal(restored, await fixture.Library.MaterializeForOpeningAsync(info.Id));
+        await Assert.ThrowsAsync<AttachmentReadException>(() => fixture.Library.MaterializeForOpeningAsync(new string('0', info.Id.Length)));
+    }
+
+    [Fact]
+    public async Task InvalidatedAttachmentScopeBeforePublishLeavesNoReadableCopy()
+    {
+        using var fixture = new Fixture();
+        using var original = new MemoryStream([1, 2, 3, 4]);
+        var store = new OpenedAttachmentStore(fixture.Runtime);
+        var openedRoot = Path.Combine(fixture.Runtime.Root, "Temp", "OpenedAttachments");
+        var scopes = new ActiveQueryScopeManager();
+        var start = DateTimeOffset.UtcNow;
+        var proposal = scopes.Propose(new QueryScope(["synthetic-group"], start, start.AddMinutes(1)));
+        var active = scopes.Apply(proposal, scopes.Confirm(proposal));
+
+        await Assert.ThrowsAsync<NoActiveScopeException>(() => store.MaterializeAsync("synthetic-attachment", "讲义.pdf",
+            original, () =>
+            {
+                if (Directory.Exists(openedRoot) && Directory.EnumerateFiles(openedRoot, "*.pending", SearchOption.AllDirectories).Any())
+                    scopes.Revoke();
+                scopes.GetActive(active.Generation);
+            }, default));
+
+        Assert.Empty(Directory.EnumerateFiles(openedRoot, "*", SearchOption.AllDirectories));
+    }
 
     [Fact]
     public async Task AScannedPdfWithoutOcrTextRetainsItsEncryptedOriginalAndOnlyAnUnreadVisualStatus()
@@ -39,7 +117,9 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         Assert.True(item.HasOriginal && item.HasUnreadVisuals);
         Assert.False(item.HasParsedText);
         Assert.True(item.OriginalBytes > 0 && item.ParsedTextBytes > 0);
-        var retained = await fixture.Library.ReadOriginalAsync(info.Id, default);
+        var retained = new byte[original.Length];
+        using (var retainedStream = fixture.Library.OpenOriginal(info.Id, default))
+            await retainedStream.ReadExactlyAsync(retained);
         try { Assert.Equal(original, retained); }
         finally { CryptographicOperations.ZeroMemory(retained); }
         Assert.Equal(original, File.ReadAllBytes(source));
@@ -133,6 +213,34 @@ public sealed class FileLibraryWorkspaceIntegrationTests
     }
 
     [Fact]
+    public async Task HistoricalAttachmentCitationCanOpenItsExactOriginalAfterParsedCacheIsCleared()
+    {
+        using var fixture = new Fixture();
+        var info = await fixture.Workspace.ImportLocalAsync(fixture.Input("历史引用.txt", Text));
+        var evidence = Assert.Single(fixture.Workspace.ReadEvidence([info.Id]));
+        var reference = new PresentationAttachment(evidence.MessageId, null, info.DisplayName, false) { DocumentId = info.Id };
+        var now = DateTimeOffset.UtcNow;
+        var proposed = fixture.Scopes.Propose(new QueryScope(["synthetic-group"], now, now.AddMinutes(1)));
+        var active = fixture.Scopes.Apply(proposed, fixture.Scopes.Confirm(proposed));
+
+        await fixture.Library.ClearParsedCacheAsync(info.Id);
+
+        Assert.Throws<AttachmentReadException>(() => fixture.Workspace.RequireInfo(info.Id));
+        var originalInfo = fixture.Workspace.RequireOriginalInfo(info.Id, active.Generation);
+        Assert.True(LiveDesktopSession.MatchesPreparedAnswerAttachment(originalInfo, reference));
+        Assert.False(LiveDesktopSession.MatchesPreparedAnswerAttachment(originalInfo, reference with { Title = "别的文件.txt" }));
+        Assert.False(LiveDesktopSession.MatchesPreparedAnswerAttachment(originalInfo, reference with { MessageId = $"attachment_{info.Id}_2" }));
+        Assert.False(LiveDesktopSession.MatchesPreparedAnswerAttachment(originalInfo, reference with { DocumentId = new string('1', 64) }));
+        using (var original = fixture.Library.OpenOriginal(info.Id, default))
+        using (var reader = new StreamReader(original))
+            Assert.Equal(Text, await reader.ReadToEndAsync());
+        Assert.False(Assert.Single((await fixture.Library.ReadSnapshotAsync()).Files).HasParsedText);
+
+        fixture.Scopes.Revoke();
+        Assert.Throws<NoActiveScopeException>(() => fixture.Workspace.RequireOriginalInfo(info.Id, active.Generation));
+    }
+
+    [Fact]
     public async Task SharedEncryptedOriginalSurvivesUntilItsLastManagedReferenceIsRemoved()
     {
         using var fixture = new Fixture();
@@ -169,7 +277,9 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         private readonly string _root = Path.Combine(Parent, Guid.NewGuid().ToString("N"));
         private readonly EncryptedMessageArchive _archive;
         internal string Database => Path.Combine(_root, "synthetic.db");
+        internal VerifiedRuntimeLayout Runtime { get; }
         internal ProtectedArtifactStore Originals { get; }
+        internal ActiveQueryScopeManager Scopes { get; } = new();
         internal AttachmentWorkspace Workspace { get; }
         internal FileLibraryService Library { get; }
         internal Fixture(ILocalAttachmentParser? parser = null)
@@ -185,14 +295,15 @@ public sealed class FileLibraryWorkspaceIntegrationTests
                 acl.AddAccessRule(new FileSystemAccessRule(principal, FileSystemRights.FullControl,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
             new DirectoryInfo(_root).SetAccessControl(acl);
-            var runtime = new VerifiedRuntimeLayout(FixedRuntimeLayout.CreateForTests(_root), new Capacity(),
+            Runtime = new VerifiedRuntimeLayout(FixedRuntimeLayout.CreateForTests(_root), new Capacity(),
                 "synthetic-file-library-volume", DateTimeOffset.UtcNow, 32L << 30);
             _archive = EncryptedMessageArchive.OpenForTests(Database, _key);
             _archive.BindAccount("10001");
-            Originals = new(runtime, ProtectedArtifactArea.OriginalAttachments, () => 32L << 30);
-            Workspace = new(_archive, new ActiveQueryScopeManager(), parser ?? new LocalAttachmentParser(), Originals);
+            Originals = new(Runtime, ProtectedArtifactArea.OriginalAttachments, () => 32L << 30);
+            Workspace = new(_archive, Scopes, parser ?? new LocalAttachmentParser(), Originals);
             Library = new(_archive, Workspace, Originals,
-                new ProtectedArtifactStore(runtime, ProtectedArtifactArea.HarnessCheckpoints, () => 32L << 30));
+                new ProtectedArtifactStore(Runtime, ProtectedArtifactArea.HarnessCheckpoints, () => 32L << 30),
+                new OpenedAttachmentStore(Runtime));
         }
         internal string Input(string name, string text)
         {

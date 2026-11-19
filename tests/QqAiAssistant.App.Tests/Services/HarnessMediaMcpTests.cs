@@ -53,6 +53,46 @@ public sealed class HarnessMediaMcpTests
     }
 
     [Fact]
+    public async Task ACodexCliSetReturnsTheReadPictureInTheToolResultAndCountsItDelivered()
+    {
+        var reads = 0; var source = new HarnessImageMaterialSource(Scope, [new(ImageId, "original_photo", "synthetic", At, 0)], true,
+            (_, _) => { reads++; return Task.FromResult(Asset()); });
+        using var images = new HarnessQuestionImageMaterials(source, true, 0, () => true);
+        var view = new HarnessImageMaterialView(images, id => id);
+        await using var server = new HarnessMaterialMcpServer(_ => true, Token); await server.StartAsync();
+        var set = server.RegisterInlineImageSet(Scope, view, null); using var client = Client();
+
+        using var result = await Rpc(client, set, HarnessMaterialMcpServer.ImageReadToolName, new { image_id = ImageId });
+        var content = result.RootElement.GetProperty("result").GetProperty("content");
+        Assert.Equal(2, content.GetArrayLength());
+        Assert.Equal("image", content[1].GetProperty("type").GetString());
+        Assert.Equal(Asset().MimeType, content[1].GetProperty("mimeType").GetString());
+        Assert.Equal(Convert.ToBase64String(Asset().EncodedBytes.Span), content[1].GetProperty("data").GetString());
+        using var payload = Payload(result);
+        Assert.True(payload.RootElement.GetProperty("image_in_this_result").GetBoolean());
+        Assert.Equal(1, images.Status.DeliveredImages);
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
+    public async Task ACodexCliSetOffersOnlyReadOnlyMediaToolsAndNoMessageTextTools()
+    {
+        var source = new HarnessImageMaterialSource(Scope, [new(ImageId, "original_photo", "synthetic", At, 0)], true,
+            (_, _) => Task.FromResult(Asset()));
+        using var images = new HarnessQuestionImageMaterials(source, true, 0, () => true);
+        await using var server = new HarnessMaterialMcpServer(_ => true, Token); await server.StartAsync();
+        var set = server.RegisterInlineImageSet(Scope, new HarnessImageMaterialView(images, id => id), null); using var client = Client();
+        using var response = await client.PostAsync(set.Url, new StringContent(
+            """{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}""", Encoding.UTF8, "application/json"));
+        using var listed = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var tools = listed.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
+        Assert.Contains(tools, tool => tool.GetProperty("name").GetString() == HarnessMaterialMcpServer.ImageReadToolName);
+        Assert.DoesNotContain(tools, tool => tool.GetProperty("name").GetString() is HarnessMaterialMcpServer.ListToolName or HarnessMaterialMcpServer.ReadToolName);
+        Assert.All(tools, tool => Assert.True(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()));
+        Assert.Contains(tools, tool => tool.GetProperty("description").GetString()!.Contains("画面在本工具结果中返回", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task UnknownOrAdditionalImageArgumentsCannotBroadenScope()
     {
         var reads = 0; var source = new HarnessImageMaterialSource(Scope, [new(ImageId, "source", "synthetic", At, 0)], true,

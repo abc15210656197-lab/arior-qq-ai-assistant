@@ -60,6 +60,10 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         var checkpoints = await Task.Run(() => _archive.GetResumableHistoryWindows(window.ScopeKey,
             window.StartUtc, window.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
         var gaps = StartupHistoryReusePolicy.PlanStartup(scope, metadata, checkpoints);
+        // A source page can also contain newly available messages in an older,
+        // already-receipted part of this authorized startup window. Retain them
+        // without changing the gap's paging boundary or its checkpoint identity.
+        var readOptions = new HistoryBackfillReadOptions(window.StartUtc, window.EndUtc);
         var issues = new List<ArchiveSyncIssue>();
         var warnings = new List<ArchiveSyncIssue>();
         foreach (var gap in gaps)
@@ -67,7 +71,8 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
             cancellationToken.ThrowIfCancellationRequested();
             var part = await HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(
                 [new(window.ScopeKey, "启动增量会话", GroupCollectionMode.BackfillOnOpen)],
-                gap.StartUtc, gap.EndUtc, cancellationToken, budget: _startupPageBudget), cancellationToken).ConfigureAwait(false);
+                gap.StartUtc, gap.EndUtc, cancellationToken, budget: _startupPageBudget,
+                readOptions: readOptions), cancellationToken).ConfigureAwait(false);
             issues.AddRange(part.Issues); warnings.AddRange(part.Warnings);
             if (!part.RequestsFinished && part.Issues.Count == 0) issues.Add(new(window.ScopeKey, HistoryFailureCode.Incomplete));
             if (issues.Any(issue => issue.ErrorCode is HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or
@@ -108,8 +113,26 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
 
     public Task<StartupIncrementalSyncResult> SyncStartupIncrementAsync(
         IProgress<StartupIncrementalSyncProgress>? progress = null, CancellationToken cancellationToken = default) =>
-        _startupPreparation?.SyncAsync(progress, cancellationToken) ?? Task.FromResult(new StartupIncrementalSyncResult(
+        _startupPreparation is { } preparation ? SyncStartupWithTimelineAsync(preparation, progress, cancellationToken) :
+        Task.FromResult(new StartupIncrementalSyncResult(
             false, false, 0, 0, 0, 0, 0, [new("startup", HistoryFailureCode.StateInvalid)], []));
+
+    // The timeline shows the run's unconcluded windows as loading, so its start, each conclusion and its end repaint it.
+    // Page reports and window conclusions are spaced: each repaint re-reads the archive while the
+    // run writes to it, and a click on a conversation waits for the same archive lock.
+    private async Task<StartupIncrementalSyncResult> SyncStartupWithTimelineAsync(StartupIncrementalSyncCoordinator preparation,
+        IProgress<StartupIncrementalSyncProgress>? progress, CancellationToken cancellationToken)
+    {
+        var relay = new Progress<StartupIncrementalSyncProgress>(update =>
+        { progress?.Report(update); NotifyTimelineChanged(progress: IsStartupTimelineProgress(update)); });
+        NotifyTimelineChanged();
+        try { return await preparation.SyncAsync(relay, cancellationToken).ConfigureAwait(false); }
+        finally { NotifyTimelineChanged(); }
+    }
+
+    /// <summary>Only the run's start and end repaint at once; per-window and per-page reports are spaced.</summary>
+    internal static bool IsStartupTimelineProgress(StartupIncrementalSyncProgress update) =>
+        update.Phase == StartupIncrementalSyncPhase.CheckingMessages;
 
     public async Task PauseStartupReceptionAsync(CancellationToken cancellationToken = default)
     {

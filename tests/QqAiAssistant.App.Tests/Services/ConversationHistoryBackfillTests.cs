@@ -181,6 +181,89 @@ public sealed class ConversationHistoryBackfillTests
         Assert.True(saved!.Completed);
     }
 
+    [Fact]
+    public async Task SmallGapRetainsLateAvailableMessagesFromTheOriginalWindowWithoutPagingFarther()
+    {
+        var gapStart = Start.AddDays(1);
+        var client = new Client();
+        client.Pages.Enqueue(new([
+            Message(Group, "outside-before", Start.AddSeconds(-1)),
+            Message(Group, "late-notice", Start.AddHours(4)),
+            Message(Group, "gap-notice", gapStart.AddHours(1)),
+            Message(Group, "outside-end", End)], "oldest"));
+        client.Pages.Enqueue(new([Message(Group, "not-requested", Start.AddHours(2))], "older"));
+        var stored = new List<SourceMessageEnvelope>();
+        ConversationBackfillCheckpoint? saved = null;
+        var result = await new ConversationHistoryBackfill(client, _ => null, (_, checkpoint) => saved = checkpoint,
+            batch => stored.AddRange(batch), readOptions: new(Start, End))
+            .RunAsync([Group], gapStart, End, CancellationToken.None);
+
+        Assert.Equal(new[] { "late-notice", "gap-notice" }.Select(native =>
+            MessageIdentity.CreateStableNative(Group.Identity.ScopeKey, native).MessageId),
+            stored.Select(item => item.Message.MessageId));
+        Assert.Equal(1, result.Pages);
+        Assert.Single(client.Pages);
+        Assert.True(saved!.Completed);
+    }
+
+    [Fact]
+    public async Task WiderOriginalWindowStillRespectsTheUsersClearedHistoryBoundary()
+    {
+        var gapStart = Start.AddDays(1);
+        var clearedBefore = Start.AddHours(8);
+        var client = new Client();
+        client.Pages.Enqueue(new([
+            Message(Group, "manually-cleared", Start.AddHours(4)),
+            Message(Group, "retained-notice", clearedBefore),
+            Message(Group, "gap-notice", gapStart.AddHours(1))], "oldest"));
+        var stored = new List<SourceMessageEnvelope>();
+        await new ConversationHistoryBackfill(client, _ => null, (_, _) => { }, batch => stored.AddRange(batch),
+            readOptions: new(Start, End), readRetentionCutoff: _ => clearedBefore)
+            .RunAsync([Group], gapStart, End, CancellationToken.None);
+
+        Assert.Equal(new[] { clearedBefore, gapStart.AddHours(1) },
+            stored.Select(item => item.Message.ServerTimestampUtc));
+        Assert.Single(client.Cursors);
+    }
+
+    [Fact]
+    public async Task QuestionRetryResumesTheExactCheckpointBeyondTheOldPageLimits()
+    {
+        var client = new Client();
+        for (var page = 0; page < 65; page++)
+            client.Pages.Enqueue(new([Message(Group, $"resume-{page}", End.AddMinutes(-1 - page))], $"cursor-{page}"));
+        client.Pages.Enqueue(new([Message(Group, "older-than-start", Start.AddTicks(-1))], "boundary"));
+        ConversationBackfillCheckpoint? saved = new("old-resume", false, "paused");
+        var stored = new List<SourceMessageEnvelope>();
+        var result = await new ConversationHistoryBackfill(client, _ => saved, (_, checkpoint) => saved = checkpoint,
+            batch => stored.AddRange(batch), budget: HistoryPageBudget.WithoutPageLimit(),
+            readOptions: new(Start, End, StartFromNewest: true, RetryFromCheckpoint: true))
+            .RunAsync([Group], Start, End, CancellationToken.None);
+
+        Assert.Equal("old-resume", client.Cursors[0]);
+        Assert.Equal(66, result.Pages);
+        Assert.Equal(65, stored.Count);
+        Assert.True(saved!.Completed);
+        Assert.Equal(0, result.Failed);
+    }
+
+    [Fact]
+    public async Task QuestionFreshnessIgnoresAnIncompleteOlderCursorAndStartsWithTheNewestPage()
+    {
+        var client = new Client();
+        client.Pages.Enqueue(new([Message(Group, "new-correction", End.AddMinutes(-1)),
+            Message(Group, "older-boundary", Start.AddSeconds(-1))], "oldest"));
+        var stored = new List<SourceMessageEnvelope>();
+        var result = await new ConversationHistoryBackfill(client, _ => new("old-resume", false, "paused"),
+            (_, _) => { }, batch => stored.AddRange(batch), readOptions: new(Start, End, StartFromNewest: true))
+            .RunAsync([Group], Start, End, CancellationToken.None);
+
+        Assert.Null(Assert.Single(client.Cursors));
+        Assert.Equal(MessageIdentity.CreateStableNative(Group.Identity.ScopeKey, "new-correction").MessageId,
+            Assert.Single(stored).Message.MessageId);
+        Assert.Equal(0, result.Failed);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -445,6 +528,45 @@ public sealed class ConversationHistoryBackfillTests
     }
 
     [Fact]
+    public async Task UnavailableSnowLumaSavedAnchorRestartsNewestAndKeepsTheNewMessages()
+    {
+        var client = new Client { MissingSavedAnchor = true };
+        client.Pages.Enqueue(new([Message(Group, "later-notice", Start.AddHours(1))], "fresh"));
+        client.Pages.Enqueue(new([], null));
+        var stored = new List<SourceMessageEnvelope>();
+        var updates = new List<ConversationBackfillProgress>();
+        var result = await new ConversationHistoryBackfill(client, _ => new("expired", false, "paused"),
+            (_, _) => { }, batch => stored.AddRange(batch), updates.Add)
+            .RunAsync([Group], Start, End, CancellationToken.None);
+
+        Assert.Equal(new string?[] { "expired", null, "fresh" }, client.Cursors);
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(MessageIdentity.CreateStableNative(Group.Identity.ScopeKey, "later-notice").MessageId,
+            Assert.Single(stored).Message.MessageId);
+        Assert.Single(updates, update => update.RequestFinished);
+        Assert.Contains(updates, update => update.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor && !update.RequestFinished);
+    }
+
+    [Fact]
+    public async Task MissingSnowLumaAnchorAlsoOnNewestStopsAfterOneRecoveryWithoutClaimingCompletion()
+    {
+        var client = new Client { MissingEveryAnchor = true };
+        var updates = new List<ConversationBackfillProgress>();
+        ConversationBackfillCheckpoint? saved = null;
+        var result = await new ConversationHistoryBackfill(client, _ => new("expired", false, "paused"),
+            (_, checkpoint) => saved = checkpoint, _ => { }, updates.Add)
+            .RunAsync([Group], Start, End, CancellationToken.None);
+
+        Assert.Equal(new string?[] { "expired", null }, client.Cursors);
+        Assert.Equal(1, result.Failed);
+        Assert.Equal(0, result.Pages);
+        Assert.Null(saved!.OlderCursor);
+        Assert.False(saved.Completed);
+        Assert.DoesNotContain(updates, update => update.RequestFinished);
+        Assert.Equal(HistoryFailureCode.SourceNoHistoryAnchor, updates[^1].ErrorCode);
+    }
+
+    [Fact]
     public async Task LaterStartupEndReadsNewMessagesFromNewestAndResumesTheUnchangedOldWindow()
     {
         var key = Private.Identity.ScopeKey;
@@ -695,6 +817,8 @@ public sealed class ConversationHistoryBackfillTests
         public bool FailFirst { get; init; }
         public bool AlwaysUnavailable { get; init; }
         public bool ThrowTimeout { get; init; }
+        public bool MissingSavedAnchor { get; init; }
+        public bool MissingEveryAnchor { get; init; }
         public Func<string, bool>? Accepts { get; init; }
         public bool AcceptsHistoryCursor(string cursor) => Accepts?.Invoke(cursor) ?? true;
         public Task<OneBotHistoryPage> GetConversationHistoryPageAsync(ConversationDescriptor conversation,
@@ -703,6 +827,8 @@ public sealed class ConversationHistoryBackfillTests
             cancellationToken.ThrowIfCancellationRequested();
             Requested.Add(conversation);
             Cursors.Add(olderCursor);
+            if (MissingEveryAnchor || MissingSavedAnchor && olderCursor == "expired")
+                throw new OneBotGatewayException("synthetic missing anchor", OneBotGatewayFailure.HistoryAnchorUnavailable);
             if (ThrowTimeout) throw new OneBotGatewayException("synthetic timeout", OneBotGatewayFailure.Timeout);
             if (AlwaysUnavailable || FailFirst && Requested.Count == 1) throw new OneBotGatewayException("source unavailable");
             return Task.FromResult(Pages.Dequeue());

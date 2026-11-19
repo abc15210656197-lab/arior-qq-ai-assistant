@@ -24,6 +24,12 @@ public sealed class HarnessMediaOfferInstructionsTests
         Assert.Contains("qqai_file_list/read", all, StringComparison.Ordinal);
         Assert.Contains("qqai_file_page_image", all, StringComparison.Ordinal);
         Assert.DoesNotContain("本题没有提供", all, StringComparison.Ordinal);
+        // Read on demand when the answer may sit in an image or file; mention reading only when it matters.
+        Assert.Contains("主动先列目录", all, StringComparison.Ordinal);
+        Assert.Contains("与图片无关的问题不要提图片读取情况", all, StringComparison.Ordinal);
+        Assert.Contains("先调用qqai_file_list列目录", all, StringComparison.Ordinal);
+        Assert.Contains("不能填文件名或source_message_id", all, StringComparison.Ordinal);
+        Assert.DoesNotContain("说明实际读取张数、候选数与未读", all, StringComparison.Ordinal);
 
         var filesOnly = HarnessLocalAiClient.Instructions(AiEvidenceKind.Original, new(false, true, false));
         Assert.Contains("qqai_file_list/read", filesOnly, StringComparison.Ordinal);

@@ -41,6 +41,11 @@ public sealed class HarnessPreparedProviderRequest
     public long InlineImagePayloadUtf8Bytes { get; }
     public long InputReservationTokens { get; }
     internal IReadOnlyList<string> InjectedImageIds { get; set; } = [];
+    /// <summary>
+    /// True when no output cap was sent (the model uses its own maximum). <see cref="MaximumOutputTokens"/> is then only
+    /// the reservation estimate, so a longer reported output is counted, not treated as unknown usage.
+    /// </summary>
+    public bool OutputUncapped { get; init; }
     public override string ToString() => "Captured harness provider request";
 }
 
@@ -114,12 +119,13 @@ public static class HarnessProviderRequestPolicy
             root.Remove("max_tokens"); root.Remove("max_completion_tokens"); root.Remove("max_output_tokens");
             root.Remove("thinking_budget"); root.Remove("reasoning_effort"); root.Remove("reasoning");
             root.Remove("preserve_thinking");
-            var completionTokens = binding.MaximumOutputTokens;
+            var completionTokens = HarnessModelContextPolicy.CompletionReserve(binding.Provider, binding.Model, binding.MaximumOutputTokens);
             if (kind == HarnessProviderRequestKind.ChatCompletions)
             {
                 if (binding.Provider == "qwen" && QwenAiDefaults.IsApprovedModel(binding.Model))
                     completionTokens = QwenOutputPolicy.MaximumCompletionTokens(binding.Model, binding.ReasoningEffort, binding.MaximumOutputTokens);
-                root["max_completion_tokens"] = completionTokens;
+                // Qwen needs an explicit allowance (answer plus thinking); other models use their own maximum.
+                if (binding.Provider == "qwen" && QwenAiDefaults.IsApprovedModel(binding.Model)) root["max_completion_tokens"] = completionTokens;
                 root["stream_options"] = new JsonObject { ["include_usage"] = true };
                 root.Remove("background");
                 if (binding.Provider == "qwen" && QwenAiDefaults.IsApprovedModel(binding.Model))
@@ -131,7 +137,9 @@ public static class HarnessProviderRequestPolicy
                 }
                 else
                 {
-                    if (binding.ReasoningEffort is { } effort) root["reasoning_effort"] = effort;
+                    // "none" is this app's "service default": another API service gets no reasoning field.
+                    if (binding.ReasoningEffort is { } effort && !(binding.Provider == "qwen" && effort == "none"))
+                        root["reasoning_effort"] = effort;
                     if (root.ContainsKey("enable_thinking") || binding.Provider is "qwen" or "aliyun" ||
                         binding.Model.StartsWith("qwen", StringComparison.OrdinalIgnoreCase))
                         root["enable_thinking"] = binding.ReasoningEffort is not null and not "none";
@@ -139,7 +147,6 @@ public static class HarnessProviderRequestPolicy
             }
             else
             {
-                root["max_output_tokens"] = binding.MaximumOutputTokens;
                 root["background"] = false;
                 root["truncation"] = "disabled";
                 root.Remove("enable_thinking");
@@ -149,7 +156,11 @@ public static class HarnessProviderRequestPolicy
             }
             var json = root.ToJsonString(JsonOptions);
             if (Encoding.UTF8.GetByteCount(json) > MaximumRequestBytes) throw Error("harness_request_too_large");
-            var prepared = new HarnessPreparedProviderRequest(kind, json, completionTokens, images.Visual, images.PayloadBytes);
+            var prepared = new HarnessPreparedProviderRequest(kind, json, completionTokens, images.Visual, images.PayloadBytes)
+            {
+                OutputUncapped = kind != HarnessProviderRequestKind.ChatCompletions ||
+                    !(binding.Provider == "qwen" && QwenAiDefaults.IsApprovedModel(binding.Model))
+            };
             var responseThinkingReserve = kind == HarnessProviderRequestKind.Responses && binding.Provider == "qwen" &&
                 binding.ReasoningEffort is not null and not "none" ? 8192 : 0;
             if (prepared.InputReservationTokens > HarnessModelContextPolicy.Window(binding.Provider, binding.Model) -

@@ -1,4 +1,5 @@
 using QqAiAssistant.Platform.Windows.Storage;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.OneBotGateway;
 using QqAiAssistant.Contracts.Sources;
@@ -39,11 +40,47 @@ public static class DiagnosticEvents
         });
     }
 
+    /// <summary>Closed classification of a failed question; never the exception text.</summary>
+    public static DiagnosticFailure ForAskAi(Exception exception)
+    {
+        var code = exception switch
+        {
+            LocalAiException local => local.Code,
+            AiQuestionBudgetException budgeted => budgeted.Code,
+            _ => null
+        };
+        // A full read prefixes the client's code; a direct question carries the bare one.
+        if (code?.StartsWith("full_read_", StringComparison.Ordinal) == true) code = code["full_read_".Length..];
+        return code switch
+        {
+            "unauthorized" or "authentication_failed" or "credential_unavailable" => DiagnosticFailure.Authentication,
+            "output_limit" => DiagnosticFailure.ModelOutputLimit,
+            "unknown_citation" or "citation_unknown" or "citation_format_invalid" or "citation_input_invalid" or "citations_only" or "invalid_findings" or "invalid_evidence_review" =>
+                DiagnosticFailure.ModelCitationRejected,
+            "incomplete" or "incomplete_stream" or "invalid_response" or "refused" => DiagnosticFailure.ModelIncomplete,
+            "empty_response" or "unsupported_response" => DiagnosticFailure.ModelIncomplete,
+            "timeout" => DiagnosticFailure.ModelTimeout,
+            "rate_limited" or "provider_rate_limited" => DiagnosticFailure.ModelRateLimited,
+            "provider_unavailable" => DiagnosticFailure.ModelUnavailable,
+            "provider_transport_failed" => DiagnosticFailure.ModelConnection,
+            "resource_limit" or "merge_too_large" or "no_progress" or "input_too_large" or "token_budget_exceeded" => DiagnosticFailure.ModelResourceLimit,
+            "response_too_large" => DiagnosticFailure.ModelOutputLimit,
+            "model_not_listed" or "cli_unavailable" => DiagnosticFailure.ModelUnavailable,
+            "connection_failed" => DiagnosticFailure.ModelConnection,
+            "provider_error" => DiagnosticFailure.ModelProviderError,
+            "invalid_input" => DiagnosticFailure.ModelRequestInvalid,
+            "workspace_memory_unreadable" => DiagnosticFailure.WorkspaceMemoryUnavailable,
+            "cli_work_directory" => DiagnosticFailure.StorageDenied,
+            _ => DiagnosticFailure.Unexpected
+        };
+    }
+
     public static DiagnosticFailure ForHistory(HistoryFailureCode code) => code switch
     {
         HistoryFailureCode.None => DiagnosticFailure.None,
         HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.AccessDenied or HistoryFailureCode.StorageIo => DiagnosticFailure.StorageDenied,
-        HistoryFailureCode.InvalidData or HistoryFailureCode.MessageIdentityConflict => DiagnosticFailure.InvalidData,
+        HistoryFailureCode.InvalidData => DiagnosticFailure.InvalidData,
+        HistoryFailureCode.MessageIdentityConflict => DiagnosticFailure.ContentConflict,
         HistoryFailureCode.SourceUnavailable => DiagnosticFailure.SourceUnavailable,
         HistoryFailureCode.CursorMissing => DiagnosticFailure.CursorMissing,
         HistoryFailureCode.CursorRepeated => DiagnosticFailure.CursorRepeated,

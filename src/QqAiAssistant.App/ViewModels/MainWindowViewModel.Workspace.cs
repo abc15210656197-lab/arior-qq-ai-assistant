@@ -20,6 +20,7 @@ public sealed partial class MainWindowViewModel
     private int _answerUsageRequests;
     private CancellationTokenSource? _receptionCancellation;
     private CancellationTokenSource? _restoreReceptionCancellation;
+    private bool _startupReceptionConnecting;
     private long _receptionVersion;
     private DesktopReceptionHealth _receptionHealth = new(ReceptionHealthState.Idle);
     private string _receptionNoticeText = string.Empty;
@@ -38,8 +39,9 @@ public sealed partial class MainWindowViewModel
         set
         {
             if (!SetProperty(ref _settingsVisible, value)) return;
-            if (value) IsHistoryVisible = false;
+            if (value) { IsHistoryVisible = false; IsMemoryManagementVisible = false; }
             OnPropertyChanged(nameof(IsWorkspaceVisible));
+            OnPropertyChanged(nameof(IsMemoryDataVisible));
         }
     }
     public bool IsWorkspaceVisible => !IsSettingsVisible && !IsHistoryVisible;
@@ -59,8 +61,9 @@ public sealed partial class MainWindowViewModel
         }
     }
     public bool WorkspaceNoticeIsError { get => _workspaceNoticeIsError; private set => SetProperty(ref _workspaceNoticeIsError, value); }
+    internal bool WorkspaceNoticeAutoDismiss { get; private set; }
     public bool HasWorkspaceNotice => !string.IsNullOrWhiteSpace(WorkspaceNoticeMessage);
-    public bool CanConnectFromNotice => IsLive && (!_isConnected ||
+    public bool CanConnectFromNotice => IsLive && CanManageWorkspace && !_startupReceptionConnecting && (!_isConnected ||
         ReceptionHealth.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused) && !_disposed &&
         (WorkspaceNoticeMessage.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
          WorkspaceNoticeMessage.Contains("来源", StringComparison.Ordinal) ||
@@ -72,13 +75,37 @@ public sealed partial class MainWindowViewModel
          WorkspaceNoticeMessage.Contains("历史", StringComparison.Ordinal));
     public bool CanConnectModelFromNotice => IsLive && !_disposed &&
         (WorkspaceNoticeMessage.Contains("模型", StringComparison.Ordinal) ||
+         WorkspaceNoticeMessage.Contains("Codex", StringComparison.Ordinal) ||
          WorkspaceNoticeMessage.Contains("千问", StringComparison.Ordinal) ||
          WorkspaceNoticeMessage.Contains("订阅", StringComparison.Ordinal) ||
          WorkspaceNoticeMessage.Contains("凭据", StringComparison.Ordinal) ||
          WorkspaceNoticeMessage.Contains("授权", StringComparison.Ordinal));
     public bool CanOpenModelSettingsFromNotice => CanConnectModelFromNotice;
     public bool CanCancelFromNotice => CanContinueWithArchived || IsAiBusy;
-    public int SettingsPageIndex { get => _settingsPageIndex; set => SetProperty(ref _settingsPageIndex, Math.Clamp(value, 0, 7)); }
+    private const int SettingsConnectionPage = 0;
+    private const int SettingsTimePage = 1;
+    private const int SettingsModelPage = 2;
+    private const int SettingsAcademicPage = 3;
+    // 会话分组 is part of 群组规则 now (the hidden page 5 keeps the later indices).
+    private const int SettingsGroupingPage = 3;
+    private const int SettingsSearchPage = 4;
+    private const int SettingsRetiredGroupingPage = 5;
+    private const int SettingsFileLibraryPage = 6;
+    private const int SettingsStoragePage = 7;
+    private const int SettingsPersonalizationPage = 8;
+    private const int SettingsHelpPage = 9;
+    public int SettingsPageIndex
+    {
+        get => _settingsPageIndex;
+        set => SetProperty(ref _settingsPageIndex, RedirectSettingsPage(Math.Clamp(value, 0, SettingsHelpPage)));
+    }
+
+    internal void OpenAcademicSettings()
+    {
+        var owner = NavigateToWorkspaceOwner();
+        owner.SettingsPageIndex = SettingsAcademicPage;
+        owner.IsSettingsVisible = true;
+    }
     public bool SyncBeforeAsk
     {
         get => _syncBeforeAsk;
@@ -95,7 +122,7 @@ public sealed partial class MainWindowViewModel
         get => _autoReceiveEnabled;
         set
         {
-            if (!SetProperty(ref _autoReceiveEnabled, value)) return;
+            if (!CanManageWorkspace || !SetProperty(ref _autoReceiveEnabled, value)) return;
             _receptionVersion++;
             _receptionCancellation?.Cancel();
             _restoreReceptionCancellation?.Cancel();
@@ -128,7 +155,7 @@ public sealed partial class MainWindowViewModel
         ReceptionHealthState.Failed => "收件失败 · 已停止",
         _ => "等待连接收件通道"
     };
-    public string ReceptionHealthExplanation => "这是整个 QQ 收件通道的状态。全局待核对标记记录曾有断线、未知会话或无效事件，不表示当前所选群聊和时段仍有缺口。下方彩条只针对所选范围；绿色表示同步中或来源核对请求结束，不保证 QQ 历史完整。";
+    public string ReceptionHealthExplanation => "这是整个 QQ 收件通道的状态。全局待核对标记记录曾有断线、未知会话或无效事件，不表示当前所选群聊和时段仍有缺口。下方彩条只针对所选范围：绿色表示来源核对请求结束（不保证 QQ 历史完整），紫色表示正在同步，闪动的浅蓝色表示本次核对或读取尚未完成。";
     public string AiElapsedText => _aiStopwatch is null ? string.Empty : $"已等待 {_aiStopwatch.Elapsed:mm\\:ss}";
     private string _loginPreparationStatus = string.Empty;
     public void ReportLoginPreparation(string message)
@@ -148,13 +175,19 @@ public sealed partial class MainWindowViewModel
 
     private void InitializeWorkspace()
     {
-        OpenSettingsCommand = new RelayCommand(() => IsSettingsVisible = true);
+        InitializeMemoryManagement();
+        OpenSettingsCommand = new RelayCommand(() => NavigateToWorkspaceOwner().IsSettingsVisible = true);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsVisible = false);
-        DismissWorkspaceNoticeCommand = new RelayCommand(() => SetWorkspaceNotice(string.Empty));
+        DismissWorkspaceNoticeCommand = new RelayCommand(() =>
+        {
+            if (_archivedOnlyDecision is { } decision) decision.TrySetCanceled();
+            else SetWorkspaceNotice(string.Empty);
+        });
         OpenModelSettingsFromNoticeCommand = new RelayCommand(() =>
         {
-            SettingsPageIndex = 2;
-            IsSettingsVisible = true;
+            var owner = NavigateToWorkspaceOwner();
+            owner.SettingsPageIndex = SettingsModelPage;
+            owner.IsSettingsVisible = true;
         });
         PauseHistoryCommand = new RelayCommand(() =>
         {
@@ -164,7 +197,7 @@ public sealed partial class MainWindowViewModel
             if (_liveSession is IHistoryCollectionSession history) history.StopHistoryCollection();
             HistoryProgress = HistoryProgress with { Phase = DesktopHistoryPhase.Paused };
             AddApplicationNotice("历史补查已暂停，自动收件开关不变");
-        }, () => !_disposed && IsLive);
+        }, () => !_disposed && IsLive && CanManageWorkspace);
         AddApplicationNotice("工作台已就绪");
     }
     public void ConfigureReceptionPreference(bool enabled, Action<bool>? save)
@@ -206,7 +239,7 @@ public sealed partial class MainWindowViewModel
     public async Task StartAutomaticReceptionAsync(Func<CancellationToken, Task<bool>> restoreLogin,
         CancellationToken startupCancellation = default)
     {
-        if (!AutoReceiveEnabled || _disposed) return;
+        if (!AutoReceiveEnabled || _disposed || _startupReceptionConnecting) return;
         _startupOfflineSelected = false;
         _restoreReceptionCancellation?.Cancel();
         _restoreReceptionCancellation?.Dispose();
@@ -216,6 +249,7 @@ public sealed partial class MainWindowViewModel
         LastLoginRestoreFailure = null;
         try
         {
+            SetStartupReceptionConnecting(true);
             SetReceptionHealth(new(ReceptionHealthState.Starting));
             AddApplicationNotice("正在恢复 QQ 连接");
             bool restored;
@@ -249,6 +283,26 @@ public sealed partial class MainWindowViewModel
             AddApplicationNotice("QQ 未自动连接");
             SetWorkspaceNotice("QQ 未自动连接，自动收件尚未启动。请从当前提示连接 QQ；已有归档仍可查询。");
         }
+        finally { SetStartupReceptionConnecting(false); }
+    }
+
+    private void SetStartupReceptionConnecting(bool value)
+    {
+        _startupReceptionConnecting = value;
+        ConnectCommand.NotifyCanExecuteChanged();
+        StartAllCollectionCommand.NotifyCanExecuteChanged();
+        RefreshWorkspaceStatus();
+    }
+
+    internal void ReportBackgroundStartupReceptionIncomplete()
+    {
+        if (_disposed || !AutoReceiveEnabled ||
+            ReceptionHealth.State is ReceptionHealthState.Receiving or ReceptionHealthState.Reconnecting) return;
+        if (ReceptionHealth.State is ReceptionHealthState.Idle or ReceptionHealthState.Starting)
+            SetReceptionHealth(new(ReceptionHealthState.Paused));
+        const string message = "QQ 后台连接尚未确认，可在工作台重新连接。";
+        if (!HasWorkspaceNotice) SetWorkspaceNotice(message, isError: false);
+        AddApplicationNotice(message);
     }
 
     /// <summary>One-session offline choice, never a change to the user's saved reception switch.</summary>
@@ -323,7 +377,7 @@ public sealed partial class MainWindowViewModel
         AiStageLabel = label;
         RefreshWorkspaceStatus();
     }
-    private void AddApplicationNotice(string text)
+    internal void AddApplicationNotice(string text)
     {
         if (_disposed) return;
         if (ApplicationNotices.FirstOrDefault()?.Text == text) return;
@@ -331,10 +385,20 @@ public sealed partial class MainWindowViewModel
         while (ApplicationNotices.Count > 6) ApplicationNotices.RemoveAt(ApplicationNotices.Count - 1);
     }
 
-    private void SetWorkspaceNotice(string message, bool isError = true)
+    private void SetWorkspaceNotice(string message, bool isError = true, bool isArchiveDecision = false, bool autoDismiss = false)
     {
+        // Background reception may report separately while the question is waiting on this choice.
+        if (_archivedOnlyDecision is not null && !isArchiveDecision) return;
         WorkspaceNoticeMessage = message ?? string.Empty;
         WorkspaceNoticeIsError = isError && !string.IsNullOrWhiteSpace(message);
+        if (!WorkspaceNoticeAutoDismiss && !autoDismiss) return;
+        WorkspaceNoticeAutoDismiss = autoDismiss;
+        OnPropertyChanged(nameof(WorkspaceNoticeAutoDismiss));
+    }
+
+    internal void DismissTransientWorkspaceNotice()
+    {
+        if (WorkspaceNoticeAutoDismiss) SetWorkspaceNotice(string.Empty);
     }
 
     /// <summary>The fixed reason of the latest failed silent QQ restore, shown on the splash prompt.</summary>
@@ -348,10 +412,10 @@ public sealed partial class MainWindowViewModel
         else AddApplicationNotice(message);
     }
 
-    /// <summary>Limitations of a finished startup check stay in the notice list after the banner is closed.</summary>
-    public void ReportStartupSyncLimitations(string message)
+    /// <summary>Startup check results stay in the notice list after the banner expires.</summary>
+    public void ReportStartupSyncLimitations(string message, bool autoDismiss = true)
     {
-        SetWorkspaceNotice(message, isError: false);
+        SetWorkspaceNotice(message, isError: false, autoDismiss: autoDismiss);
         AddApplicationNotice(message);
     }
 

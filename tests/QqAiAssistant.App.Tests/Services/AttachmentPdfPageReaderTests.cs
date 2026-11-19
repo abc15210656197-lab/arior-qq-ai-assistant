@@ -91,14 +91,11 @@ public sealed class AttachmentPdfPageReaderTests
     }
 
     [Fact]
-    public async Task EmptyAndOversizedOriginalsAreRejectedBeforeDecoding()
+    public async Task EmptyOriginalIsRejectedBeforeDecoding()
     {
-        foreach (var input in new[] { Array.Empty<byte>(), new byte[AttachmentPdfPageReader.MaximumInputBytes + 1] })
-        {
-            var failure = await Assert.ThrowsAsync<AttachmentReadException>(() =>
-                AttachmentPdfPageReader.PrepareAsync(Info, input, 1, default));
-            Assert.Equal("file_size", failure.Code);
-        }
+        var failure = await Assert.ThrowsAsync<AttachmentReadException>(() =>
+            AttachmentPdfPageReader.PrepareAsync(Info, Array.Empty<byte>(), 1, default));
+        Assert.Equal("file_empty", failure.Code);
     }
 
     private static byte[] CreatePdf()

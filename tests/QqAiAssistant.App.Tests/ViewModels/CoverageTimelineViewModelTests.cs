@@ -59,17 +59,60 @@ public sealed class CoverageTimelineViewModelTests
         vm.CoverageTimelineSegments.CollectionChanged += (_, _) => observedCounts.Add(vm.CoverageTimelineSegments.Count);
 
         vm.TimeRange.StartLocalInclusive = Start.AddHours(1);
-        AssertUnknownTrack(vm, Start.AddHours(1), Start.AddDays(2));
+        AssertLoadingTrack(vm, Start.AddHours(1), Start.AddDays(2));
         Assert.Contains("10-20 01:00", vm.CoverageTimelineSummary);
         Assert.DoesNotContain("点色条查看详情", vm.CoverageTimelineSummary);
         var pending = await source.NextAsync();
-        AssertUnknownTrack(vm, Start.AddHours(1), Start.AddDays(2));
+        AssertLoadingTrack(vm, Start.AddHours(1), Start.AddDays(2));
         pending.Complete(Snapshot(pending.Scope, pending.Buckets, CoverageTimelineState.Archived));
         await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
 
         Assert.NotEmpty(observedCounts);
         Assert.DoesNotContain(0, observedCounts);
         Assert.All(vm.CoverageTimelineSegments, segment => Assert.Equal(CoverageTimelineState.Archived, segment.State));
+    }
+
+    [Fact]
+    public async Task QuestionRecheckReplacesOldGreenBeforeReadingNewMetadataAndKeepsRealGapAfterward()
+    {
+        var session = new QuestionSession();
+        using var vm = new MainWindowViewModel(new LocalMessageQueryService(new Store()),
+            [new GroupOptionViewModel("10001", "合成群")],
+            new TimeRangeViewModel(Start, Start.AddDays(2), TimeZoneInfo.Utc, new Clock()),
+            liveSession: session, autoAuthorizeSelectedScope: true) { SyncBeforeAsk = true };
+        vm.Groups[0].IsSelected = true;
+        var source = new ControlledSource();
+        vm.ConfigureCoverageTimeline(source);
+        var initial = await source.NextAsync();
+        var complete = Snapshot(initial.Scope, initial.Buckets, CoverageTimelineState.RequestFinished);
+        initial.Complete(complete);
+        await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        var freshStart = Start.AddDays(1);
+        var green = vm.CoverageTimelineSegments[^1].Color;
+        vm.SelectCoverageSegment(vm.CoverageTimelineSegments[^1]);
+
+        var question = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.All(vm.CoverageTimelineSegments.Where(segment => segment.EndUtc <= freshStart), segment =>
+            Assert.Equal(CoverageTimelineState.RequestFinished, segment.State));
+        Assert.All(vm.CoverageTimelineSegments.Where(segment => segment.EndUtc > freshStart), segment =>
+        {
+            Assert.Equal(CoverageTimelineState.Synchronizing, segment.State);
+            Assert.NotEqual(green, segment.Color);
+        });
+        Assert.Contains("本次提问正在核对", vm.CoverageTimelineDetails);
+
+        session.Result.SetResult(new(false, [new("10001", HistoryFailureCode.RateLimitDeferred)]));
+        var next = await source.NextAsync();
+        Assert.Equal(CoverageTimelineState.Synchronizing, vm.CoverageTimelineSegments[^1].State);
+        var pause = new ArchiveTimelineReceipt("10001", freshStart, Start.AddDays(2),
+            ArchiveTimelineReceiptState.Paused, ArchiveTimelineReason.Incomplete, Start.AddDays(4));
+        next.Complete(complete with { Archive = complete.Archive with { Receipts = [.. complete.Archive.Receipts, pause] } });
+        await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Equal(CoverageTimelineState.RequestFinished, vm.CoverageTimelineSegments[0].State);
+        Assert.Equal(CoverageTimelineState.NeedsContinuation, vm.CoverageTimelineSegments[^1].State);
+        Assert.True(vm.CanContinueWithArchived);
+        vm.ContinueWithArchivedCommand.Execute(null);
+        Assert.True(await question.WaitAsync(TimeSpan.FromSeconds(4)));
     }
 
     [Fact]
@@ -87,7 +130,7 @@ public sealed class CoverageTimelineViewModelTests
         }
         await Task.Delay(900);
         Assert.Equal(0, source.Calls);
-        AssertUnknownTrack(vm, Start.AddMinutes(40), Start.AddDays(2));
+        AssertLoadingTrack(vm, Start.AddMinutes(40), Start.AddDays(2));
 
         vm.TimeRange.EndTimelineInteraction();
         var request = await source.NextAsync();
@@ -110,13 +153,13 @@ public sealed class CoverageTimelineViewModelTests
         Assert.True(old.Cancellation.IsCancellationRequested);
         vm.TimeRange.StartLocalInclusive = Start.AddHours(3);
         vm.TimeRange.EndTimelineInteraction();
-        AssertUnknownTrack(vm, Start.AddHours(3), Start.AddDays(2));
+        AssertLoadingTrack(vm, Start.AddHours(3), Start.AddDays(2));
 
         // Deliberately emulate a source that completes despite cancellation.
         old.Complete(Snapshot(old.Scope, old.Buckets, CoverageTimelineState.RequestFinished));
         var current = await source.NextAsync();
         Assert.Equal(2, source.Calls);
-        AssertUnknownTrack(vm, Start.AddHours(3), Start.AddDays(2));
+        AssertLoadingTrack(vm, Start.AddHours(3), Start.AddDays(2));
         Assert.Equal(Start.AddHours(3), current.Scope.StartUtcInclusive);
         current.Complete(Snapshot(current.Scope, current.Buckets, CoverageTimelineState.Archived));
         await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
@@ -138,7 +181,8 @@ public sealed class CoverageTimelineViewModelTests
         failed.Fail(new IOException("Synthetic metadata read failure."));
         await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
 
-        AssertUnknownTrack(vm, Start.AddHours(6), Start.AddDays(2));
+        // A failed read is not 'still loading': it falls back to the unchecked gray.
+        AssertTrack(vm, Start.AddHours(6), Start.AddDays(2), CoverageTimelineState.Unknown, "#D2CDD3");
         Assert.Contains("10-20 06:00", vm.CoverageTimelineSummary);
         Assert.Contains("暂未读取成功", vm.CoverageTimelineSummary);
         Assert.DoesNotContain("Synthetic", vm.CoverageTimelineSummary);
@@ -154,7 +198,7 @@ public sealed class CoverageTimelineViewModelTests
         for (var index = 1; index <= 30; index++)
         {
             vm.TimeRange.StartLocalInclusive = Start.AddMinutes(index);
-            AssertUnknownTrack(vm, Start.AddMinutes(index), Start.AddDays(2));
+            AssertLoadingTrack(vm, Start.AddMinutes(index), Start.AddDays(2));
         }
         var request = await source.NextAsync();
         Assert.Equal(Start.AddMinutes(30), request.Scope.StartUtcInclusive);
@@ -177,18 +221,21 @@ public sealed class CoverageTimelineViewModelTests
         Assert.Contains("有效时间范围", vm.CoverageTimelineSummary);
     }
 
-    private static void AssertUnknownTrack(MainWindowViewModel vm, DateTimeOffset start, DateTimeOffset end)
+    private static void AssertLoadingTrack(MainWindowViewModel vm, DateTimeOffset start, DateTimeOffset end) =>
+        AssertTrack(vm, start, end, CoverageTimelineState.Loading, CoverageTimelineSegment.LoadingColor);
+
+    private static void AssertTrack(MainWindowViewModel vm, DateTimeOffset start, DateTimeOffset end, CoverageTimelineState state, string color)
     {
         Assert.Equal(CoverageTimelinePlanner.DisplayBucketCount, vm.CoverageTimelineSegments.Count);
         Assert.Equal(start, vm.CoverageTimelineSegments[0].StartUtc);
         Assert.Equal(end, vm.CoverageTimelineSegments[^1].EndUtc);
         Assert.All(vm.CoverageTimelineSegments, segment =>
         {
-            Assert.Equal(CoverageTimelineState.Unknown, segment.State);
-            Assert.Equal("#D2CDD3", segment.Color);
+            Assert.Equal(state, segment.State);
+            Assert.Equal(color, segment.Color);
             Assert.All(segment.Conversations, conversation =>
             {
-                Assert.Equal(CoverageTimelineState.Unknown, conversation.State);
+                Assert.Equal(state, conversation.State);
                 Assert.Equal(0, conversation.ArchivedMessages);
             });
         });
@@ -210,6 +257,21 @@ public sealed class CoverageTimelineViewModelTests
     private static MainWindowViewModel Create() => new(new LocalMessageQueryService(new Store()),
         [new GroupOptionViewModel("10001", "合成群")], new TimeRangeViewModel(Start, Start.AddDays(2), TimeZoneInfo.Utc));
     private sealed class Store : IMessageQueryStore { public IReadOnlyList<CanonicalMessage> SnapshotMessages() => []; }
+    private sealed class Clock : TimeProvider { public override DateTimeOffset GetUtcNow() => Start.AddDays(10); }
+    private sealed class QuestionSession : ILiveDesktopSession, IQuestionArchiveReadinessSession
+    {
+        public ActiveQueryScopeManager ScopeManager { get; } = new();
+        public event Action<DesktopSessionStatus>? StatusChanged { add { } remove { } }
+        public TaskCompletionSource<ArchiveRangeReadiness> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<IReadOnlyList<DesktopGroup>> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DesktopGroup>>([]);
+        public Task SynchronizeAsync(IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset start,
+            DateTimeOffset end, CancellationToken token) => Task.CompletedTask;
+        public void StopCollection() { }
+        public Task<ArchiveRangeReadiness> EnsureArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
+            DateTimeOffset start, DateTimeOffset end, CancellationToken token) => Task.FromResult(ArchiveRangeReadiness.Ready);
+        public Task<ArchiveRangeReadiness> EnsureQuestionArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
+            DateTimeOffset start, DateTimeOffset end, CancellationToken token, bool retryFromCheckpoint = false) => Result.Task;
+    }
     private sealed class Source : ICoverageTimelineSource
     {
         public event Action? CoverageTimelineChanged;

@@ -44,13 +44,26 @@ public static class WheelScrollBehavior
             {
                 var state = States.GetValue(viewer, static _ => new ScrollState());
                 var offset = state.EffectiveOffset(viewer);
-                var next = Math.Clamp(offset + pixels, 0, viewer.ScrollableHeight);
+                // A list that scrolls by item counts its offset in items: one notch moves one item, not 36.
+                var step = ScrollsByItem(viewer)
+                    ? Math.Sign(pixels) * Math.Max(1, Math.Round(Math.Abs(pixels) / PixelsPerNotch))
+                    : pixels;
+                var next = Math.Clamp(offset + step, 0, viewer.ScrollableHeight);
                 if (Math.Abs(next - offset) > Epsilon)
                 {
                     // Retain fractional deltas and successive input that arrives before WPF applies its scroll command.
                     state.OffsetAtRequest = viewer.VerticalOffset;
                     state.RequestedOffset = next;
+                    state.LastScrollTick = Environment.TickCount64;
                     viewer.ScrollToVerticalOffset(next);
+                    args.Handled = true;
+                    return;
+                }
+                // A list that has just been scrolling keeps the wheel when it reaches its end, so the page
+                // behind it does not start moving in the same gesture; a fresh gesture there scrolls the page.
+                if (Environment.TickCount64 - state.LastScrollTick < BoundaryHoldMilliseconds)
+                {
+                    state.LastScrollTick = Environment.TickCount64;
                     args.Handled = true;
                     return;
                 }
@@ -59,6 +72,12 @@ public static class WheelScrollBehavior
             if (ReferenceEquals(current, sender)) break;
         }
     }
+
+    private const long BoundaryHoldMilliseconds = 450;
+
+    /// <summary>Content scrolling of an items panel uses item units unless it virtualizes by pixel.</summary>
+    internal static bool ScrollsByItem(ScrollViewer viewer) => viewer.CanContentScroll && viewer.TemplatedParent is ItemsControl items &&
+        !(VirtualizingPanel.GetIsVirtualizing(items) && VirtualizingPanel.GetScrollUnit(items) == ScrollUnit.Pixel);
 
     private static DependencyObject? Parent(DependencyObject element)
     {
@@ -72,6 +91,7 @@ public static class WheelScrollBehavior
     {
         public double? RequestedOffset { get; set; }
         public double OffsetAtRequest { get; set; }
+        public long LastScrollTick { get; set; } = long.MinValue / 2;
 
         public double EffectiveOffset(ScrollViewer viewer)
         {

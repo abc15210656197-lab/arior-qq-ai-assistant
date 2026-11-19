@@ -2,23 +2,23 @@ using System.Text.RegularExpressions;
 
 namespace QqAiAssistant.App.Presentation;
 
-/// <summary>Plain, non-interactive draft only. Formal references are available after final validation.</summary>
+/// <summary>Normalizes complete draft markers while hiding partially received transport tokens.</summary>
 public static class StreamingPreviewText
 {
-    private static readonly Regex References = new(@"[\[［【]\s*message_id\s*[:：][^\]］】]*(?:[\]］】]|$)",
+    internal const int MaximumCharacters = 24000;
+    private static readonly Regex References = new(@"[\[［【][ \t]*message_id[ \t]*[:：](?<ids>[^\r\n\[［【\]］】]*)(?<end>[\]］】]|$)",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
-    private static readonly Regex Headings = new(@"(?m)^#{1,6}\s*",
-        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
     public static string Format(string text)
     {
-        if (string.IsNullOrEmpty(text) || text.Length > 24000) return string.Empty;
-        var clean = References.Replace(text, string.Empty);
+        if (string.IsNullOrEmpty(text) || text.Length > MaximumCharacters) return string.Empty;
+        var clean = References.Replace(text, match => match.Groups["end"].Length == 0 ? string.Empty :
+            string.Concat(match.Groups["ids"].Value.Split([' ', '\t', ',', '，', '、', ';', '；'], StringSplitOptions.RemoveEmptyEntries)
+                .Where(id => id.Length <= 512 && id.All(c => c is >= '!' and <= '~'))
+                .Select(id => $"[message_id:{id}]")));
         // Hide a transport reference whose label is itself still arriving.
-        var bracket = clean.LastIndexOf('[');
-        if (bracket >= 0 && clean.IndexOf(']', bracket) < 0 &&
-            "message_id:".StartsWith(clean[(bracket + 1)..].Trim(), StringComparison.OrdinalIgnoreCase))
+        var bracket = clean.LastIndexOfAny(['[', '［', '【']);
+        if (bracket >= 0 && "message_id:".StartsWith(clean[(bracket + 1)..].Trim().Replace('：', ':'), StringComparison.OrdinalIgnoreCase))
             clean = clean[..bracket];
-        clean = Headings.Replace(clean, string.Empty);
-        return clean.Replace("**", string.Empty, StringComparison.Ordinal).Trim();
+        return clean.Trim();
     }
 }

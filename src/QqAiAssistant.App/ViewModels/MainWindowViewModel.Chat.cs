@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.RegularExpressions;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Search.Authorization;
@@ -24,6 +25,20 @@ public sealed partial class MainWindowViewModel
         "你有什么功能", "你有哪些功能", "你能读取哪些内容", "你能读取什么",
         "你可以读取哪些消息", "我能问什么", "你可以帮我什么", "whatcanyousee", "whatcanyoudo"
     };
+    // Match only standalone questions about the previous answer. A new request to read files
+    // or a question about whether someone in the group read them still goes through normal routing.
+    private static readonly Regex MediaReceiptQuestion = new(
+        """
+        ^(?:(?:请问|告诉我)[,，:：]?)?你?
+        (?:刚才|刚刚|之前那次|上次|上一轮|上轮|上一个回答|上一条回答|上一次回答|上一个回复|上一条回复)
+        你?(?:是否|有没有|有)?(?:真的|实际|已经)?
+        (?:读取|读|查看|看|用|参考|发送)(?:了|过|到|了多少)?
+        (?:所选群的|群聊的|群里的|群里的那些|QQ的|QQ|附件里的)?
+        (?:图片|图|照片|文件|附件|PDF)
+        (?:(?:和|与|或|以及|、)(?:图片|图|照片|文件|附件|PDF))?
+        (?:了|了吗|吗|没有|没)?[吧呢呀]?$
+        """,
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking);
 
     public ObservableCollection<ChatTurnViewModel> ChatTurns { get; } = [];
     public bool HasChatTurns => ChatTurns.Count != 0;
@@ -37,7 +52,10 @@ public sealed partial class MainWindowViewModel
     public RelayCommand UseArchivedRangeCommand { get; private set; } = null!;
     public AsyncRelayCommand RefreshArchiveAvailabilityCommand { get; private set; } = null!;
     public RelayCommand ShowScopeCommand { get; private set; } = null!;
-    public RelayCommand FillSummaryQuestionCommand { get; private set; } = null!;
+    public string SummaryQuickQuestion => "总结内容";
+    public string UnusualQuickQuestion => "最近有什么猎奇消息";
+    public RelayCommand SendSummaryQuestionCommand { get; private set; } = null!;
+    public RelayCommand SendUnusualQuestionCommand { get; private set; } = null!;
     public Task ArchiveAvailabilityRefreshTask { get; private set; } = Task.CompletedTask;
 
     public static bool IsCapabilityQuestion(string question)
@@ -45,6 +63,13 @@ public sealed partial class MainWindowViewModel
         var normalized = new string(question.Where(character => !char.IsWhiteSpace(character) &&
             !char.IsPunctuation(character)).ToArray()).ToLowerInvariant();
         return CapabilityQuestions.Contains(normalized);
+    }
+
+    private static bool IsMediaReceiptQuestion(string question)
+    {
+        var normalized = new string(question.Trim().TrimEnd('?', '？', '。', '！', '!').Where(character =>
+            !char.IsWhiteSpace(character)).ToArray());
+        return normalized.Length <= 100 && MediaReceiptQuestion.IsMatch(normalized);
     }
 
     private void InitializeChat(Func<QueryScope, LocalArchiveSnapshot>? readArchiveSnapshot)
@@ -64,20 +89,29 @@ public sealed partial class MainWindowViewModel
             AiQuestion = "你都能看到什么？";
             if (AskAiCommand.CanExecute(null)) AskAiCommand.Execute(null);
         }, () => IsAiAvailable && !_aiBusy && !_disposed);
-        FillSummaryQuestionCommand = new RelayCommand(() => AiQuestion = "总结所选时间内的通知，并附原文出处。",
-            () => !_aiBusy && !_disposed);
+        SendSummaryQuestionCommand = CreateQuickQuestionCommand(SummaryQuickQuestion);
+        SendUnusualQuestionCommand = CreateQuickQuestionCommand(UnusualQuickQuestion);
+        AskAiCommand.CanExecuteChanged += (_, _) =>
+        {
+            SendSummaryQuestionCommand.NotifyCanExecuteChanged();
+            SendUnusualQuestionCommand.NotifyCanExecuteChanged();
+        };
         RefreshArchiveAvailability();
     }
+
+    private RelayCommand CreateQuickQuestionCommand(string caption) => new(() =>
+    {
+        AiQuestion = caption;
+        AskAiCommand.Execute(null);
+    }, () => !PublicWebEnabled && !AskAiCommand.IsRunning && string.IsNullOrWhiteSpace(AiQuestion) && CanSubmitAiQuestion(caption));
 
     private void RefreshChatProperties()
     {
         RefreshHistoryCommands();
         OnPropertyChanged(nameof(HasChatTurns));
-        OnPropertyChanged(nameof(IsAiBusy));
         OnPropertyChanged(nameof(IsChatEmpty));
         UseArchivedRangeCommand?.NotifyCanExecuteChanged();
         ShowScopeCommand?.NotifyCanExecuteChanged();
-        FillSummaryQuestionCommand?.NotifyCanExecuteChanged();
     }
 
     private void RefreshArchiveAvailability(bool force = false)
@@ -165,23 +199,26 @@ public sealed partial class MainWindowViewModel
 
     private async Task AnswerCapabilitiesAsync(string question, CancellationToken cancellationToken)
     {
-        var active = _liveSession!.ScopeManager.GetCurrent();
+        var active = _chatScopeManager!.GetCurrent();
         if (active is null)
         {
-            AiAnswer = "我能根据你选定的群聊 / 好友会话和时间，搜索本机已归档原文、回答问题并给出处。现在尚未选好有效范围，或 AI 只读授权已撤销，因此我不能读取消息。\n\n全部会话收件只把来源可提供的消息存到本机；我看不到未归档内容、QQ 未返回的历史或未解析的附件 / 网页正文，也不会替你发送 QQ 消息。请先在左侧勾选参考会话和时间。";
+            AiAnswer = "归档提问可按选定会话和时间查找本机原文、回答并给出处。当前没有已授权范围，不能读取消息。请在左侧勾选参考会话和时间。\n\n输入框旁的「联网」可以单独搜索和读取公开网页，只发送当轮输入的问题。";
         }
         else
         {
             var scopedCount = _readArchiveSnapshot is null ? (long?)null :
                 (await Task.Run(() => _readArchiveSnapshot(active.Scope), cancellationToken)).ScopedMessages;
             cancellationToken.ThrowIfCancellationRequested();
-            _liveSession.ScopeManager.GetActive(active.Generation);
+            _chatScopeManager!.GetActive(active.Generation);
             var groupNames = string.Join("、", Groups.Where(group => active.Scope.GroupIds.Contains(group.GroupId)).Select(group => group.DisplayName));
-            AiAnswer = $"我只能参考左侧选定的本机归档。\n参考会话：{groupNames}\n时间：{TimeRange.StartLocalText} 至 {TimeRange.EndLocalText}（结束不含）。\n" +
+            var readingPath = _enableAutomaticChatRouting
+                ? $"一般问题可以用对话上下文直接回答。查群聊事实时，按问题定向检索或完整阅读；需要的授权原文会发给{AiRecipient}。明确的全量总结会通读所选归档文本，较长时分段处理。"
+                : $"普通提问前会核对同步缺口，然后全量阅读这个范围的已归档文本，太长就分段全部处理；会发送所选范围全部文本给{AiRecipient}，历史仍可能缺失。";
+            AiAnswer = $"归档提问参考左侧选定的本机归档。\n参考会话：{groupNames}\n时间：{TimeRange.StartLocalText} 至 {TimeRange.EndLocalText}（结束不含）。\n" +
                 (scopedCount.HasValue ? $"这个范围目前有 {scopedCount} 条已归档消息。\n" : "当前数量尚未核对。\n") +
-                (scopedCount == 0 ? "普通提问前会尝试同步所选区段；连接失效时提示你连接，不会反复弹扫码。\n" : $"普通提问前会核对同步缺口，然后全量阅读这个范围的已归档文本，太长就分段全部处理；会发送所选范围全部文本给{AiRecipient}，历史仍可能缺失。\n") +
-                "所选会话里的 QQ 图片和文件，在“+”菜单勾选“关联所选会话的图片/文件”后由模型按需读取（每题最多 4 张图片或 PDF 页）；取消勾选则本题不读取。\n" +
-                "我不能看到未授权会话、未归档消息，也不能读取网页正文、操作 QQ 发消息。全部收件不等于全部历史完整可用；每次问题仍严格按选定会话和时间读取，旧对话不作为额外证据。";
+                (scopedCount == 0 ? "需要归档回答的问题可在发送前补查所选区段。\n" : readingPath + "\n") +
+                "左侧会话名旁的回形针决定这个会话的 QQ 图片和文件怎样交给模型，点击在三档间切换：灰色不给；金色线条按需读取，模型需要时再取（每题最多 4 张图片或 PDF 页）；金底全部附上，提问时把范围内的图片、文件全文和扫描版 PDF 一起发送。官方群默认全部附上，其他会话默认不给。\n" +
+                "输入框旁的「联网」可搜索和读取公开网页，单独发送当轮输入的问题。归档提问按授权会话和时间读取，旧对话不作为额外证据。";
         }
         cancellationToken.ThrowIfCancellationRequested();
         AiEvidenceNotice = "本地能力与范围说明；未读取或上传消息正文。";
@@ -189,11 +226,29 @@ public sealed partial class MainWindowViewModel
         AddChatTurn(question, "本地范围说明", active?.Generation, cancellationToken);
     }
 
+    private void AnswerMediaReceipt(string question, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var available = TryReadPreviousMediaReceipt(out var receipt, out var publicWeb);
+        AiAnswer = publicWeb
+            ? "上一条完成的 AI 回答是联网回答：只发送了当轮问题，读取的是公开网页，没有读取 QQ 群聊的图片或文件。"
+            : receipt is not null
+            ? $"上一条完成的 AI 回答有以下材料记录。\n\n{receipt.Describe()}\n\n{receipt.ToolAvailability()}" +
+              "候选数量只代表目录。文件分段和 PDF 页面只统计实际提供的部分。"
+            : available
+                ? "上一条完成的 AI 回答缺少逐项读取记录，无法确认图片和文件是否实际提供给模型。"
+                : "这个对话里还没有可核验的已完成 AI 回答。";
+        AiEvidenceNotice = "本地核对上一条回答的材料记录。";
+        AiRuntimeStatus = "未调用模型，不消耗订阅额度。";
+        AddChatTurn(question, "本地材料记录", null, token, includeInModelContext: false);
+    }
+
     private void AddChatTurn(string question, string modelLabel, Guid? generation, CancellationToken cancellationToken,
-        IReadOnlyList<QqAiAssistant.App.Services.LocalAi.AiEvidence>? sources = null)
+        IReadOnlyList<AiEvidence>? sources = null, ChatHistoryMediaScope? mediaScope = null, ChatHistoryMediaReceipt? mediaReceipt = null,
+        bool includeInModelContext = true, AiPublicWebSource[]? publicWebSources = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (generation.HasValue) _liveSession!.ScopeManager.GetActive(generation.Value);
+        if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
         var now = TimeRange.CaptureUtcNow();
         string? account = null;
         try { account = _chatHistoryStore?.AccountId; }
@@ -202,13 +257,19 @@ public sealed partial class MainWindowViewModel
         {
             TurnId = _pendingHistoryTurn?.TurnId ?? Guid.NewGuid().ToString("N"),
             StartedAtUtc = _pendingHistoryTurn?.StartedAtUtc ?? now,
-            ScopeSnapshot = _pendingHistoryTurn?.Scope ?? CaptureHistoryScope(account, _liveSession?.ScopeManager.GetCurrent()?.Scope),
+            ScopeSnapshot = includeInModelContext
+                ? _pendingHistoryTurn?.Scope ?? CaptureHistoryScope(account, _chatScopeManager?.GetCurrent()?.Scope)
+                : null,
+            MediaScope = mediaScope,
+            MediaReceipt = mediaReceipt,
+            PublicWebSources = publicWebSources,
             CompletedAtUtc = now,
             Elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero,
             TokenUsage = _answerTokenUsage,
             ModelRequests = _answerModelRequests,
             UsageReportedRequests = _answerUsageRequests
         };
+        completed.RequestCompletionEntrance();
         ChatTurns.Add(completed);
         RecordCompletedChatTurn(completed);
         AddApplicationNotice($"回答完成 · {_aiStopwatch?.Elapsed.TotalSeconds ?? 0:F1} 秒");

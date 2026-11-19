@@ -11,6 +11,24 @@ public sealed record ConversationGroupingState(
     IReadOnlySet<string> CollapsedCategoryIds)
 {
     public ConversationGroupingDiscoveryState? Discovery { get; init; }
+    public IReadOnlySet<string> BulkIgnoredGroupIds { get; init; } = FrozenSet<string>.Empty;
+    /// <summary>
+    /// Conversations whose image-and-file mode differs from the default (official groups attach all, everything
+    /// else none). Only explicit choices are kept, so a conversation without one follows its category.
+    /// </summary>
+    public IReadOnlyDictionary<string, ConversationMediaMode> MediaAssociations { get; init; } =
+        FrozenDictionary<string, ConversationMediaMode>.Empty;
+}
+
+/// <summary>How a selected conversation's QQ images and files reach the model.</summary>
+public enum ConversationMediaMode
+{
+    /// <summary>Not given to the model.</summary>
+    None,
+    /// <summary>Listed for the model, which reads the ones it needs through its material tools.</summary>
+    OnDemand,
+    /// <summary>All attached with the question.</summary>
+    All
 }
 
 public sealed record ConversationGroupingDiscoveryState

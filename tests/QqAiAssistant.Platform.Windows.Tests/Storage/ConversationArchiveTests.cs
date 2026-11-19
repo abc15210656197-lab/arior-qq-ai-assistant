@@ -19,6 +19,37 @@ public sealed class ConversationArchiveTests
     private static readonly DateTimeOffset Start = new(2026, 10, 12, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void AcademicReceiptsSurviveReopenAndOnlyTrackFreshAuthorizedRealtimeIngest()
+    {
+        using var directory = new TestDirectory();
+        var group = new ConversationRef(Account, ConversationKind.Group, Peer);
+        var fresh = Envelope(group, "11", at: Start.AddMinutes(1));
+        var ordinary = Envelope(group, "12");
+        var history = Envelope(group, "13", at: Start.AddHours(-1), source: MessageSourceType.NapCatBackfill);
+        using (var archive = directory.Open())
+        {
+            archive.BindAccount(Account);
+            archive.Ingest([ordinary]);
+            Assert.Equal(0, archive.IngestAcademicRealtime(ordinary).NewMessages);
+            archive.IngestHistory([history]);
+            Assert.Throws<ArgumentException>(() => archive.IngestAcademicRealtime(history));
+            var friend = new ConversationRef(Account, ConversationKind.Private, Peer);
+            Assert.Throws<ArgumentException>(() => archive.IngestAcademicRealtime(Envelope(friend, "14")));
+            Assert.Equal(1, archive.IngestAcademicRealtime(fresh).NewMessages);
+            Assert.Equal(0, archive.IngestAcademicRealtime(fresh).NewMessages);
+        }
+        using var reopened = directory.Open();
+        var receipt = Assert.Single(reopened.ReadAcademicRealtimeReceipts(Account, 12));
+        Assert.Equal(new(fresh.Message.MessageId, group.ScopeKey, fresh.Message.ServerTimestampUtc, fresh.Message.SenderId), receipt);
+        Assert.Throws<InvalidOperationException>(() => reopened.ReadAcademicRealtimeReceipts("10002", 12));
+        reopened.CompleteAcademicRealtimeReceipts(Account, [receipt.MessageId]);
+        Assert.Empty(reopened.ReadAcademicRealtimeReceipts(Account, 12));
+        Assert.Equal(new[] { ordinary.Message.MessageId, fresh.Message.MessageId },
+            reopened.ReadAcademicMessageReferences(Account, new([group.ScopeKey], Start, Start.AddHours(1)), 10,
+                CancellationToken.None).Select(index => index.MessageId));
+    }
+
+    [Fact]
     public void AccountQualifiedPrivateScopeCannotCollideWithGroupOrAnotherAccount()
     {
         var group = new ConversationRef(Account, ConversationKind.Group, Peer);
@@ -93,6 +124,29 @@ public sealed class ConversationArchiveTests
         var counted = archive.GetConversations().Select(item => item.Descriptor).OrderBy(item => item.Identity.ScopeKey, StringComparer.Ordinal);
         Assert.Equal(counted, archive.GetConversationDescriptors());
         Assert.Equal(activity, archive.GetConversationDescriptors().Single(item => item.Identity.Kind == ConversationKind.Private).LastActivityUtc);
+    }
+
+    [Fact]
+    public void OldHistoryAndInFlightReceptionCannotReplaceTheVerifiedGroupName()
+    {
+        using var directory = new TestDirectory();
+        var group = new ConversationRef(Account, ConversationKind.Group, Peer);
+        using (var archive = directory.Open())
+        {
+            archive.BindAccount(Account);
+            archive.UpsertConversations(Account, [new(group, "合成会话")]);
+            archive.UpsertConversations(Account, [new(group, "更新后的群名")]);
+            archive.IngestHistory([Envelope(group, "1", at: Start.AddDays(-1), source: MessageSourceType.NapCatBackfill)]);
+            archive.Ingest([Envelope(group, "2", at: Start.AddMinutes(1))]);
+        }
+
+        using var reopened = directory.Open();
+        var row = Assert.Single(reopened.GetConversations());
+        Assert.Equal(group, row.Descriptor.Identity);
+        Assert.Equal("更新后的群名", row.Descriptor.DisplayName);
+        Assert.Equal(2, row.Messages);
+        Assert.All(reopened.GetConversationPage(group.ScopeKey).Messages,
+            message => Assert.Equal("合成会话", message.GroupDisplayName));
     }
 
     [Fact]
@@ -248,6 +302,31 @@ public sealed class ConversationArchiveTests
     }
 
     [Fact]
+    public void ExactInboxContextReadsNearestNeighborsWithAnOpaqueOlderCursor()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        archive.BindAccount(Account);
+        var friend = new ConversationRef(Account, ConversationKind.Private, Peer);
+        var group = new ConversationRef(Account, ConversationKind.Group, Peer);
+        var own = Enumerable.Range(0, 9).Select(index => Envelope(friend, "anchor" + index)).ToArray();
+        archive.Ingest([.. own, Envelope(group, "foreign")]);
+        var sorted = own.Select(item => item.Message.MessageId).Order(StringComparer.Ordinal).ToArray();
+
+        var context = Assert.IsType<ArchiveConversationMessageContext>(
+            archive.ReadConversationMessageContext(Account, null, sorted[4], neighbors: 2));
+        Assert.Equal(friend.ScopeKey, context.ScopeKey);
+        Assert.Equal(sorted[2..7], context.Page.Messages.Select(item => item.MessageId));
+        Assert.Equal(sorted[2], context.Page.OlderCursor);
+        Assert.Equal(sorted[..2], archive.GetConversationPage(friend.ScopeKey, context.Page.OlderCursor).Messages
+            .Select(item => item.MessageId));
+        Assert.Equal(own.Length, archive.GetConversations().Single(item => item.Descriptor.Identity == friend).UnreadMessages);
+        Assert.Null(archive.ReadConversationMessageContext(Account, group.ScopeKey, sorted[4]));
+        Assert.Null(archive.ReadConversationMessageContext(Account, friend.ScopeKey, "unknown"));
+        Assert.Throws<InvalidOperationException>(() => archive.ReadConversationMessageContext("99999", null, sorted[4]));
+    }
+
+    [Fact]
     public void PageByteGuardRunsBeforeInvalidPayloadDecode()
     {
         using var directory = new TestDirectory();
@@ -280,6 +359,51 @@ public sealed class ConversationArchiveTests
         reopened.MarkConversationRead(friend.ScopeKey, Start.AddMinutes(2));
         Assert.Equal(0, Assert.Single(reopened.GetConversations()).UnreadMessages);
         Assert.Equal(new ArchiveCounts(3, 3), reopened.Count());
+    }
+
+    [Fact]
+    public void MarkingReadReportsWhetherTheMarkerMovedSoAReopenedReadConversationWritesNothing()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        archive.BindAccount(Account);
+        var friend = new ConversationRef(Account, ConversationKind.Private, Peer);
+        archive.Ingest([Envelope(friend, "in-1", at: Start), Envelope(friend, "in-2", at: Start.AddMinutes(2))]);
+        Assert.True(archive.MarkConversationRead(friend.ScopeKey, Start));
+        Assert.True(archive.MarkConversationRead(friend.ScopeKey, Start.AddMinutes(2)));
+        // Opening the same newest page again, or an older position, leaves the marker unchanged.
+        Assert.False(archive.MarkConversationRead(friend.ScopeKey, Start.AddMinutes(2)));
+        Assert.False(archive.MarkConversationRead(friend.ScopeKey, Start.AddMinutes(1)));
+        Assert.Equal(0, Assert.Single(archive.GetConversations()).UnreadMessages);
+        archive.Ingest([Envelope(friend, "in-3", at: Start.AddMinutes(3))]);
+        Assert.Equal(1, Assert.Single(archive.GetConversations()).UnreadMessages);
+        Assert.True(archive.MarkConversationRead(friend.ScopeKey, Start.AddMinutes(3)));
+        Assert.Equal(0, Assert.Single(archive.GetConversations()).UnreadMessages);
+    }
+
+    [Fact]
+    public void SummarizedMarkCountsEveryMessageIsIndependentOfReadingAndNeverMovesBackwards()
+    {
+        using var directory = new TestDirectory();
+        var friend = new ConversationRef(Account, ConversationKind.Private, Peer);
+        using (var archive = directory.Open())
+        {
+            archive.BindAccount(Account);
+            archive.Ingest([Envelope(friend, "in-1", at: Start), Envelope(friend, "out", sender: Account, at: Start.AddMinutes(1)), Envelope(friend, "in-2", at: Start.AddMinutes(2))]);
+            // Own messages are summarized too, so they count; opening the conversation does not summarize it.
+            Assert.Equal(3, Assert.Single(archive.GetConversations()).UnsummarizedMessages);
+            archive.MarkConversationRead(friend.ScopeKey, Start.AddMinutes(2));
+            Assert.Equal(3, Assert.Single(archive.GetConversations()).UnsummarizedMessages);
+            archive.MarkConversationSummarized(friend.ScopeKey, Start.AddMinutes(1));
+            Assert.Equal(1, Assert.Single(archive.GetConversations()).UnsummarizedMessages);
+            archive.MarkConversationSummarized(friend.ScopeKey, Start);
+            Assert.Equal(1, Assert.Single(archive.GetConversations()).UnsummarizedMessages);
+            Assert.Equal(0, Assert.Single(archive.GetConversations()).UnreadMessages);
+        }
+        using var reopened = directory.Open();
+        Assert.Equal(1, Assert.Single(reopened.GetConversations()).UnsummarizedMessages);
+        reopened.MarkConversationSummarized(friend.ScopeKey, Start.AddMinutes(2));
+        Assert.Equal(0, Assert.Single(reopened.GetConversations()).UnsummarizedMessages);
     }
 
     [Fact]
@@ -440,6 +564,33 @@ public sealed class ConversationArchiveTests
     }
 
     [Fact]
+    public void ExactHistoryReceiptIgnoresOtherWindowsAttemptsAndConversations()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        archive.BindAccount(Account);
+        var group = new ConversationRef(Account, ConversationKind.Group, "30003");
+        var other = new ConversationRef(Account, ConversationKind.Group, "30004");
+        archive.UpsertConversations(Account, [new(group, "合成群"), new(other, "其他群")]);
+        var end = Start.AddHours(1);
+        archive.RecordCoverage(group.ScopeKey, Start, end, "napcat-conversation-backfill", "只表示尝试");
+        archive.RecordCoverageTimelineOutcome(group.ScopeKey, Start, end.AddTicks(1),
+            ArchiveTimelineReceiptState.Paused, ArchiveTimelineReason.Incomplete);
+        archive.RecordCoverageTimelineOutcome(other.ScopeKey, Start, end,
+            ArchiveTimelineReceiptState.Failed, ArchiveTimelineReason.SourceTimeout);
+        Assert.Null(archive.GetExactHistoryRequestReceipt(group.ScopeKey, Start, end));
+
+        archive.RecordCoverageTimelineOutcome(group.ScopeKey, Start, end,
+            ArchiveTimelineReceiptState.Paused, ArchiveTimelineReason.Incomplete);
+        Assert.Equal(ArchiveTimelineReceiptState.Paused, archive.GetExactHistoryRequestReceipt(group.ScopeKey, Start, end)?.State);
+
+        archive.RecordCoverage(group.ScopeKey, Start, end, EncryptedMessageArchive.TimelineFinishedKind,
+            EncryptedMessageArchive.TimelineFinishedStatus);
+        Assert.Equal(ArchiveTimelineReceiptState.Finished, archive.GetExactHistoryRequestReceipt(group.ScopeKey, Start, end)?.State);
+        Assert.Equal(ArchiveTimelineReceiptState.Failed, archive.GetExactHistoryRequestReceipt(other.ScopeKey, Start, end)?.State);
+    }
+
+    [Fact]
     public void CoverageTimelineReadsOnlySelectedMetadataAndKeepsUnknownMiddleBuckets()
     {
         using var directory = new TestDirectory();
@@ -468,6 +619,28 @@ public sealed class ConversationArchiveTests
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => archive.ReadCoverageTimeline(new([friend.ScopeKey], Start, Start.AddHours(4)), 4, cancelled.Token));
+    }
+
+    [Fact]
+    public void LibraryProvenanceUsesTheSourceMessageAndVerifiedConversation()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        archive.BindAccount(Account);
+        var group = new ConversationRef(Account, ConversationKind.Group, "30003");
+        var friend = new ConversationRef(Account, ConversationKind.Private, Peer);
+        archive.UpsertConversations(Account, [new(group, "合成群名"), new(friend, "合成好友名")]);
+        var groupMessage = Envelope(group, "file-in-group", at: Start.AddMinutes(1));
+        var privateMessage = Envelope(friend, "private-file", at: Start.AddMinutes(2));
+        archive.Ingest([groupMessage, privateMessage]);
+        var groupId = groupMessage.Message.Identity.MessageId;
+        var privateId = privateMessage.Message.Identity.MessageId;
+
+        var sources = archive.ReadLibrarySources(Account, [groupId, privateId, groupId, "missing-message"], default);
+        Assert.Equal(2, sources.Count);
+        Assert.Equal(new ArchiveLibrarySource(group.ScopeKey, "合成群名", Start.AddMinutes(1)), sources[groupId]);
+        Assert.Equal(new ArchiveLibrarySource(friend.ScopeKey, "合成好友名", Start.AddMinutes(2)), sources[privateId]);
+        Assert.Throws<InvalidOperationException>(() => archive.ReadLibrarySources("10002", [groupId], default));
     }
 
     private static SourceMessageEnvelope Envelope(ConversationRef? conversation, string nativeId, string text = "完全合成的正文",

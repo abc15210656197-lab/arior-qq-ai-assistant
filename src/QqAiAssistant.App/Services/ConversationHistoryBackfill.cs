@@ -10,6 +10,12 @@ public sealed record ConversationBackfillProgress(string ScopeKey, int Pages, in
     HistoryFailureCode ErrorCode = HistoryFailureCode.None, bool RequestFinished = false, int Conflicts = 0);
 public sealed record ConversationBackfillResult(int Pages, int Stored, int Failed, bool Paused, int Conflicts = 0);
 public sealed record HistoryPageStoreResult(int Stored, int Conflicts);
+/// <summary>
+/// The original authorized storage window may be wider than the window being checked.
+/// This only retains in-scope messages already returned on a page; it never expands paging.
+/// </summary>
+public sealed record HistoryBackfillReadOptions(DateTimeOffset StoreStartUtcInclusive,
+    DateTimeOffset StoreEndUtcExclusive, bool StartFromNewest = false, bool RetryFromCheckpoint = false);
 
 /// <summary>Resumable, page-persisted best-effort history. A completed request is never a completeness assertion.</summary>
 public sealed class ConversationHistoryBackfill(
@@ -18,10 +24,12 @@ public sealed class ConversationHistoryBackfill(
     Action<string, ConversationBackfillCheckpoint> saveCheckpoint,
     Action<IReadOnlyList<SourceMessageEnvelope>> store,
     Action<ConversationBackfillProgress>? progress = null,
-    int maximumPages = 10_000,
+    int? maximumPages = null,
     Func<IReadOnlyList<SourceMessageEnvelope>, HistoryPageStoreResult>? storeWithReport = null,
     Action? sourceBackoff = null,
-    HistoryPageBudget? budget = null)
+    HistoryPageBudget? budget = null,
+    HistoryBackfillReadOptions? readOptions = null,
+    Func<string, DateTimeOffset?>? readRetentionCutoff = null)
 {
     // Consecutive QQ timeouts/transport failures across conversations before the run stops asking.
     internal const int SourceFailuresBeforeBackoff = HistoryPageBudget.SourceFailuresBeforeBackoff;
@@ -29,8 +37,12 @@ public sealed class ConversationHistoryBackfill(
     public async Task<ConversationBackfillResult> RunAsync(IReadOnlyList<ConversationDescriptor> conversations,
         DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken)
     {
-        if (start >= end || conversations.Count is < 1 or > ConversationLimits.MaximumSelected || maximumPages < 1)
+        if (start >= end || conversations.Count is < 1 or > ConversationLimits.MaximumSelected || maximumPages is < 1)
             throw new ArgumentException("A bounded, non-empty conversation and time scope is required.");
+        var storeStart = readOptions?.StoreStartUtcInclusive ?? start;
+        var storeEnd = readOptions?.StoreEndUtcExclusive ?? end;
+        if (storeStart > start || storeEnd < end)
+            throw new ArgumentException("The checked window must be inside the authorized storage window.", nameof(readOptions));
         var pages = 0;
         var stored = 0;
         var failed = 0;
@@ -41,17 +53,20 @@ public sealed class ConversationHistoryBackfill(
         var backingOff = false;
         // The page limit counts the whole run. Windows that already completed are only
         // rechecked after unfinished ones, so a repeated run spends its budget on progress.
-        var ordered = conversations.OrderBy(item => readCheckpoint(item.Identity.ScopeKey)?.Completed == true).ToArray();
+        var ordered = readOptions?.StartFromNewest == true ? conversations.ToArray() :
+            conversations.OrderBy(item => readCheckpoint(item.Identity.ScopeKey)?.Completed == true).ToArray();
         foreach (var conversation in ordered)
         {
             conversationOrdinal++;
             cancellationToken.ThrowIfCancellationRequested();
             var key = conversation.Identity.ScopeKey;
             progress?.Invoke(new(key, pages, stored, "正在准备当前会话的历史补查。"));
-            var checkpoint = readCheckpoint(key);
+            var checkpoint = readOptions is { StartFromNewest: true, RetryFromCheckpoint: false } ? null : readCheckpoint(key);
             // A user-requested repeat rechecks completed windows: QQ may have fetched more source history later.
             // Only paused/incomplete jobs resume their stored cursor.
             var cursor = checkpoint?.Completed == true ? null : checkpoint?.OlderCursor;
+            var retainedAfter = readRetentionCutoff?.Invoke(key);
+            var conversationStoreStart = retainedAfter is { } cutoff && cutoff > storeStart ? cutoff : storeStart;
             // A cursor saved while another kernel was connected is not an anchor here; start newest.
             if (cursor is not null && !client.AcceptsHistoryCursor(cursor)) cursor = null;
             var mayRestartStaleCursor = checkpoint?.Completed == false && cursor is not null;
@@ -86,7 +101,7 @@ public sealed class ConversationHistoryBackfill(
                     failed++;
                     break;
                 }
-                if (pages >= maximumPages)
+                if (maximumPages is { } pageLimit && pages >= pageLimit)
                 {
                     Save(false, "已达本轮页数上限；请再次补查以续传，尚未完成。");
                     return new(pages, stored, failed, true, totalConflicts);
@@ -104,8 +119,8 @@ public sealed class ConversationHistoryBackfill(
                             item.Message.Conversation != conversation.Identity))
                         throw new OneBotGatewayException("The history source crossed the selected conversation identity.",
                             OneBotGatewayFailure.IdentityMismatch);
-                    var inRange = page.Messages.Where(item => item.Message.ServerTimestampUtc >= start &&
-                        item.Message.ServerTimestampUtc < end).ToArray();
+                    var inRange = page.Messages.Where(item => item.Message.ServerTimestampUtc >= conversationStoreStart &&
+                        item.Message.ServerTimestampUtc < storeEnd).ToArray();
                     if (inRange.Length != 0)
                     {
                         persisting = true;
@@ -145,8 +160,7 @@ public sealed class ConversationHistoryBackfill(
                     foreach (var item in page.Messages)
                     {
                         if (seenMessageIds.Contains(item.Message.MessageId)) continue;
-                        // Production is already bounded to 10,000 x 50 source
-                        // messages. Keep that memory bound for custom callers too.
+                        // Bound memory when tracking progress independently of source cursors.
                         if (seenMessageIds.Count >= 500_000) { identityBudgetExceeded = true; break; }
                         seenMessageIds.Add(item.Message.MessageId);
                         foundNewIdentity = true;
@@ -207,11 +221,13 @@ public sealed class ConversationHistoryBackfill(
                 {
                     var code = HistoryFailureClassifier.Classify(exception);
                     var source = exception as OneBotGatewayException;
-                    if (mayRestartStaleCursor && source?.Failure is OneBotGatewayFailure.Unspecified or OneBotGatewayFailure.ApiRejected)
+                    if (mayRestartStaleCursor && source?.Failure is OneBotGatewayFailure.Unspecified or
+                        OneBotGatewayFailure.ApiRejected or OneBotGatewayFailure.HistoryAnchorUnavailable)
                     {
                         // NapCat's short-ID lookup is process-local and bounded.
                         // A saved anchor may expire after restart/eviction. Retry
                         // from newest once; ordinary strict archive dedup applies.
+                        // SnowLuma reports that same stale-anchor case explicitly.
                         RestartNewest(code, source);
                         continue;
                     }

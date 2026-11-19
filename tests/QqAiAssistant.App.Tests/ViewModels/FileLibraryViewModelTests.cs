@@ -3,11 +3,36 @@ using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Catalog;
 using QqAiAssistant.Search.Query;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
 
 public sealed class FileLibraryViewModelTests
 {
+    [Fact]
+    public async Task ClickingTheSameFileSelectionAgainClearsItsCheckAndActions()
+    {
+        using var model = Model();
+        model.ConfigureFileLibrary(new Library());
+        await model.RefreshFileLibraryAsync();
+        var first = model.FileLibraryItems[0];
+        var second = model.FileLibraryItems[1];
+
+        model.ToggleFileLibrarySelection(first);
+        Assert.True(first.IsSelected);
+        Assert.True(model.CanDeleteFileLibraryItem);
+
+        model.ToggleFileLibrarySelection(second);
+        Assert.False(first.IsSelected);
+        Assert.True(second.IsSelected);
+
+        model.ToggleFileLibrarySelection(second);
+        Assert.False(second.IsSelected);
+        Assert.Null(model.SelectedFileLibraryItem);
+        Assert.False(model.CanDeleteFileLibraryItem);
+    }
+
     [Fact]
     public async Task OpenLibraryLoadsAllKindsAndSeparatesLogicalTextFromPhysicalDatabase()
     {
@@ -15,7 +40,8 @@ public sealed class FileLibraryViewModelTests
         model.OpenFileLibraryCommand.Execute(null);
         await model.FileLibraryTask;
         Assert.True(model.IsSettingsVisible);
-        Assert.Equal(6, model.SettingsPageIndex);
+        Assert.Equal(7, model.SettingsPageIndex);
+        Assert.True(model.IsStorageFileLibraryPage);
         Assert.Equal(2, model.FileLibraryItems.Count);
         Assert.Contains(model.FileLibraryItems, item => !item.Item.HasOriginal && item.Item.HasParsedText);
         Assert.Contains("17 GiB", model.FileLibraryDiskSummary);
@@ -23,6 +49,31 @@ public sealed class FileLibraryViewModelTests
         Assert.Contains("解析文字（逻辑量）2 MiB", model.FileLibraryUsageSummary);
         Assert.Contains("数据库文件（实际占用）64 MiB", model.FileLibraryUsageSummary);
         Assert.Equal("512", model.FileLibraryQuotaMbText);
+        Assert.Equal(0, service.PrepareCalls);
+        Assert.Equal(0, service.PreviewCalls);
+    }
+
+    [Fact]
+    public async Task ThumbnailWorkIsExplicitCachedAndAnOldRowCannotPublishAfterRefresh()
+    {
+        using var model = Model();
+        var service = new Library();
+        model.ConfigureFileLibrary(service);
+        await model.RefreshFileLibraryAsync();
+        var original = model.FileLibraryItems[0];
+        var late = model.ReadFileLibraryThumbnailAsync(original, default);
+        await service.PreviewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await model.RefreshFileLibraryAsync();
+        var bitmap = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[4], 4);
+        bitmap.Freeze();
+        service.PreviewCompletion.SetResult(bitmap);
+        Assert.Null(await late);
+        Assert.Null(await model.ReadFileLibraryThumbnailAsync(original, default));
+        Assert.Null(await model.ReadFileLibraryThumbnailAsync(model.FileLibraryItems[1], default));
+        var current = model.FileLibraryItems[0];
+        Assert.Same(bitmap, await model.ReadFileLibraryThumbnailAsync(current, default));
+        Assert.Same(bitmap, await model.ReadFileLibraryThumbnailAsync(current, default));
+        Assert.Equal(2, service.PreviewCalls);
         Assert.Equal(0, service.PrepareCalls);
     }
 
@@ -198,11 +249,47 @@ public sealed class FileLibraryViewModelTests
         return new(new LocalMessageQueryService(new Store()), [], new TimeRangeViewModel(start, start.AddDays(1), TimeZoneInfo.Utc));
     }
     private sealed class Store : IMessageQueryStore { public IReadOnlyList<CanonicalMessage> SnapshotMessages() => []; }
+
+    [Fact]
+    public async Task GalleryRegroupsByBeijingDateOrExactConversationAndKeepsSelection()
+    {
+        using var model = Model();
+        var service = new Library();
+        var beforeMidnight = new DateTimeOffset(2026, 11, 13, 15, 59, 0, TimeSpan.Zero);
+        var afterMidnight = beforeMidnight.AddMinutes(2);
+        var qq = service.Snapshot.Files[1];
+        service.Snapshot = service.Snapshot with
+        {
+            Files = [
+                qq with { SourceConversationKey = "one", SourceConversationName = "同名群", FileDate = afterMidnight },
+                qq with { Id = "other-file", SourceConversationKey = "two", SourceConversationName = "同名群", FileDate = beforeMidnight },
+                qq with { Id = "third-file", SourceConversationKey = "one", SourceConversationName = "同名群", FileDate = beforeMidnight },
+                service.Snapshot.Files[0]]
+        };
+        model.ConfigureFileLibrary(service);
+        await model.RefreshFileLibraryAsync();
+        Assert.Equal(new[] { "2026-11-14", "2026-11-13", "日期未知" },
+            model.FileLibraryGalleryRows.Where(row => row.IsHeading).Select(row => row.Heading));
+
+        var selected = model.FileLibraryItems[0];
+        model.SelectedFileLibraryItem = selected;
+        model.FileLibraryGroupByConversation = true;
+        Assert.Equal(new[] { 2, 1, 1 }, model.FileLibraryGalleryRows.Where(row => row.IsHeading).Select(row => row.GroupCount));
+        Assert.Contains(model.FileLibraryGalleryRows, row => row.Cards.Count == 2);
+        model.ResizeFileLibraryGallery(400);
+        Assert.All(model.FileLibraryGalleryRows.Where(row => !row.IsHeading), row => Assert.Single(row.Cards));
+        Assert.Same(selected, model.SelectedFileLibraryItem);
+        Assert.True(selected.IsSelected);
+        model.FileLibrarySearchText = "同名群";
+        Assert.Equal(3, model.FileLibraryItems.Count);
+        Assert.Equal(selected.Item.Id, model.SelectedFileLibraryItem?.Item.Id);
+    }
+
     private sealed class Library : IFileLibraryService
     {
         private const long MiB = 1024 * 1024;
         public AttachmentDocumentInfo Prepared { get; } = new(new string('A', 64), "本机笔记.txt", "txt", 1, 4, false, "");
-        public FileLibrarySnapshot Snapshot { get; private set; } = new([
+        public FileLibrarySnapshot Snapshot { get; set; } = new([
             new(new string('A', 64), "本机笔记.txt", "txt", "本机导入", MiB, MiB, 1, true, true, false, ""),
             new(new string('B', 64), "课件.pdf", "pdf", "QQ 附件", 0, MiB, 2, false, true, true, "图形未全部识别")],
             MiB, 2 * MiB, 0, 64 * MiB, 4 * MiB, 17L * 1024 * MiB, 5L * 1024 * MiB, 128 * MiB, 512 * MiB);
@@ -215,6 +302,9 @@ public sealed class FileLibraryViewModelTests
         public TaskCompletionSource PreparationStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<AttachmentDocumentInfo> CompletePreparation { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int PrepareCalls { get; private set; }
+        public int PreviewCalls { get; private set; }
+        public TaskCompletionSource PreviewStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<BitmapSource?> PreviewCompletion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public long? SavedQuota { get; private set; }
         public List<string> ClearedIds { get; } = [];
         public List<string> DeletedIds { get; } = [];
@@ -228,6 +318,12 @@ public sealed class FileLibraryViewModelTests
         {
             PrepareCalls++; PreparationStarted.TrySetResult();
             return DelayPreparation ? CompletePreparation.Task : Task.FromResult(WrongPreparedIdentity ? Prepared with { Id = new string('C', 64) } : Prepared);
+        }
+        public Task<BitmapSource?> ReadThumbnailAsync(string id, CancellationToken token = default)
+        {
+            PreviewCalls++;
+            PreviewStarted.TrySetResult();
+            return PreviewCompletion.Task;
         }
         public Task<FileLibraryActionResult> ClearParsedCacheAsync(string id, CancellationToken token = default)
         {

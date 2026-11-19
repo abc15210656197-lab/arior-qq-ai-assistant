@@ -32,16 +32,21 @@ public sealed class ReasoningEffortTests
     {
         Assert.Equal("low", Assert.Single(ReasoningEffortPolicy.GetOptions(false, "synthetic-unknown")).Value);
         Assert.Throws<ArgumentException>(() => ReasoningEffortPolicy.Resolve(false, "synthetic-unknown", "high"));
-        Assert.Empty(ReasoningEffortPolicy.GetOptions(true, "synthetic-unknown"));
+        // Another API service's model gets only the service default, which sends no reasoning field.
+        var api = Assert.Single(ReasoningEffortPolicy.GetOptions(true, "synthetic-unknown"));
+        Assert.Equal(("none", "默认"), (api.Value, api.Label));
+        Assert.Equal("none", ReasoningEffortPolicy.Resolve(true, "synthetic-unknown", null));
+        Assert.Throws<ArgumentException>(() => ReasoningEffortPolicy.Resolve(true, "synthetic-unknown", "high"));
+        Assert.Empty(ReasoningEffortPolicy.GetOptions(true, "gpt-6.1-sol"));
     }
 
     [Theory]
-    [InlineData(QwenAiDefaults.ModelId)]
-    [InlineData(QwenAiDefaults.FlashModelId)]
-    public void ApprovedQwenModelsHaveTheVerifiedFourOptionsAndThinkingOffDefault(string model)
+    [InlineData(QwenAiDefaults.ModelId, "none")]
+    [InlineData(QwenAiDefaults.FlashModelId, "low")]
+    public void ApprovedQwenModelsHaveTheVerifiedFourOptionsAndTheirOwnDefaults(string model, string defaultEffort)
     {
         Assert.Equal(new[] { "none", "low", "medium", "xhigh" }, ReasoningEffortPolicy.GetOptions(true, model).Select(option => option.Value));
-        Assert.Equal("none", ReasoningEffortPolicy.Resolve(true, model, null));
+        Assert.Equal(defaultEffort, ReasoningEffortPolicy.Resolve(true, model, null));
         Assert.Throws<ArgumentException>(() => ReasoningEffortPolicy.Resolve(true, model, "high"));
         Assert.Throws<ArgumentException>(() => ReasoningEffortPolicy.Resolve(true, model, "max"));
     }
@@ -60,7 +65,7 @@ public sealed class ReasoningEffortTests
         await client.CompleteAsync(Request("gpt-6.1-sol", effort));
         using var body = JsonDocument.Parse(Assert.Single(handler.Bodies));
         Assert.Equal(effort, body.RootElement.GetProperty("reasoning_effort").GetString());
-        Assert.Equal(777, body.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        Assert.False(body.RootElement.TryGetProperty("max_completion_tokens", out _));
         Assert.False(body.RootElement.TryGetProperty("enable_thinking", out _));
     }
 

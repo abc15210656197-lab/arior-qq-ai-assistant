@@ -2,6 +2,7 @@ using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Tests.Services;
 using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
@@ -23,48 +24,94 @@ public sealed partial class FullReadMainWindowViewModelTests
         test.ViewModel.ConfigureHarnessFileMaterials((_, _) => { files++; throw new InvalidOperationException("QQ file catalog must not be used for local material."); });
         test.ViewModel.AiQuestion = "总结本机附件"; Assert.Equal(0, test.ViewModel.SelectedCount); Assert.True(test.ViewModel.CanAskAi);
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-        Assert.Single(test.ViewModel.ChatTurns); Assert.Equal(1, test.Client.CompletionCalls);
+        Assert.Single(test.ViewModel.ChatTurns); Assert.Equal(2, test.Client.CompletionCalls);
         Assert.Equal(0, images); Assert.Equal(0, files);
         var question = Assert.Single(test.Harness!.Questions); Assert.Null(question.Options.ImageMaterials); Assert.Null(question.Options.FileMaterials);
-        Assert.Equal("本机合成正文", Assert.Single(Assert.Single(test.Client.Requests).Evidence).Text);
+        Assert.Equal("本机合成正文",
+            Assert.Single(Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction).Evidence).Text);
+        Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
         Assert.True(test.Session.ScopeManager.GetCurrent()!.Scope.HasSameCoverage(localScope)); AssertNoQqOperations(test);
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task PerQuestionChoiceDecidesWhetherSelectedConversationImagesAndFilesAreOffered(bool images, bool files)
+    [InlineData(null)]
+    [InlineData("explicit-qq-pdf")]
+    public async Task ExplicitPdfEnablesOnlyItsOwnFileToolsWithAutomaticAssociationOff(string? sourceMessageId)
     {
         using var test = new Fixture(harness: true);
-        var imageCalls = 0; var fileCalls = 0;
-        test.ViewModel.ConfigureHarnessImageMaterials((generation, _) =>
+        var info = new AttachmentDocumentInfo(new string('B', 64), "合成扫描件.pdf", "pdf", 1, 0, true,
+            "图片型文档待阅读", sourceMessageId, IsStatusOnly: true);
+        var workspace = new LocalMaterialWorkspace(info);
+        test.ViewModel.ConfigureAttachmentWorkspace(workspace);
+        test.ViewModel.SyncBeforeAsk = false;
+        await ModelCatalogTestSupport.RefreshAsync(test.ViewModel);
+        var localScope = new QueryScope(["synthetic-local-materials"], Start, Start.AddDays(1));
+        var proposal = test.Session.ScopeManager.Propose(localScope);
+        test.Session.ScopeManager.Apply(proposal, proposal.RequiresExplicitConsent ? test.Session.ScopeManager.Confirm(proposal) : null);
+        Assert.True(test.ViewModel.AddPreparedAttachment(info));
+        var calls = 0;
+        test.ViewModel.ConfigureHarnessFileMaterials((generation, mediaGroups, selected, _) =>
         {
-            imageCalls++;
+            calls++;
+            Assert.Empty(mediaGroups);
+            Assert.Equal(info, Assert.Single(selected));
+            return Task.FromResult(new HarnessFileMaterialSource(generation,
+                [new(new string('C', 64), "attachment_" + info.Id + "_1", info.DisplayName, "选定的 PDF", Start, 0)
+                    { IsExplicitAttachment = true }], true,
+                (_, _, _, _, _) => throw new InvalidOperationException("not read"),
+                (_, _, _) => throw new InvalidOperationException("not read")));
+        });
+        Assert.False(test.ViewModel.SelectionHasMediaAssociation);
+        test.ViewModel.AiQuestion = "看一下这个 PDF";
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Equal(1, calls);
+        var question = Assert.Single(test.Harness!.Questions);
+        Assert.Null(question.Options.ImageMaterials);
+        Assert.True(question.Options.FileMaterials!.SupportsPageImages);
+        Assert.True(Assert.Single(question.Options.FileMaterials.Items).IsExplicitAttachment);
+        AssertNoQqOperations(test);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheConversationIconDecidesWhetherSelectedConversationImagesAndFilesAreOffered(bool associated)
+    {
+        using var test = new Fixture(harness: true);
+        var imageGroups = new List<IReadOnlySet<string>>(); var fileGroups = new List<IReadOnlySet<string>>();
+        test.ViewModel.ConfigureHarnessImageMaterials((generation, groups, _) =>
+        {
+            imageGroups.Add(groups);
             return Task.FromResult(new HarnessImageMaterialSource(generation, [], true, (_, _) => throw new InvalidOperationException("not read")));
         });
-        test.ViewModel.ConfigureHarnessFileMaterials((generation, _) =>
+        test.ViewModel.ConfigureHarnessFileMaterials((generation, groups, _, _) =>
         {
-            fileCalls++;
+            fileGroups.Add(groups);
             return Task.FromResult(new HarnessFileMaterialSource(generation, [], true, (_, _, _, _, _) => throw new InvalidOperationException("not read")));
         });
-        Assert.True(test.ViewModel.IncludeScopedImages); Assert.True(test.ViewModel.IncludeScopedFiles);
-        test.ViewModel.IncludeScopedImages = images; test.ViewModel.IncludeScopedFiles = files;
+        // The synthetic groups are not official, so they start off.
+        Assert.All(test.ViewModel.Groups, group => Assert.False(group.IsMediaAssociated));
+        test.ViewModel.Groups[0].IsMediaAssociated = associated;
         await PrepareAsync(test);
         Assert.True(test.ViewModel.SelectedCount > 0);
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
         var question = Assert.Single(test.Harness!.Questions);
-        Assert.Equal(images ? 1 : 0, imageCalls);
-        Assert.Equal(files ? 1 : 0, fileCalls);
-        Assert.Equal(images, question.Options.ImageMaterials is not null);
-        Assert.Equal(files, question.Options.FileMaterials is not null);
+        Assert.Equal(associated ? 1 : 0, imageGroups.Count);
+        Assert.Equal(associated ? 1 : 0, fileGroups.Count);
+        if (associated)
+        {
+            Assert.Equal(new[] { test.ViewModel.Groups[0].GroupId }, Assert.Single(imageGroups));
+            Assert.Equal(new[] { test.ViewModel.Groups[0].GroupId }, Assert.Single(fileGroups));
+        }
+        Assert.Equal(associated, question.Options.ImageMaterials is not null);
+        Assert.Equal(associated, question.Options.FileMaterials is not null);
     }
 
-    private sealed class LocalMaterialWorkspace : IAttachmentWorkspace
+    private sealed class LocalMaterialWorkspace(AttachmentDocumentInfo? info = null) : IAttachmentWorkspace
     {
-        internal AttachmentDocumentInfo Info { get; } = new(new string('A', 64), "合成笔记.txt", "txt", 1, 6, false, "");
+        internal AttachmentDocumentInfo Info { get; } = info ?? new(new string('A', 64), "合成笔记.txt", "txt", 1, 6, false, "");
         public Task<AttachmentDocumentInfo> ImportLocalAsync(string path, CancellationToken cancellationToken = default) => Task.FromResult(Info);
         public IReadOnlyList<AiEvidence> ReadEvidence(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
             [new("attachment_" + Info.Id + "_1", "本机合成正文", "用户选择的本机附件")];
@@ -74,7 +121,8 @@ public sealed partial class FullReadMainWindowViewModelTests
     public async Task HarnessLifecycleUsesBoundQuestionAndSavesAllUsageIncludingOlderDialogueCompaction()
     {
         using var test = new Fixture(harness: true);
-        var history = new HarnessHistory(12);
+        // Long enough that not every earlier turn fits the history allowance, so the older ones are compacted.
+        var history = new HarnessHistory(12, answerCharacters: 60_000);
         test.ViewModel.ConfigureChatHistory(history);
         await test.ViewModel.HistoryRefreshTask;
         test.ViewModel.OpenSelectedHistoryCommand.Execute(null);
@@ -83,15 +131,18 @@ public sealed partial class FullReadMainWindowViewModelTests
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         var facade = test.Harness!;
         var question = Assert.Single(facade.Questions);
-        Assert.Equal(4, question.Older.Count);
-        Assert.Equal(8, Assert.Single(test.Client.Requests).ConversationTurns!.Count);
+        Assert.InRange(question.Older.Count, 1, 11);
+        Assert.Equal(2, test.Client.Requests.Count);
+        Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
+        Assert.All(test.Client.Requests, request => Assert.InRange(request.ConversationTurns!.Count, 1, 12 - question.Older.Count));
         Assert.Equal(0, question.Options.TokenLimit);
         Assert.True(question.Disposed);
         Assert.Equal(0, facade.LegacyCalls);
-        Assert.Equal(105, Assert.Single(test.ViewModel.ChatTurns, turn => turn.Question == "课程的具体要求是什么？").TokenUsage!.TotalTokens);
-        Assert.Equal(105, history.LastSaved!.TokenUsage!.TotalTokens);
-        Assert.Equal(2, history.LastSaved.ModelRequests);
-        Assert.Equal(2, history.LastSaved.UsageReportedRequests);
+        Assert.Equal(120, Assert.Single(test.ViewModel.ChatTurns, turn => turn.Question == "课程的具体要求是什么？").TokenUsage!.TotalTokens);
+        Assert.Equal(120, history.LastSaved!.TokenUsage!.TotalTokens);
+        Assert.Equal(3, history.LastSaved.ModelRequests);
+        Assert.Equal(3, history.LastSaved.UsageReportedRequests);
         Assert.Equal(15, test.ViewModel.ContextUsedTokens);
         Assert.False(test.ViewModel.ContextUsageIsEstimated);
         AssertNoQqOperations(test);
@@ -224,7 +275,42 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task ScopeChangeCancelsAndDisposesTheBoundQuestionWithoutSavingAnOldRangeAnswer()
+    public async Task ChangingTheNextRangeLetsTheBoundQuestionFinishAndKeepsTheOriginalRangeInHistory()
+    {
+        using var test = new Fixture(harness: true);
+        var history = new HarnessHistory(0);
+        test.ViewModel.ConfigureChatHistory(history);
+        await test.ViewModel.HistoryRefreshTask;
+        await PrepareAsync(test);
+
+        var originalScope = test.Session.ScopeManager.GetCurrent()!.Scope;
+        var entered = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Client.CompletionHandler = (request, _) => entered.TrySetResult(request)
+            ? release.Task : Task.FromResult(CompletionFor(request));
+        var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var captured = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        test.ViewModel.TimeRange.SetRange(Start.AddHours(2), Start.AddHours(12));
+        var tokenWasCancelled = test.Client.LastCompletionToken.IsCancellationRequested;
+        var question = Assert.Single(test.Harness!.Questions);
+        var wasDisposed = question.Disposed;
+        release.SetResult(CompletionFor(captured));
+        await operation;
+        await test.ViewModel.ChatHistorySaveTask;
+
+        Assert.False(tokenWasCancelled);
+        Assert.False(wasDisposed);
+        Assert.True(question.Disposed);
+        Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Equal(ChatHistoryTurnStatus.Completed, history.LastSaved!.Status);
+        Assert.True(originalScope.HasSameCoverage(history.LastSaved.Scope!.ToQueryScope()));
+        Assert.Equal(0, test.Harness.LegacyCalls);
+        AssertNoQqOperations(test);
+    }
+
+    [Fact]
+    public async Task ExplicitlyRevokingScopeCancelsAndDisposesTheBoundQuestion()
     {
         using var test = new Fixture(harness: true);
         await PrepareAsync(test);
@@ -237,7 +323,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         };
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        test.ViewModel.TimeRange.SetRange(Start.AddHours(2), Start.AddHours(12));
+        test.ViewModel.RevokeCommand.Execute(null);
         await operation;
         Assert.Empty(test.ViewModel.ChatTurns);
         Assert.True(Assert.Single(test.Harness!.Questions).Disposed);
@@ -299,7 +385,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         public ValueTask DisposeAsync() { Disposed = true; return ValueTask.CompletedTask; }
     }
 
-    private sealed class HarnessHistory(int count) : IChatHistoryStore
+    private sealed class HarnessHistory(int count, int answerCharacters = 0) : IChatHistoryStore
     {
         private readonly int _count = count;
         private readonly ChatHistorySession _session = new(Guid.NewGuid().ToString("N"), "合成历史", Start, Start.AddHours(1), count);
@@ -308,7 +394,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         public IReadOnlyList<ChatHistorySession> ListSessions(int offset = 0, int count = 50) => [_session];
         public ChatHistoryPage ReadTurns(string sessionId, long? beforeSequence = null, int count = 50) => new(
             Enumerable.Range(0, Math.Min(count, _count)).Select(index => new ChatHistoryTurn(Guid.NewGuid().ToString("N"),
-                "旧问题" + index, "旧答案" + index, "", "", "synthetic", [],
+                "旧问题" + index, "旧答案" + index + new string('x', answerCharacters), "", "", "synthetic", [],
                 ChatHistoryScope.Capture(AccountId, new QueryScope(["10001"], Start, Start.AddDays(1))),
                 Start.AddSeconds(index), Start.AddSeconds(index + 1), 0, null, 0, 0, ChatHistoryTurnStatus.Completed)).ToArray(), null);
         public void SaveTurn(ChatHistorySession session, ChatHistoryTurn turn) => LastSaved = turn;

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using QqAiAssistant.App.Services.Harness;
@@ -12,11 +13,14 @@ internal sealed record AttachmentPdfPageVisual(HarnessImageAsset Image, int Page
 /// <summary>Renders one already-authorized PDF page in memory. It opens no paths, links, or external programs.</summary>
 internal static class AttachmentPdfPageReader
 {
-    internal const int MaximumInputBytes = 100 * 1024 * 1024;
     internal const int MaximumPages = 10_000;
     private const ulong MaximumRenderedBytes = 20 * 1024 * 1024;
 
     internal static Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, byte[] original,
+        int page, CancellationToken token, string? sourceMessageId = null) =>
+        PrepareAsync(info, new MemoryStream(original, writable: false), page, token, sourceMessageId);
+
+    internal static Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, Stream original,
         int page, CancellationToken token, string? sourceMessageId = null)
     {
         ArgumentNullException.ThrowIfNull(info);
@@ -24,8 +28,8 @@ internal static class AttachmentPdfPageReader
         token.ThrowIfCancellationRequested();
         if (info.Id.Length != 64 || !info.Id.All(char.IsAsciiHexDigit) || info.Format != "pdf")
             throw new AttachmentReadException("pdf_format_unsupported", "仅支持把已解析的 PDF 页面生成为视觉输入。");
-        if (original.Length is < 1 or > MaximumInputBytes)
-            throw new AttachmentReadException("file_size", "PDF 原件须大于 0 且不超过 100 MiB。");
+        if (original.Length < 1)
+            throw new AttachmentReadException("file_empty", "这个 PDF 是空的。");
         if (page is < 1 or > MaximumPages)
             throw new AttachmentReadException("invalid_file_page", "PDF 页码范围无效。");
         var source = sourceMessageId ?? "attachment_" + info.Id + "_" + page.ToString(CultureInfo.InvariantCulture);
@@ -40,13 +44,7 @@ internal static class AttachmentPdfPageReader
             try
             {
                 cancellation.ThrowIfCancellationRequested();
-                using var input = new InMemoryRandomAccessStream();
-                using (var writer = new DataWriter(input.GetOutputStreamAt(0)))
-                {
-                    writer.WriteBytes(original);
-                    await writer.StoreAsync().AsTask(cancellation).ConfigureAwait(false);
-                    using var detached = writer.DetachStream();
-                }
+                using var input = new AttachmentReadStream(original).AsRandomAccessStream();
                 input.Seek(0);
                 var document = await PdfDocument.LoadFromStreamAsync(input).AsTask(cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();

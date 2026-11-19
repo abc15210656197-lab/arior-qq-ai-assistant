@@ -1,9 +1,11 @@
+using System.IO.Compression;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 
@@ -12,6 +14,144 @@ namespace QqAiAssistant.App.Tests.Presentation;
 [Collection(WpfLayoutCollection.Name)]
 public sealed class StartupWindowLayoutTests
 {
+    [Theory]
+    [InlineData(1920, 1040)]
+    [InlineData(1040, 1920)]
+    [InlineData(800, 480)]
+    public void The_pounce_covers_the_window_viewport_at_its_peak(double width, double height)
+    {
+        var side = Math.Min(535, Math.Min(width, height));
+        var scaledSide = side * StartupWindow.PounceCoverScale(new Size(width, height));
+        Assert.True(scaledSide >= width && scaledSide >= height);
+    }
+
+    [Fact]
+    public void Creating_the_native_startup_window_keeps_windowed_bounds_and_its_opaque_background() => InSta(() =>
+    {
+        var window = new StartupWindow();
+        try
+        {
+            var configuredSize = new Size(window.Width, window.Height);
+            var handle = new WindowInteropHelper(window).EnsureHandle();
+            Assert.NotEqual(IntPtr.Zero, handle);
+            Assert.Equal(WindowState.Normal, window.WindowState);
+            Assert.Equal(configuredSize, new Size(window.Width, window.Height));
+            var target = HwndSource.FromHwnd(handle)?.CompositionTarget;
+            Assert.NotNull(target);
+            Assert.Equal(((SolidColorBrush)window.Background).Color, target.BackgroundColor);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public void The_landmark_starts_after_the_terminal_pounce_and_finishes_drawing_before_handoff() => InSta(() =>
+    {
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            // Reduced motion has its own contract: hand off at once, with no pounce or landmark playing.
+            var still = new StartupWindow();
+            try
+            {
+                var stillRoot = Assert.IsType<Grid>(still.Content);
+                Layout(stillRoot, 1280, 760);
+                var immediate = still.WaitForEntranceAsync(CancellationToken.None);
+                Assert.True(immediate.IsCompletedSuccessfully);
+                Assert.Null(Assert.IsType<Image>(Find(stillRoot, "StartupPounce")).Source);
+                Assert.NotEqual(Visibility.Visible, Assert.IsType<StartupLandmarkView>(Find(stillRoot, "StartupLandmarks")).Visibility);
+                Assert.Null(still.AnimationFailure);
+            }
+            finally { still.Close(); }
+            return;
+        }
+
+        using var renderHost = new HwndSource(new HwndSourceParameters("Startup ordering test")
+        {
+            Width = 1, Height = 1, WindowStyle = unchecked((int)0x80000000)
+        }) { RootVisual = new Border() };
+        var window = new StartupWindow();
+        var root = Assert.IsType<Grid>(window.Content);
+        Layout(root, 1280, 760);
+        var pounce = Assert.IsType<Image>(Find(root, "StartupPounce"));
+        var landmark = Assert.IsType<StartupLandmarkView>(Find(root, "StartupLandmarks"));
+        var terminal = BrandMotionPlayer.LoadEntranceAsync().GetAwaiter().GetResult()[^1];
+        var landmarkRendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var terminalRendered = false;
+        var earlyLandmark = false;
+        var handoffBeforeFirstLandmarkRender = false;
+        Task? handoff = null;
+        void ObserveRender(object? sender, EventArgs args)
+        {
+            if (landmark.Visibility == Visibility.Visible && landmark.Frame is not null)
+            {
+                earlyLandmark |= !terminalRendered || pounce.Source is not null;
+                if (!landmarkRendered.Task.IsCompleted)
+                    handoffBeforeFirstLandmarkRender = handoff?.IsCompleted == true;
+                landmarkRendered.TrySetResult();
+            }
+            terminalRendered |= ReferenceEquals(pounce.Source, terminal);
+        }
+
+        CompositionTarget.Rendering += ObserveRender;
+        try
+        {
+            handoff = window.WaitForEntranceAsync(CancellationToken.None);
+            DrainUntil(Task.WhenAll(handoff, landmarkRendered.Task), timeoutSeconds: 12);
+            handoff.GetAwaiter().GetResult();
+            Assert.True(terminalRendered);
+            Assert.False(earlyLandmark);
+            Assert.False(handoffBeforeFirstLandmarkRender);
+            Assert.Null(window.AnimationFailure);
+            var rendered = Assert.IsType<WriteableBitmap>(landmark.Frame);
+            var frameBytes = new byte[rendered.PixelWidth * rendered.PixelHeight];
+            rendered.CopyPixels(frameBytes, rendered.PixelWidth, 0);
+            using var resource = typeof(StartupLandmarkLoop).Assembly.GetManifestResourceStream("landmarks.StartupLoop.zip")!;
+            using var archive = new ZipArchive(resource, ZipArchiveMode.Read);
+            using var completedBuilding = archive.GetEntry("942.raw")!.Open();
+            var expected = new byte[frameBytes.Length];
+            completedBuilding.ReadExactly(expected);
+            Assert.True(expected.AsSpan().SequenceEqual(frameBytes), "Handoff cut the first landmark short of its authored hold frame.");
+        }
+        finally
+        {
+            CompositionTarget.Rendering -= ObserveRender;
+            window.Close();
+        }
+    });
+
+    [Theory]
+    [InlineData(858, 617.76)]
+    [InlineData(1280, 760)]
+    public void Landmark_canvas_reaches_both_edges_at_the_original_building_scale(int width, double stageWidth) =>
+        InSta(() =>
+        {
+            const int height = 400;
+            const int frameWidth = 128;
+            const int frameHeight = 42;
+            var pixels = new byte[frameWidth * frameHeight * 4];
+            for (var y = 18; y < 24; y++)
+            {
+                for (var x = 0; x < frameWidth; x++)
+                {
+                    if (x is >= 4 and < frameWidth - 4) continue;
+                    var offset = (y * frameWidth + x) * 4;
+                    pixels[offset + 2] = pixels[offset + 3] = 255;
+                }
+            }
+            var view = new StartupLandmarkView
+            {
+                Frame = BitmapSource.Create(frameWidth, frameHeight, 96, 96, PixelFormats.Bgra32, null,
+                    pixels, frameWidth * 4)
+            };
+            Layout(view, width, height);
+            var output = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            output.Render(view);
+            Assert.Equal(stageWidth, StartupLandmarkView.StageWidth(view.RenderSize), precision: 2);
+            var scanline = new byte[width * 4];
+            output.CopyPixels(new Int32Rect(0, height / 2, width, 1), scanline, width * 4, 0);
+            Assert.Equal(255, scanline[3]);
+            Assert.Equal(255, scanline[^1]);
+        });
+
     [Theory]
     [InlineData(980, 600)]
     [InlineData(1280, 780)]
@@ -28,8 +168,8 @@ public sealed class StartupWindowLayoutTests
             var skip = Find(root, "StartupSkip");
             var originalAnimation = BoundsIn(animation, root);
             var originalSkip = BoundsIn(skip, root);
-            var emblem = Find(root, "StartupEmblem");
-            emblem.Visibility = Visibility.Collapsed;
+            var logo = Find(root, "StartupLogo");
+            logo.Visibility = Visibility.Collapsed;
             Layout(root, width, height);
             Assert.Equal(originalAnimation, BoundsIn(animation, root));
             Assert.Equal(originalSkip, BoundsIn(skip, root));
@@ -43,6 +183,7 @@ public sealed class StartupWindowLayoutTests
                 Assert.Equal(originalAnimation, BoundsIn(animation, root));
                 Assert.Equal(originalSkip, BoundsIn(skip, root));
                 var footer = Find(root, "StartupFooter");
+                Assert.Equal(1, footer.Opacity);
                 Assert.True(BoundsIn(footer, root).Top >= originalAnimation.Bottom);
                 Assert.True(originalSkip.Bottom <= height);
                 var scroll = Assert.IsType<ScrollViewer>(Find(root, "StartupPromptScroll"));
@@ -74,25 +215,44 @@ public sealed class StartupWindowLayoutTests
     });
 
     [Fact]
-    public void First_frame_has_the_bundled_emblem_and_no_animation_loading_placeholder() => InSta(() =>
+    public void First_frame_aligns_the_loading_logo_with_the_opening_axis() => InSta(() =>
     {
         var window = new StartupWindow();
         try
         {
             var root = Assert.IsType<Grid>(window.Content);
             Layout(root, 980, 600);
-            var emblem = Assert.IsType<Rectangle>(Find(root, "StartupEmblem"));
-            Assert.Equal(Visibility.Visible, emblem.Visibility);
-            Assert.Equal("南京大学校徽", AutomationProperties.GetName(emblem));
-            Assert.IsType<ImageBrush>(emblem.OpacityMask);
-            Assert.False(emblem.IsHitTestVisible);
-            var surface = Assert.IsType<Grid>(Find(root, "StartupAnimation"));
-            var bounds = BoundsIn(emblem, surface);
-            Assert.InRange(Math.Abs(bounds.Left + bounds.Width / 2 - surface.ActualWidth / 2), 0, 0.1);
-            Assert.InRange(Math.Abs(bounds.Top + bounds.Height / 2 - surface.ActualHeight / 2), 0, 0.1);
+            var logo = Assert.IsType<Image>(Find(root, "StartupLogo"));
+            Assert.Equal(Visibility.Visible, logo.Visibility);
+            Assert.Equal("Arior", AutomationProperties.GetName(logo));
+            Assert.Equal(192, Assert.IsAssignableFrom<BitmapSource>(logo.Source).PixelWidth);
+            Assert.Equal(170, logo.MaxWidth);
+            Assert.False(logo.IsHitTestVisible);
+            var bounds = BoundsIn(logo, root);
+            Assert.InRange(Math.Abs(bounds.Left + bounds.Width * StartupWindow.LoadingFocus.X - root.ActualWidth / 2), 0, 0.1);
+            Assert.InRange(Math.Abs(bounds.Top + bounds.Height * StartupWindow.LoadingFocus.Y - root.ActualHeight / 2), 0, 0.1);
+            var footer = Find(root, "StartupFooter");
+            Assert.Equal(0, footer.Opacity);
+            Assert.False(footer.IsHitTestVisible);
             Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text =>
                 text.Text.Contains("载入地标动画", StringComparison.Ordinal) ||
                 text.Text.Contains("加载动画中", StringComparison.Ordinal));
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public void The_waiting_wordmark_uses_the_larger_vector_brand() => InSta(() =>
+    {
+        var window = new StartupWindow();
+        try
+        {
+            var root = Assert.IsType<Grid>(window.Content);
+            var brand = Assert.IsType<StackPanel>(Find(root, "StartupWaitingBrand"));
+            var mark = Assert.IsType<Image>(brand.Children[0]);
+            Assert.IsType<DrawingImage>(mark.Source);
+            Assert.Equal(50, mark.Height);
+            Assert.Equal(37, Assert.IsType<TextBlock>(brand.Children[1]).FontSize);
         }
         finally { window.Close(); }
     });
@@ -117,11 +277,11 @@ public sealed class StartupWindowLayoutTests
         element.UpdateLayout();
     }
 
-    private static void DrainUntil(Task task)
+    private static void DrainUntil(Task task, int timeoutSeconds = 5)
     {
         var frame = new DispatcherFrame();
         var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
         timer.Tick += (_, _) => { if (task.IsCompleted || DateTime.UtcNow >= deadline) frame.Continue = false; };
         timer.Start();
         try { Dispatcher.PushFrame(frame); }

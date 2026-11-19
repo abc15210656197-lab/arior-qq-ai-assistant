@@ -14,16 +14,17 @@ public sealed class ProviderModelCatalogViewModelTests
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
 
     [Fact]
-    public async Task ClosedQwenCatalogDefaultsToMaxAndKeepsAnExplicitFlashChoiceOnRefresh()
+    public async Task ApiCatalogDefaultsToTheSavedModelAndKeepsAnExplicitChoiceOnRefresh()
     {
         using var fixture = new Fixture();
         fixture.Qwen.Models = _ => Task.FromResult<IReadOnlyList<AiModel>>([new(QwenAiDefaults.FlashModelId), new(QwenAiDefaults.ModelId)]);
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
+        // The synthetic Bailian connection saved qwen3.8-max as its model.
         Assert.Equal(QwenAiDefaults.ModelId, fixture.ViewModel.SelectedAiModel);
         Assert.Equal(new[] { QwenAiDefaults.FlashModelId, QwenAiDefaults.ModelId }, fixture.ViewModel.AiModels);
-        fixture.ViewModel.SelectedAiModel = QwenAiDefaults.FlashModelId;
         Assert.Equal(new[] { "none", "low", "medium", "xhigh" }, fixture.ViewModel.AiReasoningOptions.Select(option => option.Value));
         Assert.Equal("none", fixture.ViewModel.SelectedAiReasoningOption!.Value); Assert.Equal(1_000_000, fixture.ViewModel.ContextWindowTokens);
+        fixture.ViewModel.SelectedAiModel = QwenAiDefaults.FlashModelId;
         await ModelCatalogTestSupport.RefreshAsync(fixture.ViewModel);
         Assert.Equal(QwenAiDefaults.FlashModelId, fixture.ViewModel.SelectedAiModel);
         Assert.Equal(0, fixture.Store.Reads); Assert.Equal(0, fixture.Session.SourceCalls); Assert.Equal(0, fixture.Qwen.CompletionCalls);
@@ -31,16 +32,26 @@ public sealed class ProviderModelCatalogViewModelTests
 
     [Theory]
     [InlineData("qwen3.8-flash-latest")]
-    [InlineData("unapproved-model")]
-    [InlineData("QWEN3.8-FLASH")]
-    public async Task UnapprovedQwenCatalogEntryDoesNotBecomeSelectableOrTriggerFallback(string model)
+    [InlineData("deepseek-chat")]
+    public async Task AnotherServicesModelBecomesSelectableWithOnlyTheServiceDefault(string model)
     {
         using var fixture = new Fixture();
         fixture.Qwen.Models = _ => Task.FromResult<IReadOnlyList<AiModel>>([new(QwenAiDefaults.ModelId), new(model)]);
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
-        Assert.Empty(fixture.ViewModel.AiModels); Assert.Null(fixture.ViewModel.SelectedAiModel);
-        Assert.Equal(MainWindowViewModel.QwenProvider, fixture.ViewModel.SelectedAiProvider); Assert.True(fixture.ViewModel.HasWorkspaceNotice);
+        await fixture.SelectQwenAsync();
+        Assert.Equal(new[] { QwenAiDefaults.ModelId, model }, fixture.ViewModel.AiModels);
+        fixture.ViewModel.SelectedAiModel = model;
+        Assert.Equal("none", Assert.Single(fixture.ViewModel.AiReasoningOptions).Value);
         Assert.Equal(0, fixture.Codex.ModelCalls); Assert.Equal(0, fixture.Qwen.CompletionCalls); Assert.Equal(0, fixture.Store.Reads);
+    }
+
+    [Fact]
+    public async Task ACodexModelInTheApiCatalogIsRejectedBeforeBinding()
+    {
+        using var fixture = new Fixture();
+        fixture.Qwen.Models = _ => Task.FromResult<IReadOnlyList<AiModel>>([new(QwenAiDefaults.ModelId), new("gpt-6.1-sol")]);
+        await fixture.SelectQwenAsync();
+        Assert.Empty(fixture.ViewModel.AiModels); Assert.Null(fixture.ViewModel.SelectedAiModel);
+        Assert.True(fixture.ViewModel.HasWorkspaceNotice); Assert.Equal(0, fixture.Qwen.CompletionCalls);
     }
 
     [Fact]
@@ -48,7 +59,7 @@ public sealed class ProviderModelCatalogViewModelTests
     {
         using var fixture = new Fixture();
         fixture.Qwen.Models = _ => Task.FromResult<IReadOnlyList<AiModel>>([new(QwenAiDefaults.FlashModelId), new(QwenAiDefaults.FlashModelId)]);
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         Assert.Empty(fixture.ViewModel.AiModels); Assert.Null(fixture.ViewModel.SelectedAiModel); Assert.Equal(0, fixture.Qwen.CompletionCalls);
     }
 
@@ -56,7 +67,7 @@ public sealed class ProviderModelCatalogViewModelTests
     public async Task ExplicitSwitchAutomaticallyListsModelsWithoutAnswerStateOrDataAccess()
     {
         using var fixture = new Fixture();
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         var pending = new TaskCompletionSource<IReadOnlyList<AiModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Codex.Models = _ => pending.Task;
 
@@ -66,7 +77,8 @@ public sealed class ProviderModelCatalogViewModelTests
         Assert.False(load.IsCompleted);
         Assert.Empty(fixture.ViewModel.AiModels);
         Assert.Null(fixture.ViewModel.SelectedAiModel);
-        Assert.Contains("读取模型", fixture.ViewModel.AiRuntimeStatus);
+        Assert.Contains("正在检测 Codex 连接", fixture.ViewModel.AiRuntimeStatus);
+        Assert.Equal(AiConnectionState.Checking, fixture.ViewModel.CodexConnection);
         Assert.False(fixture.ViewModel.IsAiBusy);
         Assert.True(fixture.ViewModel.CanChangeAiProvider);
         Assert.Equal(1, fixture.RuntimeCalls);
@@ -88,7 +100,7 @@ public sealed class ProviderModelCatalogViewModelTests
     public async Task LateCatalogSuccessOrFailureCannotOverwriteAnotherProvider(bool failure)
     {
         using var fixture = new Fixture();
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         var pending = new TaskCompletionSource<IReadOnlyList<AiModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Codex.Models = _ => pending.Task;
         fixture.ViewModel.SelectedAiProvider = MainWindowViewModel.CodexProvider;
@@ -115,7 +127,7 @@ public sealed class ProviderModelCatalogViewModelTests
     public async Task SupersededRuntimePreparationCannotCallAnOldProvidersClient()
     {
         using var fixture = new Fixture();
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         var runtime = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Runtime = _ => runtime.Task;
         fixture.ViewModel.SelectedAiProvider = MainWindowViewModel.CodexProvider;
@@ -135,7 +147,7 @@ public sealed class ProviderModelCatalogViewModelTests
     public async Task ManualRefreshSupersedesAutomaticLoadAndPreservesTheNewerCatalog()
     {
         using var fixture = new Fixture();
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         var pending = new TaskCompletionSource<IReadOnlyList<AiModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Codex.Models = _ => pending.Task;
         fixture.ViewModel.SelectedAiProvider = MainWindowViewModel.CodexProvider;
@@ -158,7 +170,7 @@ public sealed class ProviderModelCatalogViewModelTests
     public async Task DisposingCancelsModelLoadAndRejectsItsLateResult()
     {
         using var fixture = new Fixture();
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         var pending = new TaskCompletionSource<IReadOnlyList<AiModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Codex.Models = _ => pending.Task;
         fixture.ViewModel.SelectedAiProvider = MainWindowViewModel.CodexProvider;
@@ -179,7 +191,7 @@ public sealed class ProviderModelCatalogViewModelTests
     public async Task CurrentLoadFailureShowsRetryInformationWithoutAnAutomaticFallback()
     {
         using var fixture = new Fixture();
-        await fixture.ViewModel.InitializeDefaultQwenAsync();
+        await fixture.SelectQwenAsync();
         fixture.Codex.Models = _ => Task.FromException<IReadOnlyList<AiModel>>(new InvalidOperationException("unsafe synthetic transport detail"));
 
         fixture.ViewModel.SelectedAiProvider = MainWindowViewModel.CodexProvider;
@@ -218,6 +230,11 @@ public sealed class ProviderModelCatalogViewModelTests
         public int RuntimeCalls { get; private set; }
         public int DialogCalls { get; private set; }
         public Func<CancellationToken, Task>? Runtime { get; set; }
+        public Task SelectQwenAsync()
+        {
+            ViewModel.SelectedAiProvider = MainWindowViewModel.QwenProvider;
+            return ViewModel.AiModelCatalogTask;
+        }
         public void Dispose() => ViewModel.Dispose();
     }
 

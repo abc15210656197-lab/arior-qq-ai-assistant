@@ -77,7 +77,7 @@ public sealed class QqVisibleImageLiveDiagnosticTests(ITestOutputHelper output)
                         catch (OneBotGatewayException failure) { throw QqAttachmentFailures.Source(failure); }
                     }, item.Element,
                         () => QqImageDownload.VerifySameSource(item.Envelope.Message, item.Element, item.Envelope.Message), timeout.Token,
-                        exactReport || latestReport ? cancellation => { nativeReads++; return client.ReadMessageImageStreamAsync(item.Envelope.Message, native, item.Element.Position, cancellation); } : null);
+                        exactReport || latestReport ? async cancellation => { nativeReads++; return await client.ReadMessageImageStreamAsync(item.Envelope.Message, native, item.Element.Position, cancellation); } : null);
                     alternateStatus = (int)fallback.StatusCode;
                     alternateImageType = fallback.Content.Headers.ContentType?.MediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true;
                     output.WriteLine(JsonSerializer.Serialize(new { ExactReportedImage = exactReport,

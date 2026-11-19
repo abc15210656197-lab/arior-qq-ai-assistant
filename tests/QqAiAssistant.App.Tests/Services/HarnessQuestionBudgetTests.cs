@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 
@@ -21,14 +22,14 @@ public sealed class HarnessQuestionBudgetTests
         Assert.DoesNotContain("shell", binding.AllowedToolNames);
         Assert.Equal(1000, binding.AuthorizedImageTokenBounds[new string('A', 64)]);
         Assert.Equal(0, binding.TokenLimit);
-        Assert.Equal(8192, binding.MaximumOutputTokens);
+        Assert.Equal(AiQuestionBudgetSettings.DefaultMaximumOutputTokens, binding.MaximumOutputTokens);
     }
 
     [Theory]
     [InlineData(4999, 128)]
     [InlineData(10_000_001, 128)]
     [InlineData(25_000, 0)]
-    [InlineData(25_000, 8193)]
+    [InlineData(25_000, 65_537)]
     public void BindingRejectsUnboundedLimits(long limit, int output) =>
         Assert.Throws<ArgumentOutOfRangeException>(() => Binding(limit, output));
 

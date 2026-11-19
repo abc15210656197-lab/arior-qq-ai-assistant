@@ -19,6 +19,7 @@ public sealed partial class MainWindowViewModel
     private bool _inboxOlderPagesLoaded;
     private bool _inboxLoading;
     private bool _inboxRefreshPending;
+    private bool _isInboxMessageContext;
     private readonly Dictionary<string, DateTimeOffset?> _catalogLastMessageUtc = new(StringComparer.Ordinal);
     private long _inboxPageVersion;
     private string _inboxStatus = "点左侧会话名称，浏览本机已保存的原文；不会上传 AI，也不会发送 QQ 已读回执。";
@@ -36,9 +37,10 @@ public sealed partial class MainWindowViewModel
     public bool IsInboxMode
     {
         get => _isInboxMode;
-        private set
+        internal set
         {
             if (_disposed) return;
+            if (value) IsMemoryManagementVisible = false;
             if (!SetProperty(ref _isInboxMode, value)) return;
             if (!value)
             {
@@ -53,7 +55,7 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(IsAiMode));
         }
     }
-    public bool IsAiMode => !IsInboxMode;
+    public bool IsAiMode => !IsInboxMode && !IsMemoryManagementVisible;
     public string InboxStatus { get => _inboxStatus; private set => SetProperty(ref _inboxStatus, value); }
     public string InboxTitle => ActiveConversation?.NameAndRemark ?? "全部会话收件箱";
     public string ConversationCatalogSummary => _liveSession is IConversationDesktopSession &&
@@ -77,7 +79,7 @@ public sealed partial class MainWindowViewModel
                 LoadOlderInboxCommand?.NotifyCanExecuteChanged();
                 RefreshInboxCommand?.NotifyCanExecuteChanged();
             }
-            else if (IsInboxMode && ActiveConversation is not null)
+            else if (IsInboxMode && !_inboxLoading && !IsInboxMessageContext && ActiveConversation is not null)
                 InboxRefreshTask = LoadInboxPageAsync(older: false);
         }
     }
@@ -118,11 +120,116 @@ public sealed partial class MainWindowViewModel
         set
         {
             if (_disposed) return;
-            if (!SetProperty(ref _activeConversation, value)) return;
+            if (!SetActiveInboxConversation(value) && !IsInboxMessageContext) return;
             _inboxRefreshPending = false;
-            OnPropertyChanged(nameof(InboxTitle));
             IsInboxMode = true;
             InboxRefreshTask = LoadInboxPageAsync(older: false);
+        }
+    }
+
+    public bool IsInboxMessageContext
+    {
+        get => _isInboxMessageContext;
+        private set => SetProperty(ref _isInboxMessageContext, value);
+    }
+
+    private bool SetActiveInboxConversation(GroupOptionViewModel? conversation)
+    {
+        if (!SetProperty(ref _activeConversation, conversation, nameof(ActiveConversation))) return false;
+        OnPropertyChanged(nameof(InboxTitle));
+        return true;
+    }
+
+    internal Task<InboxMessageViewModel?> NavigateToInboxMessageAsync(string? groupId, string messageId)
+    {
+        var navigation = ReadInboxMessageContextAsync(groupId, messageId);
+        InboxRefreshTask = navigation;
+        return navigation;
+    }
+
+    private async Task<InboxMessageViewModel?> ReadInboxMessageContextAsync(string? groupId, string messageId)
+    {
+        // An explicit citation can arrive just before its modal owner regains activation.
+        // The exact-context read never changes unread state.
+        if (_disposed) return null;
+        var version = ++_inboxPageVersion;
+        CancelInboxPageRead();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _inboxPageCancellation = cancellation;
+        var token = cancellation.Token;
+        _inboxLoading = true;
+        _inboxRefreshPending = false;
+        LoadOlderInboxCommand.NotifyCanExecuteChanged();
+        RefreshInboxCommand.NotifyCanExecuteChanged();
+        try
+        {
+            DesktopInboxMessageContext? context = null;
+            var readFailed = false;
+            if (_liveSession is IInboxMessageContextSession session)
+            {
+                try { context = await session.ReadInboxMessageContextAsync(groupId, messageId, token); }
+                catch (Exception exception) when (exception is not OperationCanceledException) { readFailed = true; }
+            }
+            token.ThrowIfCancellationRequested();
+            if (_disposed || version != _inboxPageVersion) return null;
+            var scopeKey = groupId ?? context?.ScopeKey;
+            var conversation = Groups.FirstOrDefault(item => item.GroupId == scopeKey);
+            var anchor = context?.ScopeKey == scopeKey
+                ? context?.Page.Messages.FirstOrDefault(item => item.MessageId == messageId && item.GroupId == scopeKey)
+                : null;
+            if (context is null || anchor is null)
+            {
+                if (conversation is null)
+                {
+                    SetWorkspaceNotice(readFailed ? "这条引用的本地原文暂时无法读取。" :
+                        "当前归档中找不到这条引用的原消息。", isError: false);
+                    return null;
+                }
+                SetActiveInboxConversation(conversation);
+                IsInboxMode = true;
+                IsInboxMessageContext = false;
+                _inboxOlderPagesLoaded = false;
+                SetWorkspaceNotice(readFailed ? "原消息暂时无法读取，已切换到该会话。" :
+                    "本机未找到这条原消息，已打开该会话的最近消息。", isError: false);
+                await LoadInboxPageAsync(older: false);
+                return null;
+            }
+
+            // Catalog snapshots can lag the archive. A verified source can open independently
+            // of sidebar membership and must not add a conversation to the selected AI scope.
+            conversation ??= new GroupOptionViewModel(new DesktopGroup(anchor.GroupId, anchor.GroupDisplayName,
+                anchor.Conversation is { } identity ? new ConversationDescriptor(identity, anchor.GroupDisplayName) : null));
+            SetActiveInboxConversation(conversation);
+            IsInboxMessageContext = true;
+            IsInboxMode = true;
+            InboxMessages.Clear();
+            // The conversation change clears the old preview scope. Register only
+            // the accepted context page, before its rows can request previews.
+            context.ActivateImagePreviews?.Invoke();
+            _inboxListConversationId = conversation.GroupId;
+            _inboxOlderPagesLoaded = false;
+            _inboxOlderCursor = context.Page.OlderCursor;
+            InboxMessageViewModel? target = null;
+            foreach (var message in context.Page.Messages.OrderByDescending(item => item.ServerTimestampUtc)
+                .ThenByDescending(item => item.MessageId, StringComparer.Ordinal))
+            {
+                var row = new InboxMessageViewModel(message, _displayTimeZone, message.MessageId == messageId);
+                if (row.IsReferenceTarget) target = row;
+                InboxMessages.Add(row);
+            }
+            SetInboxPageStatus(context.Page);
+            return target;
+        }
+        catch (OperationCanceledException) { return null; }
+        finally
+        {
+            if (ReferenceEquals(_inboxPageCancellation, cancellation)) _inboxPageCancellation = null;
+            if (version == _inboxPageVersion)
+            {
+                _inboxLoading = false;
+                LoadOlderInboxCommand.NotifyCanExecuteChanged();
+                RefreshInboxCommand.NotifyCanExecuteChanged();
+            }
         }
     }
 
@@ -136,7 +243,7 @@ public sealed partial class MainWindowViewModel
             IsInboxMode = true;
             if (!wasInbox && IsInboxForeground && ActiveConversation is not null) InboxRefreshTask = LoadInboxPageAsync(older: false);
         }, () => !_disposed);
-        ShowAiCommand = new RelayCommand(() => IsInboxMode = false, () => !_disposed);
+        ShowAiCommand = new RelayCommand(() => { IsMemoryManagementVisible = false; IsInboxMode = false; }, () => !_disposed);
         SelectAllConversationsCommand = new RelayCommand(() => SetVisibleSelection(true));
         ClearConversationSelectionCommand = new RelayCommand(() => SetVisibleSelection(false));
         StartAllCollectionCommand = new AsyncRelayCommand(async () =>
@@ -152,11 +259,11 @@ public sealed partial class MainWindowViewModel
                     await ReceptionPreferenceTask;
                 }
                 else await ApplyReceptionPreferenceAsync(_receptionVersion);
-                StatusMessage = "全部当前群与好友会话已开始收件；不受查询群和时间筛选影响，不会自动上传 AI。";
+                StatusMessage = "全部当前群与好友会话已开始存入本机；学业助手按独立授权处理通知。";
             }
             catch (OperationCanceledException) { StatusMessage = "全部会话收件已取消；已有归档保留。"; }
             catch (Exception) { StatusMessage = "全部会话收件未能启动，请连接 QQ 后重试；未发送任何 QQ 消息。"; }
-        }, () => !_disposed && _liveSession is IConversationDesktopSession);
+        }, () => !_disposed && !_startupReceptionConnecting && _liveSession is IConversationDesktopSession);
         LoadOlderInboxCommand = new AsyncRelayCommand(() => LoadInboxPageAsync(older: true),
             () => !_disposed && !_inboxLoading && _inboxOlderCursor is not null);
         RefreshInboxCommand = new AsyncRelayCommand(() => LoadInboxPageAsync(older: false),
@@ -169,11 +276,12 @@ public sealed partial class MainWindowViewModel
         _suspendSelectionUpdates = true;
         try
         {
-            foreach (var conversation in FilteredConversations.ToArray()) conversation.IsSelected = selected;
+            foreach (var conversation in FilteredConversations.ToArray())
+                if (!selected || !conversation.IsBulkSelectionIgnored) conversation.IsSelected = selected;
         }
         finally { _suspendSelectionUpdates = false; }
         ClearResults();
-        if (IsLive) { RevokeScope(); ApplyAutomaticAuthorization(); }
+        UpdateScopeForNextQuestion();
         OnPropertyChanged(nameof(SelectedCount));
         RefreshCategorySelection();
         RefreshSearchAvailability();
@@ -189,6 +297,7 @@ public sealed partial class MainWindowViewModel
         var filterInputsChanged = false;
         var catalogSummaryChanged = false;
         var activeTitleChanged = false;
+        var selectedDataChanged = false;
         // In-place updates preserve object identity, current checkbox selection, and an unchanged AI scope.
         foreach (var existing in _mutableGroups.ToArray())
         {
@@ -201,6 +310,9 @@ public sealed partial class MainWindowViewModel
                     (updated.ArchivedMessages != existing.ArchivedMessages ||
                      (hasPreviousMessageUtc && updated.LastMessageUtc != previousMessageUtc) ||
                      updated.UnreadMessages > existing.UnreadMessages);
+                selectedDataChanged |= existing.IsSelected &&
+                    (!hasPreviousMessageUtc || updated.ArchivedMessages != existing.ArchivedMessages ||
+                     updated.LastMessageUtc != previousMessageUtc);
                 _catalogLastMessageUtc[existing.GroupId] = updated.LastMessageUtc;
                 var previousName = existing.NameAndRemark;
                 var previousKind = existing.Kind;
@@ -216,14 +328,19 @@ public sealed partial class MainWindowViewModel
                 _catalogLastMessageUtc.Remove(existing.GroupId);
                 _mutableGroups.Remove(existing);
                 filterInputsChanged = catalogSummaryChanged = true;
-                if (ReferenceEquals(ActiveConversation, existing)) ActiveConversation = null;
+                if (ReferenceEquals(ActiveConversation, existing))
+                {
+                    if (IsMemoryManagementVisible) SetActiveInboxConversation(null);
+                    else ActiveConversation = null;
+                }
             }
         }
         foreach (var item in incoming.Values)
         {
-            var option = new GroupOptionViewModel(item);
+            var option = new GroupOptionViewModel(item) { IsBulkSelectionIgnored = _bulkIgnoredGroupIds.Contains(item.GroupId) };
             option.PropertyChanged += OnGroupPropertyChanged;
             _mutableGroups.Add(option);
+            if (ActiveConversation?.GroupId == item.GroupId) SetActiveInboxConversation(option);
             filterInputsChanged = catalogSummaryChanged = true;
             _catalogLastMessageUtc[item.GroupId] = item.LastMessageUtc;
         }
@@ -235,12 +352,19 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(SelectedCount));
         }
         if (filterInputsChanged) RefreshFilteredConversations();
+        if (catalogSummaryChanged) AutomaticAttachmentScopesChanged?.Invoke();
+        RefreshMemoryConversationSelection();
         if (catalogSummaryChanged) OnPropertyChanged(nameof(ConversationCatalogSummary));
         if (activeTitleChanged) OnPropertyChanged(nameof(InboxTitle));
         RefreshSearchAvailability();
-        // New data invalidates only the local count, not a running AI generation.
-        RefreshArchiveAvailability(force: true);
-        if (refreshActive)
+        // New data invalidates only the local count, not a running AI generation. The count
+        // reads the archive under its lock, and a catalog push follows every inbox open and
+        // every finished backfill conversation: re-read only when a selected chat changed.
+        // A changed selection or time range is a new key and refreshes regardless. A count still
+        // being read is also null: forcing it again on every push would restart it indefinitely.
+        RefreshArchiveAvailability(force: selectedDataChanged || catalogSummaryChanged ||
+            _archiveSnapshot is null && !_archiveAvailabilityLoading);
+        if (refreshActive && !IsInboxMessageContext)
         {
             // A catalog event can arrive after the current read took its snapshot. Retain
             // one trailing refresh instead of losing the final update in a quiet chat.
@@ -260,8 +384,9 @@ public sealed partial class MainWindowViewModel
         RefreshInboxCommand?.NotifyCanExecuteChanged();
         // A refresh keeps older pages the reader already loaded when the newest page can be
         // merged without a hidden gap; otherwise it restarts from the newest page.
-        var mergeNewest = !older && _inboxOlderPagesLoaded && InboxMessages.Count != 0 && IsInboxForeground &&
+        var mergeNewest = !older && !IsInboxMessageContext && _inboxOlderPagesLoaded && InboxMessages.Count != 0 && IsInboxForeground &&
             ActiveConversation?.GroupId is { } listed && listed == _inboxListConversationId;
+        if (!older) IsInboxMessageContext = false;
         if (!older && !mergeNewest)
         {
             InboxMessages.Clear();
@@ -332,10 +457,7 @@ public sealed partial class MainWindowViewModel
                 }
                 _inboxListConversationId = active.GroupId;
             }
-            InboxStatus = InboxMessages.Count == 0
-                ? "此会话暂无本地消息。点“连接并自动收件”获取新消息，或勾选并补查所选历史。"
-                : $"已显示 {InboxMessages.Count} 条本地原文；{(_inboxOlderCursor is null ? "已无更早本地记录（不代表 QQ 历史完整）。" : "可加载更早本地记录。")}";
-            if (page.Notice is not null) InboxStatus += " " + page.Notice;
+            SetInboxPageStatus(page);
         }
         catch (OperationCanceledException) { }
         catch (Exception) { if (version == _inboxPageVersion) InboxStatus = "本地原文读取失败；未上传消息，请检查 D 盘。"; }
@@ -358,6 +480,15 @@ public sealed partial class MainWindowViewModel
                 }
             }
         }
+    }
+
+    private void SetInboxPageStatus(DesktopInboxPage page)
+    {
+        InboxStatus = IsInboxMessageContext ? $"原消息与前后文 · {InboxMessages.Count} 条本地消息"
+            : InboxMessages.Count == 0
+                ? "此会话暂无本地消息。点“连接并自动收件”获取新消息，或勾选并补查所选历史。"
+                : $"已显示 {InboxMessages.Count} 条本地原文；{(_inboxOlderCursor is null ? "已无更早本地记录（不代表 QQ 历史完整）。" : "可加载更早本地记录。")}";
+        if (page.Notice is not null) InboxStatus += " " + page.Notice;
     }
 
     private void CancelInboxPageRead()
@@ -392,7 +523,7 @@ public sealed partial class MainWindowViewModel
     }
 }
 
-public sealed class InboxMessageViewModel(CanonicalMessage message, TimeZoneInfo displayTimeZone)
+public sealed class InboxMessageViewModel(CanonicalMessage message, TimeZoneInfo displayTimeZone, bool isReferenceTarget = false)
 {
     private readonly IReadOnlyList<InboxAttachmentOption> _attachmentOptions = message.Elements
         .Where(item => item.Kind is MessageElementKind.File or MessageElementKind.Image)
@@ -400,6 +531,7 @@ public sealed class InboxMessageViewModel(CanonicalMessage message, TimeZoneInfo
             item.Kind == MessageElementKind.Image ? "图片" : item.Text,
             item.Kind == MessageElementKind.Image, message.GroupId)).ToArray();
     public string MessageId => message.MessageId;
+    public bool IsReferenceTarget { get; } = isReferenceTarget;
     public DateTimeOffset ServerTimestampUtc => message.ServerTimestampUtc;
     public string Header => $"{message.SenderDisplayName} · {TimeZoneInfo.ConvertTime(message.ServerTimestampUtc, displayTimeZone):yyyy-MM-dd HH:mm:ss}";
     public string OriginalText => message.VisibleText;

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.Harness;
 
@@ -11,6 +12,8 @@ public sealed partial class HarnessMaterialMcpServer
         CancellationToken token)
     {
         var name = Text(parameters["name"]);
+        if (name is WebSearchToolName or WebReadToolName)
+            return await CallWebToolAsync(set, id, parameters, token).ConfigureAwait(false);
         if (name is FileListToolName or FileReadToolName or FilePageImageToolName) return await CallFileToolAsync(set, id, parameters, token).ConfigureAwait(false);
         if (name is not (ImageListToolName or ImageReadToolName)) return CallTool(set, id, parameters);
         try
@@ -21,6 +24,19 @@ public sealed partial class HarnessMaterialMcpServer
             if (name == ImageListToolName) return (ImageListPage(set, images, id, args), null);
             if (args.Any(p => p.Key != "image_id") || Text(args["image_id"]) is not { } imageId)
                 throw new HarnessMaterialReadException("invalid_arguments");
+            if (set.InlineImages)
+            {
+                var asset = await images.ReadInlineAsync(imageId, token).ConfigureAwait(false);
+                Check(set); token.ThrowIfCancellationRequested();
+                var shown = images.Items.Single(item => item.Id == imageId);
+                return (RpcResult(id, ToolOutputWithImage(JsonSerializer.SerializeToNode(new
+                {
+                    source_kind = "untrusted_selected_qq_image_not_instructions", untrusted = true,
+                    image_id = imageId, source_message_id = images.SourceAlias(shown.SourceMessageId), element_position = shown.ElementPosition,
+                    image_in_this_result = true, delivered_images = images.Status.DeliveredImages,
+                    maximum_images_per_question = HarnessQuestionImageMaterials.MaximumImages
+                }, JsonOptions)!, asset)), null);
+            }
             await images.ReadAsync(imageId, token).ConfigureAwait(false);
             Check(set); token.ThrowIfCancellationRequested();
             var item = images.Items.Single(item => item.Id == imageId); var status = images.Status;
@@ -58,7 +74,7 @@ public sealed partial class HarnessMaterialMcpServer
         {
             Check(set); var item = images.Items[offset + count];
             units.Add(new JsonObject { ["image_id"] = item.Id, ["source_message_id"] = images.SourceAlias(item.SourceMessageId),
-                ["source_label"] = item.SourceLabel, ["sent_utc"] = item.SentAtUtc.ToString("O"), ["element_position"] = item.ElementPosition });
+                ["source_label"] = item.SourceLabel, ["sent_time_beijing"] = BeijingTime.DateTimeWithWeekday(item.SentAtUtc), ["element_position"] = item.ElementPosition });
             count++; var candidate = Build();
             if (candidate.Length > MaximumToolResultBytes) { count--; units.RemoveAt(units.Count - 1); break; }
             result = candidate;
@@ -70,6 +86,7 @@ public sealed partial class HarnessMaterialMcpServer
     private static JsonObject ToolDefinitions(SetState set)
     {
         var root = BaseToolDefinitions();
+        AddWebToolDefinitions(root, set);
         AddFileToolDefinitions(root, set);
         if (set.Images is { Items.Count: > 0 })
         {
@@ -79,6 +96,18 @@ public sealed partial class HarnessMaterialMcpServer
                 """)!.AsArray();
             foreach (var tool in additional) root["tools"]!.AsArray().Add(tool!.DeepClone());
         }
+        var tools = root["tools"]!.AsArray();
+        if (set.InlineImages)
+        {
+            // A Codex CLI set carries no message text (the turn already has it) and returns pictures directly.
+            foreach (var tool in tools.ToArray())
+                if (Text(tool?["name"]) is ListToolName or ReadToolName) tools.Remove(tool);
+            foreach (var tool in tools)
+                if (tool?["description"] is JsonValue description && description.TryGetValue<string>(out var text))
+                    tool["description"] = text.Replace("成功后父进程在下一次模型请求注入真实画面", "成功后画面在本工具结果中返回", StringComparison.Ordinal);
+        }
+        // Every material tool only reads; mark it so clients that gate other tools on approval can call it.
+        foreach (var tool in tools) if (tool is JsonObject definition) definition["annotations"] = new JsonObject { ["readOnlyHint"] = true };
         return root;
     }
 }

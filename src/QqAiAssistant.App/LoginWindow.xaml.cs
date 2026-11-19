@@ -123,6 +123,7 @@ public partial class LoginWindow : Window
         finally
         {
             _loginPending = false;
+            LoginLoading.Visibility = Visibility.Collapsed;
             if (_closed) DisposeCancellation();
         }
     }
@@ -217,6 +218,8 @@ public partial class LoginWindow : Window
     {
         var phase = _coordinator.CurrentState.Phase;
         var busy = phase is LoginAttemptPhase.Preparing or LoginAttemptPhase.Refreshing;
+        LoginLoading.Visibility = !_closed && !_finished && !_closingRequested &&
+            (busy || phase == LoginAttemptPhase.Waiting && _qrHidden) ? Visibility.Visible : Visibility.Collapsed;
         RefreshButton.Content = busy ? "正在准备…" : _qrHidden ? "重新获取二维码" : "刷新二维码";
         AutomationProperties.SetName(RefreshButton, (string)RefreshButton.Content);
         RefreshButton.IsEnabled = !_closed && !_finished && !_closingRequested &&

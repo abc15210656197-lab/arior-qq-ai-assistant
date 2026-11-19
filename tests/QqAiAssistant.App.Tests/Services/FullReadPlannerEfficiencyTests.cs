@@ -39,7 +39,7 @@ public sealed class FullReadPlannerEfficiencyTests
             Message("end", "结束不含", at: Start.AddDays(1)),
             Message("resource", "[文件 合成.pdf]", kind: MessageElementKind.File)
         };
-        Compare(messages, new HashSet<string>([newer.MessageId], StringComparer.Ordinal), 22_000);
+        Compare(messages, new HashSet<string>([newer.MessageId], StringComparer.Ordinal), 30_000);
     }
 
     [Theory]

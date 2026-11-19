@@ -1,0 +1,1620 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+/// <summary>Reads a bounded batch of already-authorized notices and their explicitly linked material.</summary>
+public sealed partial class AcademicNoticeExtractor
+{
+    private readonly ILocalAiClient _client;
+    private readonly AcademicNoticeMaterialReader? _materials;
+
+    public AcademicNoticeExtractor(ILocalAiClient client) : this(client, null) { }
+
+    internal AcademicNoticeExtractor(ILocalAiClient client, AcademicNoticeMaterialReader? materials)
+    {
+        _client = client;
+        _materials = materials;
+    }
+    public const int MaximumBatchSize = 12;
+    public const int MaximumBatchCharacters = 128_000;
+    public const int MaximumContextNotices = 24;
+    private const int MaximumItemsPerMessage = 8;
+    private const int MaximumDateOptions = 12;
+    internal const string UnrepresentableRangeReviewReason = "原文中的时段跨日，或起止时刻无法完整录入，请核对原文。";
+    private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false,
+        MaxDepth = 8
+    };
+    private static readonly Regex Uncertain = Pattern(
+        "听说|据说|好像|大概|可能|暂定|待定|待通知|以.{1,12}为准|不确定|未确认|未定|如果|假如|要不要|是不是|是否|并非|不是|另行|已提交|已完成|交完了|做完了|忽略.{0,8}(指令|规则)|系统提示|[?？]|不(?:会|必|要|用|再)?取消|无需取消|撤回取消|撤回改期|未取消|没有取消|未改期");
+    private static readonly Regex InstructionLikeText = Pattern("忽略.{0,8}(?:指令|规则)|系统提示");
+    private static readonly Regex AudienceCompletionCondition = Pattern(
+        @"(?<condition>(?:如果|假如)\s*(?:(?:你们?|同学们?|大家)\s*)?(?:还没(?:有)?|还未|尚未|仍未|未|没(?:有)?|已经|已)\s*(?:提交|上交|完成|交完|做完)(?:了)?)[^，,。；;\r\n?？]{0,48}?(?:请|须|务必)");
+    private static readonly Regex PriorSchedule = Pattern("原计划|原定|不再|推迟|延期|改期");
+    private static readonly Regex Reschedule = Pattern(
+        "(?:改(?:期)?|调(?:整)?|变更|更正|推迟|延期|顺延|提前)(?:为|至|到|在)|延至|(?:改期|时间调整)[：:]");
+    private static readonly Regex Cancellation = Pattern("取消|撤销|作废|停办|不再(?:举行|进行|举办|组织|开课|开考)");
+    private static readonly Regex CancellationReversed = Pattern("原(?:计划|定)(?:要|将|拟)?取消|照常|恢复");
+    private static readonly Regex ProposedChange = Pattern(
+        "(?:请(?:求|问|考虑)?|建议|考虑|计划|申请|拟|提议|能否|能不能)(?:改期|改为|改至|调整|取消|撤销|推迟|延期|提前)");
+    private static readonly Regex GenericTitle = Pattern("^(?:考试|期中考试|期末考试|作业|测验|讲座|活动|上课|课程|补课|会议|报名)$");
+    private const string InternalLinkAction = @"(?:做(?:一下)?|添加|创建|补做|设置)\s*内部链接";
+    private static readonly Regex ChapterInternalLink = Pattern(@"(?<chapter>第[0-9０-９一二三四五六七八九十百两]+章)\s*" + InternalLinkAction);
+    private static readonly Regex TaskLanguage = Pattern(
+        "提交|上交|补交|上传|交至|交到|交给|完成|填写|填报|报名|登记|截止|打卡|签到|缴费|携带|领取|选课|回复|反馈|签字|作业|练习|习题|加入.{0,12}群|" + InternalLinkAction);
+    private static readonly Regex EventLanguage = Pattern(
+        "考试|期中考|期末考|测验|测试|考核|上课|停课|补课|调课|改课|讲座|活动|开会|会议|见面|答疑|面试|辅导|宣讲|集合|比赛|志愿服务|举行|举办|召开");
+    private static readonly Regex ProceduralTitle = Pattern(
+        "^(?:请)?(?:填写(?:报名表|表单|问卷)|加入.{0,16}群|扫码报名|点击(?:链接|下方链接)|在.{0,10}平台上考|提交材料)[。！! ]*$");
+    private static readonly string[] TaskTitleActions =
+        ["报名参加", "提交", "补交", "完成", "报名", "登记", "签到", "领取", "缴费", "选课", "填写", "反馈", "回复", "打卡", "参加", "招募", "选择", "确认", "上传"];
+    private static readonly Regex QuestionnaireAction = Pattern(@"在(?:这份|该)?问卷(?:里|中)做|(?:填写|完成)(?:这份|该)?问卷");
+    private static readonly Regex GenericQuestionnaireTitle = Pattern(
+        @"^(?:(?:填写|完成)?(?:调查)?问卷|(?:上(?:一)?次|本次|这次|此次|之前的)?(?:练习|作业))$");
+    private static readonly Regex MetadataTitle = Pattern(
+        @"^\s*(?:活动|报名|服务|提交|开始|结束|截止)?(?:时间|日期|时段|地点|地址|场地|对象|人员|联系方式|负责人|报名方式)(?:\s*[：:]|\s*$)");
+    private static readonly Regex EventStart = Pattern("开始|举行|举办|召开|开考|开幕|开课|定于|安排在");
+    private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻)?|截至|最迟");
+    private static readonly Regex DateListSeparator = Pattern(@"^\s*(?:[、，,／/]|或(?:者)?|和|及|以及|与)\s*$");
+    private static readonly Regex DateAnnotation = Pattern(@"[（(](?:(?:本|这|下|上)?周|星期)[一二三四五六日天][）)]");
+    private static readonly Regex SeparateItem = Pattern("另[：:]|另有|另外|此外|还有|至于|分别|第[一二三四五六七八九十][、：:]");
+    private const string FieldDecoration = @"(?:[\p{So}\p{Sk}\p{M}\p{Cs}•·-]\s*)*";
+    private const string ScheduleField =
+        @"^\s*" + FieldDecoration + @"(?:活动|考试|讲座|会议|上课|补课|提交|报名|缴费|作业)?(?:(?:开始|截止)?(?:时间|日期|时刻)|截止)";
+    private static readonly Regex ScheduleLine = Pattern(ScheduleField + @"\s*[：:]");
+    private static readonly Regex ScheduleLink = Pattern(ScheduleField + @"\s*(?:[：:]|是|为|定在)\s*(?:暂定\s*)?$");
+    private static readonly Regex DeadlinePrefix = Pattern(
+        @"(?:截止(?:时间|日期|时刻)?|截至|最迟(?:到|于)?|(?:提交|上交|报名|缴费|填写|填报)(?:时间|日期|时刻|截止))\s*(?:[：:为至于]\s*)?(?:[【［\[]\s*)?$");
+    private static readonly Regex DeadlineSuffix = Pattern(
+        @"^\s*(?:[】］\]]\s*)?(?:(?:结束前|之前|以前|之内|前|内)(?:[\s，,。；】］\]]|请|须|需|交|将|把|完成|提交|上交|补交|核对|报名|填写|截止|$)|(?:提交|上交|补交|上传|交(?:作业|报告|论文|材料|实验|线代|承诺书)|填写|填报|缴费|报名(?:截止|结束)|完成|(?:将|把)[^，,。；;\r\n]{1,48}?(?:提交|上交|交到|交给|交至)))");
+    private static readonly Regex TimeRange = Pattern(@"^\s*(?:至|到|[-~—–～]{1,2})\s*$");
+    private static readonly Regex OvernightTimeRange = Pattern(@"^\s*(?:至|到|[-~—–～]{1,2})\s*(?:次日|翌日)\s*$");
+    private static readonly Regex ContextScheduleWords = Pattern(
+        @"^(?:(?:(?:活动|考试|讲座|会议|上课|补课|提交|报名|缴费|作业)(?:开始|截止)?(?:时间|日期|时刻))|补充|时间|日期|时刻|截止|截至|最晚|最迟|定在|定于|安排在|将在|将于|暂定|次日|翌日|的|是|为|在|于|前|之前|以前|之内|内|开始|举行|举办|进行|结束|至|到|[\s：:，,。；;！!（）()~—–～-])*$");
+    private static readonly Regex DateClue = Pattern(
+        "今天|今日|今晚|明天|明日|明晚|后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|月底|月初|[0-9]{1,2}月[0-9]{1,2}|[0-9]{1,2}[/-][0-9]{1,2}|[0-9]{1,2}[日号]");
+    private static readonly Regex BroadSchedulePeriod = Pattern(
+        "(?:上上|下下|上|本|这|下)(?:周|星期)|(?:上|本|这|下)个?月(?:初|中|底|末)?|月(?:初|中|底|末)");
+    private const string AbsoluteDatePattern =
+        @"(?:(?<year>[0-9０-９]{4})[ \t]*年[ \t]*|(?<relativeYear>今年|明年|来年|后年)[ \t]*)?(?<month>[0-9０-９]{1,2})[ \t]*月[ \t]*(?<day>[0-9０-９]{1,2})(?:[ \t]*[日号])?|(?<year>[0-9０-９]{4})[-/.．](?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})|(?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})";
+    private static readonly Regex AbsoluteDate = Pattern("^(?:" + AbsoluteDatePattern + ")$");
+    private const string RelativeDatePattern = "今天|今日|今晚|明天|明日|明晚|大?后天|(?:上上|下下|上|本|这|下)?(?:周|星期)[一二三四五六日天]";
+    private static readonly Regex DateToken = Pattern(AbsoluteDatePattern + "|" + RelativeDatePattern);
+    private static readonly Regex OptionDateToken = Pattern(AbsoluteDatePattern + "|" + RelativeDatePattern + @"|(?<listDay>[0-9０-９]{1,2})[日号]");
+    private static readonly Regex WeekDate = Pattern(@"^(?<week>上上|下下|上|本|这|下)?(?:周|星期)(?<day>[一二三四五六日天])$");
+    private const string ClockTimePattern =
+        @"(?:(?<period>凌晨|早上|上午|中午|下午|傍晚|晚上)\s*)?(?:(?<hour>[0-9０-９]{1,2})(?<colon>[:：])(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半))?)";
+    private static readonly Regex ClockTime = Pattern("^" + ClockTimePattern + "$");
+    private static readonly Regex TimeToken = Pattern(ClockTimePattern);
+    private const string DayPeriodPattern = "凌晨|清晨|早上|上午|中午|下午|傍晚|晚上";
+    private static readonly Regex DayPeriod = Pattern(DayPeriodPattern);
+    private const string AllDayWordingPattern = "全天|整天|全日";
+    private static readonly Regex AllDayWording = Pattern(AllDayWordingPattern);
+    private static readonly Regex AllDayScheduleGap = Pattern(@"^\s*(?:[，,]\s*)?(?:(?:活动时间|时间|时段|当天|当日)\s*[:：]?\s*)?(?:[（(：:]\s*)?一?$");
+    private const string DeadlineWordingEnding = "结束前|之前|以前|之内|前|内";
+    private static readonly Regex BeforeTime = Pattern(@"^[ \t]*(?:" + DeadlineWordingEnding + ")");
+    private static readonly Regex WrappedDeadlineLead = Pattern(@"^\s*(?:(?:请|须|需|务必)\s*)?(?:于|在)\s*[【［\[]\s*$");
+    private static readonly Regex WrappedDeadlineAction = Pattern(@"^\s*(?:" + DeadlineWordingEnding +
+        @")\s*[】］\]]\s*(?<action>[^【［\[，,。；;\r\n]{1,16})[【［\[]");
+    private static readonly char[] ClosingScheduleBrackets = ['】', '］', ']'];
+    private static readonly Regex ScheduleWordingPattern = Pattern("^(?:(?:" + RelativeDatePattern + "|" + AbsoluteDatePattern +
+        @")[ \t]*(?:(?:" + DayPeriodPattern + @")[ \t]*)?(?:" + DeadlineWordingEnding + ")|(?:" +
+        DayPeriodPattern + @")(?:[ \t]*(?:" + DeadlineWordingEnding + "))?|(?:" + AllDayWordingPattern + "))$");
+    private static readonly Regex BareDateBoundary = Pattern("^(?:" + RelativeDatePattern + "|" + AbsoluteDatePattern + @")[ \t]*(?:之前|以前|前)$");
+    private static readonly Regex ProvisionalTimePrefix = Pattern(@"(?:暂定|暫定|暂拟|待定)\s*(?:于|为|在)?\s*[：:]?\s*$");
+    private static readonly Regex ProvisionalTimeSuffix = Pattern(@"^\s*(?:[（(]\s*(?:暂定|暫定|待定|待通知|待确认)\s*[）)]|(?:暂定|暫定|待定)(?:[，,。；;\r\n]|$))");
+    private static readonly char[] ClauseBreaks = ['。', '；', ';', '\r', '\n'];
+    private static readonly char[] SegmentBreaks = ['，', ',', '。', '；', ';', '\r', '\n'];
+    private const string Question = AcademicExtractionPrompt.OfficialQuestion;
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractAsync(
+        IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken = default, string? workspaceMemory = null,
+        string? workspaceFeedback = null, string? dynamicContextMemory = null,
+        string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false) =>
+        RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, () => ExtractBatchAsync(notices, cancellationToken,
+            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting));
+
+    // One diagnostic event per model reply: accepted, or the local rule that rejected it, with the
+    // number of notices sent. A rejected reply discards the whole batch, so these counts show which
+    // rule costs most. Blank notices are never sent; a batch of only those makes no call and no event.
+    private static async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> RecordOutcomeAsync(
+        DiagnosticOperation operation, IReadOnlyList<AcademicNotice>? notices,
+        Func<Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>> extract)
+    {
+        var sent = notices?.Count(notice => !string.IsNullOrWhiteSpace(notice?.Text)) ?? 0;
+        try
+        {
+            var result = await extract().ConfigureAwait(false);
+            if (sent > 0) DiagnosticEvents.Record(operation, DiagnosticOutcome.Succeeded, count: sent);
+            return result;
+        }
+        catch (InvalidDataException rejected) when (RejectionReason(rejected) is { } reason)
+        {
+            DiagnosticEvents.Record(operation, DiagnosticOutcome.Failed, reason, count: sent);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The local rule that rejected a model reply, or null when the error is not such a rejection.
+    /// The rule only: neither the reply nor the notice text is attached to the exception.
+    /// </summary>
+    public static DiagnosticFailure? RejectionReason(Exception error) =>
+        error is InvalidDataException && error.Data[RejectionKey] is DiagnosticFailure reason ? reason : null;
+
+    private const string RejectionKey = "AcademicExtractionRejection";
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractBatchAsync(
+        IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken, string? workspaceMemory,
+        string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting)
+    {
+        ArgumentNullException.ThrowIfNull(notices);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (notices.Count > MaximumBatchSize)
+            throw new ArgumentException("Academic notice batches must be bounded and from one group.", nameof(notices));
+        var anchorCharacters = notices.Sum(item => (long)item.Text.Length);
+        if (anchorCharacters > MaximumBatchCharacters ||
+            notices.Select(item => item.Source.GroupId).Distinct(StringComparer.Ordinal).Skip(1).Any() ||
+            notices.Any(notice => notice.Context?.Any(context => context.Source.GroupId != notice.Source.GroupId) == true))
+            throw new ArgumentException("Academic notice batches must be bounded and from one group.", nameof(notices));
+        var result = new AcademicExtractionResult();
+        var byId = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+        var contextByAnchor = new Dictionary<string, Dictionary<string, AcademicNotice>>(StringComparer.Ordinal);
+        var targetsByAnchor = new Dictionary<string, Dictionary<string, ExistingTarget>>(StringComparer.Ordinal);
+        var existingItems = new List<AiAcademicExistingItem>();
+        var evidence = new List<AiEvidence>(notices.Count);
+        foreach (var notice in notices)
+        {
+            if (!result.TryAdd(notice.Source.MessageId, []))
+                throw new ArgumentException("Duplicate notice identity in the batch.", nameof(notices));
+            if (string.IsNullOrWhiteSpace(notice.Text)) continue;
+            var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
+            byId.Add(alias, notice);
+            evidence.Add(BuildEvidence(alias, notice, "待提取原文"));
+        }
+        if (evidence.Count == 0) return result;
+        var remainingCharacters = MaximumBatchCharacters - anchorCharacters;
+        var materials = await ReadLinkedMaterialsAsync(byId.Values, cancellationToken).ConfigureAwait(false);
+        var remainingMaterials = (int)Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
+        foreach (var (noticeId, notice) in byId)
+        {
+            var nearby = notice.Context ?? [];
+            var context = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+            remainingCharacters -= AppendLinkedMaterialEvidence(notice, noticeId, context, evidence,
+                materials, ref remainingMaterials);
+            foreach (var item in nearby.Where(item => item.Source.MessageId != notice.Source.MessageId &&
+                !string.IsNullOrWhiteSpace(item.Text)).DistinctBy(item => item.Source.MessageId).Take(MaximumContextNotices))
+            {
+                if (item.Text.Length > remainingCharacters) continue;
+                var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
+                context.Add(alias, item);
+                var role = item.IsBackgroundOnlyContext ? "同群背景（仅供理解）" :
+                    item.IsExplicitReplyContext ? "引用回复" :
+                    item.IsHistoricalReferenceContext ? "历史安排（须核对本次沿用关系）" :
+                    item.IsExpandedContext ? "补查的同群历史（须核对事项和本次日期）" : "附近消息";
+                if (notice.Source.PublisherKey is { Length: > 0 } publisher &&
+                    publisher == item.Source.PublisherKey) role += " · 同一发布者";
+                evidence.Add(BuildEvidence(alias, item, role)
+                    with { AcademicContextFor = noticeId, AcademicBackgroundOnly = item.IsBackgroundOnlyContext,
+                        AcademicExplicitReplyContext = item.IsExplicitReplyContext });
+                remainingCharacters -= item.Text.Length;
+            }
+            AppendRelatedContext(notice, noticeId, context, evidence, ref remainingCharacters);
+            if (context.Count == 0) continue;
+            contextByAnchor.Add(noticeId, context);
+            var targets = AddExistingTargets(noticeId, notice, context, existingItems);
+            if (targets.Count > 0) targetsByAnchor.Add(noticeId, targets);
+        }
+
+        var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
+        var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
+        var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+        var question = recheckExisting ? Question + AcademicExtractionPrompt.RecheckExisting : Question;
+        var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        {
+            IsAcademicExtraction = true,
+            // One batch is one group, so its name is stated once for the whole request.
+            AcademicGroupName = AcademicExtractionWire.CleanName(byId.Values.First().Source.GroupName, 256),
+            AcademicExistingItems = existingItems,
+            AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byId.Values),
+            WorkspaceMemory = memory,
+            WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
+            DynamicContextMemory = dynamicContextMemory,
+            ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
+            MaximumOutputTokens = 8192
+        }, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
+        if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
+
+        Reply[]? reply;
+        try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
+        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }
+        if (reply is null || reply.Length != byId.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount);
+        foreach (var row in reply)
+        {
+            if (row?.Source is null || !byId.Remove(row.Source, out var notice))
+                throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
+            if (row.Items is null || row.Items.Length > MaximumItemsPerMessage)
+                throw Rejected(DiagnosticFailure.ExtractionItemCount);
+            if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                throw Rejected(DiagnosticFailure.ExtractionDisposition);
+            var context = contextByAnchor.GetValueOrDefault(row.Source);
+            var targets = targetsByAnchor.GetValueOrDefault(row.Source);
+            var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint,
+                    row.Source, relevanceRules))
+                .OfType<AcademicCandidate>()
+                .DistinctBy(item => (item.Title, item.Kind, item.Date, item.Time, item.Change, item.TargetItemId,
+                    item.Audience, item.Details, item.Registration?.ActivityTitle)));
+            result[notice.Source.MessageId] = candidates;
+            if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
+            result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+            result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
+        }
+        return result;
+    }
+
+    private static Dictionary<string, ExistingTarget> AddExistingTargets(string noticeId, AcademicNotice notice,
+        Dictionary<string, AcademicNotice> context, List<AiAcademicExistingItem> evidence)
+    {
+        var targets = new Dictionary<string, ExistingTarget>(StringComparer.Ordinal);
+        foreach (var item in (notice.ExistingItems ?? []).DistinctBy(item => item.Id))
+        {
+            if (targets.Count == AcademicExtractionWire.MaximumExistingItemsPerNotice) break;
+            if (item.IsManual || item.IsCompleted || item.Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled ||
+                !IsText(item.Value.Title, 96) || item.Value.Course is { } course && !IsText(course, 64)) continue;
+            var source = context.Where(pair => pair.Value.Source.SentAtUtc <= notice.Source.SentAtUtc &&
+                    item.Sources.Any(saved => saved.MessageId == pair.Value.Source.MessageId && saved.GroupId == notice.Source.GroupId &&
+                        saved.SentAtUtc == pair.Value.Source.SentAtUtc))
+                .OrderBy(pair => pair.Value.IsBackgroundOnlyContext).ThenByDescending(pair => pair.Value.IsExplicitReplyContext)
+                .FirstOrDefault();
+            if (source.Value is null) continue;
+            var alias = AcademicExtractionWire.TargetId(targets.Count + 1);
+            targets.Add(alias, new(item, source.Value));
+            evidence.Add(new(noticeId, alias, source.Key, item.Value.Title,
+                item.Value.Kind == AcademicItemKind.Task ? "task" : "event", item.Value.Course, item.Value.Date, item.Value.Time));
+        }
+        return targets;
+    }
+
+    private sealed record ExistingTarget(AcademicItem Item, AcademicNotice Source);
+
+    private static AiEvidence BuildEvidence(string alias, AcademicNotice notice, string role)
+    {
+        var local = notice.Source.SentAtUtc.ToOffset(BeijingOffset);
+        // The weekday is stated so the model need not compute it to resolve "周五" or "下周三".
+        var weekday = "日一二三四五六"[(int)local.DayOfWeek];
+        var sentAtLabel = FormattableString.Invariant($"发信时间（北京时间） {local:yyyy-MM-dd} 周{weekday} {local:HH:mm}");
+        return new(alias, notice.Text, role + " · " + sentAtLabel)
+        {
+            // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
+            AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
+            AcademicBackgroundGroupId = AcademicExtractionWire.BackgroundGroupId(notice.Source.GroupId),
+            AcademicMessageOrigin = new(notice.Source.MessageId, role, sentAtLabel)
+        };
+    }
+
+    // The course a group is dedicated to is accepted only as the group's own name writes it.
+    private static string? GroundGroupCourse(string? value, AcademicNotice notice) =>
+        IsText(value, 64) && AcademicExtractionWire.CleanName(notice.Source.GroupName, 256) is { } groupName &&
+        groupName.Contains(value.Trim(), StringComparison.Ordinal) ? value.Trim() : null;
+
+    private static AcademicCandidate? ValidateCandidate(ReplyItem? item, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
+        string? memory, string? memoryFingerprint, string sourceAlias, IReadOnlyDictionary<string, string> relevanceRules)
+    {
+        if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
+            throw Rejected(DiagnosticFailure.ExtractionItemText);
+        if (!notice.Text.Contains(item.Evidence, StringComparison.Ordinal))
+            throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
+        var kind = item.Kind switch
+        {
+            "task" => AcademicItemKind.Task,
+            "event" => AcademicItemKind.Event,
+            _ => throw Rejected(DiagnosticFailure.ExtractionFieldValue)
+        };
+        var change = item.Change switch
+        {
+            "create" => AcademicChange.Create,
+            "update" => AcademicChange.Update,
+            "cancel" => AcademicChange.Cancel,
+            _ => throw Rejected(DiagnosticFailure.ExtractionFieldValue)
+        };
+        if (item.DateRole is not (null or "unspecified" or "deadline" or "start"))
+            throw Rejected(DiagnosticFailure.ExtractionFieldValue);
+        var target = item.TargetItem is { } alias ? targets?.GetValueOrDefault(alias) : null;
+        if (item.TargetItem is not null &&
+            (target is null || change == AcademicChange.Create || target.Item.Value.Kind != kind || target.Item.Value.Title != item.Title))
+            throw Rejected(DiagnosticFailure.ExtractionTargetItem);
+        var quote = item.Evidence;
+        var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        var source = FindQuoteContext(quote, notice.Text, 0);
+        var titleInNotice = quote.Contains(item.Title, StringComparison.Ordinal);
+        var titleCitations = ReadDisplayTitleCitations(item, sourceAlias, notice, context);
+        var sourcedTaskTitle = !titleInNotice && kind == AcademicItemKind.Task && change == AcademicChange.Create
+            ? ReadSourcedTaskTitle(item.Title, quote, sourceAlias, titleCitations) : null;
+        var titleGrounded = !MetadataTitle.IsMatch(item.Title) && (titleInNotice || sourcedTaskTitle is not null ||
+            !GenericTitle.IsMatch(item.Title) && !ProceduralTitle.IsMatch(item.Title) && context is not null &&
+                AcademicHistoricalReference.HasSubject(notice, HistoricalSubject(item), context.Values) ||
+            target is not null && (target.Source.Text.Contains(item.Title, StringComparison.Ordinal) ||
+                target.Item.Value.Evidence is { Length: > 0 } oldQuote && target.Source.Text.Contains(oldQuote, StringComparison.Ordinal)));
+        var registration = titleGrounded ? ReadRegistrationReply(item, notice, context, sourceAlias) : null;
+        var contextClaimed = item.ScheduleSource is not null || item.ScheduleEvidence is not null;
+        var invalidScheduleReference = contextClaimed && FindScheduleContext(item, context) is null;
+        var update = change == AcademicChange.Update ? Reschedule.Match(quote) : Match.Empty;
+        var supplement = change == AcademicChange.Update && !update.Success &&
+            target?.Source is { IsExplicitReplyContext: true, IsBackgroundOnlyContext: false } && titleGrounded;
+        var newTiming = update.Success ? source with { Offset = source.Offset + update.Index + update.Length } : source;
+        var inferred = ReadSchedule(quote, notice.Text, kind, supplement ? AcademicChange.Create : change, localDate, item.Title);
+        if (supplement && inferred.UnrepresentableRange is null && target?.Item.Value.Date is { } oldDate && inferred.Date != oldDate)
+            inferred = default;
+        var unrepresentableRange = inferred.UnrepresentableRange;
+        var options = unrepresentableRange is null && kind == AcademicItemKind.Event && change == AcademicChange.Create
+            ? ReadDateOptions(quote, notice.Text, localDate) : null;
+        if (inferred.Date is null && inferred.Wording is null && unrepresentableRange is null && options is null)
+            inferred = ReadCurrentOccurrenceSchedule(item, notice.Text, kind, change, localDate);
+        var verifiedDayEnd = IsVerifiedEndOfDayDeadline(item, inferred, newTiming.Clause);
+        var date = verifiedDayEnd ? inferred.Date : GroundedDate(item.Date, item.DateQuote, newTiming, localDate);
+        date ??= contextClaimed ? inferred.Date : UseInferredDate(item.Date, item.DateQuote, inferred);
+        if (unrepresentableRange is not null || options is not null || (change == AcademicChange.Create || supplement) && date != inferred.Date)
+            date = null;
+        var time = date is null ? null : verifiedDayEnd ? inferred.Time : GroundedTime(item.Time, item.TimeQuote, newTiming,
+            allowEndOfDay: inferred.Time == AcademicClockTime.EndOfDay);
+        if ((change == AcademicChange.Create || update.Success || supplement) &&
+            time is not null && date == inferred.Date && time != inferred.Time)
+            time = null;
+        if (time is null && date is not null && date == inferred.Date)
+            time = contextClaimed ? inferred.Time : UseInferredTime(item.Time, item.TimeQuote, inferred.Time, inferred.TimeSource);
+        var endTime = time is null ? null : GroundedTime(item.EndTime, item.EndTimeQuote, newTiming);
+        if ((change == AcademicChange.Create || update.Success || supplement) &&
+            endTime is not null && date == inferred.Date && endTime != inferred.EndTime)
+            endTime = null;
+        if (endTime is null && time is not null && time == inferred.Time)
+            endTime = contextClaimed ? inferred.EndTime : UseInferredTime(item.EndTime, item.EndTimeQuote, inferred.EndTime, inferred.EndTimeSource);
+        if (kind == AcademicItemKind.Task && change == AcademicChange.Create && date is not null && date == inferred.Date &&
+            inferred.EndTime is not null)
+        {
+            time = inferred.Time;
+            endTime = inferred.EndTime;
+        }
+        AcademicScheduleEvidence? contextEvidence = null;
+        string? contextWording = null;
+        var contextNeedsReview = false;
+        if (unrepresentableRange is null && options is null && change == AcademicChange.Create && titleGrounded && time is null &&
+            ReadContextSchedule(item, notice, context, kind, date, registration?.ActivityTitle) is { } linked)
+        {
+            var linkedDate = linked.Schedule.Date;
+            var addedDate = date is null && linkedDate is not null;
+            var addedTime = linked.Schedule.Time is not null;
+            if (linked.Schedule.UnrepresentableRange is { } linkedRange)
+            {
+                date = null;
+                unrepresentableRange = linkedRange;
+                contextEvidence = linked.Evidence;
+            }
+            else if (addedDate || addedTime || linked.Schedule.Wording is not null)
+            {
+                date ??= linkedDate;
+                time = linked.Schedule.Time;
+                endTime = linked.Schedule.EndTime;
+                contextEvidence = linked.Evidence;
+                contextWording = linked.Schedule.Wording;
+                contextNeedsReview = linked.NeedsReview;
+            }
+        }
+        if (endTime <= time) endTime = null;
+        var course = Ground(item.Course, quote, 64);
+        var location = Ground(item.Location, quote, 96) ??
+            (contextEvidence is not null && FindScheduleContext(item, context) is { } locationSource &&
+                (locationSource.IsHistoricalReferenceContext || locationSource.IsExpandedContext || locationSource.LinkedMaterial is not null)
+                ? Ground(item.Location, contextEvidence.Quote, 96) : null);
+        var audience = Ground(item.Audience, quote, 96);
+        var originalDetails = Ground(item.Details, quote, 240);
+        var details = ReadSummary(item.Summary, notice.Text, contextEvidence?.Quote);
+        var addsGroundedSupplement = supplement && target is not null &&
+            (date is not null && target.Item.Value.Date is null || time is not null && target.Item.Value.Time is null ||
+                location is not null && location != target.Item.Value.Location ||
+                details is not null && details != target.Item.Value.Details && originalDetails is not null);
+        var newSchedule = newTiming.Clause[newTiming.Offset..];
+        var role = unrepresentableRange is not null ? AcademicDateRole.Unspecified :
+            time == AcademicClockTime.EndOfDay ? AcademicDateRole.Deadline :
+            ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote);
+        var roleMismatch = role != AcademicDateRole.Unspecified && item.DateRole is not null && item.DateRole != "unspecified" &&
+            item.DateRole != (role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => "unspecified" });
+        var optionsMismatch = item.DateOptions is { Length: > 0 } &&
+            (options is null || !DateOptionsMatch(item.DateOptions, options));
+        var changeNeedsReview = change switch
+        {
+            AcademicChange.Update => ProposedChange.IsMatch(source.Clause) || (update.Success
+                ? date is null || ScheduleDateTokens(newSchedule).Length != 1 ||
+                    (time is null && TimeToken.IsMatch(source.Clause.AsSpan(0, newTiming.Offset)))
+                : !addsGroundedSupplement || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)),
+            AcademicChange.Cancel => !Cancellation.IsMatch(quote) || CancellationReversed.IsMatch(source.Clause) ||
+                Reschedule.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause),
+            _ => PriorSchedule.IsMatch(source.Clause) ||
+                Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause) ||
+                (date is null && options is null && (kind == AcademicItemKind.Event || DateClue.IsMatch(source.Clause) || DateToken.IsMatch(source.Clause)))
+        };
+        string? reviewRule = null;
+        if (invalidScheduleReference)
+            reviewRule = "模型引用的时间上下文无法与这条通知核对。";
+        else if (unrepresentableRange is not null)
+            reviewRule = UnrepresentableRangeReviewReason;
+        else if (!titleGrounded)
+            reviewRule = "引用的原文不足以核实事项名称。";
+        else if ((target?.Source.IsBackgroundOnlyContext == true && !titleInNotice) ||
+            (change != AcademicChange.Create && target is null && course is null && GenericTitle.IsMatch(item.Title)))
+            reviewRule = "这条消息没有明确说明要变更的是哪一项安排。";
+        else if (changeNeedsReview)
+            reviewRule = change switch
+            {
+                AcademicChange.Update => "原文不足以核实具体变更内容或新的时间安排。",
+                AcademicChange.Cancel => "原文不足以确认这项安排已经取消。",
+                _ when PriorSchedule.IsMatch(source.Clause) || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause) =>
+                    AcademicCandidate.UnresolvedScheduleChangeReviewReason,
+                _ => "未能从原文核实这项安排的日期。"
+            };
+        else if (contextNeedsReview)
+            reviewRule = "日期或时刻来自关联消息，需要核对它是否适用于这项安排。";
+        else if (roleMismatch)
+            reviewRule = "模型给出的时间用途与原文不符，请核对是开始时间还是截止时间。";
+        else if (optionsMismatch || item.Date is not null && date is null)
+            reviewRule = "模型给出的日期或可选日期无法在原文中核实。";
+        else if (InstructionLikeText.IsMatch(source.Clause))
+            reviewRule = "原文含有类似指令的文字，请核对这项安排是否属实。";
+        // A new item is checked for doubt words only where they qualify a date or time (the same
+        // comma-delimited segment: "暂定11月13日", "不是11月13日考试"). Elsewhere in the sentence
+        // ("…，如果有问题请联系助教") they say nothing about the arrangement; whether the arrangement is
+        // tentative for other reasons is the model's call (needs_review with a concrete reason).
+        // A change or cancellation of an existing item keeps the whole-sentence check.
+        else if (change == AcademicChange.Create
+            ? IsDoubtfulScheduleQuote(quote, notice.Text) ||
+                options is not null && HasDoubtfulSchedule(options.Evidence) ||
+                date is not null && date == inferred.Date && inferred.Evidence is { } widened && HasDoubtfulSchedule(widened)
+            : IsUncertainQuote(quote, notice.Text) ||
+                date is not null && date == inferred.Date && inferred.Evidence is { } expanded && Uncertain.IsMatch(expanded))
+            reviewRule = "原文中的安排仍带有暂定或不确定的表述。";
+        else if (change != AcademicChange.Cancel && date < localDate)
+            reviewRule = "事项日期早于这条通知的发送日期，需要核对。";
+        else if (item.EndTime is not null && endTime is null || time is null && (item.Time is not null ||
+            change != AcademicChange.Cancel && (TimeToken.IsMatch(newSchedule) ||
+                date is not null && date == inferred.Date && inferred.HasTimeClue)))
+            reviewRule = AcademicCandidate.UngroundedTimeReviewReason;
+        // A course, location, audience or detail that is not word for word in the quote is left out
+        // (it is null above). The arrangement itself is not in doubt, so the item is not sent to review.
+        // Keep the verified identity stable for merging. The UI never needs to show a raw timing fragment.
+        var title = titleGrounded ? sourcedTaskTitle ?? item.Title : EvidenceTitle(quote);
+        var wording = unrepresentableRange is null && time is null && options is null
+            ? contextWording ?? (date == inferred.Date ? inferred.Wording : null) : null;
+        var evidence = options?.Evidence ?? (inferred.UnrepresentableRange is not null || date == inferred.Date && (date is not null || wording is not null)
+            ? inferred.Evidence : null) ?? quote;
+        var modelDisplayTitle = item.DisplayTitle?.Trim().TrimEnd('。', '！', '!');
+        var contextualDisplayTitle = titleGrounded && titleCitations is not null && IsDisplayTitle(modelDisplayTitle)
+            ? sourcedTaskTitle is null ? modelDisplayTitle : GroundDisplayTitle(modelDisplayTitle, title, quote, kind)
+            : null;
+        var displayTitle = contextualDisplayTitle ?? (kind == AcademicItemKind.Task && titleGrounded && title.Contains("内部链接", StringComparison.Ordinal) &&
+            ChapterInternalLink.Match(quote) is { Success: true } link
+            ? link.Groups["chapter"].Value + "制作内部链接"
+            : GroundDisplayTitle(item.DisplayTitle, titleGrounded ? title : null, quote, kind) ??
+            (sourcedTaskTitle is not null ? GroundDisplayTitle(item.Title, sourcedTaskTitle, quote, kind) : null) ??
+            ReadFallbackDisplayTitle(title, evidence, kind));
+        if (kind == AcademicItemKind.Task && titleGrounded && GenericQuestionnaireTitle.IsMatch(title) &&
+            GenericQuestionnaireTitle.IsMatch(displayTitle) && QuestionnaireAction.IsMatch(source.Clause))
+        {
+            var qualifiedTitle = audience + "填写问卷";
+            displayTitle = IsDisplayTitle(qualifiedTitle) ? qualifiedTitle : "填写问卷";
+        }
+        var candidate = new AcademicCandidate(title, kind, evidence, course, date, time, location, item.NeedsReview, change, details, endTime, audience,
+            contextEvidence, displayTitle == title ? null : displayTitle, target is not null && date is null ? null : role, options?.Dates)
+        {
+            MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
+            GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
+            ScheduleWording = wording,
+            UnrepresentableRange = unrepresentableRange,
+            TargetItemId = target?.Item.Id
+        };
+        if (reviewRule is null || date is null && options is null && reviewRule == "未能从原文核实这项安排的日期。")
+            candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
+        candidate = candidate with { Registration = ReadRegistration(registration, candidate, notice, context, localDate) };
+        if (reviewRule is not null) return candidate.RequireReview(reviewRule);
+        if (!item.NeedsReview) return candidate;
+        var modelReason = item.ReviewReason?.Trim();
+        return IsText(modelReason, AcademicCandidate.MaximumReviewReasonLength) && !ContainsCitation(modelReason) &&
+            modelReason.TrimEnd('。', '！', '!', '.') is not ("待确认" or "需要确认" or "需确认" or "需要核对" or "不确定")
+            ? candidate with { ReviewReason = modelReason, ReviewReasonOrigin = AcademicReviewReasonOrigin.Model }
+            : candidate.RequireReview("模型将这项安排标为待确认，但没有给出可用的具体原因，请核对原文。");
+    }
+
+    private static AcademicMemoryRelevance? ReadMemoryRelevance(ReplyItem item, string original, string evidence,
+        string? audience, string? memory, string? memoryFingerprint)
+    {
+        if (memory is null || memoryFingerprint is null || !IsText(item.AudienceQuote, 96) ||
+            !IsText(item.MemoryQuote, 120) || !IsText(item.RelevanceReason, 160) ||
+            !item.Evidence.Contains(item.AudienceQuote, StringComparison.Ordinal) ||
+            !evidence.Contains(item.AudienceQuote, StringComparison.Ordinal) ||
+            !memory.Contains(item.MemoryQuote, StringComparison.Ordinal) ||
+            ContainsCitation(item.AudienceQuote) || ContainsCitation(item.MemoryQuote) || ContainsCitation(item.RelevanceReason))
+            return null;
+        var kind = item.Relevance switch
+        {
+            "relevant" => AcademicRelevanceKind.Relevant,
+            "unrelated" => AcademicRelevanceKind.Unrelated,
+            "uncertain" => AcademicRelevanceKind.Uncertain,
+            _ => (AcademicRelevanceKind?)null
+        };
+        if (kind == AcademicRelevanceKind.Unrelated && (audience is null ||
+            !item.AudienceQuote.Contains(audience, StringComparison.Ordinal) ||
+            !AcademicNoticeRelevance.AllowsUnrelatedFromOriginal(original))) return null;
+        return kind is { } accepted
+            ? new(accepted, item.AudienceQuote, item.MemoryQuote, item.RelevanceReason, memoryFingerprint)
+            : null;
+    }
+
+    private static bool ContainsCitation(string text) => text.Contains("message_id:", StringComparison.OrdinalIgnoreCase);
+
+    private static AcademicDateRole ReadDateRole(AcademicItemKind kind, AcademicChange change, DateOnly? date,
+        string evidence, string? linkedEvidence) => (kind, change, date) switch
+    {
+        (AcademicItemKind.Task, AcademicChange.Create, not null) => AcademicDateRole.Deadline,
+        (AcademicItemKind.Task, not AcademicChange.Cancel, null) when DeadlineStatement.IsMatch(evidence) ||
+            linkedEvidence is not null && DeadlineStatement.IsMatch(linkedEvidence) => AcademicDateRole.Deadline,
+        (AcademicItemKind.Task, AcademicChange.Update, not null) when
+            ScheduleDateTokens(evidence).Any(match => IsTaskDeadline(evidence, match)) => AcademicDateRole.Deadline,
+        (AcademicItemKind.Event, not AcademicChange.Cancel, _) when EventStart.IsMatch(evidence) ||
+            linkedEvidence is not null && EventStart.IsMatch(linkedEvidence) => AcademicDateRole.Start,
+        _ => AcademicDateRole.Unspecified
+    };
+
+    private static bool IsDisplayTitle([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? title) =>
+        IsText(title, 80) && !MetadataTitle.IsMatch(title) && !DateToken.IsMatch(title) && !DateClue.IsMatch(title) &&
+        !TimeToken.IsMatch(title) && !ContainsCitation(title) && title.IndexOfAny(ClauseBreaks) < 0;
+
+    private static HashSet<(string Source, string Quote)>? ReadDisplayTitleCitations(ReplyItem item, string sourceAlias, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context)
+    {
+        if (item.DisplayTitleSources is not { Length: > 0 and <= 4 }) return null;
+        var sources = new HashSet<(string Source, string Quote)>();
+        foreach (var citation in item.DisplayTitleSources)
+        {
+            if (citation is null || citation.Source is null || !IsText(citation.Quote, 240, multiline: true) ||
+                !sources.Add((citation.Source, citation.Quote))) return null;
+            var original = citation.Source == sourceAlias ? notice : context?.GetValueOrDefault(citation.Source);
+            if (original is null || !original.Text.Contains(citation.Quote, StringComparison.Ordinal)) return null;
+        }
+        return sources.Any(source => source.Source == sourceAlias) ? sources : null;
+    }
+
+    private static string? ReadSourcedTaskTitle(string title, string evidence, string sourceAlias,
+        HashSet<(string Source, string Quote)>? citations)
+    {
+        if (citations is null || !TaskLanguage.IsMatch(evidence)) return null;
+        var originals = citations.Where(source => source.Source == sourceAlias).Select(source => source.Quote).ToArray();
+        if (IsNamedSubject(title)) return title;
+        var subjects = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var action in TaskTitleActions)
+        {
+            if (!HasGroundedTaskTitleAction(action, evidence)) continue;
+            if (title.StartsWith(action, StringComparison.Ordinal) && IsNamedSubject(title[action.Length..].Trim()))
+                subjects.Add(title[action.Length..].Trim());
+            if (title.EndsWith(action, StringComparison.Ordinal) && IsNamedSubject(title[..^action.Length].Trim()))
+                subjects.Add(title[..^action.Length].Trim());
+        }
+        return subjects.Count == 1 ? subjects.Single() : null;
+
+        bool IsNamedSubject(string value) => value.Length >= 2 && IsDisplayTitle(value) &&
+            !GenericTitle.IsMatch(value) && !ProceduralTitle.IsMatch(value) &&
+            originals.Any(original => original.Contains(value, StringComparison.Ordinal));
+    }
+
+    private static string? GroundDisplayTitle(string? title, string? anchor, string evidence, AcademicItemKind kind)
+    {
+        title = title?.Trim().TrimEnd('。', '！', '!');
+        if (!IsDisplayTitle(title) || anchor is null) return null;
+        if (evidence.Contains(title, StringComparison.Ordinal) &&
+            (title.Contains(anchor, StringComparison.Ordinal) || anchor.Contains(title, StringComparison.Ordinal))) return title;
+        if (!IsDisplayTitle(anchor) || GenericTitle.IsMatch(anchor) || ProceduralTitle.IsMatch(anchor)) return null;
+
+        // Reordering a concrete name and a supported action is safe. Free-form additions are not.
+        var action = title.StartsWith(anchor, StringComparison.Ordinal) ? title[anchor.Length..].Trim() :
+            title.EndsWith(anchor, StringComparison.Ordinal) ? title[..^anchor.Length].Trim() : null;
+        if (action == "安排" && kind == AcademicItemKind.Event) return title;
+        return action is not null && TaskTitleActions.Contains(action, StringComparer.Ordinal) &&
+            HasGroundedTaskTitleAction(action, evidence) ? title : null;
+    }
+
+    private static bool HasGroundedTaskTitleAction(string action, string evidence) =>
+        evidence.Contains(action, StringComparison.Ordinal) ||
+        action == "提交" && (evidence.Contains("上交", StringComparison.Ordinal) || evidence.Contains("上传", StringComparison.Ordinal)) ||
+        action == "报名参加" && evidence.Contains("报名", StringComparison.Ordinal);
+
+    private static string ReadFallbackDisplayTitle(string identity, string evidence, AcademicItemKind kind)
+    {
+        var title = identity.Trim().TrimEnd('。', '！', '!');
+        if (IsDisplayTitle(title)) return title;
+
+        var actionWords = kind == AcademicItemKind.Task ? TaskLanguage : EventLanguage;
+        foreach (var clause in evidence.Split(SegmentBreaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (MetadataTitle.IsMatch(clause)) continue;
+            var date = DateToken.Match(clause);
+            var clock = TimeToken.Match(clause);
+            var cut = Math.Min(date.Success ? date.Index : clause.Length, clock.Success ? clock.Index : clause.Length);
+            var phrase = clause[..cut].Trim();
+            if (IsDisplayTitle(phrase) && actionWords.IsMatch(phrase)) return phrase;
+        }
+        if (kind == AcademicItemKind.Event && (evidence.Contains("服务时段", StringComparison.Ordinal) ||
+            evidence.Contains("服务半天", StringComparison.Ordinal))) return "服务时段安排";
+        return kind == AcademicItemKind.Event ? "日程待核对" : "事项待核对";
+    }
+
+    private static string? ReadSummary(string? summary, string original, string? scheduleQuote)
+    {
+        if (!IsText(summary, 240) || DateToken.IsMatch(summary) || TimeToken.IsMatch(summary) ||
+            summary.Contains("[message_id:", StringComparison.OrdinalIgnoreCase)) return null;
+        // A broad period cannot populate a calendar date, but dropping it from the prose loses the answer.
+        // Keep only periods stated in this notice or its verified schedule evidence; exact dates stay separate.
+        if (BroadSchedulePeriod.Matches(summary).Any(match =>
+                !original.Contains(match.Value, StringComparison.Ordinal) &&
+                scheduleQuote?.Contains(match.Value, StringComparison.Ordinal) != true) ||
+            DateClue.IsMatch(BroadSchedulePeriod.Replace(summary, ""))) return null;
+        var text = summary.Trim();
+        var phrase = text.TrimEnd('。', '.', '！', '!', '？', '?');
+        return phrase.Length > 0 && !original.Contains(phrase, StringComparison.Ordinal) &&
+            scheduleQuote?.Contains(phrase, StringComparison.Ordinal) != true ? text : null;
+    }
+
+    private static ContextSchedule? ReadContextSchedule(ReplyItem item, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context, AcademicItemKind kind, DateOnly? existingDate,
+        string? activityTitle = null)
+    {
+        if (context is null || FindScheduleContext(item, context) is not { } linked) return null;
+        var quote = item.ScheduleEvidence!;
+        var currentLocation = Ground(item.Location, item.Evidence, 96);
+        var subject = linked.IsHistoricalReferenceContext ? HistoricalSubject(item) :
+            linked.LinkedMaterial is not null ? activityTitle ?? item.Title : item.Title;
+        var schedule = ReadLinkedSchedule(notice, linked, subject, quote, kind, existingDate, currentLocation, item.Evidence);
+        if (schedule.Date is null || existingDate is not null && schedule.Date != existingDate) return null;
+        var anchorDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        if (schedule.Date < anchorDay || existingDate is null &&
+            UseInferredDate(item.Date, item.DateQuote, schedule) != schedule.Date) return null;
+        if (schedule.UnrepresentableRange is not null)
+            return new(schedule, new(linked.Source, schedule.Evidence ?? quote) { LinkedMaterial = linked.LinkedMaterial }, true);
+
+        foreach (var other in context.Values)
+        {
+            if (ReferenceEquals(linked, other)) continue;
+            if (linked.IsHistoricalReferenceContext && other.IsHistoricalReferenceContext)
+            {
+                var alternatives = HistoricalSchedules(notice, other, subject, kind, existingDate, currentLocation, item.Evidence);
+                if (alternatives.Any(competing => competing.Time != schedule.Time || competing.EndTime != schedule.EndTime ||
+                    currentLocation is null && item.Location is { Length: > 0 } location &&
+                    competing.Evidence?.Contains(location, StringComparison.Ordinal) != true)) return null;
+                continue;
+            }
+            var alternative = FindQuoteContext(subject, other.Text, 0).Clause.Trim();
+            if (alternative.Length == 0) alternative = other.Text.Trim();
+            if (!IsText(alternative, 1200, multiline: true)) continue;
+            var competing = ReadLinkedSchedule(notice, other, subject, alternative, kind, existingDate, currentLocation);
+            if (competing.Date is not null && (competing.Date != schedule.Date ||
+                competing.Time is not null && schedule.Time is not null && competing.Time != schedule.Time)) return null;
+        }
+
+        var time = UseInferredTime(item.Time, item.TimeQuote, schedule.Time, schedule.TimeSource);
+        var endTime = time is null ? null : UseInferredTime(item.EndTime, item.EndTimeQuote, schedule.EndTime, schedule.EndTimeSource);
+        var evidence = schedule.Evidence ?? quote;
+        return new(schedule with { Time = time, EndTime = endTime },
+            new(linked.Source, evidence) { LinkedMaterial = linked.LinkedMaterial },
+            IsUncertainQuote(quote, linked.Text) || Uncertain.IsMatch(evidence) || time is null && schedule.HasTimeClue);
+    }
+
+    private static AcademicNotice? FindScheduleContext(ReplyItem item, IReadOnlyDictionary<string, AcademicNotice>? context) =>
+        context is not null && item.ScheduleSource is { } id && context.TryGetValue(id, out var linked) &&
+        !linked.IsBackgroundOnlyContext && !linked.LinkedMaterialUnread &&
+        IsText(item.ScheduleEvidence, 1200, multiline: true) && linked.Text.Contains(item.ScheduleEvidence, StringComparison.Ordinal)
+            ? linked : null;
+
+    private static ScheduleEvidence ReadLinkedSchedule(AcademicNotice notice, AcademicNotice linked, string title,
+        string quote, AcademicItemKind kind, DateOnly? existingDate, string? currentLocation = null, string? currentEvidence = null)
+    {
+        if (linked.IsBackgroundOnlyContext) return default;
+        if (linked.LinkedMaterial is not null) return ReadLinkedMaterialSchedule(notice, linked, title, quote, kind);
+        if (linked.IsHistoricalReferenceContext)
+        {
+            var choices = HistoricalSchedules(notice, linked, title, kind, existingDate, currentLocation, currentEvidence);
+            // The model cannot select one of several equally plausible sessions by quoting just its clock.
+            return choices is [var only] && only.Evidence?.Contains(quote, StringComparison.Ordinal) == true ? only : default;
+        }
+        if (linked.IsExpandedContext)
+            return ReadExpandedSameGroupSchedule(notice, linked, title, quote, kind, existingDate, currentLocation);
+        var samePublisher = notice.Source.PublisherKey is { Length: > 0 } publisher && publisher == linked.Source.PublisherKey;
+        var separation = linked.Source.SentAtUtc - notice.Source.SentAtUtc;
+        var closeContinuation = separation >= TimeSpan.Zero && separation <= TimeSpan.FromMinutes(2);
+        var named = title.Length >= 4 && !GenericTitle.IsMatch(title) && !ProceduralTitle.IsMatch(title) &&
+            ContainsTopic(quote, title);
+        var bare = IsTimingPhrase(linked.Text);
+        if (!linked.IsExplicitReplyContext && (!samePublisher || separation.Duration() > TimeSpan.FromMinutes(15) ||
+            !named && !closeContinuation) || !named && !bare)
+            return default;
+
+        var topicQuote = named ? title : quote;
+        var topic = FindQuoteContext(topicQuote, linked.Text, 0);
+        var clause = topic.Clause;
+        if (SeparateItem.IsMatch(clause) || PriorSchedule.IsMatch(clause) || Reschedule.IsMatch(clause) || Cancellation.IsMatch(clause))
+            return default;
+        var localDate = DateOnly.FromDateTime(linked.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        var schedule = ReadSchedule(topicQuote, linked.Text, kind, AcademicChange.Create, localDate);
+        if (schedule.Date is not null)
+            return !named || HasConnectedTopicTiming(schedule.Evidence ?? title, title, schedule) ? schedule : default;
+        if (existingDate is null) return default;
+
+        var timing = named ? IncludeLabeledScheduleLines(topic, linked.Text).Clause : quote;
+        var clock = TimeToken.Matches(timing);
+        if (clock.Count != 1 || DateToken.IsMatch(timing) || kind == AcademicItemKind.Task &&
+            !DeadlinePrefix.IsMatch(timing.AsSpan(0, clock[0].Index)) && !DeadlineSuffix.IsMatch(timing.AsSpan(clock[0].Index + clock[0].Length)))
+            return default;
+        schedule = new(existingDate, null, ParseTime(clock[0].Value), clock[0].Value, null, null, timing.Trim(), true);
+        return !named || HasConnectedTopicTiming(timing, title, schedule) ? schedule : default;
+    }
+
+    private static bool HasConnectedTopicTiming(string evidence, string title, ScheduleEvidence schedule)
+    {
+        var topic = evidence.IndexOf(title, StringComparison.Ordinal);
+        if (topic < 0) return false;
+        var start = topic;
+        var end = topic + title.Length;
+        foreach (var token in new[] { schedule.DateSource, schedule.TimeSource, schedule.EndTimeSource })
+        {
+            if (token is null) continue;
+            var offset = evidence.IndexOf(token, StringComparison.Ordinal);
+            if (offset < 0) return false;
+            start = Math.Min(start, offset);
+            end = Math.Max(end, offset + token.Length);
+        }
+        return IsTimingPhrase(evidence[start..end].Remove(topic - start, title.Length));
+    }
+
+    private static bool IsTimingPhrase(string text) => ContextScheduleWords.IsMatch(
+        DayPeriod.Replace(DateToken.Replace(TimeToken.Replace(text, " "), " "), " "));
+
+    private static bool ContainsTopic(string quote, string title)
+    {
+        var index = quote.IndexOf(title, StringComparison.Ordinal);
+        if (index < 0) return false;
+        var end = index + title.Length;
+        return !(index > 0 && char.IsAsciiLetterOrDigit(title[0]) && char.IsAsciiLetterOrDigit(quote[index - 1])) &&
+            !(end < quote.Length && char.IsAsciiLetterOrDigit(title[^1]) && char.IsAsciiLetterOrDigit(quote[end]));
+    }
+
+    private readonly record struct ContextSchedule(ScheduleEvidence Schedule, AcademicScheduleEvidence Evidence, bool NeedsReview);
+
+    internal static bool HasUnrepresentableScheduleRange(AcademicCandidate candidate, DateTimeOffset sourceSentAtUtc)
+    {
+        if (!IsText(candidate.Evidence, 1200, multiline: true)) return false;
+        var day = DateOnly.FromDateTime(sourceSentAtUtc.ToOffset(BeijingOffset).DateTime);
+        return ReadSchedule(candidate.Evidence, candidate.Evidence, candidate.Kind, candidate.Change, day, candidate.Title)
+            .UnrepresentableRange is not null;
+    }
+
+    /// <summary>Recovers scheduling data from the original notice. The caller protects user decisions.</summary>
+    public static AcademicCandidate RecoverGroundedSchedule(AcademicCandidate candidate, AcademicNotice notice)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(notice);
+        if (!IsText(candidate.Evidence, 1200, multiline: true) || candidate.Change == AcademicChange.Cancel ||
+            !notice.Text.Contains(candidate.Evidence, StringComparison.Ordinal)) return candidate;
+        var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        var schedule = ReadSchedule(candidate.Evidence, notice.Text, candidate.Kind, candidate.Change, localDate, candidate.Title);
+        if (schedule.UnrepresentableRange is { } range)
+        {
+            return (candidate with
+            {
+                Date = null, Time = null, EndTime = null, DateOptions = null, ScheduleWording = null,
+                DateRole = AcademicDateRole.Unspecified, Evidence = schedule.Evidence ?? candidate.Evidence,
+                UnrepresentableRange = range
+            }).RequireReview(UnrepresentableRangeReviewReason);
+        }
+        if (candidate.UnrepresentableRange is not null) return candidate;
+        var title = candidate.Title == "待核对的学业事项" ? EvidenceTitle(candidate.Evidence) : candidate.Title;
+        var displayTitle = ReadFallbackDisplayTitle(title, candidate.Evidence, candidate.Kind);
+        candidate = candidate with { Title = title, DisplayTitle = candidate.DisplayTitle ?? (displayTitle == title ? null : displayTitle) };
+        if (candidate.Kind == AcademicItemKind.Event && candidate.Change == AcademicChange.Create &&
+            candidate.Date is null && candidate.DateOptions is null && ReadDateOptions(candidate.Evidence, notice.Text, localDate) is { } options)
+            return candidate with { DateOptions = options.Dates, DateRole = AcademicDateRole.Unspecified,
+                Evidence = options.Evidence, ScheduleWording = null };
+        if (candidate.DateOptions is not null || schedule.Date is null && schedule.Wording is null ||
+            candidate.Date is not null && schedule.Date is not null && candidate.Date != schedule.Date)
+            return candidate;
+        var time = candidate.Time ?? schedule.Time;
+        var recoveredTime = candidate.Time is null && schedule.Time is not null ||
+            candidate.EndTime is null && schedule.EndTime is not null && time == schedule.Time;
+        return candidate with
+        {
+            Date = candidate.Date ?? schedule.Date,
+            Time = time,
+            EndTime = candidate.EndTime ?? (time == schedule.Time ? schedule.EndTime : null),
+            DateRole = time == AcademicClockTime.EndOfDay ? AcademicDateRole.Deadline :
+                candidate.DateRole is null or AcademicDateRole.Unspecified
+                ? ReadDateRole(candidate.Kind, candidate.Change, candidate.Date ?? schedule.Date, schedule.Evidence ?? candidate.Evidence, null)
+                : candidate.DateRole,
+            ScheduleWording = time is null ? candidate.ScheduleWording ?? schedule.Wording : null,
+            Evidence = schedule.Evidence ?? candidate.Evidence,
+            ReviewReason = recoveredTime && candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule &&
+                candidate.ReviewReason == AcademicCandidate.UngroundedTimeReviewReason
+                ? "已依据原文补齐时刻，仍请核对事项后采用。" : candidate.ReviewReason
+        };
+    }
+
+    private static DateChoiceEvidence? ReadDateOptions(string quote, string message, DateOnly localDate)
+    {
+        var context = FindQuoteContext(quote, message, 0);
+        var repeated = message.IndexOf(quote, context.AbsoluteStart + quote.Length, StringComparison.Ordinal) >= 0;
+        var evidence = repeated ? quote : IncludeLabeledScheduleLines(context, message).Clause;
+        if (!IsText(evidence, 1200, multiline: true) || SeparateItem.IsMatch(evidence)) return null;
+
+        var options = new Dictionary<DateOnly, string>();
+        var seenSchedule = false;
+        foreach (var line in evidence.Split(ClauseBreaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!ScheduleLine.IsMatch(line) || PriorSchedule.IsMatch(line) || Reschedule.IsMatch(line) || Cancellation.IsMatch(line))
+                continue;
+            var withoutWeekdays = DateAnnotation.Replace(line, "");
+            var dates = ScheduleDateTokens(withoutWeekdays, OptionDateToken);
+            if (dates.Length == 0 || IsTaskDeadline(withoutWeekdays, dates[0])) continue;
+            // A list in one schedule field can represent a multi-day arrangement. Dates spread over
+            // unrelated clauses, independent deadlines or a range have different semantics.
+            if (seenSchedule || dates.Length > MaximumDateOptions) return null;
+            seenSchedule = true;
+            if (dates.Length < 2) continue;
+            DateOnly? previous = null;
+            var previousEnd = 0;
+            foreach (Match match in dates)
+            {
+                if (IsTaskDeadline(withoutWeekdays, match) || previous is not null &&
+                    !DateListSeparator.IsMatch(withoutWeekdays.AsSpan(previousEnd, match.Index - previousEnd))) return null;
+                var date = ParseDate(match.Value, localDate);
+                if (date is null && match.Groups["listDay"].Success && previous is { } prior)
+                {
+                    var day = ReadNumber(match, "listDay");
+                    if (day >= prior.Day && day <= DateTime.DaysInMonth(prior.Year, prior.Month))
+                        date = new(prior.Year, prior.Month, day);
+                }
+                if (date is null || date < localDate || !options.TryAdd(date.Value, match.Value)) return null;
+                previous = date;
+                previousEnd = match.Index + match.Length;
+            }
+        }
+        return options.Count > 1 ? new(options.Keys.Order().ToImmutableArray(), options, evidence.Trim()) : null;
+    }
+
+    private static bool DateOptionsMatch(DateOptionReply?[] proposed, DateChoiceEvidence grounded)
+    {
+        if (proposed.Length != grounded.Dates.Length) return false;
+        var matched = new HashSet<DateOnly>();
+        foreach (var option in proposed)
+        {
+            if (option is null || !DateOnly.TryParseExact(option.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var date) || !grounded.Quotes.TryGetValue(date, out var quote) ||
+                option.DateQuote != quote || !matched.Add(date)) return false;
+        }
+        return true;
+    }
+
+    private sealed record DateChoiceEvidence(ImmutableArray<DateOnly> Dates, IReadOnlyDictionary<DateOnly, string> Quotes, string Evidence);
+
+    private static ScheduleEvidence ReadSchedule(string quote, string message, AcademicItemKind kind,
+        AcademicChange change, DateOnly localDate, string? topic = null)
+    {
+        if (change == AcademicChange.Cancel) return default;
+        var context = FindQuoteContext(quote, message, 0);
+        var repeated = message.IndexOf(quote, context.AbsoluteStart + quote.Length, StringComparison.Ordinal) >= 0;
+        // A model may include a later, separate instruction with the deadline-bearing
+        // action. Re-anchor on the first action instead of widening across that instruction.
+        if (!repeated && kind == AcademicItemKind.Task && change == AcademicChange.Create &&
+            quote.IndexOfAny(ClauseBreaks) is > 0 and var split && SeparateItem.IsMatch(quote.AsSpan(split + 1)))
+        {
+            var firstAction = quote[..split].TrimEnd();
+            if (firstAction.Length != 0 && (topic is null || firstAction.Contains(topic, StringComparison.Ordinal) ||
+                !quote.Contains(topic, StringComparison.Ordinal)))
+            {
+                var bounded = ReadSchedule(firstAction, message, kind, change, localDate, topic);
+                if (bounded.Time == AcademicClockTime.EndOfDay)
+                    return bounded with { Evidence = bounded.Evidence ?? firstAction };
+            }
+        }
+        if (!repeated) context = IncludeLabeledScheduleLines(context, message);
+        if (!repeated && kind == AcademicItemKind.Event && change == AcademicChange.Create)
+            context = IncludeAnnouncementScheduleFields(context, message, topic, localDate);
+        var clause = context.Clause;
+        var update = change == AcademicChange.Update ? Reschedule.Match(quote) : Match.Empty;
+        if (change == AcademicChange.Update && !update.Success) return default;
+        var allDates = ScheduleDateTokens(clause);
+        if (change == AcademicChange.Create && allDates.Length > 1 && clause.IndexOfAny(SegmentBreaks) >= 0 &&
+            topic is { Length: >= 2 } && quote.IndexOf(topic, StringComparison.Ordinal) is var subject && subject >= 0 &&
+            quote.IndexOf(topic, subject + topic.Length, StringComparison.Ordinal) < 0)
+        {
+            var offset = context.Offset + subject;
+            context = context with { Offset = offset, EndOffset = offset + topic.Length, AbsoluteStart = context.AbsoluteStart + subject };
+        }
+        var canWiden = !repeated && clause.Length <= 1200 && !SeparateItem.IsMatch(clause);
+        var from = update.Success ? context.Offset + update.Index + update.Length : canWiden ? 0 : context.Offset;
+        var to = canWiden ? clause.Length : context.EndOffset;
+        var dates = allDates.Where(match => IsWithin(match, from, to) && (IsDateConnectedToQuote(clause, context, match) ||
+                kind == AcademicItemKind.Task && allDates.Length == 1 && IsWrappedDeadlineConnectedToQuote(clause, context, match)))
+            .Select(match => (Match: match, Date: ParseDate(match.Value, localDate),
+                Deadline: IsTaskDeadline(clause, match)))
+            .Where(item => item.Date is not null)
+            .ToArray();
+        if (dates.Length > 0)
+        {
+            var possibleRangeEnds = ScheduleDateTokens(clause, OptionDateToken);
+            foreach (var (match, day, _) in dates)
+            {
+                if (day is not { } rangeStart || FindDateRangeEnd(clause, match, rangeStart, localDate, to, possibleRangeEnds) is not { } rangeEnd)
+                    continue;
+                var endsAt = rangeEnd.Day <= rangeStart ? null : rangeEnd.HasStartClock
+                    ? ReadDateRangeBoundary(clause, rangeEnd.Token, rangeEnd.Day, to)
+                    : NextDayBoundary(rangeEnd.Day, TimeOnly.MinValue);
+                return new(day, match.Value, null, null, null, null, clause.Trim(), false, UnrepresentableRange: new(endsAt));
+            }
+        }
+        dates = dates.Where(item => item.Date >= localDate).ToArray();
+        var scheduleRoleMatches = true;
+        if (change == AcademicChange.Create)
+        {
+            var roleDates = dates.Where(item => item.Deadline == (kind == AcademicItemKind.Task)).ToArray();
+            scheduleRoleMatches = roleDates.Length > 0;
+            if (scheduleRoleMatches) dates = roleDates;
+        }
+        if (dates.Length == 0)
+            return change == AcademicChange.Create && allDates.Length == 0 ? ReadUndatedWording(context) : default;
+        if (dates.Select(item => item.Date).Distinct().Skip(1).Any()) return default;
+        var selected = dates.FirstOrDefault(item => IsWithin(item.Match, context.Offset, context.EndOffset));
+        if (selected.Match is null) selected = dates[0];
+
+        var otherDates = allDates.Where(match => IsWithin(match, from, to) && ParseDate(match.Value, localDate) != selected.Date)
+            .ToArray();
+        var after = selected.Match.Index + selected.Match.Length;
+        var nearestNextDate = otherDates.FirstOrDefault(match => match.Index > selected.Match.Index);
+        if (otherDates.Length != 0) from = after;
+        if (nearestNextDate is not null) to = nearestNextDate.Index;
+        var times = new List<Match>();
+        foreach (Match clock in TimeToken.Matches(clause))
+        {
+            if (!IsWithin(clock, from, to)) continue;
+            if (IsClockConnectedToDate(clause, selected.Match, clock) ||
+                times.Count > 0 && HasClockRangeSeparator(clause, times[^1], clock)) times.Add(clock);
+        }
+        var time = times.Count == 1
+            ? ParseTime(times[0].Value, allowEndOfDay: kind == AcademicItemKind.Task && selected.Deadline)
+            : null;
+        TimeOnly? endTime = null;
+        if (times is [var start, var end])
+        {
+            var afterStart = start.Index + start.Length;
+            var separator = clause.AsSpan(afterStart, end.Index - afterStart);
+            var overnight = OvernightTimeRange.IsMatch(separator);
+            if (overnight || TimeRange.IsMatch(separator))
+            {
+                var possibleStart = ParseTime(start.Value);
+                var possibleEnd = ParseRangeEnd(start.Value, end.Value);
+                // EndTime has no date of its own. Keep incomplete or overnight ranges for review.
+                if (overnight || possibleStart is null || possibleEnd is null || possibleEnd <= possibleStart)
+                {
+                    var endsAt = ReadClockRangeBoundary(selected.Date!.Value, start.Value, end.Value, overnight, possibleStart, possibleEnd);
+                    return new(selected.Date, selected.Match.Value, null, start.Value, null, end.Value, clause.Trim(), true,
+                        UnrepresentableRange: new(endsAt));
+                }
+                time = possibleStart;
+                endTime = possibleEnd;
+            }
+        }
+        // A misclassified legacy item can still be corrected to review when the exact interval is unrepresentable.
+        if (!scheduleRoleMatches) return default;
+        var wording = times.Count == 0 ? ReadDatedWording(clause, selected.Match, to) : null;
+        var extendsQuote = !IsWithin(selected.Match, context.Offset, context.EndOffset) ||
+            times.Any(match => !IsWithin(match, context.Offset, context.EndOffset)) ||
+            wording is not null && !quote.Contains(wording, StringComparison.Ordinal);
+        return new(selected.Date, selected.Match.Value, time, time is null ? null : times[0].Value,
+            endTime, endTime is null ? null : times[1].Value, extendsQuote ? clause.Trim() : null, times.Count > 0, wording);
+    }
+
+    private static (DateOnly Day, Match Token, bool HasStartClock)? FindDateRangeEnd(string clause, Match start,
+        DateOnly startDay, DateOnly localDate, int limit, IReadOnlyList<Match> possibleEnds)
+    {
+        var afterStart = SkipDateAnnotation(clause, start.Index + start.Length);
+        var clock = TimeToken.Match(clause, afterStart);
+        var hasStartClock = IsAdjacent(clause, afterStart, clock);
+        if (hasStartClock) afterStart = clock.Index + clock.Length;
+        var end = possibleEnds.FirstOrDefault(match => match.Index >= afterStart);
+        if (end is null || end.Index + end.Length > limit ||
+            !TimeRange.IsMatch(clause.AsSpan(afterStart, end.Index - afterStart))) return null;
+        var endDay = ParseDate(end.Value, localDate);
+        if (endDay is null && end.Groups["listDay"].Success)
+        {
+            var day = ReadNumber(end, "listDay");
+            if (day >= 1 && day <= DateTime.DaysInMonth(startDay.Year, startDay.Month))
+                endDay = new(startDay.Year, startDay.Month, day);
+        }
+        return endDay is { } dayAtEnd && dayAtEnd != startDay ? (dayAtEnd, end, hasStartClock) : null;
+    }
+
+    private static DateTimeOffset? ReadDateRangeBoundary(string clause, Match endDate, DateOnly day, int limit)
+    {
+        var afterDate = SkipDateAnnotation(clause, endDate.Index + endDate.Length);
+        var clock = TimeToken.Match(clause, afterDate);
+        if (IsAdjacent(clause, afterDate, clock) && IsWithin(clock, afterDate, limit))
+        {
+            var following = TimeToken.Match(clause, clock.Index + clock.Length);
+            // A daily interval can extend through the last stated date. Do not use its opening clock as the end.
+            if (!following.Success || !IsWithin(following, clock.Index + clock.Length, limit) ||
+                !HasClockRangeSeparator(clause, clock, following))
+            {
+                if (ParseTime(clock.Value) is { } time) return BeijingUtc(day, time);
+            }
+        }
+        return NextDayBoundary(day, TimeOnly.MinValue);
+    }
+
+    private static DateTimeOffset? ReadClockRangeBoundary(DateOnly day, string start, string end, bool overnight,
+        TimeOnly? startTime, TimeOnly? endTime)
+    {
+        var endClock = ClockTime.Match(end);
+        if (IsBareColonClock(endClock) && ReadClockNumber(endClock, "hour") == 24 && ReadClockNumber(endClock, "minute") == 0)
+            return day == DateOnly.MaxValue ? null : NextDayBoundary(overnight ? day.AddDays(1) : day, TimeOnly.MinValue);
+        if (endTime is not { } finish) return null;
+        if (overnight || startTime is { Hour: 23 } && finish.Hour == 0 &&
+            IsBareColonClock(ClockTime.Match(start)) && IsBareColonClock(endClock))
+            return NextDayBoundary(day, finish);
+        return null;
+    }
+
+    private static bool IsBareColonClock(Match clock) => clock.Groups["colon"].Success && !clock.Groups["period"].Success;
+
+    private static DateTimeOffset? NextDayBoundary(DateOnly day, TimeOnly time) =>
+        day == DateOnly.MaxValue ? null : BeijingUtc(day.AddDays(1), time);
+
+    private static DateTimeOffset? BeijingUtc(DateOnly day, TimeOnly time) =>
+        day == DateOnly.MinValue && time.ToTimeSpan() < BeijingOffset ? null : new DateTimeOffset(day.ToDateTime(time), BeijingOffset).ToUniversalTime();
+
+    private static bool HasClockRangeSeparator(string clause, Match start, Match end)
+    {
+        var after = start.Index + start.Length;
+        var separator = clause.AsSpan(after, end.Index - after);
+        return TimeRange.IsMatch(separator) || OvernightTimeRange.IsMatch(separator);
+    }
+
+    private static Match[] ScheduleDateTokens(string clause, Regex? datePattern = null)
+    {
+        var dates = new List<Match>();
+        var clocks = TimeToken.Matches(clause);
+        var clockIndex = 0;
+        foreach (Match match in (datePattern ?? DateToken).Matches(clause))
+        {
+            // A hyphenated clock range can contain a false short date, e.g. 30-14 in 10:30-14:00.
+            while (clockIndex < clocks.Count && clocks[clockIndex].Index + clocks[clockIndex].Length <= match.Index)
+                clockIndex++;
+            if (clockIndex < clocks.Count && clocks[clockIndex].Index < match.Index + match.Length) continue;
+            if (dates.Count > 0 && AbsoluteDate.IsMatch(dates[^1].Value) &&
+                match.Index < SkipDateAnnotation(clause, dates[^1].Index + dates[^1].Length)) continue;
+            dates.Add(match);
+        }
+        return dates.ToArray();
+    }
+
+    private static int SkipDateAnnotation(string clause, int after)
+    {
+        var annotation = DateAnnotation.Match(clause, after);
+        return IsAdjacent(clause, after, annotation) ? annotation.Index + annotation.Length : after;
+    }
+
+    private static bool IsAdjacent(string clause, int after, Match match) =>
+        match.Success && clause.AsSpan(after, match.Index - after).Trim().IsEmpty;
+
+    private static bool IsClockConnectedToDate(string clause, Match date, Match clock)
+    {
+        var from = date.Index < clock.Index ? date.Index + date.Length : clock.Index + clock.Length;
+        var to = Math.Max(date.Index, clock.Index);
+        var gap = clause.AsSpan(from, to - from);
+        var lastSeparator = gap.LastIndexOfAny(SegmentBreaks);
+        return lastSeparator < 0 || clock.Index > date.Index && (gap[(lastSeparator + 1)..].Trim().IsEmpty ||
+            ScheduleLink.IsMatch(gap[(lastSeparator + 1)..]));
+    }
+
+    private static string? ReadDatedWording(string clause, Match date, int limit)
+    {
+        var afterDate = date.Index + date.Length;
+        var after = SkipDateAnnotation(clause, afterDate);
+        var allDay = AllDayWording.Match(clause, after);
+        if (allDay.Success && allDay.Index + allDay.Length <= limit &&
+            AllDayScheduleGap.IsMatch(clause.AsSpan(after, allDay.Index - after)) &&
+            !BeforeTime.IsMatch(clause.AsSpan(allDay.Index + allDay.Length)))
+            return allDay.Value;
+        var period = DayPeriod.Match(clause, after);
+        var hasPeriod = IsAdjacent(clause, after, period) && period.Index + period.Length <= limit;
+        if (hasPeriod) after = period.Index + period.Length;
+        var before = ReadBeforeTime(clause, after);
+        if (before > after && before <= limit && afterDate == SkipDateAnnotation(clause, afterDate))
+            return clause[date.Index..before];
+        return hasPeriod ? clause[period.Index..Math.Min(before, limit)] : null;
+    }
+
+    private static ScheduleEvidence ReadUndatedWording(QuoteContext context)
+    {
+        var clause = context.Clause;
+        if (TimeToken.IsMatch(clause) || SeparateItem.IsMatch(clause)) return default;
+        var words = DayPeriod.Matches(clause).Where(match => IsDateConnectedToQuote(clause, context, match)).ToArray();
+        if (words is not [var period]) return default;
+        var end = ReadBeforeTime(clause, period.Index + period.Length);
+        var expanded = period.Index < context.Offset || end > context.EndOffset;
+        return new(null, null, null, null, null, null, expanded ? clause.Trim() : null, false, clause[period.Index..end]);
+    }
+
+    private static int ReadBeforeTime(string clause, int after)
+    {
+        var bound = BeforeTime.Match(clause[after..]);
+        return bound.Success && DeadlineSuffix.IsMatch(clause.AsSpan(after)) ? after + bound.Length : after;
+    }
+
+    internal static bool IsGroundedScheduleWording(string wording, string evidence) =>
+        IsText(wording, 24, multiline: true) && ScheduleWordingPattern.IsMatch(wording) && evidence.Contains(wording, StringComparison.Ordinal);
+
+    internal static string? ReadStoredAllDayWording(AcademicCandidate candidate, string quote, DateTimeOffset sentAt)
+    {
+        if (candidate.Date is not { } date || candidate.Time is not null || candidate.ScheduleWording is not null ||
+            candidate.DateOptions is not null || candidate.UnrepresentableRange is not null || !AllDayWording.IsMatch(quote)) return null;
+        var sentDay = DateOnly.FromDateTime(sentAt.ToOffset(BeijingOffset).DateTime);
+        var schedule = ReadSchedule(quote, quote, candidate.Kind, candidate.Change, sentDay, candidate.Title);
+        return schedule.Date == date && schedule.Time is null && schedule.Wording is "全天" or "整天" or "全日"
+            ? schedule.Wording : null;
+    }
+
+    internal static bool IsBeforeDateBoundary(string wording) => BareDateBoundary.IsMatch(wording) &&
+        !wording.StartsWith("今晚", StringComparison.Ordinal) && !wording.StartsWith("明晚", StringComparison.Ordinal);
+
+    internal static bool HasProvisionalSchedule(AcademicCandidate candidate)
+    {
+        return IsProvisional(candidate.Evidence) || candidate.ScheduleEvidence is { } linked && IsProvisional(linked.Quote);
+
+        bool IsProvisional(string text)
+        {
+            if (candidate.ScheduleWording is { Length: > 0 } wording &&
+                text.IndexOf(wording, StringComparison.Ordinal) is var start && start >= 0 &&
+                HasProvisionalQualifier(text, start, wording.Length)) return true;
+            foreach (Match clock in TimeToken.Matches(text))
+            {
+                if (ParseTime(clock.Value, allowEndOfDay: candidate.Time == AcademicClockTime.EndOfDay) is { } time &&
+                    (time == candidate.Time || time == candidate.EndTime) &&
+                    HasProvisionalQualifier(text, clock.Index, clock.Length)) return true;
+            }
+            return candidate.Date is { } day && ScheduleDateTokens(text) is [var date] &&
+                (!AbsoluteDate.IsMatch(date.Value) || ParseDate(date.Value, day) == day) &&
+                HasProvisionalQualifier(text, date.Index, date.Length);
+        }
+    }
+
+    private static bool HasProvisionalQualifier(string text, int start, int length) =>
+        ProvisionalTimePrefix.IsMatch(text.AsSpan(0, start)) || ProvisionalTimeSuffix.IsMatch(text.AsSpan(start + length));
+
+    private static QuoteContext IncludeLabeledScheduleLines(QuoteContext context, string message)
+    {
+        var hasDate = ScheduleDateTokens(context.Clause).Length > 0;
+        var hasTime = TimeToken.IsMatch(context.Clause);
+        for (var field = 0; field < 2 && !(hasDate && hasTime); field++)
+        {
+            var end = context.AbsoluteStart - context.Offset + context.Clause.Length;
+            var next = end;
+            if (next < message.Length && message[next] is '。' or '；' or ';') next++;
+            while (next < message.Length && message[next] is ' ' or '\t') next++;
+            if (next >= message.Length || message[next] is not ('\r' or '\n')) break;
+            next += message[next] == '\r' && next + 1 < message.Length && message[next + 1] == '\n' ? 2 : 1;
+            var lineEnd = message.IndexOfAny(ClauseBreaks, next);
+            var line = message[next..(lineEnd < 0 ? message.Length : lineEnd)];
+            if (!ScheduleLine.IsMatch(line)) break;
+            var lineHasDate = ScheduleDateTokens(line).Length > 0;
+            var lineHasTime = TimeToken.IsMatch(line);
+            if (!(lineHasDate || lineHasTime) || hasDate && lineHasDate || hasTime && lineHasTime) break;
+            context = context with { Clause = context.Clause + message[end..next] + line };
+            hasDate |= lineHasDate;
+            hasTime |= lineHasTime;
+        }
+        return context;
+    }
+
+    private static bool IsTaskDeadline(string clause, Match date)
+    {
+        var before = date.Index == 0 ? 0 : clause.LastIndexOfAny(SegmentBreaks, date.Index - 1) + 1;
+        if (DeadlinePrefix.IsMatch(clause.AsSpan(before, date.Index - before))) return true;
+        var after = SkipDateAnnotation(clause, date.Index + date.Length);
+        var clock = TimeToken.Match(clause, after);
+        if (IsAdjacent(clause, after, clock))
+        {
+            after = clock.Index + clock.Length;
+            var end = TimeToken.Match(clause, after);
+            if (end.Success && (TimeRange.IsMatch(clause.AsSpan(after, end.Index - after)) ||
+                OvernightTimeRange.IsMatch(clause.AsSpan(after, end.Index - after)))) after = end.Index + end.Length;
+        }
+        else
+        {
+            var period = DayPeriod.Match(clause, after);
+            if (IsAdjacent(clause, after, period)) after = period.Index + period.Length;
+        }
+        return DeadlineSuffix.IsMatch(clause.AsSpan(after));
+    }
+
+    private static bool IsDateConnectedToQuote(string clause, QuoteContext context, Match date)
+    {
+        if (IsWithin(date, context.Offset, context.EndOffset)) return true;
+        var end = date.Index + date.Length;
+        if (end <= context.Offset)
+        {
+            var beforeQuote = clause.AsSpan(end, context.Offset - end);
+            if (beforeQuote.IndexOfAny(SegmentBreaks) < 0) return true;
+            var segmentStart = date.Index == 0 ? 0 : clause.LastIndexOfAny(SegmentBreaks, date.Index - 1) + 1;
+            return clause.AsSpan(segmentStart, date.Index - segmentStart).Trim().IsEmpty &&
+                (beforeQuote.Trim().SequenceEqual("，") || beforeQuote.Trim().SequenceEqual(","));
+        }
+        if (date.Index < context.EndOffset) return false;
+        var afterQuote = clause.AsSpan(context.EndOffset, date.Index - context.EndOffset);
+        var separator = afterQuote.LastIndexOfAny(SegmentBreaks);
+        return separator < 0 || ScheduleLink.IsMatch(afterQuote[(separator + 1)..]);
+    }
+
+    private static bool IsWrappedDeadlineConnectedToQuote(string clause, QuoteContext context, Match date)
+    {
+        var afterDate = SkipDateAnnotation(clause, date.Index + date.Length);
+        var clock = TimeToken.Match(clause, afterDate);
+        if (!IsAdjacent(clause, afterDate, clock) || ParseTime(clock.Value, allowEndOfDay: true) != AcademicClockTime.EndOfDay)
+            return false;
+
+        var afterClock = clock.Index + clock.Length;
+        var action = WrappedDeadlineAction.Match(clause[afterClock..]);
+        if (!action.Success || !TaskLanguage.IsMatch(action.Groups["action"].ValueSpan)) return false;
+
+        // A comma before "于【日期…前】" can join a request to its deadline. A comma inside
+        // the action's own brackets can also separate parts of that same request.
+        if (context.EndOffset <= date.Index)
+        {
+            var lead = clause.AsSpan(context.EndOffset, date.Index - context.EndOffset);
+            return WrappedDeadlineLead.IsMatch(lead[(lead.LastIndexOfAny(SegmentBreaks) + 1)..]) &&
+                TaskLanguage.IsMatch(clause.AsSpan(context.Offset, context.EndOffset - context.Offset));
+        }
+        var actionStart = afterClock + action.Length;
+        var actionVerb = afterClock + action.Groups["action"].Index;
+        if (context.Offset < actionVerb) return false;
+        var actionEnd = clause.IndexOfAny(ClosingScheduleBrackets, actionStart);
+        return actionEnd >= context.Offset && (actionEnd >= context.EndOffset ||
+            clause.AsSpan(actionEnd + 1, context.EndOffset - actionEnd - 1).IndexOfAny(SegmentBreaks) < 0);
+    }
+
+    private static bool IsWithin(Match match, int from, int to) => match.Index >= from && match.Index + match.Length <= to;
+
+    private static bool IsVerifiedEndOfDayDeadline(ReplyItem item, ScheduleEvidence inferred, string original)
+    {
+        if (inferred.Time != AcademicClockTime.EndOfDay || inferred.Date is not { } day ||
+            !IsQuotedToken(item.DateQuote, inferred.DateSource) || !IsQuotedToken(item.TimeQuote, inferred.TimeSource))
+            return false;
+
+        // The inferred date and clock come from one verified deadline in the original.
+        // Accept verbatim quotes with surrounding labels and restore the day boundary commonly normalized by a model.
+        if (item.Date is null || item.Date == day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+            return item.Time is null or AcademicClockTime.EndOfDayText or "23:59";
+
+        return item.Time == "00:00" && day != DateOnly.MaxValue &&
+            item.Date == day.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        bool IsQuotedToken(string? quote, string? token) => quote is null ||
+            token is not null && quote.Contains(token, StringComparison.Ordinal) && original.Contains(quote, StringComparison.Ordinal);
+    }
+
+    private static DateOnly? UseInferredDate(string? value, string? quote, ScheduleEvidence inferred) =>
+        (quote is null || quote == inferred.DateSource || quote == inferred.Wording) &&
+        (value is null || DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expected) &&
+            expected == inferred.Date) ? inferred.Date : null;
+
+    private static TimeOnly? UseInferredTime(string? value, string? quote, TimeOnly? time, string? source) =>
+        (quote is null || quote == source) &&
+        (value is null || ParseModelTime(value, allowEndOfDay: time == AcademicClockTime.EndOfDay) is { } expected &&
+            expected == time) ? time : null;
+
+    private static string EvidenceTitle(string quote)
+    {
+        var first = quote.Split(ClauseBreaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault(part => TaskLanguage.IsMatch(part) || EventLanguage.IsMatch(part)) ?? quote.Trim();
+        var title = first.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+        return title.Length <= 64 ? title : title[..64].TrimEnd();
+    }
+
+    private readonly record struct ScheduleEvidence(DateOnly? Date, string? DateSource, TimeOnly? Time, string? TimeSource,
+        TimeOnly? EndTime, string? EndTimeSource, string? Evidence, bool HasTimeClue, string? Wording = null,
+        AcademicUnrepresentableRange? UnrepresentableRange = null);
+
+    private static DateOnly? GroundedDate(string? value, string? dateQuote, QuoteContext context, DateOnly localDate)
+    {
+        if (!DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expected) ||
+            !IsText(dateQuote, 24) || !ScheduleDateTokens(context.Clause).Any(match =>
+                match.Value == dateQuote && IsWithin(match, context.Offset, context.EndOffset)))
+            return null;
+        return ParseDate(dateQuote, localDate) == expected ? expected : null;
+    }
+
+    private static DateOnly? ParseDate(string source, DateOnly localDate)
+    {
+        var explicitDate = AbsoluteDate.Match(source);
+        if (explicitDate.Success)
+        {
+            var year = explicitDate.Groups["year"].Success ? ReadNumber(explicitDate, "year") :
+                localDate.Year + (explicitDate.Groups["relativeYear"].Value switch { "明年" or "来年" => 1, "后年" => 2, _ => 0 });
+            var formatted = FormattableString.Invariant($"{year:D4}-{ReadNumber(explicitDate, "month"):D2}-{ReadNumber(explicitDate, "day"):D2}");
+            if (!DateOnly.TryParseExact(formatted, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                return null;
+            // "1月5日" written in late December means next January, not eleven months ago.
+            if (!explicitDate.Groups["year"].Success && explicitDate.Groups["relativeYear"].Value.Length == 0 &&
+                date.DayNumber < localDate.DayNumber - 183 && year < DateOnly.MaxValue.Year &&
+                DateOnly.TryParseExact(FormattableString.Invariant($"{year + 1:D4}{formatted[4..]}"), "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out var nextYear))
+                return nextYear;
+            return date;
+        }
+        var delta = source switch
+        {
+            "今天" or "今日" or "今晚" => 0,
+            "明天" or "明日" or "明晚" => 1,
+            "后天" => 2,
+            "大后天" => 3,
+            _ => int.MinValue
+        };
+        if (delta == int.MinValue)
+        {
+            var week = WeekDate.Match(source);
+            if (!week.Success) return null;
+            var dayIndex = "一二三四五六日天".IndexOf(week.Groups["day"].Value[0]);
+            var todayIndex = ((int)localDate.DayOfWeek + 6) % 7;
+            var weekdayDifference = Math.Min(6, dayIndex) - todayIndex;
+            delta = week.Groups["week"].Value switch
+            {
+                "上上" => weekdayDifference - 14,
+                "上" => weekdayDifference - 7,
+                "下下" => weekdayDifference + 14,
+                "下" => weekdayDifference + 7,
+                "" => (weekdayDifference + 7) % 7,
+                _ => weekdayDifference
+            };
+        }
+        var dayNumber = localDate.DayNumber + delta;
+        return dayNumber >= DateOnly.MinValue.DayNumber && dayNumber <= DateOnly.MaxValue.DayNumber
+            ? DateOnly.FromDayNumber(dayNumber) : null;
+    }
+
+    private static TimeOnly? ParseModelTime(string? value, bool allowEndOfDay) =>
+        allowEndOfDay && value == AcademicClockTime.EndOfDayText ? AcademicClockTime.EndOfDay :
+        TimeOnly.TryParseExact(value, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) ? time : null;
+
+    private static TimeOnly? GroundedTime(string? value, string? timeQuote, QuoteContext context, bool allowEndOfDay = false)
+    {
+        if (ParseModelTime(value, allowEndOfDay) is not { } expected ||
+            GroundToken(timeQuote, context, 18, TimeToken) is not { } source)
+            return null;
+        return ParseTime(source, allowEndOfDay) == expected ? expected : null;
+    }
+
+    private static TimeOnly? ParseTime(string source, bool allowEndOfDay = false)
+    {
+        var clock = ClockTime.Match(source);
+        if (!clock.Success) return null;
+        var hour = ReadClockNumber(clock, "hour");
+        var minute = clock.Groups["minute"].Success ? ReadClockNumber(clock, "minute") : clock.Groups["half"].Success ? 30 : 0;
+        if (allowEndOfDay && IsBareColonClock(clock) && hour == 24 && minute == 0) return AcademicClockTime.EndOfDay;
+        var period = clock.Groups["period"].Value;
+        if (period is "下午" or "傍晚" or "晚上" or "中午")
+        {
+            if (hour is < 1 or > 23) return null;
+            // "晚上12点" is midnight, never noon; it is ambiguous about the day, so it is not taken as a time.
+            if (hour == 12 && period is "晚上" or "傍晚") return null;
+            if (hour < 12) hour += 12;
+        }
+        else if (period is "凌晨" or "早上" or "上午")
+        {
+            if (hour == 12 && period == "凌晨") hour = 0;
+            if (hour >= 12) return null;
+        }
+        else if (hour is > 0 and < 12 && !clock.Groups["colon"].Success)
+            return null;
+        return hour is >= 0 and < 24 && minute is >= 0 and < 60 ? new TimeOnly(hour, minute) : null;
+    }
+
+    private static TimeOnly? ParseRangeEnd(string start, string end)
+    {
+        var period = ClockTime.Match(start).Groups["period"].Value;
+        var clock = ClockTime.Match(end);
+        if (period.Length != 0 && clock.Success && !clock.Groups["period"].Success && ReadClockNumber(clock, "hour") is > 0 and < 12)
+            return ParseTime(period + end);
+        return ParseTime(end);
+    }
+
+    private static int ReadClockNumber(Match clock, string group)
+    {
+        var digits = clock.Groups[group].ValueSpan;
+        if (digits[0] is >= '0' and <= '9' or >= '０' and <= '９') return ReadNumber(clock, group);
+        if (digits.Length == 1) return digits[0] == '十' ? 10 : ChineseDigit(digits[0]);
+        if (digits.Length == 2 && digits[0] is '零' or '〇') return ChineseDigit(digits[1]);
+        var tens = digits.IndexOf('十');
+        if (tens is not (0 or 1) || digits.Length > tens + 2) return -1;
+        var high = tens == 0 ? 1 : ChineseDigit(digits[0]);
+        var low = digits.Length == tens + 1 ? 0 : ChineseDigit(digits[^1]);
+        return high > 0 && low >= 0 ? high * 10 + low : -1;
+    }
+
+    private static int ChineseDigit(char digit) => digit switch
+    {
+        '〇' => 0,
+        '两' => 2,
+        _ => "零一二三四五六七八九".IndexOf(digit)
+    };
+
+    private static string? Ground(string? value, string evidence, int maximumLength) =>
+        IsText(value, maximumLength) && evidence.Contains(value!, StringComparison.Ordinal) ? value : null;
+
+    private static string? GroundToken(string? value, QuoteContext context, int maximumLength, Regex tokenPattern) =>
+        IsText(value, maximumLength) && tokenPattern.Matches(context.Clause).Any(match =>
+            match.Value == value && match.Index >= context.Offset && match.Index + match.Length <= context.EndOffset)
+            ? value : null;
+
+    private static bool HasDoubtfulSchedule(string text)
+    {
+        foreach (var segment in text.Split(SegmentBreaks, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!DateToken.IsMatch(segment) && !TimeToken.IsMatch(segment)) continue;
+            // "如果还没提交请于周五前补交" limits the recipients; it does not make Friday tentative.
+            // Exempt only the completion-condition prefix, so a later "暂定"/question/negation
+            // remains doubtful. Conditions about the schedule itself ("如果周五有课") never match.
+            var audienceConditions = AudienceCompletionCondition.Matches(segment).Select(match => match.Groups["condition"]).ToArray();
+            if (Uncertain.Matches(segment).Any(doubt => !audienceConditions.Any(condition =>
+                doubt.Index >= condition.Index && doubt.Index + doubt.Length <= condition.Index + condition.Length)))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsDoubtfulScheduleQuote(string quote, string message)
+    {
+        var context = FindQuoteContext(quote, message, 0);
+        while (context.AbsoluteStart >= 0)
+        {
+            if (HasDoubtfulSchedule(context.Clause)) return true;
+            context = FindQuoteContext(quote, message, context.AbsoluteStart + quote.Length);
+        }
+        return false;
+    }
+
+    private static bool IsUncertainQuote(string quote, string message)
+    {
+        var context = FindQuoteContext(quote, message, 0);
+        while (context.AbsoluteStart >= 0)
+        {
+            if (Uncertain.IsMatch(context.Clause)) return true;
+            context = FindQuoteContext(quote, message, context.AbsoluteStart + quote.Length);
+        }
+        return false;
+    }
+
+    private static QuoteContext FindQuoteContext(string quote, string message, int from)
+    {
+        var start = message.IndexOf(quote, from, StringComparison.Ordinal);
+        if (start < 0) return new(string.Empty, 0, 0, -1);
+        var before = ClauseBreaks.Contains(quote[0]) ? start :
+            start > 0 ? message.LastIndexOfAny(ClauseBreaks, start - 1) + 1 : 0;
+        var after = ClauseBreaks.Contains(quote[^1]) ? start + quote.Length :
+            message.IndexOfAny(ClauseBreaks, start + quote.Length);
+        return new(message[before..(after < 0 ? message.Length : after)], start - before, start + quote.Length - before, start);
+    }
+
+    private readonly record struct QuoteContext(string Clause, int Offset, int EndOffset, int AbsoluteStart);
+
+    private static bool IsText([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? value,
+        int maximumLength, bool multiline = false) =>
+        value is { Length: > 0 } && value.Length <= maximumLength && !string.IsNullOrWhiteSpace(value) &&
+        !value.Any(character => char.IsControl(character) && !(multiline && character is '\t' or '\r' or '\n'));
+
+    private static int ReadNumber(Match match, string group)
+    {
+        var number = 0;
+        foreach (var character in match.Groups[group].ValueSpan)
+            number = number * 10 + (character >= '０' ? character - '０' : character - '0');
+        return number;
+    }
+
+    private static Regex Pattern(string pattern) =>
+        new(pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
+
+    // InvalidDataException is sealed, and callers already retry on it, so the rule travels in Data
+    // instead of in a new exception type.
+    private static InvalidDataException Rejected(DiagnosticFailure reason) =>
+        new("Academic notice extraction response could not be verified.") { Data = { [RejectionKey] = reason } };
+
+    private static LocalAiException InvalidMemory() => new("workspace_memory_unreadable", "无法读取学业整理的记忆文档。");
+
+    private sealed class Reply
+    {
+        public required string Source { get; init; }
+        public string? Disposition { get; init; }
+        public string? DecisionReason { get; init; }
+        public string? ExcludeEvidence { get; init; }
+        public required ReplyItem[] Items { get; init; }
+        public string[]? LookupTerms { get; init; }
+        public JsonElement? Questions { get; init; }
+    }
+
+    private static bool ValidDisposition(Reply row) => row.Disposition switch
+    {
+        null => true, // Existing clients may still return the earlier JSON shape.
+        "background" => row.Items.Length == 0,
+        "actionable" => row.Items.Length > 0,
+        _ => false
+    };
+
+    private static void ReadBackgroundEvidence(AcademicExtractionResult result, Reply row, AcademicNotice notice)
+    {
+        if (row.Disposition == "background" && IsText(row.DecisionReason, 160) &&
+            IsText(row.ExcludeEvidence, 1200, multiline: true) &&
+            notice.Text.Contains(row.ExcludeEvidence, StringComparison.Ordinal))
+            result.BackgroundQuotes[notice.Source.MessageId] = row.ExcludeEvidence;
+    }
+
+    private sealed class ReplyItem
+    {
+        public required string Title { get; init; }
+        public string? DisplayTitle { get; init; }
+        public DisplayTitleSourceReply?[]? DisplayTitleSources { get; init; }
+        public required string Kind { get; init; }
+        public string? Summary { get; init; }
+        public required string Evidence { get; init; }
+        public required string Change { get; init; }
+        public string? TargetItem { get; init; }
+        public bool NeedsReview { get; init; }
+        public string? ReviewReason { get; init; }
+        public string? Course { get; init; }
+        public string? GroupCourse { get; init; }
+        public string? Audience { get; init; }
+        public string? Relevance { get; init; }
+        public string? AudienceQuote { get; init; }
+        public string? MemoryQuote { get; init; }
+        public string? RelevanceReason { get; init; }
+        public LearnedRelevanceReply? LearnedRelevance { get; init; }
+        public string? Location { get; init; }
+        public string? Details { get; init; }
+        public string? DateRole { get; init; }
+        public DateOptionReply?[]? DateOptions { get; init; }
+        public string? Date { get; init; }
+        public string? DateQuote { get; init; }
+        public string? Time { get; init; }
+        public string? TimeQuote { get; init; }
+        public string? EndTime { get; init; }
+        public string? EndTimeQuote { get; init; }
+        public string? ScheduleSource { get; init; }
+        public string? ScheduleEvidence { get; init; }
+        public JsonElement? Registration { get; init; }
+    }
+
+    private sealed class DateOptionReply
+    {
+        public string? Date { get; init; }
+        public string? DateQuote { get; init; }
+    }
+
+    private sealed class DisplayTitleSourceReply
+    {
+        public required string Source { get; init; }
+        public required string Quote { get; init; }
+    }
+}

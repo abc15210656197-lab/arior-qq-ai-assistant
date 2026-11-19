@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Search.Authorization;
 
@@ -21,6 +22,8 @@ public sealed partial class MainWindowViewModel
     private bool _chatHistoryLastSaveSucceeded = true;
     private bool _finishingHistoryOpen;
     private bool _historyDraining;
+    private bool _savingFirstChatTurn;
+    private Dictionary<string, ChatHistorySession>? _historyUpdatesDuringRead;
 
     public ObservableCollection<ChatHistorySession> HistorySessions { get; } = [];
     public RelayCommand OpenHistoryCommand { get; private set; } = null!;
@@ -36,6 +39,7 @@ public sealed partial class MainWindowViewModel
     public string ConversationContextNotice { get => _conversationContextNotice; private set => SetProperty(ref _conversationContextNotice, value); }
     public bool ChatHistoryLastSaveSucceeded { get => _chatHistoryLastSaveSucceeded; private set => SetProperty(ref _chatHistoryLastSaveSucceeded, value); }
     public string? CurrentChatSessionId => _currentHistorySession?.SessionId;
+    internal bool HasStartedChat => CurrentChatSessionId is not null && !_savingFirstChatTurn;
     public bool HasOlderChatTurns => _olderHistorySequence.HasValue;
     public bool IsHistoryVisible
     {
@@ -46,7 +50,7 @@ public sealed partial class MainWindowViewModel
             // already hidden (for example a history read followed by settings).
             if (!value && !_finishingHistoryOpen) _historyReadVersion++;
             if (!SetProperty(ref _historyVisible, value)) return;
-            if (value) IsSettingsVisible = false;
+            if (value) { IsSettingsVisible = false; IsMemoryManagementVisible = false; }
             OnPropertyChanged(nameof(IsWorkspaceVisible));
             RefreshChatProperties();
         }
@@ -66,10 +70,11 @@ public sealed partial class MainWindowViewModel
             HistoryRefreshTask = RefreshHistorySessionsAsync();
         }, () => !_disposed);
         CloseHistoryCommand = new RelayCommand(() => IsHistoryVisible = false);
-        NewChatCommand = new RelayCommand(StartNewChat, () => !_disposed && !_aiBusy && !IsStorageManagementBusy);
+        NewChatCommand = new RelayCommand(StartNewChat, CanStartNewChat);
         OpenSelectedHistoryCommand = new AsyncRelayCommand(() =>
             HistoryRefreshTask = OpenHistorySessionAsync(SelectedHistorySession),
-            () => !_disposed && !_aiBusy && !IsStorageManagementBusy && SelectedHistorySession is not null && _chatHistoryStore is not null);
+            () => !_disposed && (_openHistoryThread is not null || !_aiBusy) && !IsStorageManagementBusy &&
+                !IsSharedStorageBusy && SelectedHistorySession is not null && _chatHistoryStore is not null);
         RefreshHistoryCommand = new AsyncRelayCommand(() => RefreshHistorySessionsAsync(), () => !_disposed && _chatHistoryStore is not null);
         LoadMoreHistorySessionsCommand = new AsyncRelayCommand(() => RefreshHistorySessionsAsync(append: true),
             () => !_disposed && _chatHistoryStore is not null && HistorySessions.Count is > 0 and < 5000);
@@ -89,7 +94,7 @@ public sealed partial class MainWindowViewModel
         RefreshHistoryCommands();
     }
 
-    public async Task<bool> BeginPendingChatTurnAsync(string question, QueryScope? scope = null)
+    public async Task<bool> BeginPendingChatTurnAsync(string question, QueryScope? scope = null, bool includeInModelContext = true)
     {
         if (_disposed || IsStorageManagementBusy || _historyDraining || string.IsNullOrWhiteSpace(question)) return false;
         // A late history read must not replace a newer, already-completed fast
@@ -99,6 +104,8 @@ public sealed partial class MainWindowViewModel
         string? account;
         try { account = _chatHistoryStore?.AccountId; }
         catch { ReportHistoryFailure(); return false; }
+        var previousSession = _currentHistorySession;
+        _savingFirstChatTurn = previousSession is null && _chatHistoryStore is not null;
         EnsureCurrentChatSession(question, now);
         _currentHistorySession = _currentHistorySession! with
         {
@@ -106,11 +113,20 @@ public sealed partial class MainWindowViewModel
             TurnCount = _currentHistorySession!.TurnCount + 1
         };
         _pendingHistoryTurn = new(Guid.NewGuid().ToString("N"), question, string.Empty, string.Empty,
-            string.Empty, string.Empty, [], CaptureHistoryScope(account, scope ?? _liveSession?.ScopeManager.GetCurrent()?.Scope),
+            string.Empty, string.Empty, [], includeInModelContext
+                ? CaptureHistoryScope(account, scope ?? _chatScopeManager?.GetCurrent()?.Scope) : null,
             now, null, 0, null, 0, 0, ChatHistoryTurnStatus.Pending);
         if (_chatHistoryStore is null) return true;
         ChatHistorySaveTask = PersistChatTurnAsync(_currentHistorySession!, _pendingHistoryTurn);
         await ChatHistorySaveTask;
+        if (!ChatHistoryLastSaveSucceeded)
+        {
+            _currentHistorySession = previousSession;
+            _pendingHistoryTurn = null;
+            OnPropertyChanged(nameof(CurrentChatSessionId));
+        }
+        _savingFirstChatTurn = false;
+        NewChatCommand.NotifyCanExecuteChanged();
         return ChatHistoryLastSaveSucceeded;
     }
 
@@ -148,10 +164,18 @@ public sealed partial class MainWindowViewModel
             await saving;
             if (ReferenceEquals(saving, ChatHistorySaveTask)) break;
         }
+        ClearSelectedAttachments();
+        RevokeScope(preserveAnswer: true);
     }
 
-    public IReadOnlyList<AiConversationTurn> GetConversationContext(QueryScope scope)
+    public IReadOnlyList<AiConversationTurn> GetConversationContext(QueryScope scope) =>
+        GetConversationContext(scope, AttachedDocuments.Select(item => item.Info.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            SelectionHasMediaAssociation, SelectionHasMediaAssociation);
+
+    private IReadOnlyList<AiConversationTurn> GetConversationContext(QueryScope scope,
+        IReadOnlySet<string> selectedAttachments, bool qqImages, bool qqFiles, IReadOnlySet<string>? mediaGroups = null)
     {
+        mediaGroups ??= SelectedMediaGroupIds;
         ArgumentNullException.ThrowIfNull(scope);
         string? account;
         try { account = _chatHistoryStore?.AccountId; }
@@ -159,10 +183,12 @@ public sealed partial class MainWindowViewModel
         if (account is null) { ConversationContextNotice = "没有可核验的本地历史账号；本次不携带旧对话。"; return []; }
         var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
             turn.ScopeSnapshot is { } saved && saved.AccountId == account &&
-            saved.ToQueryScope().IsCoverageSubsetOf(scope))
+            saved.ToQueryScope().IsCoverageSubsetOf(scope) &&
+            HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
+                selectedAttachments, qqImages, qqFiles, mediaGroupIds: mediaGroups))
             .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
         var captured = LocalAiRequestSizer.CaptureConversationTurns(eligible);
-        ConversationContextNotice = captured.Count == 0 ? "本次不携带旧对话；不同会话或超出当前范围的历史已隔离。" :
+        ConversationContextNotice = captured.Count == 0 ? "本次不携带旧对话；历史须符合当前会话、时间和附件选择。" :
             $"最多参考最近 {captured.Count} 轮合规对话；实际随本次输入预算调整，旧回答不是 QQ 原文证据。" +
             (captured.Count < eligible.Length ? "更早对话仅保存在历史中，未随本次发送。" : string.Empty);
         return captured;
@@ -171,17 +197,48 @@ public sealed partial class MainWindowViewModel
     private static ChatHistoryScope? CaptureHistoryScope(string? account, QueryScope? scope) =>
         account is null || scope is null ? null : ChatHistoryScope.Capture(account, scope);
 
+    private bool TryReadPreviousMediaReceipt(out ChatHistoryMediaReceipt? receipt) =>
+        TryReadPreviousMediaReceipt(out receipt, out _);
+
+    private bool TryReadPreviousMediaReceipt(out ChatHistoryMediaReceipt? receipt, out bool publicWeb)
+    {
+        receipt = null;
+        publicWeb = false;
+        string? account;
+        try { account = _chatHistoryStore?.AccountId; }
+        catch { return false; }
+        // A public-web answer has no QQ scope snapshot, but it is still the latest completed AI answer.
+        var previous = ChatTurns.LastOrDefault(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
+            turn.ModelRequests > 0 && (turn.IsPublicWebAnswer ||
+                string.Equals(turn.ScopeSnapshot?.AccountId, account, StringComparison.Ordinal)));
+        publicWeb = previous?.IsPublicWebAnswer == true;
+        receipt = publicWeb ? null : previous?.MediaReceipt;
+        return previous is not null;
+    }
+
     private void EnsureCurrentChatSession(string question, DateTimeOffset now)
     {
         if (_currentHistorySession is not null) return;
         var title = question.Trim();
         _currentHistorySession = new(Guid.NewGuid().ToString("N"), title[..Math.Min(title.Length, 60)], now, now, 0);
         OnPropertyChanged(nameof(CurrentChatSessionId));
+        NewChatCommand.NotifyCanExecuteChanged();
     }
+
+    public event EventHandler? NewChatStarting;
+
+    private bool CanStartNewChat() => !_disposed && !IsStorageManagementBusy && !IsSharedStorageBusy &&
+        (_openChatWindow is not null ? HasStartedChat : !_aiBusy);
 
     private void StartNewChat()
     {
-        if (_disposed || _aiBusy || IsStorageManagementBusy) return;
+        if (!CanStartNewChat()) return;
+        if (_openChatWindow is not null)
+        {
+            if (!_openChatWindow()) SetWorkspaceNotice("未能打开新对话，请稍后再试。");
+            return;
+        }
+        NewChatStarting?.Invoke(this, EventArgs.Empty);
         ClearSelectedAttachments();
         _historyReadVersion++;
         _currentHistorySession = null;
@@ -190,10 +247,12 @@ public sealed partial class MainWindowViewModel
         InvalidateLocalAiAnswer();
         ChatTurns.Clear();
         IsHistoryVisible = false;
+        IsMemoryManagementVisible = false;
         IsInboxMode = false;
         ChatHistoryStatus = "新对话；原来的对话仍在历史中。";
         ConversationContextNotice = string.Empty;
         OnPropertyChanged(nameof(CurrentChatSessionId));
+        RefreshGreeting(DateTimeOffset.Now, force: true);
         RefreshHistoryCommands();
     }
 
@@ -212,7 +271,8 @@ public sealed partial class MainWindowViewModel
         var stored = new ChatHistoryTurn(turn.TurnId, turn.Question, turn.Answer, turn.Citations,
             turn.EvidenceNotice, turn.ModelLabel, turn.Sources?.ToArray() ?? [], turn.ScopeSnapshot,
             turn.StartedAtUtc ?? now, now, turn.Elapsed.Ticks, turn.TokenUsage, turn.ModelRequests,
-            turn.UsageReportedRequests, ChatHistoryTurnStatus.Completed);
+            turn.UsageReportedRequests, ChatHistoryTurnStatus.Completed)
+        { MediaScope = turn.MediaScope, MediaReceipt = turn.MediaReceipt, PublicWebSources = turn.PublicWebSources };
         ChatHistorySaveTask = PersistChatTurnAsync(session, stored);
     }
 
@@ -253,6 +313,8 @@ public sealed partial class MainWindowViewModel
         if (_chatHistoryStore is not { } store || _disposed) return;
         var version = ++_historyReadVersion;
         var offset = append ? HistorySessions.Count : 0;
+        var lateUpdates = new Dictionary<string, ChatHistorySession>(StringComparer.Ordinal);
+        _historyUpdatesDuringRead = lateUpdates;
         try
         {
             var sessions = await Task.Run(() => store.ListSessions(offset, HistoryPageSize));
@@ -260,16 +322,53 @@ public sealed partial class MainWindowViewModel
             if (!append) HistorySessions.Clear();
             foreach (var session in sessions)
                 if (HistorySessions.All(item => item.SessionId != session.SessionId)) HistorySessions.Add(session);
+            foreach (var update in lateUpdates.Values) MergeHistorySession(update);
             ChatHistoryStatus = HistorySessions.Count == 0 ? "暂无已保存对话。" : $"已显示 {HistorySessions.Count} 个本地对话；点击继续，不会自动发送。";
             SelectedHistorySession ??= HistorySessions.FirstOrDefault();
         }
         catch { if (!_disposed && version == _historyReadVersion) { ChatHistoryStatus = "历史未能读取；没有删除已有记录。"; SetWorkspaceNotice(ChatHistoryStatus); } }
+        finally { if (ReferenceEquals(_historyUpdatesDuringRead, lateUpdates)) _historyUpdatesDuringRead = null; }
         RefreshHistoryCommands();
     }
 
-    private async Task OpenHistorySessionAsync(ChatHistorySession? session, bool closeHistory = true)
+    internal void MergeSharedHistorySession(ChatHistorySession updated)
     {
-        if (session is null || _chatHistoryStore is not { } store || _disposed || _aiBusy || IsStorageManagementBusy) return;
+        if (_historyUpdatesDuringRead is { } pending &&
+            (!pending.TryGetValue(updated.SessionId, out var previous) || previous.UpdatedAtUtc <= updated.UpdatedAtUtc))
+            pending[updated.SessionId] = updated;
+        MergeHistorySession(updated);
+        LoadMoreHistorySessionsCommand.NotifyCanExecuteChanged();
+    }
+
+    private void MergeHistorySession(ChatHistorySession updated)
+    {
+        var previous = HistorySessions.FirstOrDefault(item => item.SessionId == updated.SessionId);
+        if (previous == updated || previous is not null && previous.UpdatedAtUtc > updated.UpdatedAtUtc) return;
+        // Insert a recent save into the loaded range only. The next page uses this range as its offset.
+        if (previous is null && HistorySessions.Count >= HistoryPageSize && HistorySessionComesBefore(HistorySessions[^1], updated)) return;
+        var wasSelected = SelectedHistorySession?.SessionId == updated.SessionId;
+        if (previous is not null) HistorySessions.Remove(previous);
+        var index = 0;
+        while (index < HistorySessions.Count && HistorySessionComesBefore(HistorySessions[index], updated)) index++;
+        HistorySessions.Insert(index, updated);
+        if (wasSelected) SelectedHistorySession = updated;
+    }
+
+    private static bool HistorySessionComesBefore(ChatHistorySession first, ChatHistorySession second) =>
+        first.UpdatedAtUtc > second.UpdatedAtUtc || (first.UpdatedAtUtc == second.UpdatedAtUtc &&
+        StringComparer.Ordinal.Compare(first.SessionId, second.SessionId) < 0);
+
+    internal Task OpenSavedChatAsync(ChatHistorySession session) => OpenHistorySessionAsync(session, routeToThread: false);
+
+    private async Task OpenHistorySessionAsync(ChatHistorySession? session, bool routeToThread = true)
+    {
+        if (session is null || _chatHistoryStore is not { } store || _disposed || IsStorageManagementBusy || IsSharedStorageBusy) return;
+        if (routeToThread && _openHistoryThread is not null)
+        {
+            await _openHistoryThread(session);
+            return;
+        }
+        if (_aiBusy) return;
         var version = ++_historyReadVersion;
         try
         {
@@ -282,12 +381,10 @@ public sealed partial class MainWindowViewModel
             InvalidateLocalAiAnswer();
             ChatTurns.Clear();
             foreach (var turn in page.Turns) ChatTurns.Add(ToViewModel(turn));
-            if (closeHistory)
-            {
-                _finishingHistoryOpen = true;
-                try { IsHistoryVisible = false; }
-                finally { _finishingHistoryOpen = false; }
-            }
+            _finishingHistoryOpen = true;
+            try { IsHistoryVisible = false; }
+            finally { _finishingHistoryOpen = false; }
+            IsMemoryManagementVisible = false;
             IsInboxMode = false;
             ChatHistoryStatus = $"已恢复 {page.Turns.Count} 条本地问答" + (page.OlderSequence.HasValue ? "；更早问答可继续加载。" : "。");
             OnPropertyChanged(nameof(CurrentChatSessionId));
@@ -320,6 +417,9 @@ public sealed partial class MainWindowViewModel
     {
         TurnId = turn.TurnId, StartedAtUtc = turn.StartedAtUtc, CompletedAtUtc = turn.CompletedAtUtc,
         ScopeSnapshot = turn.Scope, HistoryStatus = turn.Status == ChatHistoryTurnStatus.Pending ? ChatHistoryTurnStatus.Interrupted : turn.Status,
+        MediaScope = turn.MediaScope,
+        MediaReceipt = turn.MediaReceipt,
+        PublicWebSources = turn.PublicWebSources,
         Elapsed = TimeSpan.FromTicks(turn.ElapsedTicks), TokenUsage = turn.TokenUsage,
         ModelRequests = turn.ModelRequests, UsageReportedRequests = turn.UsageReportedRequests
     };

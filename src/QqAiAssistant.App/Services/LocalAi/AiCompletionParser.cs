@@ -5,7 +5,8 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// <summary>Pure closed answer parser shared by independently authenticated providers.</summary>
 internal static class AiCompletionParser
 {
-    private const int MaximumAnswerCharacters = 24000;
+    // Sized for the 65,536-token answer allowance, not for a short reply.
+    private const int MaximumAnswerCharacters = 400_000;
 
     internal static AiCompletion Parse(JsonElement response, CancellationToken token,
         Func<string, LocalAiException> error)

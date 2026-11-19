@@ -44,7 +44,7 @@ public sealed class AiReasoningPreferences
         }
         catch
         {
-            preferences.LoadNotice = "思考深度设置未能读取，已临时恢复订阅低思考、千问关闭；可重新选择后保存。";
+            preferences.LoadNotice = "思考深度设置未能读取，已临时恢复各模型的默认思考深度；可重新选择后保存。";
         }
         return preferences;
     }

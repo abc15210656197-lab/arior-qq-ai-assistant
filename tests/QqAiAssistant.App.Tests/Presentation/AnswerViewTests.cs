@@ -17,6 +17,31 @@ public sealed class AnswerViewTests
     private const string SourceText = "明天上课请带教材。课程资料 https://example.com/course ，另有一份讲义。";
 
     [Fact]
+    public void Streaming_formats_partial_answers_and_preserves_earlier_sections() => InSta(() =>
+    {
+        var start = "## 通知\n- **明天**上课\n\n## 课程\n";
+        var initial = AnswerPresentationBuilder.BuildStreaming(
+            StreamingPreviewText.Format(start + "正在[message_id:source1]继续[message_id:pending"));
+        var view = new AnswerView(initial, streaming: true);
+        Layout(view);
+        var first = Descendants<Expander>(view).First();
+        first.IsExpanded = false;
+        Assert.DoesNotContain("message_id", DisplayedText(view));
+        var draftRuns = Descendants<RichTextBox>(view).SelectMany(box => box.Document.Blocks.OfType<Paragraph>())
+            .SelectMany(paragraph => paragraph.Inlines);
+        Assert.Contains(draftRuns.OfType<Run>(), run => run.Text == "[1]" && run.Foreground is SolidColorBrush);
+        Assert.Empty(draftRuns.OfType<Hyperlink>());
+
+        view.UpdateStreamingDocument(AnswerPresentationBuilder.BuildStreaming(start + "| 时间 | 内容 |\n| --- | --- |\n| 上午 | 讨论 |"));
+        Layout(view);
+        Assert.Same(first, Descendants<Expander>(view).First());
+        Assert.False(first.IsExpanded);
+        Assert.Contains(Descendants<RichTextBox>(view).SelectMany(box => box.Document.Blocks.OfType<Table>()),
+            table => table.RowGroups[0].Rows.Count == 2);
+        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "复制回答"));
+    });
+
+    [Fact]
     public void Body_is_formatted_selectable_and_does_not_expose_internal_ids() => InSta(() =>
     {
         var view = CreateView();
@@ -68,24 +93,91 @@ public sealed class AnswerViewTests
     });
 
     [Fact]
+    public void Citation_with_inbox_navigation_opens_the_source_in_one_click() => InSta(() =>
+    {
+        var document = SampleDocument();
+        PresentationCitation? opened = null;
+        var view = new AnswerView(document, streaming: false, navigateSource: citation =>
+        {
+            opened = citation;
+            return Task.CompletedTask;
+        });
+        Layout(view);
+        Assert.DoesNotContain(Descendants<TextBox>(view), box => box.Text == SourceText);
+        var chip = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
+        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(NativeId, opened?.MessageId);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Local_attachment_citations_expand_the_excerpt_while_QQ_citations_navigate(bool hasAttachmentMetadata) => InSta(() =>
+    {
+        var documentId = new string('a', 64);
+        var attachmentId = $"attachment_{documentId}_2";
+        const string excerpt = "讲义第二页的原文片段";
+        var local = new AiEvidence(attachmentId, excerpt, "用户附件 · 课程讲义.pdf · 第 2 页")
+        {
+            LocalAttachment = hasAttachmentMetadata ? new(documentId, "课程讲义.pdf", false) : null
+        };
+        var document = AnswerPresentationBuilder.Build(
+            $"讲义里的原文 [message_id:{attachmentId}] 和 QQ 群通知 [message_id:{NativeId}]。",
+            [local, new AiEvidence(NativeId, SourceText)]);
+        PresentationCitation? opened = null;
+        var view = new AnswerView(document, streaming: false, navigateSource: citation =>
+        {
+            opened = citation;
+            return Task.CompletedTask;
+        });
+        Layout(view);
+        var original = Assert.Single(Descendants<TextBox>(view), box => box.Text == excerpt);
+        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
+        Assert.Equal(Visibility.Collapsed, card.Visibility);
+        var inline = Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
+            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).First();
+        inline.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal(Visibility.Visible, card.Visibility);
+        Assert.Null(opened);
+
+        var qq = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "[2]"));
+        qq.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(NativeId, opened?.MessageId);
+        if (hasAttachmentMetadata)
+            Assert.Equal(documentId, Assert.Single(document.Sections.Single().Resources,
+                resource => resource.Attachment is not null).Attachment?.DocumentId);
+    });
+
+    [Fact]
     public void Resources_show_public_domain_or_unavailable_state_under_topic_without_loading_them() => InSta(() =>
     {
         var document = SampleDocument();
+        var attachment = new PresentationAttachment(NativeId, 1, "课程讲义.pdf", false);
+        PresentationAttachment? opened = null;
+        PresentationAttachment? shownInFolder = null;
         var section = document.Sections.Single() with
         {
             Resources = [
                 new PresentationResource("课程主页", "https://example.com/course", "网页", 1),
-                new PresentationResource("课程讲义.pdf", null, "群文件", 1),
+                new PresentationResource("课程讲义.pdf", null, "群文件", 1) { Attachment = attachment },
                 new PresentationResource("不得打开", "file:///D:/private.pdf", "群文件", 1)
             ],
             ResourceNotice = "资料较多，其余资料请查看原文。"
         };
-        var view = new AnswerView(document with { Sections = [section] });
+        var view = new AnswerView(document with { Sections = [section] }, streaming: false, openAttachment: value =>
+        {
+            opened = value;
+            return Task.FromResult<string?>(null);
+        }, openAttachmentFolder: value =>
+        {
+            shownInFolder = value;
+            return Task.FromResult<string?>("已在文件夹中选中附件。");
+        });
         Layout(view);
         var displayed = DisplayedText(view);
         Assert.Contains("相关资料", displayed);
         Assert.Contains("example.com", displayed);
-        Assert.Contains("群文件 · 暂无可打开链接", displayed);
+        Assert.Contains("群文件 · 查看原消息", displayed);
         Assert.Contains("其余资料请查看原文", displayed);
         Assert.Empty(Descendants<Image>(view));
         Assert.Empty(Descendants<Frame>(view));
@@ -95,7 +187,62 @@ public sealed class AnswerViewTests
             button.Content is TextBlock title && title.Text == "课程主页  ↗");
         Assert.DoesNotContain(Descendants<Button>(view), button =>
             button.Content is TextBlock title && title.Text == "不得打开  ↗");
+        Assert.Null(opened);
+        Assert.Null(shownInFolder);
+        var openFile = Assert.Single(Descendants<Button>(view), button => button.Content is TextBlock title && title.Text == "课程讲义.pdf");
+        var openFolder = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "打开所在文件夹"));
+        openFile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(attachment, opened);
+        Assert.Null(shownInFolder);
+        openFolder.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(attachment, shownInFolder);
+        Assert.Contains("已在文件夹中选中附件。", DisplayedText(view));
     });
+
+    [Theory]
+    [InlineData("IMG_8838.JPG", true)]
+    [InlineData("DSCF7144.RAF", true)]
+    [InlineData("课程资料.pdf", true)]
+    [InlineData("IMG_8838.JPG.exe", false)]
+    [InlineData("shortcut.lnk", false)]
+    public void FileLibraryPassesDocumentsAndCameraFilesToTheWindowsAssociation(string name, bool direct)
+    {
+        var path = Path.Combine(@"D:\Arior Local Files\引用", name);
+        var start = MainWindow.FileLibraryStartInfo(path);
+
+        Assert.Equal(direct, start.UseShellExecute);
+        if (direct) Assert.Equal(path, start.FileName);
+        else Assert.Equal("explorer.exe", Path.GetFileName(start.FileName));
+    }
+
+    [Theory]
+    [InlineData("讲义.PDF", false, true)]
+    [InlineData("讲义.PDF", true, false)]
+    [InlineData("老师演示.mp4", false, true)]
+    [InlineData("讲义.pdf.exe", false, false)]
+    [InlineData("附件.url", false, false)]
+    [InlineData("附件.lnk", false, false)]
+    [InlineData("附件.cmd", false, false)]
+    [InlineData("附件.docm", false, false)]
+    [InlineData("无后缀", false, false)]
+    public void Local_attachment_open_uses_the_default_app_only_for_allowed_file_types(string name, bool showFolder, bool direct)
+    {
+        var path = Path.Combine(@"D:\Arior Local Files\引用", name);
+        var start = MainWindow.AnswerAttachmentStartInfo(path, showFolder);
+
+        Assert.Equal(direct, start.UseShellExecute);
+        if (direct)
+        {
+            Assert.Equal(path, start.FileName);
+            Assert.Equal("open", start.Verb);
+            Assert.Empty(start.Arguments);
+        }
+        else
+        {
+            Assert.Equal("explorer.exe", Path.GetFileName(start.FileName));
+            Assert.Equal($"/select,\"{path}\"", start.Arguments);
+        }
+    }
 
     [Fact]
     public void Body_wraps_and_grows_within_one_outer_scroller() => InSta(() =>
@@ -137,6 +284,45 @@ public sealed class AnswerViewTests
             TurnId = original.TurnId
         }, original);
     }
+
+    [Fact]
+    public void Completion_entrance_is_explicit_transient_and_consumed_once()
+    {
+        var turn = new ChatTurnViewModel("问题", "回答", "", "", "模型");
+        Assert.False(turn.TryConsumeCompletionEntrance());
+        turn.RequestCompletionEntrance();
+        var restored = turn with { };
+        Assert.Equal(turn, restored);
+        Assert.False(restored.TryConsumeCompletionEntrance());
+        Assert.True(turn.TryConsumeCompletionEntrance());
+        Assert.False(turn.TryConsumeCompletionEntrance());
+    }
+
+    [Fact]
+    public void Fresh_answer_entrance_settles_on_unload_and_does_not_replay() => InSta(() =>
+    {
+        var view = new AnswerView(SampleDocument(), streaming: false, animateEntrance: true);
+        Assert.Equal(SystemParameters.ClientAreaAnimation ? 0 : 1, view.Opacity);
+        Layout(view);
+        var body = Descendants<RichTextBox>(view).Single();
+        var size = view.DesiredSize;
+        view.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        view.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+        view.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        Layout(view);
+
+        Assert.Equal(1, view.Opacity);
+        Assert.True(view.RenderTransform.Value.IsIdentity);
+        Assert.Equal(size, view.DesiredSize);
+        Assert.Same(body, Descendants<RichTextBox>(view).Single());
+        Assert.True(body.IsReadOnly);
+        Assert.True(body.IsDocumentEnabled);
+        var original = Descendants<TextBox>(view).Single(box => box.Text == SourceText);
+        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
+        var chip = Descendants<Button>(view).Single(button => Equals(button.Content, "[1]"));
+        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(Visibility.Visible, card.Visibility);
+    });
 
     [Fact]
     public void Synthetic_showcase_can_be_rendered_without_opening_a_native_window() => InSta(() =>
@@ -186,6 +372,92 @@ public sealed class AnswerViewTests
         encoder.Save(output);
         Assert.True(output.Length > 1000);
     });
+
+    [Fact]
+    public void Table_renders_as_a_grid_and_long_citation_and_resource_lists_are_folded() => InSta(() =>
+    {
+        var view = new AnswerView(DenseDocument());
+        Layout(view);
+        var rich = Descendants<RichTextBox>(view).Single();
+        var table = Assert.Single(rich.Document.Blocks.OfType<Table>());
+        Assert.Equal(3, table.Columns.Count);
+        var header = table.RowGroups.Single().Rows[0];
+        Assert.All(header.Cells, cell => Assert.All(((Paragraph)cell.Blocks.FirstBlock).Inlines.OfType<Run>(),
+            run => Assert.Equal(FontWeights.SemiBold, run.FontWeight)));
+        Assert.DoesNotContain("|", new TextRange(rich.Document.ContentStart, rich.Document.ContentEnd).Text);
+        // In-cell citations still open their original.
+        var cellLinks = table.RowGroups.Single().Rows.Skip(1).SelectMany(row => row.Cells)
+            .SelectMany(cell => ((Paragraph)cell.Blocks.FirstBlock).Inlines.OfType<Hyperlink>()).ToArray();
+        Assert.Equal(12, cellLinks.Length);
+        var original = Descendants<TextBox>(view).Single(box => box.Text == "合成原文 3");
+        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
+        Assert.Equal(Visibility.Collapsed, card.Visibility);
+        cellLinks[2].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal(Visibility.Visible, card.Visibility);
+
+        // 12 originals: one folded index line, not twelve chips in view.
+        var toggle = Descendants<Button>(view).Single(button => Equals(button.Content, "原文依据 12 条 · 展开"));
+        var chips = Descendants<WrapPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed);
+        Assert.Equal(12, chips.Children.Count);
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(Visibility.Visible, chips.Visibility);
+
+        // Ten images become one summary line; six files show four rows and fold the rest.
+        var displayed = DisplayedText(view);
+        Assert.Contains("图片 10 张（未在此加载）· 所在原文", displayed);
+        Assert.DoesNotContain("[图片]", displayed);
+        // The verified image links stay reachable behind one toggle, as before (opened only on click).
+        var imageToggle = Descendants<Button>(view).Single(button => Equals(button.Content, "查看图片附件（10）"));
+        var imageLinks = Descendants<StackPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
+            panel.Children.Count == 10);
+        imageToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(Visibility.Visible, imageLinks.Visibility);
+        Assert.Contains(Descendants<Button>(imageLinks), button => button.Content is TextBlock title && title.Text == "图片 1");
+        Assert.Empty(Descendants<Image>(view));
+        var more = Descendants<Button>(view).Single(button => Equals(button.Content, "展开其余 2 项"));
+        var hidden = Descendants<StackPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
+            panel.Children.Count == 2);
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(Visibility.Visible, hidden.Visibility);
+    });
+
+    [Fact]
+    public void Dense_table_answer_preview_is_rendered_for_visual_review() => InSta(() =>
+    {
+        var canvas = new Border { Background = Brushes.White, Padding = new Thickness(24), Child = new AnswerView(DenseDocument()), Width = 900 };
+        canvas.Measure(new Size(900, double.PositiveInfinity));
+        var height = (int)Math.Ceiling(canvas.DesiredSize.Height);
+        canvas.Arrange(new Rect(0, 0, 900, height));
+        canvas.UpdateLayout();
+        var bitmap = new RenderTargetBitmap(900, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(canvas);
+        var outputDirectory = @"D:\QQ-AI-Assistant\TestResults";
+        Directory.CreateDirectory(outputDirectory);
+        for (var folder = new DirectoryInfo(outputDirectory); folder is not null; folder = folder.Parent)
+            Assert.False(folder.Attributes.HasFlag(FileAttributes.ReparsePoint), "Preview output must not follow a reparse point.");
+        using var output = new FileStream(Path.Combine(outputDirectory, $"dense-table-answer-{Guid.NewGuid():N}.png"),
+            FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        encoder.Save(output);
+        Assert.True(output.Length > 1000);
+    });
+
+    // Synthetic only: a course table citing twelve originals, ten images and six files.
+    private static PresentationDocument DenseDocument()
+    {
+        var sources = Enumerable.Range(1, 12).Select(index => new AiEvidence($"{NativeId}_{index}", $"合成原文 {index}",
+            Metadata: new AiSourceMetadata("合成课程群", "同学", new DateTimeOffset(2026, 10, 20, 2, 0, 0, TimeSpan.Zero),
+                index <= 10
+                    ? [new AiSourceResource("[图片]", "https://example.com/image" + index, "图片")]
+                    : index == 11
+                        ? [.. Enumerable.Range(1, 3).Select(file => new AiSourceResource($"第{file}周讲义.pdf", null, "群文件"))]
+                        : [.. Enumerable.Range(4, 3).Select(file => new AiSourceResource($"第{file}周讲义.pdf", null, "群文件"))]))).ToArray();
+        string Cite(int index) => $"[message_id:{NativeId}_{index}]";
+        var answer = "## 期中考试安排\n| 课程 | 考试安排 | 备注 |\n|---|---|---|\n" + string.Join("\n", Enumerable.Range(0, 6).Select(row =>
+            $"| **合成课程{row + 1}** | 暂定第{row + 9}周 {Cite(row * 2 + 1)} | 范围待老师确认，以群通知为准 {Cite(row * 2 + 2)} |"));
+        return AnswerPresentationBuilder.Build(answer, sources);
+    }
 
     private static AnswerView CreateView() => new(SampleDocument());
 

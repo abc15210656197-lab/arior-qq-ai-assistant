@@ -16,20 +16,21 @@ public sealed class LocalAiClientTests
     [InlineData(1)]
     [InlineData(1000)]
     [InlineData(8192)]
-    public async Task Budget_output_limit_survives_capture_and_is_sent_to_the_subscription_proxy(int limit)
+    public async Task Budget_output_limit_is_validated_but_the_subscription_proxy_uses_the_models_own_maximum(int limit)
     {
         var handler = new QueueHandler(Json(ModelList), Completion("样例答案。[message_id:fixture:42]"));
         using var client = Client(handler);
         await client.GetModelsAsync();
         await client.CompleteAsync(Request() with { MaximumOutputTokens = limit });
         using var body = JsonDocument.Parse(handler.Requests[1].Body);
-        Assert.Equal(limit, body.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        // An explicit cap cut long answers (thinking included); the proxied model applies its own maximum.
+        Assert.False(body.RootElement.TryGetProperty("max_completion_tokens", out _));
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
-    [InlineData(8193)]
+    [InlineData(65_537)]
     public async Task Invalid_budget_output_limit_is_rejected_before_completion_transport(int limit)
     {
         var handler = new QueueHandler(Json(ModelList));
@@ -85,13 +86,14 @@ public sealed class LocalAiClientTests
     }
 
     [Fact]
-    public void PublicPreferencesAreExactlyTheApprovedModelAndLowEffort()
+    public void PublicPreferencesAreExactlyTheApprovedModelAndMediumEffort()
     {
-        Assert.Equal("gpt-6.1-sol", LocalAiDefaults.PreferredModelId);
-        Assert.Equal("low", LocalAiDefaults.ReasoningEffort);
+        Assert.Equal("gpt-6.1-terra", LocalAiDefaults.PreferredModelId);
+        Assert.Equal("medium", LocalAiDefaults.ReasoningEffort);
     }
 
     [Theory]
+    [InlineData(LocalAiDefaults.PreferredModelId)]
     [InlineData("gpt-6.1-sol")]
     [InlineData("catalog-selected-alternative")]
     public async Task ExplicitCatalogSelectionIsNeverReplacedByThePreferredModel(string selectedModel)
@@ -101,6 +103,7 @@ public sealed class LocalAiClientTests
             data = new[]
             {
                 new { id = LocalAiDefaults.PreferredModelId },
+                new { id = "gpt-6.1-sol" },
                 new { id = "catalog-selected-alternative" }
             }
         });
@@ -113,7 +116,8 @@ public sealed class LocalAiClientTests
         Assert.Equal(AiCompletionStatus.Completed, completion.Status);
         using var body = JsonDocument.Parse(handler.Requests[1].Body);
         Assert.Equal(selectedModel, body.RootElement.GetProperty("model").GetString());
-        Assert.Equal("low", body.RootElement.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(selectedModel == LocalAiDefaults.PreferredModelId ? "medium" : "low",
+            body.RootElement.GetProperty("reasoning_effort").GetString());
         Assert.False(body.RootElement.GetProperty("store").GetBoolean());
         Assert.False(body.RootElement.TryGetProperty("tools", out _));
         Assert.False(body.RootElement.TryGetProperty("tool_choice", out _));
@@ -228,7 +232,8 @@ public sealed class LocalAiClientTests
         var request = Request() with
         {
             Evidence = Enumerable.Range(0, 4)
-                .Select(index => new AiEvidence("fixture:" + index, new string('中', 70000))).ToArray()
+                // Four items under every character limit whose UTF-8 bytes still exceed the byte cap.
+                .Select(index => new AiEvidence("fixture:" + index, new string('中', LocalAiRequestSizer.MaximumInputUtf8Bytes / 12 + 5000))).ToArray()
         };
         var error = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(request));
         Assert.Equal("input_too_large", error.Code);

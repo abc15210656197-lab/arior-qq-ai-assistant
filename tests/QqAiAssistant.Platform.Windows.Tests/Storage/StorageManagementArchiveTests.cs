@@ -318,6 +318,31 @@ public sealed class StorageManagementArchiveTests
     }
 
     [Fact]
+    public void StorageMetadataEstimatesEachConversationsMessagesAndCountsItsRetainedOriginalsOnce()
+    {
+        using var fixture = new Fixture(); using var archive = fixture.Open(); archive.BindAccount(Account);
+        var first = Envelope("with-file", FirstGroup, Cutoff.AddDays(-2));
+        archive.Ingest([first, Envelope("plain", FirstGroup, Cutoff.AddDays(-1)), Envelope("other", SecondGroup, Cutoff.AddDays(-1))]);
+        var blob = new string('B', 64); var manifest = Manifest(first.Message.MessageId);
+        archive.SaveLibraryAsset(Account, new string('A', 64), blob, 4096, manifest, sourcePosition: 0);
+        // A second library entry sharing the same original is one file on disk.
+        archive.SaveLibraryAsset(Account, new string('C', 64), blob, 4096, manifest, sourcePosition: 0);
+        // A local file without a source message belongs to no conversation.
+        archive.SaveLibraryAsset(Account, new string('D', 64), new string('E', 64), 9999, JsonSerializer.Serialize(new { DisplayName = "local.txt" }));
+
+        var metadata = archive.ReadStorageMetadata(Account);
+
+        var withFile = Assert.Single(metadata.Conversations, item => item.ScopeKey == FirstGroup);
+        var other = Assert.Single(metadata.Conversations, item => item.ScopeKey == SecondGroup);
+        Assert.Equal(4096, withFile.FileBytes);
+        Assert.Equal(0, other.FileBytes);
+        Assert.True(withFile.MessageBytes > 0);
+        Assert.True(other.MessageBytes > 0);
+        Assert.True(withFile.MessageBytes > other.MessageBytes); // two stored messages against one
+        Assert.Equal(3, archive.SnapshotMessages().Count);
+    }
+
+    [Fact]
     public void CancelledFastMetadataReadDoesNotAlterStoredHistory()
     {
         using var fixture = new Fixture(); using var archive = fixture.Open(); archive.BindAccount(Account);

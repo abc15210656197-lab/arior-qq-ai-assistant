@@ -1,0 +1,693 @@
+using System.Collections.ObjectModel;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.ViewModels;
+
+public sealed record LearningModelOption(string Id, string Label);
+public sealed record LearningIntervalOption(int Minutes, string Label);
+public sealed record LearningApplicationOption(bool AutoApply, string Label);
+
+public sealed record LearnedMemoryRow(string Id, string? AccountKey, string Topic, string Summary, string Detail, string Evidence,
+    string SourceGroups, AsyncRelayCommand ForgetCommand);
+
+public sealed record PendingLearningProposalRow(string Id, string? AccountKey, string Topic, string Summary, string SourceGroups,
+    string Evidence, AsyncRelayCommand ApproveCommand, AsyncRelayCommand RejectCommand)
+{
+    public bool HasEvidence => Evidence.Length > 0;
+}
+
+public sealed partial class MainWindowViewModel
+{
+    private AcademicLearningSettings? _learningSettingsSnapshot;
+    private string? _learningAccountKey;
+    private bool _learningSettingsDirty;
+    private bool _learningEnabled = true;
+    private bool _learnFromSummaries = true;
+    private bool _learnFromFeedback = true;
+    private bool _useLearnedMemory = true;
+    private bool _autoApplyLearnedRules = true;
+    private string _learningModelId = "gpt-6-astra";
+    private string _learningReasoning = "high";
+    private string _summaryModelId = LocalAiDefaults.PreferredModelId;
+    private string _summaryReasoning = LocalAiDefaults.ReasoningEffort;
+    private int _officialSummaryDelayMinutes;
+    private int _communitySummaryIntervalMinutes = 180;
+    private int _learningIntervalMinutes;
+    private string _learningStatus = "登录后可查看规则。";
+    private string _learningSaveStatus = string.Empty;
+    private string _learningReviewStatus = string.Empty;
+    private string _summaryIntervalSaveStatus = string.Empty;
+    private string _reviewLearningIntervalSaveStatus = string.Empty;
+    private string _learningApplicationSaveStatus = string.Empty;
+    private Task _learningIntervalSave = Task.CompletedTask;
+    private Task _learningApplicationSave = Task.CompletedTask;
+    private string _learnedMemoryCount = "尚无已学规则";
+    private long _learningReadVersion;
+    private long _learningEditVersion;
+    private bool _learningBusy;
+    private bool _restoringLearningIntervals;
+    private Action? _learningChangedHandler;
+    private AcademicWorkflowController? _learningSubscribedWorkflow;
+    private MainWindowViewModel? _learningReviewOwner;
+    private int _learningRefreshQueued;
+    private IReadOnlyList<LearningModelOption> _learningModels = [ModelOption("gpt-6-astra"), ModelOption(LocalAiDefaults.PreferredModelId)];
+
+    public bool CanEditLearning => !_disposed && !_learningBusy && _learningSettingsSnapshot is not null;
+    public ObservableCollection<LearnedMemoryRow> LearnedMemories { get; } = [];
+    public ObservableCollection<PendingLearningProposalRow> PendingLearningProposals { get; } = [];
+    public MainWindowViewModel LearningReviewOwner => _learningReviewOwner ?? this;
+    public bool HasPendingLearningProposals => PendingLearningProposals.Count > 0;
+    public string PendingLearningProposalCountLabel => $"{PendingLearningProposals.Count:N0} 条规则待确认";
+    public string PendingLearningProposalBadge => PendingLearningProposals.Count > 9 ? "9+" : PendingLearningProposals.Count.ToString();
+    internal void SetLearningReviewOwner(MainWindowViewModel owner)
+    {
+        _learningReviewOwner = owner;
+        OnPropertyChanged(nameof(LearningReviewOwner));
+    }
+    public IReadOnlyList<LearningModelOption> LearningModels => _learningModels;
+    public IReadOnlyList<AiReasoningOption> LearningReasoningOptions => ReasoningEffortPolicy.GetOptions(false, _learningModelId);
+    public IReadOnlyList<AiReasoningOption> SummaryReasoningOptions => ReasoningEffortPolicy.GetOptions(false, _summaryModelId);
+    public IReadOnlyList<LearningIntervalOption> OfficialSummaryIntervals { get; private set; } =
+        [new(0, "新消息立即整理"), new(5, "5 分钟"), new(15, "15 分钟"), new(30, "30 分钟"), new(60, "1 小时")];
+    public IReadOnlyList<LearningIntervalOption> CommunitySummaryIntervals { get; private set; } =
+        [new(30, "30 分钟"), new(60, "1 小时"), new(180, "3 小时"), new(360, "6 小时"), new(720, "12 小时"), new(1440, "每天")];
+    public IReadOnlyList<LearningIntervalOption> LearningIntervals { get; private set; } =
+        [new(0, "处理后立即检查"), new(5, "5 分钟"), new(15, "15 分钟"), new(30, "30 分钟"), new(60, "1 小时")];
+    public IReadOnlyList<LearningApplicationOption> LearningApplicationOptions { get; } =
+        [new(true, "自动应用"), new(false, "逐条确认")];
+    public string LearningStatus { get => _learningStatus; private set => SetProperty(ref _learningStatus, value); }
+    public string LearningSaveStatus { get => _learningSaveStatus; private set => SetProperty(ref _learningSaveStatus, value); }
+    public string LearningReviewStatus { get => _learningReviewStatus; private set => SetProperty(ref _learningReviewStatus, value); }
+    public string SummaryIntervalSaveStatus { get => _summaryIntervalSaveStatus; private set => SetProperty(ref _summaryIntervalSaveStatus, value); }
+    public string ReviewLearningIntervalSaveStatus { get => _reviewLearningIntervalSaveStatus; private set => SetProperty(ref _reviewLearningIntervalSaveStatus, value); }
+    public string LearningApplicationSaveStatus { get => _learningApplicationSaveStatus; private set => SetProperty(ref _learningApplicationSaveStatus, value); }
+    internal Task PendingLearningIntervalSave => _learningIntervalSave;
+    internal Task PendingLearningApplicationSave => _learningApplicationSave;
+    public string LearnedMemoryCount { get => _learnedMemoryCount; private set => SetProperty(ref _learnedMemoryCount, value); }
+    public AsyncRelayCommand? RefreshLearningCommand { get; private set; }
+    public AsyncRelayCommand? SaveLearningSettingsCommand { get; private set; }
+    public AsyncRelayCommand? ClearLearnedMemoryCommand { get; private set; }
+    public AsyncRelayCommand? LearnNowCommand { get; private set; }
+
+    public bool LearningEnabled
+    {
+        get => _learningEnabled;
+        set { if (SetProperty(ref _learningEnabled, value)) LearningSettingEdited(); }
+    }
+    public bool LearnFromSummaries
+    {
+        get => _learnFromSummaries;
+        set { if (SetProperty(ref _learnFromSummaries, value)) LearningSettingEdited(); }
+    }
+    public bool LearnFromFeedback
+    {
+        get => _learnFromFeedback;
+        set { if (SetProperty(ref _learnFromFeedback, value)) LearningSettingEdited(); }
+    }
+    public bool UseLearnedMemory
+    {
+        get => _useLearnedMemory;
+        set { if (SetProperty(ref _useLearnedMemory, value)) LearningSettingEdited(); }
+    }
+
+    public bool AutoApplyLearnedRules
+    {
+        get => _autoApplyLearnedRules;
+        set
+        {
+            if (_disposed || _learningBusy && _academicFeedback is not null || !SetProperty(ref _autoApplyLearnedRules, value)) return;
+            LearningSettingEdited();
+            if (CanEditLearning && _academicFeedback is { } workflow && _learningAccountKey is { } accountKey)
+                _learningApplicationSave = SaveLearningApplicationAsync(workflow, accountKey, value);
+        }
+    }
+
+    public string LearningModelId
+    {
+        get => _learningModelId;
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value) || !_learningModels.Any(model => model.Id == value) ||
+                !SetProperty(ref _learningModelId, value)) return;
+            var options = LearningReasoningOptions;
+            if (!options.Any(option => option.Value == _learningReasoning))
+                _learningReasoning = options.FirstOrDefault(option => option.Value == "high")?.Value ?? options[0].Value;
+            OnPropertyChanged(nameof(LearningReasoningOptions));
+            OnPropertyChanged(nameof(LearningReasoning));
+            LearningSettingEdited();
+        }
+    }
+    public string LearningReasoning
+    {
+        get => _learningReasoning;
+        set
+        {
+            if (!LearningReasoningOptions.Any(option => option.Value == value) || !SetProperty(ref _learningReasoning, value)) return;
+            LearningSettingEdited();
+        }
+    }
+    public string SummaryModelId
+    {
+        get => _summaryModelId;
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value) || !_learningModels.Any(model => model.Id == value) ||
+                !SetProperty(ref _summaryModelId, value)) return;
+            var options = SummaryReasoningOptions;
+            if (!options.Any(option => option.Value == _summaryReasoning))
+                _summaryReasoning = options.FirstOrDefault(option => option.Value == "medium")?.Value ?? options[0].Value;
+            OnPropertyChanged(nameof(SummaryReasoningOptions));
+            OnPropertyChanged(nameof(SummaryReasoning));
+            LearningSettingEdited();
+        }
+    }
+    public string SummaryReasoning
+    {
+        get => _summaryReasoning;
+        set
+        {
+            if (!SummaryReasoningOptions.Any(option => option.Value == value) || !SetProperty(ref _summaryReasoning, value)) return;
+            LearningSettingEdited();
+        }
+    }
+    public int OfficialSummaryDelayMinutes
+    {
+        get => _officialSummaryDelayMinutes;
+        set => ChangeLearningInterval(ref _officialSummaryDelayMinutes, value, OfficialSummaryIntervals,
+            AcademicLearningInterval.OfficialSummary, nameof(OfficialSummaryDelayMinutes));
+    }
+    public int CommunitySummaryIntervalMinutes
+    {
+        get => _communitySummaryIntervalMinutes;
+        set => ChangeLearningInterval(ref _communitySummaryIntervalMinutes, value, CommunitySummaryIntervals,
+            AcademicLearningInterval.CommunitySummary, nameof(CommunitySummaryIntervalMinutes));
+    }
+    public int LearningIntervalMinutes
+    {
+        get => _learningIntervalMinutes;
+        set => ChangeLearningInterval(ref _learningIntervalMinutes, value, LearningIntervals,
+            AcademicLearningInterval.ReviewLearning, nameof(LearningIntervalMinutes));
+    }
+
+    private void ChangeLearningInterval(ref int field, int minutes, IReadOnlyList<LearningIntervalOption> choices,
+        AcademicLearningInterval interval, string propertyName)
+    {
+        if (_restoringLearningIntervals || _learningBusy && _academicFeedback is not null ||
+            !choices.Any(option => option.Minutes == minutes) ||
+            !SetProperty(ref field, minutes, propertyName)) return;
+        LearningSettingEdited();
+        if (CanEditLearning && _academicFeedback is { } workflow && _learningAccountKey is { } accountKey)
+            _learningIntervalSave = SaveLearningIntervalAsync(workflow, accountKey, interval, minutes);
+    }
+
+    private async Task SaveLearningIntervalAsync(AcademicWorkflowController workflow, string accountKey,
+        AcademicLearningInterval interval, int minutes)
+    {
+        SetLearningBusy(true);
+        SetIntervalSaveStatus(interval, "正在保存频率…");
+        try
+        {
+            var settings = await workflow.SaveLearningIntervalAsync(interval, minutes, accountKey);
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            Interlocked.Increment(ref _learningReadVersion);
+            _learningSettingsSnapshot = settings;
+            UpdateLearningSettingsDirty();
+            SetIntervalSaveStatus(interval, "频率已保存");
+        }
+        catch (Exception)
+        {
+            if (IsCurrentLearningScope(workflow, accountKey))
+                SetIntervalSaveStatus(interval, "频率未保存，可点「保存设置」重试。");
+        }
+        finally { SetLearningBusy(false); }
+    }
+
+    private void SetIntervalSaveStatus(AcademicLearningInterval interval, string status)
+    {
+        if (interval == AcademicLearningInterval.ReviewLearning) ReviewLearningIntervalSaveStatus = status;
+        else SummaryIntervalSaveStatus = status;
+    }
+
+    private async Task SaveLearningApplicationAsync(AcademicWorkflowController workflow, string accountKey, bool autoApply)
+    {
+        SetLearningBusy(true);
+        LearningApplicationSaveStatus = "正在保存生效方式…";
+        try
+        {
+            var settings = await workflow.SaveLearningAutoApplyAsync(autoApply, accountKey);
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            Interlocked.Increment(ref _learningReadVersion);
+            _learningSettingsSnapshot = settings;
+            UpdateLearningSettingsDirty();
+            LearningApplicationSaveStatus = "生效方式已保存。";
+            await RefreshLearningAsync();
+        }
+        catch (Exception)
+        {
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            if (_learningSettingsSnapshot is { } saved)
+                SetProperty(ref _autoApplyLearnedRules, saved.AutoApplyLearnedRules, nameof(AutoApplyLearnedRules));
+            UpdateLearningSettingsDirty();
+            LearningApplicationSaveStatus = "生效方式未保存，请重新选择。";
+        }
+        finally { SetLearningBusy(false); }
+    }
+
+    private void ConfigureLearningSettings()
+    {
+        RefreshLearningCommand = new AsyncRelayCommand(() => RefreshLearningAsync(loadModels: true), () => !_disposed && !_learningBusy);
+        SaveLearningSettingsCommand = new AsyncRelayCommand(SaveLearningSettingsAsync, () => CanEditLearning && _learningSettingsDirty);
+        ClearLearnedMemoryCommand = new AsyncRelayCommand(ClearLearnedMemoryAsync, () => CanEditLearning);
+        LearnNowCommand = new AsyncRelayCommand(LearnNowAsync, () => CanEditLearning && !_learningSettingsDirty && _learningSettingsSnapshot is { Enabled: true });
+        foreach (var name in new[] { nameof(RefreshLearningCommand), nameof(SaveLearningSettingsCommand),
+                     nameof(ClearLearnedMemoryCommand), nameof(LearnNowCommand) }) OnPropertyChanged(name);
+    }
+
+    private void SubscribeLearningChanges(AcademicWorkflowController workflow)
+    {
+        var dispatcher = System.Windows.Threading.Dispatcher.FromThread(Thread.CurrentThread);
+        var context = SynchronizationContext.Current;
+        void Post(Action action)
+        {
+            if (dispatcher is not null) dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, action);
+            else if (context is not null) context.Post(_ => action(), null);
+            else action();
+        }
+        _learningSubscribedWorkflow = workflow;
+        _learningChangedHandler = () =>
+        {
+            if (_disposed) return;
+            Interlocked.Increment(ref _learningReadVersion);
+            if (Interlocked.Exchange(ref _learningRefreshQueued, 1) != 0) return;
+            try
+            {
+                Post(() =>
+                {
+                    Volatile.Write(ref _learningRefreshQueued, 0);
+                    if (_disposed || !ReferenceEquals(_academicFeedback, workflow)) return;
+                    _ = RefreshLearningAsync();
+                    if (IsMemoryDataVisible) _ = RefreshAcademicFeedbackAsync();
+                });
+            }
+            catch (InvalidOperationException) { Volatile.Write(ref _learningRefreshQueued, 0); }
+        };
+        workflow.LearningChanged += _learningChangedHandler;
+        _ = RefreshLearningAsync();
+    }
+
+    private void DisposeLearningSettings()
+    {
+        if (_learningSubscribedWorkflow is { } workflow && _learningChangedHandler is { } handler)
+            workflow.LearningChanged -= handler;
+        _learningSubscribedWorkflow = null;
+        _learningChangedHandler = null;
+        PropertyChanged -= OnMemorySettingsVisibilityChanged;
+        Interlocked.Increment(ref _learningReadVersion);
+        _academicFeedbackReadVersion++;
+        Volatile.Write(ref _learningRefreshQueued, 0);
+    }
+
+    private void LearningSettingEdited()
+    {
+        _learningEditVersion++;
+        UpdateLearningSettingsDirty();
+    }
+
+    private void UpdateLearningSettingsDirty()
+    {
+        _learningSettingsDirty = _learningSettingsSnapshot != CaptureLearningSettings();
+        LearningSaveStatus = _learningSettingsDirty ? "有未保存的设置" : string.Empty;
+        SaveLearningSettingsCommand?.NotifyCanExecuteChanged();
+        LearnNowCommand?.NotifyCanExecuteChanged();
+    }
+
+    private AcademicLearningSettings CaptureLearningSettings() => new(LearningEnabled, LearnFromSummaries,
+        LearnFromFeedback, UseLearnedMemory, LearningModelId, LearningReasoning)
+    {
+        SummaryModelId = SummaryModelId,
+        SummaryReasoningEffort = SummaryReasoning,
+        OfficialSummaryDelayMinutes = OfficialSummaryDelayMinutes,
+        CommunitySummaryIntervalMinutes = CommunitySummaryIntervalMinutes,
+        LearningIntervalMinutes = LearningIntervalMinutes,
+        AutoApplyLearnedRules = AutoApplyLearnedRules
+    };
+
+    private async Task RefreshLearningAsync(bool loadModels = false)
+    {
+        if (_disposed || _academicFeedback is not { } workflow) return;
+        var version = Interlocked.Increment(ref _learningReadVersion);
+        try
+        {
+            var snapshot = await Task.Run(workflow.ReadLearningSnapshot);
+            if (_disposed || version != Volatile.Read(ref _learningReadVersion) || !ReferenceEquals(_academicFeedback, workflow)) return;
+            ApplyLearningSnapshot(snapshot);
+            if (!loadModels || snapshot is null) return;
+            try
+            {
+                var models = await workflow.GetLearningModelsAsync(_lifetime.Token);
+                if (_disposed || version != Volatile.Read(ref _learningReadVersion) || !ReferenceEquals(_academicFeedback, workflow)) return;
+                SetLearningModels(models.Select(model => model.Id));
+            }
+            catch (OperationCanceledException) when (_disposed || _lifetime.IsCancellationRequested) { }
+            catch (Exception)
+            {
+                if (!_disposed && version == Volatile.Read(ref _learningReadVersion))
+                    LearningSaveStatus = "模型列表暂未刷新，保留当前选择。";
+            }
+        }
+        catch (Exception)
+        {
+            if (!_disposed && version == Volatile.Read(ref _learningReadVersion)) LearningStatus = "暂时无法读取规则。";
+        }
+    }
+
+    internal void ApplyLearningSnapshot(AcademicLearningSnapshot? snapshot)
+    {
+        if (_disposed) return;
+        if (snapshot is null)
+        {
+            _learningSettingsSnapshot = null;
+            _learningAccountKey = null;
+            _learningSettingsDirty = false;
+            LearningSaveStatus = LearningReviewStatus = string.Empty;
+            SummaryIntervalSaveStatus = ReviewLearningIntervalSaveStatus = string.Empty;
+            LearningApplicationSaveStatus = string.Empty;
+            ApplyLearningSettings(new());
+            if (LearnedMemories.Count > 0) LearnedMemories.Clear();
+            UpdatePendingLearningProposals([]);
+            LearnedMemoryCount = "尚无已学规则";
+            LearningStatus = "登录后可查看规则。";
+            NotifyLearningCommands();
+            return;
+        }
+        if (!string.Equals(_learningAccountKey, snapshot.AccountKey, StringComparison.Ordinal))
+        {
+            _learningAccountKey = snapshot.AccountKey;
+            _learningSettingsDirty = false;
+            LearningSaveStatus = LearningReviewStatus = string.Empty;
+            SummaryIntervalSaveStatus = ReviewLearningIntervalSaveStatus = string.Empty;
+            LearningApplicationSaveStatus = string.Empty;
+        }
+        var previous = _learningSettingsSnapshot;
+        _learningSettingsSnapshot = snapshot.Settings;
+        if (!_learningSettingsDirty && CaptureLearningSettings() != snapshot.Settings)
+            ApplyLearningSettings(snapshot.Settings);
+        else if (_learningSettingsDirty && previous is not null)
+        {
+            // Adopt externally saved intervals only where this view has no pending edit.
+            var intervalsChanged = UpdateInterval(ref _officialSummaryDelayMinutes, previous.OfficialSummaryDelayMinutes,
+                snapshot.Settings.OfficialSummaryDelayMinutes);
+            intervalsChanged |= UpdateInterval(ref _communitySummaryIntervalMinutes, previous.CommunitySummaryIntervalMinutes,
+                snapshot.Settings.CommunitySummaryIntervalMinutes);
+            intervalsChanged |= UpdateInterval(ref _learningIntervalMinutes, previous.LearningIntervalMinutes,
+                snapshot.Settings.LearningIntervalMinutes);
+            if (intervalsChanged) RestoreLearningIntervals();
+            if (_autoApplyLearnedRules == previous.AutoApplyLearnedRules)
+                SetProperty(ref _autoApplyLearnedRules, snapshot.Settings.AutoApplyLearnedRules, nameof(AutoApplyLearnedRules));
+            if (!_learningBusy) UpdateLearningSettingsDirty();
+        }
+        RefreshLearnedMemoryRows(snapshot);
+        RefreshPendingLearningProposals(snapshot);
+        LearnedMemoryCount = snapshot.Memories.Count == 0 ? "尚无已学规则" : $"已学规则 · {snapshot.Memories.Count:N0} 条";
+        LearningStatus = snapshot.Status ?? (snapshot.Pending > 0 ? $"已记录 {snapshot.Pending:N0} 条，等待提炼" :
+            snapshot.LastLearnedAtUtc is { } learned ? $"上次归纳 {learned.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}" : "等待待确认事项的处理记录");
+        NotifyLearningCommands();
+    }
+
+    private static bool UpdateInterval(ref int current, int saved, int updated)
+    {
+        if (current != saved || current == updated) return false;
+        current = updated;
+        return true;
+    }
+
+    private void RefreshLearnedMemoryRows(AcademicLearningSnapshot snapshot)
+    {
+        var rows = snapshot.Memories.OrderByDescending(memory => memory.UpdatedAtUtc).Select(memory =>
+        {
+            var id = memory.Id;
+            var accountKey = snapshot.AccountKey;
+            var detail = $"与我无关 · 更新于 {memory.UpdatedAtUtc.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}";
+            var evidence = string.Join("\n\n", memory.Citations.Select(citation => citation.Quote));
+            var sourceGroups = LearningSourceGroups(memory, snapshot.RecentRecords);
+            return LearnedMemories.FirstOrDefault(row => row.Id == id && row.AccountKey == accountKey &&
+                row.Topic == memory.Topic && row.Summary == memory.Summary && row.Detail == detail && row.Evidence == evidence &&
+                row.SourceGroups == sourceGroups)
+                ?? new LearnedMemoryRow(id, accountKey, memory.Topic, memory.Summary, detail, evidence, sourceGroups,
+                    new AsyncRelayCommand(() => ForgetLearnedMemoryAsync(id, accountKey),
+                        () => CanEditLearning && string.Equals(_learningAccountKey, accountKey, StringComparison.Ordinal)));
+        }).ToArray();
+        SyncLearningRows(LearnedMemories, rows);
+    }
+
+    private void RefreshPendingLearningProposals(AcademicLearningSnapshot snapshot)
+    {
+        var records = snapshot.RecentRecords.ToLookup(record => record.Id, StringComparer.Ordinal);
+        var rows = snapshot.PendingProposals.OrderByDescending(memory => memory.UpdatedAtUtc).Select(memory =>
+        {
+            var sourceGroups = LearningSourceGroups(memory, snapshot.RecentRecords);
+            var evidence = string.Join("\n\n", memory.Citations.Select(citation =>
+            {
+                var record = records[citation.RecordId].FirstOrDefault();
+                if (record is null) return citation.Quote;
+                var action = record.MarkedUnrelated ? "移到与我无关" : "事项处理记录";
+                return $"{record.RecordedAtUtc.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm} · {action}\n{citation.Quote}";
+            }));
+            var same = PendingLearningProposals.FirstOrDefault(row => row.Id == memory.Id && row.AccountKey == snapshot.AccountKey &&
+                row.Topic == memory.Topic && row.Summary == memory.Summary && row.SourceGroups == sourceGroups && row.Evidence == evidence);
+            if (same is not null) return same;
+            PendingLearningProposalRow? row = null;
+            bool CanResolve() => row is not null && CanEditLearning && row.AccountKey is not null &&
+                string.Equals(_learningAccountKey, row.AccountKey, StringComparison.Ordinal) && PendingLearningProposals.Contains(row);
+            row = new(memory.Id, snapshot.AccountKey, memory.Topic, memory.Summary, sourceGroups, evidence,
+                new AsyncRelayCommand(() => ResolveLearningProposalAsync(row!, approve: true), CanResolve),
+                new AsyncRelayCommand(() => ResolveLearningProposalAsync(row!, approve: false), CanResolve));
+            return row;
+        }).ToArray();
+        UpdatePendingLearningProposals(rows);
+    }
+
+    private string LearningSourceGroups(AcademicLearnedMemory memory, IReadOnlyList<AcademicLearningRecord> records)
+    {
+        var recordIds = memory.Citations.Select(citation => citation.RecordId).ToHashSet(StringComparer.Ordinal);
+        var sources = records.Where(record => recordIds.Contains(record.Id)).SelectMany(record => record.Sources)
+            .ToLookup(source => source.GroupId, StringComparer.Ordinal);
+        var names = memory.GroupIds.Distinct(StringComparer.Ordinal).Select(id =>
+        {
+            var group = Groups.FirstOrDefault(group => group.GroupId == id);
+            var category = group is null ? _conversationCategoryAssignments.GetValueOrDefault(id) : CategoryId(group);
+            var name = group?.NameAndRemark;
+            if (string.IsNullOrWhiteSpace(name) || name == id)
+                name = sources[id].FirstOrDefault(source => !string.IsNullOrWhiteSpace(source.GroupName) && source.GroupName != id)?.GroupName;
+            var community = sources[id].FirstOrDefault()?.IsCommunity;
+            var sourceLabel = category == "social" ? "水群" : community switch
+            {
+                true => "其他群",
+                false => "官方通知群",
+                null => "来源群聊"
+            };
+            return (Category: sourceLabel, Name: name);
+        }).ToArray();
+        var named = names.Where(source => source.Name is not null).GroupBy(source => source.Category)
+            .Select(group => $"{group.Key} · {string.Join("、", group.Select(source => source.Name).Distinct(StringComparer.Ordinal))}");
+        var namedGroups = string.Join("\n", named);
+        if (namedGroups.Length == 0) return "来源群聊名称暂不可用。";
+        return names.Any(source => source.Name is null)
+            ? namedGroups + "\n部分来源群聊的名称暂不可用。"
+            : namedGroups;
+    }
+
+    private void UpdatePendingLearningProposals(IReadOnlyList<PendingLearningProposalRow> rows)
+    {
+        var previousCount = PendingLearningProposals.Count;
+        SyncLearningRows(PendingLearningProposals, rows);
+        if (PendingLearningProposals.Count == previousCount) return;
+        OnPropertyChanged(nameof(HasPendingLearningProposals));
+        OnPropertyChanged(nameof(PendingLearningProposalCountLabel));
+        OnPropertyChanged(nameof(PendingLearningProposalBadge));
+    }
+
+    private static void SyncLearningRows<T>(ObservableCollection<T> items, IReadOnlyList<T> rows) where T : class
+    {
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (index < items.Count && ReferenceEquals(items[index], rows[index])) continue;
+            var previous = items.IndexOf(rows[index]);
+            if (previous >= 0) items.Move(previous, index);
+            else items.Insert(index, rows[index]);
+        }
+        while (items.Count > rows.Count) items.RemoveAt(items.Count - 1);
+    }
+
+    private void SetLearningModels(IEnumerable<string> models)
+    {
+        _learningModels = models.Append(_learningModelId).Append(_summaryModelId).Distinct(StringComparer.Ordinal)
+            .OrderBy(id => id == _learningModelId ? 0 : 1).ThenBy(id => id, StringComparer.Ordinal).Select(ModelOption).ToArray();
+        OnPropertyChanged(nameof(LearningModels));
+        OnPropertyChanged(nameof(LearningModelId));
+        OnPropertyChanged(nameof(SummaryModelId));
+    }
+
+    private void ApplyLearningSettings(AcademicLearningSettings settings)
+    {
+        _learningEnabled = settings.Enabled;
+        _learnFromSummaries = settings.LearnFromSummaries;
+        _learnFromFeedback = settings.LearnFromFeedback;
+        _useLearnedMemory = settings.UseLearnedMemory;
+        _autoApplyLearnedRules = settings.AutoApplyLearnedRules;
+        _learningModelId = settings.ModelId;
+        _learningReasoning = settings.ReasoningEffort;
+        _summaryModelId = settings.SummaryModelId;
+        _summaryReasoning = settings.SummaryReasoningEffort;
+        _officialSummaryDelayMinutes = settings.OfficialSummaryDelayMinutes;
+        _communitySummaryIntervalMinutes = settings.CommunitySummaryIntervalMinutes;
+        _learningIntervalMinutes = settings.LearningIntervalMinutes;
+        RestoreLearningIntervals();
+        SetLearningModels(_learningModels.Select(model => model.Id));
+        foreach (var name in new[] { nameof(LearningEnabled), nameof(LearnFromSummaries), nameof(LearnFromFeedback),
+                     nameof(UseLearnedMemory), nameof(AutoApplyLearnedRules), nameof(LearningReasoningOptions), nameof(LearningReasoning),
+                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning) }) OnPropertyChanged(name);
+    }
+
+    private void RestoreLearningIntervals()
+    {
+        // Rebinding ComboBox choices during restoration can also raise SelectedValue changes.
+        _restoringLearningIntervals = true;
+        try
+        {
+            OfficialSummaryIntervals = IncludeSavedInterval(OfficialSummaryIntervals, _officialSummaryDelayMinutes);
+            CommunitySummaryIntervals = IncludeSavedInterval(CommunitySummaryIntervals, _communitySummaryIntervalMinutes);
+            LearningIntervals = IncludeSavedInterval(LearningIntervals, _learningIntervalMinutes);
+            foreach (var name in new[] { nameof(OfficialSummaryIntervals), nameof(CommunitySummaryIntervals), nameof(LearningIntervals),
+                         nameof(OfficialSummaryDelayMinutes), nameof(CommunitySummaryIntervalMinutes), nameof(LearningIntervalMinutes) })
+                OnPropertyChanged(name);
+        }
+        finally { _restoringLearningIntervals = false; }
+    }
+
+    private static IReadOnlyList<LearningIntervalOption> IncludeSavedInterval(IReadOnlyList<LearningIntervalOption> options, int saved) =>
+        options.Any(option => option.Minutes == saved) ? options : options.Append(new(saved, $"{saved} 分钟")).OrderBy(option => option.Minutes).ToArray();
+
+    private async Task SaveLearningSettingsAsync()
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning) return;
+        var settings = CaptureLearningSettings();
+        var editVersion = _learningEditVersion;
+        var accountKey = _learningAccountKey;
+        SetLearningBusy(true);
+        try
+        {
+            await workflow.SaveLearningSettingsAsync(settings, accountKey);
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            _learningSettingsSnapshot = settings;
+            if (editVersion == _learningEditVersion) _learningSettingsDirty = false;
+            LearningSaveStatus = _learningSettingsDirty ? "设置已保存，另有新的修改未保存。" : "已保存";
+            SummaryIntervalSaveStatus = ReviewLearningIntervalSaveStatus = string.Empty;
+            await RefreshLearningAsync();
+        }
+        catch (Exception) { if (IsCurrentLearningScope(workflow, accountKey)) LearningSaveStatus = "未能保存，请重试。"; }
+        finally { SetLearningBusy(false); }
+    }
+
+    private async Task ClearLearnedMemoryAsync()
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning) return;
+        var accountKey = _learningAccountKey;
+        SetLearningBusy(true);
+        try
+        {
+            await workflow.ClearLearnedMemoryAsync(accountKey);
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            LearningSaveStatus = "已清空规则和处理记录。";
+            await RefreshLearningAsync();
+        }
+        catch (Exception) { if (IsCurrentLearningScope(workflow, accountKey)) LearningSaveStatus = "未能清除规则，请重试。"; }
+        finally { SetLearningBusy(false); }
+    }
+
+    private async Task ForgetLearnedMemoryAsync(string id, string? accountKey)
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning ||
+            !string.Equals(_learningAccountKey, accountKey, StringComparison.Ordinal)) return;
+        SetLearningBusy(true);
+        try
+        {
+            await workflow.ForgetLearnedMemoryAsync(id, accountKey);
+            if (IsCurrentLearningScope(workflow, accountKey)) await RefreshLearningAsync();
+        }
+        catch (Exception) { if (IsCurrentLearningScope(workflow, accountKey)) LearningSaveStatus = "未能移除这条规则，请重试。"; }
+        finally { SetLearningBusy(false); }
+    }
+
+    private async Task ResolveLearningProposalAsync(PendingLearningProposalRow row, bool approve)
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning || row.AccountKey is not { } accountKey ||
+            !IsCurrentLearningScope(workflow, accountKey) || !PendingLearningProposals.Contains(row)) return;
+        SetLearningBusy(true);
+        try
+        {
+            await workflow.ResolveLearningProposalAsync(row.Id, approve, accountKey);
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            await RefreshLearningAsync();
+            if (IsCurrentLearningScope(workflow, accountKey))
+                LearningReviewStatus = !approve ? "已不采用这条规则。"
+                    : _learningSettingsSnapshot?.UseLearnedMemory == false ? "规则已确认。开启「应用已学规则」后会使用。"
+                    : "规则已确认。";
+        }
+        catch (Exception)
+        {
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            await RefreshLearningAsync();
+            if (IsCurrentLearningScope(workflow, accountKey)) LearningReviewStatus = "未能处理这条规则，请重试。";
+        }
+        finally { SetLearningBusy(false); }
+    }
+
+    private async Task LearnNowAsync()
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning) return;
+        var accountKey = _learningAccountKey;
+        try
+        {
+            await workflow.RetryLearningAsync(accountKey);
+            if (IsCurrentLearningScope(workflow, accountKey)) LearningSaveStatus = "已安排更新规则";
+        }
+        catch (Exception) { if (IsCurrentLearningScope(workflow, accountKey)) LearningSaveStatus = "暂时无法更新规则，请重试。"; }
+    }
+
+    private bool IsCurrentLearningScope(AcademicWorkflowController workflow, string? accountKey) =>
+        !_disposed && ReferenceEquals(workflow, _academicFeedback) &&
+        string.Equals(accountKey, _learningAccountKey, StringComparison.Ordinal);
+
+    private void SetLearningBusy(bool value)
+    {
+        _learningBusy = value;
+        NotifyLearningCommands();
+    }
+
+    private void NotifyLearningCommands()
+    {
+        OnPropertyChanged(nameof(CanEditLearning));
+        SaveLearningSettingsCommand?.NotifyCanExecuteChanged();
+        RefreshLearningCommand?.NotifyCanExecuteChanged();
+        ClearLearnedMemoryCommand?.NotifyCanExecuteChanged();
+        LearnNowCommand?.NotifyCanExecuteChanged();
+        foreach (var memory in LearnedMemories) memory.ForgetCommand.NotifyCanExecuteChanged();
+        foreach (var proposal in PendingLearningProposals)
+        {
+            proposal.ApproveCommand.NotifyCanExecuteChanged();
+            proposal.RejectCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    private static LearningModelOption ModelOption(string id) => new(id, id switch
+    {
+        "gpt-6-astra" => "GPT-6 Astra",
+        "gpt-6.1-terra" => "GPT-6.1 Terra",
+        "gpt-6.1-sol" => "GPT-6.1 Sol",
+        "gpt-6-sol" => "GPT-6 Sol",
+        "gpt-6-luna" => "GPT-6 Luna",
+        _ => id
+    });
+}

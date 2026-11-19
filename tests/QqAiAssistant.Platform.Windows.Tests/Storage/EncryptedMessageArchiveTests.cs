@@ -104,6 +104,48 @@ public sealed class EncryptedMessageArchiveTests
     }
 
     [Fact]
+    public void KeywordSearchCoversTheWholeScopeSoTheNewestMatchBeyondAThousandRowsIsFound()
+    {
+        using var directory = new ArchiveTestDirectory();
+        using var archive = directory.Open();
+        var chatter = Enumerable.Range(0, 1500).Select(index => Envelope($"kw-{index}", $"kw-obs-{index}",
+            $"日常闲聊{index}", sentAt: Start.AddSeconds(index))).ToArray();
+        foreach (var batch in chatter.Chunk(500)) archive.Ingest(batch);
+        archive.Ingest([
+            Envelope("kw-hit", "kw-obs-hit", "高数期中考试在仙Ⅰ-101", sentAt: Start.AddMinutes(50)),
+            Envelope("kw-english", "kw-obs-english", "Quiz moved to Friday", sentAt: Start.AddMinutes(51)),
+            Envelope("kw-outside", "kw-obs-outside", "期中考试（其他群）", group: "other-keyword-group")]);
+        var scope = new QueryScope([Group], Start, Start.AddHours(1));
+
+        var found = archive.ReadMessagesMatchingAny(scope, ["期中考试", "quiz"], 1024 * 1024);
+
+        Assert.False(found.ExceedsBudget);
+        Assert.Equal(1502, found.ScopedCount);
+        Assert.Equal(2, found.MatchedCount);
+        Assert.Equal(new[] { "高数期中考试在仙Ⅰ-101", "Quiz moved to Friday" }, found.Messages.Select(message => message.VisibleText));
+        // No terms means the whole scope.
+        Assert.Equal(1502, archive.ReadMessagesMatchingAny(scope, [], 1024 * 1024).MatchedCount);
+    }
+
+    [Fact]
+    public void KeywordMatchesThatCannotBeSentWholeAreMeasuredWithoutDecodingAndReturnNothing()
+    {
+        using var directory = new ArchiveTestDirectory();
+        using var archive = directory.Open();
+        archive.Ingest(Enumerable.Range(0, 20).Select(index => Envelope($"kw-big-{index}", $"kw-big-obs-{index}",
+            "考试" + new string('文', 2000), sentAt: Start.AddSeconds(index))).ToArray());
+        var scope = new QueryScope([Group], Start, Start.AddHours(1));
+
+        var found = archive.ReadMessagesMatchingAny(scope, ["考试"], 10_000);
+
+        Assert.True(found.ExceedsBudget);
+        Assert.Empty(found.Messages);
+        Assert.Equal(20, found.MatchedCount);
+        Assert.Throws<OperationCanceledException>(() => archive.ReadMessagesMatchingAny(scope, ["考试"], 10_000,
+            new CancellationToken(true)));
+    }
+
+    [Fact]
     public void EmptyRangeSummariesHaveZeroMessagesAndNullDateBounds()
     {
         using var directory = new ArchiveTestDirectory();

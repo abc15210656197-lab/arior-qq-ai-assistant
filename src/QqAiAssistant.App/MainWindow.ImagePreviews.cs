@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App;
@@ -89,6 +90,7 @@ public partial class MainWindow
             finally { use.IsEnabled = true; }
         };
         viewer.Content = content;
+        OwnedWindowMotion.Attach(viewer);
         viewer.Show();
     }
 }

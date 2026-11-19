@@ -1,0 +1,347 @@
+using System.Diagnostics;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+internal sealed partial class AcademicWorkflowController
+{
+    private readonly Task _communityWorker;
+    private AcademicDrawerGroup[] _communityGroups = [];
+    private CancellationTokenSource? _communityRun;
+    private DateTimeOffset _communityRetryAfter;
+    // A failed run keeps its cursor. Successful message IDs avoid repeated model calls in this process.
+    private int _communityFailures;
+    private string? _communityStatus;
+    private bool _communityRefreshRequested;
+    private DateTimeOffset? _communitySucceededStart;
+    private long _communitySucceededAuthorization;
+    private readonly HashSet<string> _communitySucceededIds = new(StringComparer.Ordinal);
+
+    public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => ChangeAsync(store =>
+    {
+        if (!groupIds.ToHashSet(StringComparer.Ordinal).SetEquals(_communityGroups.Select(group => group.Id)))
+            throw new InvalidOperationException("定时整理范围已变化，请重新打开面板。");
+        store.SetCommunityScope(groupIds, DateTimeOffset.UtcNow);
+    }, cancelCurrent: true);
+
+    private void ResetCommunityRun()
+    {
+        _communityRun?.Cancel();
+        _communityRetryAfter = default;
+        _communityFailures = 0;
+        _communityStatus = null;
+        _communityRefreshRequested = false;
+        _communitySucceededStart = null;
+        _communitySucceededIds.Clear();
+    }
+
+    /// <summary>Pause after the given number of consecutive failed runs: 15 minutes, doubling, at most four hours.</summary>
+    internal static TimeSpan CommunityRetryPause(int consecutiveFailures) =>
+        GrowingPause(TimeSpan.FromMinutes(15), TimeSpan.FromHours(4), consecutiveFailures);
+
+    internal static string PauseText(TimeSpan pause) =>
+        pause < TimeSpan.FromHours(1) ? $"{pause.TotalMinutes:0} 分钟" : $"{pause.TotalHours:0.#} 小时";
+
+    private async Task WorkCommunityAsync()
+    {
+        var stop = _lifetime.Token;
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        try
+        {
+            do { await ProcessCommunityAsync(stop); }
+            while (await timer.WaitForNextTickAsync(stop));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+
+    private async Task ProcessCommunityAsync(CancellationToken stop)
+    {
+        CancellationTokenSource? operation = null;
+        try
+        {
+            AcademicWorkflowStore store;
+            string account;
+            AcademicDrawerGroup[] groups;
+            HashSet<string> authorizedGroups;
+            long authorizationVersion;
+            var end = DateTimeOffset.UtcNow;
+            DateTimeOffset start;
+            DateTimeOffset contextStart;
+            DateTimeOffset authorizedFrom;
+            AcademicGroupBackgroundModelSelection? selectedProvider;
+            lock (_gate)
+            {
+                if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
+                    _store is not { } current || _account is not { } active ||
+                    current.PrepareCommunityCursor(end) is not { } cursor ||
+                    CommunityReadStart(cursor, end, _communityRefreshRequested ? 0 :
+                        current.ReadLearningSnapshot().Settings.CommunitySummaryIntervalMinutes) is not { } dueStart || end <= cursor) return;
+                var snapshot = current.Snapshot(includeTimetableItems: false);
+                authorizedGroups = snapshot.CommunityGroupIds.ToHashSet(StringComparer.Ordinal);
+                groups = _communityGroups.Where(group => authorizedGroups.Contains(group.Id)).ToArray();
+                if (groups.Length == 0)
+                {
+                    _communityRefreshRequested = false;
+                    return;
+                }
+                store = current;
+                account = active;
+                selectedProvider = CaptureProviderOverride();
+                start = dueStart;
+                authorizedFrom = snapshot.EnabledAtUtc!.Value.AddDays(-7);
+                contextStart = CommunityTranscriptStart(start, end, authorizedFrom);
+                authorizationVersion = snapshot.CommunityAuthorizationVersion;
+                if (_communitySucceededStart != start || _communitySucceededAuthorization != authorizationVersion)
+                {
+                    _communitySucceededIds.Clear();
+                    _communitySucceededStart = start;
+                    _communitySucceededAuthorization = authorizationVersion;
+                }
+                _communityRefreshRequested = false;
+                operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                _communityStatus = "正在读取定时整理范围内的本机归档。";
+            }
+
+            var token = operation.Token;
+            Changed?.Invoke();
+            var messages = _session.ReadCommunityAcademicMessages(account, groups, contextStart, end, token, out var skippedGroups,
+                authorizedFromUtc: authorizedFrom);
+            var notices = messages.Where(notice => notice.Source.SentAtUtc >= start).ToArray();
+            var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
+            var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
+            HashSet<string> succeededIds;
+            lock (_gate) succeededIds = new(_communitySucceededIds, StringComparer.Ordinal);
+            var remainingNotices = notices.Where(notice => !succeededIds.Contains(notice.Source.MessageId)).ToArray();
+            var oversized = remainingNotices.Count(notice => notice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters);
+            var pendingBatches = new Stack<AcademicCommunityReadBatch>(AcademicCommunityReadBatch.Plan(messages, start, succeededIds).Reverse());
+            var totalBatches = pendingBatches.Count;
+            int succeeded = 0, failed = 0;
+            var failures = new Dictionary<string, int>(StringComparer.Ordinal);
+            using var diagnostics = DiagnosticEvents.BeginOperation();
+            ReportProgress();
+            while (pendingBatches.TryPop(out var reading))
+            {
+                var batch = reading.Anchors;
+                token.ThrowIfCancellationRequested();
+                var batchStarted = Stopwatch.GetTimestamp();
+                try
+                {
+                    var dynamicMemory = BuildNoticeMemory(store, batch);
+                    var preparedBatch = batch.ToList();
+                    var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
+                    var originalTranscript = reading.Transcript.Concat(batch).ToArray();
+                    var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
+                        part => model.Extractor.ExtractCommunityChronologicalAsync(part,
+                            part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
+                            token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
+                            (id, sources) =>
+                            {
+                                if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
+                                all.AddRange(sources);
+                            }), token, modelChoosesLookup: true).ConfigureAwait(false);
+                    for (var index = 0; index < preparedBatch.Count; index++)
+                    {
+                        var notice = preparedBatch[index];
+                        if (bound.TryGetValue(notice.Source.MessageId, out var sources))
+                            preparedBatch[index] = notice with { Context = sources.Concat(notice.Context ?? [])
+                                .OrderBy(item => item.IsBackgroundOnlyContext)
+                                .DistinctBy(item => (item.Source.MessageId, item.LinkedMaterial)).ToArray() };
+                    }
+                    var batchResults = batch.Select(notice => (notice.Source, candidates[notice.Source.MessageId])).ToArray();
+                    lock (_gate)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityBatch(
+                            authorizationVersion, start, end, batchResults, preparedBatch, advanceCursor: false)) return;
+                        foreach (var notice in batch) _communitySucceededIds.Add(notice.Source.MessageId);
+                        SaveClarificationResults(store, candidates,
+                            batch.Select(notice => notice.Source).ToArray());
+                        SignalLearning();
+                    }
+                    succeeded++;
+                }
+                catch (Exception error) when (!token.IsCancellationRequested && error is LocalAiException or System.IO.InvalidDataException)
+                {
+                    var rejected = AcademicNoticeExtractor.RejectionReason(error);
+                    var reason = CommunityFailureReason(error);
+                    if (rejected is null)
+                        DiagnosticEvents.Record(DiagnosticOperation.AcademicCommunityExtraction, DiagnosticOutcome.Failed,
+                            reason, (long)Stopwatch.GetElapsedTime(batchStarted).TotalMilliseconds, count: batch.Count);
+                    if (IsCommunityBatchSizeError(error) && reading.Split() is { } split)
+                    {
+                        pendingBatches.Push(split.Second);
+                        pendingBatches.Push(split.First);
+                        totalBatches++;
+                    }
+                    else
+                    {
+                        var label = CommunityFailureLabel(reason);
+                        failures[label] = failures.GetValueOrDefault(label) + 1;
+                        failed++;
+                    }
+                }
+                ReportProgress();
+            }
+
+            var windowSummarized = false;
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                // An over-long message can never fit a batch, so retrying cannot help: it is reported, not retried forever.
+                if (skippedGroups > 0 || failed > 0)
+                {
+                    var pause = CommunityRetryPause(++_communityFailures);
+                    _communityRetryAfter = DateTimeOffset.UtcNow + pause;
+                    _communityStatus = CommunityProgressText("仍有消息待定时整理", notices.Length, totalBatches,
+                        succeeded, failed, skippedGroups) +
+                        (oversized > 0 ? $" · {oversized:N0} 条消息过长，已保留" : "") +
+                        (succeeded > 0 ? " · 已保存成功批次" : "") +
+                        $" · {PauseText(pause)}后重试未完成部分" + CommunityFailureStatus(failures);
+                }
+                else if (store.TryApplyCommunityBatch(authorizationVersion, start, end, []))
+                {
+                    windowSummarized = true;
+                    _communityFailures = 0;
+                    _communityRetryAfter = default;
+                    _communitySucceededIds.Clear();
+                    _communitySucceededStart = null;
+                    SignalLearning();
+                    _communityStatus = CommunityProgressText("本轮定时整理已完成", notices.Length, totalBatches,
+                        succeeded, failed, skippedGroups) +
+                        (oversized > 0 ? $" · {oversized:N0} 条消息过长，未能整理" : "") +
+                        (memory.Unavailable ? " · 记忆文档暂不可读" : "");
+                }
+                else _communityStatus = null;
+            }
+            // Every authorized group was read for the whole window, so all of them are summarized up to its end.
+            if (windowSummarized) _session.MarkConversationsSummarized(account, groups.Select(group => (group.Id, end)));
+
+            void ReportProgress()
+            {
+                lock (_gate)
+                {
+                    if (_disposed || token.IsCancellationRequested || !ReferenceEquals(_communityRun, operation)) return;
+                    _communityStatus = CommunityProgressText("正在逐群通读", notices.Length, totalBatches,
+                        succeeded, failed, skippedGroups) +
+                        (succeededIds.Count > 0 ? $" · 已保留 {succeededIds.Count:N0} 条消息的整理结果" : "") +
+                        (oversized > 0 ? $" · {oversized:N0} 条消息过长待处理" : "") +
+                        CommunityFailureStatus(failures);
+                }
+                Changed?.Invoke();
+            }
+        }
+        catch (Exception error)
+        {
+            lock (_gate)
+            {
+                if (!stop.IsCancellationRequested && operation?.IsCancellationRequested != true)
+                {
+                    var reason = CommunityFailureReason(error);
+                    DiagnosticEvents.Record(DiagnosticOperation.AcademicCommunityExtraction, DiagnosticOutcome.Failed, reason);
+                    var pause = CommunityRetryPause(++_communityFailures);
+                    _communityRetryAfter = DateTimeOffset.UtcNow + pause;
+                    _communityStatus = $"定时整理暂未完成，{PauseText(pause)}后自动继续。\n原因 · {CommunityFailureLabel(reason)}";
+                }
+            }
+            if (operation is null && !stop.IsCancellationRequested) Changed?.Invoke();
+        }
+        finally
+        {
+            if (operation is not null)
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_communityRun, operation)) _communityRun = null;
+                    operation.Dispose();
+                }
+                if (!stop.IsCancellationRequested) Changed?.Invoke();
+            }
+        }
+    }
+
+    internal static DateTimeOffset? CommunityReadStart(DateTimeOffset cursor, DateTimeOffset now, int intervalMinutes = 180) =>
+        now - cursor >= TimeSpan.FromMinutes(intervalMinutes) ? cursor : null;
+
+    internal static DateTimeOffset CommunityTranscriptStart(DateTimeOffset cursor, DateTimeOffset end, DateTimeOffset authorizedFrom)
+    {
+        var recent = end.AddDays(-3);
+        var context = recent < authorizedFrom ? authorizedFrom : recent;
+        return cursor < context ? cursor : context;
+    }
+
+    private static IReadOnlyList<AcademicNotice> SupplementCommunityTranscript(IReadOnlyList<AcademicNotice> notices,
+        IReadOnlyList<AcademicNotice> original)
+    {
+        var anchors = notices.Select(notice => notice.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+        var supplemental = notices.SelectMany(notice => notice.Context ?? [])
+            .Where(item => item.Source.GroupId == notices[0].Source.GroupId && !anchors.Contains(item.Source.MessageId))
+            .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal).ToArray();
+        // Reserve room for the new originals. A sparse batch can still keep its full first-pass transcript.
+        var maximum = AcademicCommunityReadBatch.MaximumCombinedCharacters - notices.Sum(notice => notice.Text.Length);
+        var count = 0;
+        var seen = new HashSet<string>(anchors, StringComparer.Ordinal);
+        return supplemental.Concat(original).Where(item =>
+        {
+            if (item.Text.Length > maximum - count || !seen.Add(item.Source.MessageId)) return false;
+            count += item.Text.Length;
+            return true;
+        }).ToArray();
+    }
+
+    private static string CommunityProgressText(string label, int messages, int total, int succeeded, int failed, int skippedGroups) =>
+        $"{label} · 已处理 {succeeded + failed:N0}/{total:N0} 批 · {messages:N0} 条可读消息 · 成功 {succeeded:N0} 批" +
+        (failed == 0 ? "" : $" · {failed:N0} 批处理失败待重试") +
+        (skippedGroups == 0 ? "" : $" · {skippedGroups:N0} 个群读取失败待重试");
+
+    internal static DiagnosticFailure CommunityFailureReason(Exception error) =>
+        AcademicNoticeExtractor.RejectionReason(error) ?? (error switch
+        {
+            LocalAiException => DiagnosticEvents.ForAskAi(error),
+            System.IO.InvalidDataException => DiagnosticFailure.InvalidData,
+            System.IO.IOException or UnauthorizedAccessException => DiagnosticFailure.StorageDenied,
+            _ => DiagnosticFailure.Unexpected
+        });
+
+    internal static string CommunityFailureLabel(DiagnosticFailure reason) => reason switch
+    {
+        DiagnosticFailure.Authentication => "模型服务认证失败",
+        DiagnosticFailure.ModelUnavailable => "所选模型服务或模型不可用",
+        DiagnosticFailure.ModelConnection => "无法连接所选模型服务",
+        DiagnosticFailure.ModelProviderError => "模型服务请求失败，未提供可识别的原因",
+        DiagnosticFailure.ModelTimeout => "模型响应超时",
+        DiagnosticFailure.ModelRateLimited => "模型额度或请求频率受限",
+        DiagnosticFailure.ModelResourceLimit => "批次超过模型输入限制",
+        DiagnosticFailure.ModelOutputLimit => "模型输出超过限制",
+        DiagnosticFailure.ModelRequestInvalid => "模型请求格式无效",
+        DiagnosticFailure.WorkspaceMemoryUnavailable => "记忆文档暂不可读",
+        DiagnosticFailure.ExtractionInvalidJson => "模型返回的 JSON 无效",
+        DiagnosticFailure.ExtractionUnknownSource or DiagnosticFailure.ExtractionQuoteNotFound or
+            DiagnosticFailure.ModelCitationRejected => "模型引用的来源未通过核验",
+        DiagnosticFailure.ExtractionRowCount or DiagnosticFailure.ExtractionItemCount or
+            DiagnosticFailure.ExtractionDisposition or DiagnosticFailure.ExtractionItemText or
+            DiagnosticFailure.ExtractionFieldValue or DiagnosticFailure.ExtractionTargetItem or
+            DiagnosticFailure.ExtractionCommunityShape => "模型返回的事项格式未通过核验",
+        DiagnosticFailure.ModelIncomplete => "模型回复未完成或格式不支持",
+        DiagnosticFailure.StorageDenied => "本机存储暂不可用",
+        DiagnosticFailure.InvalidData => "本机整理数据未通过核验",
+        _ => "整理过程遇到未分类错误"
+    };
+
+    private static string CommunityFailureStatus(IReadOnlyDictionary<string, int> failures) => failures.Count == 0 ? "" :
+        "\n原因 · " + string.Join("、", failures.OrderByDescending(item => item.Value)
+            .Select(item => $"{item.Key}（{item.Value:N0} 批）"));
+
+    internal static (AcademicNotice[] First, AcademicNotice[] Second)? SplitCommunityBatch(IReadOnlyList<AcademicNotice> batch,
+        Exception error)
+    {
+        if (batch.Count <= 1 || !IsCommunityBatchSizeError(error)) return null;
+        var midpoint = batch.Count / 2;
+        return (batch.Take(midpoint).ToArray(), batch.Skip(midpoint).ToArray());
+    }
+
+    private static bool IsCommunityBatchSizeError(Exception error) =>
+        error is LocalAiException { Code: "input_too_large" or "output_limit" or "response_too_large" };
+
+}

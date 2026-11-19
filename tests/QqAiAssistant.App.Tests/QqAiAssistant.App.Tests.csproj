@@ -33,6 +33,19 @@
     <None Include="..\..\src\QqAiAssistant.App\MainWindow.xaml" Link="Fixtures\MainWindow.layout.xaml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\..\src\QqAiAssistant.App\Presentation\AcademicDrawer.xaml" Link="Fixtures\AcademicDrawer.layout.xaml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\..\src\QqAiAssistant.App\Presentation\GroupMemoryManagementView.xaml" Link="Fixtures\GroupMemoryManagementView.layout.xaml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- Source text only (not compiled here): storage actions must not fall back to system dialogs. -->
+    <None Include="..\..\src\QqAiAssistant.App\MainWindow.StorageManagement.cs" Link="Fixtures\MainWindow.StorageManagement.source.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="..\..\src\QqAiAssistant.App\LowSpaceCleanupWindow.cs" Link="Fixtures\LowSpaceCleanupWindow.source.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="..\Fixtures\SanitizedMessages\academic-group.ndjson" Link="Fixtures\academic-group.ndjson">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

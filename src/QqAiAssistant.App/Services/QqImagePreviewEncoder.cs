@@ -11,23 +11,19 @@ namespace QqAiAssistant.App.Services;
 internal static class QqImagePreviewEncoder
 {
     internal const uint MaximumDimension = 1024;
-    internal static async Task<QqImagePreview> EncodeAsync(byte[] original, CancellationToken token)
+    internal static Task<QqImagePreview> EncodeAsync(byte[] original, CancellationToken token) =>
+        EncodeAsync(new MemoryStream(original, writable: false), token);
+
+    internal static async Task<QqImagePreview> EncodeAsync(Stream original, CancellationToken token)
     {
         byte[]? pixels = null;
         try
         {
             token.ThrowIfCancellationRequested();
-            using var input = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(input.GetOutputStreamAt(0)))
-            {
-                writer.WriteBytes(original);
-                await writer.StoreAsync().AsTask(token).ConfigureAwait(false);
-                using var detached = writer.DetachStream();
-            }
+            using var input = new AttachmentReadStream(original).AsRandomAccessStream();
             input.Seek(0);
             var decoder = await BitmapDecoder.CreateAsync(input).AsTask(token).ConfigureAwait(false);
-            if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 ||
-                (ulong)decoder.PixelWidth * decoder.PixelHeight > WindowsAttachmentOcr.MaximumSourcePixels)
+            if (!WindowsAttachmentOcr.CanDecode(decoder.PixelWidth, decoder.PixelHeight))
                 throw new InvalidDataException("Preview dimensions are unavailable.");
             var scale = Math.Min(1d, MaximumDimension / (double)Math.Max(decoder.PixelWidth, decoder.PixelHeight));
             var transform = new BitmapTransform

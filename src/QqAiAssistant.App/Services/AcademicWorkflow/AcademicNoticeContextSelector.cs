@@ -1,0 +1,207 @@
+using System.Text.RegularExpressions;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+/// <summary>Selects bounded conversation context while distinguishing evidence links from background.</summary>
+internal static class AcademicNoticeContextSelector
+{
+    internal const int MaximumPerNotice = 8;
+    internal const int MaximumBackgroundPerNotice = 2;
+    internal static readonly TimeSpan NearbyWindow = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan BackgroundWindow = TimeSpan.FromHours(24);
+    private const int MaximumContextCharacters = 2_000;
+    private const int ShortNoticeCharacters = 160;
+    private static readonly TimeSpan ContinuationWindow = TimeSpan.FromMinutes(2);
+    private const string TopicType =
+        "(?:作业|实验报告|期中考试|期末考试|考试|测验|测试|考核|讲座|志愿服务|会议|竞赛|比赛|活动|培训|论坛|课程)";
+    private const string TopicNumber = "(?:[0-9０-９]{1,4}|第[0-9０-９一二三四五六七八九十]{1,4}次)?";
+    private static readonly Regex Topic = Pattern(
+        @"(?<subject>[\p{L}\p{Nd}·]{2,24}" + TopicType + ")(?<suffix>" + TopicNumber + ")");
+    private static readonly Regex TopicLead = Pattern(
+        @"^(?:关于|请同学们|请大家|各位同学|同学们|大家|本次|这次|此次|提交|完成|准备|上交|补交|参加|报名|填写|请)+");
+    private static readonly Regex GenericTopic = Pattern(
+        @"^(?:本周|下周|今天|明天|本次|这次|本门|本节|此次|这门|第[0-9０-９一二三四五六七八九十]{1,3}次|前提交|前完成|提交|完成|同学|群里|本群|课程|线上|线下){0,3}" +
+        TopicType + TopicNumber + "$");
+    private static readonly Regex DeadlineLead = Pattern(
+        @"^(?:补充(?:一下)?|更正|说明)?[\s：:，,]*(?:(?:活动|考试|作业|提交|报名)?(?:时间|日期|截止(?:时间)?|最晚)(?:是|为|到|改到)?[\s：:]*)?(?:是|到|定在|改到)?\s*(?:今天|今晚|明天|明晚|后天|[本这下]?(?:周|星期)[一二三四五六日天]|[0-9０-９]{1,4}(?:月|[-/.]|日|号|[:：]|点|时)|(?:上午|下午|晚上|中午)\s*[0-9０-９])");
+    private static readonly Regex Clock = Pattern(@"[0-9０-９]{1,2}\s*(?:[:：][0-9０-９]{2}|点|时)");
+    private static readonly Regex FragmentAnswer = Pattern(
+        @"^(?:没有|还没|没呢|有的|是的|对的|对|嗯|可以|就在|改到|下周|本周|今天|明天|后天|周[一二三四五六日天])(?:[\s，,。！!：:]|下周|今天|明天|后天|才|没有|有|出|开|发|交|开始|举行|公布|在|到|[0-9０-９]|$)");
+
+    internal static IReadOnlyList<AcademicNotice> Select(CanonicalMessage anchor, string groupName,
+        IReadOnlyList<CanonicalMessage> neighbors, int availableCharacters,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? resolvedReplies = null)
+    {
+        if (availableCharacters <= 0 || anchor.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
+            anchor.Conversation?.Kind == ConversationKind.Private) return [];
+        var anchorText = PlainText(anchor);
+        if (string.IsNullOrWhiteSpace(anchorText)) return [];
+        var anchorTopics = NamedTopics(anchorText);
+        var anchorIsContinuation = IsContinuation(anchorText, anchorTopics);
+        var isShortReply = IsShortAnswer(anchorText, anchorTopics);
+        var allowBackground = anchorText.Length <= ShortNoticeCharacters && (anchorTopics.Count == 0 || !Clock.IsMatch(anchorText));
+        var replyIds = ReplyIds(anchor).ToHashSet(StringComparer.Ordinal);
+        var options = neighbors.Where(message => IsSameGroup(anchor, message))
+            .DistinctBy(message => message.MessageId, StringComparer.Ordinal)
+            .Select(message => (Message: message, Notice: MaterialCarrier(message, groupName,
+                replyIds.Contains(message.MessageId) || ReplyIds(message).Contains(anchor.MessageId, StringComparer.Ordinal))))
+            .ToArray();
+        var materialCarriers = AcademicNoticeMaterialReader.RelatedSources(MaterialCarrier(anchor, groupName),
+                options.Select(item => item.Notice))
+            .Select(row => row.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+        var refersToHistory = AcademicHistoricalReference.NeedsLookup(anchorText);
+        var referenceQuestion = refersToHistory
+            ? AcademicHistoricalReference.ReferenceQuestion(anchor, options.Select(item => item.Message), replyIds) : null;
+        var referenceText = anchorText + "\n" + PlainText(referenceQuestion);
+        var ranked = options.Where(item => !string.IsNullOrWhiteSpace(item.Notice.Text))
+            .Select(item => (item.Message, item.Notice, Rank: Rank((item.Message, item.Notice.Text, item.Notice.IsExplicitReplyContext))))
+            .Where(item => item.Rank != ContextRank.Excluded)
+            .OrderBy(item => item.Rank)
+            .ThenBy(item => (item.Message.ServerTimestampUtc - anchor.ServerTimestampUtc).Duration())
+            .ThenBy(item => item.Message.MessageId, StringComparer.Ordinal);
+        var result = new List<AcademicNotice>();
+        var backgroundCount = 0;
+        var hasLinkedContext = false;
+        foreach (var item in ranked)
+        {
+            if (result.Count == MaximumPerNotice || availableCharacters == 0) break;
+            if (item.Notice.Text.Length > Math.Min(MaximumContextCharacters, availableCharacters)) continue;
+            if (item.Rank >= ContextRank.PossibleQuestion && (hasLinkedContext || backgroundCount == MaximumBackgroundPerNotice))
+                continue;
+            result.Add(item.Notice with
+            {
+                LinkedMaterialAnchorId = materialCarriers.Contains(item.Message.MessageId) ? anchor.MessageId : null,
+                IsBackgroundOnlyContext = item.Rank is ContextRank.Background or ContextRank.PossibleQuestion or ContextRank.ReferenceQuestion,
+                IsHistoricalReferenceContext = item.Rank == ContextRank.HistoricalReference ||
+                    refersToHistory && item.Rank == ContextRank.ExplicitReply && item.Message.ServerTimestampUtc < anchor.ServerTimestampUtc &&
+                    anchor.ServerTimestampUtc - item.Message.ServerTimestampUtc <= AcademicHistoricalReference.MaximumLookback &&
+                    AcademicHistoricalReference.IsArrangement(item.Notice.Text)
+            });
+            availableCharacters -= item.Notice.Text.Length;
+            if (item.Rank >= ContextRank.PossibleQuestion) backgroundCount++;
+            else if (item.Rank is ContextRank.ExplicitReply or ContextRank.Linked or ContextRank.LinkedMaterial) hasLinkedContext = true;
+        }
+        return result.OrderBy(item => item.Source.SentAtUtc).ThenBy(item => item.Source.MessageId, StringComparer.Ordinal).ToArray();
+
+        IEnumerable<string> ReplyIds(CanonicalMessage message) => resolvedReplies is null
+            ? LiveDesktopSession.AcademicReplyIds(message)
+            : resolvedReplies.GetValueOrDefault(message.MessageId) ?? [];
+
+        ContextRank Rank((CanonicalMessage Message, string Text, bool IsReply) item)
+        {
+            if (item.IsReply) return ContextRank.ExplicitReply;
+            if (materialCarriers.Contains(item.Message.MessageId)) return ContextRank.LinkedMaterial;
+
+            var separation = item.Message.ServerTimestampUtc - anchor.ServerTimestampUtc;
+            var distance = separation.Duration();
+            if (item.Message.MessageId == referenceQuestion?.MessageId) return ContextRank.ReferenceQuestion;
+            if (refersToHistory && separation < TimeSpan.Zero && distance <= AcademicHistoricalReference.MaximumLookback &&
+                AcademicHistoricalReference.IsRelevant(item.Text, referenceText)) return ContextRank.HistoricalReference;
+            if (distance <= NearbyWindow && item.Message.SenderId == anchor.SenderId)
+            {
+                var topics = NamedTopics(item.Text);
+                if (anchorTopics.Overlaps(topics)) return ContextRank.Linked;
+                if (distance <= ContinuationWindow)
+                {
+                    var linkedContinuation = anchorIsContinuation && topics.Count > 0 && separation < TimeSpan.Zero ||
+                        IsContinuation(item.Text, topics) && anchorTopics.Count > 0 && separation > TimeSpan.Zero;
+                    if (linkedContinuation && !options.Any(option => !string.IsNullOrWhiteSpace(option.Notice.Text) &&
+                            option.Message.SenderId == anchor.SenderId &&
+                            Intervenes(anchor, item.Message, option.Message))) return ContextRank.Linked;
+                }
+            }
+
+            // Match the archive's stable chronological order for equal send times.
+            var precedes = separation < TimeSpan.Zero || separation == TimeSpan.Zero &&
+                StringComparer.Ordinal.Compare(item.Message.MessageId, anchor.MessageId) < 0;
+            if (!precedes || distance > BackgroundWindow) return ContextRank.Excluded;
+            if (isShortReply && AcademicHistoricalReference.LooksLikeQuestion(item.Text)) return ContextRank.PossibleQuestion;
+            return allowBackground && distance <= NearbyWindow ? ContextRank.Background : ContextRank.Excluded;
+        }
+    }
+
+    private enum ContextRank { ExplicitReply, LinkedMaterial, Linked, ReferenceQuestion, HistoricalReference, PossibleQuestion, Background, Excluded }
+
+    internal static IReadOnlyList<CanonicalMessage> UnparsedMaterialCarriers(CanonicalMessage anchor, string groupName,
+        IReadOnlyList<CanonicalMessage> authorizedNeighbors)
+    {
+        var sameGroup = authorizedNeighbors.Where(message => IsSameGroup(anchor, message))
+            .DistinctBy(message => message.MessageId, StringComparer.Ordinal).ToArray();
+        var raw = sameGroup.ToDictionary(message => message.MessageId, StringComparer.Ordinal);
+        var original = MaterialCarrier(anchor, groupName);
+        var candidates = sameGroup.Select(message => MaterialCarrier(message, groupName) with
+        {
+            IsMaterialOnlyMessage = HasUnparsedWebCard(message) || AcademicNoticeMaterialReader.IsOnlyMaterial(message)
+        });
+        return AcademicNoticeMaterialReader.RelatedSources(original, candidates, includeUnresolvedCarriers: true)
+            .Select(row => raw[row.Source.MessageId]).Where(HasUnparsedWebCard)
+            .DistinctBy(message => message.MessageId, StringComparer.Ordinal).Take(3).ToArray();
+    }
+
+    private static bool HasUnparsedWebCard(CanonicalMessage message) => message.Elements.Count > 0 &&
+        message.Elements.Any(element => element.Kind == MessageElementKind.Unknown &&
+            element.Attributes.GetValueOrDefault("segment_type") is "json" or "xml") &&
+        message.Elements.All(element => element.Kind is MessageElementKind.Mention or MessageElementKind.ReplyReference ||
+            element.Kind == MessageElementKind.Unknown && element.Attributes.GetValueOrDefault("segment_type") is "json" or "xml");
+
+    private static AcademicNotice MaterialCarrier(CanonicalMessage message, string groupName, bool explicitReply = false)
+    {
+        var source = LiveDesktopSession.ToAcademicSource(new AcademicArchiveMessageIndex(message.MessageId,
+            message.GroupId, message.ServerTimestampUtc, message.SenderId), groupName);
+        return new(source, PlainText(message), message.SenderDisplayName, IsExplicitReplyContext: explicitReply)
+        {
+            ArchiveReplyIds = LiveDesktopSession.AcademicReplyIds(message).ToArray(),
+            LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
+            IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message)
+        };
+    }
+
+    internal static string PlainText(CanonicalMessage? message)
+    {
+        if (message is null) return "";
+        var plain = string.Join('\n', message.Elements.Where(element => element.Kind == MessageElementKind.Text)
+            .Select(element => element.Text));
+        return !string.IsNullOrWhiteSpace(plain) ? plain :
+            string.Join('\n', message.Elements.Where(element => element.Kind == MessageElementKind.Link)
+                .Select(SourceTextEncoding.GetVisibleText));
+    }
+
+    internal static bool IsStandaloneScheduleContinuation(string text) => IsContinuation(text, NamedTopics(text));
+    internal static TimeSpan InitialLookback(string text) =>
+        AcademicHistoricalReference.NeedsLookup(text) || IsShortAnswer(text, NamedTopics(text)) ? BackgroundWindow : NearbyWindow;
+
+    private static bool IsSameGroup(CanonicalMessage anchor, CanonicalMessage message) =>
+        message.MessageId != anchor.MessageId && message.GroupId == anchor.GroupId &&
+        message.Conversation?.Kind != ConversationKind.Private &&
+        (anchor.Conversation is null || message.Conversation is null ||
+            anchor.Conversation.AccountId == message.Conversation.AccountId);
+
+    private static bool Intervenes(CanonicalMessage anchor, CanonicalMessage other, CanonicalMessage candidate) =>
+        candidate.MessageId != other.MessageId &&
+        (anchor.ServerTimestampUtc < other.ServerTimestampUtc
+            ? candidate.ServerTimestampUtc >= anchor.ServerTimestampUtc && candidate.ServerTimestampUtc <= other.ServerTimestampUtc
+            : candidate.ServerTimestampUtc >= other.ServerTimestampUtc && candidate.ServerTimestampUtc <= anchor.ServerTimestampUtc);
+
+    private static bool IsContinuation(string text, HashSet<string> topics) =>
+        topics.Count == 0 && text.Length <= 80 && DeadlineLead.IsMatch(text);
+
+    private static bool IsShortAnswer(string text, HashSet<string> topics) =>
+        text.Length <= 80 && topics.Count == 0 && (DeadlineLead.IsMatch(text) || FragmentAnswer.IsMatch(text));
+
+    private static HashSet<string> NamedTopics(string text) => Topic.Matches(text)
+        .Select(match =>
+        {
+            var next = match.Index + match.Length;
+            var suffix = match.Groups["suffix"].Value;
+            var startsClock = suffix.Length > 0 && char.IsDigit(suffix[0]) &&
+                next < text.Length && text[next] is ':' or '：' or '点' or '时';
+            return TopicLead.Replace(startsClock ? match.Groups["subject"].Value : match.Value, "");
+        })
+        .Where(value => value.Length >= 4 && !GenericTopic.IsMatch(value))
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static Regex Pattern(string pattern) =>
+        new(pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
+}

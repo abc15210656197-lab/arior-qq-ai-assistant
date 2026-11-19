@@ -17,7 +17,7 @@ public sealed record ArchiveRangeSummary(long Messages, DateTimeOffset? FirstMes
 
 /// <summary>Durable full-page encrypted archive. The public factory requires a verified D-drive write capability.</summary>
 public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStore, IBoundedMessageQueryStore, IFullScopeMessageQueryStore,
-    IMessageContentAvailabilityStore, IDisposable
+    IMessageContentAvailabilityStore, IScopedNativeMessageReferenceStore, IDisposable
 {
     public const int MaximumFullReadMessages = 100_000;
     public const long MaximumFullReadPayloadBytes = 64L * 1024 * 1024;
@@ -48,7 +48,9 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
         InitializeSourceAliases();
         InitializeChatHistory();
         InitializeAttachments();
+        InitializeQqAttachmentDownloads();
         InitializeStorageManagement();
+        connection.Execute("CREATE TABLE IF NOT EXISTS academic_realtime_receipts(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE)");
     }
 
     public static EncryptedMessageArchive Open(VerifiedRuntimeLayout runtime)
@@ -102,17 +104,39 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
     public IngestionReport Ingest(IReadOnlyList<SourceMessageEnvelope> envelopes) =>
         IngestCore(envelopes, StorageWriteKind.Database);
 
+    public IngestionReport IngestAcademicRealtime(SourceMessageEnvelope envelope)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        if (!SourceNativeIdentity.IsOneBot(envelope.Observation.SourceType) ||
+            SourceNativeIdentity.IsBackfill(envelope.Observation.SourceType) ||
+            envelope.Message.Conversation?.Kind == ConversationKind.Private)
+            throw new ArgumentException("Academic receipts require authenticated group realtime messages.", nameof(envelope));
+        return IngestCore([envelope], StorageWriteKind.Database, retainAcademicReceipt: true);
+    }
+
     /// <summary>Optional history writes pause below the existing 5 GiB safety threshold.</summary>
-    public IngestionReport IngestHistory(IReadOnlyList<SourceMessageEnvelope> envelopes)
+    public IngestionReport IngestHistory(IReadOnlyList<SourceMessageEnvelope> envelopes) =>
+        IngestHistory(envelopes, null);
+
+    /// <summary>Retain selected new group messages for the academic worker in the same transaction.</summary>
+    public IngestionReport IngestHistory(IReadOnlyList<SourceMessageEnvelope> envelopes,
+        IReadOnlySet<string>? academicMessageIds)
     {
         ArgumentNullException.ThrowIfNull(envelopes);
         if (envelopes.Any(envelope => !SourceNativeIdentity.IsOneBot(envelope.Observation.SourceType) ||
                 !SourceNativeIdentity.IsBackfill(envelope.Observation.SourceType)))
             throw new ArgumentException("History ingestion accepts only authenticated history source envelopes.", nameof(envelopes));
-        return IngestCore(envelopes, StorageWriteKind.HistoryBackfill);
+        var retained = academicMessageIds?.ToHashSet(StringComparer.Ordinal);
+        if (retained is not null && (retained.Except(envelopes.Select(envelope => envelope.Message.MessageId)).Any() ||
+            envelopes.Any(envelope => retained.Contains(envelope.Message.MessageId) &&
+                (envelope.Message.Conversation?.Kind == ConversationKind.Private ||
+                    envelope.Message.GroupId.StartsWith("qqdm:", StringComparison.Ordinal)))))
+            throw new ArgumentException("Academic history receipts require group messages in the current page.", nameof(academicMessageIds));
+        return IngestCore(envelopes, StorageWriteKind.HistoryBackfill, academicMessageIds: retained);
     }
 
-    private IngestionReport IngestCore(IReadOnlyList<SourceMessageEnvelope> envelopes, StorageWriteKind writeKind)
+    private IngestionReport IngestCore(IReadOnlyList<SourceMessageEnvelope> envelopes, StorageWriteKind writeKind,
+        bool retainAcademicReceipt = false, IReadOnlySet<string>? academicMessageIds = null)
     {
         ArgumentNullException.ThrowIfNull(envelopes);
         if (envelopes.Count > 500) throw new ArgumentException("An ingest transaction cannot exceed 500 messages.", nameof(envelopes));
@@ -155,6 +179,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                             rebound = true;
                         }
                         var message = envelope.Message;
+                        var attachmentSource = message;
                         var observation = envelope.Observation;
                         var contentHash = ContentHash(message);
                         var retainedUnavailable = false;
@@ -163,11 +188,14 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                         {
                             _connection.Execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)", message.MessageId, message.GroupId, message.SenderId,
                                 message.ServerTimestampUtc.UtcTicks, messagePayload, message.VisibleText.ToUpperInvariant(), contentHash);
+                            if (retainAcademicReceipt || academicMessageIds?.Contains(entry.Envelope.Message.MessageId) == true)
+                                _connection.Execute("INSERT INTO academic_realtime_receipts VALUES(?)", message.MessageId);
                             newMessages++;
                         }
                         else
                         {
                             var old = StoredMessageCodec.Decode(previous[0][1]!);
+                            attachmentSource = old;
                             // Older archives hashed temporary Image/File URLs as original content.
                             // Compare their decoded core on a hash mismatch without rewriting the
                             // stored hash or replacing the original payload with a later observation.
@@ -190,7 +218,13 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                             }
                             existingMessages++;
                         }
-                        if (message.Conversation is not null && !retainedUnavailable) UpsertMessageConversation(message);
+                        if (message.Conversation is not null && !retainedUnavailable)
+                        {
+                            UpsertMessageConversation(message);
+                            if (SourceNativeIdentity.IsOneBot(observation.SourceType))
+                                QueueQqAttachmentDownloadsLocked(attachmentSource,
+                                    realtime: !SourceNativeIdentity.IsBackfill(observation.SourceType));
+                        }
                         var priorObservation = _connection.Query("SELECT payload FROM observations WHERE id=?", observation.ObservationId);
                         if (priorObservation.Count != 0)
                         {

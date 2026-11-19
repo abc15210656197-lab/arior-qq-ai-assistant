@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
 
@@ -33,10 +35,61 @@ public sealed class HarnessProviderGatewayTests
         Assert.False(handler.HadSidecarHeaders);
         using var json = JsonDocument.Parse(handler.Body!);
         Assert.Equal("qwen3.8-max", json.RootElement.GetProperty("model").GetString());
-        Assert.Equal(128, json.RootElement.GetProperty("max_completion_tokens").GetInt32());
+        // Qwen counts thinking under max_completion_tokens: the 128-token answer room plus "low" thinking (4096).
+        Assert.Equal(128 + 4096, json.RootElement.GetProperty("max_completion_tokens").GetInt32());
         Assert.True(json.RootElement.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
         Assert.False(json.RootElement.GetProperty("store").GetBoolean());
         Assert.Equal(HarnessBudgetState.Open, gateway.GetStatus(lease).State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QwenChatUsesOnlyTheEndpointAndCredentialForItsSelectedModel(bool preview)
+    {
+        const string tokenPlanKey = "sk-sp-synthetic-token-plan-only-key";
+        var workspaceReads = 0;
+        var tokenPlanReads = 0;
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
+        await using var gateway = new HarnessProviderGateway(_ => true,
+            () => { workspaceReads++; return UpstreamKey; }, () => null, Dummy, handler,
+            readQwenTokenPlanKey: () => { tokenPlanReads++; return tokenPlanKey; });
+        var model = preview ? QwenAiDefaults.TokenPlanModelId : QwenAiDefaults.ModelId;
+        gateway.BeginRootQuestion(new("ses_root", "msg_root", Scope, "qwen", model, "low", [], maximumOutputTokens: 128), true);
+        await gateway.StartAsync();
+        using var client = Client(gateway);
+        using var response = await Send(client);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(preview ? 0 : 1, workspaceReads);
+        Assert.Equal(preview ? 1 : 0, tokenPlanReads);
+        Assert.Equal(preview ? tokenPlanKey : UpstreamKey, handler.Authorization);
+        var baseEndpoint = preview ? QwenAiDefaults.TokenPlanBaseEndpoint : ApiConnection.BailianBaseUrl;
+        Assert.Equal(baseEndpoint + "/chat/completions", handler.Endpoint!.AbsoluteUri);
+        using var wire = JsonDocument.Parse(handler.Body!);
+        Assert.Equal(model, wire.RootElement.GetProperty("model").GetString());
+        // Only Bailian qwen3.8 is tuned; the retired Token Plan preview model gets the generic fields.
+        Assert.Equal(!preview, wire.RootElement.TryGetProperty("preserve_thinking", out var preserve));
+        if (!preview) Assert.False(preserve.GetBoolean());
+    }
+
+    [Fact]
+    public async Task MissingTokenPlanCredentialDoesNotFallBackToWorkspace()
+    {
+        var workspaceReads = 0;
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
+        await using var gateway = new HarnessProviderGateway(_ => true,
+            () => { workspaceReads++; return UpstreamKey; }, () => null, Dummy, handler);
+        gateway.BeginRootQuestion(new("ses_root", "msg_root", Scope, "qwen", QwenAiDefaults.TokenPlanModelId,
+            "low", [], maximumOutputTokens: 128), true);
+        await gateway.StartAsync();
+        using var client = Client(gateway);
+        using var response = await Send(client);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(0, workspaceReads);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Fact]
@@ -156,6 +209,30 @@ public sealed class HarnessProviderGatewayTests
         Assert.Equal(HarnessBudgetState.UsageUnknown, gateway.GetStatus(lease).State);
     }
 
+    [Theory]
+    [InlineData(401, "qwen_authentication_failed")]
+    [InlineData(403, "qwen_access_denied")]
+    [InlineData(429, "qwen_rate_limited")]
+    public async Task QwenRejectionPreservesItsCauseAndUsageProtection(int statusCode, string expected)
+    {
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)statusCode)
+        { Content = new StringContent("synthetic-private-error-body") }));
+        await using var gateway = Gateway(handler);
+        var lease = gateway.BeginRootQuestion(Binding(), true);
+        await gateway.StartAsync();
+        using var client = Client(gateway);
+        using var response = await Send(client);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains(expected, body, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-private-error-body", body, StringComparison.Ordinal);
+        var status = gateway.GetStatus(lease);
+        Assert.Equal(expected, status.ProviderFailureCode);
+        Assert.Equal(HarnessBudgetState.UsageUnknown, status.State);
+        using var retry = await Send(client);
+        Assert.Equal((HttpStatusCode)422, retry.StatusCode);
+        Assert.Equal(1, handler.Calls);
+    }
+
     [Fact]
     public async Task AuthenticationAndExactOriginAreRequiredWithoutLookingUpCredentials()
     {
@@ -228,6 +305,127 @@ public sealed class HarnessProviderGatewayTests
         using var response = await client.SendAsync(request);
         Assert.Contains("[DONE]", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(HarnessProviderRequestKind.ChatCompletions, false)]
+    [InlineData(HarnessProviderRequestKind.ChatCompletions, true)]
+    [InlineData(HarnessProviderRequestKind.Responses, false)]
+    [InlineData(HarnessProviderRequestKind.Responses, true)]
+    public async Task TextOnlyRepairOriginCannotUseRootToolsOrImagesOrBeUpgraded(
+        HarnessProviderRequestKind kind, bool image)
+    {
+        byte[] imageBytes = [1, 2, 3, 4, 5];
+        var imageHash = Convert.ToHexString(SHA256.HashData(imageBytes));
+        var binding = new HarnessQuestionBinding("ses_root", "msg_root", Scope, "qwen", "qwen3.8-max", "low",
+            ["qq_read"], maximumOutputTokens: 128,
+            authorizedImageTokenBounds: new Dictionary<string, long> { [imageHash] = 512 });
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(kind == HarnessProviderRequestKind.ChatCompletions
+                ? """{"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}}"""
+                : """{"status":"completed","usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}""",
+                Encoding.UTF8, "application/json")
+        }));
+        await using var gateway = Gateway(handler);
+        var lease = gateway.BeginRootQuestion(binding, true);
+        gateway.RegisterAlias(lease, "ses_repair", "msg_repair", textOnly: true);
+        // Registration is immutable: the public alias API cannot restore the root's capabilities.
+        Assert.Throws<InvalidOperationException>(() => gateway.Register("ses_repair", "msg_repair", lease));
+        gateway.RegisterAlias(lease, "ses_repair", "msg_repair", textOnly: true);
+        await gateway.StartAsync();
+        using var client = Client(gateway);
+        var path = kind == HarnessProviderRequestKind.ChatCompletions ? "chat/completions" : "responses";
+        var privilegedBody = RepairCapabilityBody(kind, image, imageBytes);
+
+        using var original = await Send(client, path: path, body: privilegedBody);
+        _ = await original.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(110, gateway.GetStatus(lease).ActualTotalTokens);
+
+        using var denied = await Send(client, "ses_repair", "msg_repair", path, privilegedBody);
+        Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        Assert.Contains(image ? "harness_image_not_authorized" : "harness_tool_not_authorized",
+            await denied.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(1, gateway.GetStatus(lease).StartedRequests);
+        Assert.Equal(110, gateway.GetStatus(lease).ActualTotalTokens);
+        Assert.Equal(0, gateway.GetStatus(lease).PendingReservationTokens);
+        Assert.Equal(HarnessBudgetState.Open, gateway.GetStatus(lease).State);
+
+        // A denied capability neither opens a new budget nor blocks valid text correction.
+        using var correction = await Send(client, "ses_repair", "msg_repair", path,
+            kind == HarnessProviderRequestKind.ChatCompletions ? Body : """{"input":"synthetic correction"}""");
+        _ = await correction.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, correction.StatusCode);
+        Assert.Equal(220, gateway.GetStatus(lease).ActualTotalTokens);
+        using var originalAgain = await Send(client, path: path, body: privilegedBody);
+        _ = await originalAgain.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, originalAgain.StatusCode);
+        Assert.Equal(3, handler.Calls);
+        Assert.Equal(3, gateway.GetStatus(lease).StartedRequests);
+        Assert.Equal(3, gateway.GetStatus(lease).UsageReportedRequests);
+        Assert.Equal(330, gateway.GetStatus(lease).ActualTotalTokens);
+        Assert.Same(binding, lease.Binding);
+        Assert.Contains("qq_read", lease.Binding.AllowedToolNames);
+        Assert.Equal(512, lease.Binding.AuthorizedImageTokenBounds[imageHash]);
+    }
+
+    [Fact]
+    public async Task TextOnlyRepairChargesTheRootAllowanceAndCannotResetAnExhaustedBudget()
+    {
+        var captured = HarnessProviderRequestPolicy.Capture(Binding(), HarnessProviderRequestKind.ChatCompletions,
+            Encoding.UTF8.GetBytes(Body), providerAllowed: true);
+        // Both requests have exactly the same text framing. Two 110-token completions leave
+        // less than one further reservation, despite that request using the other origin.
+        var reservation = captured.InputReservationTokens + captured.MaximumOutputTokens;
+        var binding = new HarnessQuestionBinding("ses_root", "msg_root", Scope, "qwen", "qwen3.8-max", "low",
+            [], tokenLimit: reservation + 150, maximumOutputTokens: 128);
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
+        await using var gateway = Gateway(handler);
+        var lease = gateway.BeginRootQuestion(binding, true);
+        gateway.RegisterAlias(lease, "ses_repair", "msg_repair", textOnly: true);
+        await gateway.StartAsync();
+        using var client = Client(gateway);
+
+        using var original = await Send(client);
+        _ = await original.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        using var correction = await Send(client, "ses_repair", "msg_repair");
+        _ = await correction.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, correction.StatusCode);
+        Assert.Equal(220, gateway.GetStatus(lease).ActualTotalTokens);
+        Assert.Equal(2, gateway.GetStatus(lease).UsageReportedRequests);
+
+        using var blocked = await Send(client, "ses_repair", "msg_repair");
+        Assert.Equal((HttpStatusCode)422, blocked.StatusCode);
+        Assert.Contains("harness_budget_exceeded", await blocked.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HarnessBudgetState.BudgetExceeded, gateway.GetStatus(lease).State);
+        Assert.Equal(2, handler.Calls);
+        Assert.Equal(2, gateway.GetStatus(lease).StartedRequests);
+        Assert.Equal(220, gateway.GetStatus(lease).ActualTotalTokens);
+        Assert.Equal(binding.TokenLimit, gateway.GetStatus(lease).TokenLimit);
+        Assert.Throws<InvalidOperationException>(() => gateway.RegisterAlias(lease, "ses_new_repair", "msg_new_repair", textOnly: true));
+        using var rootAfterLimit = await Send(client);
+        Assert.Equal((HttpStatusCode)422, rootAfterLimit.StatusCode);
+        Assert.Equal(2, handler.Calls);
+    }
+
+    private static string RepairCapabilityBody(HarnessProviderRequestKind kind, bool image, byte[] imageBytes)
+    {
+        if (image)
+        {
+            var uri = "data:image/png;base64," + Convert.ToBase64String(imageBytes);
+            return kind == HarnessProviderRequestKind.ChatCompletions
+                ? JsonSerializer.Serialize(new { messages = new[] { new { role = "user", content = new[] {
+                    new { type = "image_url", image_url = new { url = uri } } } } } })
+                : JsonSerializer.Serialize(new { input = new[] { new { role = "user", content = new[] {
+                    new { type = "input_image", image_url = uri } } } } });
+        }
+        return kind == HarnessProviderRequestKind.ChatCompletions
+            ? """{"messages":[{"role":"user","content":"synthetic question"}],"tools":[{"type":"function","function":{"name":"qq_read","parameters":{"type":"object","properties":{}}}}]}"""
+            : """{"input":"synthetic question","tools":[{"type":"function","name":"qq_read","parameters":{"type":"object","properties":{}}}]}""";
     }
 
     private const string Body = "{\"model\":\"untrusted-selection\",\"messages\":[{\"role\":\"user\",\"content\":\"synthetic question\"}]}";

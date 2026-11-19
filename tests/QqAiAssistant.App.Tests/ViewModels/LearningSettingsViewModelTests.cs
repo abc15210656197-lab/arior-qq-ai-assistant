@@ -1,0 +1,277 @@
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using QqAiAssistant.App.ViewModels;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
+using QqAiAssistant.Search.Catalog;
+using QqAiAssistant.Search.Query;
+
+namespace QqAiAssistant.App.Tests.ViewModels;
+
+public sealed class LearningSettingsViewModelTests
+{
+    [Fact]
+    public void Learning_and_notification_models_have_independent_defaults_and_never_change_the_chat_model()
+    {
+        using var vm = Create();
+        var chatModel = vm.SelectedAiModel;
+        var chatReasoning = vm.SelectedAiReasoningOption?.Value;
+
+        Assert.Equal("gpt-6-astra", vm.LearningModelId);
+        Assert.Equal("high", vm.LearningReasoning);
+        Assert.Equal("gpt-6.1-terra", vm.SummaryModelId);
+        Assert.Equal("medium", vm.SummaryReasoning);
+        Assert.True(vm.AutoApplyLearnedRules);
+
+        vm.LearningModelId = "gpt-6.1-terra";
+        vm.LearningReasoning = "max";
+        vm.SummaryModelId = "gpt-6-astra";
+        vm.SummaryReasoning = "low";
+
+        Assert.Equal("gpt-6.1-terra", vm.LearningModelId);
+        Assert.Equal("max", vm.LearningReasoning);
+        Assert.Equal("gpt-6-astra", vm.SummaryModelId);
+        Assert.Equal("low", vm.SummaryReasoning);
+        Assert.Equal(chatModel, vm.SelectedAiModel);
+        Assert.Equal(chatReasoning, vm.SelectedAiReasoningOption?.Value);
+    }
+
+    [Fact]
+    public void Unsupported_model_and_effort_cannot_enter_the_learning_draft()
+    {
+        using var vm = Create();
+        vm.LearningModelId = "not-in-the-catalog";
+        vm.LearningReasoning = "none";
+        vm.SummaryReasoning = "unknown";
+        Assert.Equal("gpt-6-astra", vm.LearningModelId);
+        Assert.Equal("high", vm.LearningReasoning);
+        Assert.Equal("medium", vm.SummaryReasoning);
+    }
+
+    [Fact]
+    public void Each_background_schedule_is_independent_and_rejects_invalid_intervals()
+    {
+        using var vm = Create();
+        Assert.Equal(0, vm.OfficialSummaryDelayMinutes);
+        Assert.Equal(180, vm.CommunitySummaryIntervalMinutes);
+        Assert.Equal(0, vm.LearningIntervalMinutes);
+        vm.OfficialSummaryDelayMinutes = 5;
+        vm.CommunitySummaryIntervalMinutes = 360;
+        vm.LearningIntervalMinutes = 30;
+        vm.OfficialSummaryDelayMinutes = -1;
+        vm.CommunitySummaryIntervalMinutes = 0;
+        vm.LearningIntervalMinutes = -1;
+        Assert.Equal(5, vm.OfficialSummaryDelayMinutes);
+        Assert.Equal(360, vm.CommunitySummaryIntervalMinutes);
+        Assert.Equal(30, vm.LearningIntervalMinutes);
+        Assert.Contains("未保存", vm.LearningSaveStatus);
+    }
+
+    [Fact]
+    public async Task Selecting_frequency_saves_to_the_account_and_retains_unsaved_model_choices()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"arior-learning-settings-{Guid.NewGuid():N}.db");
+        var key = RandomNumberGenerator.GetBytes(32);
+        const string account = "10001";
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(path, key);
+            archive.BindAccount(account);
+            var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+            typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+            await using var workflow = new AcademicWorkflowController(session, new NoAiClient(), _ => Task.CompletedTask);
+            workflow.SetContext(account, []);
+            using (var vm = Create())
+            {
+                vm.ConfigureAcademicFeedback(workflow);
+                vm.ApplyLearningSnapshot(Assert.IsType<AcademicLearningSnapshot>(workflow.ReadLearningSnapshot()));
+                vm.LearningReasoning = "medium";
+                vm.CommunitySummaryIntervalMinutes = 1440;
+                await vm.PendingLearningIntervalSave;
+                vm.OfficialSummaryDelayMinutes = 30;
+                await vm.PendingLearningIntervalSave;
+                vm.LearningIntervalMinutes = 15;
+                await vm.PendingLearningIntervalSave;
+                vm.AutoApplyLearnedRules = false;
+                await vm.PendingLearningApplicationSave;
+
+                Assert.Equal("频率已保存", vm.SummaryIntervalSaveStatus);
+                Assert.Equal("频率已保存", vm.ReviewLearningIntervalSaveStatus);
+                Assert.Equal("生效方式已保存。", vm.LearningApplicationSaveStatus);
+                Assert.Equal("medium", vm.LearningReasoning);
+                Assert.Contains("未保存", vm.LearningSaveStatus);
+            }
+
+            var saved = new AcademicWorkflowStore(archive, account).ReadLearningSnapshot();
+            using var restarted = Create();
+            restarted.ApplyLearningSnapshot(saved);
+            Assert.Equal(1440, restarted.CommunitySummaryIntervalMinutes);
+            Assert.Equal(30, restarted.OfficialSummaryDelayMinutes);
+            Assert.Equal(15, restarted.LearningIntervalMinutes);
+            Assert.False(restarted.AutoApplyLearnedRules);
+            Assert.Equal("high", restarted.LearningReasoning);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(path + suffix);
+        }
+    }
+
+    [Fact]
+    public void Learning_status_updates_preserve_unsaved_edits_and_existing_memory_rows()
+    {
+        using var vm = Create();
+        var snapshot = Snapshot("account-a");
+        vm.ApplyLearningSnapshot(snapshot);
+        var firstRow = Assert.Single(vm.LearnedMemories);
+        var collectionChanges = 0;
+        vm.LearnedMemories.CollectionChanged += (_, _) => collectionChanges++;
+        vm.LearningReasoning = "medium";
+        vm.CommunitySummaryIntervalMinutes = 60;
+
+        vm.ApplyLearningSnapshot(snapshot with { Status = "正在学习", Pending = 2 });
+
+        Assert.Equal("正在学习", vm.LearningStatus);
+        Assert.Equal("medium", vm.LearningReasoning);
+        Assert.Equal(60, vm.CommunitySummaryIntervalMinutes);
+        Assert.Contains("未保存", vm.LearningSaveStatus);
+        Assert.Same(firstRow, Assert.Single(vm.LearnedMemories));
+        Assert.Equal(0, collectionChanges);
+    }
+
+    [Fact]
+    public void Refresh_loads_a_saved_frequency_even_with_an_unrelated_draft()
+    {
+        using var vm = Create();
+        var snapshot = Snapshot("account-a");
+        vm.ApplyLearningSnapshot(snapshot);
+        vm.LearningReasoning = "medium";
+        vm.ApplyLearningSnapshot(snapshot with
+        {
+            Settings = snapshot.Settings with { CommunitySummaryIntervalMinutes = 1440, AutoApplyLearnedRules = false }
+        });
+        Assert.Equal(1440, vm.CommunitySummaryIntervalMinutes);
+        Assert.False(vm.AutoApplyLearnedRules);
+        Assert.Equal("medium", vm.LearningReasoning);
+        Assert.Contains("未保存", vm.LearningSaveStatus);
+    }
+
+    [Fact]
+    public void Switching_accounts_discards_old_drafts_and_invalidates_old_forget_actions()
+    {
+        using var vm = Create();
+        vm.ApplyLearningSnapshot(Snapshot("account-a"));
+        var firstRow = Assert.Single(vm.LearnedMemories);
+        Assert.True(firstRow.ForgetCommand.CanExecute(null));
+        vm.LearningReasoning = "medium";
+        vm.ApplyLearningSnapshot(Snapshot("account-b"));
+
+        Assert.Equal("high", vm.LearningReasoning);
+        Assert.Empty(vm.LearningSaveStatus);
+        Assert.False(firstRow.ForgetCommand.CanExecute(null));
+        Assert.NotSame(firstRow, Assert.Single(vm.LearnedMemories));
+    }
+
+    [Fact]
+    public void Late_refresh_cannot_repopulate_a_disposed_view_model()
+    {
+        var vm = Create();
+        vm.Dispose();
+        vm.ApplyLearningSnapshot(Snapshot("account-a"));
+        Assert.Empty(vm.LearnedMemories);
+        Assert.False(vm.CanEditLearning);
+    }
+
+    [Fact]
+    public void Pending_proposals_keep_scoped_evidence_and_are_shared_with_additional_chat_windows()
+    {
+        using var vm = Create(new GroupOptionViewModel("water-id", "当前水群名称"));
+        var water = Assert.Single(vm.GroupingAssignments);
+        water.SelectedCategory = vm.ConversationCategories.Single(category => category.Id == "social");
+        using var child = Create();
+        child.SetLearningReviewOwner(vm);
+        var snapshot = Snapshot("account-a");
+        var time = DateTimeOffset.Parse("2026-11-09T05:00:00Z");
+        var evidence = new AcademicLearningRecord("record", "feedback", time,
+            [new("message-a", "water-id", "旧水群名称", time, IsCommunity: true),
+             new("message-b", "other-id", "社团活动群", time, IsCommunity: true)], "仅供参考")
+            { MarkedUnrelated = true };
+        var proposal = snapshot.Memories[0] with { Id = "proposal", GroupIds = ["water-id", "other-id", "missing-id"] };
+        vm.ApplyLearningSnapshot(snapshot with { PendingProposals = [proposal], RecentRecords = [evidence] });
+
+        var row = Assert.Single(child.LearningReviewOwner.PendingLearningProposals);
+        Assert.Equal("1 条规则待确认", child.LearningReviewOwner.PendingLearningProposalCountLabel);
+        Assert.Equal("1", child.LearningReviewOwner.PendingLearningProposalBadge);
+        Assert.Single(vm.LearnedMemories);
+        Assert.Contains("水群 · 当前水群名称", row.SourceGroups);
+        Assert.Contains("其他群 · 社团活动群", row.SourceGroups);
+        Assert.DoesNotContain("-id", row.SourceGroups);
+        Assert.Contains("移到与我无关", row.Evidence);
+        Assert.Contains("仅供参考", row.Evidence);
+        Assert.True(row.ApproveCommand.CanExecute(null) && row.RejectCommand.CanExecute(null));
+
+        vm.ApplyLearningSnapshot(snapshot with { PendingProposals = [proposal], RecentRecords = [evidence], Status = "状态变化" });
+        Assert.Same(row, Assert.Single(vm.PendingLearningProposals));
+        vm.ApplyLearningSnapshot(Snapshot("account-b"));
+        Assert.False(row.ApproveCommand.CanExecute(null));
+        Assert.False(row.RejectCommand.CanExecute(null));
+        Assert.False(child.LearningReviewOwner.HasPendingLearningProposals);
+    }
+
+    [Fact]
+    public void Rule_presentation_keeps_full_saved_text_and_does_not_rewrite_legacy_source_flags()
+    {
+        using var vm = Create();
+        var snapshot = Snapshot("account-a");
+        var fullText = string.Concat(Enumerable.Repeat("这类仅供参考的校外展览转发可放入与我无关。", 20));
+        snapshot = snapshot with
+        {
+            Settings = snapshot.Settings with { LearnFromSummaries = false, LearnFromFeedback = false },
+            Memories = [snapshot.Memories[0] with { Summary = fullText }]
+        };
+        vm.ApplyLearningSnapshot(snapshot);
+
+        Assert.Equal("已学规则 · 1 条", vm.LearnedMemoryCount);
+        Assert.Equal(fullText, Assert.Single(vm.LearnedMemories).Summary);
+        Assert.Equal("与我无关 · 更新于 11-09 13:00", Assert.Single(vm.LearnedMemories).Detail);
+        vm.UseLearnedMemory = false;
+        vm.LearningReasoning = "medium";
+        vm.ApplyLearningSnapshot(snapshot with { Status = "等待处理记录" });
+        Assert.False(vm.LearnFromSummaries);
+        Assert.False(vm.LearnFromFeedback);
+        Assert.False(vm.UseLearnedMemory);
+        Assert.Equal("medium", vm.LearningReasoning);
+        Assert.Equal(fullText, Assert.Single(vm.LearnedMemories).Summary);
+    }
+
+    private static AcademicLearningSnapshot Snapshot(string account) => new(new(),
+        [new("memory", "校外展览", "仅供参考的校外展览转发可放入与我无关。", "relevance_rule",
+            [new("record", "仅供参考")], ["group"],
+            DateTimeOffset.Parse("2026-11-09T05:00:00Z"))], [], 0, "等待新记录", null) { AccountKey = account };
+
+    private static MainWindowViewModel Create(params GroupOptionViewModel[] groups)
+    {
+        var start = DateTimeOffset.Parse("2026-11-01T00:00:00Z");
+        return new(new LocalMessageQueryService(new EmptyStore()), groups,
+            new TimeRangeViewModel(start, start.AddDays(10), TimeZoneInfo.Utc, allowSampleFallback: false));
+    }
+
+    private sealed class EmptyStore : IMessageQueryStore
+    {
+        public IReadOnlyList<CanonicalMessage> SnapshotMessages() => [];
+    }
+
+    private sealed class NoAiClient : ILocalAiClient
+    {
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Frequency preferences do not contact the model.");
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Frequency preferences do not contact the model.");
+    }
+}

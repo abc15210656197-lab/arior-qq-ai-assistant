@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.Contracts.Messages;
@@ -14,7 +13,7 @@ public sealed partial class LiveDesktopSession
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         linked.CancelAfter(TimeSpan.FromSeconds(55)); var token = linked.Token;
-        byte[]? original = null; HarnessImageAsset? pending = null;
+        HarnessImageAsset? pending = null;
         try
         {
             CheckSource();
@@ -29,7 +28,7 @@ public sealed partial class LiveDesktopSession
             if (info.Format != "pdf") throw new HarnessMaterialReadException("file_page_image_unsupported");
             CheckSource();
             if (FileLibrary is not FileLibraryService library) throw new HarnessMaterialReadException("file_content_unavailable");
-            original = await library.ReadOriginalAsync(info.Id, token).ConfigureAwait(false);
+            using var original = library.OpenOriginal(info.Id, token);
             CheckSource();
             var visual = await AttachmentPdfPageReader.PrepareAsync(info, original, page, token, item.SourceMessageId).ConfigureAwait(false);
             pending = visual.Image;
@@ -40,11 +39,11 @@ public sealed partial class LiveDesktopSession
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
         { throw QqAttachmentFailures.Create("qq_source_timeout"); }
-        finally { pending?.Dispose(); if (original is not null) CryptographicOperations.ZeroMemory(original); }
+        finally { pending?.Dispose(); }
 
         void CheckSource()
         {
-            token.ThrowIfCancellationRequested(); var active = ScopeManager.GetActive(generation);
+            token.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             var source = _archive.ReadScopedMessage(active.Scope, item.SourceMessageId) ?? throw QqAttachmentFailures.Create("outside_scope");
             if (source.ServerTimestampUtc != item.SentAtUtc || source.Conversation is { } conversation && conversation.AccountId != account ||

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 
 namespace QqAiAssistant.App;
@@ -9,6 +10,7 @@ public partial class ProxySubscriptionLoginWindow : Window
 {
     private readonly CliProxyRuntime _runtime;
     private readonly CancellationTokenSource _cancellation;
+    private readonly OwnedWindowMotion _motion;
     private bool _loginPending;
     private bool _allowClose;
     private bool _closed;
@@ -19,6 +21,7 @@ public partial class ProxySubscriptionLoginWindow : Window
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         InitializeComponent();
+        _motion = OwnedWindowMotion.Attach(this);
     }
 
     public bool IsLoginSuccessful { get; private set; }
@@ -38,6 +41,7 @@ public partial class ProxySubscriptionLoginWindow : Window
                 {
                     DeviceCodeText.Text = message[prefix.Length..];
                     OpenAuthorizationButton.IsEnabled = true;
+                    DeviceCodeLoading.Visibility = Visibility.Collapsed;
                 }
             }), _cancellation.Token);
             IsLoginSuccessful = result;
@@ -57,6 +61,7 @@ public partial class ProxySubscriptionLoginWindow : Window
         finally
         {
             _loginPending = false;
+            DeviceCodeLoading.Visibility = Visibility.Collapsed;
             if (_closed) DisposeCancellation();
         }
     }
@@ -92,7 +97,7 @@ public partial class ProxySubscriptionLoginWindow : Window
         if (_closed) return;
         _allowClose = true;
         ClearDeviceCode();
-        DialogResult = result;
+        _motion.Dismiss(() => DialogResult = result);
     }
 
     private void OnClosed(object? sender, EventArgs e)

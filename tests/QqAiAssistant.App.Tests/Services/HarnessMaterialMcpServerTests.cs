@@ -15,7 +15,7 @@ public sealed class HarnessMaterialMcpServerTests
     private static readonly Guid Scope = Guid.Parse("d771ffb3-0245-455c-bd18-eb0b4d1f822c");
 
     [Fact]
-    public async Task StreamableHttpInitializesAndExposesOnlyTheTwoExactReadOnlyTools()
+    public async Task StreamableHttpInitializesAndAdvertisesNoMaterialPagingTools()
     {
         await using var server = new HarnessMaterialMcpServer(_ => true, Token);
         await server.StartAsync();
@@ -25,8 +25,9 @@ public sealed class HarnessMaterialMcpServerTests
         Assert.Equal("2025-03-26", initialized.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());
         using var tools = await Rpc(client, set, "tools/list", new { });
         var definitions = tools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
-        Assert.Equal(new[] { "qqai_material_list", "qqai_material_read" }, definitions.Select(t => t.GetProperty("name").GetString()));
-        Assert.All(definitions, tool => Assert.False(tool.GetProperty("inputSchema").GetProperty("additionalProperties").GetBoolean()));
+        // The material is sent in full with every request; advertising paging tools only invited
+        // re-reading it, and each extra round resent the whole material.
+        Assert.Empty(definitions);
         using var notification = new HttpRequestMessage(HttpMethod.Post, set.Url)
         { Content = JsonContent(new { jsonrpc = "2.0", method = "notifications/initialized" }) };
         using var accepted = await client.SendAsync(notification);
@@ -161,6 +162,63 @@ public sealed class HarnessMaterialMcpServerTests
     }
 
     [Fact]
+    public async Task PublicWebToolsAreSeparateAndOnlyDeliveredBodiesBecomeSources()
+    {
+        var text = string.Concat(Enumerable.Repeat("甲😀乙\"\\\n", 875));
+        var web = new PublicWebFixture(text);
+        await using var server = new HarnessMaterialMcpServer(scope => scope == Scope, Token, web);
+        await server.StartAsync();
+        var privateSet = server.RegisterMaterialSet(Scope, [new("local", "synthetic private original")]);
+        using var publicLifetime = new CancellationTokenSource();
+        var publicSet = server.RegisterPublicWebSet(Guid.NewGuid(), publicLifetime.Token);
+        using var client = Client();
+        using var privateTools = await Rpc(client, privateSet, "tools/list", new { });
+        Assert.Empty(privateTools.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray());
+        using var deniedSearch = await Rpc(client, privateSet, "tools/call",
+            new { name = "qqai_web_search", arguments = new { query = "local synthetic term" } });
+        Assert.True(deniedSearch.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+        Assert.Equal(0, web.Searches);
+
+        using var publicTools = await Rpc(client, publicSet, "tools/list", new { });
+        Assert.Equal(new[] { "qqai_web_search", "qqai_web_read" }, publicTools.RootElement
+            .GetProperty("result").GetProperty("tools").EnumerateArray().Select(tool => tool.GetProperty("name").GetString()));
+        using var deniedPrivate = await Rpc(client, publicSet, "tools/call",
+            new { name = "qqai_material_read", arguments = new { unit_id = "local" } });
+        Assert.True(deniedPrivate.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+        using var search = await Rpc(client, publicSet, "tools/call",
+            new { name = "qqai_web_search", arguments = new { query = "public synthetic term" } });
+        using var results = Payload(search);
+        Assert.Equal(PublicWebFixture.Url, results.RootElement.GetProperty("results")[0].GetProperty("url").GetString());
+        Assert.Empty(server.GetPublicWebSources(publicSet));
+
+        var recoveredText = new StringBuilder();
+        var offset = 0;
+        do
+        {
+            using var request = Request(publicSet, "tools/call",
+                new { name = "qqai_web_read", arguments = new { url = PublicWebFixture.Url, offset } });
+            using var response = await client.SendAsync(request);
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            Assert.InRange(bytes.Length, 1, HarnessMaterialMcpServer.MaximumToolResultBytes);
+            using var json = JsonDocument.Parse(bytes);
+            using var page = Payload(json);
+            recoveredText.Append(page.RootElement.GetProperty("text").GetString());
+            var next = page.RootElement.GetProperty("next_offset");
+            offset = next.ValueKind == JsonValueKind.Null ? 0 : next.GetInt32();
+        } while (offset != 0);
+        Assert.Equal(text, recoveredText.ToString());
+        Assert.Equal(1, web.Reads);
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (server.GetPublicWebSources(publicSet).Count == 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+        Assert.Equal(new AiPublicWebSource(PublicWebFixture.Url, "Real synthetic title") { WasOpened = true },
+            Assert.Single(server.GetPublicWebSources(publicSet)));
+        await publicLifetime.CancelAsync();
+        using var expiredRequest = Request(publicSet, "tools/list", new { });
+        using var expired = await client.SendAsync(expiredRequest);
+        Assert.Equal(HttpStatusCode.Forbidden, expired.StatusCode);
+    }
+
+    [Fact]
     public async Task OverlappingReadsDoNotInflateCoverageAndNewSetsHaveIndependentCoverage()
     {
         await using var server = new HarnessMaterialMcpServer(_ => true, Token);
@@ -197,5 +255,22 @@ public sealed class HarnessMaterialMcpServerTests
     {
         var deadline = DateTime.UtcNow.AddSeconds(2);
         while (!server.GetReadCoverage(set).IsComplete && DateTime.UtcNow < deadline) await Task.Delay(5);
+    }
+
+    private sealed class PublicWebFixture(string page) : IPublicWebService
+    {
+        internal const string Url = "https://example.com/article";
+        internal int Searches;
+        internal int Reads;
+        public Task<IReadOnlyList<PublicWebResult>> SearchAsync(string query, CancellationToken token)
+        {
+            Interlocked.Increment(ref Searches);
+            return Task.FromResult<IReadOnlyList<PublicWebResult>>([new(Url, "Synthetic search title", query)]);
+        }
+        public Task<PublicWebResult> ReadAsync(string url, CancellationToken token)
+        {
+            Interlocked.Increment(ref Reads);
+            return Task.FromResult(new PublicWebResult(url, "Real synthetic title", page));
+        }
     }
 }

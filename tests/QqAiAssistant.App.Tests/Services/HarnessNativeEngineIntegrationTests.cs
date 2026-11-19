@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Core.Storage;
@@ -38,6 +39,8 @@ public sealed class HarnessNativeEngineIntegrationTests
     private const string OldDialogue = "SYNTHETIC_NATIVE_OLDER_DERIVED_2b71d19e";
     private const string Memory = "SYNTHETIC_NATIVE_DERIVED_MEMORY_NOT_SOURCE_88eb9f14";
     private const string Answer = "SYNTHETIC_NATIVE_FINAL_ANSWER";
+    private const string FileText = "SYNTHETIC_NATIVE_ACTUAL_FILE_TEXT_d6f34fe2";
+    private static readonly string FileId = new('B', 64);
     private static readonly Lazy<VerifiedRuntimeLayout> Runtime = new(() =>
         WindowsStorageProbe.RunForManagedApplication(AppContext.BaseDirectory));
 
@@ -52,7 +55,17 @@ public sealed class HarnessNativeEngineIntegrationTests
         Assert.Empty(fixture.Host.Profiles);
         var models = await fixture.Client.GetModelsAsync(timeout.Token);
         Assert.Equal(QwenAiDefaults.ModelId, Assert.Single(models).Id);
-        await using var question = await fixture.Client.BeginQuestionAsync(fixture.Options(), timeout.Token);
+        var sourceId = "synthetic_native_source_" + Guid.NewGuid().ToString("N");
+        var options = fixture.Options();
+        var descriptor = new HarnessFileMaterialDescriptor(FileId, sourceId, "synthetic-native.txt", "合成群文件", DateTimeOffset.UtcNow, 0);
+        var files = new HarnessFileMaterialSource(options.ScopeGeneration, [descriptor], true, (item, unit, offset, maximum, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            Assert.Equal(1, unit);
+            var info = new AttachmentDocumentInfo(item.Id, item.DisplayName, "txt", 1, FileText.Length, false, "", item.SourceMessageId);
+            return Task.FromResult(HarnessFileMaterialPageBuilder.Build(item, info, new(1, "第 1 段", FileText), offset, maximum));
+        });
+        await using var question = await fixture.Client.BeginQuestionAsync(options with { FileMaterials = files }, timeout.Token);
 
         var memory = await question.CompactHistoryAsync([new("Earlier synthetic question", OldDialogue)], timeout.Token);
         Assert.Equal(Memory, memory);
@@ -62,11 +75,16 @@ public sealed class HarnessNativeEngineIntegrationTests
         Assert.Equal(Memory, await question.CompactHistoryAsync([new("Earlier synthetic question", OldDialogue)], timeout.Token));
         Assert.Equal(1, fixture.Provider.Calls); // Identical history is not compacted and charged twice within the question.
 
-        var sourceId = "synthetic_native_source_" + Guid.NewGuid().ToString("N");
         var request = new AiRequest(QwenAiDefaults.ModelId, "Read all current synthetic material and cite it.",
             [new(sourceId, CurrentMaterial, "本机合成材料 · 第1段")])
         { MaximumOutputTokens = 256, ReasoningEffort = "none" };
-        var completion = await question.CompleteStreamingAsync(request, cancellationToken: timeout.Token);
+        AiCompletion completion;
+        try { completion = await question.CompleteStreamingAsync(request, cancellationToken: timeout.Token); }
+        catch (LocalAiException error)
+        {
+            throw new Xunit.Sdk.XunitException("Synthetic native file round failed: " + error.Code +
+                "; upstream calls=" + fixture.Provider.Calls + "; native diagnostics=" + fixture.Host.NativeFailure);
+        }
 
         Assert.Equal(AiCompletionStatus.Completed, completion.Status);
         Assert.Contains(Answer, completion.Answer, StringComparison.Ordinal);
@@ -81,6 +99,7 @@ public sealed class HarnessNativeEngineIntegrationTests
         Assert.True(fixture.Provider.SawCompaction);
         Assert.True(fixture.Provider.SawDerivedMemoryInCurrentRequest);
         Assert.True(fixture.Provider.SawActualMaterialToolResult);
+        Assert.Equal(1, question.FileReadStatus.ReturnedPages);
         Assert.Equal(3, fixture.Provider.Calls);
         Assert.Equal(1, fixture.Catalog.Calls);
         Assert.Equal(2, fixture.Host.Profiles.Count);
@@ -424,18 +443,19 @@ public sealed class HarnessNativeEngineIntegrationTests
                     Assert.Contains(CurrentMaterial, raw, StringComparison.Ordinal);
                     SawDerivedMemoryInCurrentRequest = raw.Contains(Memory, StringComparison.Ordinal);
                     Assert.True(SawDerivedMemoryInCurrentRequest);
+                    Assert.DoesNotContain(FileText, raw, StringComparison.Ordinal);
                     Assert.Contains(root.GetProperty("tools").EnumerateArray(), tool =>
-                        tool.GetProperty("function").GetProperty("name").GetString() == HarnessLocalAiClient.ReadTool);
+                        tool.GetProperty("function").GetProperty("name").GetString() == HarnessLocalAiClient.FileReadTool);
                     delta = new { tool_calls = new[] { new { index = 0, id = "call_native_synthetic_read", type = "function",
-                        function = new { name = HarnessLocalAiClient.ReadTool,
-                            arguments = JsonSerializer.Serialize(new { unit_id = alias, offset = 0, max_bytes = 7000 }) } } } };
+                        function = new { name = HarnessLocalAiClient.FileReadTool,
+                            arguments = JsonSerializer.Serialize(new { file_id = FileId, unit = 1, offset = 0 }) } } } };
                     finish = "tool_calls";
                 }
                 else
                 {
                     Assert.Equal(3, call);
                     var tool = Assert.Single(messages.EnumerateArray(), message => message.GetProperty("role").GetString() == "tool");
-                    Assert.Contains(CurrentMaterial, tool.GetRawText(), StringComparison.Ordinal);
+                    Assert.Contains(FileText, tool.GetRawText(), StringComparison.Ordinal);
                     Assert.Contains("source_kind", tool.GetRawText(), StringComparison.Ordinal);
                     SawActualMaterialToolResult = true;
                     delta = new { content = Answer + " [message_id:" + alias + "]" };

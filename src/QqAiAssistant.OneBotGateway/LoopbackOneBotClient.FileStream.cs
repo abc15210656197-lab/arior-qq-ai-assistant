@@ -19,8 +19,17 @@ public sealed partial class LoopbackOneBotClient
     /// No source-returned path or URL is opened, returned, or added to a model capability.
     /// The caller owns the complete returned memory stream; failures never return partial bytes.
     /// </summary>
-    public async Task<MemoryStream> ReadMessageFileStreamAsync(CanonicalMessage expected, string nativeMessageId,
-        int elementPosition, CancellationToken cancellationToken = default)
+    public Task<MemoryStream> ReadMessageFileStreamAsync(CanonicalMessage expected, string nativeMessageId,
+        int elementPosition, CancellationToken cancellationToken = default) =>
+        CollectMediaAsync((write, token) => CopyMessageFileStreamCoreAsync(expected, nativeMessageId, elementPosition,
+            write, MaximumFileStreamBytes, token), cancellationToken);
+
+    public Task CopyMessageFileStreamAsync(CanonicalMessage expected, string nativeMessageId, int elementPosition,
+        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write, CancellationToken cancellationToken = default) =>
+        CopyMessageFileStreamCoreAsync(expected, nativeMessageId, elementPosition, write, null, cancellationToken);
+
+    private async Task CopyMessageFileStreamCoreAsync(CanonicalMessage expected, string nativeMessageId,
+        int elementPosition, Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write, long? maximumBytes, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(expected);
@@ -43,10 +52,10 @@ public sealed partial class LoopbackOneBotClient
         if (name.Length is < 1 or > 1024 || name.Any(char.IsControl) ||
             !selected.Attributes.TryGetValue("size", out var sizeText) ||
             !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var expectedSize) ||
-            expectedSize is < 1 or > MaximumFileStreamBytes)
+            (expectedSize < 1 || expectedSize > maximumBytes))
             throw new OneBotGatewayException("The retained file has no bounded size and name.", OneBotGatewayFailure.InvalidShape);
 
-        return await ReadNativeMessageStreamAsync(expected, fileId, name, expectedSize, MaximumFileStreamBytes,
+        await ReadNativeMessageStreamAsync(expected, fileId, name, expectedSize, maximumBytes, write,
             async token =>
             {
                 var fresh = await GetMessageFileReferenceAsync(expected, nativeMessageId, elementPosition, token).ConfigureAwait(false);
@@ -55,8 +64,17 @@ public sealed partial class LoopbackOneBotClient
     }
 
     /// <summary>Reads one exact retained image through QQ's native stream without depending on a working CDN URL.</summary>
-    public async Task<MemoryStream> ReadMessageImageStreamAsync(CanonicalMessage expected, string nativeMessageId,
-        int elementPosition, CancellationToken cancellationToken = default)
+    public Task<MemoryStream> ReadMessageImageStreamAsync(CanonicalMessage expected, string nativeMessageId,
+        int elementPosition, CancellationToken cancellationToken = default) =>
+        CollectMediaAsync((write, token) => CopyMessageImageStreamCoreAsync(expected, nativeMessageId, elementPosition,
+            write, MaximumImageStreamBytes, token), cancellationToken);
+
+    public Task CopyMessageImageStreamAsync(CanonicalMessage expected, string nativeMessageId, int elementPosition,
+        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write, CancellationToken cancellationToken = default) =>
+        CopyMessageImageStreamCoreAsync(expected, nativeMessageId, elementPosition, write, null, cancellationToken);
+
+    private async Task CopyMessageImageStreamCoreAsync(CanonicalMessage expected, string nativeMessageId,
+        int elementPosition, Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write, long? maximumBytes, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(expected);
@@ -73,7 +91,7 @@ public sealed partial class LoopbackOneBotClient
         long? expectedSize = null;
         if (image.Attributes.TryGetValue("size", out var sizeText))
         {
-            if (!long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size is < 1 or > MaximumImageStreamBytes)
+            if (!long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || (size < 1 || size > maximumBytes))
                 throw new OneBotGatewayException("The retained image size is invalid or too large.", OneBotGatewayFailure.PayloadTooLarge);
             expectedSize = size;
         }
@@ -106,23 +124,27 @@ public sealed partial class LoopbackOneBotClient
                 MessageElementKind.Image, token, rawSize).ConfigureAwait(false);
             if (fresh.Attributes.GetValueOrDefault("file") != reference) throw MediaSourceMismatch();
         }
-        return await ReadNativeMessageStreamAsync(expected, reference, reference, expectedSize, MaximumImageStreamBytes,
+        await ReadNativeMessageStreamAsync(expected, reference, reference, expectedSize, maximumBytes, write,
             Verify, Verify, cancellationToken).ConfigureAwait(false);
     }
 
     // Only the typed file/image entry points can construct this parent-owned capability.
     // A missing image size is learned once from bounded, exact-name file_info metadata.
-    private async Task<MemoryStream> ReadNativeMessageStreamAsync(CanonicalMessage expected, string reference, string name,
-        long? expectedSize, int maximumBytes, Func<CancellationToken, Task> verifyBefore,
+    private async Task ReadNativeMessageStreamAsync(CanonicalMessage expected, string reference, string name,
+        long? expectedSize, long? maximumBytes, Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> write,
+        Func<CancellationToken, Task> verifyBefore,
         Func<CancellationToken, Task>? verifyAfter, CancellationToken cancellationToken)
     {
         var conversation = expected.Conversation!;
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(90));
+        // 90 s suited the old 100 MiB / 12 MiB caps. Uncapped files get time in proportion to their size (at least
+        // 0.5 MiB/s, which also covers the caller's encrypt-and-write); an unknown size gets the longest allowance.
+        var streamBytes = expectedSize ?? maximumBytes;
+        deadline.CancelAfter(streamBytes is > 0
+            ? TimeSpan.FromSeconds(Math.Min(90 + streamBytes.Value / (512.0 * 1024), 6 * 3600))
+            : TimeSpan.FromMinutes(30));
         var token = deadline.Token;
-        MemoryStream? output = null;
-        var transferred = false;
         try
         {
             if ((await GetLoginInfoAsync(token).ConfigureAwait(false)).UserId != conversation.AccountId) throw MediaSourceMismatch();
@@ -138,16 +160,16 @@ public sealed partial class LoopbackOneBotClient
                     httpStatusCode: (int)response.StatusCode);
             // The stream is base64 JSON, not an ordinary bounded OneBot response body.
             var wireSize = expectedSize ?? maximumBytes;
-            var maximumWireBytes = checked((wireSize + 2) / 3 * 4 +
-                ((wireSize + FileStreamChunkBytes - 1) / FileStreamChunkBytes + 2) * 2048);
-            if (response.Content.Headers.ContentLength > maximumWireBytes)
+            if (wireSize is > 0 and <= long.MaxValue / 4 &&
+                response.Content.Headers.ContentLength > (wireSize.Value + 2) / 3 * 4 +
+                    (ChunkCount(wireSize.Value) + 2) * 2048)
                 throw FileStreamTooLarge();
             await using var body = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
             using var frames = new FileStreamFrameReader(body);
-            output = new MemoryStream(checked((int)(expectedSize ?? 0)));
-            var informationSeen = false; var complete = false; var index = 0; var progress = 0;
+            var informationSeen = false; var complete = false; var progress = 0;
+            long index = 0, written = 0;
             var actualSize = expectedSize ?? 0;
-            var expectedChunks = expectedSize.HasValue ? checked((int)((actualSize + FileStreamChunkBytes - 1) / FileStreamChunkBytes)) : 0;
+            var expectedChunks = ChunkCount(actualSize);
             var decoded = new byte[FileStreamChunkBytes];
             try
             {
@@ -182,8 +204,7 @@ public sealed partial class LoopbackOneBotClient
                                 if (declared > maximumBytes) throw FileStreamTooLarge();
                                 if (FileStreamInteger(data, "chunk_size") != FileStreamChunkBytes) throw InvalidFileStream();
                                 actualSize = declared;
-                                expectedChunks = checked((int)((actualSize + FileStreamChunkBytes - 1) / FileStreamChunkBytes));
-                                if (output.Capacity < actualSize) output.Capacity = checked((int)actualSize);
+                                expectedChunks = ChunkCount(actualSize);
                                 informationSeen = true;
                                 break;
                             case "file_chunk":
@@ -191,7 +212,7 @@ public sealed partial class LoopbackOneBotClient
                                     ["type", "data_type", "index", "data", "size", "progress", "base64_size"]);
                                 if (!informationSeen || type != "stream" || index >= expectedChunks || FileStreamInteger(data, "index") != index)
                                     throw InvalidFileStream();
-                                var remaining = checked((int)Math.Min(FileStreamChunkBytes, actualSize - output.Length));
+                                var remaining = checked((int)Math.Min(FileStreamChunkBytes, actualSize - written));
                                 var encoded = FileStreamText(data, "data", (FileStreamChunkBytes + 2) / 3 * 4);
                                 var size = FileStreamInteger(data, "size"); var nextProgress = FileStreamInteger(data, "progress");
                                 if (size != remaining || size is < 1 or > FileStreamChunkBytes ||
@@ -200,14 +221,16 @@ public sealed partial class LoopbackOneBotClient
                                     !Convert.TryFromBase64String(encoded, decoded, out var count) || count != size ||
                                     nextProgress < progress || nextProgress > 100)
                                     throw InvalidFileStream();
-                                output.Write(decoded, 0, count); CryptographicOperations.ZeroMemory(decoded.AsSpan(0, count));
-                                if (output.Length > actualSize || output.Length > maximumBytes) throw FileStreamTooLarge();
+                                try { await write(decoded.AsMemory(0, count), token).ConfigureAwait(false); }
+                                catch (IOException local) { throw new LocalWriteFailedException(local); }
+                                written += count;
+                                if (written > actualSize || written > maximumBytes) throw FileStreamTooLarge();
                                 index++; progress = checked((int)nextProgress);
                                 break;
                             case "file_complete":
                                 RequireFileStreamProperties(data, ["type", "data_type", "total_chunks", "total_bytes", "message"],
                                     ["type", "data_type", "total_chunks", "total_bytes"]);
-                                if (!informationSeen || type != "response" || index != expectedChunks || output.Length != actualSize ||
+                                if (!informationSeen || type != "response" || index != expectedChunks || written != actualSize ||
                                     FileStreamInteger(data, "total_chunks") != index || FileStreamInteger(data, "total_bytes") != actualSize || progress != 100)
                                     throw InvalidFileStream();
                                 complete = true;
@@ -222,20 +245,49 @@ public sealed partial class LoopbackOneBotClient
             if (!complete) throw InvalidFileStream();
             if (verifyAfter is not null) await verifyAfter(token).ConfigureAwait(false);
             if ((await GetLoginInfoAsync(token).ConfigureAwait(false)).UserId != conversation.AccountId) throw MediaSourceMismatch();
-            token.ThrowIfCancellationRequested(); output.Position = 0;
-            transferred = true; return output;
+            token.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         { throw new OneBotGatewayException("The bounded local file stream did not complete.", OneBotGatewayFailure.Timeout); }
+        // A failure of the caller's own write (a full disk, say) is not a QQ transport problem: rethrow it unchanged.
+        catch (LocalWriteFailedException local) { System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(local.InnerException!); throw; }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested && error is HttpRequestException or IOException)
         { throw new OneBotGatewayException("The local file stream was interrupted.", OneBotGatewayFailure.Transport); }
-        finally
+    }
+
+    private sealed class LocalWriteFailedException(IOException inner) : Exception(inner.Message, inner);
+
+    private static long ChunkCount(long size) => size == 0 ? 0 : (size - 1) / FileStreamChunkBytes + 1;
+
+    private static async Task<MemoryStream> CollectMediaAsync(
+        Func<Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask>, CancellationToken, Task> receive, CancellationToken token)
+    {
+        // Grow the buffer ourselves so every superseded buffer holding earlier media bytes is zeroed; a MemoryStream
+        // would drop those copies on each capacity doubling and only the final buffer could be cleared on failure.
+        var buffer = new byte[64 * 1024];
+        var length = 0;
+        try
         {
-            if (!transferred && output is not null)
+            await receive((chunk, cancellation) =>
             {
-                if (output.TryGetBuffer(out var buffer)) CryptographicOperations.ZeroMemory(buffer.AsSpan());
-                output.Dispose();
-            }
+                cancellation.ThrowIfCancellationRequested();
+                if (chunk.Length > buffer.Length - length)
+                {
+                    var next = new byte[checked((int)Math.Max((long)buffer.Length * 2, (long)length + chunk.Length))];
+                    buffer.AsSpan(0, length).CopyTo(next);
+                    CryptographicOperations.ZeroMemory(buffer);
+                    buffer = next;
+                }
+                chunk.Span.CopyTo(buffer.AsSpan(length));
+                length += chunk.Length;
+                return ValueTask.CompletedTask;
+            }, token).ConfigureAwait(false);
+            return new MemoryStream(buffer, 0, length, writable: false, publiclyVisible: true);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            throw;
         }
     }
 

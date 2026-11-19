@@ -20,17 +20,30 @@ public sealed partial class MainWindowViewModel
     public bool ShowOnlyPendingConversationGrouping
     {
         get => _showOnlyPendingConversationGrouping;
-        set { if (SetProperty(ref _showOnlyPendingConversationGrouping, value)) OnPropertyChanged(nameof(VisibleGroupingAssignments)); }
+        set
+        {
+            if (!SetProperty(ref _showOnlyPendingConversationGrouping, value)) return;
+            OnPropertyChanged(nameof(VisibleGroupingAssignments));
+            RefreshSettingsGroupingRows();
+            if (value)
+            {
+                foreach (var card in SettingsGroupingRows.Where(card => card.MemberCount > 0))
+                    card.IsExpanded = true;
+            }
+        }
     }
     public IReadOnlyList<ConversationGroupingAssignmentViewModel> VisibleGroupingAssignments => _groupingAssignments
         .Where(item => !ShowOnlyPendingConversationGrouping || _pendingGroupingScopeKeys.Contains(item.Conversation.GroupId)).ToArray();
 
     private void InitializeGroupingDiscoveryCommands()
     {
+        // Like the other settings entries, open the page in the window that owns the workspace.
         OpenPendingConversationGroupingCommand = new(() =>
         {
-            _groupingPromptScopeKeys.Clear(); ShowOnlyPendingConversationGrouping = true;
-            SettingsPageIndex = 5; IsSettingsVisible = true; RefreshGroupingDiscoveryProperties();
+            var owner = NavigateToWorkspaceOwner();
+            owner._groupingPromptScopeKeys.Clear(); owner.ShowOnlyPendingConversationGrouping = true;
+            owner.SettingsPageIndex = SettingsGroupingPage; owner.IsSettingsVisible = true; owner.RefreshGroupingDiscoveryProperties();
+            if (!ReferenceEquals(owner, this)) { _groupingPromptScopeKeys.Clear(); RefreshGroupingDiscoveryProperties(); }
         }, () => !_disposed && HasPendingConversationGrouping);
         DeferConversationGroupingCommand = new(() =>
         {

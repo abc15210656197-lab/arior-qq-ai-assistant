@@ -4,8 +4,13 @@ using QqAiAssistant.Search.Catalog;
 
 namespace QqAiAssistant.Platform.Windows.Storage;
 
-public sealed record ArchiveConversation(ConversationDescriptor Descriptor, long Messages, long UnreadMessages, DateTimeOffset? LastMessageUtc);
+public sealed record ArchiveConversation(ConversationDescriptor Descriptor, long Messages, long UnreadMessages, DateTimeOffset? LastMessageUtc)
+{
+    /// <summary>Messages after the point up to which an AI summary has read this conversation; all of them if never.</summary>
+    public long UnsummarizedMessages { get; init; }
+}
 public sealed record ArchiveConversationPage(IReadOnlyList<CanonicalMessage> Messages, string? OlderCursor);
+public sealed record ArchiveConversationMessageContext(string ScopeKey, ArchiveConversationPage Page);
 public sealed record ArchiveHistoryCheckpoint(string? OlderCursor, bool Completed, string Status);
 public sealed record ArchiveResumableHistoryWindow(string ScopeKey, DateTimeOffset StartUtc, DateTimeOffset EndUtc);
 
@@ -21,6 +26,8 @@ public sealed partial class EncryptedMessageArchive
         _connection.Execute("CREATE TABLE IF NOT EXISTS archive_account(singleton INTEGER PRIMARY KEY CHECK(singleton=1), account_id TEXT NOT NULL)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS conversations(scope_key TEXT PRIMARY KEY, account_id TEXT NOT NULL, kind INTEGER NOT NULL, peer_id TEXT NOT NULL, display_name TEXT NOT NULL, remark TEXT, is_current INTEGER NOT NULL, last_activity_ticks INTEGER)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS conversation_read(scope_key TEXT PRIMARY KEY, through_ticks INTEGER NOT NULL)");
+        // Separate from conversation_read: how far background AI summaries have read, not what the user opened.
+        _connection.Execute("CREATE TABLE IF NOT EXISTS conversation_summarized(scope_key TEXT PRIMARY KEY, through_ticks INTEGER NOT NULL)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS history_checkpoints(scope_key TEXT NOT NULL, start_ticks INTEGER NOT NULL, end_ticks INTEGER NOT NULL, older_cursor TEXT, completed INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY(scope_key,start_ticks,end_ticks))");
     }
 
@@ -97,14 +104,16 @@ public sealed partial class EncryptedMessageArchive
             // through GetGroups(), but do not manufacture a QQ account to present a full directory.
             if (account is null) return [];
             var rows = _connection.Query("SELECT c.account_id,c.kind,c.peer_id,c.display_name,c.remark,c.is_current,c.last_activity_ticks," +
-                "count(m.id),coalesce(sum(CASE WHEN m.sender_id<>? AND m.sent_ticks>coalesce(r.through_ticks,0) THEN 1 ELSE 0 END),0),max(m.sent_ticks) " +
+                "count(m.id),coalesce(sum(CASE WHEN m.sender_id<>? AND m.sent_ticks>coalesce(r.through_ticks,0) THEN 1 ELSE 0 END),0),max(m.sent_ticks)," +
+                "coalesce(sum(CASE WHEN m.id IS NOT NULL AND m.sent_ticks>coalesce(s.through_ticks,0) THEN 1 ELSE 0 END),0) " +
                 "FROM conversations c LEFT JOIN messages m ON m.group_id=c.scope_key LEFT JOIN conversation_read r ON r.scope_key=c.scope_key " +
+                "LEFT JOIN conversation_summarized s ON s.scope_key=c.scope_key " +
                 "WHERE c.account_id=? GROUP BY c.scope_key ORDER BY coalesce(max(m.sent_ticks),c.last_activity_ticks,0) DESC,c.scope_key LIMIT ?",
                 account, account, ConversationLimits.MaximumSelected + 1);
             if (rows.Count > ConversationLimits.MaximumSelected) throw new InvalidDataException("Conversation catalog exceeds the local resource limit.");
             return rows.Select(row => new ArchiveConversation(
                 new ConversationDescriptor(new ConversationRef(row[0]!, (ConversationKind)ParseLong(row[1]!), row[2]!), row[3]!, row[4], row[5] == "1", ParseTimestamp(row[6])),
-                ParseLong(row[7]!), ParseLong(row[8]!), ParseTimestamp(row[9]))).ToArray();
+                ParseLong(row[7]!), ParseLong(row[8]!), ParseTimestamp(row[9])) { UnsummarizedMessages = ParseLong(row[10]!) }).ToArray();
         }
     }
 
@@ -218,12 +227,78 @@ public sealed partial class EncryptedMessageArchive
         }
     }
 
-    /// <summary>Local unread marker only. This never emits a QQ read receipt or network request.</summary>
-    public void MarkConversationRead(string scopeKey, DateTimeOffset throughUtc)
+    /// <summary>Reads one archived message and its nearest neighbors without updating unread state.</summary>
+    public ArchiveConversationMessageContext? ReadConversationMessageContext(string accountId, string? scopeKey,
+        string messageId, int neighbors = 16)
+    {
+        if (neighbors is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(neighbors));
+        if (string.IsNullOrWhiteSpace(messageId) || messageId.Length > 160 || messageId.Any(char.IsControl))
+            return null;
+        if (scopeKey is not null) ValidateScopeKey(scopeKey);
+        lock (_sync)
+        {
+            var location = ReadStorageMessageLocation(accountId, messageId);
+            if (location is null || scopeKey is not null && scopeKey != location.ScopeKey) return null;
+            scopeKey = location.ScopeKey;
+            EnsureScopeBelongsToAccount(scopeKey);
+            var ticks = location.SentUtc.UtcTicks;
+            var older = _connection.Query("SELECT id,length(CAST(payload AS BLOB)) FROM messages " +
+                "WHERE group_id=? AND (sent_ticks,id)<(?,?) ORDER BY sent_ticks DESC,id DESC LIMIT ?",
+                scopeKey, ticks, messageId, neighbors + 1);
+            var newer = _connection.Query("SELECT id,length(CAST(payload AS BLOB)) FROM messages " +
+                "WHERE group_id=? AND (sent_ticks,id)>=(?,?) ORDER BY sent_ticks,id LIMIT ?",
+                scopeKey, ticks, messageId, neighbors + 1);
+            var included = older.Take(neighbors).Concat(newer).ToArray();
+            if (included.Sum(row => ParseLong(row[1]!)) > MaximumFullReadPayloadBytes)
+                throw new FullScopeReadLimitException();
+            var placeholders = string.Join(",", Enumerable.Repeat("?", included.Length));
+            var messages = _connection.Query($"SELECT payload FROM messages WHERE id IN ({placeholders}) " +
+                "ORDER BY sent_ticks,id", included.Select(row => (object?)row[0]).ToArray())
+                .Select(row => StoredMessageCodec.Decode(row[0]!)).ToArray();
+            if (messages.Any(message => message.GroupId != scopeKey) ||
+                !messages.Any(message => message.MessageId == messageId))
+                throw new InvalidDataException("Archive payload does not match its conversation index.");
+            return new(scopeKey, new(messages, older.Count > neighbors ? messages[0].MessageId : null));
+        }
+    }
+
+    /// <summary>
+    /// Records that a background AI summary has read this conversation up to the given send time. Only
+    /// moves forward. Local bookkeeping; it touches no message and no QQ state.
+    /// </summary>
+    public void MarkConversationSummarized(string scopeKey, DateTimeOffset throughUtc)
+    {
+        ValidateScopeKey(scopeKey);
+        if (throughUtc == default) throw new ArgumentException("Summary timestamp is invalid.", nameof(throughUtc));
+        Write(65536, () =>
+        {
+            lock (_sync)
+            {
+                ThrowIfDisposed();
+                EnsureScopeBelongsToAccount(scopeKey);
+                _connection.Execute("INSERT INTO conversation_summarized VALUES(?,?) ON CONFLICT(scope_key) DO UPDATE SET through_ticks=max(through_ticks,excluded.through_ticks)", scopeKey, throughUtc.UtcTicks);
+                return true;
+            }
+        });
+    }
+
+    /// <summary>
+    /// Local unread marker only. This never emits a QQ read receipt or network request.
+    /// Returns false, without a write, when the stored marker already covers <paramref name="throughUtc"/>.
+    /// </summary>
+    public bool MarkConversationRead(string scopeKey, DateTimeOffset throughUtc)
     {
         ValidateScopeKey(scopeKey);
         if (throughUtc == default) throw new ArgumentException("Read timestamp is invalid.", nameof(throughUtc));
-        Write(65536, () =>
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            EnsureScopeBelongsToAccount(scopeKey);
+            // Reopening an already read conversation is the common case: skip the synchronous write.
+            var stored = _connection.Query("SELECT through_ticks FROM conversation_read WHERE scope_key=?", scopeKey);
+            if (stored.Count == 1 && ParseLong(stored[0][0]!) >= throughUtc.UtcTicks) return false;
+        }
+        return Write(65536, () =>
         {
             lock (_sync)
             {
@@ -263,6 +338,56 @@ public sealed partial class EncryptedMessageArchive
             EnsureScopeBelongsToAccount(scopeKey);
             var row = _connection.Query("SELECT older_cursor,completed,status FROM history_checkpoints WHERE scope_key=? AND start_ticks=? AND end_ticks=?", scopeKey, startUtc.UtcTicks, endUtc.UtcTicks).FirstOrDefault();
             return row is null ? null : new ArchiveHistoryCheckpoint(row[0], row[1] == "1", row[2]!);
+        }
+    }
+
+    /// <summary>Terminal receipt for one exact previously requested interval. No message or cursor is read.</summary>
+    public ArchiveTimelineReceipt? GetExactHistoryRequestReceipt(string scopeKey, DateTimeOffset startUtc, DateTimeOffset endUtc)
+    {
+        ValidateCheckpoint(scopeKey, startUtc, endUtc);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            EnsureScopeBelongsToAccount(scopeKey);
+            var row = _connection.Query("SELECT group_id,start_ticks,end_ticks,kind,status,observed_ticks FROM coverage " +
+                "WHERE group_id=? AND start_ticks=? AND end_ticks=? AND ((kind=? AND status=?) OR kind=?) " +
+                "ORDER BY observed_ticks DESC,rowid DESC LIMIT 1", scopeKey, startUtc.UtcTicks, endUtc.UtcTicks,
+                TimelineFinishedKind, TimelineFinishedStatus, TimelineOutcomeKind).FirstOrDefault();
+            return row is not null && TryReadTimelineReceipt(row, out var receipt) ? receipt : null;
+        }
+    }
+
+    /// <summary>
+    /// Exact requested windows whose latest terminal receipt is paused or failed (the windows
+    /// <see cref="GetExactHistoryRequestReceipt"/> accepts for a retry), newest first. Metadata only.
+    /// </summary>
+    public IReadOnlyList<ArchiveTimelineReceipt> ListUnfinishedHistoryRequests(IReadOnlyCollection<string> scopeKeys,
+        DateTimeOffset sinceUtc, int maximum)
+    {
+        ArgumentNullException.ThrowIfNull(scopeKeys);
+        if (maximum is < 1 or > 500) throw new ArgumentOutOfRangeException(nameof(maximum));
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            var found = new List<ArchiveTimelineReceipt>();
+            foreach (var batch in scopeKeys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Chunk(200))
+            {
+                foreach (var id in batch) { ValidateScopeKey(id); EnsureScopeBelongsToAccount(id); }
+                var slots = string.Join(',', batch.Select(_ => '?'));
+                var parameters = batch.Cast<object?>().ToList();
+                parameters.Add(sinceUtc.UtcTicks); parameters.Add(TimelineFinishedKind); parameters.Add(TimelineFinishedStatus); parameters.Add(TimelineOutcomeKind);
+                var latest = new HashSet<(string, string, string)>();
+                foreach (var row in _connection.Query($"SELECT group_id,start_ticks,end_ticks,kind,status,observed_ticks FROM coverage " +
+                    $"WHERE group_id IN ({slots}) AND end_ticks>? AND ((kind=? AND status=?) OR kind=?) ORDER BY observed_ticks DESC,rowid DESC",
+                    parameters.ToArray()))
+                {
+                    // Only the newest terminal receipt of each exact window counts, as in a retry.
+                    if (!latest.Add((row[0]!, row[1]!, row[2]!))) continue;
+                    if (TryReadTimelineReceipt(row, out var receipt) &&
+                        receipt!.State is ArchiveTimelineReceiptState.Paused or ArchiveTimelineReceiptState.Failed) found.Add(receipt);
+                }
+            }
+            return found.OrderByDescending(item => item.ObservedUtc).Take(maximum).ToArray();
         }
     }
 

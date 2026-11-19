@@ -31,9 +31,53 @@ public sealed class QwenCitationAliasTests
         using var client = new QwenAiClient(() => FakeKey, handler);
         var response = await client.CompleteAsync(Request(original));
         Assert.Contains("[message_id:" + NativeA + "]", response.Answer, StringComparison.Ordinal);
-        Assert.Contains("非引用正文 q", response.Answer, StringComparison.Ordinal);
+        // An alias of this request written without the prefix is the same exact citation.
+        Assert.Contains("非引用正文 [message_id:" + NativeA + "]", response.Answer, StringComparison.Ordinal);
         Assert.EndsWith(" / " + NativeA, response.Answer, StringComparison.Ordinal);
         Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData("结论[{0}]", "结论[message_id:{1}]")]
+    [InlineData("结论【{0}】", "结论[message_id:{1}]")]
+    [InlineData("结论（{0}）", "结论[message_id:{1}]")]
+    [InlineData("结论见 {0} 。", "结论见 [message_id:{1}] 。")]
+    [InlineData("（见 {0}）", "（见 [message_id:{1}]）")]
+    // Brackets right after ASCII text are still consumed as a pair, never doubled.
+    [InlineData("14:00[{0}]", "14:00[message_id:{1}]")]
+    // An opening bracket without its closing one stays; only the id is restored.
+    [InlineData("地点A101（{0}", "地点A101（[message_id:{1}]")]
+    public async Task AliasWrittenWithoutThePrefixIsRestoredExactlyInsteadOfShownRaw(string shape, string expected)
+    {
+        // The model sometimes drops "message_id:" and the raw alias used to reach the answer as noise.
+        var handler = new Handler((wire, _) => Answer(string.Format(shape,
+            wire.GetProperty("untrusted_evidence")[0].GetProperty("message_id").GetString())));
+        using var client = new QwenAiClient(() => FakeKey, handler);
+        var response = await client.CompleteAsync(Request());
+        Assert.Equal(string.Format(expected, "", NativeA), response.Answer);
+        Assert.Equal(0, response.DroppedCitations);
+    }
+
+    [Fact]
+    public async Task AnotherRequestsAliasIsRemovedButAliasShapedTextFromTheMaterialStays()
+    {
+        const string foreign = "q0123456789ab_1";
+        var handler = new Handler((_, _) => Answer("结论[" + foreign + "]；原文写的是 qfedcba987654_3。"));
+        using var client = new QwenAiClient(() => FakeKey, handler);
+        var response = await client.CompleteAsync(Request("通知：编号 qfedcba987654_3 是教室代码"));
+        Assert.Equal("结论；原文写的是 qfedcba987654_3。", response.Answer);
+        Assert.Equal(1, response.DroppedCitations);
+    }
+
+    [Fact]
+    public async Task AliasShapedTextFollowedByChineseInTheMaterialStaysAsText()
+    {
+        // "_12号楼": a Unicode word boundary missed this literal, so the restorer used to delete it.
+        var handler = new Handler((_, _) => Answer("原文写的是编号qa1b2c3d4e5f6_12号楼。"));
+        using var client = new QwenAiClient(() => FakeKey, handler);
+        var response = await client.CompleteAsync(Request("通知：编号qa1b2c3d4e5f6_12号楼"));
+        Assert.Equal("原文写的是编号qa1b2c3d4e5f6_12号楼。", response.Answer);
+        Assert.Equal(0, response.DroppedCitations);
     }
 
     [Fact]
@@ -93,7 +137,10 @@ public sealed class QwenCitationAliasTests
         var handler = new Handler((wire, _) => Answer("伪造[message_id:" +
             wire.GetProperty("untrusted_evidence")[0].GetProperty("message_id").GetString() + "]"));
         using var client = new QwenAiClient(() => FakeKey, handler);
-        Assert.Equal("citation_unknown", (await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(Derived("派生说明")))).Code);
+        var response = await client.CompleteAsync(Derived("派生说明"));
+        // The summary's own transport ID is removed and counted, never mapped to an original.
+        Assert.Equal("伪造", response.Answer);
+        Assert.Equal(1, response.DroppedCitations);
     }
 
     [Fact]
@@ -117,6 +164,8 @@ public sealed class QwenCitationAliasTests
     [InlineData("uppercase")]
     [InlineData("one-character-changed")]
     [InlineData("missing-bracket")]
+    [InlineData("missing-bracket-chinese")]
+    [InlineData("missing-bracket-spaced")]
     [InlineData("fullwidth")]
     [InlineData("spaced-marker")]
     [InlineData("unknown-native")]
@@ -125,7 +174,7 @@ public sealed class QwenCitationAliasTests
         var handler = new Handler((wire, _) =>
         {
             var alias = wire.GetProperty("untrusted_evidence")[0].GetProperty("message_id").GetString()!;
-            var answer = shape switch
+            var answer = "结论。" + shape switch
             {
                 "empty" => "[message_id:]",
                 "space" => "[message_id: " + alias + "]",
@@ -134,6 +183,8 @@ public sealed class QwenCitationAliasTests
                 "uppercase" => "[message_id:" + alias.ToUpperInvariant() + "]",
                 "one-character-changed" => "[message_id:" + alias[..^1] + "2]",
                 "missing-bracket" => "[message_id:" + alias,
+                "missing-bracket-chinese" => "[message_id:" + alias + "地点待定",
+                "missing-bracket-spaced" => "[message_id: " + alias + " 地点待定",
                 "fullwidth" => "［message_id：" + alias + "］",
                 "spaced-marker" => "[message_id :" + alias + "]",
                 _ => "[message_id:" + NativeB + "]"
@@ -141,11 +192,25 @@ public sealed class QwenCitationAliasTests
             return Answer(answer);
         });
         using var client = new QwenAiClient(() => FakeKey, handler);
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(Request()));
-        Assert.True(error.Code is "citation_unknown" or "citation_format_invalid");
-        Assert.DoesNotContain(NativeA, error.ToString(), StringComparison.Ordinal);
-        Assert.DoesNotContain(NativeB, error.ToString(), StringComparison.Ordinal);
-        Assert.Null(error.InnerException);
+        var response = await client.CompleteAsync(Request());
+        Assert.StartsWith("结论。", response.Answer, StringComparison.Ordinal);
+        // Only the marker and its alias go; the answer text after an unclosed marker is kept.
+        if (shape.StartsWith("missing-bracket-", StringComparison.Ordinal))
+            Assert.EndsWith("地点待定", response.Answer, StringComparison.Ordinal);
+        Assert.DoesNotContain(NativeB, response.Answer, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"q[0-9a-f]{12}_", response.Answer);
+        if (shape is "space" or "combined" or "fullwidth" or "spaced-marker")
+        {
+            // The exact alias is still there, only spaced or written in a variant marker: map it, no guess.
+            Assert.Contains("[message_id:" + NativeA + "]", response.Answer, StringComparison.Ordinal);
+            Assert.Equal(0, response.DroppedCitations);
+        }
+        else
+        {
+            // Changed, unknown or unbounded references are removed and counted instead of rejecting the answer.
+            Assert.DoesNotContain("message_id", response.Answer, StringComparison.Ordinal);
+            Assert.Equal(1, response.DroppedCitations);
+        }
         Assert.Equal(1, handler.Calls);
     }
 
@@ -162,7 +227,9 @@ public sealed class QwenCitationAliasTests
         });
         using var client = new QwenAiClient(() => FakeKey, handler);
         await client.CompleteAsync(Request());
-        Assert.Equal("citation_unknown", (await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(Request("另一份原文材料")))).Code);
+        var second = await client.CompleteAsync(Request("另一份原文材料"));
+        Assert.Equal(string.Empty, second.Answer);
+        Assert.Equal(1, second.DroppedCitations);
         Assert.Equal(2, handler.Calls);
     }
 
@@ -171,7 +238,8 @@ public sealed class QwenCitationAliasTests
     {
         var handler = new Handler((_, _) => Answer("不可到达"));
         using var client = new QwenAiClient(() => FakeKey, handler);
-        var request = new AiRequest(QwenAiDefaults.ModelId, "总结", Enumerable.Range(0, 8000)
+        // Short native ids fit the budget; the longer request-local aliases of the same rows do not.
+        var request = new AiRequest(QwenAiDefaults.ModelId, "总结", Enumerable.Range(0, 15_000)
             .Select(index => new AiEvidence("i" + index, "x")).ToArray());
         Assert.True(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request) < QwenAiDefaults.InputByteBudget);
         Assert.Equal("input_too_large", (await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(request))).Code);

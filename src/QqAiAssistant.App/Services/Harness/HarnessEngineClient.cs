@@ -300,7 +300,15 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             }
             else if (type.GetString() == "message.part.updated" && properties.TryGetProperty("part", out var part) &&
                 part.GetProperty("sessionID").GetString() == sessionId && part.GetProperty("type").GetString() == "tool")
-                progress?.Report(new("tool", "正在查阅所选材料", part.GetProperty("tool").GetString()));
+            {
+                var tool = part.GetProperty("tool").GetString();
+                progress?.Report(new("tool", tool switch
+                {
+                    HarnessLocalAiClient.WebSearchTool => "正在搜索公开网页",
+                    HarnessLocalAiClient.WebReadTool => "正在读取公开网页",
+                    _ => "正在查阅所选材料"
+                }, tool));
+            }
         }
     }
 

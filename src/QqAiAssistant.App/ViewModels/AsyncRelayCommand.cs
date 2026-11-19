@@ -10,6 +10,8 @@ public sealed class AsyncRelayCommand(Func<Task> execute, Func<bool>? canExecute
     private bool _isRunning;
     public event EventHandler? CanExecuteChanged;
     public DiagnosticOperation DiagnosticOperation { get; set; }
+    /// <summary>True from the start of an invocation until it has finished (CanExecuteChanged is raised on both edges).</summary>
+    public bool IsRunning => _isRunning;
     public bool CanExecute(object? parameter) => !_isRunning && (canExecute?.Invoke() ?? true);
     public async void Execute(object? parameter)
     {

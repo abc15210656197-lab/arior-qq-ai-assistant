@@ -64,7 +64,7 @@ public sealed class ScopedFileCatalogTests
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
 
         Assert.ThrowsAny<OperationCanceledException>(() => archive.ReadScopedFileMessages(Scope(), token: cancellation.Token));
-        Assert.Throws<ArgumentOutOfRangeException>(() => archive.ReadScopedFileMessages(Scope(), maximum: 257));
+        Assert.Throws<ArgumentOutOfRangeException>(() => archive.ReadScopedFileMessages(Scope(), maximum: EncryptedMessageArchive.MaximumFullReadMessages + 1));
         Assert.Throws<InvalidOperationException>(() => archive.ReadScopedFileMessages(new QueryScope(["qqdm:10002:20001"], Start, Start.AddHours(1))));
         Assert.Equal(1, archive.Count().Messages);
     }

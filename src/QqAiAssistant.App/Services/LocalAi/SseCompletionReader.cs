@@ -10,7 +10,8 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// </summary>
 internal static class SseCompletionReader
 {
-    private const int MaximumAnswerCharacters = 24000;
+    // Sized for the 65,536-token answer allowance, not for a short reply.
+    private const int MaximumAnswerCharacters = 400_000;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static async Task<AiCompletion> ReadAsync(Stream input,

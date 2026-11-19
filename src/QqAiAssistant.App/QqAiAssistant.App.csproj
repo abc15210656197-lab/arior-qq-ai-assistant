@@ -3,17 +3,18 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <RootNamespace>QqAiAssistant.App</RootNamespace>
+    <AssemblyTitle>Arior</AssemblyTitle>
+    <Product>Arior</Product>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
     <!-- Real-source acceptance is still outstanding; neither configuration is a production release. -->
     <IsPublishable>false</IsPublishable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\Brand\nju-app.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\Brand\FinalMotion\Arior.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" />
     <PackageReference Include="PdfPig" />
     <ProjectReference Include="..\QqAiAssistant.Platform.Windows\QqAiAssistant.Platform.Windows.csproj" />
     <ProjectReference Include="..\QqAiAssistant.Search\QqAiAssistant.Search.csproj" />
@@ -25,6 +26,7 @@
   <ItemGroup>
     <Content Include="..\..\third_party\opencode\LICENSE" Link="ThirdParty\OpenCode-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\third_party\PdfPig-LICENSE.txt" Link="ThirdParty\PdfPig-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\eng\Open-AcademicReviewWindow.ps1" Link="Tools\Open-AcademicReviewWindow.ps1" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\qqai-opencode.exe" Link="ThirdParty\Harness\qqai-opencode.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\qqai-opencode.exe')" />
     <Content Include="D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\engine-manifest.json" Link="ThirdParty\Harness\engine-manifest.json" CopyToOutputDirectory="PreserveNewest" Condition="Exists('D:\QQ-AI-Assistant\Toolchain\OpenCode\1.19.4-qqai.3\engine-manifest.json')" />
   </ItemGroup>
@@ -39,12 +41,17 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Resource Include="Assets\Brand\nju-emblem.png" />
-    <Resource Include="Assets\Brand\nju-app.ico" />
-    <None Update="Assets\LandmarksV6\splash\nju-splash.js" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Assets\LandmarksV6\svg\*.svg" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Assets\LandmarksV6\host.html" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Assets\LandmarksV6\host.js" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="Assets\Brand\nju-app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="Assets\Brand\FinalMotion\Logo.png" />
+    <Resource Include="Assets\Brand\FinalMotion\LoadingStill.png" />
+    <Resource Include="Assets\Brand\FinalMotion\Arior.ico" />
+    <Resource Include="Assets\Brand\page-back-bird.png" />
+    <EmbeddedResource Include="Assets\Brand\FinalMotion\Loading.zip" LogicalName="brand.Loading.zip" />
+    <EmbeddedResource Include="Assets\Brand\FinalMotion\EntranceVector.json.gz" LogicalName="brand.EntranceVector.json.gz" />
+    <EmbeddedResource Include="Assets\LandmarksV6\frames\*.zip" LogicalName="landmarks.%(Filename)%(Extension)" />
+    <Page Remove="Assets\LandmarksV6\WorkspaceLandmarkArt.xaml" />
+    <EmbeddedResource Include="Assets\LandmarksV6\WorkspaceLandmarkArt.xaml" LogicalName="landmarks.WorkspaceLandmarkArt.xaml" />
+    <!-- Keep the existing shortcut path so installed versions and rollbacks can coexist. -->
+    <None Update="Assets\Brand\FinalMotion\Arior.ico"
+          TargetPath="Assets\Brand\nju-app.ico" CopyToOutputDirectory="Always" />
   </ItemGroup>
 </Project>

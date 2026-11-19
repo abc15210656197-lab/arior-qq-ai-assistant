@@ -108,7 +108,7 @@ public sealed class QqPdfLiveDiagnosticTests(ITestOutputHelper output)
             if (!response.IsSuccessStatusCode) return;
             using var content = new MemoryStream();
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-            await AttachmentWorkspace.CopyBoundedAsync(stream, content, timeout.Token);
+            await stream.CopyToAsync(content, timeout.Token);
             try
             {
                 content.Position = 0;

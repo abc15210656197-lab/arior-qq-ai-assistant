@@ -9,12 +9,19 @@ namespace QqAiAssistant.Platform.Windows.Storage;
 
 public enum DiagnosticOperation { None, Startup, ConnectQq, AutoReceive, RefreshMessages, Backfill,
     PauseBackfill, AskAi, ConnectModel, OpenInbox, OpenChat, OpenHistory, NewChat, RestoreHistory, SaveHistory, UiFailure,
-    HistorySourceRead, HistoryCursorRecovery }
+    HistorySourceRead, HistoryCursorRecovery, AcademicExtraction, AcademicCommunityExtraction }
 public enum DiagnosticOutcome { Started, Succeeded, Failed, Cancelled, Changed, FinishedAttempt }
 public enum DiagnosticFailure { None, Cancelled, SourceUnavailable, StorageDenied, Authentication, InvalidData, Unexpected,
     CursorMissing, CursorRepeated, Incomplete, SourceTimeout, SourceTransport, SourceHttpRejected, SourceApiRejected,
     SourcePayloadTooLarge, SourceInvalidJson, SourceInvalidShape, SourceIdentityMismatch, SourceInvalidMessage, SourceUnsupported,
-    SourceNoHistoryAnchor, RateLimitDeferred }
+    SourceNoHistoryAnchor, RateLimitDeferred,
+    ModelOutputLimit, ModelCitationRejected, ModelIncomplete, ModelTimeout, ModelRateLimited, ModelResourceLimit,
+    // Which local check rejected an academic extraction reply. The rule only; never the reply or the notice text.
+    ExtractionInvalidJson, ExtractionRowCount, ExtractionUnknownSource, ExtractionItemCount, ExtractionDisposition,
+    ExtractionItemText, ExtractionQuoteNotFound, ExtractionFieldValue, ExtractionTargetItem, ExtractionCommunityShape,
+    ModelUnavailable, ModelConnection, ModelProviderError, ModelRequestInvalid, WorkspaceMemoryUnavailable,
+    // Same message ID, different content between the archived copy and a history page (not invalid data).
+    ContentConflict }
 public enum DiagnosticSourceKind { None, Group, Private }
 
 /// <summary>Closed fields only. There is deliberately no arbitrary text/exception/URL field.</summary>

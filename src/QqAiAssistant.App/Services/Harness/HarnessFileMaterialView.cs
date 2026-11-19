@@ -14,4 +14,6 @@ internal sealed class HarnessFileMaterialView(HarnessFileMaterialSource source, 
     internal Task<HarnessFileMaterialPage> ReadAsync(string id, int unit, int offset, int maxBytes, CancellationToken token) =>
         source.ReadAsync(id, unit, offset, maxBytes, token);
     internal void MarkReturned(string id) => source.MarkPageReturned(id);
+    /// <summary>For a Codex CLI turn: the page pictures already went back in tool results.</summary>
+    internal void MarkPageImagesDelivered() => visuals?.MarkRequestedDelivered();
 }

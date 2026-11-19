@@ -12,11 +12,15 @@ internal static class StoragePreparationFailure
         (availableBytes / (double)StoragePressurePolicy.OneGiB).ToString("F2", CultureInfo.InvariantCulture) +
         " GiB，至少需要 5 GiB。";
 
+    /// <summary>Startup stopped only because the drive is short of space; cleanup can resolve it.</summary>
+    internal static bool IsCapacity(Exception exception) =>
+        exception is StoragePreflightException storage && storage.Message.Contains(" GiB free.", StringComparison.Ordinal);
+
     internal static string Describe(Exception exception)
     {
         if (exception is StoragePreflightException storage)
         {
-            if (storage.Message.Contains("less than 5 GiB", StringComparison.Ordinal))
+            if (IsCapacity(exception))
             {
                 try { return DescribeCapacity(new DriveInfo("D").AvailableFreeSpace); }
                 catch { return "D 盘可用空间不足 5 GiB。"; }

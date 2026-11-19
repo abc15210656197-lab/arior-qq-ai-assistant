@@ -15,7 +15,7 @@ using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App.Presentation;
 
-/// <summary>Overview linked to a linear, progressively zoomed detail domain.</summary>
+/// <summary>Logarithmic overview linked to a linear, progressively zoomed detail domain.</summary>
 public sealed class RangeTimeline : Grid
 {
     internal const double Gutter = 14;
@@ -45,15 +45,19 @@ public sealed class RangeTimeline : Grid
     private TimeRangeViewModel? _range;
     private PrecisionTimelineViewport? _detailDomain;
     private DateTimeOffset _overviewAnchor;
+    private bool _overviewEndsAtNow;
     private double _overviewMaximumAge;
     private bool _dragging;
+    private bool _interactionChanged;
     private bool _fine;
     private bool _end;
     private bool _attached;
     private bool _segmentsDirty;
+    private bool _hasLoadingSegments;
     private double _interactionRailWidth;
     private double _interactionDetailY;
     private bool _isEmbeddedComposerLayout;
+    private bool _isOverviewOnly;
     private DateTimeOffset _originStart;
     private DateTimeOffset _originEnd;
     private bool _originFollowNow;
@@ -85,6 +89,25 @@ public sealed class RangeTimeline : Grid
         }
     }
 
+    /// <summary>Shows only the coarse upper rail (no detail rail, status strip or linking lines); used where status bars sit below.</summary>
+    public bool IsOverviewOnly
+    {
+        get => _isOverviewOnly;
+        set
+        {
+            if (_isOverviewOnly == value) return;
+            EndInteraction();
+            _isOverviewOnly = value;
+            Height = MinHeight = value ? OverviewOnlyHeight : IsEmbeddedComposerLayout ? 184 : 132;
+            ToolTip = value ? "拖动两端选择时间范围，近期的刻度更宽；方向键每次 15 分钟。" : DualRailToolTip;
+            AutomationProperties.SetName(this, value ? "时间范围" : "双层时间范围与收录状态");
+            UpdateGeometry();
+        }
+    }
+
+    internal const double OverviewOnlyHeight = 64;
+    private const string DualRailToolTip = "上层采用近期更宽的渐进刻度，下层按所选范围线性放大；下层方向键每次 1 分钟，Shift 每次 15 分钟。点击色段查看状态与重试。";
+
     public RangeTimeline()
     {
         Height = 132;
@@ -115,11 +138,16 @@ public sealed class RangeTimeline : Grid
             EndInteraction(); Detach(); _pendingSegments?.Abort(); _pendingSegments = null;
             if (_segmentChanges is not null) _segmentChanges.CollectionChanged -= SegmentsChanged;
             _segmentChanges = null;
+            ReportLoading();
         };
-        DataContextChanged += (_, _) => { EndInteraction(); Detach(); Attach(); };
+        // The shared loading shimmer runs only while loading segments are actually on screen.
+        _segments.IsVisibleChanged += (_, _) => ReportLoading();
+        DataContextChanged += (_, _) => { EndInteraction(); Detach(); Attach(); UpdateGeometry(); };
         SizeChanged += (_, _) => UpdateGeometry();
-        ToolTip = "上层采用近期更宽的渐进刻度，下层按所选范围线性放大；下层方向键每次 1 分钟，Shift 每次 15 分钟。点击色段查看状态与重试。";
+        IsEnabledChanged += (_, _) => { if (!IsEnabled) EndInteraction(); UpdateGeometry(); };
+        ToolTip = DualRailToolTip;
         AutomationProperties.SetName(this, "双层时间范围与收录状态");
+        UpdateGeometry();
     }
 
     private Thumb CreateHandle(bool fine, bool end)
@@ -165,7 +193,11 @@ public sealed class RangeTimeline : Grid
         _attached = false;
         _range = null;
     }
-    private void OnRangeChanged(object? sender, PropertyChangedEventArgs args) => UpdateGeometry();
+    private void OnRangeChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (_dragging && _range?.IsValid != true) EndInteraction();
+        UpdateGeometry();
+    }
     private double AvailableRailWidth => Math.Max(1, ActualWidth - Gutter * 2);
     private double RailWidth => _dragging ? _interactionRailWidth : AvailableRailWidth;
     internal double OverviewRailY => OverviewY;
@@ -195,15 +227,14 @@ public sealed class RangeTimeline : Grid
             {
                 new(0, _overviewMaximumAge > 30 * 1440 ? "更早" : "一个月")
             };
-            // The progressive scale keeps week/day at their familiar positions,
-            // even when only its oldest section expands beyond a month.
+            // Week and day are labelled where the logarithmic curve places them; a crowded label is omitted.
             foreach (var (age, label) in new[] { (7 * 1440d, "一周"), (1440d, "一天") })
             {
                 var fraction = TimelineScale.ToFraction(age, _overviewMaximumAge);
                 if ((fraction - markers[^1].Fraction) * RailWidth >= 28 && (1 - fraction) * RailWidth >= 28)
                     markers.Add(new(fraction, label));
             }
-            markers.Add(new(1, "现在"));
+            markers.Add(new(1, _overviewEndsAtNow ? "现在" : "结束"));
             return markers;
         }
     }
@@ -235,17 +266,32 @@ public sealed class RangeTimeline : Grid
     {
         _overviewHitSurface.Margin = new Thickness(0, OverviewRailY - 14, 0, 0);
         _detailHitSurface.Margin = new Thickness(0, DetailRailY - 14, 0, 0);
-        if (_range is null || !_range.IsValid)
+        var canInteract = IsEnabled && _range?.IsValid == true;
+        for (var index = 0; index < _handles.Length; index++)
+        {
+            // Without a detail rail its two handles are absent, not merely disabled.
+            var shown = canInteract && !(IsOverviewOnly && index >= 2);
+            _handles[index].Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
+            _handles[index].IsEnabled = shown;
+        }
+        _segments.Visibility = canInteract && !IsOverviewOnly ? Visibility.Visible : Visibility.Collapsed;
+        _segments.IsEnabled = canInteract && !_dragging;
+        if (_range is null || !canInteract)
         {
             _locatorLine.Visibility = _locatorLabel.Visibility = Visibility.Collapsed;
             _originOverview.Visibility = _originDetail.Visibility = Visibility.Collapsed;
+            _detailDomain = null;
             ConnectionGeometry = [];
             _drawing.InvalidateVisual(); return;
         }
         if (!_dragging)
         {
             var now = _range.CaptureUtcNow();
-            _overviewAnchor = _range.EndUtcExclusive > now ? _range.EndUtcExclusive : now;
+            // Follow-now uses the same captured instant for the rail and its end.
+            // Repainting must not move the handle or mutate an active request's scope;
+            // the next explicit question/refresh resolves the real current time.
+            _overviewEndsAtNow = _range.FollowNow || _range.EndUtcExclusive <= now;
+            _overviewAnchor = _range.FollowNow || !_overviewEndsAtNow ? _range.EndUtcExclusive : now;
             _overviewMaximumAge = Math.Max(30 * 1440, (_overviewAnchor - _range.StartUtcInclusive).TotalMinutes + 1440);
         }
         if (!_dragging || _detailDomain is null)
@@ -269,7 +315,8 @@ public sealed class RangeTimeline : Grid
         if (_dragging)
         {
             var origin = _end ? _originEndConnection : _originStartConnection;
-            _originOverview.Visibility = _originDetail.Visibility = Visibility.Visible;
+            _originOverview.Visibility = Visibility.Visible;
+            _originDetail.Visibility = IsOverviewOnly ? Visibility.Collapsed : Visibility.Visible;
             _originOverview.Margin = new Thickness(origin.Overview.X - 6, OverviewRailY - 12, 0, 0);
             _originDetail.Margin = new Thickness(origin.Detail.X - 6, DetailRailY - 12, 0, 0);
             ConnectionGeometry = [_originStartConnection, _originEndConnection,
@@ -309,6 +356,20 @@ public sealed class RangeTimeline : Grid
     {
         if (ActiveLocatorTime is not { } at)
         { _locatorLine.Visibility = _locatorLabel.Visibility = Visibility.Collapsed; return; }
+        if (IsOverviewOnly)
+        {
+            // The exact time sits just under the upper rail, following the dragged end.
+            _locatorLine.Visibility = Visibility.Collapsed;
+            _locatorLabel.Visibility = Visibility.Visible;
+            _locatorTime.Text = (_end ? "止 " : "起 ") + Local(at);
+            AutomationProperties.SetName(_locatorTime, "所选时间 " + _locatorTime.Text);
+            _locatorTime.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var width = _locatorTime.DesiredSize.Width + _locatorLabel.Padding.Left + _locatorLabel.Padding.Right +
+                _locatorLabel.BorderThickness.Left + _locatorLabel.BorderThickness.Right;
+            _locatorLabel.Margin = new Thickness(Math.Clamp(OverviewX(at) - width / 2, 0, Math.Max(0, ActualWidth - width)),
+                OverviewRailY + 14, 0, 0);
+            return;
+        }
         var x = PreviewX(at);
         _locatorLine.Visibility = _locatorLabel.Visibility = Visibility.Visible;
         _locatorLine.Margin = new Thickness(Math.Max(0, x - .75), DetailRailY - 18, 0, 0);
@@ -326,13 +387,14 @@ public sealed class RangeTimeline : Grid
 
     internal void BeginInteraction(bool fine, bool end)
     {
-        if (_range is null || !_range.IsValid || _dragging) return;
+        if (!IsEnabled || _range is null || !_range.IsValid || _dragging) return;
         UpdateGeometry();
         _fine = fine;
         _end = end;
         _originStart = _range.StartUtcInclusive;
         _originEnd = _range.EndUtcExclusive;
         _originFollowNow = _range.FollowNow;
+        _interactionChanged = false;
         _interactionRailWidth = AvailableRailWidth;
         _interactionDetailY = LayoutDetailRailY;
         _originStartConnection = Connection(_originStart);
@@ -347,10 +409,27 @@ public sealed class RangeTimeline : Grid
     }
     internal void MoveInteraction(double x)
     {
-        if (!_dragging || _range is null || !double.IsFinite(x)) return;
-        if (!_fine && _end && x >= Gutter + RailWidth - 3) { _range.FollowNow = true; UpdateGeometry(); return; }
+        if (!_dragging || !IsEnabled || _range is null || !_range.IsValid || !double.IsFinite(x)) return;
+        if (!_fine && _end && _overviewEndsAtNow && x >= Gutter + RailWidth - 3)
+        {
+            // A future start cannot become a valid interval ending now. Keep the
+            // other endpoint fixed and apply the same boundary clamp as a drag.
+            var now = _range.CaptureUtcNow();
+            if (now <= _range.StartUtcInclusive) ApplyDate(now);
+            else
+            {
+                var previousEnd = _range.EndUtcExclusive;
+                var previousFollowing = _range.FollowNow;
+                if (previousFollowing) _range.RefreshFollowingNow();
+                else _range.FollowNow = true;
+                _interactionChanged |= previousEnd != _range.EndUtcExclusive || !previousFollowing;
+            }
+            UpdateGeometry();
+            return;
+        }
         var fraction = Math.Clamp((x - Gutter) / RailWidth, 0, 1);
-        var at = _fine ? _detailDomain!.At(fraction) : _overviewAnchor.AddMinutes(-TimelineScale.FromFraction(fraction, _overviewMaximumAge));
+        var at = _fine ? _detailDomain!.At(fraction) : OffsetMinutes(_overviewAnchor,
+            -TimelineScale.FromFraction(fraction, _overviewMaximumAge));
         // Keep the preview continuous. Minute snapping while held becomes a
         // visible staircase on a magnified detail rail.
         ApplyDate(at);
@@ -358,7 +437,7 @@ public sealed class RangeTimeline : Grid
     internal void EndInteraction()
     {
         if (!_dragging) return;
-        if (_range is not null && !(_end && _range.FollowNow))
+        if (_interactionChanged && _range?.IsValid == true && !(_end && _range.FollowNow))
             ApplyDate(PrecisionTimelineViewport.WholeMinute(_end ? _range.EndUtcExclusive : _range.StartUtcInclusive));
         _dragging = false;
         _range?.EndTimelineInteraction();
@@ -367,35 +446,52 @@ public sealed class RangeTimeline : Grid
     }
     internal void Nudge(bool fine, bool end, int direction, bool large)
     {
-        if (_range is null || !_range.IsValid) return;
+        if (!IsEnabled || _range is null || !_range.IsValid || _dragging || direction == 0) return;
         BeginInteraction(fine, end);
         try
         {
             var at = end ? _range.EndUtcExclusive : _range.StartUtcInclusive;
-            ApplyDate(PrecisionTimelineViewport.WholeMinute(at).AddMinutes(Math.Sign(direction) * (fine && !large ? 1 : 15)));
+            ApplyDate(OffsetMinutes(PrecisionTimelineViewport.WholeMinute(at),
+                Math.Sign(direction) * (fine && !large ? 1 : 15)));
         }
         finally { EndInteraction(); }
     }
     private void ApplyDate(DateTimeOffset at)
     {
         if (_range is null) return;
+        var lower = _range.AvailableStartLocal.UtcTicks;
+        var upper = _range.AvailableEndLocal.UtcTicks;
+        var previous = _end ? _range.EndUtcExclusive : _range.StartUtcInclusive;
+        var previousFollowing = _range.FollowNow;
         if (_end)
         {
-            if (at <= _range.StartUtcInclusive) at = _range.StartUtcInclusive.AddMinutes(1);
+            lower = Math.Min(upper, _range.StartUtcInclusive.UtcTicks + TimeSpan.TicksPerMinute);
+            at = new DateTimeOffset(Math.Clamp(at.UtcTicks, lower, upper), TimeSpan.Zero);
             _range.EndLocalExclusive = at;
         }
         else
         {
-            if (at >= _range.EndUtcExclusive) at = _range.EndUtcExclusive.AddMinutes(-1);
+            upper = Math.Max(lower, _range.EndUtcExclusive.UtcTicks - TimeSpan.TicksPerMinute);
+            at = new DateTimeOffset(Math.Clamp(at.UtcTicks, lower, upper), TimeSpan.Zero);
             _range.StartLocalInclusive = at;
         }
+        _interactionChanged |= previous != (_end ? _range.EndUtcExclusive : _range.StartUtcInclusive) ||
+            previousFollowing != _range.FollowNow;
+    }
+    private static DateTimeOffset OffsetMinutes(DateTimeOffset at, double minutes)
+    {
+        var offset = minutes * TimeSpan.TicksPerMinute;
+        var ticks = offset <= -at.UtcTicks ? 0 :
+            offset >= DateTimeOffset.MaxValue.UtcTicks - at.UtcTicks ? DateTimeOffset.MaxValue.UtcTicks :
+            at.UtcTicks + (long)offset;
+        return new DateTimeOffset(ticks, TimeSpan.Zero);
     }
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (e.Handled || _range is null || !_range.IsValid) return;
+        if (e.Handled || !IsEnabled || _range is null || !_range.IsValid) return;
         var point = e.GetPosition(this);
-        var fine = Math.Abs(point.Y - DetailRailY) <= 14;
+        var fine = !IsOverviewOnly && Math.Abs(point.Y - DetailRailY) <= 14;
         if (!fine && Math.Abs(point.Y - OverviewRailY) > 14) return;
         var startX = fine ? DetailX(_range.StartUtcInclusive) : OverviewX(_range.StartUtcInclusive);
         var endX = fine ? DetailX(_range.EndUtcExclusive) : OverviewX(_range.EndUtcExclusive);
@@ -418,7 +514,9 @@ public sealed class RangeTimeline : Grid
     {
         base.OnKeyDown(e);
         if (e.Handled) return;
-        if (e.Key is Key.Left or Key.Right)
+        // Arrow keys on a status button belong to native button navigation.
+        // Handle keys are consumed by their own PreviewKeyDown handler.
+        if (ReferenceEquals(e.OriginalSource, this) && e.Key is (Key.Left or Key.Right))
         { Nudge(_fine, _end, e.Key == Key.Right ? 1 : -1, (Keyboard.Modifiers & ModifierKeys.Shift) != 0); e.Handled = true; }
         if (e.Key == Key.Escape && _dragging)
         {
@@ -469,30 +567,42 @@ public sealed class RangeTimeline : Grid
                     Padding = new Thickness(0), Template = new ControlTemplate(typeof(Button)) { VisualTree = chrome }, Cursor = Cursors.Hand
                 };
                 button.Click += (_, _) =>
-                { if (button.DataContext is CoverageTimelineSegment current) SegmentSelected?.Invoke(this, new CoverageSegmentSelectedEventArgs(current)); };
+                {
+                    if (IsEnabled && !_dragging && _range?.IsValid == true && button.Visibility == Visibility.Visible &&
+                        button.DataContext is CoverageTimelineSegment current)
+                        SegmentSelected?.Invoke(this, new CoverageSegmentSelectedEventArgs(current));
+                };
                 _segments.Children.Add(button);
             }
-            var sameColor = button.DataContext is CoverageTimelineSegment old && old.Color == segment.Color;
+            var sameColor = button.DataContext is CoverageTimelineSegment old && old.State == segment.State;
             button.DataContext = segment;
-            if (!sameColor) button.Background = FrozenBrush(segment.Color);
+            if (!sameColor) button.Background = CoverageTimelinePalette.For(segment.State);
             button.ToolTip = $"{Local(segment.StartUtc)} — {Local(segment.EndUtc)}\n{segment.Summary}";
             AutomationProperties.SetName(button, $"{Local(segment.StartUtc)} — {Local(segment.EndUtc)} · {segment.Summary}");
         }
         KeyboardNavigation.SetTabNavigation(_segments, KeyboardNavigationMode.Once);
         KeyboardNavigation.SetDirectionalNavigation(_segments, KeyboardNavigationMode.Cycle);
+        _hasLoadingSegments = segments.Any(segment => segment.State == CoverageTimelineState.Loading);
         UpdateGeometry();
+        ReportLoading();
     }
+
+    /// <summary>True while loading segments are present and the segment strip is visible.</summary>
+    internal bool ShowsLoading => _hasLoadingSegments && _segments.IsVisible;
+
+    private void ReportLoading() => CoverageTimelinePalette.SetLoadingShown(this, ShowsLoading);
 
     private void Draw(DrawingContext drawing)
     {
         if (_range is null || ActualWidth < 60) return;
         var rail = new Pen(FrozenBrush("#E1DAE1"), 2);
         drawing.DrawLine(rail, new(Gutter, OverviewRailY), new(Gutter + RailWidth, OverviewRailY));
-        drawing.DrawLine(new Pen(FrozenBrush("#E7E1E7"), 1), new(Gutter, DetailRailY), new(Gutter + RailWidth, DetailRailY));
+        if (!IsOverviewOnly)
+            drawing.DrawLine(new Pen(FrozenBrush("#E7E1E7"), 1), new(Gutter, DetailRailY), new(Gutter + RailWidth, DetailRailY));
         if (!_range.IsValid || _detailDomain is null) return;
         var upperLeft = OverviewX(_dragging ? _originStart : _range.StartUtcInclusive);
         var upperRight = OverviewX(_dragging ? _originEnd : _range.EndUtcExclusive);
-        foreach (var connection in VisibleConnections)
+        foreach (var connection in IsOverviewOnly ? Array.Empty<TimelineConnection>() : VisibleConnections)
             drawing.DrawLine(new Pen(connection.IsPreview ? Accent : FrozenBrush("#C6A7C2"), connection.IsPreview ? 1.5 : 1),
                 connection.Overview, connection.Detail);
         drawing.DrawLine(new Pen(Accent, 3), new(upperLeft, OverviewRailY), new(upperRight, OverviewRailY));
@@ -503,6 +613,7 @@ public sealed class RangeTimeline : Grid
         }
         foreach (var (fraction, label) in OverviewMarkers)
             DrawText(drawing, label, Gutter + fraction * RailWidth, 0, centered: true);
+        if (IsOverviewOnly) return;
         DrawText(drawing, "起 " + Local(_dragging ? _originStart : _range.StartUtcInclusive), Gutter, CaptionY);
         DrawText(drawing, (_dragging ? _originFollowNow : _range.FollowNow) ? "止 现在" :
             "止 " + Local(_dragging ? _originEnd : _range.EndUtcExclusive), Gutter + RailWidth, CaptionY, alignRight: true);

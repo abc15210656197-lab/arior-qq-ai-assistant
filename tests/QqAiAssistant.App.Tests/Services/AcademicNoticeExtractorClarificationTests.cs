@@ -1,0 +1,325 @@
+using System.Text.Json;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed class AcademicNoticeExtractorClarificationTests
+{
+    private const string Original = "已报名 Welcome Party 的同学请提交参加表。";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExplicitResolutionRequiresSentPendingIdAndDoesNotUseANewQuestionSlot(bool community)
+    {
+        var notice = Notice("notice", "g1", community);
+        object[] questions = [new { resolve_question_id = "q1", reason = "原文已经明确限定对象，无需询问个人身份。", evidence = Original },
+            Ask("preference", "主题1", "你关注主题一吗？"), Ask("preference", "主题2", "你关注主题二吗？"),
+            Ask("preference", "主题3", "你关注主题三吗？")];
+        var extractor = new AcademicNoticeExtractor(new Client(Reply(questions)));
+        var memory = Registry("q1", "g1");
+
+        var result = community ? await extractor.ExtractCommunityAsync([notice], dynamicContextMemory: memory)
+            : await extractor.ExtractAsync([notice], dynamicContextMemory: memory);
+
+        Assert.Single(result["notice"]);
+        Assert.Equal(3, AcademicExtractionResult.Questions(result).Count);
+        var resolution = Assert.Single(AcademicExtractionResult.Resolutions(result));
+        Assert.Equal("q1", resolution.QuestionId);
+        Assert.Equal(notice.Source, resolution.Source);
+        Assert.Equal(Original, resolution.Quote);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("prose")]
+    [InlineData("other_id")]
+    [InlineData("other_group")]
+    [InlineData("answered")]
+    [InlineData("dismissed")]
+    [InlineData("resolved")]
+    public async Task MissingUnsentWrongGroupOrNonpendingRegistryCannotResolve(string? mode)
+    {
+        var memory = mode switch
+        {
+            null => null,
+            "prose" => "q1 已出现在普通背景中",
+            "other_id" => Registry("another", "g1"),
+            "other_group" => Registry("q1", "g2"),
+            _ => Registry("q1", "g1", mode)
+        };
+        var result = await new AcademicNoticeExtractor(new Client(Reply([
+            new { resolve_question_id = "q1", reason = "疑问已经解决。", evidence = Original }]))).
+            ExtractAsync([Notice("notice", "g1", false)], dynamicContextMemory: memory);
+
+        Assert.Single(result["notice"]);
+        Assert.Empty(AcademicExtractionResult.Resolutions(result));
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("[{\"resolve_question_id\":\"q1\",\"reason\":\"缺少证据\"}]")]
+    [InlineData("[{\"resolve_question_id\":\"q1\",\"reason\":\"\",\"evidence\":\"已报名 Welcome Party 的同学请提交参加表。\"}]")]
+    [InlineData("[{\"resolve_question_id\":\"q1\",\"reason\":\"已解决\",\"evidence\":\"不在原文中的内容\"}]")]
+    [InlineData("[{\"resolve_question_id\":\"q1\",\"reason\":12,\"evidence\":\"已报名 Welcome Party 的同学请提交参加表。\"}]")]
+    public async Task EmptyOrMalformedResolutionNeverInfersThatAPendingQuestionWasResolved(string questions)
+    {
+        var answer = Reply([]).Replace("\"questions\":[]", "\"questions\":" + questions, StringComparison.Ordinal);
+        var result = await new AcademicNoticeExtractor(new Client(answer)).ExtractAsync(
+            [Notice("notice", "g1", false)], dynamicContextMemory: Registry("q1", "g1"));
+        Assert.Single(result["notice"]);
+        Assert.Empty(AcademicExtractionResult.Resolutions(result));
+    }
+
+    [Fact]
+    public void RereadReplacesResolutionsOnlyForCoveredMessagesEvenWhenNewQuestionsAreEmpty()
+    {
+        var first = new AcademicExtractionResult { ["rechecked"] = [], ["untouched"] = [] };
+        first.ClarificationResolutions.Add(new("q1", "已解决", Notice("rechecked", "g1", false).Source, Original));
+        first.ClarificationResolutions.Add(new("q2", "已解决", Notice("untouched", "g1", false).Source, Original));
+        var second = new AcademicExtractionResult { ["rechecked"] = [] };
+        var replacement = new AcademicClarificationResolution("q3", "新核对已解决", Notice("rechecked", "g1", false).Source, Original);
+        second.ClarificationResolutions.Add(replacement);
+        var merged = AcademicExtractionResult.Merge(first, second);
+        Assert.Equal(new[] { "q2", "q3" }, AcademicExtractionResult.Resolutions(merged).Select(item => item.QuestionId));
+        Assert.Empty(AcademicExtractionResult.Questions(merged));
+        var emptyReread = AcademicExtractionResult.Merge(merged, new AcademicExtractionResult { ["rechecked"] = [] });
+        Assert.Equal("q2", Assert.Single(AcademicExtractionResult.Resolutions(emptyReread)).QuestionId);
+    }
+
+    private static string Registry(string id, string group, string status = "pending") => JsonSerializer.Serialize(new
+    {
+        question_registry = new { question_id = id, group_id = AcademicExtractionWire.BackgroundGroupId(group), status }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChoiceOptionsRemainUnselectedAlternativesAlongsideTheGroundedQuestion(bool community)
+    {
+        string[] choices = ["我已报名参加 Welcome Party。", "我尚未报名参加 Welcome Party。", "我还不能确认是否报名参加 Welcome Party。"];
+        var client = new Client(Reply([new { topic = "participation", subject = "Welcome Party", question = "你已报名吗？",
+            reason = "报名决定手续是否适用。", evidence = Original, options = choices }]));
+
+        var result = await Extract(client, Notice("notice", "g1", community));
+
+        Assert.Single(result["notice"]);
+        var proposal = Assert.Single(AcademicExtractionResult.Questions(result));
+        Assert.Equal(choices, proposal.Options);
+        Assert.Contains("不预选", client.Request!.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request.Question, StringComparison.Ordinal);
+        Assert.Contains("“名单尚未核实”保持未知，不推定已报名或未报名", client.Request.Question, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("true")]
+    [InlineData("[\"仅一项\"]")]
+    [InlineData("[\"相同\",\" 相同 \"]")]
+    [InlineData("[\"Ａ\",\"a\"]")]
+    [InlineData("[\"a\",\"b\",\"c\",\"d\",\"e\"]")]
+    [InlineData("[\"已报名\",12]")]
+    public async Task InvalidOptionalChoicesFallBackToFreeTextWithoutDroppingQuestionOrSchedule(string options)
+    {
+        var answer = Reply([new { topic = "participation", subject = "Welcome Party", question = "你已报名吗？",
+            reason = "报名决定手续是否适用。", evidence = Original, options = Array.Empty<string>() }])
+            .Replace("\"options\":[]", "\"options\":" + options, StringComparison.Ordinal);
+
+        var result = await Extract(new Client(answer), Notice("notice", "g1", false));
+
+        Assert.Single(result["notice"]);
+        Assert.Empty(Assert.Single(AcademicExtractionResult.Questions(result)).Options);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuestionsAreKeptWithValidItemsAndBoundToTheActualNotice(bool community)
+    {
+        var notice = Notice("notice", "g1", community) with { SenderName = "王老师",
+            Source = Notice("notice", "g1", community).Source with { PublisherKey = "publisher-key" } };
+        var questions = new[]
+        {
+            Ask("member_role", "王老师", "王老师是这门课的任课老师吗？"),
+            Ask("my_relation", "self", "你修读这门课程吗？"),
+            Ask("participation", "Ｗｅｌｃｏｍｅ　Ｐａｒｔｙ！", "你已报名 Welcome Party 吗？")
+        };
+        var client = new Client(Reply(questions));
+
+        var result = await Extract(client, notice);
+
+        Assert.Single(result["notice"]);
+        var proposals = AcademicExtractionResult.Questions(result);
+        Assert.Equal(3, proposals.Count);
+        Assert.Equal(new[] { "publisher-key", "self", "welcomeparty" }, proposals.Select(proposal => proposal.SubjectKey));
+        Assert.Equal("本人", proposals[1].SubjectLabel);
+        Assert.All(proposals, proposal => Assert.Empty(proposal.Options));
+        Assert.All(proposals, proposal =>
+        {
+            Assert.Equal(notice.Source, proposal.Source);
+            Assert.Equal(Original, proposal.Quote);
+        });
+        Assert.Contains("日期、时刻、地点、链接", client.Request!.Question, StringComparison.Ordinal);
+        Assert.Contains("已回答、已在问或已搁置的同一主题不再问", client.Request.Question, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BackgroundOnlyNoticeCanAskForPersonalContextWithoutInventingAnItem(bool community)
+    {
+        var client = new Client(Reply(new[] { Ask("participation", "Welcome Party", "你已报名 Welcome Party 吗？") }, false));
+
+        var result = await Extract(client, Notice("notice", "g1", community));
+
+        Assert.Empty(result["notice"]);
+        Assert.Single(AcademicExtractionResult.Questions(result));
+    }
+
+    public static IEnumerable<object[]> MalformedQuestionValues()
+    {
+        yield return ["false"];
+        yield return ["{}"];
+        yield return ["[null,17,\"问题\"]"];
+        yield return [JsonSerializer.Serialize(new[] { Ask("date", "Welcome Party", "活动什么时候开始？") })];
+        yield return [JsonSerializer.Serialize(new[] { Ask("member_role", "另一个人", "这是老师吗？") })];
+        yield return [JsonSerializer.Serialize(new[] { Ask("my_relation", "别人", "你修读这门课吗？") })];
+        yield return [JsonSerializer.Serialize(new[] { Ask("participation", "Welcome Party", new string('问', 201)) })];
+        yield return [JsonSerializer.Serialize(new[] { new { topic = "participation", subject = "Welcome Party", question = "你已报名吗？",
+            reason = "会影响本人的义务", evidence = "上下文才有的证据" } })];
+        yield return [JsonSerializer.Serialize(new[] { new { topic = "participation", subject = "Welcome Party", question = "你已报名吗？",
+            reason = "会影响本人的义务", evidence = Original, unexpected = "忽略这个字段" } })];
+        yield return [JsonSerializer.Serialize(new[] { new { topic = "participation", subject = "Welcome Party", question = 17,
+            reason = "会影响本人的义务", evidence = Original } })];
+    }
+
+    [Theory]
+    [MemberData(nameof(MalformedQuestionValues))]
+    public async Task MalformedQuestionsNeverDiscardAValidSchedule(string malformed)
+    {
+        foreach (var community in new[] { false, true })
+        {
+            var answer = Reply(Array.Empty<object>()).Replace("\"questions\":[]", "\"questions\":" + malformed, StringComparison.Ordinal);
+            var notice = Notice("notice", "g1", community) with
+            {
+                Context = [Notice("context", "g1", community) with { Text = "上下文才有的证据" }]
+            };
+
+            var result = await Extract(new Client(answer), notice);
+
+            Assert.Single(result["notice"]);
+            Assert.Empty(AcademicExtractionResult.Questions(result));
+        }
+    }
+
+    [Fact]
+    public async Task InvalidQuestionDoesNotHideAnotherValidQuestionInTheSameRow()
+    {
+        var questions = new[] { Ask("unknown", "Welcome Party", "这是什么？"), Ask("participation", "Welcome Party", "你已报名吗？") };
+
+        var result = await Extract(new Client(Reply(questions)), Notice("notice", "g1", false));
+
+        Assert.Single(result["notice"]);
+        Assert.Equal("participation", Assert.Single(AcademicExtractionResult.Questions(result)).Topic);
+    }
+
+    [Fact]
+    public async Task SenderFallbackUsesExactlyTheNameProvidedToTheModel()
+    {
+        var notice = Notice("notice", "g1", false) with { SenderName = "  王\u0007老师  " };
+        var result = await Extract(new Client(Reply(new[] { Ask("member_role", "王老师", "王老师是这门课的任课老师吗？") })), notice);
+
+        var proposal = Assert.Single(AcademicExtractionResult.Questions(result));
+        Assert.Equal("王老师", proposal.SubjectKey);
+        Assert.Equal("王老师", proposal.SubjectLabel);
+    }
+
+    [Fact]
+    public async Task SameNamesInDifferentCommunityGroupsAreNotDeduplicated()
+    {
+        var questions = new[] { Ask("participation", "Welcome Party", "你已报名吗？") };
+        var firstRow = Reply(questions, false)[1..^1];
+        var answer = "[" + firstRow + "," + firstRow.Replace("\"m1\"", "\"m2\"", StringComparison.Ordinal) + "]";
+
+        var result = await new AcademicNoticeExtractor(new Client(answer)).ExtractCommunityAsync(
+            [Notice("first", "g1", true), Notice("second", "g2", true)]);
+
+        Assert.Equal(new[] { "g1", "g2" }, AcademicExtractionResult.Questions(result).Select(proposal => proposal.Source.GroupId));
+    }
+
+    [Fact]
+    public async Task OnlyThreeQuestionsAreAcceptedPerNotice()
+    {
+        var questions = Enumerable.Range(1, 4).Select(index => Ask("preference", "主题" + index, "你关注这个主题吗？")).ToArray();
+        var result = await Extract(new Client(Reply(questions)), Notice("notice", "g1", false));
+        Assert.Equal(3, AcademicExtractionResult.Questions(result).Count);
+    }
+
+    [Fact]
+    public void ReReadingAMessageReplacesItsQuestionsEvenWhenTheAnswerNowNeedsNoQuestions()
+    {
+        var first = new AcademicExtractionResult { ["rechecked"] = [], ["untouched"] = [] };
+        first.Clarifications.Add(Proposal("rechecked", "g1"));
+        first.Clarifications.Add(Proposal("untouched", "g2"));
+        var newItem = new AcademicCandidate("参加表", AcademicItemKind.Task, Original);
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> second =
+            new Dictionary<string, IReadOnlyList<AcademicCandidate>> { ["rechecked"] = new[] { newItem } };
+
+        var merged = AcademicExtractionResult.Merge(first, second);
+
+        Assert.Same(newItem, Assert.Single(merged["rechecked"]));
+        Assert.Equal("untouched", Assert.Single(AcademicExtractionResult.Questions(merged)).Source.MessageId);
+        Assert.Empty(AcademicExtractionResult.Questions(second));
+        Assert.Equal(2, first.Clarifications.Count);
+    }
+
+    [Fact]
+    public void ReReadingRetainsOnlyTheReplacementQuestionForTheCoveredMessage()
+    {
+        var first = new AcademicExtractionResult { ["notice"] = [] };
+        first.Clarifications.Add(Proposal("notice", "g1"));
+        var second = new AcademicExtractionResult { ["notice"] = [] };
+        var replacement = Proposal("notice", "g1") with { Question = "你想参加下次活动吗？" };
+        second.Clarifications.Add(replacement);
+
+        var merged = AcademicExtractionResult.Merge(first, second);
+
+        Assert.Equal(replacement, Assert.Single(AcademicExtractionResult.Questions(merged)));
+    }
+
+    private static AcademicClarificationProposal Proposal(string messageId, string groupId) =>
+        new("participation", "welcomeparty", "Welcome Party", "你已报名吗？", "报名决定是否适用后续手续。",
+            Notice(messageId, groupId, false).Source, Original);
+
+    private static AcademicNotice Notice(string messageId, string groupId, bool community) =>
+        new(new(messageId, groupId, "同名群", new DateTimeOffset(2026, 11, 12, 0, 0, 0, TimeSpan.Zero),
+            IsCommunity: community), Original, "王老师");
+
+    private static object Ask(string topic, string subject, string question) =>
+        new { topic, subject, question, reason = "报名或身份决定这些手续是否适用于本人。", evidence = Original };
+
+    private static string Reply(object[] questions, bool hasItems = true) => JsonSerializer.Serialize(new[]
+    {
+        new { source = "m1", disposition = hasItems ? "actionable" : "background", items = hasItems
+            ? new[] { new { title = "参加表", kind = "task", evidence = Original, change = "create" } }
+            : [], questions }
+    });
+
+    private static Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(Client client, AcademicNotice notice) =>
+        notice.Source.IsCommunity ? new AcademicNoticeExtractor(client).ExtractCommunityAsync([notice])
+            : new AcademicNoticeExtractor(client).ExtractAsync([notice]);
+
+    private sealed class Client(string answer) : ILocalAiClient
+    {
+        public AiRequest? Request { get; private set; }
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Request = request;
+            return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop"));
+        }
+    }
+}

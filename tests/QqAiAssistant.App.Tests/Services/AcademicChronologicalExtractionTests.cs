@@ -1,0 +1,123 @@
+using System.Text.Json;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed class AcademicChronologicalExtractionTests
+{
+    private static readonly DateTimeOffset Sent = new(2026, 11, 14, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task AnUnquotedAnswerCanCiteItsQuestionFromTheChronologicalTranscript()
+    {
+        const string questionText = "信物考试什么时候出分？";
+        var question = Notice("old", questionText, Sent.AddDays(-2));
+        var answer = Notice("new", "没有，下周出", Sent);
+        var client = new Stub("""
+            [{"source":"m2","disposition":"actionable","items":[{"title":"下周出","kind":"event","change":"create",
+            "display_title":"信物考试成绩公布","summary":"预计下周公布，具体日期未说明。","evidence":"没有，下周出",
+            "display_title_sources":[{"source":"m1","quote":"信物考试什么时候出分？"},{"source":"m2","quote":"没有，下周出"}]}]}]
+            """);
+        var bindings = new Dictionary<string, IReadOnlyList<AcademicNotice>>();
+        var results = await Extract(client, [answer], [question], (id, evidence) => bindings.Add(id, evidence));
+        var item = Assert.Single(results[answer.Source.MessageId]);
+        Assert.Equal("信物考试成绩公布", item.DisplayTitle);
+        Assert.Contains("下周", item.Details);
+        Assert.Null(item.Date);
+        Assert.Null(item.Time);
+        Assert.Equal(question.Source, Assert.Single(bindings[answer.Source.MessageId]).Source);
+        using var json = JsonDocument.Parse(AcademicExtractionWire.BuildUserContent(client.Request!, new()));
+        var rows = json.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "transcript", "notice" }, rows.Select(row => row.GetProperty("kind").GetString()));
+        Assert.Equal(questionText, rows[0].GetProperty("text").GetString());
+        Assert.Empty(rows[1].GetProperty("reply_to").EnumerateArray());
+        Assert.True(CodexCliAiClient.Prepare(client.Request!).InputBytes < LocalAiRequestSizer.MaximumInputUtf8Bytes);
+    }
+
+    [Fact]
+    public async Task ModelCanRequestAnEarlierSearchForAnUnresolvedMessageWithoutAnItem()
+    {
+        var anchor = Notice("new", "没有，下周出。", Sent);
+        var previous = Notice("previous", "线代考试成绩什么时候出？", Sent.AddDays(-4));
+        var first = new Stub("""[{"source":"m1","disposition":"background","lookup_terms":["线代考试成绩"],"items":[]}]""");
+        var second = new Stub("""
+            [{"source":"m2","disposition":"actionable","items":[{"title":"下周出","kind":"event","change":"create",
+            "display_title":"线代考试成绩公布","summary":"预计下周公布，具体日期未说明。","evidence":"没有，下周出。",
+            "display_title_sources":[{"source":"m1","quote":"线代考试成绩什么时候出？"},{"source":"m2","quote":"没有，下周出。"}]}]}]
+            """);
+        var calls = 0;
+        var result = await AcademicContextExpansion.RunAsync([anchor],
+            part => ++calls == 1 ? Extract(first, part, []) : Extract(second, part, [previous]),
+            (notice, request, _) =>
+            {
+                Assert.Equal("线代考试成绩", Assert.Single(request.QueryTerms));
+                return Task.FromResult<AcademicNotice?>(notice with { Context = [previous] });
+            }, default, modelChoosesLookup: true);
+        Assert.Equal("线代考试成绩公布", Assert.Single(result[anchor.Source.MessageId]).DisplayTitle);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task TranscriptRowsCannotCreateNewCalendarItems()
+    {
+        var client = new Stub("""[{"source":"m1","items":[]}]""");
+        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => Extract(client,
+            [Notice("new", "收到", Sent)], [Notice("old", "旧通知", Sent.AddDays(-1))]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecheckingAnOldItemRequiresAnExplicitBackgroundDecisionWithVerbatimEvidence(bool community)
+    {
+        const string original = "我今天在另一所学校上课，教室还没通知。";
+        var notice = Notice("old", original, Sent);
+        if (!community) notice = notice with { Source = notice.Source with { IsCommunity = false } };
+        const string background = "这只是发言者的个人安排。";
+        var valid = await Recheck("background", original, background, true);
+        Assert.Equal(original, AcademicExtractionResult.BackgroundEvidence(valid, "old"));
+        var missing = await Recheck("background", null, background, true);
+        Assert.Null(AcademicExtractionResult.BackgroundEvidence(missing, "old"));
+        var altered = await Recheck("background", "教室已经通知", background, true);
+        Assert.Null(AcademicExtractionResult.BackgroundEvidence(altered, "old"));
+        var ordinary = await Recheck("background", original, background, false);
+        Assert.Null(AcademicExtractionResult.BackgroundEvidence(ordinary, "old"));
+        Assert.Equal(original, AcademicExtractionResult.BackgroundEvidence(AcademicExtractionResult.Merge(missing, valid), "old"));
+        Assert.Null(AcademicExtractionResult.BackgroundEvidence(AcademicExtractionResult.Merge(valid, missing), "old"));
+
+        Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Recheck(
+            string disposition, string? quote, string reason, bool recheckExisting)
+        {
+            var client = new Stub(JsonSerializer.Serialize(new[]
+            {
+                new { source = "m1", disposition, decision_reason = reason, exclude_evidence = quote, items = Array.Empty<object>() }
+            }));
+            var extractor = new AcademicNoticeExtractor(client);
+            return community ? extractor.ExtractCommunityAsync([notice], recheckExisting: recheckExisting) :
+                extractor.ExtractAsync([notice], recheckExisting: recheckExisting);
+        }
+    }
+
+    private static Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(Stub client,
+        IReadOnlyList<AcademicNotice> anchors, IReadOnlyList<AcademicNotice> transcript,
+        Action<string, IReadOnlyList<AcademicNotice>>? bind = null) =>
+        new AcademicNoticeExtractor(client).ExtractCommunityChronologicalAsync(anchors, transcript, default,
+            null, null, LocalAiDefaults.PreferredModelId, LocalAiDefaults.ReasoningEffort, bind ?? ((_, _) => { }));
+
+    private static AcademicNotice Notice(string id, string text, DateTimeOffset at) =>
+        new(new(id, "group", "合成信物群", at, IsCommunity: true), text, "合成发布人");
+
+    private sealed class Stub(string answer) : ILocalAiClient
+    {
+        internal AiRequest? Request { get; private set; }
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Request = request;
+            _ = CodexCliAiClient.Prepare(request);
+            return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop"));
+        }
+    }
+}

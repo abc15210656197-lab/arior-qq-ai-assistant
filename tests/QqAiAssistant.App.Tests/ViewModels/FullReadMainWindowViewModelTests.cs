@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.Tests.Services;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Authorization;
@@ -14,12 +16,66 @@ public sealed partial class FullReadMainWindowViewModelTests
 {
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefaultTerraUsesDirectCliForTextAndKeepsTheHarnessForMedia(bool includeImages)
+    {
+        using var test = new Fixture(harness: true);
+        const string directAnswer = "第一项是先阅读实验要求。第二项是在课程平台提交报告，并把计算过程整理在附件中。";
+        var direct = new FakeClient { CompletionHandler = (request, _) => Task.FromResult(CompletionFor(request, directAnswer)) };
+        var directPreviews = new List<string>();
+        test.ViewModel.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(test.ViewModel.AiStreamingText) && test.ViewModel.AiStreamingText.Length > 0)
+                directPreviews.Add(test.ViewModel.AiStreamingText);
+        };
+        test.ViewModel.ConfigureDirectCodexClient(direct,
+            new FullReadAiService(direct, new FullReadPlanner(test.Session.ScopeManager, test.Store)));
+        const string workspaceMemory = "称呼：测试用户\n回答风格：按时间排序。";
+        var memoryReads = 0;
+        test.ViewModel.ConfigureWorkspaceMemory(() =>
+        {
+            Interlocked.Increment(ref memoryReads);
+            return workspaceMemory;
+        });
+        await test.ViewModel.InitializeDefaultCodexAsync();
+        test.ViewModel.Groups[0].IsSelected = true;
+        test.ViewModel.Groups[0].IsMediaAssociated = includeImages;
+        test.ViewModel.AiQuestion = "课程的具体要求是什么？";
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var requests = includeImages ? test.Client.Requests : direct.Requests;
+        var request = Assert.Single(requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(requests, item => item.IsEvidenceReview);
+        Assert.Equal(2, requests.Count);
+        Assert.Equal("gpt-6.1-terra", request.ModelId);
+        Assert.Equal("medium", request.ReasoningEffort);
+        Assert.Equal(workspaceMemory, request.WorkspaceMemory);
+        Assert.Equal(1, memoryReads);
+        Assert.Contains(request.Evidence, item => item.Text.Contains("合成教室", StringComparison.Ordinal));
+        Assert.Equal(includeImages ? 1 : 0, test.Harness!.Questions.Count);
+        Assert.Equal(includeImages ? 1 : 0, test.Client.ModelCalls);
+        Assert.Equal(includeImages ? 2 : 0, test.Client.CompletionCalls);
+        Assert.Equal(includeImages ? 0 : 2, direct.CompletionCalls);
+        Assert.Equal(includeImages, test.RuntimeCalls > 0);
+        var turn = Assert.Single(test.ViewModel.ChatTurns);
+        if (!includeImages && System.Windows.SystemParameters.ClientAreaAnimation)
+        {
+            Assert.Contains(directAnswer, turn.Answer, StringComparison.Ordinal);
+            Assert.True(directPreviews.Count >= 2);
+            Assert.All(directPreviews, prefix => Assert.StartsWith(prefix, turn.Answer, StringComparison.Ordinal));
+            Assert.Equal(turn.Answer, directPreviews[^1]);
+        }
+    }
+
     [Fact]
     public async Task Budget_failure_keeps_reported_cost_and_unknown_inflight_usage_in_interrupted_history()
     {
         using var test = new Fixture(Enumerable.Range(0, 3)
             .Select(index => Message($"budget-{index}", new string('a', 3000), Start.AddSeconds(index))).ToArray(),
-            inputByteBudget: 22_000);
+            inputByteBudget: 30_000);
         await PrepareAsync(test);
         var history = new BudgetHistoryStore();
         test.ViewModel.ConfigureChatHistory(history);
@@ -70,15 +126,17 @@ public sealed partial class FullReadMainWindowViewModelTests
 
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
-        var originals = test.Client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.Original)
+        var originals = test.Client.Requests.Where(FullReadReviewTestReply.IsExtraction)
             .SelectMany(request => request.Evidence).ToArray();
+        Assert.Equal(test.Client.Requests.Count(FullReadReviewTestReply.IsExtraction),
+            test.Client.Requests.Count(request => request.IsEvidenceReview));
         Assert.Equal(expected.Length, originals.Length);
         Assert.Equal(expected.Select(message => message.MessageId).Order(StringComparer.Ordinal),
             originals.Select(evidence => evidence.MessageId).Order(StringComparer.Ordinal));
         Assert.All(expected, message => Assert.Contains(originals, evidence => evidence.Text == message.VisibleText));
         Assert.DoesNotContain(originals, evidence => evidence.Text.Contains("不得上传", StringComparison.Ordinal));
         Assert.All(test.Client.Requests, request => Assert.Equal(LocalAiDefaults.PreferredModelId, request.ModelId));
-        Assert.Equal("低", test.ViewModel.AiEffortLabel);
+        Assert.Equal("中", test.ViewModel.AiEffortLabel);
         Assert.Equal("全量阅读 · 不抽样", test.ViewModel.AiReadModeLabel);
         Assert.Same(authorized.Scope, test.Store.LastFullScope);
         Assert.Equal(1, test.Store.FullReads);
@@ -92,15 +150,36 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task FailedHistoryPreflightUsesAuthorizedArchiveAndMakesOnlyOneModelRequestWithoutWaiting()
+    public async Task FailedHistoryPreflightMakesNoModelRequestUntilExplicitArchiveChoice()
     {
         using var test = new Fixture();
         await PrepareAsync(test);
+        test.ViewModel.AiQuestion = "线性代数考试什么时候";
         test.Session.Readiness = new(false, [new("10001", HistoryFailureCode.SourceUnavailable)]);
         var generation = test.Session.ScopeManager.GetCurrent()!.Generation;
-        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand).WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Single(test.ViewModel.ChatTurns);
-        Assert.Equal(1, test.Client.CompletionCalls);
+        var decisionShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stages = new List<string>();
+        test.ViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(test.ViewModel.CanContinueWithArchived) && test.ViewModel.CanContinueWithArchived)
+                decisionShown.TrySetResult();
+            if (args.PropertyName == nameof(test.ViewModel.AiStageLabel)) stages.Add(test.ViewModel.AiStageLabel);
+        };
+        var pending = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        await decisionShown.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(pending.IsCompleted);
+        Assert.Empty(test.Client.Requests);
+        Assert.Equal(0, test.Client.CompletionCalls);
+        test.ViewModel.ContinueWithArchivedCommand.Execute(null);
+        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        var turn = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Contains("使用已有归档 · 准备回答", stages);
+        Assert.Contains(stages, label => label.StartsWith("等待模型响应", StringComparison.Ordinal));
+        Assert.False(turn.HasSourceWarning);
+        Assert.Contains("基于已有归档", turn.CompletionSummary);
+        Assert.Equal(2, test.Client.CompletionCalls);
+        Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(1, test.Session.ReadinessCalls);
         Assert.Equal(generation, test.Session.ScopeManager.GetCurrent()!.Generation);
         Assert.True(test.ViewModel.QuestionUsedArchivedOnly); Assert.False(test.ViewModel.CanContinueWithArchived);
@@ -139,13 +218,14 @@ public sealed partial class FullReadMainWindowViewModelTests
         using var test = new Fixture([Message("weather", "合成群讨论天气，没有问题中的字词", Start.AddHours(1))]);
         await PrepareAsync(test);
         test.ViewModel.AiQuestion = "押金退款";
-        test.Client.CompletionHandler = (_, _) => Task.FromResult(
-            new AiCompletion("【本段无相关发现】", AiCompletionStatus.Completed, "stop"));
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(CompletionFor(request, text: null));
 
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
-        Assert.Equal("合成群讨论天气，没有问题中的字词", Assert.Single(Assert.Single(test.Client.Requests).Evidence).Text);
-        Assert.Equal(1, test.Client.CompletionCalls);
+        Assert.Equal("合成群讨论天气，没有问题中的字词",
+            Assert.Single(Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction).Evidence).Text);
+        Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(2, test.Client.CompletionCalls);
         Assert.Equal(0, test.Store.BoundedReads);
         Assert.Contains("已通读", test.ViewModel.AiAnswer, StringComparison.Ordinal);
         Assert.Contains("不代表", test.ViewModel.AiAnswer, StringComparison.Ordinal);
@@ -182,11 +262,8 @@ public sealed partial class FullReadMainWindowViewModelTests
 
     [Theory]
     [InlineData("revoke")]
-    [InlineData("group")]
-    [InlineData("time")]
-    [InlineData("model")]
     [InlineData("cancel")]
-    public async Task MutatingTheActiveRequestCancelsAndRejectsAnUncooperativeLateProvider(string mutation)
+    public async Task StoppingTheActiveRequestCancelsAndRejectsAnUncooperativeLateProvider(string mutation)
     {
         using var test = new Fixture();
         await PrepareAsync(test);
@@ -215,10 +292,50 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Theory]
+    [InlineData("group")]
+    [InlineData("time")]
+    [InlineData("model")]
+    public async Task EditingTheNextRequestKeepsTheCurrentAnswerAndItsCapturedScope(string mutation)
+    {
+        using var test = new Fixture();
+        var history = new HarnessHistory(0);
+        test.ViewModel.ConfigureChatHistory(history);
+        await test.ViewModel.HistoryRefreshTask;
+        await PrepareAsync(test);
+
+        var originalScope = test.Session.ScopeManager.GetCurrent()!.Scope;
+        var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Client.CompletionHandler = (request, _) => requested.TrySetResult(request)
+            ? response.Task : Task.FromResult(CompletionFor(request));
+        var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var captured = await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Mutate(test.ViewModel, mutation);
+        var tokenWasCancelled = test.Client.LastCompletionToken.IsCancellationRequested;
+        var operationWasBusy = test.ViewModel.IsAiBusy;
+        var scopeDuringAnswer = test.Session.ScopeManager.GetCurrent()?.Scope;
+        response.SetResult(CompletionFor(captured));
+        await operation;
+        await test.ViewModel.ChatHistorySaveTask;
+
+        Assert.False(tokenWasCancelled);
+        Assert.True(operationWasBusy);
+        Assert.Same(originalScope, scopeDuringAnswer);
+        Assert.Same(originalScope, test.Store.LastFullScope);
+        Assert.All(test.Client.Requests, request => Assert.Equal(captured.ModelId, request.ModelId));
+        Assert.Contains("合成范围内发现", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+        Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Equal(ChatHistoryTurnStatus.Completed, history.LastSaved!.Status);
+        Assert.True(originalScope.HasSameCoverage(history.LastSaved.Scope!.ToQueryScope()));
+        Assert.False(test.ViewModel.IsAiBusy);
+        AssertNoQqOperations(test);
+    }
+
+    [Theory]
     [InlineData("failure")]
     [InlineData("truncated")]
     [InlineData("refused")]
-    [InlineData("invented-reference")]
     public async Task FailedOrIncompleteFullReadingNeverCreatesAnApparentlyCompleteAnswerOrTurn(string failure)
     {
         using var test = new Fixture();
@@ -227,8 +344,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         {
             "failure" => Task.FromException<AiCompletion>(new InvalidOperationException("Unsafe synthetic provider detail.")),
             "truncated" => Task.FromResult(new AiCompletion("部分结果不得展示", AiCompletionStatus.Incomplete, "length")),
-            "refused" => Task.FromResult(new AiCompletion("拒绝内容不得展示", AiCompletionStatus.Refused, "refusal")),
-            _ => Task.FromResult(new AiCompletion("伪造引用 [message_id:not-a-source]", AiCompletionStatus.Completed, "stop"))
+            _ => Task.FromResult(new AiCompletion("拒绝内容不得展示", AiCompletionStatus.Refused, "refusal"))
         };
 
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
@@ -237,7 +353,8 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Empty(test.ViewModel.AiCitations);
         Assert.Empty(test.ViewModel.ChatTurns);
         Assert.Contains("全量阅读未完成", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
-        Assert.Contains("不展示部分结果", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+        Assert.Equal(test.ViewModel.AiRuntimeStatus, test.ViewModel.AiEvidenceNotice);
+        Assert.Equal(test.ViewModel.AiRuntimeStatus, test.ViewModel.WorkspaceNoticeMessage);
         Assert.DoesNotContain("Unsafe synthetic", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
         Assert.DoesNotContain("已完成所选归档", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
         Assert.Empty(test.ViewModel.AiQuestion);
@@ -249,41 +366,95 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task ManyBatchesShowReadableProgressThenExactlyNOfNWithoutIntermediateCompletedTurns()
+    public async Task InventedReferenceRejectsTheWholeFindingsBatchWithoutShowingAPartialAnswer()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(JsonSerializer.Serialize(new
+        {
+            findings = new[]
+            {
+                new { text = "范围内真实发现也不能提前显示", sources = new[] {
+                    new { message_id = request.Evidence[0].MessageId, quote = request.Evidence[0].Text } } },
+                new { text = "无效来源的结论", sources = new[] {
+                    new { message_id = "not-a-source", quote = request.Evidence[0].Text } } }
+            },
+            sections = Array.Empty<object>()
+        }), AiCompletionStatus.Completed, "stop"));
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Empty(test.ViewModel.AiAnswer);
+        Assert.Empty(test.ViewModel.AiCitations);
+        Assert.Contains("未知 source", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+        Assert.Equal(test.ViewModel.AiEvidenceNotice, test.ViewModel.WorkspaceNoticeMessage);
+        Assert.Empty(test.ViewModel.ChatTurns);
+        Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.DoesNotContain(test.Client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(1, test.Client.CompletionCalls);
+        AssertNoQqOperations(test);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManyBatchesCountProcessedMessagesAndOnlyReviewWhenChecked(bool review)
     {
         var messages = Enumerable.Range(0, 8).Select(index => Message($"progress-{index}",
             new string((char)('a' + index), 2_000), Start.AddMinutes(index))).ToArray();
-        using var test = new Fixture(messages, inputByteBudget: 24_000);
+        using var test = new Fixture(messages, inputByteBudget: 32_000);
+        test.ViewModel.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), save: null);
+        Assert.False(test.ViewModel.EvidenceReviewEnabled);
+        test.ViewModel.EvidenceReviewEnabled = review;
         await PrepareAsync(test);
-        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var details = new List<string>();
+        var stages = new List<string>();
+        test.ViewModel.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(test.ViewModel.AiLoadingDetail)) details.Add(test.ViewModel.AiLoadingDetail);
+            if (change.PropertyName == nameof(test.ViewModel.AiStageLabel)) stages.Add(test.ViewModel.AiStageLabel);
+        };
+        var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResponse = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
         test.Client.CompletionHandler = (request, _) =>
         {
             Assert.Empty(test.ViewModel.AiAnswer);
             Assert.Empty(test.ViewModel.ChatTurns);
-            if (test.Client.CompletionCalls == 2)
+            if (FullReadReviewTestReply.IsExtraction(request) &&
+                test.Client.Requests.Count(FullReadReviewTestReply.IsExtraction) == 2)
             {
-                requested.TrySetResult();
+                requested.TrySetResult(request);
                 return secondResponse.Task;
             }
             return Task.FromResult(CompletionFor(request));
         };
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-        await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var secondRequest = await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.True(test.ViewModel.IsAiBusy);
         Assert.Contains("全量阅读进度", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
         Assert.Contains("/ 8 条", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
         Assert.DoesNotContain("已处理 0 / 8", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+        Assert.Contains("已处理 ", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
+        Assert.Contains("/8 条归档消息", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
+        Assert.DoesNotContain("已处理 0/8", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
         Assert.Contains("等待模型响应：本段 2/", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
         Assert.Empty(test.ViewModel.ChatTurns);
-        secondResponse.SetResult(CompletionFor(test.Client.Requests.Last()));
+        secondResponse.SetResult(CompletionFor(secondRequest));
         await operation;
 
         Assert.Contains("8/8", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
         Assert.Contains("已完成所选归档 8 / 8", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
         Assert.True(test.Client.Requests.Count > 2);
         Assert.Contains(test.Client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
+        Assert.Equal(review ? test.Client.Requests.Count(FullReadReviewTestReply.IsExtraction) : 0,
+            test.Client.Requests.Count(request => request.IsEvidenceReview));
+        Assert.Contains(details, detail => detail.Contains("已处理 0/8", StringComparison.Ordinal));
+        Assert.Contains(details, detail => detail.Contains("已处理 8/8", StringComparison.Ordinal));
+        Assert.DoesNotContain(details, detail => detail.Contains("已复核", StringComparison.Ordinal));
+        Assert.Equal(review, stages.Any(stage => stage.Contains("复核", StringComparison.Ordinal)));
+        Assert.Equal(review, test.ViewModel.AiEvidenceNotice.Contains("文字复核", StringComparison.Ordinal));
+        if (!review) Assert.DoesNotContain("复核", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
         Assert.Single(test.ViewModel.ChatTurns);
         Assert.False(test.ViewModel.IsAiBusy);
         AssertNoQqOperations(test);
@@ -325,7 +496,12 @@ public sealed partial class FullReadMainWindowViewModelTests
         test.ViewModel.SelectedAiReasoningOption = test.ViewModel.AiReasoningOptions.Single(item => item.Value == "high");
         var started = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
-        test.Client.StreamingHandler = (request, _, _) => { started.TrySetResult(request); return release.Task; };
+        test.Client.StreamingHandler = (request, _, _) =>
+        {
+            if (!FullReadReviewTestReply.IsExtraction(request)) return Task.FromResult(CompletionFor(request));
+            started.TrySetResult(request);
+            return release.Task;
+        };
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         var captured = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("high", captured.ReasoningEffort);
@@ -335,6 +511,9 @@ public sealed partial class FullReadMainWindowViewModelTests
         release.SetResult(CompletionFor(captured));
         await operation;
         Assert.True(test.ViewModel.CanChangeAiReasoning);
+        Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Equal(2, test.Client.CompletionCalls);
+        Assert.All(test.Client.Requests, request => Assert.Equal("high", request.ReasoningEffort));
         AssertNoQqOperations(test);
     }
 
@@ -350,28 +529,50 @@ public sealed partial class FullReadMainWindowViewModelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StreamingDraftAppearsBeforeCompletionAndIsClearedOnCancelOrSuccess(bool cancel)
+    public async Task StreamingJsonShowsProgressWithoutExposingUnvalidatedContentOnCancelOrSuccess(bool cancel)
     {
         using var test = new Fixture();
         await PrepareAsync(test);
         var started = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progressDisplayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previews = new List<string>();
+        void ObserveProgress(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.AiStreamingText))
+                previews.Add(test.ViewModel.AiStreamingText);
+            if (args.PropertyName == nameof(MainWindowViewModel.AiStageLabel) &&
+                test.ViewModel.AiStageLabel.Contains("正在生成 · 已接收", StringComparison.Ordinal))
+                progressDisplayed.TrySetResult();
+        }
+
         IProgress<AiStreamingProgress>? lateProgress = null;
         test.Client.StreamingHandler = (request, progress, _) =>
         {
+            if (!FullReadReviewTestReply.IsExtraction(request)) return Task.FromResult(CompletionFor(request));
             lateProgress = progress;
-            var draft = "## 通知\n生成中的内容[message_id:" + request.Evidence[0].MessageId + "]";
+            var draft = CompletionFor(request, "未复核的生成内容").Answer;
             progress?.Report(new(draft.Length, draft));
             started.TrySetResult(request);
             return release.Task;
         };
+        test.ViewModel.PropertyChanged += ObserveProgress;
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-        var captured = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Contains("生成中的内容", test.ViewModel.AiStreamingText);
-        Assert.DoesNotContain("message_id", test.ViewModel.AiStreamingText);
+        AiRequest captured;
+        try
+        {
+            captured = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await progressDisplayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { test.ViewModel.PropertyChanged -= ObserveProgress; }
+        Assert.True(test.ViewModel.IsAiBusy);
+        Assert.Empty(test.ViewModel.AiStreamingText);
+        Assert.All(previews, preview => Assert.Empty(preview));
         Assert.Empty(test.ViewModel.AiAnswer);
         Assert.Empty(test.ViewModel.ChatTurns);
-        Assert.Contains("正在生成", test.ViewModel.AiStageLabel);
+        Assert.Contains("正在生成 · 已接收", test.ViewModel.AiStageLabel);
+        Assert.Contains("字符", test.ViewModel.AiRuntimeStatus);
+        Assert.DoesNotContain("未复核的生成内容", test.ViewModel.AiRuntimeStatus);
         if (cancel)
         {
             test.ViewModel.CancelAiCommand.Execute(null);
@@ -380,8 +581,18 @@ public sealed partial class FullReadMainWindowViewModelTests
         release.SetResult(CompletionFor(captured));
         await operation;
         Assert.Empty(test.ViewModel.AiStreamingText);
-        if (cancel) Assert.Empty(test.ViewModel.ChatTurns);
-        else Assert.Single(test.ViewModel.ChatTurns);
+        if (cancel)
+        {
+            Assert.Empty(test.ViewModel.ChatTurns);
+            Assert.Equal(1, test.Client.CompletionCalls);
+            Assert.DoesNotContain(test.Client.Requests, request => request.IsEvidenceReview);
+        }
+        else
+        {
+            Assert.Single(test.ViewModel.ChatTurns);
+            Assert.Equal(2, test.Client.CompletionCalls);
+            Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
+        }
         lateProgress!.Report(new(10, "迟到内容不得显示"));
         Assert.Empty(test.ViewModel.AiStreamingText);
         AssertNoQqOperations(test);
@@ -438,12 +649,32 @@ public sealed partial class FullReadMainWindowViewModelTests
         finally { model.CancelAiCommand.CanExecuteChanged -= observer; }
     }
 
-    private static AiCompletion CompletionFor(AiRequest request)
+    private static AiCompletion CompletionFor(AiRequest request, string? text = "合成范围内发现")
     {
-        var id = request.EvidenceKind == AiEvidenceKind.Original ? request.Evidence[0].MessageId :
-            request.SourceMessageIds?.FirstOrDefault();
-        return new AiCompletion(id is null ? "【本段无相关发现】" : $"合成范围内发现 [message_id:{id}]",
-            AiCompletionStatus.Completed, "stop");
+        if (request.IsEvidenceReview) return FullReadReviewTestReply.NoChanges(request);
+        if (request.FullReadResponse == FullReadResponseKind.Arrangement)
+        {
+            var ids = request.Evidence.Select(item =>
+            {
+                using var document = JsonDocument.Parse(item.Text);
+                return document.RootElement.GetProperty("finding_id").GetString()!;
+            }).ToArray();
+            return new AiCompletion(JsonSerializer.Serialize(new
+            {
+                sections = new[] { new { title = "合成主题", finding_ids = ids } }
+            }), AiCompletionStatus.Completed, "stop");
+        }
+        Assert.True(FullReadReviewTestReply.IsExtraction(request));
+        var source = request.Evidence[0];
+        return new AiCompletion(JsonSerializer.Serialize(new
+        {
+            findings = text is null ? Array.Empty<object>() : new object[]
+            {
+                new { text, sources = new[] {
+                    new { message_id = source.MessageId, quote = source.Text[..Math.Min(source.Text.Length, 80)] } } }
+            },
+            sections = Array.Empty<object>()
+        }), AiCompletionStatus.Completed, "stop");
     }
 
     private static CanonicalMessage Message(string id, string text, DateTimeOffset time, string groupId = "10001") =>
@@ -452,7 +683,15 @@ public sealed partial class FullReadMainWindowViewModelTests
 
     private sealed class InlineContext : SynchronizationContext
     {
-        public override void Post(SendOrPostCallback callback, object? state) => callback(state);
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            // Like the dispatcher, keep the context current for awaits and Progress<T>
+            // created inside this callback, even when a worker completed the previous await.
+            var previous = Current;
+            SetSynchronizationContext(this);
+            try { callback(state); }
+            finally { SetSynchronizationContext(previous); }
+        }
     }
 
     private sealed class Fixture : IDisposable
@@ -498,7 +737,12 @@ public sealed partial class FullReadMainWindowViewModelTests
         public Func<AiRequest, CancellationToken, Task<AiCompletion>>? CompletionHandler { get; set; }
         public Func<AiRequest, IProgress<AiStreamingProgress>?, CancellationToken, Task<AiCompletion>>? StreamingHandler { get; set; }
         public Task<AiCompletion> CompleteStreamingAsync(AiRequest request, IProgress<AiStreamingProgress>? progress = null,
-            CancellationToken cancellationToken = default) => StreamingHandler?.Invoke(request, progress, cancellationToken) ?? CompleteAsync(request, cancellationToken);
+            CancellationToken cancellationToken = default)
+        {
+            if (StreamingHandler is null) return CompleteAsync(request, cancellationToken);
+            Record(request, cancellationToken);
+            return StreamingHandler(request, progress, cancellationToken);
+        }
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
         {
             ModelCalls++;
@@ -507,10 +751,14 @@ public sealed partial class FullReadMainWindowViewModelTests
         }
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
+            Record(request, cancellationToken);
+            return CompletionHandler?.Invoke(request, cancellationToken) ?? Task.FromResult(CompletionFor(request));
+        }
+        private void Record(AiRequest request, CancellationToken cancellationToken)
+        {
             CompletionCalls++;
             LastCompletionToken = cancellationToken;
             Requests.Enqueue(request);
-            return CompletionHandler?.Invoke(request, cancellationToken) ?? Task.FromResult(CompletionFor(request));
         }
     }
 

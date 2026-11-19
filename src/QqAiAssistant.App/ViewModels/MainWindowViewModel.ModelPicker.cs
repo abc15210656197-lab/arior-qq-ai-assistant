@@ -52,12 +52,22 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    public IReadOnlyList<ComposerModelChoice> ComposerProviderChoices => AiProviders.Select(provider =>
+    public IReadOnlyList<ComposerModelChoice> ComposerProviderChoices => HasGlobalAiProviderSettings
+        ? AiProviders.Select(provider =>
+        {
+            // The same two connections as in settings; choosing one here switches the whole app.
+            var command = provider == QwenProvider ? UseGlobalQwenCommand! : UseGlobalCodexCommand!;
+            return new ComposerModelChoice(provider == QwenProvider ? "API" : "Codex",
+                provider == QwenProvider ? IsGlobalQwenProvider : IsGlobalCodexProvider,
+                new RelayCommand(() => { if (!_disposed && CanChangeAiProvider) command.Execute(null); },
+                    () => !_disposed && CanChangeAiProvider && command.CanExecute(null)));
+        }).ToArray()
+        : (_applicationAiProvider is null ? AiProviders : [SelectedAiProvider]).Select(provider =>
         new ComposerModelChoice(provider, SelectedAiProvider == provider, new RelayCommand(() =>
         {
             if (_disposed || !CanChangeAiProvider || !AiProviders.Contains(provider)) return;
             SelectedAiProvider = provider;
-        }, () => !_disposed && CanChangeAiProvider))).ToArray();
+        }, () => _applicationAiProvider is null && !_disposed && CanChangeAiProvider))).ToArray();
 
     public IReadOnlyList<ComposerModelChoice> ComposerModelChoices => AiModels.Select(model =>
         new ComposerModelChoice(model, SelectedAiModel == model, new RelayCommand(() =>

@@ -7,6 +7,7 @@ using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Contracts.Sources;
 using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Platform.Windows.Storage;
+using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.Platform.Windows.Tests.Storage;
 
@@ -126,12 +127,15 @@ public sealed class EncryptedAttachmentTests
         var blobId = new string('D', 64);
         const string manifest = "SYNTHETIC_LIBRARY_MANIFEST_RETAINED";
         const string payload = "SYNTHETIC_LIBRARY_PARSED_TEXT";
+        DateTimeOffset? importedAt;
         using (var archive = fixture.Open())
         {
             archive.BindAccount("10001");
             archive.SaveAttachment("10001", Id, null, manifest, [new(1, payload, 0, payload.Length)]);
             archive.SaveLibraryAsset("10001", Id, blobId, 321, manifest, sourcePosition: 2);
             var before = Assert.Single(archive.ReadLibraryAssets("10001"));
+            importedAt = before.ImportedAt;
+            Assert.NotNull(importedAt);
             Assert.Equal(1, before.ParsedUnits);
             Assert.Equal(Encoding.UTF8.GetByteCount(payload), before.ParsedPayloadBytes);
             Assert.Equal(Encoding.UTF8.GetByteCount(payload), archive.ClearAttachmentTextCache("10001", Id));
@@ -146,6 +150,7 @@ public sealed class EncryptedAttachmentTests
             Assert.Equal(321, retained.OriginalBytes);
             Assert.Equal(manifest, retained.Manifest);
             Assert.Equal(2, retained.SourcePosition);
+            Assert.Equal(importedAt, retained.ImportedAt);
             Assert.Equal(0, retained.ParsedPayloadBytes);
             Assert.Equal(0, retained.ParsedUnits);
             Assert.Equal(0, reopened.ClearAttachmentTextCache("10001", Id));
@@ -162,11 +167,13 @@ public sealed class EncryptedAttachmentTests
         archive.SaveAttachment("10001", Id, null, "synthetic parsed-only manifest", [new(1, "first", 0, 5)]);
         var legacy = Assert.Single(archive.ReadLibraryAssets("10001"));
         Assert.Null(legacy.BlobId);
+        Assert.Null(legacy.ImportedAt);
         Assert.Equal(1, legacy.ParsedUnits);
         archive.ClearAttachmentTextCache("10001", Id);
         var retained = Assert.Single(archive.ReadLibraryAssets("10001"));
         Assert.Equal(legacy.Manifest, retained.Manifest);
         Assert.Null(retained.BlobId);
+        Assert.Null(retained.ImportedAt);
         Assert.Equal(0, retained.ParsedUnits);
     }
 
@@ -240,13 +247,94 @@ public sealed class EncryptedAttachmentTests
         Assert.Equal("first", Assert.Single(archive.ReadAttachmentUnits("10001", Id)).Payload);
     }
 
-    private static SourceMessageEnvelope SourceMessage()
+    [Fact]
+    public void AutomaticQqOriginalQueueSurvivesReopenAndDoesNotRestoreManuallyRemovedCopies()
+    {
+        const string account = "10001";
+        var now = DateTimeOffset.UtcNow;
+        var envelope = SourceMessage(new(0, MessageElementKind.Text, "消息正文"),
+            new(1, MessageElementKind.Image, "[图片]"), new(2, MessageElementKind.File, "[文件 讲义.epub]"));
+        using var fixture = new Fixture();
+        using (var archive = fixture.Open())
+        {
+            archive.BindAccount(account);
+            archive.Ingest([envelope]);
+            archive.Ingest([envelope]);
+            Assert.Equal(new[] { 1, 2 }, archive.ReadDueQqAttachmentDownloads(account, now, 32).Select(item => item.Position));
+            // A conversation outside the allowed set keeps its items queued instead of returning them.
+            Assert.Empty(archive.ReadDueQqAttachmentDownloads(account, now, 32, []));
+            Assert.Empty(archive.ReadDueQqAttachmentDownloads(account, now, 32, ["qqg:not-this-group"]));
+            Assert.Equal(new[] { 1, 2 }, archive.ReadDueQqAttachmentDownloads(account, now, 32,
+                [envelope.Message.GroupId, "qqg:not-this-group"]).Select(item => item.Position));
+            var file = Assert.Single(archive.ReadDueQqAttachmentDownloads(account, now, 32), item => item.Position == 2);
+            archive.FinishQqAttachmentDownload(account, file, null, now.AddMinutes(2));
+        }
+
+        using var reopened = fixture.Open();
+        var image = Assert.Single(reopened.ReadDueQqAttachmentDownloads(account, now, 32));
+        Assert.Equal(envelope.Message.MessageId, image.MessageId);
+        Assert.Equal(envelope.Message.ServerTimestampUtc, image.SentAtUtc);
+        Assert.Equal(1, image.Position);
+        Assert.Throws<InvalidOperationException>(() => reopened.ReadDueQqAttachmentDownloads("10002", now, 32));
+        var blob = new string('D', 64);
+        reopened.SaveLibraryAsset(account, Id, blob, 129L * 1024 * 1024, "synthetic QQ raw-only manifest", sourcePosition: 1);
+        reopened.FinishQqAttachmentDownload(account, image, Id);
+        Assert.Equal(blob, reopened.ReadRetainedQqAttachment(account, image.MessageId, image.Position)!.BlobId);
+        reopened.ClearAttachmentTextCache(account, Id, removeLibraryEntry: true);
+        reopened.Ingest([envelope]);
+        Assert.Null(reopened.ReadRetainedQqAttachment(account, image.MessageId, image.Position));
+        Assert.Empty(reopened.ReadDueQqAttachmentDownloads(account, now, 32));
+        var remaining = Assert.Single(reopened.ReadDueQqAttachmentDownloads(account, now.AddMinutes(3), 32));
+        Assert.Equal(2, remaining.Position);
+        Assert.Equal(1, remaining.Attempts);
+
+        reopened.ExecuteStorageDeletion(reopened.PreviewStorageDeletion(account, [envelope.Message.GroupId],
+            envelope.Message.ServerTimestampUtc.AddDays(1), true, false));
+        Assert.Empty(reopened.ReadDueQqAttachmentDownloads(account, now.AddMinutes(3), 32));
+    }
+
+    [Fact]
+    public void AManuallyRetainedQqOriginalIsFoundOnlyByItsExactScopedSourceAndPosition()
+    {
+        const string account = "10001";
+        var message = SourceMessage(new(0, MessageElementKind.Image, "[图片]"), new(1, MessageElementKind.Image, "[图片]"));
+        var sourceId = message.Message.MessageId;
+        var at = message.Message.ServerTimestampUtc;
+        var scope = new QueryScope([message.Message.GroupId], at, at.AddTicks(1));
+        var manifest = JsonSerializer.Serialize(new { SourceMessageId = sourceId });
+        var original = new string('B', 64);
+        using var fixture = new Fixture(); using var archive = fixture.Open(); archive.BindAccount(account);
+        archive.Ingest([message]);
+        archive.SaveAttachment(account, Id, sourceId, manifest, [new(1, "first", 0, 5)]);
+        archive.SaveLibraryAsset(account, Id, original, 321, manifest, sourcePosition: 0);
+        archive.SaveLibraryAsset(account, new string('C', 64), new string('D', 64), 321,
+            JsonSerializer.Serialize(new { SourceMessageId = "another-message" }), sourcePosition: 0);
+        archive.SaveLibraryAsset(account, new string('E', 64), new string('F', 64), 321, "legacy invalid JSON", sourcePosition: 0);
+
+        Assert.Null(archive.ReadRetainedQqAttachment(account, sourceId, 0));
+        Assert.Equal(original, archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
+        Assert.Null(archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 1));
+        Assert.Null(archive.ReadScopedQqLibraryOriginal(account, new QueryScope(["20002"], at, at.AddTicks(1)), sourceId, 0));
+        Assert.Null(archive.ReadScopedQqLibraryOriginal(account, new QueryScope([message.Message.GroupId], at.AddTicks(1), at.AddSeconds(1)), sourceId, 0));
+        Assert.Throws<InvalidOperationException>(() => archive.ReadScopedQqLibraryOriginal("10002", scope, sourceId, 0));
+
+        archive.ClearAttachmentTextCache(account, Id);
+        Assert.Equal(original, archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
+        var anotherAsset = new string('1', 64);
+        archive.SaveLibraryAsset(account, anotherAsset, original, 321, manifest, sourcePosition: 0);
+        Assert.Equal(original, archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
+        archive.SaveLibraryAsset(account, anotherAsset, new string('2', 64), 321, manifest, sourcePosition: 0);
+        Assert.Null(archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
+    }
+
+    private static SourceMessageEnvelope SourceMessage(params MessageElement[] elements)
     {
         var at = DateTimeOffset.Parse("2026-10-27T00:00:00Z", CultureInfo.InvariantCulture);
         var conversation = new ConversationRef("10001", ConversationKind.Group, "20001");
         var message = new CanonicalMessage(MessageIdentity.CreateStableNative(conversation.ScopeKey, "library-source-1"),
             conversation.ScopeKey, "合成文件群", "synthetic-sender", "合成发言人", at, at, at,
-            [new MessageElement(0, MessageElementKind.Text, "SYNTHETIC_ORIGINAL_MESSAGE_MUST_SURVIVE")], conversation);
+            elements.Length == 0 ? [new MessageElement(0, MessageElementKind.Text, "SYNTHETIC_ORIGINAL_MESSAGE_MUST_SURVIVE")] : elements,
+            conversation);
         var observation = new MessageObservation("synthetic-library-observation", message.MessageId,
             MessageSourceType.NapCatRealtime, "synthetic-library-batch", "library-source-1",
             Convert.ToHexString(SHA256.HashData("synthetic library source payload"u8)).ToLowerInvariant(), "synthetic/v1", "synthetic/1",

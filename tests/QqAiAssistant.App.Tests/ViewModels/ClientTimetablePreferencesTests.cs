@@ -1,0 +1,90 @@
+using System.Text;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.ViewModels;
+
+namespace QqAiAssistant.App.Tests.ViewModels;
+
+public sealed class ClientTimetablePreferencesTests
+{
+    [Fact]
+    public void ExistingPreferencesShowTimetableWithoutChangingReceptionOrName()
+    {
+        var old = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false}"""u8.ToArray();
+        var named = """{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"displayName":" 林同学 "}"""u8.ToArray();
+
+        Assert.True(new ClientPreferences().ShowTimetable);
+        Assert.Equal((false, "Brad", true), ClientPreferences.ParseState(old));
+        Assert.Equal((true, "林同学", true), ClientPreferences.ParseState(named));
+        Assert.Equal((true, "林同学"), ClientPreferences.Parse(named));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void TimetableVisibilityIsIndependentOfReceptionPreference(bool reception, bool showTimetable)
+    {
+        var bytes = Encoding.UTF8.GetBytes("{\"schema\":\"qq-ai-client-preferences/v1\",\"autoReceive\":" +
+            reception.ToString().ToLowerInvariant() + ",\"displayName\":\"林同学\",\"showTimetable\":" +
+            showTimetable.ToString().ToLowerInvariant() + "}");
+
+        Assert.Equal((reception, "林同学", showTimetable), ClientPreferences.ParseState(bytes));
+        Assert.Equal(reception, ClientPreferences.ParseAutoReceive(bytes));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("0")]
+    [InlineData("\"false\"")]
+    public void InvalidVisibilityCannotSilentlyChooseADisplayState(string invalid)
+    {
+        var bytes = Encoding.UTF8.GetBytes("{\"schema\":\"qq-ai-client-preferences/v1\",\"autoReceive\":false,\"showTimetable\":" + invalid + "}");
+        Assert.Throws<InvalidDataException>(() => ClientPreferences.ParseState(bytes));
+    }
+
+    [Fact]
+    public void QuestionDefaultsAreOptionalAndOfficialGroupsReadEverythingByDefault()
+    {
+        var old = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false}"""u8.ToArray();
+        var defaults = ClientPreferences.ParseQuestionDefaults(old);
+        Assert.Equal((true, true, true), defaults.For(includesOfficial: true));
+        Assert.Equal((false, false, false), defaults.For(includesOfficial: false));
+
+        var partial = """{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionDefaults":{"officialReview":false,"otherFiles":true}}"""u8.ToArray();
+        Assert.Equal(new QuestionMaterialDefaults(OfficialReview: false, OtherFiles: true), ClientPreferences.ParseQuestionDefaults(partial));
+        Assert.Equal((true, "Brad", true), ClientPreferences.ParseState(partial));
+
+        var invalid = """{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionDefaults":{"officialImages":"yes"}}"""u8.ToArray();
+        Assert.Throws<InvalidDataException>(() => ClientPreferences.ParseQuestionDefaults(invalid));
+    }
+
+    [Fact]
+    public void DuplicateVisibilityIsRejected()
+    {
+        var bytes = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false,"showTimetable":false,"showTimetable":true}"""u8.ToArray();
+        Assert.Throws<InvalidDataException>(() => ClientPreferences.ParseState(bytes));
+    }
+
+    [Theory]
+    [InlineData("{}", 3)]
+    [InlineData("{\"groupMemoryParallelism\":1}", 1)]
+    [InlineData("{\"groupMemoryParallelism\":6}", 6)]
+    [InlineData("{\"groupMemoryParallelism\":0}", 3)]
+    [InlineData("{\"groupMemoryParallelism\":7}", 3)]
+    public void GroupMemoryParallelismRestoresValidValuesAndDefaultsForOlderFiles(string json, int expected)
+    {
+        Assert.Equal(expected, ClientPreferences.ParseGroupMemoryParallelism(Encoding.UTF8.GetBytes(json)));
+    }
+
+    [Theory]
+    [InlineData("{}", MainWindowViewModel.CodexProvider)]
+    [InlineData("{\"globalAiProvider\":\"codex\"}", MainWindowViewModel.CodexProvider)]
+    [InlineData("{\"globalAiProvider\":\"qwen\"}", MainWindowViewModel.QwenProvider)]
+    [InlineData("{\"globalAiProvider\":\"unknown\"}", MainWindowViewModel.CodexProvider)]
+    [InlineData("{\"globalAiProvider\":false}", MainWindowViewModel.CodexProvider)]
+    public void GlobalAiProviderRestoresSavedSelectionAndDefaultsForOlderFiles(string json, string expected)
+    {
+        Assert.Equal(expected, ClientPreferences.ParseGlobalAiProvider(Encoding.UTF8.GetBytes(json)));
+    }
+}

@@ -94,6 +94,67 @@ public sealed class ConversationGroupingTests
     }
 
     [Fact]
+    public void CodecRoundTripsIgnoredGroupsAndKeepsV2ReadableWithoutExclusions()
+    {
+        var defaults = ConversationGroupingDefaults.CreateState();
+        var previous = ConversationGroupingPreferences.Encode("account", defaults);
+        Assert.Equal("qq-ai-conversation-grouping/v2", JsonNode.Parse(previous)!["schema"]!.GetValue<string>());
+        Assert.Empty(ConversationGroupingPreferences.Decode("account", previous).BulkIgnoredGroupIds);
+
+        var ignored = defaults with { BulkIgnoredGroupIds = new HashSet<string> { "12345", "67890" } };
+        var bytes = ConversationGroupingPreferences.Encode("account", ignored);
+        var restored = ConversationGroupingPreferences.Decode("account", bytes);
+        Assert.True(restored.BulkIgnoredGroupIds.SetEquals(ignored.BulkIgnoredGroupIds));
+        Assert.Throws<InvalidDataException>(() => ConversationGroupingPreferences.Decode("other-account", bytes));
+
+        var invalid = JsonNode.Parse(bytes)!.AsObject();
+        invalid["bulkIgnoredGroups"] = new JsonArray("12345", "12345");
+        Assert.Throws<InvalidDataException>(() => ConversationGroupingPreferences.Decode("account", Encoding.UTF8.GetBytes(invalid.ToJsonString())));
+        Assert.Throws<InvalidDataException>(() => ConversationGroupingPreferences.Encode("account",
+            ignored with { BulkIgnoredGroupIds = new HashSet<string> { "qqdm:55555:12345" } }));
+    }
+
+    [Fact]
+    public void CodecRoundTripsMediaModesAsV5ReadsV4OnOffAndKeepsV3WithoutThem()
+    {
+        var ignored = ConversationGroupingDefaults.CreateState() with { BulkIgnoredGroupIds = new HashSet<string> { "12345" } };
+        Assert.Equal("qq-ai-conversation-grouping/v3",
+            JsonNode.Parse(ConversationGroupingPreferences.Encode("account", ignored))!["schema"]!.GetValue<string>());
+
+        // Private chats can be associated, so "qqdm:" keys are allowed here.
+        var media = ConversationGroupingDefaults.CreateState() with
+        {
+            MediaAssociations = new Dictionary<string, ConversationMediaMode>
+            {
+                ["12345"] = ConversationMediaMode.All, ["qqdm:55555:678"] = ConversationMediaMode.OnDemand, ["999"] = ConversationMediaMode.None
+            }
+        };
+        var bytes = ConversationGroupingPreferences.Encode("account", media);
+        var json = JsonNode.Parse(bytes)!.AsObject();
+        Assert.Equal("qq-ai-conversation-grouping/v5", json["schema"]!.GetValue<string>());
+        Assert.Equal("on_demand", json["mediaModes"]!["qqdm:55555:678"]!.GetValue<string>());
+        Assert.Empty(json["bulkIgnoredGroups"]!.AsArray());
+        var restored = ConversationGroupingPreferences.Decode("account", bytes);
+        Assert.Equal(3, restored.MediaAssociations.Count);
+        Assert.Equal(ConversationMediaMode.OnDemand, restored.MediaAssociations["qqdm:55555:678"]);
+        Assert.Equal(ConversationMediaMode.None, restored.MediaAssociations["999"]);
+
+        json["mediaModes"]!.AsObject()["12345"] = "sometimes";
+        Assert.Throws<InvalidDataException>(() => ConversationGroupingPreferences.Decode("account", Encoding.UTF8.GetBytes(json.ToJsonString())));
+        var missing = JsonNode.Parse(bytes)!.AsObject(); missing.Remove("mediaModes");
+        Assert.Throws<InvalidDataException>(() => ConversationGroupingPreferences.Decode("account", Encoding.UTF8.GetBytes(missing.ToJsonString())));
+
+        // The earlier on/off icon: on attached everything, off gave nothing.
+        var legacy = JsonNode.Parse(bytes)!.AsObject();
+        legacy["schema"] = "qq-ai-conversation-grouping/v4";
+        legacy.Remove("mediaModes");
+        legacy["mediaAssociations"] = new JsonObject { ["12345"] = true, ["999"] = false };
+        var upgraded = ConversationGroupingPreferences.Decode("account", Encoding.UTF8.GetBytes(legacy.ToJsonString()));
+        Assert.Equal(ConversationMediaMode.All, upgraded.MediaAssociations["12345"]);
+        Assert.Equal(ConversationMediaMode.None, upgraded.MediaAssociations["999"]);
+    }
+
+    [Fact]
     public void DiscoveryRejectsDanglingPendingUnknownFieldsAndDuplicateKeys()
     {
         var state = ConversationGroupingDefaults.CreateState();

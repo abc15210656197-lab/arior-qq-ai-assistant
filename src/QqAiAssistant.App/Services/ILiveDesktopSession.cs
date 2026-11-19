@@ -10,7 +10,11 @@ namespace QqAiAssistant.App.Services;
 
 public sealed record DesktopGroup(string GroupId, string DisplayName,
     ConversationDescriptor? Conversation = null, long UnreadMessages = 0, long ArchivedMessages = 0,
-    DateTimeOffset? LastMessageUtc = null);
+    DateTimeOffset? LastMessageUtc = null)
+{
+    /// <summary>Archived messages that no background AI summary has read yet.</summary>
+    public long UnsummarizedMessages { get; init; }
+}
 public sealed record DesktopCollectionChoice(string GroupId, string DisplayName, GroupCollectionMode Mode);
 public enum ReceptionHealthState { Idle, Starting, Receiving, Reconnecting, Paused, Failed }
 
@@ -41,6 +45,11 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
     int FailedConversations = 0, HistoryFailureCode ErrorCode = HistoryFailureCode.None,
     int RetainedUnavailableObservations = 0, int ConflictedMessages = 0)
 {
+    // Request-local progress identity. Gap runs restart their counters; reception events do not count.
+    public Guid HistoryRunId { get; init; }
+    public string? ConversationScopeKey { get; init; }
+    public long ProgressTimestamp { get; init; }
+
     /// <summary>QQ refused the newest page of conversations that have no archived message.</summary>
     public bool EmptyConversationRejected { get; init; }
 
@@ -173,6 +182,12 @@ public interface IInboxWindowCountSession
     Task<long?> CountInboxWindowAsync(string scopeKey, string oldestShownMessageId, CancellationToken cancellationToken);
 }
 
+public interface IInboxMessageContextSession
+{
+    Task<DesktopInboxMessageContext?> ReadInboxMessageContextAsync(string? scopeKey, string messageId,
+        CancellationToken cancellationToken);
+}
+
 /// <summary>Closed per-run completion state. It never reads prior coverage or source content.</summary>
 public sealed class ArchiveRefreshRunTracker
 {
@@ -233,3 +248,7 @@ public sealed class ArchiveRefreshRunTracker
 }
 
 public sealed record DesktopInboxPage(IReadOnlyList<CanonicalMessage> Messages, string? OlderCursor, string? Notice = null);
+public sealed record DesktopInboxMessageContext(string ScopeKey, DesktopInboxPage Page)
+{
+    internal Action? ActivateImagePreviews { get; init; }
+}

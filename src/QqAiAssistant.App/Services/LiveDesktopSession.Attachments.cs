@@ -19,18 +19,29 @@ public interface IDesktopQqAttachmentSession
 
 public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IMcpAttachmentPageStore
 {
+    private readonly Lock _attachmentStores = new();
     private AttachmentWorkspace? _attachments;
     private ProtectedArtifactStore? _attachmentOriginals;
     private FileLibraryService? _fileLibrary;
-    private ProtectedArtifactStore OriginalStore => _attachmentOriginals ??= new(_runtime, ProtectedArtifactArea.OriginalAttachments);
-    public IAttachmentWorkspace AttachmentWorkspace => _attachments ??= new(_archive, ScopeManager, new LocalAttachmentParser(), OriginalStore);
+    private ProtectedArtifactStore OriginalStore
+    {
+        get { lock (_attachmentStores) return _attachmentOriginals ??= new(_runtime, ProtectedArtifactArea.OriginalAttachments); }
+    }
+    public IAttachmentWorkspace AttachmentWorkspace
+    {
+        get { lock (_attachmentStores) return _attachments ??= new(_archive, ScopeManager, new LocalAttachmentParser(), OriginalStore, _attachmentImports); }
+    }
     public IFileLibraryService FileLibrary
     {
         get
         {
-            _ = AttachmentWorkspace;
-            return _fileLibrary ??= new(_archive, _attachments!, OriginalStore,
-                new ProtectedArtifactStore(_runtime, ProtectedArtifactArea.HarnessCheckpoints));
+            lock (_attachmentStores)
+            {
+                _ = AttachmentWorkspace;
+                return _fileLibrary ??= new(_archive, _attachments!, OriginalStore,
+                    new ProtectedArtifactStore(_runtime, ProtectedArtifactArea.HarnessCheckpoints),
+                    new OpenedAttachmentStore(_runtime)) { GrantWorkspaceSelection = false };
+            }
         }
     }
 
@@ -44,60 +55,65 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
         {
             try
             {
-            var active = ScopeManager.GetActive(generation);
+            var active = GetActiveChatScope(generation);
             var source = _archive.ReadScopedMessage(active.Scope, messageId) ?? throw QqAttachmentFailures.Create("outside_scope");
             var element = source.Elements.SingleOrDefault(item => item.Position == elementPosition &&
                 item.Kind is MessageElementKind.File or MessageElementKind.Image) ?? throw AttachmentError("这个位置没有可读取附件。");
-            _ = AttachmentWorkspace;
-            if (await _attachments!.TryReadPreparedQqAsync(messageId, elementPosition, generation, token).ConfigureAwait(false) is { } prepared)
+            var workspace = GetActiveChatAttachmentWorkspace(generation);
+            if (await workspace.TryReadPreparedQqAsync(messageId, elementPosition, generation, token).ConfigureAwait(false) is { } prepared)
                 return prepared;
-            if (element.Attributes.TryGetValue("size", out var size) && long.TryParse(size, out var declared) &&
-                declared > Attachments.AttachmentWorkspace.MaximumFileBytes)
-                throw QqAttachmentFailures.Create("file_size");
-            var isImage = element.Kind == MessageElementKind.Image;
-            if (!isImage)
+            if (element.Kind != MessageElementKind.Image)
             {
                 using var fileBytes = await ReadQqFileSnapshotAsync(generation, source, element, token).ConfigureAwait(false);
                 try
                 {
                     var fileName = element.Text.StartsWith("[文件 ", StringComparison.Ordinal) && element.Text.EndsWith(']') ? element.Text[4..^1] : "QQ附件";
-                    return await _attachments!.ImportQqSnapshotAsync(fileBytes, fileName, messageId, generation, token, elementPosition).ConfigureAwait(false);
+                    return await workspace.ImportQqSnapshotAsync(fileBytes, fileName, messageId, generation, token, elementPosition).ConfigureAwait(false);
                 }
-                finally { if (fileBytes.TryGetBuffer(out var raw)) System.Security.Cryptography.CryptographicOperations.ZeroMemory(raw.AsSpan()); }
+                finally { if (fileBytes is MemoryStream memory && memory.TryGetBuffer(out var raw)) System.Security.Cryptography.CryptographicOperations.ZeroMemory(raw.AsSpan()); }
             }
-            var imageAccount = isImage ? _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope") : null;
-            ScopeManager.GetActive(generation);
-            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false,
-                AutomaticDecompression = System.Net.DecompressionMethods.None, UseProxy = false };
-            using var clientHttp = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(2) };
-            using var response = await QqImageDownload.ReadAsync(clientHttp,
-                cancellation => ResolveQqImageSourceAsync(source, element, cancellation), element, () =>
+            var imageAccount = _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope");
+            GetActiveChatScope(generation);
+            var image = await ReadQqImageSnapshotAsync(source, element, () =>
             {
-                token.ThrowIfCancellationRequested(); var currentScope = ScopeManager.GetActive(generation);
+                token.ThrowIfCancellationRequested(); var currentScope = GetActiveChatScope(generation);
                 if (_archive.BoundAccountId != imageAccount) throw QqAttachmentFailures.Create("outside_scope");
                 QqImageDownload.VerifySameSource(source, element, _archive.ReadScopedMessage(currentScope.Scope, messageId));
-            }, token, cancellation => ReadQqNativeImageAsync(source, element, cancellation)).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) throw QqAttachmentFailures.Create("qq_download_rejected");
-            if (response.Content.Headers.ContentLength is > Attachments.AttachmentWorkspace.MaximumFileBytes)
-                throw QqAttachmentFailures.Create("file_size");
-            using var network = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            using var bytes = new MemoryStream();
-            try
-            {
-            await Attachments.AttachmentWorkspace.CopyBoundedAsync(network, bytes, token).ConfigureAwait(false);
-            var name = isImage ? "QQ图片" + ImageExtension(response.Content.Headers.ContentType?.MediaType, bytes)
-                : element.Text.StartsWith("[文件 ", StringComparison.Ordinal) && element.Text.EndsWith(']') ? element.Text[4..^1] : "QQ附件";
-            ScopeManager.GetActive(generation);
-            _ = AttachmentWorkspace;
-            return await _attachments!.ImportQqSnapshotAsync(bytes, name, messageId, generation, token, elementPosition).ConfigureAwait(false);
-            }
-            finally { if (bytes.TryGetBuffer(out var raw)) System.Security.Cryptography.CryptographicOperations.ZeroMemory(raw.AsSpan()); }
+            }, token).ConfigureAwait(false);
+            using var bytes = image.Bytes;
+            GetActiveChatScope(generation);
+            return await workspace.ImportQqSnapshotAsync(bytes, image.Name, messageId, generation, token, elementPosition).ConfigureAwait(false);
             }
             catch (OneBotGatewayException exception) { throw QqAttachmentFailures.Source(exception); }
             catch (HttpRequestException) { throw QqAttachmentFailures.Create("qq_download_transport"); }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            // The three-minute deadline cancels the linked token too; only the caller or shutdown means "stopped".
+            // Otherwise a slow file ended a whole question as cancelled instead of failing this one file.
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
             { throw QqAttachmentFailures.Create("qq_download_timeout"); }
         }, token).ConfigureAwait(false);
+    }
+
+    private async Task<(Stream Bytes, string Name)> ReadQqImageSnapshotAsync(CanonicalMessage source,
+        MessageElement element, Action verifySource, CancellationToken token)
+    {
+        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false,
+            AutomaticDecompression = DecompressionMethods.None, UseProxy = false };
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(2) };
+        using var response = await QqImageDownload.ReadAsync(client,
+            cancellation => ResolveQqImageSourceAsync(source, element, cancellation), element, verifySource,
+            token, cancellation => ReadQqNativeImageAsync(source, element, cancellation)).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentEncoding.Count != 0 ||
+            response.Content.Headers.ContentType?.MediaType is "text/html" or "application/json")
+            throw QqAttachmentFailures.Create("qq_download_rejected");
+        using var network = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        var bytes = await OriginalStore.SnapshotAsync(network, token).ConfigureAwait(false);
+        try
+        {
+            if (bytes.Length == 0) throw QqAttachmentFailures.Create("file_size");
+            verifySource();
+            return (bytes, "QQ图片" + ImageExtension(response.Content.Headers.ContentType?.MediaType, bytes));
+        }
+        catch { bytes.Dispose(); throw; }
     }
 
     internal static Uri ValidateQqDownload(string? value)
@@ -137,9 +153,11 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
             b[0] == 198 && b[1] == 51 && b[2] == 100 || b[0] == 203 && b[1] == 0 && b[2] == 113);
     }
 
-    private static string ImageExtension(string? mediaType, MemoryStream bytes)
+    private static string ImageExtension(string? mediaType, Stream bytes)
     {
-        var data = bytes.GetBuffer();
+        Span<byte> data = stackalloc byte[8];
+        bytes.ReadExactly(data[..(int)Math.Min(bytes.Length, data.Length)]);
+        bytes.Position = 0;
         if (bytes.Length >= 8 && data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71) return ".png";
         if (bytes.Length >= 3 && data[0] == 255 && data[1] == 216 && data[2] == 255) return ".jpg";
         return mediaType switch { "image/png" => ".png", "image/jpeg" => ".jpg", "image/webp" => ".webp",

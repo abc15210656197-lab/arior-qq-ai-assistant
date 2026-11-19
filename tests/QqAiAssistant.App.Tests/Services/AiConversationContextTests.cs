@@ -16,14 +16,14 @@ public sealed class AiConversationContextTests
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-22T00:00:00Z");
 
     [Fact]
-    public void CaptureRetainsOnlyLatestEightWholeTurnsAndSnapshotsTheList()
+    public void CaptureKeepsEveryTurnThatFitsWithoutATurnCountAndSnapshotsTheList()
     {
-        var turns = Enumerable.Range(0, 12).Select(index => new AiConversationTurn("问题" + index, "回答" + index)).ToList();
+        var turns = Enumerable.Range(0, 30).Select(index => new AiConversationTurn("问题" + index, "回答" + index)).ToList();
         var captured = LocalAiRequestSizer.CaptureConversationTurns(turns);
-        Assert.Equal(8, captured.Count);
-        Assert.Equal(turns.Skip(4), captured);
-        turns[11] = new("changed", "changed");
-        Assert.Equal("问题11", captured[^1].Question);
+        Assert.Equal(30, captured.Count);
+        Assert.Equal(turns, captured);
+        turns[29] = new("changed", "changed");
+        Assert.Equal("问题29", captured[^1].Question);
     }
 
     [Fact]
@@ -31,22 +31,57 @@ public sealed class AiConversationContextTests
     {
         var turns = Enumerable.Range(0, 8).Select(index => new AiConversationTurn("问题" + index,
             string.Concat(Enumerable.Repeat("甲😀乙", 1000)))).ToArray();
-        var captured = LocalAiRequestSizer.CaptureConversationTurns(turns);
+        var captured = LocalAiRequestSizer.CaptureConversationTurns(turns, 24 * 1024);
         Assert.NotEmpty(captured);
         Assert.True(captured.Count < 8);
         Assert.Equal(turns.Skip(turns.Length - captured.Count), captured);
         var empty = Request("gpt-test");
         var bytes = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(empty with { ConversationTurns = captured }) -
             LocalAiRequestSizer.GetInputUtf8ByteUpperBound(empty);
-        Assert.InRange(bytes, 1, LocalAiRequestSizer.MaximumConversationUtf8Bytes);
+        Assert.InRange(bytes, 1, 24 * 1024);
         Assert.All(captured, turn => Assert.Equal(turns[0].Answer, turn.Answer));
     }
 
     [Fact]
-    public void AnOversizedLatestTurnDoesNotResurrectDisconnectedOlderDialogue()
+    public void AnOversizedLatestTurnKeepsItsBeginningAndDoesNotResurrectDisconnectedOlderDialogue()
     {
-        AiConversationTurn[] turns = [new("older", "older answer"), new("latest", new string('界', 24000))];
-        Assert.Empty(LocalAiRequestSizer.CaptureConversationTurns(turns));
+        var answer = "1. 第一点\n2. 第二点：报名截止周五\n" + new string('界', 24000);
+        AiConversationTurn[] turns = [new("older", "older answer"), new("latest", answer)];
+
+        var captured = Assert.Single(LocalAiRequestSizer.CaptureConversationTurns(turns, 24 * 1024));
+
+        Assert.Equal("latest", captured.Question);
+        Assert.StartsWith("1. 第一点\n2. 第二点：报名截止周五", captured.Answer, StringComparison.Ordinal);
+        Assert.EndsWith(LocalAiRequestSizer.ShortenedAnswerMarker, captured.Answer, StringComparison.Ordinal);
+        var empty = Request("gpt-test");
+        Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(empty with { ConversationTurns = [captured] }) -
+            LocalAiRequestSizer.GetInputUtf8ByteUpperBound(empty), 1, 24 * 1024);
+        // Fitting a request again keeps the shortened turn within the smaller budget.
+        Assert.Single(LocalAiRequestSizer.CaptureConversationTurns([captured], 8 * 1024));
+    }
+
+    [Fact]
+    public void HistoryNeverTakesMoreThanHalfOfARequestSoOriginalsKeepRoom()
+    {
+        var turns = Enumerable.Range(0, 40).Select(index => new AiConversationTurn("问题" + index, new string('答', 3000))).ToArray();
+        var request = Request("gpt-test") with { ConversationTurns = turns };
+        const int budget = 200_000;
+
+        var fitted = LocalAiRequestSizer.FitConversationTurns(request, budget);
+
+        var historyBytes = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(fitted) -
+            LocalAiRequestSizer.GetInputUtf8ByteUpperBound(fitted with { ConversationTurns = [] });
+        Assert.InRange(historyBytes, 1, budget / 2);
+        Assert.True(fitted.ConversationTurns.Count > 8);
+        Assert.Equal(turns.Skip(turns.Length - fitted.ConversationTurns.Count), fitted.ConversationTurns);
+    }
+
+    [Fact]
+    public void OldCitationMarkersDoNotCountAgainstTheHistoryBudget()
+    {
+        var cited = string.Concat(Enumerable.Repeat("第一点[message_id:qq:group:synthetic:0123456789abcdef]", 600));
+        var captured = Assert.Single(LocalAiRequestSizer.CaptureConversationTurns([new AiConversationTurn("上一题", cited)], 24 * 1024));
+        Assert.Equal(string.Concat(Enumerable.Repeat("第一点", 600)), captured.Answer);
     }
 
     [Fact]
@@ -95,7 +130,8 @@ public sealed class AiConversationContextTests
         using var first = JsonDocument.Parse(messages[historyStart].GetProperty("content").GetString()!);
         Assert.Equal("先前问题", first.RootElement.GetProperty("previous_question").GetString());
         using var previousAnswer = JsonDocument.Parse(messages[historyStart + 1].GetProperty("content").GetString()!);
-        Assert.Equal("先前回答 [message_id:history-only-id]", previousAnswer.RootElement.GetProperty("previous_answer").GetString());
+        // An earlier answer's citations name its own sources, never this request's; they are not sent.
+        Assert.Equal("先前回答", previousAnswer.RootElement.GetProperty("previous_answer").GetString());
         using var current = JsonDocument.Parse(messages[messages.GetArrayLength() - 1].GetProperty("content").GetString()!);
         Assert.Equal(request.Question, current.RootElement.GetProperty("question").GetString());
         using var material = JsonDocument.Parse(messages[qwen ? 1 : messages.GetArrayLength() - 1].GetProperty("content").GetString()!);
@@ -112,12 +148,14 @@ public sealed class AiConversationContextTests
     {
         var handler = new CapturingHandler(answer: "旧结论 [message_id:history-only-id]");
         using var client = new QwenAiClient(() => SyntheticKey, handler);
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(Request(QwenAiDefaults.ModelId) with
+        var response = await client.CompleteAsync(Request(QwenAiDefaults.ModelId) with
         {
             ConversationTurns = [new("旧问题", "旧回答 [message_id:history-only-id]")]
-        }));
-        Assert.Equal("citation_unknown", error.Code);
-        Assert.Single(handler.Bodies);
+        });
+        // The old answer's citation is not sent, and a copied one is removed and counted, not accepted.
+        Assert.DoesNotContain("history-only-id", Assert.Single(handler.Bodies), StringComparison.Ordinal);
+        Assert.Equal("旧结论", response.Answer.TrimEnd());
+        Assert.Equal(1, response.DroppedCitations);
     }
 
     [Fact]
@@ -133,6 +171,9 @@ public sealed class AiConversationContextTests
         Assert.Empty(handler.Bodies);
     }
 
+    // One evidence whose UTF-8 bytes alone exceed the whole Qwen request budget.
+    private const int OversizedLength = QwenAiDefaults.InputByteBudget / 3 + 10_000;
+
     [Fact]
     public async Task OversizedCurrentEvidenceIsNotTruncatedEvenWhenHistoryCanBeDropped()
     {
@@ -140,17 +181,17 @@ public sealed class AiConversationContextTests
         using var client = new QwenAiClient(() => SyntheticKey, handler);
         var request = Request(QwenAiDefaults.ModelId) with
         {
-            Evidence = [new("fixture:current", new string('界', 200000))],
+            Evidence = [new("fixture:current", new string('界', OversizedLength))],
             ConversationTurns = [new("older", "answer")]
         };
         var error = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(request));
         Assert.Equal("input_too_large", error.Code);
-        Assert.Equal(200000, request.Evidence[0].Text.Length);
+        Assert.Equal(OversizedLength, request.Evidence[0].Text.Length);
         Assert.Empty(handler.Bodies);
     }
 
     [Fact]
-    public async Task FullReadCarriesHistoryIntoAllOriginalAndMergeCallsWithinBudgetWithoutDroppingEvidence()
+    public async Task FullReadCarriesHistoryIntoOriginalReviewAndArrangementCallsWithoutDroppingEvidence()
     {
         const int budget = 26000;
         var source = Enumerable.Range(0, 20).Select(index => Message(index, new string('x', 2200))).ToArray();
@@ -164,25 +205,45 @@ public sealed class AiConversationContextTests
         Assert.All(client.Requests, request =>
         {
             Assert.Equal(turns, request.ConversationTurns);
-            Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, budget);
+            Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1,
+                request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes : budget);
         });
-        var originals = client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.Original)
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction)
             .SelectMany(request => request.Evidence).ToArray();
         Assert.Equal(source.Select(message => message.MessageId), originals.Select(item => item.MessageId));
         Assert.Equal(source.Select(message => message.VisibleText), originals.Select(item => item.Text));
+        Assert.Equal(client.Requests.Count(FullReadReviewTestReply.IsExtraction), result.ReviewRequestCount);
+        Assert.Equal(client.Requests.Count, result.UsageReportedRequests);
+        Assert.Equal(client.Requests.Count * 15L, result.TokenUsage!.TotalTokens);
         Assert.Equal(source.Length, result.ProcessedMessages);
     }
 
     [Fact]
-    public async Task FullReadRejectsAHistoryOnlyCitationEvenIfItIsInConversationContext()
+    public void OlderAnswersLoseTransportIdsWrittenWithoutThePrefixBeforeBeingResent()
+    {
+        var turns = LocalAiRequestSizer.CaptureConversationTurns(
+            [new("旧问题", "考试10:30开始[qaafacab05e76_217]，见 qaafacab05e76_218 。")]);
+        Assert.Equal("考试10:30开始，见  。", Assert.Single(turns).Answer);
+    }
+
+    [Fact]
+    public async Task FullReadNeverAcceptsAHistoryOnlyCitationEvenIfItIsInConversationContext()
     {
         var (active, planner) = Planner([Message(1, "本轮原文")], 760000);
-        var client = new RecordingClient("不能借历史扩权。[message_id:history-only-id]");
+        var client = new RecordingClient(JsonSerializer.Serialize(new
+        {
+            findings = new[] { new { text = "不能借历史扩权。", sources = new[] {
+                new { message_id = "history-only-id", quote = "本轮原文" } } } }
+        }));
         var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, planner)
             .AnswerAsync(active.Generation, "gpt-test", "追问", conversationTurns:
                 [new("旧问题", "旧回答 [message_id:history-only-id]")]));
-        Assert.Equal("full_read_unknown_citation", error.Code);
-        Assert.Single(client.Requests);
+        var request = Assert.Single(client.Requests);
+        Assert.Equal("旧回答", Assert.Single(request.ConversationTurns).Answer);
+        // Structured findings reject the whole response if any source is outside this batch.
+        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.True(FullReadReviewTestReply.IsExtraction(request));
+        Assert.DoesNotContain(request.Evidence, item => item.MessageId == "history-only-id");
     }
 
     private static AiRequest Request(string model) => new(model, "现在的截止日期是什么？",
@@ -200,7 +261,7 @@ public sealed class AiConversationContextTests
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["synthetic-group"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
-        return (active, new FullReadPlanner(manager, new SyntheticStore(messages), budget));
+        return (active, new FullReadPlanner(manager, new SyntheticStore(messages), budget, timeProvider: new FixedTestClock(Start.AddDays(2))));
     }
 
     private sealed class SyntheticStore(IReadOnlyList<CanonicalMessage> messages) : IMessageQueryStore
@@ -217,10 +278,21 @@ public sealed class AiConversationContextTests
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
-            var ids = request.EvidenceKind == AiEvidenceKind.Original
-                ? request.Evidence.Select(item => item.MessageId) : request.SourceMessageIds!;
-            return Task.FromResult(new AiCompletion(fixedAnswer ?? "合成发现。" +
-                string.Concat(ids.Select(id => $"[message_id:{id}]")), AiCompletionStatus.Completed, "stop"));
+            var usage = new AiTokenUsage(10, 5, 15);
+            if (request.IsEvidenceReview)
+                return Task.FromResult(FullReadReviewTestReply.NoChanges(request, usage));
+            var answer = request.FullReadResponse == FullReadResponseKind.Arrangement
+                ? JsonSerializer.Serialize(new { sections = new[] { new { title = "合成主题",
+                    finding_ids = request.Evidence.Select(item =>
+                    {
+                        using var document = JsonDocument.Parse(item.Text);
+                        return document.RootElement.GetProperty("finding_id").GetString();
+                    }).ToArray() } } })
+                : fixedAnswer ?? JsonSerializer.Serialize(new { findings = request.Evidence.Select(item => new
+                {
+                    text = "合成发现。", sources = new[] { new { message_id = item.MessageId, quote = item.Text } }
+                }).ToArray() });
+            return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop") { Usage = usage });
         }
     }
 

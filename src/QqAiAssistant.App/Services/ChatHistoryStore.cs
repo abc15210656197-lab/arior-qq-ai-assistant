@@ -2,6 +2,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
@@ -27,7 +28,50 @@ public sealed record ChatHistorySession(string SessionId, string Title, DateTime
 public sealed record ChatHistoryTurn(string TurnId, string Question, string Answer, string Citations,
     string EvidenceNotice, string ModelLabel, AiEvidence[] Sources, ChatHistoryScope? Scope,
     DateTimeOffset StartedAtUtc, DateTimeOffset? CompletedAtUtc, long ElapsedTicks, AiTokenUsage? TokenUsage,
-    int ModelRequests, int UsageReportedRequests, ChatHistoryTurnStatus Status);
+    int ModelRequests, int UsageReportedRequests, ChatHistoryTurnStatus Status)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChatHistoryMediaScope? MediaScope { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChatHistoryMediaReceipt? MediaReceipt { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AiPublicWebSource[]? PublicWebSources { get; init; }
+}
+
+public sealed record ChatHistoryMediaScope(string[] AttachmentIds, bool QqImages, bool QqFiles)
+{
+    /// <summary>
+    /// The conversations whose QQ images and files this answer could use (their paperclip was on). A follow-up only
+    /// carries this answer while all of them are still associated. Written only when media was offered.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? MediaGroupIds { get; init; }
+}
+
+/// <summary>Host-observed material delivery for one completed answer. Contains no names, content or permissions.</summary>
+public sealed record ChatHistoryMediaReceipt(bool OfferedQqImages, bool OfferedFileTool, bool OfferedPdfPages,
+    int CandidateQqImages, int SentQqImages, int CandidateFiles, int ReturnedFileTextPages, int SentPdfPages,
+    int SentAttachedImages, int SentAttachedTextUnits)
+{
+    internal string Describe() =>
+        $"QQ 图片已发送 {SentQqImages} 张（候选 {CandidateQqImages} 张）\n" +
+        $"所选群聊的文件已提供 {ReturnedFileTextPages} 个文字分段（候选 {CandidateFiles} 个文件）\n" +
+        $"PDF 页面画面已发送 {SentPdfPages} 页\n" +
+        $"手动附加的材料已提供 {SentAttachedImages} 张图片画面、{SentAttachedTextUnits} 个附件文字分段";
+
+    internal string ToolAvailability() => AttachedWithoutTools
+        ? "本题没有按需读取工具；上面已发送的 QQ 图片、文件分段和 PDF 页面由本机在提问时直接附带给模型。"
+        : $"本题工具（QQ 图片{Enabled(OfferedQqImages)}、文件文字{Enabled(OfferedFileTool)}），" +
+          $"PDF 页面工具{Enabled(OfferedPdfPages)}。";
+
+    // The direct Codex CLI has no reading tools; the host stages a bounded selection with the question.
+    // Without a tool, anything sent of that kind was staged, so "tool not provided" would read as "nothing sent".
+    private bool AttachedWithoutTools => !OfferedQqImages && SentQqImages > 0 ||
+        !OfferedFileTool && ReturnedFileTextPages > 0 || !OfferedPdfPages && SentPdfPages > 0;
+
+    private static string Enabled(bool offered) => offered ? "可用" : "未提供";
+}
+
 public sealed record ChatHistoryPage(IReadOnlyList<ChatHistoryTurn> Turns, long? OlderSequence);
 
 public interface IChatHistoryStore
@@ -110,7 +154,7 @@ internal static class ChatHistoryCodec
     private static void Validate(ChatHistoryTurn turn, string accountId)
     {
         if (!Guid.TryParseExact(turn.TurnId, "N", out _) || !Enum.IsDefined(turn.Status) ||
-            string.IsNullOrWhiteSpace(turn.Question) || turn.Question.Length > 2000 || turn.Question.Contains('\0') ||
+            string.IsNullOrWhiteSpace(turn.Question) || turn.Question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters || turn.Question.Contains('\0') ||
             turn.Answer is null || turn.Citations is null || turn.EvidenceNotice is null || turn.ModelLabel is null ||
             turn.ModelLabel.Length > 256 || turn.Sources is null || turn.Sources.Length > 20_000 ||
             turn.StartedAtUtc == default || turn.ElapsedTicks < 0 || turn.ElapsedTicks > TimeSpan.FromDays(7).Ticks ||
@@ -130,5 +174,24 @@ internal static class ChatHistoryCodec
         }
         if (turn.Sources.Any(source => source is null || source.MessageId is null || source.Text is null))
             throw new InvalidDataException("Invalid chat history sources.");
+        if (turn.PublicWebSources is { } webSources &&
+            (turn.Status != ChatHistoryTurnStatus.Completed || turn.Sources.Length != 0 || turn.Scope is not null ||
+             webSources.Length > AnswerLinkPolicy.MaximumPublicSources ||
+             !AnswerLinkPolicy.CapturePublicSources(webSources).SequenceEqual(webSources)))
+            throw new InvalidDataException("Invalid public web history sources.");
+        if (turn.MediaScope is { } media && (media.AttachmentIds is null ||
+            media.AttachmentIds.Length > Attachments.AttachmentWorkspace.MaximumSelected ||
+            media.AttachmentIds.Any(id => id is not { Length: 64 } || !id.All(char.IsAsciiHexDigit)) ||
+            media.AttachmentIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != media.AttachmentIds.Length ||
+            media.MediaGroupIds is { } groups && (groups.Length is 0 or > 10_000 ||
+                groups.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 128 || id.Any(char.IsControl)) ||
+                groups.Distinct(StringComparer.Ordinal).Count() != groups.Length)))
+            throw new InvalidDataException("Invalid chat history media selection.");
+        if (turn.MediaReceipt is { } receipt &&
+            (turn.Status != ChatHistoryTurnStatus.Completed || turn.ModelRequests == 0 ||
+             receipt.CandidateQqImages < 0 || receipt.SentQqImages < 0 || receipt.SentQqImages > receipt.CandidateQqImages ||
+             receipt.CandidateFiles < 0 || receipt.ReturnedFileTextPages < 0 ||
+             receipt.SentPdfPages < 0 || receipt.SentAttachedImages < 0 || receipt.SentAttachedTextUnits < 0))
+            throw new InvalidDataException("Invalid chat history media receipt.");
     }
 }

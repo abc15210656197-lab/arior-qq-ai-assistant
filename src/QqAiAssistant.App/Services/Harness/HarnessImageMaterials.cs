@@ -12,13 +12,15 @@ public sealed record HarnessImageMaterialDescriptor(string Id, string SourceMess
 /// <summary>Only metadata is captured up front. The loader is an account/scope-bound parent capability.</summary>
 public sealed class HarnessImageMaterialSource
 {
+    // The whole scope; the list tool pages through it. Only the full-read storage guard bounds it.
+    internal const int MaximumCatalogItems = 100_000;
     private readonly Func<HarnessImageMaterialDescriptor, CancellationToken, Task<HarnessImageAsset>> _load;
     private readonly IReadOnlyDictionary<string, HarnessImageMaterialDescriptor> _byId;
     public HarnessImageMaterialSource(Guid scopeGeneration, IReadOnlyList<HarnessImageMaterialDescriptor> items,
         bool listingIsComplete, Func<HarnessImageMaterialDescriptor, CancellationToken, Task<HarnessImageAsset>> load)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (scopeGeneration == Guid.Empty || items.Count > 512 || items.Any(item => item is null ||
+        if (scopeGeneration == Guid.Empty || items.Count > MaximumCatalogItems || items.Any(item => item is null ||
             item.Id is not { Length: 64 } || !item.Id.All(char.IsAsciiHexDigit) || !HarnessQuestionBinding.Identifier(item.SourceMessageId) ||
             item.SourceMessageId.Length > 160 || item.SourceMessageId.Any(c => c is '[' or ']') ||
             item.SourceLabel is not { Length: <= 1024 } || item.ElementPosition < 0 || item.SentAtUtc == default))
@@ -70,6 +72,20 @@ internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials own
         _ = await owner.ReadAsync(id, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested(); owner.EnsureActive();
         lock (_sync) _requested.Add(id);
+    }
+    /// <summary>For a Codex CLI turn: the picture goes back in the tool result, so it counts as delivered at once.</summary>
+    internal async Task<HarnessImageAsset> ReadInlineAsync(string id, CancellationToken token)
+    {
+        var asset = await owner.ReadAsync(id, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested(); owner.EnsureActive();
+        owner.MarkDelivered([id]);
+        return asset;
+    }
+    internal void MarkRequestedDelivered()
+    {
+        string[] requested;
+        lock (_sync) requested = _requested.ToArray();
+        owner.MarkDelivered(requested);
     }
     internal async Task<HarnessImageAsset> ReadFilePageAsync(HarnessFileMaterialSource source, string id, int page, CancellationToken token)
     {

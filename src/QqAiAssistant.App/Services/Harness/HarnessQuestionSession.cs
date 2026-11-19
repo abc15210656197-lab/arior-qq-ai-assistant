@@ -4,10 +4,11 @@ namespace QqAiAssistant.App.Services.Harness;
 
 public sealed record HarnessQuestionOptions(Guid ScopeGeneration, string ModelId,
     string? ReasoningEffort = null, long TokenLimit = 0, string? NativeChatId = null,
-    IReadOnlyList<HarnessImageAsset>? Assets = null, int MaximumOutputTokens = 8192)
+    IReadOnlyList<HarnessImageAsset>? Assets = null, int MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens)
 {
     public HarnessImageMaterialSource? ImageMaterials { get; init; }
     public HarnessFileMaterialSource? FileMaterials { get; init; }
+    public bool EnablePublicWeb { get; init; }
 }
 
 /// <summary>
@@ -32,6 +33,8 @@ public interface IHarnessQuestionSession : IStreamingLocalAiClient, ILocalAiRequ
     string? DerivedConversationMemory { get; }
     string? PersistenceNotice => null;
     HarnessImageReadStatus ImageReadStatus => HarnessImageReadStatus.Empty;
+    /// <summary>Actually delivered visual sources, including user-selected images sent directly.</summary>
+    IReadOnlySet<string> ReadVisualSourceIds => ImageReadStatus.DeliveredSourceIds;
     HarnessFileReadStatus FileReadStatus => HarnessFileReadStatus.Empty;
     IReadOnlySet<string> ReadFileSourceIds => new HashSet<string>(StringComparer.Ordinal);
     HarnessMediaOffer MediaOffer => new(ImageReadStatus.CandidateImages > 0, FileReadStatus.CandidateFiles > 0, false);
@@ -62,6 +65,7 @@ public sealed record HarnessRuntimeConfiguration(string Provider, string ModelId
     public bool EnableImageTools { get; init; }
     public bool EnableFileTools { get; init; }
     public bool EnableFilePageImageTool { get; init; }
+    public bool EnablePublicWebTools { get; init; }
 }
 
 public interface IHarnessRuntimeHost

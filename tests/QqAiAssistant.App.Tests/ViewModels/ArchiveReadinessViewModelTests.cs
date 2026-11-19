@@ -26,20 +26,27 @@ public sealed class ArchiveReadinessViewModelTests
         Assert.False(vm.QuestionUsedArchivedOnly);
     }
 
-    [Fact]
-    public async Task FailedPreflightContinuesThisQuestionFromArchiveWithoutWaitingForAnotherDecision()
+    [Theory]
+    [InlineData(HistoryFailureCode.SourceUnavailable)]
+    [InlineData(HistoryFailureCode.SourceNoHistoryAnchor)]
+    [InlineData(HistoryFailureCode.RateLimitDeferred)]
+    public async Task FailedPreflightRequiresExplicitArchiveChoice(HistoryFailureCode failure)
     {
-        var session = new Session { Result = new(false, [new("10001", HistoryFailureCode.SourceUnavailable)]) };
+        var session = new Session { Result = new(false, [new("10001", failure)]) };
         using var vm = Create(session);
         vm.Groups[0].IsSelected = true;
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3)));
-        Assert.False(vm.CanContinueWithArchived);
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.False(pending.IsCompleted);
+        Assert.True(vm.CanContinueWithArchived);
         Assert.False(vm.IsSettingsVisible);
         Assert.True(vm.IsWorkspaceVisible);
         Assert.True(vm.HasWorkspaceNotice);
-        Assert.Contains("部分历史尚未核对", vm.WorkspaceNoticeMessage);
+        Assert.Contains("补查未完成", vm.WorkspaceNoticeMessage);
         Assert.Contains("合成甲群", vm.AutoSyncIssueDetails);
-        Assert.Contains("SourceUnavailable", vm.AutoSyncIssueDetails);
+        Assert.Contains(failure.ToString(), vm.AutoSyncIssueDetails);
+        Assert.False(vm.QuestionUsedArchivedOnly);
+        vm.ContinueWithArchivedCommand.Execute(null);
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.True(vm.QuestionUsedArchivedOnly);
         Assert.False(vm.CanContinueWithArchived);
         Assert.Single(session.Ranges); Assert.Equal(["10001"], Assert.Single(session.RequestedGroups));
@@ -47,21 +54,25 @@ public sealed class ArchiveReadinessViewModelTests
     }
 
     [Fact]
-    public async Task ANewExplicitQuestionCanRecheckAfterFailureWithoutReplayingTheEarlierQuestion()
+    public async Task ExplicitRetryRechecksTheSameCapturedQuestionRange()
     {
         var session = new Session { Result = new(false, [new("10001", HistoryFailureCode.SourceUnavailable)]) };
         using var vm = Create(session);
         vm.Groups[0].IsSelected = true;
         var generation = session.ScopeManager.GetCurrent()!.Generation;
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None));
-        Assert.False(vm.CanContinueWithArchived);
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.False(pending.IsCompleted);
+        Assert.True(vm.CanContinueWithArchived);
         Assert.False(vm.CanConnectModelFromNotice); // A QQ failure mentioning AI is not a model failure.
         session.Result = ArchiveRangeReadiness.Ready;
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None));
+        Assert.True(vm.RetrySyncFromNoticeCommand.CanExecute(null));
+        vm.RetrySyncFromNoticeCommand.Execute(null);
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.False(vm.QuestionUsedArchivedOnly);
         Assert.False(vm.CanContinueWithArchived);
         Assert.Equal(generation, session.ScopeManager.GetCurrent()!.Generation);
         Assert.Equal(new[] { (Start, Start.AddDays(1)), (Start, Start.AddDays(1)) }, session.Ranges);
+        Assert.Equal(new[] { false, true }, session.RetryFromCheckpoint);
         Assert.Equal(0, session.ConnectCalls);
     }
 
@@ -108,6 +119,48 @@ public sealed class ArchiveReadinessViewModelTests
     }
 
     [Fact]
+    public async Task AnEntirelyFutureRangeMakesNoHistoryRequests()
+    {
+        var session = new Session();
+        using var vm = Create(session);
+        vm.Groups[0].IsSelected = true;
+        vm.TimeRange.SetRange(Start.AddDays(11), Start.AddDays(12));
+        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None));
+        Assert.Empty(session.Ranges);
+        Assert.False(vm.CanContinueWithArchived);
+    }
+
+    [Fact]
+    public async Task DismissingTheChoiceCancelsInsteadOfSendingFromArchive()
+    {
+        var session = new Session { Result = new(false, [new("10001", HistoryFailureCode.SourceUnavailable)]) };
+        using var vm = Create(session);
+        vm.Groups[0].IsSelected = true;
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.True(vm.CanContinueWithArchived);
+        vm.DismissWorkspaceNoticeCommand.Execute(null);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(vm.QuestionUsedArchivedOnly);
+        Assert.False(vm.CanContinueWithArchived);
+        Assert.False(vm.HasWorkspaceNotice);
+    }
+
+    [Fact]
+    public async Task ScopeChangeInvalidatesAnOutstandingArchiveChoice()
+    {
+        var session = new Session { Result = new(false, [new("10001", HistoryFailureCode.SourceUnavailable)]) };
+        using var vm = Create(session);
+        vm.Groups[0].IsSelected = true;
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.True(vm.CanContinueWithArchived);
+        vm.Groups[1].IsSelected = true;
+        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(vm.CanContinueWithArchived);
+        Assert.False(vm.QuestionUsedArchivedOnly);
+        Assert.Single(session.Ranges);
+    }
+
+    [Fact]
     public async Task FailureDetailsListEveryConversationAndUseSafeClassifiedReasons()
     {
         var session = new Session { Result = new(false,
@@ -116,10 +169,12 @@ public sealed class ArchiveReadinessViewModelTests
         vm.Groups[0].IsSelected = true;
         vm.Groups[1].IsSelected = true;
         using var cancellation = new CancellationTokenSource();
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(cancellation.Token));
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(cancellation.Token);
         Assert.Contains("合成甲群：同一条消息返回了不同内容", vm.AutoSyncIssueDetails);
         Assert.Contains("合成乙群：D 盘", vm.AutoSyncIssueDetails);
         Assert.Equal(2, vm.AutoSyncIssueDetails.Split('\n').Length);
+        vm.ContinueWithArchivedCommand.Execute(null);
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.True(vm.QuestionUsedArchivedOnly);
     }
 
@@ -139,19 +194,37 @@ public sealed class ArchiveReadinessViewModelTests
         var completion = new TaskCompletionSource<ArchiveRangeReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
         var session = new Session { Handler = _ => completion.Task }; using var vm = Create(session); vm.Groups[0].IsSelected = true;
         vm.QuestionReadinessWait = TimeSpan.FromMilliseconds(40);
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3)));
-        Assert.True(vm.QuestionUsedArchivedOnly); Assert.Contains("SourceTimeout", vm.AutoSyncIssueDetails);
-        Assert.False(vm.CanContinueWithArchived); completion.TrySetResult(ArchiveRangeReadiness.Ready);
+        var decisionShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(vm.CanContinueWithArchived) && vm.CanContinueWithArchived)
+                decisionShown.TrySetResult();
+        };
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        await decisionShown.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(pending.IsCompleted);
+        Assert.False(vm.QuestionUsedArchivedOnly);
+        Assert.Empty(vm.AutoSyncIssueDetails);
+        Assert.Contains("没有新进展", vm.AutoSyncStatus);
+        completion.TrySetResult(ArchiveRangeReadiness.Ready);
+        vm.ContinueWithArchivedCommand.Execute(null);
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(vm.QuestionUsedArchivedOnly);
     }
 
     [Fact]
-    public async Task BusyBackgroundHistoryDoesNotQueueTheQuestionBehindOtherConversations()
+    public async Task AReportedBusyRangeStillRequiresAnExplicitArchiveChoice()
     {
         var session = new Session { Result = new(false, [new("10001", HistoryFailureCode.StateInvalid)]) { BackgroundBusy = true } };
         using var vm = Create(session); vm.Groups[0].IsSelected = true;
-        Assert.True(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None)); Assert.True(vm.QuestionUsedArchivedOnly);
+        var pending = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
+        Assert.False(pending.IsCompleted);
+        Assert.True(vm.CanContinueWithArchived);
         Assert.Contains("后台仍在补查", vm.AutoSyncStatus); Assert.Equal(["10001"], Assert.Single(session.RequestedGroups));
         Assert.DoesNotContain("合成乙群", vm.AutoSyncIssueDetails); Assert.Equal(0, session.OrdinaryReadinessCalls);
+        vm.ContinueWithArchivedCommand.Execute(null);
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(vm.QuestionUsedArchivedOnly);
     }
 
     private static MainWindowViewModel Create(Session session, Func<CancellationToken, Task>? login = null) =>
@@ -171,6 +244,7 @@ public sealed class ArchiveReadinessViewModelTests
         public int OrdinaryReadinessCalls { get; private set; }
         public List<string[]> RequestedGroups { get; } = [];
         public List<(DateTimeOffset, DateTimeOffset)> Ranges { get; } = [];
+        public List<bool> RetryFromCheckpoint { get; } = [];
         public ArchiveRangeReadiness Result { get; set; } = ArchiveRangeReadiness.Ready;
         public Func<CancellationToken, Task<ArchiveRangeReadiness>>? Handler { get; init; }
         public Task<ArchiveRangeReadiness> EnsureArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
@@ -180,10 +254,12 @@ public sealed class ArchiveReadinessViewModelTests
             return EnsureQuestionArchiveRangeAsync(conversations, startUtcInclusive, endUtcExclusive, cancellationToken);
         }
         public Task<ArchiveRangeReadiness> EnsureQuestionArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
-            DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken)
+            DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken,
+            bool retryFromCheckpoint = false)
         {
             RequestedGroups.Add(conversations.Select(item => item.GroupId).ToArray());
             Ranges.Add((startUtcInclusive, endUtcExclusive));
+            RetryFromCheckpoint.Add(retryFromCheckpoint);
             return Handler?.Invoke(cancellationToken) ?? Task.FromResult(Result);
         }
         public Task<IReadOnlyList<DesktopGroup>> ConnectAsync(CancellationToken cancellationToken)

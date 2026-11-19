@@ -155,6 +155,25 @@ internal sealed class StartupIncrementalSyncLedger
     }
     internal int Count { get { lock (_sync) return _current.Length; } }
     internal IReadOnlyList<string> ScopeKeys { get { lock (_sync) return _current.ToArray(); } }
+    // While a startup run is under way, windows it has not concluded yet (success or failure) are shown as loading.
+    private readonly HashSet<string> _concluded = new(StringComparer.Ordinal);
+    private bool _running;
+    internal void BeginRun() { lock (_sync) { _running = true; _concluded.Clear(); } }
+    internal void MarkConcluded(string key) { lock (_sync) _concluded.Add(key); }
+    internal void EndRun() { lock (_sync) { _running = false; _concluded.Clear(); } }
+
+    /// <summary>The windows the running startup check has yet to conclude; none outside a run.</summary>
+    internal IReadOnlyList<(string ScopeKey, DateTimeOffset StartUtc, DateTimeOffset EndUtc)> PendingWindows(DateTimeOffset nowUtc)
+    {
+        lock (_sync)
+        {
+            if (!_running) return [];
+            var end = _end ?? nowUtc;
+            return _current.Where(key => !_completed.Contains(key) && !_concluded.Contains(key) && _baselines.ContainsKey(key))
+                .Select(key => (key, _baselines[key].StartUtc < end ? _baselines[key].StartUtc : end.AddSeconds(-1), end)).ToArray();
+        }
+    }
+
     internal void MarkCompleted(string key, IReadOnlyList<ArchiveSyncIssue> warnings)
     {
         lock (_sync)
@@ -278,6 +297,8 @@ internal sealed class StartupIncrementalSyncCoordinator
         try
         {
             _emptyAfterRequest.Clear();
+            // From here until this method returns, windows not yet concluded this run are shown as loading.
+            _ledger.BeginRun();
             progress?.Report(new(StartupIncrementalSyncPhase.WaitingReception, _ledger.Count));
             var ready = await WaitForReceptionReadyAsync(cancellationToken).ConfigureAwait(false);
             if (!ready.IsReady) return Result([], ready.TimedOut, ready.FailureCode);
@@ -319,6 +340,7 @@ internal sealed class StartupIncrementalSyncCoordinator
                         pages += _pagesEarlierGaps + (_history?.Pages ?? 0);
                         _activeConversationOrdinal = 0;
                     }
+                    _ledger.MarkConcluded(window.ScopeKey);
                     if (result.RequestsFinished) _ledger.MarkCompleted(window.ScopeKey, result.Warnings);
                     else
                     {
@@ -357,7 +379,7 @@ internal sealed class StartupIncrementalSyncCoordinator
                 }
             }
         }
-        finally { _syncGate.Release(); }
+        finally { _ledger.EndRun(); _syncGate.Release(); }
     }
 
     private StartupIncrementalSyncProgress Progress(StartupIncrementalSyncPhase phase, long processed, long pages) =>

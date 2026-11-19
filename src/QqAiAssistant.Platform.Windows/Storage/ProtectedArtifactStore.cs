@@ -49,6 +49,25 @@ public sealed partial class ProtectedArtifactStore
         long quotaBytes = 512L * 1024 * 1024, CancellationToken token = default)
     {
         if (plaintext.Length is < 1 or > MaximumPlaintextBytes || quotaBytes < 0) throw new ArgumentException("Invalid protected artifact size.");
+        await WriteChunksAsync(id, plaintext.Length, (offset, buffer, _) =>
+        {
+            plaintext.Span.Slice((int)offset, buffer.Length).CopyTo(buffer.Span);
+            return ValueTask.CompletedTask;
+        }, replace, quotaBytes, token).ConfigureAwait(false);
+    }
+
+    public Task WriteOriginalAsync(string id, Stream plaintext, long length, long quotaBytes, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(plaintext);
+        if (_area != "originals" || !plaintext.CanRead || length < 1 || quotaBytes < 0)
+            throw new ArgumentException("Invalid attachment original.");
+        return WriteChunksAsync(id, length, (_, buffer, cancellation) => plaintext.ReadExactlyAsync(buffer, cancellation),
+            replace: false, quotaBytes, token);
+    }
+
+    private async Task WriteChunksAsync(string id, long length,
+        Func<long, Memory<byte>, CancellationToken, ValueTask> read, bool replace, long quotaBytes, CancellationToken token)
+    {
         var path = GetPath(id);
         await _gate.WaitAsync(token).ConfigureAwait(false);
         byte[]? key = null;
@@ -58,7 +77,7 @@ public sealed partial class ProtectedArtifactStore
         {
             Check(path);
             if (File.Exists(path) && !replace) return;
-            var planned = checked(plaintext.Length + plaintext.Length / ChunkSize * 64L + 64 * 1024);
+            var planned = checked(length + length / ChunkSize * 64L + 64 * 1024);
             var existing = StoredBytes(id);
             if (TotalStoredBytes() - existing + planned > quotaBytes || AvailableBytes - planned < StartupReserveBytes + WorkingReserveBytes)
                 throw new InvalidOperationException("Artifact quota or reserved startup space would be exceeded.");
@@ -71,26 +90,34 @@ public sealed partial class ProtectedArtifactStore
                 ManagedPathGuard.CreateDirectory(_runtime.Layout, _directory);
                 pending = Path.Combine(_directory, "." + id + "-" + Guid.NewGuid().ToString("N") + ".pending");
                 Check(pending);
-                using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, ChunkSize, FileOptions.Asynchronous | FileOptions.WriteThrough))
+                using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, ChunkSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
                     await output.WriteAsync(Magic, cancellation).ConfigureAwait(false);
                     await output.WriteAsync(BitConverter.GetBytes(protectedKey.Length), cancellation).ConfigureAwait(false);
                     await output.WriteAsync(protectedKey, cancellation).ConfigureAwait(false);
-                    await output.WriteAsync(BitConverter.GetBytes((long)plaintext.Length), cancellation).ConfigureAwait(false);
+                    await output.WriteAsync(BitConverter.GetBytes(length), cancellation).ConfigureAwait(false);
                     using var cipher = new AesGcm(encryptionKey, 16);
-                    var part = 0;
-                    for (var offset = 0; offset < plaintext.Length; offset += ChunkSize)
+                    var plain = new byte[ChunkSize];
+                    var encrypted = new byte[ChunkSize];
+                    var tag = new byte[16];
+                    try
                     {
-                        cancellation.ThrowIfCancellationRequested();
-                        var length = Math.Min(ChunkSize, plaintext.Length - offset);
-                        var nonce = RandomNumberGenerator.GetBytes(12);
-                        var encrypted = new byte[length]; var tag = new byte[16];
-                        cipher.Encrypt(nonce, plaintext.Span.Slice(offset, length), encrypted, tag, Associated(id, part++, plaintext.Length));
-                        await output.WriteAsync(BitConverter.GetBytes(length), cancellation).ConfigureAwait(false);
-                        await output.WriteAsync(nonce, cancellation).ConfigureAwait(false);
-                        await output.WriteAsync(encrypted, cancellation).ConfigureAwait(false);
-                        await output.WriteAsync(tag, cancellation).ConfigureAwait(false);
+                        for (long offset = 0; offset < length;)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            var count = (int)Math.Min(ChunkSize, length - offset);
+                            await read(offset, plain.AsMemory(0, count), cancellation).ConfigureAwait(false);
+                            var nonce = RandomNumberGenerator.GetBytes(12);
+                            cipher.Encrypt(nonce, plain.AsSpan(0, count), encrypted.AsSpan(0, count), tag,
+                                Associated(id, offset / ChunkSize, length));
+                            await output.WriteAsync(BitConverter.GetBytes(count), cancellation).ConfigureAwait(false);
+                            await output.WriteAsync(nonce, cancellation).ConfigureAwait(false);
+                            await output.WriteAsync(encrypted.AsMemory(0, count), cancellation).ConfigureAwait(false);
+                            await output.WriteAsync(tag, cancellation).ConfigureAwait(false);
+                            offset += count;
+                        }
                     }
+                    finally { CryptographicOperations.ZeroMemory(plain); }
                     output.Flush(true);
                 }
                 cancellation.ThrowIfCancellationRequested();
@@ -175,7 +202,8 @@ public sealed partial class ProtectedArtifactStore
         if (id is not { Length: 64 } || !id.All(char.IsAsciiHexDigit)) throw new ArgumentException("Invalid protected artifact identity.");
         return Path.Combine(_directory, id.ToUpperInvariant() + ".qenc");
     }
-    private byte[] Associated(string id, int part, int total) => Encoding.ASCII.GetBytes(_area + ":" + id.ToUpperInvariant() + ":" + part + ":" + total);
+    private byte[] Associated(string id, long part, long total) =>
+        Encoding.ASCII.GetBytes(FormattableString.Invariant($"{_area}:{id.ToUpperInvariant()}:{part}:{total}"));
     private void Check(string path)
     {
         ManagedPathGuard.ValidateExistingPathChain(_runtime.Layout, path);

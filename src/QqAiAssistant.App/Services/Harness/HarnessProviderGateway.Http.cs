@@ -9,7 +9,8 @@ public sealed partial class HarnessProviderGateway
 {
     internal sealed record Incoming(string Method, string Path, Dictionary<string, string> Headers, byte[] Body);
     private const int MaximumHeaderBytes = 32 * 1024;
-    private const int MaximumResponseBytes = 8 * 1024 * 1024;
+    // Streamed answers of the 65,536-token allowance plus thinking, with per-token envelopes.
+    private const int MaximumResponseBytes = 32 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static async Task<Incoming> ReadRequestAsync(Stream input, CancellationToken token)

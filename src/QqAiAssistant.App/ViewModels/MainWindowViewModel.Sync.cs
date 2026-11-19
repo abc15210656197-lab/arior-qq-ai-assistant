@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using QqAiAssistant.App.Models;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.Search.Authorization;
@@ -28,7 +29,7 @@ public sealed partial class MainWindowViewModel
     public RelayCommand RetrySyncFromNoticeCommand { get; private set; } = null!;
     public AsyncRelayCommand RefreshMessagesCommand { get; private set; } = null!;
     public Task AutomaticArchiveSyncTask { get; private set; } = Task.CompletedTask;
-    internal TimeSpan QuestionReadinessWait { get; set; } = TimeSpan.FromSeconds(15);
+    internal TimeSpan QuestionReadinessWait { get; set; } = TimeSpan.FromSeconds(90);
 
     private void InitializeArchiveSync()
     {
@@ -78,50 +79,146 @@ public sealed partial class MainWindowViewModel
             return true;
         }
         if (_liveSession is not IArchiveReadinessSession readiness) return true;
-        var active = _liveSession.ScopeManager.GetCurrent();
+        var active = _chatScopeManager!.GetCurrent();
         if (active is null) return false;
         var version = _readinessVersion;
-        // Sending a question does not cancel a user's ongoing backfill. If its
-        // captured operation is busy, this question uses the available archive.
-        if (_aiBusy) SetAiStage("核对所选消息");
-        ArchiveRangeReadiness result;
+        var retryFromCheckpoint = false;
+        while (!_disposed && version == _readinessVersion && IsCurrentGeneration(active.Generation))
+        {
+            if (_aiBusy) SetAiStage("发送前补查");
+            var result = await CheckQuestionHistoryAsync(readiness, active.Scope, cancellationToken, retryFromCheckpoint);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
+
+            // An unrelated startup/backfill failure cannot widen this question's captured authorization.
+            result = result with { Issues = result.Issues.Where(item => active.Scope.ConversationIds.Contains(item.ScopeKey)).ToArray(),
+                Warnings = result.Warnings.Where(item => active.Scope.ConversationIds.Contains(item.ScopeKey)).ToArray() };
+            RefreshArchiveAvailability(force: true);
+            if (result.NothingRequested)
+            {
+                AutoSyncIssueDetails = string.Empty;
+                AutoSyncStatus = "所选时段尚未到来，没有可向来源补查的区段；本次按已有归档回答。";
+                return true;
+            }
+            if (result.RequestsFinished)
+            {
+                AutoSyncIssueDetails = DescribeWarnings(result);
+                AutoSyncStatus = result.Warnings.Count == 0 ? "所选区段的来源补查请求已结束；不保证 QQ 保留了完整历史。" :
+                    "来源翻页已结束，但有消息内容冲突；已有原文保留，回答会标明不确定性。";
+                SetWorkspaceNotice(result.Warnings.Count == 0 ? string.Empty : AutoSyncStatus, isError: false);
+                return true;
+            }
+
+            if (result.ProgressWaitExpired) AutoSyncIssueDetails = string.Empty;
+            var unfinished = result.ProgressWaitExpired ? string.Empty : DescribeUnfinished(result);
+            var reason = result.ProgressWaitExpired ? "补查持续一段时间没有新进展，已保存记录和续传位置保留。" :
+                result.BackgroundBusy ? "后台仍在补查，部分历史尚未核对。" :
+                result.Issues.Count == 0 ? "部分历史尚未核对。" : unfinished;
+            AutoSyncStatus = reason + " 请重试同步、仅按已有归档继续或取消本次提问。";
+            if (_aiBusy) SetAiStage("等待补查选择");
+            var useArchive = await WaitForArchiveDecisionAsync(active.Generation, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
+            if (!useArchive)
+            {
+                if (_liveSession is IHistoryRetrySession retry)
+                    await retry.ResetHistoryRetryAsync(active.Scope.ConversationIds.ToArray(), cancellationToken);
+                retryFromCheckpoint = true;
+                continue;
+            }
+
+            QuestionUsedArchivedOnly = true;
+            AutoSyncStatus = "本次按你确认的已有归档回答，部分历史尚未核对。";
+            return true;
+        }
+        return false;
+    }
+
+    private async Task<ArchiveRangeReadiness> CheckQuestionHistoryAsync(IArchiveReadinessSession readiness,
+        QueryScope scope, CancellationToken cancellationToken, bool retryFromCheckpoint)
+    {
+        // Limit inactivity, not the total duration of a healthy multi-page read.
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var progressGate = new Lock();
+        var started = Stopwatch.GetTimestamp();
+        var observed = new Dictionary<(Guid Run, string Scope), (int Pages, int Processed)>();
+        var observing = true;
+        var coverage = BeginQuestionCoverageCheck(readiness, scope);
         wait.CancelAfter(QuestionReadinessWait);
+        void ObserveProgress(DesktopSessionStatus status)
+        {
+            if (status.HistoryProgress is not { Phase: DesktopHistoryPhase.Reading, ConversationScopeKey: { } key } progress ||
+                !scope.ConversationIds.Contains(key) || progress.HistoryRunId == Guid.Empty ||
+                progress.ProgressTimestamp < started ||
+                progress.ErrorCode is not (HistoryFailureCode.None or HistoryFailureCode.MessageIdentityConflict)) return;
+            lock (progressGate)
+            {
+                if (!observing || wait.IsCancellationRequested) return;
+                var identity = (progress.HistoryRunId, key);
+                var previous = observed.GetValueOrDefault(identity);
+                if (progress.Pages <= previous.Pages && progress.Processed <= previous.Processed) return;
+                observed[identity] = (Math.Max(previous.Pages, progress.Pages), Math.Max(previous.Processed, progress.Processed));
+                // UI dispatch can be delayed. Old queued progress must not restart a fresh full wait.
+                var remaining = QuestionReadinessWait - Stopwatch.GetElapsedTime(progress.ProgressTimestamp);
+                if (remaining > TimeSpan.Zero) wait.CancelAfter(remaining);
+            }
+        }
+        if (_liveSession is { } session) session.StatusChanged += ObserveProgress;
         try
         {
-            result = await SynchronizeCapturedRangeAsync(readiness, active.Scope, wait.Token, questionPreflight: true).WaitAsync(wait.Token);
+            return await SynchronizeCapturedRangeAsync(readiness, scope, wait.Token, questionPreflight: true,
+                retryFromCheckpoint: retryFromCheckpoint).WaitAsync(wait.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (OperationCanceledException)
-        { result = new(false, active.Scope.GroupIds.Select(key => new ArchiveSyncIssue(key, HistoryFailureCode.SourceTimeout)).ToArray()); }
+        { return new(false, []) { ProgressWaitExpired = true }; }
         catch (Exception exception)
-        { result = new(false, active.Scope.GroupIds.Select(key => new ArchiveSyncIssue(key, HistoryFailureClassifier.Classify(exception))).ToArray()); }
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
-        // An unrelated startup/backfill failure cannot widen this question's captured authorization.
-        result = result with { Issues = result.Issues.Where(item => active.Scope.ConversationIds.Contains(item.ScopeKey)).ToArray(),
-            Warnings = result.Warnings.Where(item => active.Scope.ConversationIds.Contains(item.ScopeKey)).ToArray() };
-        RefreshArchiveAvailability(force: true);
-        if (result.NothingRequested)
+        { return new(false, scope.GroupIds.Select(key => new ArchiveSyncIssue(key, HistoryFailureClassifier.Classify(exception))).ToArray()); }
+        finally
         {
-            AutoSyncIssueDetails = string.Empty;
-            AutoSyncStatus = "所选时段尚未到来，没有可向来源补查的区段；本次按已有归档回答。";
-            return true;
+            if (_liveSession is { } attached) attached.StatusChanged -= ObserveProgress;
+            lock (progressGate) observing = false;
+            EndQuestionCoverageCheck(coverage);
         }
-        if (result.RequestsFinished)
+    }
+
+    private async Task<bool> WaitForArchiveDecisionAsync(Guid generation, CancellationToken cancellationToken)
+    {
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notice = AutoSyncStatus + (AutoSyncIssueDetails.Length == 0 ? string.Empty : "\n" + AutoSyncIssueDetails);
+        _archivedOnlyGeneration = generation;
+        _archivedOnlyDecision = decision;
+        SetWorkspaceNotice(notice, isError: false, isArchiveDecision: true);
+        NotifyArchivedDecision();
+        try { return await decision.Task.WaitAsync(cancellationToken); }
+        finally
         {
-            AutoSyncIssueDetails = DescribeWarnings(result);
-            AutoSyncStatus = result.Warnings.Count == 0 ? "所选区段的来源补查请求已结束；不保证 QQ 保留了完整历史。" :
-                "来源翻页已结束，但有消息内容冲突；已有原文保留，回答会标明不确定性。";
-            SetWorkspaceNotice(result.Warnings.Count == 0 ? string.Empty : AutoSyncStatus, isError: false);
-            return true;
+            if (ReferenceEquals(_archivedOnlyDecision, decision))
+            {
+                _archivedOnlyDecision = null;
+                _archivedOnlyGeneration = null;
+                if (WorkspaceNoticeMessage == notice) SetWorkspaceNotice(string.Empty, isError: false);
+                NotifyArchivedDecision();
+            }
         }
-        _ = DescribeUnfinished(result);
-        QuestionUsedArchivedOnly = true;
-        AutoSyncStatus = result.BackgroundBusy ? "后台仍在补查；本题先按已有归档回答，部分历史尚未核对。" :
-            "部分历史尚未核对；本题先按已有归档回答，可稍后手动重试同步。";
-        SetWorkspaceNotice(AutoSyncStatus, isError: false);
-        return true;
+    }
+
+    private static bool OnlySourceLimits(ArchiveRangeReadiness result) => result.Issues.Count > 0 &&
+        result.Issues.All(issue => issue.ErrorCode is HistoryFailureCode.SourceNoHistoryAnchor or HistoryFailureCode.RateLimitDeferred);
+
+    // Known QQ-side refusals, timeouts and paging limits only. Local faults, an account mismatch,
+    // an unclassified exception or any future code keep the banner by default.
+    private static bool IsSourceSide(HistoryFailureCode code) => code is HistoryFailureCode.SourceUnavailable
+        or HistoryFailureCode.CursorMissing or HistoryFailureCode.CursorRepeated or HistoryFailureCode.Incomplete
+        or HistoryFailureCode.SourceTimeout or HistoryFailureCode.SourceTransport or HistoryFailureCode.SourceHttpRejected
+        or HistoryFailureCode.SourceApiRejected or HistoryFailureCode.SourcePayloadTooLarge or HistoryFailureCode.SourceInvalidJson
+        or HistoryFailureCode.SourceInvalidShape or HistoryFailureCode.SourceInvalidMessage or HistoryFailureCode.SourceUnsupported
+        or HistoryFailureCode.SourceNoHistoryAnchor or HistoryFailureCode.RateLimitDeferred;
+
+    private static string SourceLimitStatus(ArchiveRangeReadiness result)
+    {
+        var count = result.Issues.Select(issue => issue.ScopeKey).Distinct(StringComparer.Ordinal).Count();
+        return $"{count} 个会话暂不能补查（当前内核尚无翻页起点，或为减少对 QQ 的请求暂缓）。详情见同步详情。";
     }
 
     private async Task RefreshMessagesAsync()
@@ -200,7 +297,8 @@ public sealed partial class MainWindowViewModel
     }
 
     private async Task<ArchiveRangeReadiness> SynchronizeCapturedRangeAsync(IArchiveReadinessSession readiness,
-        QueryScope scope, CancellationToken cancellationToken, IArchiveRefreshSession? forcedRefresh = null, bool questionPreflight = false)
+        QueryScope scope, CancellationToken cancellationToken, IArchiveRefreshSession? forcedRefresh = null,
+        bool questionPreflight = false, bool retryFromCheckpoint = false)
     {
         // Future portions cannot be synchronized. Query boundaries remain visible and unchanged.
         var now = TimeRange.CaptureUtcNow();
@@ -208,13 +306,12 @@ public sealed partial class MainWindowViewModel
         if (end <= scope.StartUtcInclusive) return ArchiveRangeReadiness.NothingToRequest;
         var choices = scope.GroupIds.Select(key => new DesktopCollectionChoice(key,
             Groups.FirstOrDefault(item => item.GroupId == key)?.DisplayName ?? "所选会话", GroupCollectionMode.BackfillOnOpen)).ToArray();
-        if (questionPreflight)
+        if (!await _archiveSyncOperation.WaitAsync(0, cancellationToken))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!_archiveSyncOperation.Wait(0)) return new(false, choices.Select(item => new ArchiveSyncIssue(item.GroupId,
-                HistoryFailureCode.StateInvalid)).ToArray()) { BackgroundBusy = true };
+            // Say why the question is waiting instead of looking stalled behind an unrelated sync.
+            AutoSyncStatus = "另一项历史同步正在进行；它完成后再核对本题所选范围。";
+            await _archiveSyncOperation.WaitAsync(cancellationToken);
         }
-        else await _archiveSyncOperation.WaitAsync(cancellationToken);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -223,7 +320,8 @@ public sealed partial class MainWindowViewModel
                 ? $"正在核对并同步 {choices.Length} 个会话的缺少区段；只保存本机，尚未发送 AI。"
                 : $"正在重新核对 {choices.Length} 个会话的来源历史；未完成断点继续，本次只保存本机。";
             if (questionPreflight && readiness is IQuestionArchiveReadinessSession question)
-                return await question.EnsureQuestionArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken);
+                return await question.EnsureQuestionArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken,
+                    retryFromCheckpoint);
             return forcedRefresh is null
                 ? await readiness.EnsureArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken)
                 : await forcedRefresh.RefreshArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken);
@@ -243,7 +341,7 @@ public sealed partial class MainWindowViewModel
         // own background synchronization by constantly advancing the scope.
         // A manually confirmed scope is never moved here: that would revoke the user's
         // consent behind their back; the next question asks for the moved range instead.
-        if (_autoAuthorizeSelectedScope || _liveSession.ScopeManager.GetCurrent() is null) PrepareQuestionRange();
+        if (_autoAuthorizeSelectedScope || _chatScopeManager!.GetCurrent() is null) PrepareQuestionRange();
         var resolvedScope = CaptureSelectedLocalScope();
         if (resolvedScope is null) return;
         scope = resolvedScope;
@@ -270,11 +368,29 @@ public sealed partial class MainWindowViewModel
                     AutoSyncStatus = "当前参考区段尚未到来，没有发出来源请求。";
                     return;
                 }
+                if (!result.RequestsFinished && OnlySourceLimits(result))
+                {
+                    // No anchor yet / deliberately deferred: expected, not a fault. Status line only, so
+                    // it never covers another notice such as a failed question's reason.
+                    _ = DescribeUnfinished(result);
+                    AutoSyncStatus = SourceLimitStatus(result);
+                    RefreshArchiveAvailability(force: true);
+                    return;
+                }
+                if (!result.RequestsFinished && result.Issues.Count > 0 && result.Issues.All(issue => IsSourceSide(issue.ErrorCode)))
+                {
+                    // QQ refused, timed out or paged oddly for some conversations: the archive is intact
+                    // and the next sync resumes. A background run must not raise a banner for it, which
+                    // used to cover e.g. a failed question's reason; details stay in the sync details.
+                    AutoSyncStatus = DescribeUnfinished(result) + " 补查只保存本机。";
+                    RefreshArchiveAvailability(force: true);
+                    return;
+                }
                 AutoSyncStatus = result.RequestsFinished
                     ? result.Warnings.Count == 0
                         ? "当前参考区段的来源请求已结束；QQ 历史仍可能缺失。"
                         : "当前参考区段已完成来源翻页；存在内容冲突，AI 引用会说明不确定性。"
-                    : DescribeUnfinished(result) + " 提问前会再次核对；不会自动上传 AI。";
+                    : DescribeUnfinished(result) + " 补查只保存本机。";
                 AutoSyncIssueDetails = result.RequestsFinished ? DescribeWarnings(result) : AutoSyncIssueDetails;
                 SetWorkspaceNotice(!result.RequestsFinished || result.Warnings.Count > 0
                         ? AutoSyncStatus + (AutoSyncIssueDetails.Length == 0 ? string.Empty : "\n" + AutoSyncIssueDetails)
@@ -351,7 +467,7 @@ public sealed partial class MainWindowViewModel
 
     private bool IsCurrentGeneration(Guid generation)
     {
-        try { _liveSession!.ScopeManager.GetActive(generation); return true; }
+        try { _chatScopeManager!.GetActive(generation); return true; }
         catch (Exception exception) when (exception is NoActiveScopeException or StaleScopeException) { return false; }
     }
 

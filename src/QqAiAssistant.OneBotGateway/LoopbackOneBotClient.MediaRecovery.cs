@@ -14,7 +14,7 @@ public sealed partial class LoopbackOneBotClient
     /// authorize the subsequent get_msg and download; neighbouring messages cannot.
     /// </summary>
     private async Task<bool> TryRecoverRetainedMediaCacheAsync(CanonicalMessage expected,
-        string nativeMessageId, CancellationToken cancellationToken)
+        string nativeMessageId, CancellationToken cancellationToken, bool allowRecoveredShare = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -61,7 +61,7 @@ public sealed partial class LoopbackOneBotClient
                     var exact = page.FirstOrDefault(item => item.Message.MessageId == expected.MessageId);
                     if (exact is not null)
                     {
-                        ValidateRetainedMediaMessage(expected, exact.Message);
+                        ValidateRetainedMediaMessage(expected, exact.Message, allowRecoveredShare: allowRecoveredShare);
                         return true;
                     }
                     if (page.Count == 0 || page.Min(item => item.Message.ServerTimestampUtc) < expected.ServerTimestampUtc)

@@ -12,6 +12,8 @@ public sealed record ArchiveRangeReadiness(bool RequestsFinished, IReadOnlyList<
     /// <summary>The whole window lies in the future, so no source request was sent.</summary>
     public bool NothingRequested { get; init; }
     public bool BackgroundBusy { get; init; }
+    /// <summary>The caller's inactivity wait expired, not a QQ request failure for each conversation.</summary>
+    public bool ProgressWaitExpired { get; init; }
     public static ArchiveRangeReadiness Ready { get; } = new(true, []) { Warnings = Array.Empty<ArchiveSyncIssue>() };
     public static ArchiveRangeReadiness NothingToRequest { get; } = new(true, []) { NothingRequested = true };
 }
@@ -26,7 +28,8 @@ public interface IArchiveReadinessSession
 public interface IQuestionArchiveReadinessSession : IArchiveReadinessSession
 {
     Task<ArchiveRangeReadiness> EnsureQuestionArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
-        DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken);
+        DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken,
+        bool retryFromCheckpoint = false);
 }
 public interface IHistoryRetrySession
 {
@@ -37,6 +40,9 @@ public static class ArchiveRangeReadinessPlanner
 {
     public const string FinishedRequestKind = "napcat-source-request-finished-v1";
     public const string FinishedRequestStatus = "来源请求已翻至起点或来源末尾；不代表QQ历史完整。";
+
+    internal static DateTimeOffset QuestionFreshStart(DateTimeOffset start, DateTimeOffset end) =>
+        end - start > TimeSpan.FromHours(24) ? end.AddHours(-24) : start;
 
     public static IReadOnlyList<ArchiveRequestedInterval> MissingIntervals(QueryScope scope,
         IEnumerable<ArchiveRequestedInterval> finishedRequests) => MissingIntervalsCore(scope, finishedRequests, null);

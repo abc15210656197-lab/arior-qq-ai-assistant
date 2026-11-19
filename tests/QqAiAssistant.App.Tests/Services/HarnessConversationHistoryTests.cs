@@ -69,6 +69,26 @@ public sealed class HarnessConversationHistoryTests
     }
 
     [Fact]
+    public async Task UncitedMediaRequiresTheRecordedSelectionAndLegacyUnprovenAttachmentStaysLocal()
+    {
+        var document = new string('A', 64);
+        var turns = new[]
+        {
+            Turn(0),
+            Turn(1) with { MediaScope = new([document], false, false) },
+            Turn(2) with { MediaScope = new([], true, false) },
+            Turn(3) with { MediaScope = new([], false, true) },
+            Turn(4) with { EvidenceNotice = "已处理 2 个材料单元（1条已归档消息与1个用户附件文字单元）" }
+        };
+        var store = new Store(turns);
+        Assert.Equal(["问题0"], (await HarnessConversationHistory.ReadEligibleAsync(store, Session, Current))
+            .Select(turn => turn.Question));
+        var selected = await HarnessConversationHistory.ReadEligibleAsync(new Store(turns), Session, Current,
+            selectedAttachmentIds: new HashSet<string> { document }, qqFiles: true);
+        Assert.Equal(["问题0", "问题1", "问题3"], selected.Select(turn => turn.Question));
+    }
+
+    [Fact]
     public async Task AttachmentSelectionIsCapturedAtCallAndMalformedAttachmentSourcesAreExcluded()
     {
         var id = new string('A', 64);
@@ -249,6 +269,22 @@ public sealed class HarnessConversationHistoryTests
         var invalidText = new Store([Turn(0) with { Answer = "invalid\0answer" }]);
         var textError = await Assert.ThrowsAsync<LocalAiException>(() => HarnessConversationHistory.ReadEligibleAsync(invalidText, Session, Current));
         Assert.Equal("harness_history_invalid", textError.Code);
+    }
+
+    [Fact]
+    public async Task AnAnswerThatUsedAConversationsMediaStaysOutOnceThatPaperclipIsOff()
+    {
+        // Turn 1 used conversation A's images; turn 2 used B's; turn 3 used no QQ media.
+        var turns = new[]
+        {
+            Turn(1) with { MediaScope = new([], true, true) { MediaGroupIds = ["group-a"] } },
+            Turn(2) with { MediaScope = new([], true, true) { MediaGroupIds = ["group-b"] } },
+            Turn(3) with { MediaScope = new([], false, false) }
+        };
+        // A is off, B still on: A's answer is not resent even though the question still offers media.
+        var result = await HarnessConversationHistory.ReadEligibleAsync(new Store(turns), Session, Current,
+            qqImages: true, qqFiles: true, mediaGroupIds: new HashSet<string> { "group-b" });
+        Assert.Equal(["问题2", "问题3"], result.Select(turn => turn.Question));
     }
 
     private static ChatHistoryTurn Turn(int number) => new(number.ToString("x32"), $"问题{number}", $"答案{number}",

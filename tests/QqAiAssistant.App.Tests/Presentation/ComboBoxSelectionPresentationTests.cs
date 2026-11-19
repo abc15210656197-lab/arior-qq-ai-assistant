@@ -54,9 +54,14 @@ public sealed class ComboBoxSelectionPresentationTests
         var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "App.styles.xaml"));
         var style = document.Descendants(Presentation + "Style")
             .Single(item => (string?)item.Attribute("TargetType") == "ComboBox" && item.Attribute(Xaml + "Key") is null);
+        // The combo style references the shared keyboard focus style; copy it along rather than the whole dictionary.
+        var focus = document.Descendants(Presentation + "Style")
+            .Single(item => (string?)item.Attribute(Xaml + "Key") == "KeyboardFocusOutline");
         var markup = new XElement(Presentation + "ResourceDictionary", new XAttribute(XNamespace.Xmlns + "x", Xaml.NamespaceName),
             new XElement(Presentation + "SolidColorBrush", new XAttribute(Xaml + "Key", "LineBrush"), new XAttribute("Color", "#E7DFE5")),
             new XElement(Presentation + "SolidColorBrush", new XAttribute(Xaml + "Key", "InkBrush"), new XAttribute("Color", "#302A31")),
+            new XElement(Presentation + "SolidColorBrush", new XAttribute(Xaml + "Key", "AcademicGoldFrame"), new XAttribute("Color", "#A8834A")),
+            new XElement(focus),
             new XElement(style));
         var resources = (ResourceDictionary)XamlReader.Parse(markup.ToString());
         return new ComboBox { Style = (Style)resources[typeof(ComboBox)], Width = 200 };

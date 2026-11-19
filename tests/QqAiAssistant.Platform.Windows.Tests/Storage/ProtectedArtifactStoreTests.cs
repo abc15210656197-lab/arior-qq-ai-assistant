@@ -37,6 +37,58 @@ public sealed class ProtectedArtifactStoreTests
     }
 
     [Fact]
+    public async Task LargeDownloadCanBeSoughtAndRetainedWithoutLeavingAPlaintextOrScratchCopy()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(65537);
+        const long length = 129L * 1024 * 1024 + 17;
+        using var source = new RepeatingDownload(original, length);
+        using (var snapshot = await fixture.Store.SnapshotAsync(source))
+        {
+            Assert.Equal(length, snapshot.Length);
+            snapshot.Position = 65530;
+            var crossing = new byte[16];
+            await snapshot.ReadExactlyAsync(crossing);
+            Assert.Equal(Enumerable.Range(0, crossing.Length).Select(i => original[(65530 + i) % original.Length]), crossing);
+            snapshot.Position = 0;
+            await fixture.Store.WriteOriginalAsync(First, snapshot, snapshot.Length, 200L * 1024 * 1024);
+        }
+        using var retained = fixture.Store.OpenOriginal(First);
+        Assert.Equal(length, retained.Length);
+        retained.Position = length - 1;
+        Assert.Equal(original[(int)((length - 1) % original.Length)], retained.ReadByte());
+        AssertOnlyCompletedFiles(fixture);
+    }
+
+    private sealed class RepeatingDownload(byte[] pattern, long length) : Stream
+    {
+        private long _read;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var left = (int)Math.Min(length - _read, count);
+            var copied = 0;
+            while (copied < left)
+            {
+                var index = (int)(_read % pattern.Length);
+                var take = Math.Min(left - copied, pattern.Length - index);
+                pattern.AsSpan(index, take).CopyTo(buffer.AsSpan(offset + copied, take));
+                _read += take;
+                copied += take;
+            }
+            return copied;
+        }
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
     public async Task AtomicReplacementAndDuplicateWriteKeepExactlyOneCompletedCopy()
     {
         using var fixture = new SyntheticStore();

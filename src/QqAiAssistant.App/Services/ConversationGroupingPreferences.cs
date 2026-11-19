@@ -16,7 +16,10 @@ public interface IConversationGroupingPreferences
 /// <summary>Only local directory organization; it contains no message text or AI authorization.</summary>
 public sealed class ConversationGroupingPreferences : IConversationGroupingPreferences
 {
-    private const string Schema = "qq-ai-conversation-grouping/v2";
+    private const string MediaSchema = "qq-ai-conversation-grouping/v4";
+    private const string MediaModeSchema = "qq-ai-conversation-grouping/v5";
+    private const string Schema = "qq-ai-conversation-grouping/v3";
+    private const string DiscoverySchema = "qq-ai-conversation-grouping/v2";
     private const string LegacySchema = "qq-ai-conversation-grouping/v1";
     internal const int MaximumBytes = 2 * 1024 * 1024;
     private readonly ProtectedConversationGroupingStore _store = new();
@@ -47,20 +50,28 @@ public sealed class ConversationGroupingPreferences : IConversationGroupingPrefe
     internal static byte[] Encode(string accountKey, ConversationGroupingState state)
     {
         Validate(state);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        // Older formats stay in use while they can describe the state, so an older build can still read the file.
+        var hasMediaAssociations = state.MediaAssociations.Count > 0;
+        var hasIgnoredGroups = hasMediaAssociations || state.BulkIgnoredGroupIds.Count > 0;
+        var payload = new Dictionary<string, object?>
         {
-            schema = Schema,
-            account = AccountDigest(accountKey),
-            categories = state.Categories.Select(category => new { id = category.Id, name = category.Name, builtIn = category.IsBuiltIn }),
-            assignments = state.Assignments.OrderBy(item => item.Key, StringComparer.Ordinal).ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
-            collapsed = state.CollapsedCategoryIds.OrderBy(item => item, StringComparer.Ordinal),
-            discovery = state.Discovery is null ? null : new
+            ["schema"] = hasMediaAssociations ? MediaModeSchema : hasIgnoredGroups ? Schema : DiscoverySchema,
+            ["account"] = AccountDigest(accountKey),
+            ["categories"] = state.Categories.Select(category => new { id = category.Id, name = category.Name, builtIn = category.IsBuiltIn }),
+            ["assignments"] = state.Assignments.OrderBy(item => item.Key, StringComparer.Ordinal).ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal),
+            ["collapsed"] = state.CollapsedCategoryIds.OrderBy(item => item, StringComparer.Ordinal),
+            ["discovery"] = state.Discovery is null ? null : new
             {
                 known = state.Discovery.KnownScopeKeys.Order(StringComparer.Ordinal).ToArray(),
                 pending = state.Discovery.PendingScopeKeys.Order(StringComparer.Ordinal).ToArray(),
                 notified = state.Discovery.NotifiedScopeKeys.Order(StringComparer.Ordinal).ToArray()
             }
-        });
+        };
+        if (hasIgnoredGroups) payload["bulkIgnoredGroups"] = state.BulkIgnoredGroupIds.Order(StringComparer.Ordinal);
+        if (hasMediaAssociations)
+            payload["mediaModes"] = state.MediaAssociations.OrderBy(item => item.Key, StringComparer.Ordinal)
+                .ToDictionary(item => item.Key, item => MediaModeName(item.Value), StringComparer.Ordinal);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
         if (bytes.Length > MaximumBytes) throw new InvalidDataException("Grouping preference is too large.");
         return bytes;
     }
@@ -74,9 +85,16 @@ public sealed class ConversationGroupingPreferences : IConversationGroupingPrefe
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schema", out var schemaElement)) throw new InvalidDataException();
             var schema = schemaElement.GetString();
-            if (schema == LegacySchema) RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed");
-            else RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed", "discovery");
-            if (schema is not (Schema or LegacySchema) || root.GetProperty("account").GetString() != AccountDigest(accountKey))
+            switch (schema)
+            {
+                case LegacySchema: RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed"); break;
+                case DiscoverySchema: RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed", "discovery"); break;
+                case Schema: RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed", "discovery", "bulkIgnoredGroups"); break;
+                case MediaSchema: RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed", "discovery", "bulkIgnoredGroups", "mediaAssociations"); break;
+                case MediaModeSchema: RequireProperties(root, "schema", "account", "categories", "assignments", "collapsed", "discovery", "bulkIgnoredGroups", "mediaModes"); break;
+                default: throw new InvalidDataException("Unknown grouping preference format.");
+            }
+            if (root.GetProperty("account").GetString() != AccountDigest(accountKey))
                 throw new InvalidDataException("Grouping preference belongs to another account or format.");
             var categoriesElement = root.GetProperty("categories");
             var assignmentsElement = root.GetProperty("assignments");
@@ -95,18 +113,55 @@ public sealed class ConversationGroupingPreferences : IConversationGroupingPrefe
             foreach (var item in collapsedElement.EnumerateArray())
                 if (!collapsed.Add(item.GetString()!)) throw new InvalidDataException("Duplicate collapsed grouping.");
             ConversationGroupingDiscoveryState? discovery = null;
-            if (schema == Schema && root.GetProperty("discovery") is var review && review.ValueKind != JsonValueKind.Null)
+            if (root.TryGetProperty("discovery", out var review) && review.ValueKind != JsonValueKind.Null)
             {
                 RequireProperties(review, "known", "pending", "notified");
-                discovery = new(ReadDiscoverySet(review.GetProperty("known")), ReadDiscoverySet(review.GetProperty("pending")), ReadDiscoverySet(review.GetProperty("notified")));
+                discovery = new(ReadScopeKeySet(review.GetProperty("known")), ReadScopeKeySet(review.GetProperty("pending")), ReadScopeKeySet(review.GetProperty("notified")));
             }
             var state = new ConversationGroupingState(Array.AsReadOnly(categories), new ReadOnlyDictionary<string, string>(assignments), collapsed) { Discovery = discovery };
+            if (root.TryGetProperty("bulkIgnoredGroups", out var ignoredGroups))
+                state = state with { BulkIgnoredGroupIds = ReadScopeKeySet(ignoredGroups) };
+            if (root.TryGetProperty("mediaAssociations", out var media))
+            {
+                // The earlier on/off icon: on attached everything, off gave nothing.
+                if (media.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+                var associations = new Dictionary<string, ConversationMediaMode>(StringComparer.Ordinal);
+                foreach (var item in media.EnumerateObject())
+                    if (item.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                        !associations.TryAdd(item.Name, item.Value.GetBoolean() ? ConversationMediaMode.All : ConversationMediaMode.None))
+                        throw new InvalidDataException("Invalid media association.");
+                state = state with { MediaAssociations = new ReadOnlyDictionary<string, ConversationMediaMode>(associations) };
+            }
+            if (root.TryGetProperty("mediaModes", out var modes))
+            {
+                if (modes.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+                var associations = new Dictionary<string, ConversationMediaMode>(StringComparer.Ordinal);
+                foreach (var item in modes.EnumerateObject())
+                    if (item.Value.ValueKind != JsonValueKind.String || ParseMediaMode(item.Value.GetString()) is not { } mode ||
+                        !associations.TryAdd(item.Name, mode)) throw new InvalidDataException("Invalid media mode.");
+                state = state with { MediaAssociations = new ReadOnlyDictionary<string, ConversationMediaMode>(associations) };
+            }
             Validate(state);
             return state;
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException)
         { throw new InvalidDataException("Invalid grouping preference."); }
     }
+
+    private static string MediaModeName(ConversationMediaMode mode) => mode switch
+    {
+        ConversationMediaMode.OnDemand => "on_demand",
+        ConversationMediaMode.All => "all",
+        _ => "none"
+    };
+
+    private static ConversationMediaMode? ParseMediaMode(string? value) => value switch
+    {
+        "none" => ConversationMediaMode.None,
+        "on_demand" => ConversationMediaMode.OnDemand,
+        "all" => ConversationMediaMode.All,
+        _ => null
+    };
 
     private static void RequireProperties(JsonElement value, params string[] properties)
     {
@@ -132,6 +187,13 @@ public sealed class ConversationGroupingPreferences : IConversationGroupingPrefe
         foreach (var item in state.Assignments)
             if (!IsText(item.Key, 128) || (!ids.Contains(item.Value) && item.Value != "friends")) throw new InvalidDataException();
         if (state.CollapsedCategoryIds.Any(id => id != "friends" && !ids.Contains(id))) throw new InvalidDataException();
+        if (state.BulkIgnoredGroupIds is null || state.BulkIgnoredGroupIds.Count > 10_000 ||
+            state.BulkIgnoredGroupIds.Any(id => !IsText(id, 128) || id.StartsWith("qqdm:", StringComparison.Ordinal)))
+            throw new InvalidDataException("Invalid group IDs in the bulk selection exclusions.");
+        // Private chats can be associated too, so unlike the exclusions these keys may be "qqdm:" ones.
+        if (state.MediaAssociations is null || state.MediaAssociations.Count > 10_000 ||
+            state.MediaAssociations.Keys.Any(id => !IsText(id, 128)))
+            throw new InvalidDataException("Invalid conversation IDs in the media associations.");
         if (state.Discovery is { } discovery)
         {
             foreach (var set in new[] { discovery.KnownScopeKeys, discovery.PendingScopeKeys, discovery.NotifiedScopeKeys })
@@ -141,7 +203,7 @@ public sealed class ConversationGroupingPreferences : IConversationGroupingPrefe
         }
     }
 
-    private static IReadOnlySet<string> ReadDiscoverySet(JsonElement value)
+    private static IReadOnlySet<string> ReadScopeKeySet(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 10_000) throw new InvalidDataException();
         var result = new HashSet<string>(StringComparer.Ordinal);

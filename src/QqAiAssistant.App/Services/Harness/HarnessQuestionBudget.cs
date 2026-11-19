@@ -8,7 +8,7 @@ public sealed class HarnessQuestionBinding
 {
     public HarnessQuestionBinding(string sessionId, string userMessageId, Guid scopeGeneration,
         string provider, string model, string? reasoningEffort, IEnumerable<string> allowedToolNames,
-        long tokenLimit = 0, int maximumOutputTokens = 8192,
+        long tokenLimit = 0, int maximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
         IReadOnlyDictionary<string, long>? authorizedImageTokenBounds = null)
     {
         if (!Identifier(sessionId) || !Identifier(userMessageId) || scopeGeneration == Guid.Empty ||
@@ -44,6 +44,7 @@ public sealed class HarnessQuestionBinding
     public int MaximumOutputTokens { get; }
     public IReadOnlySet<string> AllowedToolNames { get; }
     public IReadOnlyDictionary<string, long> AuthorizedImageTokenBounds { get; }
+    internal CancellationToken? PublicWebLifetime { get; init; }
     internal static bool ToolName(string? name) => name is { Length: >= 1 and <= 128 } &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
     internal static bool ImageHash(string? hash) => hash?.Length == 64 && hash.All(char.IsAsciiHexDigit);
@@ -62,6 +63,7 @@ public sealed record HarnessQuestionBudgetStatus(HarnessBudgetState State, long 
     public int ContextWindowTokens { get; init; }
     public long? CurrentContextTokens { get; init; }
     public bool ContextUsageIsEstimated { get; init; }
+    internal string? ProviderFailureCode { get; init; }
     public long ActualTotalTokens => ActualUsage?.TotalTokens ?? 0;
     public long RemainingTokens
     {
@@ -111,6 +113,7 @@ public sealed class HarnessQuestionLease
     internal long Uncertain;
     internal long LastReservation;
     internal int Started;
+    internal string? ProviderFailureCode;
 }
 
 /// <summary>
@@ -134,15 +137,15 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
 
     public async Task<HarnessBudgetCall> BeginCallAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, CancellationToken cancellationToken = default)
-        => await BeginCallCoreAsync(lease, callId, kind, utf8Json, [], cancellationToken).ConfigureAwait(false);
+        => await BeginCallCoreAsync(lease, callId, kind, utf8Json, [], cancellationToken, textOnly: false).ConfigureAwait(false);
 
     internal Task<HarnessBudgetCall> BeginCallWithImagesAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
-        CancellationToken cancellationToken) => BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken);
+        CancellationToken cancellationToken, bool textOnly = false) => BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken, textOnly);
 
     private async Task<HarnessBudgetCall> BeginCallCoreAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool textOnly)
     {
         Own(lease);
         if (!HarnessQuestionBinding.Identifier(callId)) throw new ArgumentException("Invalid model call identifier.", nameof(callId));
@@ -157,7 +160,11 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
         {
             cancellationToken.ThrowIfCancellationRequested();
             lock (lease.Sync) EnsureOpenAndScoped(lease);
-            var request = HarnessScopedImageRequest.Capture(lease.Binding, kind, captured, images);
+            var binding = lease.Binding;
+            if (textOnly)
+                binding = new(binding.SessionId, binding.UserMessageId, binding.ScopeGeneration, binding.Provider,
+                    binding.Model, binding.ReasoningEffort, [], binding.TokenLimit, binding.MaximumOutputTokens);
+            var request = HarnessScopedImageRequest.Capture(binding, kind, captured, textOnly ? [] : images);
             lock (lease.Sync)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -233,8 +240,11 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
                     throw Error(lease, "harness_usage_unknown");
                 }
                 lease.Usage.Add(usage);
-                if (usage!.TotalTokens > call.Reservation || usage.OutputTokens > call.Request.MaximumOutputTokens ||
-                    usage.InputTokens > call.Request.InputReservationTokens ||
+                // Without a sent output cap the reservation's output part is only an estimate; real usage is still counted
+                // against the question's token limit below.
+                var capped = !call.Request.OutputUncapped;
+                if (capped && (usage!.TotalTokens > call.Reservation || usage.OutputTokens > call.Request.MaximumOutputTokens) ||
+                    usage!.InputTokens > call.Request.InputReservationTokens ||
                     lease.Binding.TokenLimit != 0 && lease.Usage.Usage!.TotalTokens > lease.Binding.TokenLimit)
                 {
                     lease.Uncertain = checked(lease.Uncertain + call.Reservation);
@@ -281,7 +291,11 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
             _ => "harness_question_closed"
         });
         bool active;
-        try { active = _scopeIsActive(lease.Binding.ScopeGeneration); }
+        try
+        {
+            active = lease.Binding.PublicWebLifetime is { } web
+                ? !web.IsCancellationRequested : _scopeIsActive(lease.Binding.ScopeGeneration);
+        }
         catch { active = false; }
         if (!active) { lease.State = HarnessBudgetState.Revoked; throw Error(lease, "harness_scope_revoked"); }
     }
@@ -297,7 +311,8 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
         ScopeGeneration = lease.Binding.ScopeGeneration,
         ContextWindowTokens = HarnessModelContextPolicy.Window(lease.Binding.Provider, lease.Binding.Model),
         CurrentContextTokens = lease.Active?.Reservation ?? (lease.Uncertain != 0 ? null : lease.LatestUsage?.TotalTokens),
-        ContextUsageIsEstimated = lease.Active is not null
+        ContextUsageIsEstimated = lease.Active is not null,
+        ProviderFailureCode = lease.ProviderFailureCode
     };
     private static HarnessQuestionBudgetException Error(HarnessQuestionLease lease, string code) => new(code, Snapshot(lease));
 }

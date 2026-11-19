@@ -13,7 +13,7 @@ internal static class QqImageDownload
 {
     internal static async Task<HttpResponseMessage> ReadAsync(HttpClient client,
         Func<CancellationToken, Task<Uri>> resolve, MessageElement image, Action verifySource, CancellationToken token,
-        Func<CancellationToken, Task<MemoryStream>>? readNative = null)
+        Func<CancellationToken, Task<Stream>>? readNative = null)
     {
         token.ThrowIfCancellationRequested(); verifySource();
         Uri primary;
@@ -28,7 +28,7 @@ internal static class QqImageDownload
 
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, Uri verifiedPrimary,
         MessageElement verifiedImage, Action verifyCurrentSource, CancellationToken token,
-        Func<CancellationToken, Task<MemoryStream>>? readNative = null)
+        Func<CancellationToken, Task<Stream>>? readNative = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(verifiedPrimary);
@@ -67,13 +67,13 @@ internal static class QqImageDownload
     }
 
     private static async Task<HttpResponseMessage> NativeResponseAsync(MessageElement image, Action verifySource,
-        CancellationToken token, Func<CancellationToken, Task<MemoryStream>> readNative)
+        CancellationToken token, Func<CancellationToken, Task<Stream>> readNative)
     {
-        MemoryStream? native = null; HttpResponseMessage? result = null;
+        Stream? native = null; HttpResponseMessage? result = null;
         try
         {
             Check(); native = await readNative(token).ConfigureAwait(false); Check();
-            if (native.Length is < 1 or > QqImagePreviewService.MaximumDownloadBytes) throw QqAttachmentFailures.Create("file_size");
+            if (native.Length < 1) throw QqAttachmentFailures.Create("file_size");
             native.Position = 0;
             result = new(HttpStatusCode.OK) { Content = new ZeroingStreamContent(native) }; native = null;
             var mediaType = Path.GetExtension(image.Attributes.GetValueOrDefault("file") ?? "").ToLowerInvariant() switch
@@ -85,12 +85,14 @@ internal static class QqImageDownload
         void Check() { token.ThrowIfCancellationRequested(); verifySource(); token.ThrowIfCancellationRequested(); }
     }
 
-    private static void Clear(MemoryStream stream)
-    { if (stream.TryGetBuffer(out var buffer)) CryptographicOperations.ZeroMemory(buffer.AsSpan()); }
-    private sealed class ZeroingStreamContent(MemoryStream stream) : StreamContent(stream)
+    private static void Clear(Stream stream)
+    { if (stream is MemoryStream memory && memory.TryGetBuffer(out var buffer)) CryptographicOperations.ZeroMemory(buffer.AsSpan()); }
+    private sealed class ZeroingStreamContent : StreamContent
     {
+        private readonly Stream _stream;
+        internal ZeroingStreamContent(Stream stream) : base(stream) => _stream = stream;
         protected override void Dispose(bool disposing)
-        { if (disposing) Clear(stream); base.Dispose(disposing); }
+        { if (disposing) Clear(_stream); base.Dispose(disposing); }
     }
 
     private static bool ShouldRetry(HttpStatusCode status) => status is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or

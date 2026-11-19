@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
@@ -13,18 +13,70 @@ public sealed class FullReadAiServiceTests
     private const string Model = "gpt-6.1-sol";
 
     [Fact]
-    public async Task MoreThan1000MessagesAndNonmatchingWordsAreAllSentInOneRequestWhenTheyFit()
+    public async Task ExamScheduleDoesNotJoinReviewAndRelativeDatesAcrossSources()
+    {
+        var review = Message("review", "线性代数：本周四的课我们讲历年试卷");
+        var hearsay = Message("hearsay", "下周上课，时长最后一节，范围到第六章");
+        var otherCourse = Message("other", "微积分期中考试安排在11月5日，仙林设有同步考场");
+        var prep = Message("prep", "线性代数期中考试考前辅导：10月31日15:00–17:00");
+        var fixture = Create([review, hearsay, otherCourse, prep]);
+        var client = new RecordingClient(_ => Findings(
+            Finding("线代考试是11月5日。", review, otherCourse),
+            Finding("同学提到下周上课。", hearsay),
+            Finding("考前辅导是10月31日。", prep)));
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "线性代数考试什么时候");
+        var result = await service.ExecutePreparedAsync(prepared);
+
+        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(2, result.RequestCount);
+        Assert.Contains("这条考试日期缺少对应的原文依据", result.Completion.Answer);
+        Assert.Contains("同学提到下周上课", result.Completion.Answer);
+        Assert.Contains("考前辅导是10月31日", result.Completion.Answer);
+        Assert.DoesNotContain("11月5日", result.Completion.Answer);
+        Assert.DoesNotContain("同步考场", result.Completion.Answer);
+        Assert.Equal(new[] { hearsay.MessageId, prep.MessageId }.Order(),
+            result.SourceEvidence.Select(source => source.MessageId).Order());
+    }
+
+    [Fact]
+    public async Task ExamScheduleQuotesCourseNoticeWithItsOwnDateAndCitation()
+    {
+        var notice = Message("notice", "线性代数（第一层次）期中考试通知\n考试时间：11月7日 09:00");
+        var otherSession = Message("final", "线性代数期末考试安排在11月9日");
+        var mixed = Message("mixed", "线性代数期中考试尚无通知，微积分考试安排在11月5日");
+        var fixture = Create([notice, otherSession, mixed]);
+        var client = new RecordingClient(_ => Findings(
+            Finding("期中考试时间：11月7日 09:00。", notice),
+            Finding("期中考试安排在11月9日。", otherSession),
+            Finding("期中考试安排在11月5日。", mixed)));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "线代期中考试时间");
+
+        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Contains("考试时间：11月7日 09:00", result.Completion.Answer);
+        Assert.Contains(Cite(notice.MessageId), result.Completion.Answer);
+        Assert.DoesNotContain("11月9日", result.Completion.Answer);
+        Assert.DoesNotContain("11月5日", result.Completion.Answer);
+        Assert.Equal(notice.MessageId, Assert.Single(result.SourceEvidence).MessageId);
+    }
+
+    [Fact]
+    public async Task MoreThan1000MessagesAndNonmatchingWordsAreAllSentInOneExtractionAndReviewWhenTheyFit()
     {
         var messages = Enumerable.Range(0, 1005).Select(index => Message(index.ToString(), $"闲聊 {index}", index)).ToArray();
         var fixture = Create(messages);
-        var client = new RecordingClient(request => Completed(Cite(request.Evidence[0].MessageId) +
-            Cite(request.Evidence[^1].MessageId)));
+        var client = new RecordingClient(request => Findings(Finding("首尾材料均已读取。",
+            request.Evidence[0], request.Evidence[^1])));
         var progress = new List<FullReadProgress>();
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "押金退款的截止日期是什么？", new InlineProgress(progress.Add));
 
-        var request = Assert.Single(client.Requests);
+        var request = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(client.Requests, item => item.IsEvidenceReview);
         Assert.Equal(1005, request.Evidence.Count);
         Assert.Equal(messages.Select(message => message.MessageId), request.Evidence.Select(item => item.MessageId));
         Assert.All(request.Evidence, item => Assert.StartsWith("闲聊", item.Text, StringComparison.Ordinal));
@@ -33,7 +85,7 @@ public sealed class FullReadAiServiceTests
         Assert.Contains("押金退款", request.Question, StringComparison.Ordinal);
         Assert.Equal(1005, result.ProcessedMessages);
         Assert.Equal(result.TotalMessages, result.ProcessedMessages);
-        Assert.Equal(1, result.RequestCount);
+        Assert.Equal(2, result.RequestCount);
         Assert.Equal("complete", progress[^1].Stage);
         Assert.Equal(1, fixture.Store.ScopedReads);
         Assert.Equal(0, fixture.Store.UnscopedReads);
@@ -42,39 +94,92 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task ManyBatchesAreReadCompletelyThenRecursivelyMergedWithinBudget()
+    public async Task PreparedInputReservationCountsDynamicMemorySeparatelyAndMatchesSentRequest()
+    {
+        var fixture = Create([Message("one", "本次授权的合成通知")]);
+        var client = new RecordingClient(request => ForRequest(request, "合成答复"));
+        var service = new FullReadAiService(client, fixture.Planner);
+        const string authored = "用户手写资料保持独立";
+        var learned = "待核实的学习背景：" + new string('课', 1000);
+        var without = await service.PrepareAsync(fixture.Active.Generation, Model, "查看课程",
+            workspaceMemory: authored);
+        var withMemory = await service.PrepareAsync(fixture.Active.Generation, Model, "查看课程",
+            workspaceMemory: authored, dynamicContextMemory: learned);
+
+        Assert.Empty(client.Requests);
+        await service.ExecutePreparedAsync(withMemory);
+        var sent = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Equal(authored, sent.WorkspaceMemory);
+        Assert.Equal(learned, sent.DynamicContextMemory);
+        Assert.Equal(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(sent) + AiQuestionBudgetSettings.InputFramingReserve,
+            withMemory.Preview.InputReservationTokens);
+        Assert.Equal(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(sent) -
+            LocalAiRequestSizer.GetInputUtf8ByteUpperBound(sent with { DynamicContextMemory = null }),
+            withMemory.Preview.InputReservationTokens - without.Preview.InputReservationTokens);
+        Assert.True(withMemory.Preview.InputReservationTokens > without.Preview.InputReservationTokens);
+        Assert.Single(sent.Evidence);
+    }
+
+    [Fact]
+    public async Task ManyBatchesPreserveEveryFindingWhileArrangementIsPackedWithinBudget()
     {
         const int budget = 26_000;
+        const string workspaceMemory = "术语背景：用项目名区分课程。";
+        const string dynamicMemory = "学习背景：合成项目名称与课程有关；仍需当前原文印证。";
         var messages = Enumerable.Range(0, 40).Select(index => Message(index.ToString(),
             $"第{index}条：" + new string('a', 1800), index)).ToArray();
         var fixture = Create(messages, budget);
-        var client = new RecordingClient(request => request.EvidenceKind == AiEvidenceKind.Original
-            ? Completed(new string('x', 6000) + string.Concat(request.Evidence.Select(item => Cite(item.MessageId))))
-            : Completed((request.Question.Contains("递归合并阶段", StringComparison.Ordinal) ? new string('y', 800) : "完整汇总") +
-                string.Concat(request.SourceMessageIds!.Select(Cite))));
+        var extracted = new List<string>();
+        var client = new RecordingClient(request =>
+        {
+            if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Arrangement(request);
+            return Findings(request.Evidence.Select(item =>
+            {
+                var text = $"独立发现 {extracted.Count + 1}：" + new string('x', 6000);
+                extracted.Add(text);
+                return Finding(text, item);
+            }).ToArray());
+        });
         var progress = new List<FullReadProgress>();
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
-            fixture.Active.Generation, Model, "总结全部通知", new InlineProgress(progress.Add));
+            fixture.Active.Generation, Model, "总结全部通知", new InlineProgress(progress.Add), workspaceMemory: workspaceMemory,
+            dynamicContextMemory: dynamicMemory);
 
-        var originals = client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.Original).ToArray();
-        var reductions = client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.DerivedSummary).ToArray();
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        var arrangements = client.Requests.Where(request => request.FullReadResponse == FullReadResponseKind.Arrangement).ToArray();
         Assert.True(originals.Length > 2);
-        Assert.True(reductions.Length > 1);
-        Assert.Equal(messages.Select(message => message.MessageId), originals.SelectMany(request => request.Evidence)
-            .Select(item => item.MessageId));
-        Assert.All(client.Requests, request => Assert.InRange(
+        Assert.True(arrangements.Length > 1);
+        var fragments = originals.SelectMany(request => request.Evidence).ToArray();
+        Assert.Equal(messages.Select(message => message.MessageId), fragments.Select(item => item.MessageId).Distinct());
+        Assert.All(messages, message => Assert.Equal(message.VisibleText,
+            string.Concat(fragments.Where(item => item.MessageId == message.MessageId).Select(item => item.Text))));
+        Assert.All(client.Requests.Where(request => !request.IsEvidenceReview), request => Assert.InRange(
             LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, budget));
-        Assert.All(reductions, request =>
+        var reviews = client.Requests.Where(request => request.IsEvidenceReview).ToArray();
+        Assert.Equal(originals.Length, reviews.Length);
+        Assert.All(reviews, request => Assert.InRange(
+            LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, LocalAiRequestSizer.MaximumInputUtf8Bytes));
+        Assert.All(client.Requests, request => Assert.Equal(workspaceMemory, request.WorkspaceMemory));
+        Assert.All(client.Requests, request => Assert.Equal(dynamicMemory, request.DynamicContextMemory));
+        Assert.All(client.Requests, request => Assert.DoesNotContain(request.Evidence,
+            evidence => evidence.Text.Contains(dynamicMemory, StringComparison.Ordinal)));
+        Assert.All(arrangements, request =>
         {
-            Assert.NotNull(request.SourceMessageIds);
-            Assert.All(request.SourceMessageIds!, id => Assert.Contains(id, messages.Select(message => message.MessageId)));
-            Assert.All(request.Evidence, item => Assert.StartsWith("full_read_summary_", item.MessageId, StringComparison.Ordinal));
-            Assert.DoesNotContain(request.Evidence.Select(item => item.MessageId), id => request.SourceMessageIds!.Contains(id));
+            Assert.Empty(request.SourceMessageIds!);
+            Assert.All(request.Evidence, item => Assert.StartsWith("full_read_finding_", item.MessageId, StringComparison.Ordinal));
+            Assert.Contains("不再次摘要", request.Question, StringComparison.Ordinal);
+            Assert.Contains("不改写任何 text", request.Question, StringComparison.Ordinal);
         });
+        var arrangedIds = arrangements.SelectMany(request => ArrangementIds(request)).ToArray();
+        Assert.Equal(extracted.Count, arrangedIds.Length);
+        Assert.Equal(extracted.Count, arrangedIds.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(40, result.TotalMessages);
         Assert.Equal(40, result.ProcessedMessages);
+        Assert.Equal(extracted.Count, result.FindingCount);
+        Assert.Equal(extracted.Count, result.PresentedFindingCount);
         Assert.Equal(client.Requests.Count, result.RequestCount);
+        Assert.All(extracted, text => Assert.Contains(text, result.Completion.Answer, StringComparison.Ordinal));
         Assert.All(messages, message => Assert.Contains(message.MessageId, result.Completion.Answer, StringComparison.Ordinal));
         Assert.Contains(progress, item => item.Stage == "reducing");
         Assert.Equal("complete", progress[^1].Stage);
@@ -87,14 +192,13 @@ public sealed class FullReadAiServiceTests
     {
         var original = Message("long", string.Concat(Enumerable.Repeat("甲😀乙", 8000)));
         var fixture = Create([original], 26_000);
-        var client = new RecordingClient(request => Completed(Cite(request.EvidenceKind == AiEvidenceKind.Original
-            ? request.Evidence[0].MessageId : request.SourceMessageIds![0])));
+        var client = new RecordingClient(request => ForRequest(request));
         var progress = new List<FullReadProgress>();
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
 
-        var originals = client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.Original).ToArray();
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
         Assert.True(originals.Length > 1);
         Assert.Equal(original.VisibleText, string.Concat(originals.SelectMany(request => request.Evidence).Select(item => item.Text)));
         Assert.All(originals, request =>
@@ -149,18 +253,21 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task EmptyFindingsMergeWithExplicitEmptyOriginalIdAllowlist()
+    public async Task EmptyFindingsCompleteLocallyWithoutAnyArrangementRequest()
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray(), 26_000);
-        var client = new RecordingClient(_ => Completed("【本段无相关发现】"));
+        var client = new RecordingClient(_ => Findings());
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "课程截止日期");
 
-        Assert.Contains(client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
-        Assert.All(client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.DerivedSummary),
-            request => Assert.Empty(request.SourceMessageIds!));
+        Assert.True(client.Requests.Count > 1);
+        Assert.All(client.Requests, request => Assert.True(
+            FullReadReviewTestReply.IsExtraction(request) || request.IsEvidenceReview));
+        Assert.Equal(client.Requests.Count(FullReadReviewTestReply.IsExtraction),
+            client.Requests.Count(request => request.IsEvidenceReview));
         Assert.Equal(30, result.ProcessedMessages);
+        Assert.Equal(0, result.FindingCount);
         Assert.Empty(result.Citations);
         Assert.Contains("未找到与问题相关", result.Completion.Answer, StringComparison.Ordinal);
     }
@@ -172,9 +279,9 @@ public sealed class FullReadAiServiceTests
     public async Task PartialOrRefusedBatchStopsBeforeClaimingCompletion(AiCompletionStatus status,
         string finishReason, string expectedCode)
     {
-        var fixture = Create(Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray(), 26_000);
+        var fixture = Create(Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 6000), index)).ToArray(), 26_000);
         var calls = 0;
-        var client = new RecordingClient(request => ++calls == 1 ? Completed(Cite(request.Evidence[0].MessageId)) :
+        var client = new RecordingClient(request => ++calls == 1 ? ForRequest(request) :
             new AiCompletion("部分输出", status, finishReason));
         var progress = new List<FullReadProgress>();
 
@@ -182,7 +289,12 @@ public sealed class FullReadAiServiceTests
             .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add)));
 
         Assert.Equal(expectedCode, error.Code);
-        Assert.Equal(2, client.Requests.Count);
+        // Output-limited batches may be split twice; refusals are never retried.
+        Assert.InRange(client.Requests.Count, 3, 5);
+        if (status == AiCompletionStatus.Refused) Assert.Equal(3, client.Requests.Count);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.All(client.Requests.Where(request => !request.IsEvidenceReview),
+            request => Assert.Equal(FullReadResponseKind.Findings, request.FullReadResponse));
         Assert.DoesNotContain(progress, item => item.Stage == "complete");
         Assert.Contains("全量阅读未完成", error.Message, StringComparison.Ordinal);
     }
@@ -198,7 +310,7 @@ public sealed class FullReadAiServiceTests
         AiCompletionStatus status, string finishReason, string expectedCode)
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(index =>
-            Message(index.ToString(), new string('a', 1800), index)).ToArray(), 26_000);
+            Message(index.ToString(), new string('a', 6000), index)).ToArray(), 26_000);
         var reported = new AiTokenUsage(139_570, 8_192, 147_762);
         var client = new RecordingClient(_ => new AiCompletion(string.Empty, status, finishReason) { Usage = reported });
         var service = new FullReadAiService(client, fixture.Planner);
@@ -224,7 +336,8 @@ public sealed class FullReadAiServiceTests
         {
             Assert.Contains("本次输出空间不足（含思考）", error.Message, StringComparison.Ordinal);
             Assert.Contains("不等同于上下文超限", error.Message, StringComparison.Ordinal);
-            Assert.Contains("没有自动重试", error.Message, StringComparison.Ordinal);
+            // Splitting is automatic now; the text says so rather than claiming no retry happened.
+            Assert.Contains("自动拆小重读", error.Message, StringComparison.Ordinal);
         }
     }
 
@@ -314,25 +427,120 @@ public sealed class FullReadAiServiceTests
     }
 
     [Theory]
-    [InlineData("[message_id:invented]")]
-    [InlineData("[message_id: full_read_summary_000001]")]
-    [InlineData("[message_id:full_read_summary_000001]")]
-    public async Task InventedStandardCitationIsRejected(string answer)
+    [InlineData("invented")]
+    [InlineData(" full_read_summary_000001")]
+    [InlineData("full_read_summary_000001")]
+    public async Task InventedSourceIdRejectsTheEntireBatch(string sourceId)
     {
         var fixture = Create([Message("one", "课程")]);
-        var client = new RecordingClient(_ => Completed(answer));
+        var client = new RecordingClient(_ => Findings(new FindingSpec("结论。", [(sourceId, "课程")])));
+        var progress = new List<FullReadProgress>();
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add)));
+
+        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Single(client.Requests);
+        Assert.DoesNotContain(progress, item => item.Stage == "complete");
+    }
+
+    [Fact]
+    public async Task SourceLessTextExtractionRetriesOnceWithinTheSameScopeAndBudget()
+    {
+        var fixture = Create([Message("one", "周五开放")]);
+        var calls = 0;
+        var usage = new AiTokenUsage(20, 10, 30);
+        var client = new RecordingClient(request => (++calls == 1
+            ? Findings(new FindingSpec("尚未核验的发现", []))
+            : ForRequest(request, "周五开放。")) with { Usage = usage });
+        var progress = new List<FullReadProgress>();
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add),
+            budgetSettings: new AiQuestionBudgetSettings());
+
+        Assert.Equal(3, result.RequestCount);
+        Assert.Equal(3, result.BudgetStatus!.StartedRequests);
+        Assert.Equal(client.Requests[0].Evidence.ToArray(), client.Requests[1].Evidence.ToArray());
+        Assert.Contains("禁止空 sources", client.Requests[1].Question, StringComparison.Ordinal);
+        Assert.True(client.Requests[2].IsEvidenceReview);
+        Assert.DoesNotContain("尚未核验的发现", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Contains("周五开放", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Single(progress, item => item.Stage == "retrying_sources");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SourceLessReviewRetriesWithoutMediaAndRejectsASecondInvalidResponse(bool validRetry)
+    {
+        var fixture = Create([Message("one", "周五开放")]);
+        var attempts = 0;
+        var client = new RecordingClient(request => !request.IsEvidenceReview ? ForRequest(request, "周五开放。") :
+            ++attempts == 2 && validRetry ? FullReadReviewTestReply.NoChanges(request) :
+            Completed(JsonSerializer.Serialize(new
+            {
+                findings = new[] { new { key = "a1", text = "没有出处的修订", sources = Array.Empty<object>() } },
+                exclude = Array.Empty<object>(),
+                placements = Array.Empty<object>()
+            }))) { SupplyDefaultReview = false };
+        var progress = new List<FullReadProgress>();
+        var pending = new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
+
+        if (validRetry)
+        {
+            var result = await pending;
+            Assert.Contains("周五开放", result.Completion.Answer, StringComparison.Ordinal);
+            Assert.DoesNotContain("没有出处的修订", result.Completion.Answer, StringComparison.Ordinal);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<LocalAiException>(() => pending);
+            Assert.Equal("full_read_invalid_findings", error.Code);
+            Assert.Contains("sources 为空", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(progress, item => item.Stage == "complete");
+        }
+        Assert.Equal(3, client.Requests.Count);
+        Assert.True(client.Requests[2].IsTextOnlyVerification);
+        Assert.Equal(client.Requests[1].Evidence.ToArray(), client.Requests[2].Evidence.ToArray());
+        Assert.Equal(client.Requests[1].ReviewFindings.ToArray(), client.Requests[2].ReviewFindings.ToArray());
+        Assert.Single(progress, item => item.Stage == "retrying_sources");
+    }
+
+    [Fact]
+    public async Task AnEmptySourceDoesNotAllowRetryingAnOtherwiseInvalidBatch()
+    {
+        var fixture = Create([Message("one", "周五开放")]);
+        var client = new RecordingClient(_ => Findings(new FindingSpec("缺少原文", []),
+            new FindingSpec("不在范围内的来源", [("outside-scope", "周五开放")])));
 
         var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
             .AnswerAsync(fixture.Active.Generation, Model, "总结"));
 
-        Assert.Equal("full_read_unknown_citation", error.Code);
+        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Single(client.Requests);
+    }
+
+    [Fact]
+    public async Task EmbeddedCitationOnlyFindingIsRejectedInsteadOfBecomingNoFindings()
+    {
+        var fixture = Create([Message("one", "课程")]);
+        var client = new RecordingClient(request => Findings(Finding("[message_id:invented]", request.Evidence[0])));
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+
+        // The model never said "nothing found"; presenting that as a complete read would be a fabricated conclusion.
+        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Single(client.Requests);
     }
 
     [Fact]
     public async Task UnbracketedTextIsNotMisidentifiedAsAStandardCitation()
     {
         var fixture = Create([Message("one", "课程")]);
-        var client = new RecordingClient(request => Completed("原文提到 message_id:invented，不是引用。" + Cite(request.Evidence[0].MessageId)));
+        var client = new RecordingClient(request => ForRequest(request, "原文提到 message_id:invented，不是引用。"));
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "总结");
@@ -342,86 +550,121 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task ARealIdFromAnotherUnreadBatchIsStillRejected()
+    public async Task ARealIdFromAnotherUnreadBatchIsNeverAccepted()
     {
         var messages = Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray();
         var fixture = Create(messages, 26_000);
-        var client = new RecordingClient(_ => Completed(Cite(messages[^1].MessageId)));
+        var client = new RecordingClient(_ => Findings(Finding("发现。", messages[^1])));
+        var progress = new List<FullReadProgress>();
 
         var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add)));
 
-        Assert.Equal("full_read_unknown_citation", error.Code);
-        Assert.Single(client.Requests);
+        // A source in the full selection is still unavailable until its own batch is actually read.
+        var firstBatch = Assert.Single(client.Requests);
+        Assert.DoesNotContain(firstBatch.Evidence, item => item.MessageId == messages[^1].MessageId);
+        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.DoesNotContain(progress, item => item.Stage == "complete");
     }
 
     [Fact]
-    public async Task MergeAllowlistContainsOnlyRealIdsActuallyCitedByItsInputs()
+    public async Task ArrangementReceivesOnlyFindingIdsWhileOriginalCitationsStayLocal()
     {
         var messages = Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray();
-        var fixture = Create(messages, 26_000);
-        var client = new RecordingClient(request => request.EvidenceKind == AiEvidenceKind.Original
-            ? Completed(Cite(request.Evidence[0].MessageId))
-            : Completed(string.Concat(request.SourceMessageIds!.Select(Cite))));
+        var fixture = Create(messages, 34_000);
+        var client = new RecordingClient(request => ForRequest(request));
 
-        await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
 
-        var citedOriginals = client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.Original)
+        var citedOriginals = client.Requests.Where(FullReadReviewTestReply.IsExtraction)
             .Select(request => request.Evidence[0].MessageId).ToHashSet(StringComparer.Ordinal);
         Assert.True(citedOriginals.Count < messages.Length);
-        Assert.All(client.Requests.Where(request => request.EvidenceKind == AiEvidenceKind.DerivedSummary), request =>
+        var arrangements = client.Requests.Where(request => request.FullReadResponse == FullReadResponseKind.Arrangement).ToArray();
+        Assert.NotEmpty(arrangements);
+        Assert.All(arrangements, request =>
         {
-            Assert.All(request.SourceMessageIds!, id => Assert.Contains(id, citedOriginals));
-            var actualInputCitations = request.Evidence.SelectMany(item => Regex.Matches(item.Text,
-                    @"\[message_id:([^\]]+)\]").Select(match => match.Groups[1].Value))
-                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            Assert.Equal(actualInputCitations, request.SourceMessageIds);
+            Assert.Empty(request.SourceMessageIds!);
+            Assert.All(request.Evidence, item =>
+            {
+                using var input = JsonDocument.Parse(item.Text);
+                Assert.StartsWith("f", input.RootElement.GetProperty("finding_id").GetString()!, StringComparison.Ordinal);
+                Assert.False(input.RootElement.TryGetProperty("sources", out _));
+                Assert.All(messages, message => Assert.DoesNotContain(message.MessageId, item.Text, StringComparison.Ordinal));
+            });
         });
+        Assert.Equal(citedOriginals.Order(), result.SourceEvidence.Select(item => item.MessageId).Order());
     }
 
     [Fact]
-    public async Task MergeCannotReintroduceARealButUncitedSourceId()
+    public async Task InvalidArrangementCannotReintroduceARealButUncitedSourceId()
     {
         var messages = Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray();
-        var fixture = Create(messages, 26_000);
-        var client = new RecordingClient(request => request.EvidenceKind == AiEvidenceKind.Original
-            ? Completed(Cite(request.Evidence[0].MessageId))
-            : Completed(Cite(messages.First(message => !request.SourceMessageIds!.Contains(message.MessageId)).MessageId)));
+        var fixture = Create(messages, 34_000);
+        var citedOriginals = new HashSet<string>(StringComparer.Ordinal);
+        var client = new RecordingClient(request =>
+        {
+            if (request.FullReadResponse == FullReadResponseKind.Findings)
+            {
+                citedOriginals.Add(request.Evidence[0].MessageId);
+                return ForRequest(request);
+            }
+            return Findings(Finding("试图增加的错误结论。", messages.First(message => !citedOriginals.Contains(message.MessageId))));
+        });
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
 
-        Assert.Equal("full_read_unknown_citation", error.Code);
+        // A malformed arrangement falls back to local grouping without changing any finding or source.
+        Assert.True(citedOriginals.Count < messages.Length);
+        Assert.Equal(citedOriginals.Order(), result.SourceEvidence.Select(item => item.MessageId).Order());
+        Assert.Equal(citedOriginals.Count, result.FindingCount);
+        Assert.Equal(result.FindingCount, result.PresentedFindingCount);
+        Assert.DoesNotContain("试图增加的错误结论", result.Completion.Answer, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task OversizedDerivedSummaryFailsExplicitlyInsteadOfDroppingAnyOriginalBatch()
+    public async Task OversizedFindingSkipsOptionalArrangementAndPreservesEveryOriginalBatch()
     {
         var messages = Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray();
         var fixture = Create(messages, 26_000);
-        var client = new RecordingClient(request => Completed(new string('x', 30_000) + Cite(request.Evidence[0].MessageId)));
+        var client = new RecordingClient(request => ForRequest(request, new string('x', 30_000)));
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结");
 
-        Assert.Equal("full_read_merge_too_large", error.Code);
         Assert.All(client.Requests, request => Assert.Equal(AiEvidenceKind.Original, request.EvidenceKind));
-        Assert.Equal(messages.Select(message => message.MessageId), client.Requests.SelectMany(request => request.Evidence)
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        Assert.Equal(originals.Length, client.Requests.Count(request => request.IsEvidenceReview));
+        Assert.Equal(messages.Select(message => message.MessageId), originals.SelectMany(request => request.Evidence)
             .Select(item => item.MessageId));
+        Assert.Equal(30, result.ProcessedMessages);
+        Assert.Equal(originals.Length, result.FindingCount);
+        Assert.Equal(result.FindingCount, result.PresentedFindingCount);
+        Assert.Equal(result.FindingCount * 30_000, result.Completion.Answer.Count(character => character == 'x'));
     }
 
     [Fact]
-    public async Task NonconvergingSummariesFailExplicitly()
+    public async Task PartialArrangementCannotDropOrDuplicateFindingsAndIsNotRecursivelySummarized()
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray(), 24_000);
-        var client = new RecordingClient(request => Completed(new string('x', 12_000) + Cite(
-            request.EvidenceKind == AiEvidenceKind.Original ? request.Evidence[0].MessageId : request.SourceMessageIds![0])));
+        var client = new RecordingClient(request => request.FullReadResponse == FullReadResponseKind.Findings
+            ? ForRequest(request)
+            : Completed(JsonSerializer.Serialize(new
+            {
+                sections = new[] { new { title = "只返回部分编号", finding_ids = new[] { ArrangementIds(request)[0], ArrangementIds(request)[0] } } }
+            })));
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结");
 
-        Assert.Equal("full_read_no_progress", error.Code);
-        Assert.Contains(client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
+        var originals = client.Requests.Where(request => request.FullReadResponse == FullReadResponseKind.Findings).ToArray();
+        var arrangements = client.Requests.Where(request => request.FullReadResponse == FullReadResponseKind.Arrangement).ToArray();
+        Assert.NotEmpty(arrangements);
+        Assert.Equal(originals.Length, arrangements.Sum(request => request.Evidence.Count));
+        Assert.Equal(originals.Length, arrangements.SelectMany(ArrangementIds).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(originals.Length, result.FindingCount);
+        Assert.Equal(result.FindingCount, result.PresentedFindingCount);
+        Assert.Equal(originals.Select(request => request.Evidence[0].MessageId).Distinct().Order(),
+            result.SourceEvidence.Select(item => item.MessageId).Order());
     }
 
     [Fact]
@@ -497,7 +740,7 @@ public sealed class FullReadAiServiceTests
             fixture.Manager.Apply(proposal, null);
         }
         else cancellation.Cancel();
-        release.SetResult(Completed(Cite(Message("one", "课程").MessageId)));
+        release.SetResult(Findings(Finding("合成发现", Message("one", "课程"))));
 
         if (replaceScope) await Assert.ThrowsAsync<StaleScopeException>(() => task);
         else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
@@ -508,7 +751,7 @@ public sealed class FullReadAiServiceTests
     public async Task RevocationTriggeredByCompleteProgressStillPreventsPublishing()
     {
         var fixture = Create([Message("one", "课程")]);
-        var client = new RecordingClient(request => Completed(Cite(request.Evidence[0].MessageId)));
+        var client = new RecordingClient(request => ForRequest(request));
         var progress = new InlineProgress(item =>
         {
             if (item.Stage == "complete") fixture.Manager.Revoke();
@@ -521,32 +764,41 @@ public sealed class FullReadAiServiceTests
     private static string Cite(string id) => $"[message_id:{id}]";
 
     [Fact]
-    public async Task StreamingSingleSegmentPublishesDraftWithoutCallingLegacyCompletion()
+    public async Task StreamingSingleSegmentReportsProgressWithoutExposingUnvalidatedJson()
     {
         var fixture = Create([Message("one", "合成课程")]);
         var client = new StreamingClient();
         var updates = new List<FullReadProgress>();
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "总结", new InlineProgress(updates.Add));
-        Assert.Equal(1, client.StreamingCalls);
-        Assert.Contains(updates, item => item.Stage == "streaming" && item.ReceivedCharacters > 0 && item.PreviewText.Contains("生成中"));
+        Assert.Equal(2, client.StreamingCalls);
+        Assert.Contains(updates, item => item.Stage == "streaming" && item.ReceivedCharacters > 0);
+        Assert.Contains(updates, item => item.Stage == "review_streaming" && item.ReceivedCharacters > 0);
+        Assert.All(updates.Where(item => item.Stage is "streaming" or "review_streaming"),
+            item => Assert.Empty(item.PreviewText));
         Assert.Equal(1, result.ProcessedMessages);
+        Assert.Contains("生成中的合成发现", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"findings\"", result.Completion.Answer, StringComparison.Ordinal);
         var count = updates.Count;
         client.LastProgress!.Report(new(4, "迟到草稿"));
         Assert.Equal(count, updates.Count);
     }
 
     [Fact]
-    public async Task MultipleSegmentsExposeOnlyFinalAnswerDraftNotIntermediateDiscoveries()
+    public async Task MultipleSegmentsNeverExposeExtractionReviewOrArrangementJsonAsAnAnswerDraft()
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(i => Message(i.ToString(), new string('x', 2000), i)).ToArray(), 26000);
         var client = new StreamingClient();
         var updates = new List<FullReadProgress>();
-        await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model,
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model,
             "总结", new InlineProgress(updates.Add));
         Assert.True(client.StreamingCalls > 1);
         Assert.Contains(updates, update => update.Stage == "streaming" && string.IsNullOrEmpty(update.PreviewText));
-        Assert.Single(updates, update => update.Stage == "streaming" && !string.IsNullOrEmpty(update.PreviewText));
+        Assert.Contains(updates, update => update.Stage == "review_streaming" && update.ReceivedCharacters > 0);
+        Assert.All(updates.Where(update => update.Stage is "streaming" or "review_streaming"),
+            update => Assert.Empty(update.PreviewText));
+        Assert.True(result.FindingCount > 1);
+        Assert.Equal(result.FindingCount, result.PresentedFindingCount);
     }
 
     [Fact]
@@ -565,11 +817,10 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task ProviderReportedUsageIsSummedAcrossOriginalAndMergeRequests()
+    public async Task ProviderReportedUsageIsSummedAcrossOriginalReviewAndArrangementRequests()
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(i => Message(i.ToString(), new string('x', 2000), i)).ToArray(), 26000);
-        var client = new RecordingClient(request => Completed(Cite(request.EvidenceKind == AiEvidenceKind.Original
-            ? request.Evidence[0].MessageId : request.SourceMessageIds![0])) with { Usage = new(100, 20, 120) });
+        var client = new RecordingClient(request => ForRequest(request) with { Usage = new(100, 20, 120) });
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
         Assert.True(result.RequestCount > 1);
         Assert.Equal(result.RequestCount, result.UsageReportedRequests);
@@ -580,7 +831,7 @@ public sealed class FullReadAiServiceTests
     public async Task WaitingStageDoesNotPretendMessagesAreCompletedAndRevocationPreventsSend()
     {
         var fixture = Create([Message("one", "通知")]);
-        var client = new RecordingClient(request => Completed(Cite(request.Evidence[0].MessageId)));
+        var client = new RecordingClient(request => ForRequest(request));
         var progress = new InlineProgress(update =>
         {
             if (update.Stage != "waiting_model") return;
@@ -594,11 +845,224 @@ public sealed class FullReadAiServiceTests
     private static AiCompletion Completed(string answer) => new(answer, AiCompletionStatus.Completed, "stop");
 
     [Fact]
-    public async Task PreparedReasoningIsCapturedForEveryBatchAndFinalMerge()
+    public async Task OutputOverflowSplitsTheBatchIntoHalvesAndArrangesWithoutLosingFindings()
+    {
+        var messages = Enumerable.Range(0, 40).Select(index => Message(index.ToString(), $"闲聊 {index}", index)).ToArray();
+        var fixture = Create(messages);
+        // The whole batch overflows the output allowance (reasoning included); each half fits.
+        var client = new RecordingClient(request => request.EvidenceKind == AiEvidenceKind.Original && request.Evidence.Count > 20
+            ? new AiCompletion("截断", AiCompletionStatus.Incomplete, "length")
+            : ForRequest(request));
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+
+        Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
+        Assert.Equal(40, result.ProcessedMessages);
+        Assert.Equal(6, client.Requests.Count);
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        Assert.Equal(new[] { 40, 20, 20 }, originals.Select(request => request.Evidence.Count));
+        Assert.Equal(2, client.Requests.Count(request => request.IsEvidenceReview));
+        Assert.Equal(AiEvidenceKind.DerivedSummary, client.Requests[^1].EvidenceKind);
+        Assert.Equal(FullReadResponseKind.Arrangement, client.Requests[^1].FullReadResponse);
+        // The halves retain partial-range instructions and every input message remains covered.
+        Assert.All(originals.Skip(1), request =>
+            Assert.Contains("本次原文只是选择的一部分", request.Question, StringComparison.Ordinal));
+        Assert.Equal(messages.Select(message => message.MessageId),
+            originals.Skip(1).SelectMany(request => request.Evidence).Select(item => item.MessageId));
+    }
+
+    [Fact]
+    public async Task ARunThatCannotFinishWithinTheRequestCapIsRejectedBeforeItsFirstRequest()
+    {
+        // About 20 KB of each 40 KB request remains for originals, so each 12 KB message is a batch of its own.
+        // With review on, every batch needs two requests: 2 x 270 > 512.
+        var fixture = Create(Enumerable.Range(0, 270).Select(index =>
+            Message(index.ToString(), new string('a', 12_000), index)).ToArray(), 40_000);
+        var client = new RecordingClient(request => ForRequest(request));
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结");
+        Assert.InRange(prepared.Preview.OriginalBatchCount, FullReadAiService.MaximumModelRequests / 2 + 1,
+            FullReadAiService.MaximumModelRequests);
+        Assert.True(prepared.EvidenceReview);
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => service.ExecutePreparedAsync(prepared));
+
+        Assert.Equal("full_read_resource_limit", error.Code);
+        Assert.Contains("复核", error.Message, StringComparison.Ordinal);
+        Assert.Empty(client.Requests);
+        Assert.Equal(270, FullReadAiService.MinimumModelRequests(270, evidenceReview: false));
+    }
+
+    [Theory]
+    [InlineData("response_too_large")]
+    [InlineData("input_too_large")]
+    public async Task AClientSizeErrorSplitsTheBatchLikeTheHostsOwnLimits(string clientCode)
+    {
+        var messages = Enumerable.Range(0, 40).Select(index => Message(index.ToString(), $"闲聊 {index}", index)).ToArray();
+        var fixture = Create(messages);
+        // Codex CLI rejects an oversized request or reply itself; that must not end the question as a generic failure.
+        var client = new RecordingClient(request => request.EvidenceKind == AiEvidenceKind.Original && request.Evidence.Count > 20
+            ? throw new LocalAiException(clientCode, "Fixture")
+            : ForRequest(request));
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+
+        Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
+        Assert.Equal(40, result.ProcessedMessages);
+        Assert.Equal(new[] { 40, 20, 20 }, client.Requests.Where(FullReadReviewTestReply.IsExtraction)
+            .Select(request => request.Evidence.Count));
+    }
+
+    [Theory]
+    [InlineData("provider_rate_limited", "full_read_rate_limited", "请求频率")]
+    [InlineData("provider_unavailable", "full_read_provider_unavailable", "暂时不可用")]
+    [InlineData("provider_transport_failed", "full_read_provider_transport_failed", "网络连接中断")]
+    [InlineData("cli_unavailable", "full_read_cli_unavailable", "Codex CLI")]
+    [InlineData("empty_response", "full_read_invalid_response", "没有返回可用正文")]
+    public async Task CodexCliFailureCodesKeepTheirMeaningInsteadOfAGenericFailure(
+        string clientCode, string expectedCode, string expectedWording)
+    {
+        var fixture = Create([Message("one", "课程")]);
+        var client = new RecordingClient(_ => throw new LocalAiException(clientCode, "secret provider payload"));
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Contains(expectedWording, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+        Assert.NotEqual(QqAiAssistant.Platform.Windows.Storage.DiagnosticFailure.Unexpected, DiagnosticEvents.ForAskAi(error));
+    }
+
+    [Fact]
+    public async Task OutputOverflowSplitsDownToASingleMessageThenReportsTheOutputLimit()
+    {
+        var messages = Enumerable.Range(0, 40).Select(index => Message(index.ToString(), $"闲聊 {index}", index)).ToArray();
+        var fixture = Create(messages);
+        var client = new RecordingClient(_ => new AiCompletion("截断", AiCompletionStatus.Incomplete, "length"));
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() =>
+            new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结"));
+
+        Assert.Equal("full_read_output_limit", error.Code);
+        // No depth limit: only a single message, which cannot be split, stops the question.
+        Assert.Equal(new[] { 40, 20, 10, 5, 2, 1 }, client.Requests.Select(request => request.Evidence.Count));
+        Assert.DoesNotContain("最多两层", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExtractionSeparatesTaskRulesFromClientBackgroundAndUserWords()
+    {
+        var fixture = Create([Message("1", "下周三交作业")]);
+        var client = new RecordingClient(request => ForRequest(request));
+        await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "作业什么时候交");
+        var question = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Question;
+        Assert.StartsWith("【任务规则：完整抽取当前原文的独立发现】", question, StringComparison.Ordinal);
+        var dataStart = question.IndexOf("【输入数据：客户端背景与用户问题】", StringComparison.Ordinal);
+        Assert.True(dataStart > question.IndexOf("【输出格式】", StringComparison.Ordinal));
+        using var data = JsonDocument.Parse(question[(question.IndexOf('\n', dataStart) + 1)..]);
+        Assert.Equal("作业什么时候交", data.RootElement.GetProperty("user_question").GetString());
+        var background = data.RootElement.GetProperty("background").GetString()!;
+        Assert.Contains("提问时间：", background, StringComparison.Ordinal);
+        Assert.Contains("日历（换算", background, StringComparison.Ordinal);
+        Assert.Contains("在客户端背景日历中查出具体日期", question, StringComparison.Ordinal);
+        Assert.Contains("用 sections 按主题组织发现", question, StringComparison.Ordinal);
+        Assert.Contains("不改成“没有安排”“没有通知”", question, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ABatchOverTheClientsOwnLimitIsSplitBeforeSendingNotRejectedByTheProvider()
+    {
+        var messages = Enumerable.Range(0, 40).Select(index => Message(index.ToString(), $"闲聊 {index}", index)).ToArray();
+        var fixture = Create(messages);
+        var client = new InputLimitedClient(limit: 20);
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+
+        Assert.Equal(40, result.ProcessedMessages);
+        // Nothing over the limit was sent: the 40-message batch was read as two halves, then arranged.
+        Assert.Equal(new[] { 20, 20 }, client.Requests.Where(FullReadReviewTestReply.IsExtraction)
+            .Select(request => request.Evidence.Count));
+        Assert.Equal(AiEvidenceKind.DerivedSummary, client.Requests[^1].EvidenceKind);
+    }
+
+    [Fact]
+    public async Task TheClientsPlanningBudgetPacksSmallerBatchesFromTheStart()
+    {
+        var messages = Enumerable.Range(0, 30).Select(i => Message(i.ToString(), new string('x', 2000), i)).ToArray();
+        var fixture = Create(messages);
+        var client = new InputLimitedClient(limit: int.MaxValue, planningBudget: 30_000);
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        Assert.True(originals.Length > 1);
+        Assert.All(originals, request => Assert.True(request.Evidence.Count < 30));
+        Assert.Equal(30, result.ProcessedMessages);
+    }
+
+    [Fact]
+    public void APlanningBudgetIsClampedToWhatPackingNeedsAndNeverRaised()
+    {
+        var planner = Create([Message("1", "正文")]).Planner;
+
+        Assert.Equal(FullReadPlanner.InstructionReserveBytes + 1, planner.WithInputByteBudget(0).InputByteBudget);
+        Assert.Equal(300_000, planner.WithInputByteBudget(300_000).InputByteBudget);
+        Assert.Same(planner, planner.WithInputByteBudget(int.MaxValue));
+    }
+
+    [Fact]
+    public async Task OnlyWholeRangeExtractionMayConcludeAbsenceWhileArrangementCannotAddConclusions()
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(i => Message(i.ToString(), new string('x', 2000), i)).ToArray(), 26000);
-        var client = new RecordingClient(request => Completed(Cite(request.EvidenceKind == AiEvidenceKind.Original
-            ? request.Evidence[0].MessageId : request.SourceMessageIds![0])));
+        var client = new RecordingClient(request => ForRequest(request));
+
+        await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+
+        var segments = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        Assert.True(segments.Length > 1);
+        Assert.All(segments, request =>
+        {
+            Assert.Contains("本次原文只是选择的一部分", request.Question, StringComparison.Ordinal);
+            Assert.DoesNotContain("所选范围内未见", request.Question, StringComparison.Ordinal);
+            // Each segment keeps fact rules; later arrangement cannot repair or rewrite its interpretation.
+            Assert.Contains("考试日期例外", request.Question, StringComparison.Ordinal);
+            Assert.Contains("不编造地址或访问链接", request.Question, StringComparison.Ordinal);
+            Assert.Contains("不为写章节而压缩或漏掉独立信息", request.Question, StringComparison.Ordinal);
+        });
+        var arrangement = client.Requests[^1];
+        Assert.Equal(FullReadResponseKind.Arrangement, arrangement.FullReadResponse);
+        Assert.Contains("不另写摘要、过渡句、结论、缺失说明或建议", arrangement.Question, StringComparison.Ordinal);
+        Assert.Contains("不重新解释日期", arrangement.Question, StringComparison.Ordinal);
+        Assert.DoesNotContain("所选范围内未见", arrangement.Question, StringComparison.Ordinal);
+
+        var wholeFixture = Create([Message("one", "通知")]);
+        var wholeClient = new RecordingClient(request => ForRequest(request));
+        await new FullReadAiService(wholeClient, wholeFixture.Planner)
+            .AnswerAsync(wholeFixture.Active.Generation, Model, "总结");
+        var wholeQuestion = Assert.Single(wholeClient.Requests, FullReadReviewTestReply.IsExtraction).Question;
+        Assert.Contains("所选范围内未见", wholeQuestion, StringComparison.Ordinal);
+        Assert.Contains("不带“本周、这周、下周”的“周X、星期X”", wholeQuestion, StringComparison.Ordinal);
+        Assert.Contains("考试日期例外", wholeQuestion, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnswerInstructionsKeepInternalProcessingOutOfTheUserFacingAnswer()
+    {
+        var fixture = Create([Message("1", "考试安排见群文件")]);
+        var client = new RecordingClient(request => ForRequest(request));
+        await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结群里的考试通知");
+        var question = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Question;
+        Assert.Contains("不要要求用户提供分段", question, StringComparison.Ordinal);
+        Assert.Contains("不单列消息编号", question, StringComparison.Ordinal);
+        Assert.Contains("输出正文不讨论分段、批次", question, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PreparedReasoningIsCapturedForEveryBatchReviewAndArrangement()
+    {
+        var fixture = Create(Enumerable.Range(0, 30).Select(i => Message(i.ToString(), new string('x', 2000), i)).ToArray(), 26000);
+        var client = new RecordingClient(request => ForRequest(request));
         var service = new FullReadAiService(client, fixture.Planner);
         var effort = "high";
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结", reasoningEffort: effort);
@@ -611,13 +1075,52 @@ public sealed class FullReadAiServiceTests
         Assert.Equal("low", effort);
     }
 
+    private sealed record FindingSpec(string Text, IReadOnlyList<(string MessageId, string Quote)> Sources);
+
+    private static FindingSpec Finding(string text, params CanonicalMessage[] sources) =>
+        new(text, sources.Select(source => (source.MessageId, Quote(source.VisibleText))).ToArray());
+
+    private static FindingSpec Finding(string text, params AiEvidence[] sources) =>
+        new(text, sources.Select(source => (source.MessageId, Quote(source.Text))).ToArray());
+
+    private static string Quote(string text) => text[..Math.Min(text.Length, 80)];
+
+    private static AiCompletion Findings(params FindingSpec[] findings) => Completed(JsonSerializer.Serialize(new
+    {
+        findings = findings.Select(finding => new
+        {
+            text = finding.Text,
+            sources = finding.Sources.Select(source => new { message_id = source.MessageId, quote = source.Quote })
+        }),
+        sections = Array.Empty<object>()
+    }));
+
+    private static AiCompletion ForRequest(AiRequest request, string text = "合成发现")
+    {
+        if (request.IsEvidenceReview) return FullReadReviewTestReply.NoChanges(request);
+        if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Arrangement(request);
+        Assert.Equal(FullReadResponseKind.Findings, request.FullReadResponse);
+        return Findings(Finding(text, request.Evidence[0]));
+    }
+
+    private static string[] ArrangementIds(AiRequest request) => request.Evidence.Select(item =>
+    {
+        using var document = JsonDocument.Parse(item.Text);
+        return document.RootElement.GetProperty("finding_id").GetString()!;
+    }).ToArray();
+
+    private static AiCompletion Arrangement(AiRequest request) => Completed(JsonSerializer.Serialize(new
+    {
+        sections = new[] { new { title = "合成主题", finding_ids = ArrangementIds(request) } }
+    }));
+
     private static Fixture Create(IReadOnlyList<CanonicalMessage> messages, int budget = 760_000)
     {
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["group-a"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
         var store = new SyntheticStore(messages);
-        return new Fixture(manager, active, new FullReadPlanner(manager, store, budget), store);
+        return new Fixture(manager, active, new FullReadPlanner(manager, store, budget, timeProvider: new FixedTestClock(Start.AddDays(2))), store);
     }
 
     private static CanonicalMessage Message(string id, string text, int minute = 1,
@@ -665,25 +1168,47 @@ public sealed class FullReadAiServiceTests
         {
             StreamingCalls++;
             LastProgress = progress;
-            var id = request.EvidenceKind == AiEvidenceKind.Original ? request.Evidence[0].MessageId : request.SourceMessageIds![0];
-            var answer = "生成中的合成发现 " + Cite(id);
-            progress?.Report(new(answer.Length, answer));
-            return Task.FromResult(Completed(answer));
+            var completion = ForRequest(request, "生成中的合成发现");
+            progress?.Report(new(completion.Answer.Length, completion.Answer));
+            return Task.FromResult(completion);
         }
     }
 
-    private sealed class RecordingClient : ILocalAiClient
+    // One unit per original message stands in for a client's exact count of what it sends.
+    private sealed class InputLimitedClient(int limit, int planningBudget = int.MaxValue)
+        : ILocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit
     {
-        private readonly Func<AiRequest, CancellationToken, Task<AiCompletion>> _complete;
-        public RecordingClient(Func<AiRequest, AiCompletion> complete) : this((request, _) => Task.FromResult(complete(request))) { }
-        public RecordingClient(Func<AiRequest, CancellationToken, Task<AiCompletion>> complete) => _complete = complete;
         public List<AiRequest> Requests { get; } = [];
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AiModel>>([new AiModel(Model)]);
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
-            return _complete(request, cancellationToken);
+            return Task.FromResult(ForRequest(request));
+        }
+        public long GetInputUtf8ByteUpperBound(AiRequest request) =>
+            request.EvidenceKind == AiEvidenceKind.Original ? request.Evidence.Count : 0;
+        public long GetInputUtf8ByteLimit(AiRequest request) => limit;
+        public int GetPlanningInputByteBudget(int requestedBudget) => Math.Min(requestedBudget, planningBudget);
+    }
+
+    private sealed class RecordingClient : ILocalAiClient
+    {
+        private readonly Func<AiRequest, CancellationToken, Task<AiCompletion>> _complete;
+        private AiTokenUsage? _lastUsage;
+        public RecordingClient(Func<AiRequest, AiCompletion> complete) : this((request, _) => Task.FromResult(complete(request))) { }
+        public RecordingClient(Func<AiRequest, CancellationToken, Task<AiCompletion>> complete) => _complete = complete;
+        public bool SupplyDefaultReview { get; init; } = true;
+        public List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new AiModel(Model)]);
+        public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            if (request.IsEvidenceReview && SupplyDefaultReview) return FullReadReviewTestReply.NoChanges(request, _lastUsage);
+            var completion = await _complete(request, cancellationToken);
+            _lastUsage = completion.Usage;
+            return completion;
         }
     }
 }

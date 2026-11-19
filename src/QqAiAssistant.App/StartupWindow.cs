@@ -1,29 +1,66 @@
 using System.Diagnostics;
-using System.IO;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
+using System.Windows.Shell;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
 using QqAiAssistant.App.Presentation;
 
 namespace QqAiAssistant.App;
 
-/// <summary>Hosts the supplied v6 module unchanged, in a local-only browser surface.</summary>
 internal sealed class StartupWindow : Window
 {
+    private const double OpeningCanvasSize = 535;
+    private const double LeadLogoSize = 170;
+    private const double OpeningBlendSeconds = 0.145;
+    private const double OpeningInitialScale = 0.45;
+    private const double FooterHeight = 280;
+    private const double WaitingContentOffset = 24;
+    // L02's authored tunnel focus projected into its 240-pixel crop.
+    internal static readonly Point LoadingFocus = new(0.488037109375, 0.6341552734375);
+    private static readonly Thickness CompactMargin = new(0, 0, 0, 12);
     private readonly Grid _surface = new();
-    private readonly Rectangle _fallback = new()
+    private readonly Grid _openingSurface = new() { ClipToBounds = true };
+    private readonly StartupLandmarkView _landmarks = new()
     {
-        Width = 84, Height = 106,
+        IsHitTestVisible = false, Visibility = Visibility.Collapsed
+    };
+    private readonly StackPanel _waitingBrand = new()
+    {
+        Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 16, 0, 4 + WaitingContentOffset),
+        IsHitTestVisible = false, Visibility = Visibility.Collapsed
+    };
+    private readonly Image _logo = new()
+    {
+        MaxWidth = LeadLogoSize, MaxHeight = LeadLogoSize, Stretch = Stretch.Uniform,
         HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
     };
+    private readonly Image _motion = new()
+    {
+        MaxWidth = OpeningCanvasSize, MaxHeight = OpeningCanvasSize, Stretch = Stretch.Uniform,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Opacity = 0
+    };
+    private readonly TextBlock _fallback = new()
+    {
+        Text = "Arior", FontSize = 64, FontWeight = FontWeights.SemiBold,
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        IsHitTestVisible = false, Visibility = Visibility.Collapsed
+    };
+    private readonly Grid _footer = new()
+    {
+        Margin = new Thickness(32, 12, 32, 22), MaxWidth = 920,
+        HorizontalAlignment = HorizontalAlignment.Stretch, Opacity = 0,
+        IsHitTestVisible = false, IsEnabled = false
+    };
+    private readonly RowDefinition _footerRow = new() { Height = new GridLength(FooterHeight) };
+    private readonly Brush _buttonOutline = new SolidColorBrush(Color.FromRgb(168, 131, 74));
     private readonly TextBlock _stageLabel = new()
     {
         Text = "正在检查本地资料", FontSize = 15,
@@ -51,73 +88,122 @@ internal sealed class StartupWindow : Window
     private readonly StartupSkipRequest _skip = new();
     private readonly Button _skipButton = new()
     {
-        Content = "跳过联网准备", HorizontalAlignment = HorizontalAlignment.Center,
+        Content = "跳过等待，先进入", HorizontalAlignment = HorizontalAlignment.Center,
         Margin = new Thickness(0, 12, 0, 0), Padding = new Thickness(18, 8, 18, 8),
-        ToolTip = "本地资料核验完成后，取消并等待联网任务退出，按已有归档进入。"
+        ToolTip = "本地资料核验完成后先进入工作台。自动收件已开启时，QQ 继续在后台连接。"
     };
-    private readonly CancellationTokenSource _lifetime = new();
     private readonly CancellationTokenSource _windowLifetime = new();
-    private readonly SplashAnimationLifetime _animation = new();
+    private readonly CancellationTokenSource _motionLifetime = new();
+    private readonly BrandMotionPlayer _player;
+    private readonly BrandMotionPlayer _loadingPlayer;
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly DispatcherTimer _elapsedTimer;
-    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource _browserExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private WebView2? _browser;
-    private CoreWebView2Environment? _environment;
-    private Task? _initialization;
-    private Task? _stopTask;
+    private readonly DispatcherTimer _progressTimer;
+    private readonly TaskCompletionSource _entranceComplete = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static readonly TimeSpan MotionStallTimeout = TimeSpan.FromSeconds(8);
+    private StartupLandmarkLoop? _startupLandmarkLoop;
+    private long _lastMotionProgress = Stopwatch.GetTimestamp();
     private StartupPromptSession? _prompt;
-    private string _stage = "正在检查本地资料";
+    private string? _pendingProgress;
     private bool _closed;
-    private bool _initializationFinished = true;
-    private bool _browserProcessesMayExist;
-    private bool _controllerWasCreated;
+    private bool _motionStarted;
+    private bool _motionStopped;
+    private bool _footerRevealed;
+    private bool _pouncePlaying;
+    private bool _workspaceHandoffRequested;
 
     public StartupWindow()
     {
-        Title = "南大 QQ AI 学业助手";
+        SetResourceReference(FontFamilyProperty, "AppReadingFont");
+        Title = "Arior";
         Width = Math.Min(1280, SystemParameters.WorkArea.Width);
         Height = Math.Min(820, SystemParameters.WorkArea.Height);
-        MaxWidth = SystemParameters.WorkArea.Width;
-        MaxHeight = SystemParameters.WorkArea.Height;
         ResizeMode = ResizeMode.NoResize;
+        WindowStyle = WindowStyle.None;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.FromRgb(106, 0, 94));
         Foreground = new SolidColorBrush(Color.FromRgb(227, 194, 140));
-        var root = new Grid();
+        _player = new BrandMotionPlayer(Dispatcher, frame => _motion.Source = frame);
+        _loadingPlayer = new BrandMotionPlayer(Dispatcher, frame => _logo.Source = frame);
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 32,
+            ResizeBorderThickness = new Thickness(0),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            UseAeroCaptionButtons = false
+        });
+        SourceInitialized += (_, _) =>
+        {
+            if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.CompositionTarget is { } target &&
+                Background is SolidColorBrush canvas)
+                target.BackgroundColor = canvas.Color;
+        };
+        WindowMaterial.UseContinuousCorners(this);
+        var root = new Grid { Margin = CompactMargin };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 120 });
         // Reserve this space from the first frame. Prompt visibility and text
         // length may change only the scrollable contents, never the viewport.
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(280) });
-        var title = new TextBlock
-        {
-            Text = "南大学业助手", FontSize = 25, FontWeight = FontWeights.SemiBold,
-            TextAlignment = TextAlignment.Center, Margin = new Thickness(24, 35, 24, 18)
-        };
-        AutomationProperties.SetAutomationId(title, "StartupTitle");
+        root.RowDefinitions.Add(_footerRow);
         AutomationProperties.SetAutomationId(_surface, "StartupAnimation");
         AutomationProperties.SetAutomationId(_stageLabel, "StartupStage");
         AutomationProperties.SetAutomationId(_elapsedLabel, "StartupElapsed");
         AutomationProperties.SetAutomationId(_animationNotice, "StartupAnimationNotice");
         AutomationProperties.SetAutomationId(_promptMessage, "StartupPromptMessage");
-        AutomationProperties.SetAutomationId(_fallback, "StartupEmblem");
-        AutomationProperties.SetName(_fallback, "南京大学校徽");
-        var emblem = BitmapFrame.Create(new Uri("pack://application:,,,/QqAiAssistant.App;component/Assets/Brand/nju-emblem.png"),
-            BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-        emblem.Freeze();
-        _fallback.Fill = Foreground;
-        _fallback.OpacityMask = new ImageBrush(emblem) { Stretch = Stretch.Uniform };
-        root.Children.Add(title);
-        Grid.SetRow(_surface, 1);
-        _surface.Children.Add(_fallback);
-        root.Children.Add(_surface);
-        var footer = new Grid
+        AutomationProperties.SetAutomationId(_logo, "StartupLogo");
+        AutomationProperties.SetAutomationId(_motion, "StartupPounce");
+        AutomationProperties.SetName(_logo, "Arior");
+        _logo.RenderTransform = new TranslateTransform(
+            (0.5 - LoadingFocus.X) * LeadLogoSize, (0.5 - LoadingFocus.Y) * LeadLogoSize);
+        try { _logo.Source = BrandMotionPlayer.LoadingLogo; }
+        catch (Exception) { _fallback.Visibility = Visibility.Visible; }
+        var close = new Button
         {
-            Margin = new Thickness(32, 12, 32, 22), MaxWidth = 920,
-            HorizontalAlignment = HorizontalAlignment.Stretch
+            Content = "×", Width = 40, Height = 32, MinHeight = 0, FontSize = 23,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 0, 4, 0), Padding = new Thickness(0),
+            Background = Brushes.Transparent, BorderBrush = Brushes.Transparent, Foreground = Foreground,
+            ToolTip = "关闭助手"
         };
+        AutomationProperties.SetName(close, "关闭助手");
+        AutomationProperties.SetAutomationId(close, "StartupClose");
+        WindowChrome.SetIsHitTestVisibleInChrome(close, true);
+        close.Click += (_, _) => Close();
+        Panel.SetZIndex(close, 1);
+        root.Children.Add(close);
+        AutomationProperties.SetAutomationId(_waitingBrand, "StartupWaitingBrand");
+        var mark = new Image
+        {
+            Width = 55, Height = 50, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 14, 0)
+        };
+        try
+        {
+            var art = new ResourceDictionary
+            {
+                Source = new Uri("/QqAiAssistant.App;component/Assets/Brand/FinalMotion/AriorSidebarMark.xaml", UriKind.Relative)
+            };
+            mark.Source = (ImageSource)art["AriorSidebarMark"];
+            _waitingBrand.Children.Add(mark);
+        }
+        catch (Exception) { /* The wordmark is still available if the image cannot load. */ }
+        _waitingBrand.Children.Add(new TextBlock
+        {
+            Text = "Arior", FontSize = 37, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center
+        });
+        root.Children.Add(_waitingBrand);
+        Grid.SetRow(_surface, 1);
+        _surface.ClipToBounds = true;
+        AutomationProperties.SetAutomationId(_landmarks, "StartupLandmarks");
+        RenderOptions.SetBitmapScalingMode(_landmarks, BitmapScalingMode.HighQuality);
+        _surface.Children.Add(_landmarks);
+        root.Children.Add(_surface);
+        _openingSurface.Children.Add(_motion);
+        _openingSurface.Children.Add(_logo);
+        _openingSurface.Children.Add(_fallback);
+        Grid.SetRowSpan(_openingSurface, root.RowDefinitions.Count);
+        root.Children.Add(_openingSurface);
+        var footer = _footer;
         AutomationProperties.SetAutomationId(footer, "StartupFooter");
         footer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
         footer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
@@ -146,11 +232,11 @@ internal sealed class StartupWindow : Window
         footer.Children.Add(_promptButtons);
         _skipButton.Background = Background;
         _skipButton.Foreground = Foreground;
-        _skipButton.BorderBrush = new SolidColorBrush(Color.FromRgb(168, 131, 74));
+        _skipButton.BorderBrush = _buttonOutline;
         AutomationProperties.SetAutomationId(_skipButton, "StartupSkip");
         _skipButton.Click += (_, _) =>
         {
-            RequestSkipOnlinePreparation();
+            RequestSkipForegroundWait();
         };
         Grid.SetRow(_skipButton, 4);
         footer.Children.Add(_skipButton);
@@ -159,188 +245,280 @@ internal sealed class StartupWindow : Window
         Content = root;
         _elapsedTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
             (_, _) => _elapsedLabel.Text = $"已等待 {(int)_elapsed.Elapsed.TotalMinutes:00}:{_elapsed.Elapsed.Seconds:00}", Dispatcher);
+        _elapsedLabel.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+        _progressTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(500)
+        };
+        _progressTimer.Tick += (_, _) =>
+        {
+            _progressTimer.Stop();
+            if (_pendingProgress is { } next) UpdateStageLabel(next);
+            _pendingProgress = null;
+        };
         Closed += (_, _) =>
         {
             _closed = true;
             _elapsedTimer.Stop();
+            _progressTimer.Stop();
             _prompt?.TryComplete(StartupPromptChoice.Cancel);
             _windowLifetime.Cancel();
-            _ = StopAnimationAsync();
+            StopAnimation();
         };
     }
 
     public string? AnimationFailure { get; private set; }
-    public bool SkipOnlinePreparationRequested => _skip.IsRequested;
-    public CancellationToken SkipOnlinePreparationToken => _skip.OnlineCancellation;
-    public void RequestSkipOnlinePreparation()
+    public bool SkipForegroundWaitRequested => _skip.IsRequested;
+    public CancellationToken SkipForegroundWaitToken => _skip.ForegroundCancellation;
+    public void RequestSkipForegroundWait()
     {
         if (!_skip.Request()) return;
         _skipButton.IsEnabled = false;
-        _skipButton.Content = "已选择跳过 · 等待本地准备";
+        _skipButton.Content = "本地资料就绪后进入";
     }
     public CancellationToken WindowLifetimeToken => _windowLifetime.Token;
-    /// <summary>False after a bounded shutdown timeout; do not begin another full-tree probe yet.</summary>
-    public bool BrowserResourcesReleased => _initializationFinished &&
-        (!_browserProcessesMayExist || _browserExited.Task.IsCompletedSuccessfully);
-
     public void StartAnimation()
     {
-        if (_closed || !_animation.TryStart(out var generation)) return;
-        _initializationFinished = false;
-        _initialization = InitializeAsync(generation);
+        if (_closed || _motionStarted || _motionStopped) return;
+        _motionStarted = true;
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            RevealFooter(animate: false);
+            _entranceComplete.TrySetResult();
+            return;
+        }
+        _ = PlayOpeningAsync(_motionLifetime.Token);
     }
 
-    private async Task InitializeAsync(int generation)
+    private async Task PlayOpeningAsync(CancellationToken token)
     {
         try
         {
-            var paths = await Task.Run(SplashHostPolicy.PrepareLocalPaths, _lifetime.Token);
-            if (!CanContinue(generation)) return;
-            var options = new CoreWebView2EnvironmentOptions
+            await using var landmarks = new StartupLandmarkLoop(token);
+            var entrance = BrandMotionPlayer.LoadEntranceAsync(token);
+            var loading = await BrandMotionPlayer.LoadLoadingAsync().WaitAsync(token);
+            _loadingPlayer.StartLoop(loading);
+            RecordMotionProgress();
+            await Task.WhenAll(entrance, Task.Delay(TimeSpan.FromMilliseconds(900), token));
+            token.ThrowIfCancellationRequested();
+            RecordMotionProgress();
+
+            var waitingFrame = landmarks.TryPrepare();
+            if (!_footerRevealed)
             {
-                AdditionalBrowserArguments = SplashHostPolicy.BrowserArguments
-            };
-            var environment = await CoreWebView2Environment.CreateAsync(null, paths.CacheDirectory, options);
-            _environment = environment;
-            environment.BrowserProcessExited += OnBrowserProcessExited;
-            if (!SplashHostPolicy.IsExpectedCacheDirectory(environment.UserDataFolder))
-            {
-                FailAnimation();
-                return;
+                var transform = new ScaleTransform();
+                var cover = PounceCoverScale(_openingSurface.RenderSize);
+                _motion.RenderTransformOrigin = new Point(0.5, 0.5);
+                _motion.RenderTransform = transform;
+                _pouncePlaying = true;
+                try
+                {
+                    var lastOpeningSeconds = -1d;
+                    await _player.PlayOnceAsync(await entrance, seconds =>
+                    {
+                        if (seconds > lastOpeningSeconds)
+                        {
+                            lastOpeningSeconds = seconds;
+                            RecordMotionProgress();
+                        }
+                        var blend = EaseInOut(seconds / OpeningBlendSeconds);
+                        _motion.Opacity = blend;
+                        _logo.Opacity = _fallback.Opacity = 1 - blend;
+                        // The first vector silhouette matches the loader's apparent size.
+                        // Expand only as the authored thrust begins, independently of opacity.
+                        var expansion = EaseInOut((seconds - 0.10) / 0.21);
+                        var scale = OpeningInitialScale + (1 - OpeningInitialScale) * expansion;
+                        transform.ScaleX = transform.ScaleY = scale * PounceScaleAt(seconds, cover);
+                        if (blend == 1 && _logo.Visibility == Visibility.Visible) HideLeadLoading();
+                    }, token);
+                    // Completion publishes the last vector frame during rendering. Leave it in place
+                    // through a render pass before switching to the landmark's original draw phase.
+                    await WaitForOpeningFrameAsync(token);
+                }
+                finally { _pouncePlaying = false; }
+                token.ThrowIfCancellationRequested();
             }
-            if (!CanContinue(generation)) return;
-            var browser = new WebView2
-            {
-                DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 106, 0, 94),
-                Visibility = Visibility.Hidden
-            };
-            _browser = browser;
-            // Keep the emblem above the browser's initial blank purple surface
-            // until the original module explicitly reports that it is ready.
-            _surface.Children.Insert(0, browser);
-            _browserProcessesMayExist = true;
-            await browser.EnsureCoreWebView2Async(environment);
-            _controllerWasCreated = true;
-            if (!CanContinue(generation) || !ReferenceEquals(_browser, browser)) return;
-            var core = browser.CoreWebView2;
-            core.Settings.AreDefaultContextMenusEnabled = false;
-            core.Settings.AreDevToolsEnabled = false;
-            core.Settings.AreHostObjectsAllowed = false;
-            core.Settings.IsStatusBarEnabled = false;
-            core.Settings.IsZoomControlEnabled = false;
-            core.Settings.IsBuiltInErrorPageEnabled = false;
-            core.Settings.IsPasswordAutosaveEnabled = false;
-            core.Settings.IsGeneralAutofillEnabled = false;
-            core.SetVirtualHostNameToFolderMapping(SplashHostPolicy.Host, paths.AssetDirectory,
-                CoreWebView2HostResourceAccessKind.DenyCors);
-            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-            core.WebResourceRequested += (_, e) =>
-            {
-                if (!SplashHostPolicy.IsAllowedResource(e.Request.Uri))
-                    e.Response = environment.CreateWebResourceResponse(new MemoryStream(), 403, "Blocked", "");
-            };
-            core.NavigationStarting += (_, e) => e.Cancel = !SplashHostPolicy.IsHostPage(e.Uri);
-            core.NewWindowRequested += (_, e) => e.Handled = true;
-            core.DownloadStarting += (_, e) => e.Cancel = true;
-            core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
-            core.ProcessFailed += (_, _) => FailAnimation();
-            core.NavigationCompleted += (_, e) => { if (!e.IsSuccess) FailAnimation(); };
-            core.WebMessageReceived += OnWebMessage;
-            core.Navigate(SplashHostPolicy.PageUrl);
+
+            waitingFrame ??= await landmarks.PrepareAsync(token);
+            _openingSurface.Visibility = Visibility.Collapsed;
+            _motion.Source = null;
+            if (_footerRevealed) DockWaitingSurface();
+            RevealFooter(animate: true);
+            _waitingBrand.Opacity = 0;
+            RevealLandmark(waitingFrame);
+            SetWaitingSceneVisibility(Visibility.Visible);
+            FadeIn(_waitingBrand, 240);
+            HideLeadLoading();
+            RecordMotionProgress();
+            _startupLandmarkLoop = landmarks;
+            if (_workspaceHandoffRequested) landmarks.RequestHandoff();
+            await landmarks.PlayAsync(waitingFrame, RecordMotionProgress, token);
         }
-        catch (OperationCanceledException) when (_closed || _animation.IsStopping) { }
-        catch (Exception) { if (!_closed && !_animation.IsStopping) FailAnimation(); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception) { ShowAnimationFallback(); }
         finally
         {
-            _initializationFinished = true;
-            if (_animation.IsStopping || _animation.HasFailed || _closed) DisposeBrowser();
+            _startupLandmarkLoop = null;
+            _entranceComplete.TrySetResult();
         }
     }
 
-    private bool CanContinue(int generation) => !_closed && _animation.CanContinue(generation);
+    private void RecordMotionProgress() => _lastMotionProgress = Stopwatch.GetTimestamp();
 
-    private void OnBrowserProcessExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e)
+    private static async Task WaitForOpeningFrameAsync(CancellationToken token)
     {
-        if (!ReferenceEquals(sender, _environment)) return;
-        _browserExited.TrySetResult();
-        if (!_animation.IsStopping && !_animation.HasFailed && !_closed) FailAnimation();
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CompositionTarget.Rendering += OnRendering;
+        try { await rendered.Task.WaitAsync(token); }
+        finally { CompositionTarget.Rendering -= OnRendering; }
+
+        void OnRendering(object? sender, EventArgs args) => rendered.TrySetResult();
     }
 
-    private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    private void RevealLandmark(BitmapSource frame)
     {
-        if (_closed || _animation.IsStopping || _animation.HasFailed ||
-            !SplashHostPolicy.IsHostPage(e.Source) || e.WebMessageAsJson.Length > 1024) return;
-        try
+        if (_landmarks.Frame is not null) return;
+        _landmarks.Frame = frame;
+        _landmarks.Opacity = 0;
+        _landmarks.Visibility = Visibility.Visible;
+        FadeIn(_landmarks, 350);
+    }
+
+    private static void FadeIn(UIElement element, int milliseconds) =>
+        element.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(milliseconds))
         {
-            using var message = JsonDocument.Parse(e.WebMessageAsJson);
-            switch (message.RootElement.GetProperty("type").GetString())
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
+        });
+
+    private void HideLeadLoading()
+    {
+        _loadingPlayer.Stop();
+        _logo.Visibility = Visibility.Collapsed;
+        _fallback.Visibility = Visibility.Collapsed;
+    }
+
+    private void SetWaitingSceneVisibility(Visibility visibility)
+    {
+        // Move the art and status together by using the same space above the art and below the status.
+        _footerRow.Height = new GridLength(FooterHeight - (visibility == Visibility.Visible ? WaitingContentOffset : 0));
+        _waitingBrand.Visibility = _landmarks.Visibility = visibility;
+    }
+
+    internal static double PounceCoverScale(Size viewport)
+    {
+        var baseSide = Math.Min(OpeningCanvasSize, Math.Min(viewport.Width, viewport.Height));
+        return baseSide > 0 ? Math.Max(viewport.Width, viewport.Height) / baseSide * 1.04 : 1;
+    }
+
+    internal static double PounceScaleAt(double seconds, double cover)
+    {
+        return 1 + (cover - 1) * EaseInOut((seconds - 0.185) / 0.220);
+    }
+
+    private static double EaseInOut(double fraction)
+    {
+        var progress = Math.Clamp(fraction, 0, 1);
+        return progress * progress * (3 - 2 * progress);
+    }
+
+    private void DockWaitingSurface()
+    {
+        _motion.RenderTransform = Transform.Identity;
+        if (_openingSurface.Parent is Grid root && !ReferenceEquals(root, _surface))
+        {
+            root.Children.Remove(_openingSurface);
+            Grid.SetRowSpan(_openingSurface, 1);
+            _surface.Children.Add(_openingSurface);
+        }
+    }
+
+    private void RevealFooter(bool animate)
+    {
+        if (_footerRevealed)
+        {
+            if (!animate)
             {
-                case "ready":
-                    if (_browser is { } readyBrowser) readyBrowser.Visibility = Visibility.Visible;
-                    _fallback.Visibility = Visibility.Collapsed;
-                    _ready.TrySetResult();
-                    break;
-                case "finished":
-                    if (message.RootElement.GetProperty("errors").GetInt32() != 0 ||
-                        message.RootElement.GetProperty("remaining").GetInt32() != 0) FailAnimation();
-                    _finished.TrySetResult();
-                    break;
-                case "failed": FailAnimation(); break;
+                _footer.BeginAnimation(OpacityProperty, null);
+                _footer.Opacity = 1;
             }
+            return;
         }
-        catch (Exception) { FailAnimation(); }
-    }
 
-    private void FailAnimation(string? reason = null)
-    {
-        if (!_animation.TryFail()) return;
-        AnimationFailure ??= reason ?? "开屏动画未能正常载入，已跳过；本地资料未受影响。";
-        _ready.TrySetResult();
-        _finished.TrySetResult();
-        DisposeBrowser();
-        if (!_closed)
+        _footerRevealed = true;
+        if (!_pouncePlaying) DockWaitingSurface();
+        _footer.Opacity = 1;
+        _footer.IsEnabled = true;
+        _footer.IsHitTestVisible = true;
+        if (animate && SystemParameters.ClientAreaAnimation)
         {
-            _surface.Children.Clear();
-            _fallback.Visibility = Visibility.Visible;
-            _surface.Children.Add(_fallback);
-            _animationNotice.Text = AnimationFailure;
-            _animationNotice.Visibility = Visibility.Visible;
+            _footer.Opacity = 0;
+            FadeIn(_footer, 280);
         }
-        _ = StopAnimationAsync();
     }
 
-    private void DisposeBrowser()
+    private void ShowAnimationFallback()
     {
-        var browser = _browser;
-        _browser = null;
-        if (browser is null) return;
-        try { browser.Dispose(); }
-        catch (Exception) { AnimationFailure ??= "开屏浏览器释放未能确认；本地资料未受影响。"; }
+        if (_closed) return;
+        AnimationFailure ??= "开屏动画未能正常载入，已显示静态标志。";
+        _loadingPlayer.Stop();
+        SetWaitingSceneVisibility(Visibility.Collapsed);
+        _openingSurface.Visibility = Visibility.Visible;
+        _motion.Visibility = Visibility.Collapsed;
+        _logo.Opacity = _fallback.Opacity = 1;
+        (_logo.Source is not null ? (FrameworkElement)_logo : _fallback).Visibility = Visibility.Visible;
+        _animationNotice.Text = AnimationFailure;
+        _animationNotice.Visibility = Visibility.Visible;
+        RevealFooter(animate: false);
     }
 
-    public void SetStage(string stage)
+    public void SetStage(string stage, bool isProgressUpdate = false)
     {
         if (!Dispatcher.CheckAccess())
         {
             if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
-                Dispatcher.BeginInvoke(new Action(() => SetStage(stage)));
+                Dispatcher.BeginInvoke(new Action(() => SetStage(stage, isProgressUpdate)));
             return;
         }
         if (_closed || string.IsNullOrWhiteSpace(stage)) return;
-        _stage = StartupPromptOptions.ToDisplayText(stage, 120);
-        _stageLabel.Text = _stage;
+        var text = StartupPromptOptions.ToDisplayText(stage, 120);
+        if (isProgressUpdate)
+        {
+            _pendingProgress = text;
+            if (!_progressTimer.IsEnabled) _progressTimer.Start();
+            return;
+        }
+        _pendingProgress = null;
+        _progressTimer.Stop();
+        UpdateStageLabel(text);
     }
 
-    /// <summary>Animation readiness is bounded and never replaces a core preparation error.</summary>
-    public async Task WaitForAnimationReadyAsync(CancellationToken cancellationToken = default)
+    private void UpdateStageLabel(string text)
+    {
+        if (_stageLabel.Text != text) _stageLabel.Text = text;
+    }
+
+    /// <summary>Finish drawing the current landmark before handing its rendered frame to the workspace.</summary>
+    public async Task WaitForEntranceAsync(CancellationToken cancellationToken)
     {
         StartAnimation();
+        _workspaceHandoffRequested = true;
+        _startupLandmarkLoop?.RequestHandoff();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _windowLifetime.Token);
-        try
+        var waitStarted = Stopwatch.GetTimestamp();
+        while (!_entranceComplete.Task.IsCompleted)
         {
-            await _ready.Task.WaitAsync(TimeSpan.FromSeconds(12), linked.Token);
+            linked.Token.ThrowIfCancellationRequested();
+            var remaining = MotionStallTimeout - Stopwatch.GetElapsedTime(Math.Max(waitStarted, _lastMotionProgress));
+            if (remaining <= TimeSpan.Zero)
+            {
+                StopAnimation();
+                ShowAnimationFallback();
+                return;
+            }
+            try { await _entranceComplete.Task.WaitAsync(remaining, linked.Token); }
+            catch (TimeoutException) { /* Advancing frames extend the stall deadline. */ }
         }
-        catch (TimeoutException) { if (!_closed && !_animation.IsStopping) FailAnimation(); }
+        linked.Token.ThrowIfCancellationRequested();
     }
 
     /// <summary>Only displays fixed caller-supplied reasons. No authentication or network action occurs here.</summary>
@@ -357,6 +535,7 @@ internal sealed class StartupWindow : Window
         if (_closed) return StartupPromptChoice.Cancel;
         cancellationToken.ThrowIfCancellationRequested();
         if (_prompt is not null) throw new InvalidOperationException("A startup choice is already pending.");
+        RevealFooter(animate: false);
         var prompt = new StartupPromptSession(options);
         _prompt = prompt;
         _promptMessage.Text = options.DisplayMessage;
@@ -368,7 +547,7 @@ internal sealed class StartupWindow : Window
             {
                 Content = choice == StartupPromptChoice.Offline ? options.ArchiveEntryLabel : label,
                 Background = Background, Foreground = Foreground,
-                BorderBrush = new SolidColorBrush(Color.FromRgb(168, 131, 74)),
+                BorderBrush = _buttonOutline,
                 Margin = new Thickness(5, 0, 5, 6), MinWidth = 92,
                 Padding = new Thickness(17, 9, 17, 9)
             };
@@ -393,94 +572,13 @@ internal sealed class StartupWindow : Window
         }
     }
 
-    public async Task FinishAnimationAsync(CancellationToken cancellationToken = default)
+    public void StopAnimation()
     {
-        StartAnimation();
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _windowLifetime.Token);
-        try
-        {
-            await WaitForAnimationReadyAsync(linked.Token);
-            if (!_animation.HasFailed && !_animation.IsStopping && !_closed && _browser?.CoreWebView2 is { } core)
-            {
-                await core.ExecuteScriptAsync("void window.splashHost.finish();");
-                await _finished.Task.WaitAsync(TimeSpan.FromSeconds(8), linked.Token);
-            }
-        }
-        catch (OperationCanceledException) when (linked.IsCancellationRequested) { throw; }
-        // The animation had played; only its closing step did not finish in time.
-        catch (Exception) { if (!_closed) FailAnimation("开屏动画收尾未能正常完成，已跳过；本地资料未受影响。"); }
-        finally { await StopAnimationAsync(); }
-    }
-
-    /// <summary>Idempotent UI-thread cleanup barrier. Timeout never claims the profile has been released.</summary>
-    public Task StopAnimationAsync() => _stopTask ??= StopAnimationCoreAsync();
-
-    public async Task RetryBrowserShutdownAsync(CancellationToken token)
-    {
-        await StopAnimationAsync();
-        ConfirmNoControllerProcess();
-        if (BrowserResourcesReleased) return;
-        try { await _browserExited.Task.WaitAsync(TimeSpan.FromSeconds(3), token); }
-        catch (TimeoutException) { }
-    }
-
-    private void ConfirmNoControllerProcess()
-    {
-        if (!_initializationFinished || _controllerWasCreated || _browser is not null || _environment is null) return;
-        try
-        {
-            // An initialization failure may never have created a browser, so no
-            // BrowserProcessExited event could exist. Query only this environment.
-            if (_environment.GetProcessInfos().Count == 0) _browserProcessesMayExist = false;
-        }
-        catch (Exception) { /* Unknown release state remains closed, never accepted. */ }
-    }
-
-    private async Task StopAnimationCoreAsync()
-    {
-        try
-        {
-            _animation.TryStop();
-            _ready.TrySetResult();
-            _finished.TrySetResult();
-            _lifetime.Cancel();
-            DisposeBrowser();
-            var elapsed = Stopwatch.StartNew();
-            if (_initialization is { } initialization) await initialization.WaitAsync(TimeSpan.FromSeconds(10));
-            DisposeBrowser();
-            if (_browserProcessesMayExist && !_browserExited.Task.IsCompleted)
-            {
-                var remaining = TimeSpan.FromSeconds(10) - elapsed.Elapsed;
-                if (remaining <= TimeSpan.Zero) throw new TimeoutException();
-                await _browserExited.Task.WaitAsync(remaining);
-            }
-        }
-        catch (Exception)
-        {
-            // Shown after the workspace opens, when startup has already confirmed the
-            // browser released its resources: describe what happened, not stale advice.
-            AnimationFailure ??= "开屏浏览器退出较慢，已跳过动画；本地资料未受影响。";
-        }
-        finally
-        {
-            // Cleanup must never replace the original startup failure with a disposal exception.
-            try
-            {
-                ConfirmNoControllerProcess();
-                if (BrowserResourcesReleased && _environment is { } environment)
-                {
-                    environment.BrowserProcessExited -= OnBrowserProcessExited;
-                    _environment = null;
-                }
-                // No deletion: another app process may still share this fixed profile.
-                if (!_closed)
-                {
-                    _surface.Children.Clear();
-                    _fallback.Visibility = AnimationFailure is null ? Visibility.Collapsed : Visibility.Visible;
-                    _surface.Children.Add(_fallback);
-                }
-            }
-            catch (Exception) { AnimationFailure ??= "开屏资源清理未能确认；已跳过动画。"; }
-        }
+        if (_motionStopped) return;
+        _motionStopped = true;
+        _motionLifetime.Cancel();
+        _player.Dispose();
+        _loadingPlayer.Dispose();
+        _entranceComplete.TrySetResult();
     }
 }

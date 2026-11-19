@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
@@ -25,6 +26,72 @@ public sealed class ConversationGroupingViewModelTests
     }
 
     [Fact]
+    public void AcademicGroupNatureOpensTheExistingGroupingEditor()
+    {
+        using var vm = Create();
+        vm.ShowOnlyPendingConversationGrouping = true;
+        vm.OpenAcademicGroupNatureSettingsCommand.Execute(null);
+
+        Assert.True(vm.IsSettingsVisible);
+        Assert.False(vm.ShowOnlyPendingConversationGrouping);
+        Assert.Contains(vm.SettingsGroupingRows, row => row.Category.Id == "academic");
+        var openedPage = vm.SettingsPageIndex;
+        Assert.NotEqual(0, openedPage);
+        vm.SettingsPageIndex = 0;
+        vm.OpenConversationGrouping();
+        Assert.Equal(openedPage, vm.SettingsPageIndex);
+    }
+
+    [Fact]
+    public void AcademicCommunityScopeUsesAllCurrentOtherGroupsAndExcludesIgnoredAndHistoricalGroups()
+    {
+        var baseline = new Session().Catalog;
+        var historical = Group(10, "历史群");
+        var session = new Session
+        {
+            Catalog = [.. baseline, historical with
+            {
+                Conversation = new ConversationDescriptor(historical.Conversation!.Identity, historical.DisplayName, isCurrent: false)
+            }]
+        };
+        using var vm = Create(session);
+        vm.ConfigureConversationGrouping("account-a", new Preferences());
+        vm.Groups.Single(item => item.GroupId == baseline[2].GroupId).IsBulkSelectionIgnored = true;
+
+        Assert.Equal(new[] { baseline[1].GroupId, baseline[3].GroupId, baseline[4].GroupId }.Order(),
+            vm.GetCommunityAcademicGroups().Select(group => group.Id).Order());
+    }
+
+    [Fact]
+    public void EyeToggleImmediatelyRemovesBothKindsOfGroupsFromAutomaticSchedulesAndRestoresThem()
+    {
+        using var vm = Create();
+        vm.ConfigureConversationGrouping("account-a", new Preferences());
+        var officialId = Assert.Single(vm.GetAcademicGroups()).Id;
+        var communityIds = vm.GetCommunityAcademicGroups().Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        var official = vm.Groups.Single(group => group.GroupId == officialId);
+        var community = vm.Groups.First(group => communityIds.Contains(group.GroupId));
+        var changes = 0;
+        vm.AcademicGroupsChanged += () => changes++;
+
+        official.IsBulkSelectionIgnored = true;
+        Assert.Empty(vm.GetAcademicGroups());
+        community.IsBulkSelectionIgnored = true;
+        Assert.DoesNotContain(vm.GetCommunityAcademicGroups(), group => group.Id == community.GroupId);
+        Assert.Equal(2, changes);
+        official.IsSelected = true;
+        community.IsSelected = true;
+        Assert.Empty(vm.GetAcademicGroups());
+        Assert.DoesNotContain(vm.GetCommunityAcademicGroups(), group => group.Id == community.GroupId);
+
+        official.IsBulkSelectionIgnored = false;
+        community.IsBulkSelectionIgnored = false;
+        Assert.Equal(officialId, Assert.Single(vm.GetAcademicGroups()).Id);
+        Assert.Equal(communityIds.Order(), vm.GetCommunityAcademicGroups().Select(group => group.Id).Order());
+        Assert.Equal(4, changes);
+    }
+
+    [Fact]
     public void FoldingAndRegroupingPreserveSelectionAndAuthorizedScopeWithoutStoppingReceipt()
     {
         var session = new Session();
@@ -44,6 +111,101 @@ public sealed class ConversationGroupingViewModelTests
     }
 
     [Fact]
+    public void GroupingDragKeepsCardsOpenAndCancelOrSameGroupDoesNotSave()
+    {
+        var preferences = new Preferences();
+        using var vm = Create();
+        vm.ConfigureConversationGrouping("account-a", preferences);
+        vm.NewCategoryName = "空分组";
+        vm.CreateCategoryCommand.Execute(null);
+        var assignment = vm.GroupingAssignments[0];
+        var source = assignment.SelectedCategory;
+        var sourceCard = vm.SettingsGroupingRows.Single(row => ReferenceEquals(row.Category, source));
+        sourceCard.IsExpanded = true;
+        vm.SettingsGroupingRows.Single(row => row.Category.Name == "空分组").IsExpanded = false;
+        var before = vm.SettingsGroupingRows.ToArray();
+        var saves = preferences.SaveCalls;
+
+        Assert.True(vm.BeginGroupingDrag(assignment));
+        Assert.Equal(vm.ConversationCategoryChoices.Count, vm.SettingsGroupingRows.Count);
+        Assert.Same(sourceCard, Assert.Single(vm.SettingsGroupingRows, row => row.IsExpanded));
+        Assert.Contains(vm.SettingsGroupingRows, row => row.Category.Name == "空分组" && row.MemberCount == 0);
+        Assert.True(sourceCard.IsExpanded);
+        Assert.False(vm.CanDropGroupingAssignment(assignment, source));
+        vm.FinishGroupingDrag(assignment, source);
+        Assert.Equal(before, vm.SettingsGroupingRows);
+        Assert.Equal(saves, preferences.SaveCalls);
+
+        Assert.True(vm.BeginGroupingDrag(assignment));
+        vm.FinishGroupingDrag(assignment, null);
+        Assert.Equal(before, vm.SettingsGroupingRows);
+        Assert.Equal(saves, preferences.SaveCalls);
+        Assert.Same(source, assignment.SelectedCategory);
+    }
+
+    [Fact]
+    public void GroupingDropMovesIntoAnEmptyCardAndKeepsSidebarExpansionIndependent()
+    {
+        var preferences = new Preferences();
+        using var vm = Create();
+        vm.ConfigureConversationGrouping("account-a", preferences);
+        vm.NewCategoryName = "空分组";
+        vm.CreateCategoryCommand.Execute(null);
+        var target = vm.SelectedManagedCategory!;
+        target.IsExpanded = false;
+        var unrelated = vm.ConversationCategories.Single(item => item.Id == "social");
+        unrelated.IsExpanded = false;
+        var assignment = vm.GroupingAssignments[0];
+        var source = assignment.SelectedCategory;
+        var sourceCard = vm.SettingsGroupingRows.Single(row => ReferenceEquals(row.Category, source));
+        var targetCard = vm.SettingsGroupingRows.Single(row => ReferenceEquals(row.Category, target));
+        var unrelatedCard = vm.SettingsGroupingRows.Single(row => ReferenceEquals(row.Category, unrelated));
+        sourceCard.IsExpanded = true;
+        targetCard.IsExpanded = false;
+
+        Assert.True(vm.BeginGroupingDrag(assignment));
+        Assert.True(vm.CanDropGroupingAssignment(assignment, target));
+        vm.FinishGroupingDrag(assignment, target);
+
+        Assert.Same(target, assignment.SelectedCategory);
+        Assert.True(sourceCard.IsExpanded);
+        Assert.True(targetCard.IsExpanded);
+        Assert.False(unrelatedCard.IsExpanded);
+        Assert.Contains(assignment, targetCard.Members);
+        Assert.DoesNotContain(assignment, sourceCard.Members);
+        var saved = preferences.States["account-a"];
+        Assert.Equal(target.Id, saved.Assignments[assignment.Conversation.GroupId]);
+        Assert.Contains(target.Id, saved.CollapsedCategoryIds);
+        Assert.Contains(unrelated.Id, saved.CollapsedCategoryIds);
+    }
+
+    [Fact]
+    public void GroupingCardsStartCollapsedAndPersistIndependentRenameAndIgnoreActions()
+    {
+        var preferences = new Preferences();
+        using var vm = Create();
+        vm.ConfigureConversationGrouping("account-a", preferences);
+        Assert.All(vm.SettingsGroupingRows, row => Assert.False(row.IsExpanded));
+        var academic = vm.SettingsGroupingRows.Single(row => row.Category.Id == "academic");
+        var clubs = vm.SettingsGroupingRows.Single(row => row.Category.Id == "clubs");
+        var group = academic.Members.Single().Conversation;
+        clubs.NameDraft = academic.Category.Name;
+        Assert.False(clubs.RenameCommand.CanExecute(null));
+        academic.NameDraft = "课程通知";
+        Assert.True(academic.RenameCommand.CanExecute(null));
+        academic.RenameCommand.Execute(null);
+        Assert.Equal("课程通知", academic.Category.Name);
+        Assert.True(clubs.RenameCommand.CanExecute(null));
+
+        group.IsBulkSelectionIgnored = true;
+        Assert.Contains(group.GroupId, preferences.States["account-a"].BulkIgnoredGroupIds);
+        Assert.Same(group, academic.Members.Single().Conversation);
+        group.IsBulkSelectionIgnored = false;
+        Assert.DoesNotContain(group.GroupId, preferences.States["account-a"].BulkIgnoredGroupIds);
+        Assert.Equal("课程通知", preferences.States["account-a"].Categories.Single(item => item.Id == "academic").Name);
+    }
+
+    [Fact]
     public void GroupSelectionUsesFilteredMembersEvenWhenFoldedAndDoesNotSelectFriends()
     {
         using var vm = Create();
@@ -60,6 +222,65 @@ public sealed class ConversationGroupingViewModelTests
     }
 
     [Fact]
+    public void BothBulkSelectPathsSkipIgnoredGroupsWhileManualSelectionAndClearingStillWork()
+    {
+        using var vm = Create();
+        var ignored = vm.Groups[0];
+        var friend = vm.Groups.Single(item => !item.IsGroup);
+        ignored.IsSelected = true;
+        ignored.IsBulkSelectionIgnored = true;
+        Assert.False(ignored.IsSelected);
+        Assert.Contains(vm.SidebarRows, row => ReferenceEquals(row.Conversation, ignored));
+        friend.IsBulkSelectionIgnored = true;
+        Assert.False(friend.IsBulkSelectionIgnored);
+
+        var category = vm.ConversationCategories.Single(item => item.Id == "academic");
+        category.SelectAllCommand.Execute(null);
+        Assert.False(ignored.IsSelected);
+        vm.SelectAllConversationsCommand.Execute(null);
+        Assert.False(ignored.IsSelected);
+        Assert.Equal(vm.Groups.Count - 1, vm.SelectedCount);
+
+        ignored.IsSelected = true;
+        vm.SelectAllConversationsCommand.Execute(null);
+        Assert.True(ignored.IsSelected);
+        category.ClearSelectionCommand.Execute(null);
+        Assert.False(ignored.IsSelected);
+        ignored.IsSelected = true;
+        vm.ClearConversationSelectionCommand.Execute(null);
+        Assert.Equal(0, vm.SelectedCount);
+
+        ignored.IsBulkSelectionIgnored = false;
+        category.SelectAllCommand.Execute(null);
+        Assert.True(ignored.IsSelected);
+    }
+
+    [Fact]
+    public void BulkIgnoreIsRestoredForTheSameAccountAfterTheGroupLeavesAndReturns()
+    {
+        var preferences = new Preferences();
+        var session = new Session();
+        var group = session.Catalog[0];
+        using (var original = Create(session))
+        {
+            original.ConfigureConversationGrouping("account-a", preferences);
+            original.Groups[0].IsBulkSelectionIgnored = true;
+        }
+
+        using var restored = Create(session);
+        restored.ConfigureConversationGrouping("account-a", preferences);
+        Assert.True(restored.Groups[0].IsBulkSelectionIgnored);
+        session.Emit(session.Catalog.Skip(1).ToArray());
+        session.Emit(session.Catalog);
+        var returned = restored.Groups.Single(item => item.GroupId == group.GroupId);
+        Assert.True(returned.IsBulkSelectionIgnored);
+        restored.ConfigureConversationGrouping("account-b", preferences);
+        Assert.False(returned.IsBulkSelectionIgnored);
+        restored.ConfigureConversationGrouping("account-a", preferences);
+        Assert.True(returned.IsBulkSelectionIgnored);
+    }
+
+    [Fact]
     public void CountsOnlyCatalogRefreshKeepsSidebarRowsAndItemsSourceStable()
     {
         var session = new Session();
@@ -71,6 +292,43 @@ public sealed class ConversationGroupingViewModelTests
         Assert.Same(items, vm.SidebarRows);
         Assert.Same(row, vm.SidebarRows.First(item => item.IsConversation));
         Assert.Equal(20, row.Conversation!.ArchivedMessages);
+    }
+
+    [Fact]
+    public void FoldingSidebarCategoryOnlyRemovesItsMembersAndExpandingReusesTheirRows()
+    {
+        var catalog = new Session().Catalog;
+        using var vm = Create(new Session { Catalog = [.. catalog, Group(7, "物理课程群")] });
+        var category = vm.ConversationCategories.Single(item => item.Id == "academic");
+        var source = vm.SidebarRows;
+        var before = source.ToArray();
+        var memberRows = before.Skip(1).Take(2).ToArray();
+        var changes = new List<NotifyCollectionChangedEventArgs>();
+        Assert.IsAssignableFrom<INotifyCollectionChanged>(source).CollectionChanged += (_, args) => changes.Add(args);
+        var academicChanges = 0;
+        vm.AcademicGroupsChanged += () => academicChanges++;
+
+        category.IsExpanded = false;
+
+        Assert.Same(source, vm.SidebarRows);
+        Assert.Equal(before.Except(memberRows), source);
+        Assert.Equal(memberRows.Reverse(), changes.Select(change =>
+        {
+            Assert.Equal(NotifyCollectionChangedAction.Remove, change.Action);
+            return Assert.IsType<ConversationSidebarRowViewModel>(Assert.Single(change.OldItems!));
+        }));
+        changes.Clear();
+
+        category.IsExpanded = true;
+
+        Assert.Same(source, vm.SidebarRows);
+        Assert.Equal(before, source);
+        Assert.Equal(memberRows, changes.Select(change =>
+        {
+            Assert.Equal(NotifyCollectionChangedAction.Add, change.Action);
+            return Assert.IsType<ConversationSidebarRowViewModel>(Assert.Single(change.NewItems!));
+        }));
+        Assert.Equal(0, academicChanges);
     }
 
     [Fact]
@@ -241,6 +499,180 @@ public sealed class ConversationGroupingViewModelTests
         Assert.Equal("unclassified", assignment.SelectedCategory.Id); Assert.Equal(0, vm.PendingConversationGroupingCount);
         vm.ConfigureConversationGrouping("account-b", preferences);
         Assert.False(vm.HasNewConversationGroupingPrompt); Assert.Equal(0, vm.PendingConversationGroupingCount);
+    }
+
+    [Fact]
+    public void ReviewDefaultFollowsWhetherTheSelectionIncludesAnOfficialGroup()
+    {
+        using var vm = Create();
+        var saved = new List<QuestionMaterialDefaults>();
+        vm.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), saved.Add);
+        Assert.False(vm.EvidenceReviewEnabled);
+
+        var official = vm.Groups.Single(item => item.DisplayName == "2026级通知群");
+        var water = vm.Groups.Single(item => item.DisplayName == "迎新民间群");
+        var club = vm.Groups.Single(item => item.DisplayName == "南大摄协");
+        water.IsSelected = true;
+        Assert.False(vm.EvidenceReviewEnabled);
+        // A manual choice survives adding another group of the same kind.
+        vm.EvidenceReviewEnabled = true;
+        club.IsSelected = true;
+        Assert.True(vm.EvidenceReviewEnabled);
+
+        official.IsSelected = true;
+        Assert.True(vm.EvidenceReviewEnabled);
+        vm.EvidenceReviewEnabled = false;
+        official.IsSelected = false;
+        Assert.False(vm.EvidenceReviewEnabled);
+
+        vm.OtherReviewByDefault = true;
+        Assert.Equal(new QuestionMaterialDefaults(OtherReview: true), Assert.Single(saved));
+        Assert.True(vm.EvidenceReviewEnabled);
+    }
+
+    [Fact]
+    public void EachConversationDecidesWhetherItsImagesAndFilesGoToTheModelOfficialGroupsStartOn()
+    {
+        var session = new Session(); var preferences = new Preferences();
+        using (var vm = Create(session))
+        {
+            vm.ConfigureConversationGrouping("account-a", preferences);
+            var official = vm.Groups.Single(item => item.DisplayName == "2026级通知群");
+            var water = vm.Groups.Single(item => item.DisplayName == "迎新民间群");
+            var teacher = vm.Groups.Single(item => item.DisplayName == "老师");
+            Assert.True(official.IsMediaAssociated);
+            Assert.All(vm.Groups.Where(item => item != official), item => Assert.False(item.IsMediaAssociated));
+
+            // Only selected conversations that are associated count for a question.
+            Assert.False(vm.SelectionHasMediaAssociation);
+            water.IsSelected = true;
+            Assert.False(vm.SelectionHasMediaAssociation);
+            official.IsSelected = true;
+            Assert.True(vm.SelectionHasMediaAssociation);
+            Assert.Equal(new[] { official.GroupId }, vm.SelectedMediaGroupIds);
+
+            // The sidebar icon changes it; private chats can be associated too.
+            water.IsMediaAssociated = true; teacher.IsMediaAssociated = true; official.IsMediaAssociated = false;
+            Assert.Equal(new[] { water.GroupId }, vm.SelectedMediaGroupIds);
+            var saved = preferences.States["account-a"].MediaAssociations;
+            Assert.Equal(3, saved.Count);
+            Assert.Equal(ConversationMediaMode.All, saved[water.GroupId]); Assert.Equal(ConversationMediaMode.All, saved[teacher.GroupId]);
+            Assert.Equal(ConversationMediaMode.None, saved[official.GroupId]);
+
+            // The icon cycles 不给 → 按需读取 → 全部附上 → 不给; only 全部附上 attaches with the question.
+            official.CycleMediaModeCommand.Execute(null);
+            Assert.Equal(ConversationMediaMode.OnDemand, official.MediaMode);
+            Assert.Equal(new[] { water.GroupId, official.GroupId }.Order(), vm.SelectedMediaGroupIds.Order());
+            Assert.Equal(new[] { water.GroupId }, vm.SelectedAttachAllGroupIds);
+            Assert.Equal(ConversationMediaMode.OnDemand, preferences.States["account-a"].MediaAssociations[official.GroupId]);
+            official.CycleMediaModeCommand.Execute(null);
+            Assert.Equal(ConversationMediaMode.All, official.MediaMode);
+            Assert.Equal("图片和文件 · 全部附上", official.MediaAssociationToolTip);
+
+            // Choosing the default again drops the explicit choice, so the conversation follows its category.
+            Assert.DoesNotContain(official.GroupId, preferences.States["account-a"].MediaAssociations.Keys);
+        }
+
+        using var restarted = Create(session);
+        restarted.ConfigureConversationGrouping("account-a", preferences);
+        Assert.True(restarted.Groups.Single(item => item.DisplayName == "迎新民间群").IsMediaAssociated);
+        Assert.True(restarted.Groups.Single(item => item.DisplayName == "老师").IsMediaAssociated);
+        Assert.True(restarted.Groups.Single(item => item.DisplayName == "2026级通知群").IsMediaAssociated);
+        Assert.False(restarted.Groups.Single(item => item.DisplayName == "南大摄协").IsMediaAssociated);
+    }
+
+    [Fact]
+    public void APaperclipChangedInAnotherChatWindowIsSavedByTheWorkspaceOwnerAndShared()
+    {
+        var session = new Session(); var preferences = new Preferences();
+        using var primary = Create(session);
+        primary.ConfigureConversationGrouping("account-a", preferences);
+        using var child = Create(session);
+        child.CopyChatGroupingFrom(primary);
+        child.ConfigureMediaAssociationOwner(primary);
+        var shared = 0;
+        primary.MediaAssociationsChanged += () => shared++;
+
+        var water = child.Groups.Single(item => item.DisplayName == "迎新民间群");
+        water.IsMediaAssociated = true;
+
+        Assert.True(primary.Groups.Single(item => item.GroupId == water.GroupId).IsMediaAssociated);
+        Assert.Equal(ConversationMediaMode.All, preferences.States["account-a"].MediaAssociations[water.GroupId]);
+        Assert.Equal(1, shared);
+        // The shared state reaches the other windows; their own expanded categories are kept.
+        child.CopyChatGroupingFrom(primary, preserveLocalChoices: true);
+        Assert.True(water.IsMediaAssociated);
+    }
+
+    [Fact]
+    public void ACategoryIconCyclesAllItsConversationsThroughTheThreeModesAndShowsAMixedState()
+    {
+        var preferences = new Preferences();
+        using var vm = Create();
+        vm.ConfigureConversationGrouping("account-a", preferences);
+        var academic = vm.ConversationCategories.Single(item => item.Id == "academic");
+        var social = vm.ConversationCategories.Single(item => item.Id == "social");
+        Assert.Equal(ConversationMediaMode.All, academic.MediaMode);
+        Assert.Equal(ConversationMediaMode.None, social.MediaMode);
+
+        social.ToggleMediaAssociationCommand.Execute(null);
+        Assert.Equal(ConversationMediaMode.OnDemand, social.MediaMode);
+        Assert.Equal(ConversationMediaMode.OnDemand, vm.Groups.Single(item => item.DisplayName == "迎新民间群").MediaMode);
+
+        // Moving an official group without an explicit choice to another category follows the new category.
+        var official = vm.GroupingAssignments.Single(item => item.Conversation.DisplayName == "2026级通知群");
+        var clubs = vm.ConversationCategories.Single(item => item.Id == "clubs");
+        official.SelectedCategory = clubs;
+        Assert.Equal(ConversationMediaMode.None, official.Conversation.MediaMode);
+        Assert.Equal(2, clubs.Count);
+        Assert.Equal(0, clubs.MediaAssociatedCount);
+
+        vm.Groups.Single(item => item.DisplayName == "南大摄协").MediaMode = ConversationMediaMode.All;
+        Assert.Null(clubs.MediaMode);
+        Assert.Equal("图片和文件 · 本组设置不一", clubs.MediaAssociationToolTip);
+        clubs.ToggleMediaAssociationCommand.Execute(null);
+        Assert.Equal(ConversationMediaMode.OnDemand, clubs.MediaMode);
+        clubs.ToggleMediaAssociationCommand.Execute(null);
+        Assert.Equal(ConversationMediaMode.All, clubs.MediaMode);
+        clubs.ToggleMediaAssociationCommand.Execute(null);
+        Assert.Equal(ConversationMediaMode.None, clubs.MediaMode);
+        Assert.False(preferences.States["account-a"].MediaAssociations.ContainsKey(official.Conversation.GroupId));
+    }
+
+    [Fact]
+    public void BackgroundSavingCoversEveryVisibleConversationAndOnlyOfficialGroupsAreProtectedFromRolling()
+    {
+        using var vm = Create();
+        vm.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), _ => { });
+        var official = vm.Groups.Single(item => item.DisplayName == "2026级通知群").GroupId;
+
+        Assert.Equal(vm.Groups.Count, vm.GetAutomaticAttachmentScopes().Count);
+        // Name guesses never decide what the rolling limit may delete: nothing is protected (or removed) before the
+        // saved grouping has loaded.
+        Assert.Null(vm.GetProtectedAttachmentScopes());
+        var preferences = new Preferences();
+        var water = vm.Groups.Single(item => item.DisplayName == "迎新民间群").GroupId;
+        var saved = ConversationGroupingDefaults.CreateState();
+        preferences.States["account-a"] = saved with
+        {
+            Assignments = new Dictionary<string, string>(saved.Assignments) { [water] = "academic" }
+        };
+        vm.ConfigureConversationGrouping("account-a", preferences);
+        Assert.Equal(new[] { official, water }.Order(), vm.GetProtectedAttachmentScopes()!.Order());
+        // A hidden conversation is left out like other automatic work.
+        var hidden = vm.Groups.First(item => item.IsGroup && item.GroupId != official);
+        hidden.IsBulkSelectionIgnored = true;
+        Assert.DoesNotContain(hidden.GroupId, vm.GetAutomaticAttachmentScopes());
+    }
+
+    [Fact]
+    public void QuestionDefaultsThatCannotBeSavedAreNotTreatedAsChanged()
+    {
+        using var vm = Create();
+        vm.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), _ => throw new IOException("disk"));
+        vm.OfficialReviewByDefault = false;
+        Assert.True(vm.OfficialReviewByDefault);
+        Assert.NotEmpty(vm.QuestionDefaultsStatus);
     }
 
     private static MainWindowViewModel Create(Session? session = null, bool authorize = false)

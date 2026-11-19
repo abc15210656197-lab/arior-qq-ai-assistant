@@ -10,7 +10,10 @@ public sealed record ArchiveAttachmentInfo(string Id, string? SourceMessageId, s
 public sealed record ArchiveAttachmentUnit(int Number, string Payload, int StartOffset = 0, int TextLength = 0,
     bool IsStatusOnly = false);
 public sealed record ArchiveLibraryAsset(string Id, string? BlobId, long OriginalBytes, string Manifest,
-    long ParsedPayloadBytes, int ParsedUnits, int? SourcePosition = null);
+    long ParsedPayloadBytes, int ParsedUnits, int? SourcePosition = null, DateTimeOffset? ImportedAt = null);
+public sealed record ArchiveLibrarySource(string ConversationKey, string ConversationName, DateTimeOffset SentAt);
+/// <summary>The identity and manifest of a library entry, without its parsed-content totals.</summary>
+public sealed record ArchiveLibraryManifest(string Id, string? BlobId, string Manifest);
 
 public sealed partial class EncryptedMessageArchive
 {
@@ -21,6 +24,7 @@ public sealed partial class EncryptedMessageArchive
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_units(attachment_id TEXT NOT NULL REFERENCES attachments(id),unit_number INTEGER NOT NULL,payload TEXT NOT NULL,start_offset INTEGER NOT NULL,text_length INTEGER NOT NULL,PRIMARY KEY(attachment_id,unit_number))");
         _connection.Execute("CREATE INDEX IF NOT EXISTS attachment_unit_offset ON attachment_units(attachment_id,start_offset)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_library(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,blob_id TEXT,original_bytes INTEGER NOT NULL,manifest TEXT NOT NULL,source_position INTEGER)");
+        _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_library_import_times(id TEXT PRIMARY KEY REFERENCES attachment_library(id) ON DELETE CASCADE,imported_ticks INTEGER NOT NULL)");
     }
 
     // New parser revisions create a new identity. A completed cache entry is immutable.
@@ -205,7 +209,7 @@ public sealed partial class EncryptedMessageArchive
     {
         ValidateAttachmentId(id);
         if (blobId is not null) ValidateAttachmentId(blobId);
-        if (originalBytes is < 0 or > 128L * 1024 * 1024 || string.IsNullOrWhiteSpace(manifest) ||
+        if (originalBytes < 0 || string.IsNullOrWhiteSpace(manifest) ||
             Encoding.UTF8.GetByteCount(manifest) > 65536 || sourcePosition < 0)
             throw new ArgumentException("Invalid file library metadata.");
         Write(Encoding.UTF8.GetByteCount(manifest) * 3L + 65536, () =>
@@ -215,9 +219,17 @@ public sealed partial class EncryptedMessageArchive
                 ThrowIfDisposed(); RequireBoundAccount(accountId);
                 var prior = _connection.Query("SELECT account_id FROM attachment_library WHERE id=?", id).FirstOrDefault();
                 if (prior is not null && prior[0] != accountId) throw new InvalidDataException("File library account mismatch.");
-                _connection.Execute("INSERT INTO attachment_library VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET blob_id=coalesce(excluded.blob_id,blob_id),original_bytes=max(original_bytes,excluded.original_bytes),manifest=excluded.manifest,source_position=coalesce(source_position,excluded.source_position)",
-                    id, accountId, blobId, originalBytes, manifest, sourcePosition);
-                return true;
+                _connection.Execute("BEGIN IMMEDIATE");
+                try
+                {
+                    _connection.Execute("INSERT INTO attachment_library(id,account_id,blob_id,original_bytes,manifest,source_position) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET blob_id=coalesce(excluded.blob_id,blob_id),original_bytes=max(original_bytes,excluded.original_bytes),manifest=excluded.manifest,source_position=coalesce(source_position,excluded.source_position)",
+                        id, accountId, blobId, originalBytes, manifest, sourcePosition);
+                    if (prior is null)
+                        _connection.Execute("INSERT INTO attachment_library_import_times VALUES(?,?)", id, DateTimeOffset.UtcNow.UtcTicks);
+                    _connection.Execute("COMMIT");
+                    return true;
+                }
+                catch { _connection.Execute("ROLLBACK"); throw; }
             }
         }, StorageWriteKind.Attachment);
     }
@@ -227,14 +239,138 @@ public sealed partial class EncryptedMessageArchive
         lock (_sync)
         {
             ThrowIfDisposed(); RequireBoundAccount(accountId);
-            var rows = _connection.Query("SELECT l.id,l.blob_id,l.original_bytes,l.manifest,l.source_position FROM attachment_library l WHERE l.account_id=? UNION ALL SELECT a.id,NULL,0,a.manifest,NULL FROM attachments a WHERE a.account_id=? AND NOT EXISTS(SELECT 1 FROM attachment_library l WHERE l.id=a.id) ORDER BY 1 LIMIT 5001", accountId, accountId);
-            if (rows.Count > 5000) throw new InvalidDataException("File library exceeds the local listing limit.");
-            return rows.Select(row =>
+            return _connection.Query("""
+                SELECT l.id,l.blob_id,l.original_bytes,l.manifest,l.source_position,coalesce(c.bytes,0),coalesce(c.units,0),t.imported_ticks
+                FROM (
+                    SELECT id,blob_id,original_bytes,manifest,source_position FROM attachment_library WHERE account_id=?
+                    UNION ALL
+                    SELECT a.id,NULL,0,a.manifest,NULL FROM attachments a WHERE a.account_id=?
+                    AND NOT EXISTS(SELECT 1 FROM attachment_library l WHERE l.id=a.id)
+                ) l LEFT JOIN (
+                    SELECT attachment_id,sum(length(CAST(payload AS BLOB))) AS bytes,count(*) AS units
+                    FROM attachment_units GROUP BY attachment_id
+                ) c ON c.attachment_id=l.id
+                LEFT JOIN attachment_library_import_times t ON t.id=l.id ORDER BY l.id
+                """,
+                accountId, accountId).Select(DecodeLibraryAsset).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The same entries as <see cref="ReadLibraryAssets(string)"/> without aggregating parsed content, so
+    /// storage previews can choose their candidates without reading every stored parsed unit.
+    /// </summary>
+    public IReadOnlyList<ArchiveLibraryManifest> ReadLibraryManifests(string accountId)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            return _connection.Query("""
+                SELECT l.id,l.blob_id,l.manifest FROM (
+                    SELECT id,blob_id,manifest FROM attachment_library WHERE account_id=?
+                    UNION ALL
+                    SELECT a.id,NULL,a.manifest FROM attachments a WHERE a.account_id=?
+                    AND NOT EXISTS(SELECT 1 FROM attachment_library l WHERE l.id=a.id)
+                ) l ORDER BY l.id
+                """, accountId, accountId).Select(row => new ArchiveLibraryManifest(row[0]!, row[1], row[2]!)).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The entries of <see cref="ReadLibraryAssets(string)"/> with these identities, with identical values;
+    /// parsed content is aggregated only for them. Unknown identities are omitted.
+    /// </summary>
+    public IReadOnlyList<ArchiveLibraryAsset> ReadLibraryAssetsById(string accountId, IEnumerable<string> ids, CancellationToken token)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            var assets = new List<ArchiveLibraryAsset>();
+            // Three uses of each batch plus two account parameters stay well below SQLite's 999-variable floor.
+            foreach (var batch in ids.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Chunk(200))
             {
-                var cache = _connection.Query("SELECT coalesce(sum(length(CAST(payload AS BLOB))),0),count(*) FROM attachment_units WHERE attachment_id=?", row[0]!)[0];
-                return new ArchiveLibraryAsset(row[0]!, row[1], ParseLong(row[2]!), row[3]!, ParseLong(cache[0]!),
-                    checked((int)ParseLong(cache[1]!)), row[4] is null ? null : checked((int)ParseLong(row[4]!)));
-            }).ToArray();
+                token.ThrowIfCancellationRequested();
+                var placeholders = string.Join(',', batch.Select(_ => '?'));
+                var identities = batch.Cast<object?>().ToArray();
+                var parameters = identities.Prepend(accountId).Concat(identities.Prepend(accountId)).Concat(identities).ToArray();
+                assets.AddRange(_connection.Query($"""
+                    SELECT l.id,l.blob_id,l.original_bytes,l.manifest,l.source_position,coalesce(c.bytes,0),coalesce(c.units,0),t.imported_ticks
+                    FROM (
+                        SELECT id,blob_id,original_bytes,manifest,source_position FROM attachment_library WHERE account_id=? AND id IN ({placeholders})
+                        UNION ALL
+                        SELECT a.id,NULL,0,a.manifest,NULL FROM attachments a WHERE a.account_id=? AND a.id IN ({placeholders})
+                        AND NOT EXISTS(SELECT 1 FROM attachment_library l WHERE l.id=a.id)
+                    ) l LEFT JOIN (
+                        SELECT attachment_id,sum(length(CAST(payload AS BLOB))) AS bytes,count(*) AS units
+                        FROM attachment_units WHERE attachment_id IN ({placeholders}) GROUP BY attachment_id
+                    ) c ON c.attachment_id=l.id
+                    LEFT JOIN attachment_library_import_times t ON t.id=l.id ORDER BY l.id
+                    """, parameters).Select(DecodeLibraryAsset));
+            }
+            return assets;
+        }
+    }
+
+    public IReadOnlyDictionary<string, ArchiveLibrarySource> ReadLibrarySources(string accountId,
+        IEnumerable<string> sourceMessageIds, CancellationToken token)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            var sources = new Dictionary<string, ArchiveLibrarySource>(StringComparer.Ordinal);
+            foreach (var batch in sourceMessageIds.Distinct(StringComparer.Ordinal).Chunk(200))
+            {
+                token.ThrowIfCancellationRequested();
+                var placeholders = string.Join(',', batch.Select(_ => '?'));
+                var parameters = batch.Cast<object?>().Prepend(accountId).ToArray();
+                foreach (var row in _connection.Query($"SELECT m.id,c.scope_key,c.display_name,m.sent_ticks FROM messages m JOIN conversations c ON c.scope_key=m.group_id AND c.account_id=? WHERE m.id IN ({placeholders})", parameters))
+                    sources.Add(row[0]!, new ArchiveLibrarySource(row[1]!, row[2]!, new DateTimeOffset(ParseLong(row[3]!), TimeSpan.Zero)));
+            }
+            return sources;
+        }
+    }
+
+    public ArchiveLibraryAsset? ReadLibraryAsset(string accountId, string id)
+    {
+        ValidateAttachmentId(id);
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            var row = _connection.Query("""
+                SELECT l.id,l.blob_id,l.original_bytes,l.manifest,l.source_position,coalesce(c.bytes,0),coalesce(c.units,0),t.imported_ticks
+                FROM (
+                    SELECT id,blob_id,original_bytes,manifest,source_position FROM attachment_library WHERE account_id=? AND id=?
+                    UNION ALL
+                    SELECT a.id,NULL,0,a.manifest,NULL FROM attachments a WHERE a.account_id=? AND a.id=?
+                    AND NOT EXISTS(SELECT 1 FROM attachment_library l WHERE l.id=a.id)
+                ) l LEFT JOIN (
+                    SELECT attachment_id,sum(length(CAST(payload AS BLOB))) AS bytes,count(*) AS units
+                    FROM attachment_units WHERE attachment_id=? GROUP BY attachment_id
+                ) c ON c.attachment_id=l.id
+                LEFT JOIN attachment_library_import_times t ON t.id=l.id
+                """, accountId, id, accountId, id, id).SingleOrDefault();
+            return row is null ? null : DecodeLibraryAsset(row);
+        }
+    }
+
+    private static ArchiveLibraryAsset DecodeLibraryAsset(string?[] row) => new(row[0]!, row[1], ParseLong(row[2]!), row[3]!,
+        ParseLong(row[5]!), checked((int)ParseLong(row[6]!)), row[4] is null ? null : checked((int)ParseLong(row[4]!)), ParseTimestamp(row[7]));
+
+    public long GetParsedAttachmentBytes(string accountId)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            return ParseLong(_connection.Query("SELECT coalesce(sum(length(CAST(u.payload AS BLOB))),0) FROM attachment_units u JOIN attachments a ON a.id=u.attachment_id WHERE a.account_id=?", accountId)[0][0]!);
+        }
+    }
+
+    public bool HasLibraryBlob(string accountId, string assetId, string blobId)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            return _connection.Query("SELECT 1 FROM attachment_library WHERE id=? AND account_id=? AND blob_id=?", assetId, accountId, blobId).Count != 0;
         }
     }
 

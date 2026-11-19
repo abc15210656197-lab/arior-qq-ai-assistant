@@ -7,6 +7,8 @@ TestResults/
 *.suo
 *.nupkg
 *.snupkg
+# WPF markup compilation leaves this beside the project when a build is interrupted.
+*_wpftmp.csproj
 
 # Never commit local databases, logs, secrets, sessions, or imported data.
 *.db

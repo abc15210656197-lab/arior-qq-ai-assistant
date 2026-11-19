@@ -36,21 +36,47 @@ public sealed class CatalogPublishCoalescerTests
     }
 
     [Fact]
-    public async Task ASnapshotSlowerThanTheIntervalIsFollowedByAFullIdleIntervalNotABackToBackRead()
+    public async Task ASnapshotSlowerThanTheIntervalIsFollowedByTwiceItsDurationIdleNotABackToBackRead()
     {
         using var lifetime = new CancellationTokenSource();
         var clock = new Clock();
         var dispatcher = new Dispatcher();
         var reads = 0;
         var shown = new ConcurrentQueue<int>();
-        // Each read takes 800 ms of synthetic time, longer than the 500 ms interval.
+        // Each read takes 800 ms of synthetic time, longer than the 500 ms interval. The archive
+        // lock it holds must stay free for at least twice as long before the next read.
         var publisher = Create(() => { clock.Advance(TimeSpan.FromMilliseconds(800)); return Interlocked.Increment(ref reads); },
             dispatcher, shown.Enqueue, lifetime, clock);
         publisher.Request();
         await EventuallyAsync(() => Volatile.Read(ref reads) == 1);
         publisher.Request();
         await EventuallyAsync(() => clock.PendingDelays == 1);
-        clock.Advance(TimeSpan.FromMilliseconds(499));
+        clock.Advance(TimeSpan.FromMilliseconds(1599));
+        await Task.Delay(20);
+        Assert.Equal(1, Volatile.Read(ref reads));
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await EventuallyAsync(() => Volatile.Read(ref reads) == 2);
+        lifetime.Cancel();
+        await publisher.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task AVerySlowSnapshotIsFollowedByAtMostTheBoundedAdaptiveInterval()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var clock = new Clock();
+        var dispatcher = new Dispatcher();
+        var reads = 0;
+        var shown = new ConcurrentQueue<int>();
+        // 10 s reads would ask for 20 s idle; counts may not lag more than the bound.
+        var publisher = Create(() => { clock.Advance(TimeSpan.FromSeconds(10)); return Interlocked.Increment(ref reads); },
+            dispatcher, shown.Enqueue, lifetime, clock);
+        publisher.Request();
+        await EventuallyAsync(() => Volatile.Read(ref reads) == 1);
+        publisher.Request();
+        await EventuallyAsync(() => clock.PendingDelays == 1);
+        clock.Advance(CatalogPublishCoalescer<int>.MaximumAdaptiveInterval - TimeSpan.FromMilliseconds(1));
+        await Task.Delay(20);
         Assert.Equal(1, Volatile.Read(ref reads));
         clock.Advance(TimeSpan.FromMilliseconds(1));
         await EventuallyAsync(() => Volatile.Read(ref reads) == 2);

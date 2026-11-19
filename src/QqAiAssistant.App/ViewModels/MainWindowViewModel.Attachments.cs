@@ -8,6 +8,7 @@ namespace QqAiAssistant.App.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    internal LiveDesktopSession? AnswerAttachmentSession => _liveSession as LiveDesktopSession;
     public const int MaximumAttachedDocuments = 16;
     private static readonly HashSet<string> AttachmentExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".csv", ".json", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp" };
@@ -21,7 +22,7 @@ public sealed partial class MainWindowViewModel
     public RelayCommand CancelAttachmentImportCommand { get; private set; } = null!;
     public bool HasAttachments => _attachedDocuments.Count != 0;
     public bool HasAttachmentStrip => HasAttachments || IsAttachmentBusy || !string.IsNullOrWhiteSpace(AttachmentStatus);
-    public bool CanAddLocalAttachments => !_disposed && !_aiBusy && !IsAttachmentBusy && !IsFileLibraryBusy && !IsStorageManagementBusy &&
+    public bool CanAddLocalAttachments => !_disposed && !_aiBusy && !IsAttachmentBusy && !IsFileLibraryBusy && !IsStorageManagementBusy && !IsSharedStorageBusy &&
         _attachmentWorkspace is not null && _attachedDocuments.Count < MaximumAttachedDocuments;
     public bool IsAttachmentBusy
     {
@@ -79,7 +80,7 @@ public sealed partial class MainWindowViewModel
     public async Task AddLocalAttachmentsAsync(IReadOnlyList<string> paths)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        if (_disposed || _aiBusy || IsAttachmentBusy || IsFileLibraryBusy || IsStorageManagementBusy || paths.Count == 0) return;
+        if (_disposed || _aiBusy || IsAttachmentBusy || IsFileLibraryBusy || IsStorageManagementBusy || IsSharedStorageBusy || paths.Count == 0) return;
         if (_attachmentWorkspace is not { } workspace)
         {
             AttachmentStatus = "附件读取服务尚未就绪，请稍后重试。";
@@ -138,7 +139,7 @@ public sealed partial class MainWindowViewModel
     public bool AddPreparedAttachment(AttachmentDocumentInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
-        if (_disposed || _aiBusy || IsAttachmentBusy || IsStorageManagementBusy) return false;
+        if (_disposed || _aiBusy || IsAttachmentBusy || IsStorageManagementBusy || IsSharedStorageBusy) return false;
         var added = AddPreparedAttachmentCore(info);
         if (added) AttachmentStatus = $"已选 {_attachedDocuments.Count} 个附件；随问题发送。";
         return added;
@@ -156,7 +157,7 @@ public sealed partial class MainWindowViewModel
     public async Task PrepareQqAttachmentAsync(InboxAttachmentOption option)
     {
         if (!CanAddLocalAttachments || _liveSession is not Services.IDesktopQqAttachmentSession session) return;
-        var active = _liveSession.ScopeManager.GetCurrent();
+        var active = _chatScopeManager!.GetCurrent();
         if (active is null) { AttachmentStatus = "请先勾选并授权附件所在会话和时间范围，再读取附件。"; return; }
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _attachmentImportCancellation = cancellation;
@@ -166,7 +167,7 @@ public sealed partial class MainWindowViewModel
         {
             var info = await session.PrepareQqAttachmentAsync(active.Generation, option.MessageId, option.Position, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
-            _liveSession.ScopeManager.GetActive(active.Generation);
+            _chatScopeManager!.GetActive(active.Generation);
             if (!_disposed && AddPreparedAttachmentCore(info)) AttachmentStatus = $"已选 {_attachedDocuments.Count} 个附件；发送问题时使用。";
         }
         catch (OperationCanceledException) { if (!_disposed) AttachmentStatus = "附件读取已取消或超时，请重试。"; }
@@ -266,9 +267,12 @@ public sealed partial class MainWindowViewModel
         "attachment_encoding" => "文件文字编码不受支持，请转为 UTF-8 或带 BOM 的 UTF-16 后重试。",
         "attachment_invalid_format" => "文件损坏、被加密或结构无法安全解析，请检查文件后重试。",
         "attachment_resource_limit" or "text_limit" or "unit_limit" => "文件解析内容过大，请拆分文件后重试；没有静默截断正文。",
-        "qq_attachment_unavailable" => "QQ 附件获取未完成：请检查 QQ 连接、附件链接是否过期，以及文件是否超过 100 MiB，然后重试。",
+        "qq_attachment_unavailable" => "QQ 附件获取未完成：请检查 QQ 连接和附件链接是否过期，然后重试。",
         "source_changed" => "QQ 当前返回的图片与已保存消息不一致；没有读取其他图片，请重新核对来源。",
-        "file_size" => "文件为空或过大，请选择不超过 100 MiB 的附件。",
+        "file_size" => "附件没有可读取的内容，请重试。",
+        "image_dimensions" => "这张图片太大，本机无法解码，请缩小图片后重新添加。原件仍保留。",
+        "image_size" => "视觉副本超过单次接收上限，请缩小图片或分批添加。原件仍保留。",
+        "image_unavailable" => "无法读取这张图片的画面，请检查图片是否能打开并重新添加。原件仍保留。",
         "no_text" => "未识别到可读文字；未把图片或附件标为已读。",
         "scope_required" or "outside_scope" => "这个 QQ 附件不在当前授权会话和时间内，请重新选择范围。",
         "cache_incomplete" or "cache_unavailable" or "cache_mismatch" => "附件解析缓存不完整或不可用，请重新读取。",

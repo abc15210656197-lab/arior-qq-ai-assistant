@@ -5,8 +5,13 @@ using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.Platform.Windows.Storage;
 
+/// <summary>
+/// <paramref name="MessageBytes"/> is an estimate from a bounded sample of stored message rows;
+/// <paramref name="FileBytes"/> sums the retained originals whose source message is in this conversation.
+/// </summary>
 public sealed record ArchiveStorageConversation(string ScopeKey, string Name, long Messages,
-    DateTimeOffset? OldestUtc, DateTimeOffset? NewestUtc, DateTimeOffset? ClearedBeforeUtc);
+    DateTimeOffset? OldestUtc, DateTimeOffset? NewestUtc, DateTimeOffset? ClearedBeforeUtc,
+    long MessageBytes = 0, long FileBytes = 0);
 public sealed record ArchiveStorageMetadata(IReadOnlyList<ArchiveStorageConversation> Conversations,
     long MessageBytes, long ObservationBytes, long ChatBytes, long ChatTurns, long ParsedBytes,
     long ParsedUnits, long FreePageBytes, bool LogicalBytesComplete = true);
@@ -60,8 +65,25 @@ public sealed partial class EncryptedMessageArchive
                 "SELECT c.scope_key,c.display_name,coalesce(m.total,0),m.oldest,m.newest,r.cutoff_ticks " +
                 "FROM conversations c LEFT JOIN message_totals m ON m.group_id=c.scope_key LEFT JOIN manual_retention r ON r.scope_key=c.scope_key " +
                 "WHERE c.account_id=? ORDER BY c.display_name,c.scope_key", accountId);
-            var conversations = rows.Select(row => new ArchiveStorageConversation(row[0]!, row[1]!, ParseLong(row[2]!),
-                StorageTimestamp(row[3]), StorageTimestamp(row[4]), StorageTimestamp(row[5]))).ToArray();
+            // Retained originals per conversation: one primary-key lookup per library entry, no message bodies.
+            var files = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (var row in _connection.Query("""
+                SELECT group_id,coalesce(sum(original_bytes),0) FROM (
+                    SELECT DISTINCT m.group_id AS group_id,l.blob_id AS blob_id,l.original_bytes AS original_bytes FROM attachment_library l
+                    JOIN messages m ON m.id = CASE WHEN json_valid(l.manifest) THEN json_extract(l.manifest,'$.SourceMessageId') END
+                    WHERE l.account_id=? AND l.blob_id IS NOT NULL AND l.original_bytes>0
+                ) GROUP BY group_id
+                """, accountId))
+                files[row[0]!] = ParseLong(row[1]!);
+            token.ThrowIfCancellationRequested();
+            var conversations = rows.Select(row =>
+            {
+                token.ThrowIfCancellationRequested();
+                var messages = ParseLong(row[2]!);
+                return new ArchiveStorageConversation(row[0]!, row[1]!, messages,
+                    StorageTimestamp(row[3]), StorageTimestamp(row[4]), StorageTimestamp(row[5]),
+                    EstimateConversationMessageBytesLocked(row[0]!, messages), files.GetValueOrDefault(row[0]!));
+            }).ToArray();
             // These older tables have no separately persisted byte counters. Unknown is
             // explicit, never a fabricated zero or an uninterruptible full-body scan.
             var chats = _connection.Query("SELECT count(*),coalesce(sum(t.payload_bytes),0) FROM chat_turns t JOIN chat_sessions s ON s.session_id=t.session_id WHERE s.account_id=?", accountId)[0];
@@ -260,5 +282,20 @@ public sealed partial class EncryptedMessageArchive
             throw new ArchiveStoragePlanException("所选会话无法核实，请刷新会话后重新预览。");
     }
     private long StorageScalar(string sql) => ParseLong(_connection.Query(sql)[0][0]!);
+
+    // Reads at most this many newest rows of a conversation through its index and scales by the exact
+    // row count, so the cost stays bounded per conversation however large the archive is.
+    internal const int StorageMessageSampleRows = 24;
+
+    private long EstimateConversationMessageBytesLocked(string scopeKey, long messages)
+    {
+        if (messages <= 0) return 0;
+        var sample = _connection.Query("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))+length(CAST(search_text AS BLOB))),0) FROM " +
+            "(SELECT payload,search_text FROM messages INDEXED BY message_scope WHERE group_id=? ORDER BY sent_ticks DESC,id DESC LIMIT ?)",
+            scopeKey, StorageMessageSampleRows)[0];
+        var rows = ParseLong(sample[0]!); var bytes = ParseLong(sample[1]!);
+        if (rows <= 0) return 0;
+        return rows >= messages ? bytes : (long)Math.Round(bytes / (double)rows * messages);
+    }
     private static DateTimeOffset? StorageTimestamp(string? value) => value is null ? null : new DateTimeOffset(ParseLong(value), TimeSpan.Zero);
 }

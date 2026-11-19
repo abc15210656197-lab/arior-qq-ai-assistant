@@ -1,0 +1,263 @@
+using System.Text.Json;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+public sealed partial class AcademicNoticeExtractor
+{
+    public const int MaximumCommunityBatchSize = 240;
+    public const int MaximumCommunityBatchCharacters = 128_000;
+
+    private const string CommunityQuestion = AcademicExtractionPrompt.CommunityQuestion;
+
+    internal Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityChronologicalAsync(
+        IReadOnlyList<AcademicNotice> notices, IReadOnlyList<AcademicNotice> transcript, CancellationToken token,
+        string? workspaceMemory, string? dynamicContextMemory, string modelId, string reasoningEffort,
+        Action<string, IReadOnlyList<AcademicNotice>> attachEvidence) =>
+        RecordOutcomeAsync(DiagnosticOperation.AcademicCommunityExtraction, notices, async () =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (notices.Count == 0) return new AcademicExtractionResult();
+            var groupId = notices[0].Source.GroupId;
+            var rows = notices.Concat(transcript).Where(item => !string.IsNullOrWhiteSpace(item.Text))
+                .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal)
+                .OrderBy(item => item.Source.SentAtUtc).ThenBy(item => item.Source.MessageId, StringComparer.Ordinal).ToArray();
+            if (notices.Count > MaximumCommunityBatchSize || rows.Any(item => !item.Source.IsCommunity ||
+                    item.Source.GroupId != groupId || item.Source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
+                    item.Source.GroupName != notices[0].Source.GroupName))
+                throw new ArgumentException("Chronological reading requires a single authorized community group.", nameof(notices));
+            var group = new AiAcademicCommunityGroup("g1", notices[0].Source.GroupName);
+            var aliases = rows.Select((item, index) => (item.Source.MessageId, Alias: AcademicExtractionWire.MessageId(index + 1)))
+                .ToDictionary(row => row.MessageId, row => row.Alias, StringComparer.Ordinal);
+            var byAlias = rows.ToDictionary(item => aliases[item.Source.MessageId], StringComparer.Ordinal);
+            var result = new AcademicExtractionResult();
+            foreach (var notice in notices) result.Add(notice.Source.MessageId, []);
+            var evidence = rows.Select(item => BuildEvidence(aliases[item.Source.MessageId], item, "同群原文") with
+            {
+                AcademicCommunityGroup = group,
+                AcademicTranscriptOnly = !result.ContainsKey(item.Source.MessageId),
+                ReplyToMessageIds = item.ArchiveReplyIds.Where(aliases.ContainsKey).Select(id => aliases[id]).ToArray()
+            }).ToList();
+            var materials = await ReadLinkedMaterialsAsync(rows.Where(item => result.ContainsKey(item.Source.MessageId)), token, rows)
+                .ConfigureAwait(false);
+            var materialBudget = MaximumLinkedMaterialCharacters;
+            var materialContext = new Dictionary<string, Dictionary<string, AcademicNotice>>(StringComparer.Ordinal);
+            foreach (var (id, notice) in byAlias)
+            {
+                var context = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+                AppendLinkedMaterialEvidence(notice, id, context, evidence, materials, ref materialBudget, group);
+                if (context.Count > 0) materialContext.Add(id, context);
+            }
+            var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
+            var fingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
+            var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+            var request = new AiRequest(modelId, AcademicExtractionPrompt.CommunityChronologicalQuestion, evidence)
+            {
+                IsAcademicExtraction = true,
+                IsAcademicCommunityExtraction = true,
+                IsAcademicChronologicalRead = true,
+                AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(notices),
+                WorkspaceMemory = memory,
+                DynamicContextMemory = dynamicContextMemory,
+                ReasoningEffort = reasoningEffort,
+                MaximumOutputTokens = 8192
+            };
+            var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
+            if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
+            Reply[]? reply;
+            try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
+            catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }
+            if (reply is null || reply.Length > notices.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in reply)
+            {
+                if (row?.Source is null || !seen.Add(row.Source) || !byAlias.TryGetValue(row.Source, out var notice) ||
+                    !result.ContainsKey(notice.Source.MessageId)) throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
+                if (row.Items is null || row.Items.Length > MaximumItemsPerMessage) throw Rejected(DiagnosticFailure.ExtractionItemCount);
+                if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                    throw Rejected(DiagnosticFailure.ExtractionDisposition);
+                if (row.LookupTerms is { Length: > 0 } terms)
+                    result.LookupTerms[notice.Source.MessageId] = terms
+                        .Where(term => IsText(term, AcademicContextExpansionPolicy.MaximumQueryTermLength) && term.Length >= 2)
+                        .Select(term => term.Trim()).Distinct(StringComparer.Ordinal).Take(AcademicContextExpansionPolicy.MaximumQueryTerms).ToArray();
+
+                var bindings = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+                var candidates = new List<AcademicCandidate>(row.Items.Length);
+                foreach (var item in row.Items)
+                {
+                    if (item is null || item.Change != "create" || item.TargetItem is not null)
+                        throw Rejected(DiagnosticFailure.ExtractionCommunityShape);
+                    var context = BindTranscriptEvidence(item, notice, byAlias);
+                    if (materialContext.TryGetValue(row.Source, out var linked))
+                        foreach (var (alias, material) in linked) context.Add(alias, material);
+                    if (ValidateCandidate(item, notice, context, targets: null, memory, fingerprint,
+                        row.Source, relevanceRules) is { } candidate)
+                    {
+                        candidates.Add(candidate);
+                        foreach (var (alias, source) in context) bindings.TryAdd(alias, source);
+                    }
+                }
+                var distinct = RemoveRedundantRegistrationItems(candidates
+                    .DistinctBy(item => (item.Title, item.Kind, item.Date, item.Time, item.Audience, item.Details, item.Registration?.ActivityTitle)));
+                result[notice.Source.MessageId] = distinct;
+                if (bindings.Count > 0) attachEvidence(notice.Source.MessageId, bindings.Values.ToArray());
+                result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
+                result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
+            }
+            return result;
+        });
+
+    private static Dictionary<string, AcademicNotice> BindTranscriptEvidence(ReplyItem? item, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice> allRows)
+    {
+        var context = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+        if (item is null) return context;
+        var history = AcademicHistoricalReference.CanReuseSchedule(notice.Text);
+        var titleCitations = (item.DisplayTitleSources ?? []).Take(4).Select(source => source?.Source);
+        foreach (var alias in titleCitations.Append(item.ScheduleSource))
+        {
+            if (alias is null || !allRows.TryGetValue(alias, out var linked) ||
+                linked.Source.MessageId == notice.Source.MessageId || linked.Source.GroupId != notice.Source.GroupId)
+                continue;
+            var schedule = alias == item.ScheduleSource;
+            var earlier = linked.Source.SentAtUtc < notice.Source.SentAtUtc;
+            var explicitReply = notice.ArchiveReplyIds.Contains(linked.Source.MessageId, StringComparer.Ordinal);
+            context[alias] = linked with
+            {
+                IsExplicitReplyContext = explicitReply,
+                IsBackgroundOnlyContext = !schedule || !earlier,
+                IsHistoricalReferenceContext = schedule && earlier && history,
+                IsExpandedContext = schedule && earlier && !explicitReply &&
+                    notice.Source.SentAtUtc - linked.Source.SentAtUtc > AcademicNoticeContextSelector.NearbyWindow
+            };
+        }
+        return context;
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityAsync(
+        IReadOnlyList<AcademicNotice> notices, CancellationToken token = default, string? workspaceMemory = null,
+        string? workspaceFeedback = null, string? dynamicContextMemory = null,
+        string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false) =>
+        RecordOutcomeAsync(DiagnosticOperation.AcademicCommunityExtraction, notices, () => ExtractCommunityBatchAsync(notices, token,
+            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting));
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityBatchAsync(
+        IReadOnlyList<AcademicNotice> notices, CancellationToken token, string? workspaceMemory,
+        string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting)
+    {
+        ArgumentNullException.ThrowIfNull(notices);
+        token.ThrowIfCancellationRequested();
+        if (notices.Count > MaximumCommunityBatchSize || notices.Sum(notice => (long)notice.Text.Length) > MaximumCommunityBatchCharacters ||
+            notices.Any(notice => !notice.Source.IsCommunity || string.IsNullOrWhiteSpace(notice.Source.GroupId) ||
+                notice.Source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) || !IsText(notice.Source.GroupName, 256) ||
+                notice.Context?.Any(context => context.Source.GroupId != notice.Source.GroupId) == true))
+            throw new ArgumentException("Community extraction requires a bounded batch of community group notices.", nameof(notices));
+
+        var result = new AcademicExtractionResult();
+        var byAlias = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+        var groups = new Dictionary<string, AiAcademicCommunityGroup>(StringComparer.Ordinal);
+        var evidence = new List<AiEvidence>(notices.Count);
+        var contextByAnchor = new Dictionary<string, IReadOnlyDictionary<string, AcademicNotice>>(StringComparer.Ordinal);
+        foreach (var notice in notices)
+        {
+            if (!result.TryAdd(notice.Source.MessageId, []))
+                throw new ArgumentException("Duplicate notice identity in the batch.", nameof(notices));
+            if (string.IsNullOrWhiteSpace(notice.Text)) continue;
+            if (!groups.TryGetValue(notice.Source.GroupId, out var group))
+            {
+                group = new(AcademicExtractionWire.GroupId(groups.Count + 1), notice.Source.GroupName);
+                groups.Add(notice.Source.GroupId, group);
+            }
+            var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
+            byAlias.Add(alias, notice);
+            evidence.Add(BuildEvidence(alias, notice, "普通群消息") with { AcademicCommunityGroup = group });
+        }
+        if (evidence.Count == 0) return result;
+        var remainingCharacters = MaximumCommunityBatchCharacters - notices.Sum(notice => (long)notice.Text.Length);
+        var materials = await ReadLinkedMaterialsAsync(byAlias.Values, token).ConfigureAwait(false);
+        var remainingMaterials = (int)Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
+        foreach (var (noticeId, notice) in byAlias)
+        {
+            var nearby = notice.Context ?? [];
+            var context = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+            remainingCharacters -= AppendLinkedMaterialEvidence(notice, noticeId, context, evidence, materials,
+                ref remainingMaterials, groups[notice.Source.GroupId]);
+            foreach (var original in nearby.Where(item => item.Source.MessageId != notice.Source.MessageId &&
+                !string.IsNullOrWhiteSpace(item.Text)).DistinctBy(item => item.Source.MessageId).Take(MaximumContextNotices))
+            {
+                if (original.Text.Length > remainingCharacters) continue;
+                var item = original with { Source = original.Source with { IsCommunity = true } };
+                var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
+                context.Add(alias, item);
+                var role = item.IsBackgroundOnlyContext ? "同群背景（仅供理解）" : item.IsExplicitReplyContext ? "引用回复" :
+                    item.IsHistoricalReferenceContext ? "历史安排（须核对本次沿用关系）" :
+                    item.IsExpandedContext ? "补查的同群历史（须核对事项和本次日期）" : "附近消息";
+                evidence.Add(BuildEvidence(alias, item, role) with
+                {
+                    AcademicCommunityGroup = groups[notice.Source.GroupId], AcademicContextFor = noticeId,
+                    AcademicBackgroundOnly = item.IsBackgroundOnlyContext,
+                    AcademicExplicitReplyContext = item.IsExplicitReplyContext
+                });
+                remainingCharacters -= item.Text.Length;
+            }
+            AppendRelatedContext(notice, noticeId, context, evidence, ref remainingCharacters, groups);
+            if (context.Count > 0) contextByAnchor.Add(noticeId, context);
+        }
+
+        var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
+        var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
+        var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+        var question = recheckExisting ? CommunityQuestion + AcademicExtractionPrompt.RecheckExisting : CommunityQuestion;
+        var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        {
+            IsAcademicExtraction = true,
+            IsAcademicCommunityExtraction = true,
+            AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byAlias.Values),
+            WorkspaceMemory = memory,
+            WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
+            DynamicContextMemory = dynamicContextMemory,
+            ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
+            MaximumOutputTokens = 8192
+        }, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
+        if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
+
+        Reply[]? reply;
+        try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
+        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }
+        if (reply is null || reply.Length > byAlias.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount);
+        foreach (var row in reply)
+        {
+            if (row?.Source is null || !byAlias.Remove(row.Source, out var notice))
+                throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
+            if (row.Items is null || row.Items.Length > MaximumItemsPerMessage)
+                throw Rejected(DiagnosticFailure.ExtractionItemCount);
+            if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                throw Rejected(DiagnosticFailure.ExtractionDisposition);
+            var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
+                    memory, memoryFingerprint, row.Source, relevanceRules))
+                .OfType<AcademicCandidate>()
+                .DistinctBy(item => (item.Title, item.Kind, item.Date, item.Time, item.Audience, item.Details, item.Registration?.ActivityTitle)));
+            result[notice.Source.MessageId] = candidates;
+            if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
+            result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+            result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
+        }
+        return result;
+    }
+
+    private static AcademicCandidate? ValidateCommunityCandidate(ReplyItem? item, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
+        IReadOnlyDictionary<string, string> relevanceRules)
+    {
+        if (item is null || item.Change != "create" || item.TargetItem is not null ||
+            (item.ScheduleSource is not null || item.ScheduleEvidence is not null) && FindScheduleContext(item, context) is null)
+            throw Rejected(DiagnosticFailure.ExtractionCommunityShape);
+        // Not every lead is sent to review: its other-group origin is shown on the item itself.
+        return ValidateCandidate(item, notice, context, targets: null, memory, memoryFingerprint, sourceAlias, relevanceRules);
+    }
+}

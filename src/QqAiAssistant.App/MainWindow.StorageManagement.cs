@@ -1,29 +1,64 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App;
 
+/// <summary>
+/// 存储管理 actions. None deletes from here: each opens the in-app confirmation (StorageConfirmationLayer) at once,
+/// and the model runs only the plan that confirmation shows, after the user confirms it there.
+/// </summary>
 public partial class MainWindow
 {
     private void StorageManagement_OnLoaded(object sender, RoutedEventArgs args)
-    { if (DataContext is MainWindowViewModel model) model.EnsureStorageManagementLoaded(); }
-
-    private async void StorageCleanup_OnClick(object sender, RoutedEventArgs args)
     {
-        if (DataContext is not MainWindowViewModel model || !model.CanExecuteStorageCleanup || model.StorageCleanupPreview is not { } plan) return;
-        var confirmedPlanId = plan.Id;
-        if (MessageBox.Show(this, model.StorageCleanupConfirmationText, "确认清理助手存储", MessageBoxButton.YesNo,
-                MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        // A nested dialog can process selection changes. The model accepts only this same preview.
-        await model.ExecuteStorageCleanupAsync(confirmedPlanId);
+        InstallStorageUsageBar(StorageUsageBarHost);
+        if (DataContext is MainWindowViewModel model) model.EnsureStorageManagementLoaded();
     }
 
-    private async void RestoreStorageRanges_OnClick(object sender, RoutedEventArgs args)
+    internal static StorageUsageBar InstallStorageUsageBar(Border host)
     {
-        if (DataContext is not MainWindowViewModel model || !model.CanRestoreStorageRanges) return;
-        var confirmedIds = model.CaptureStorageRestoreConversationIds();
-        if (confirmedIds.Count == 0 || MessageBox.Show(this, model.StorageRestoreConfirmationText(confirmedIds),
-                "允许重新补查已清理区段", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        await model.RestoreStorageRangesAsync(confirmedIds);
+        if (host.Child is StorageUsageBar existing) return existing;
+        var bar = new StorageUsageBar();
+        bar.SetBinding(StorageUsageBar.RowsProperty, new Binding(nameof(MainWindowViewModel.StoragePhysicalRows)));
+        host.Child = bar;
+        return bar;
+    }
+
+    private void StorageCleanup_OnClick(object sender, RoutedEventArgs args) =>
+        OpenStorageConfirmation(sender, model => model.BeginStorageCleanupConfirmation());
+
+    private void CleanOldReleases_OnClick(object sender, RoutedEventArgs args) =>
+        OpenStorageConfirmation(sender, model => model.BeginReleaseCleanup());
+
+    private void ConversationCacheCleanup_OnClick(object sender, RoutedEventArgs args) =>
+        OpenConversationConfirmation(sender, StorageConversationCleanupKind.Cache);
+
+    private void ConversationFullCleanup_OnClick(object sender, RoutedEventArgs args) =>
+        OpenConversationConfirmation(sender, StorageConversationCleanupKind.Everything);
+
+    // The card opens in its computing state now; the preview fills it in, and only that preview can run.
+    private void OpenConversationConfirmation(object sender, StorageConversationCleanupKind kind)
+    {
+        if (sender is not FrameworkElement { DataContext: StorageConversationOption option }) return;
+        OpenStorageConfirmation(sender, model => model.BeginConversationCleanup(option.Id, kind));
+    }
+
+    private void CleanCache_OnClick(object sender, RoutedEventArgs args) =>
+        OpenStorageConfirmation(sender, model => model.BeginCacheCleanup());
+
+    private void RestoreStorageRanges_OnClick(object sender, RoutedEventArgs args) =>
+        OpenStorageConfirmation(sender, model => model.BeginStorageRestoreConfirmation());
+
+    private void OpenStorageConfirmation(object sender, Func<MainWindowViewModel, StorageConfirmation?> begin)
+    {
+        if (DataContext is not MainWindowViewModel model) return;
+        // Read when the card opens, which happens inside begin: focus returns to the button that opened it.
+        StorageConfirmationLayer.ReturnFocusTarget = sender as IInputElement;
+        StorageConfirmationLayer.FallbackFocusTarget = StorageManagementPage;
+        if (begin(model) is null) StorageConfirmationLayer.ReturnFocusTarget = null;
     }
 }

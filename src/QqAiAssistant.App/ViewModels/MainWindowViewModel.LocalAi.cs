@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
+using System.IO;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Services.Harness;
@@ -10,12 +12,17 @@ namespace QqAiAssistant.App.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    /// <summary>Part of the whole-request budget kept for everything in a targeted request except the evidence.</summary>
+    private const int TargetedRequestNonEvidenceReserveBytes = 256 * 1024;
     private ILocalAiClient? _localAiClient;
     private LocalAiEvidenceBuilder? _localAiEvidence;
     private FullReadAiService? _fullReadAiService;
     private Func<CancellationToken, Task>? _ensureAiRuntime;
     private Func<CancellationToken, Task<bool>>? _loginAiSubscription;
+    private Func<string?>? _readWorkspaceMemory;
     private CancellationTokenSource? _aiOperation;
+    private TaskCompletionSource? _activeQuestion;
+    private bool _nextQuestionScopeChanged;
     private long _aiOperationVersion;
     private bool _aiBusy;
     private string _aiQuestion = string.Empty;
@@ -35,12 +42,18 @@ public sealed partial class MainWindowViewModel
     public RelayCommand RestoreAiDraftCommand { get; private set; } = null!;
     public bool HasRecoverableAiDraft => !string.IsNullOrEmpty(_failedAiDraft);
     public bool IsAiAvailable => IsLive && _localAiClient is not null && _localAiEvidence is not null;
-    public string AiReadModeLabel => _fullReadAiService is null ? "关键词检索" : "全量阅读 · 不抽样";
-    public bool CanAskAi => IsAiAvailable && !_disposed && !_aiBusy && !IsAttachmentBusy && !IsFileLibraryBusy && !IsStorageManagementBusy &&
-        (!HasAttachments || (_attachmentWorkspace is not null && _fullReadAiService is not null)) &&
-        !string.IsNullOrWhiteSpace(AiQuestion) && AiQuestion.Trim().Length <= LocalAiEvidenceBuilder.MaximumQuestionCharacters &&
-        ((!HasAttachments && IsCapabilityQuestion(AiQuestion)) || (_liveSession?.ScopeManager.GetCurrent() is not null &&
-            !string.IsNullOrWhiteSpace(SelectedAiModel) && AiModels.Contains(SelectedAiModel)));
+    public string AiReadModeLabel => _fullReadAiService is null ? "关键词检索" :
+        _enableAutomaticChatRouting ? "自动选择阅读范围" : "全量阅读 · 不抽样";
+    public bool CanAskAi => CanSubmitAiQuestion(AiQuestion);
+
+    private bool CanSubmitAiQuestion(string question) => IsAiAvailable && !_disposed && !_historyDraining && !_aiBusy && !IsAttachmentBusy &&
+        !IsFileLibraryBusy && !IsStorageManagementBusy && !IsSharedStorageBusy &&
+        !string.IsNullOrWhiteSpace(question) && question.Trim().Length <= LocalAiEvidenceBuilder.MaximumQuestionCharacters &&
+        (PublicWebEnabled ? HasAvailableAiModel
+            : (!HasAttachments || (_attachmentWorkspace is not null && _fullReadAiService is not null)) &&
+              ((!HasAttachments && (IsCapabilityQuestion(question) || IsMediaReceiptQuestion(question))) ||
+                  (_chatScopeManager?.GetCurrent() is not null && HasAvailableAiModel)));
+    private bool HasAvailableAiModel => !string.IsNullOrWhiteSpace(SelectedAiModel) && AiModels.Contains(SelectedAiModel);
     public string AiQuestion
     {
         get => _aiQuestion;
@@ -55,13 +68,16 @@ public sealed partial class MainWindowViewModel
     public string? SelectedAiModel
     {
         get => _selectedAiModel;
-        set { if (SetProperty(ref _selectedAiModel, value)) { InvalidateLocalAiAnswer(clearHistory: true); RefreshLocalAiAvailability(); } }
+        set { if (!_aiBusy && SetProperty(ref _selectedAiModel, value)) { InvalidateLocalAiAnswer(clearHistory: true); RefreshLocalAiAvailability(); } }
     }
     public string AiAnswer { get => _aiAnswer; private set => SetProperty(ref _aiAnswer, value); }
     public string AiCitations { get => _aiCitations; private set => SetProperty(ref _aiCitations, value); }
     public string AiEvidenceNotice { get => _aiEvidenceNotice; private set => SetProperty(ref _aiEvidenceNotice, value); }
     public string AiRuntimeStatus { get => _aiRuntimeStatus; private set => SetProperty(ref _aiRuntimeStatus, value); }
     public string AiStreamingText { get => _aiStreamingText; private set => SetProperty(ref _aiStreamingText, value); }
+
+    public void ConfigureWorkspaceMemory(Func<string?> readMemory) =>
+        _readWorkspaceMemory = readMemory ?? throw new ArgumentNullException(nameof(readMemory));
 
     private void InitializeLocalAi(ILocalAiClient? client, LocalAiEvidenceBuilder? evidence,
         Func<CancellationToken, Task>? ensureRuntime, Func<CancellationToken, Task<bool>>? loginSubscription,
@@ -105,13 +121,17 @@ public sealed partial class MainWindowViewModel
         ConfigureQwenKeyCommand?.NotifyCanExecuteChanged();
         RefreshMessagesCommand?.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanChangeAiProvider));
+        OnPropertyChanged(nameof(CanAuthorize));
+        AuthorizeCommand.NotifyCanExecuteChanged();
         _saveAiBudgetPreferenceCommand?.NotifyCanExecuteChanged();
         RefreshChatProperties();
     }
 
-    private CancellationToken StartAiOperation()
+    private CancellationToken StartAiOperation(bool question = false)
     {
+        if (question) Volatile.Write(ref _activeQuestion, new(TaskCreationOptions.RunContinuationsAsynchronously));
         ClearAiBudgetPreview();
+        AiLoadingDetail = string.Empty;
         _aiOperation?.Dispose();
         _aiOperation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _aiOperationVersion++;
@@ -120,8 +140,10 @@ public sealed partial class MainWindowViewModel
         _answerModelRequests = _answerUsageRequests = 0;
         AiStreamingText = string.Empty;
         SetAiStage("准备中");
+        var wasBusy = _aiBusy;
         _aiBusy = true;
         RefreshLocalAiAvailability();
+        if (!wasBusy) OnPropertyChanged(nameof(IsAiBusy));
         return _aiOperation.Token;
     }
 
@@ -129,13 +151,37 @@ public sealed partial class MainWindowViewModel
     {
         _aiStopwatch?.Stop();
         AiStreamingText = string.Empty;
+        var wasBusy = _aiBusy;
         _aiBusy = false;
         _aiOperation?.Dispose();
         _aiOperation = null;
+        if (_nextQuestionScopeChanged && !_disposed)
+        {
+            _nextQuestionScopeChanged = false;
+            RevokeScope(preserveAnswer: true);
+            ApplyAutomaticAuthorization();
+            RefreshSearchAvailability();
+        }
+        Interlocked.Exchange(ref _activeQuestion, null)?.TrySetResult();
         AiPendingQuestion = string.Empty;
+        ApplyAiProviderAfterOperation();
         RefreshLocalAiAvailability();
+        if (wasBusy) OnPropertyChanged(nameof(IsAiBusy));
         RefreshWorkspaceStatus();
     }
+
+    internal async Task WaitForActiveQuestionAsync(CancellationToken token)
+    {
+        while (Volatile.Read(ref _activeQuestion) is { } question)
+            await question.Task.WaitAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+    }
+
+    internal bool HasActiveQuestion => Volatile.Read(ref _activeQuestion) is not null;
+
+    internal void ReportCloseWhileAnswering() => SetWorkspaceNotice(
+        HasActiveQuestion ? "当前对话仍在回答。可以等回答结束后再退出，也可以停止当前回答。" :
+            "历史记录里还有对话正在回答。可以等回答结束后再退出，或切到那段对话停止回答。", isError: false);
 
     private Task ConnectAiModelAsync() => StartAiModelCatalogLoad();
 
@@ -162,89 +208,270 @@ public sealed partial class MainWindowViewModel
     {
         if (!CanAskAi || _localAiClient is null || _localAiEvidence is null || _liveSession is null) return;
         var question = AiQuestion.Trim();
-        if (HasAttachments || !IsCapabilityQuestion(question))
+        if (PublicWebEnabled)
         {
-            var hadScope = _liveSession.ScopeManager.GetCurrent() is not null;
+            var direct = !IsQwenProvider ? _directCodexClient : null;
+            await AskPublicWebAsync(question, SelectedAiModel!, direct ?? _localAiClient,
+                direct is null ? _ensureAiRuntime : null);
+            return;
+        }
+        var capabilitiesOnly = !HasAttachments && IsCapabilityQuestion(question);
+        var mediaReceiptOnly = !HasAttachments && IsMediaReceiptQuestion(question);
+        var localOnly = capabilitiesOnly || mediaReceiptOnly;
+        if (!localOnly)
+        {
+            var hadScope = _chatScopeManager!.GetCurrent() is not null;
             PrepareQuestionRange();
             if (!CanAskAi) ReconfirmMovedQuestionRange(hadScope);
         }
         if (!CanAskAi) return;
+        var model = SelectedAiModel ?? string.Empty;
+        var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
+        var selectedPdfs = capturedAttachments.Where(item => item.Format == "pdf").ToArray();
+        // Images and files are read only from the selected conversations that give them to the model (sidebar icon).
+        var mediaGroupIds = SelectedMediaGroupIds;
+        // 全部附上 conversations are attached with the question; 按需读取 ones are offered through material tools.
+        var attachAllGroupIds = SelectedAttachAllGroupIds;
+        var onDemandGroupIds = mediaGroupIds.Except(attachAllGroupIds, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        var includeScopedImages = mediaGroupIds.Count > 0;
+        var includeScopedFiles = includeScopedImages;
+        var evidenceReview = EvidenceReviewEnabled;
+        var selectedAttachmentIds = capturedAttachments.Select(item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var mediaScope = new ChatHistoryMediaScope(selectedAttachmentIds.ToArray(), includeScopedImages, includeScopedFiles)
+        {
+            // Which conversations' images and files this answer could use; written only when there were some.
+            MediaGroupIds = mediaGroupIds.Count > 0 ? mediaGroupIds.Order(StringComparer.Ordinal).ToArray() : null
+        };
+        // Every Codex model is answered by the installed Codex CLI; its catalog is the model list.
+        var isDirectCodexModel = !IsQwenProvider && model.Length > 0 &&
+            _directCodexClient is not null && _directCodexFullRead is not null;
+        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
+            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        var usesMedia = includeScopedImages || includeScopedFiles || selectedPdfs.Length > 0 || attachedImageIds.Count > 0;
+        var useDirectCodex = isDirectCodexModel && (!usesMedia || _directCodexClient is CodexCliAiClient);
         // Consume the accepted draft before creating its token: the public setter invalidates old requests.
         AiQuestion = string.Empty;
         _failedAiDraft = string.Empty;
         OnPropertyChanged(nameof(HasRecoverableAiDraft));
-        var client = _localAiClient;
-        var fullReadService = _fullReadAiService;
-        var ensureRuntime = _ensureAiRuntime;
-        var model = SelectedAiModel ?? string.Empty;
+        var client = useDirectCodex ? _directCodexClient! : _localAiClient;
+        var fullReadService = useDirectCodex ? _directCodexFullRead : _fullReadAiService;
+        var ensureRuntime = useDirectCodex ? null : _ensureAiRuntime;
         var reasoningEffort = model.Length == 0 ? null : CaptureAiReasoningEffort();
         var effort = AiEffortLabel;
         var recipient = AiRecipient;
         var questionBudgetSettings = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : null;
-        var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
+        // Official groups tick "related images/files" by default; refusing to route then made every such
+        // question, even "thanks", re-read the whole range. Routing is still skipped for chosen attachments and
+        // for a harness client, whose routing session would start without the media tools.
+        var autoRoute = !localOnly && _enableAutomaticChatRouting &&
+            (!usesMedia || client is not IHarnessQuestionLifecycle) &&
+            capturedAttachments.Length == 0 && fullReadService is not null && !ChatQuestionRouting.RequiresFullRead(question);
         var capturedAttachmentWorkspace = _attachmentWorkspace;
-        var includeImages = IncludeScopedImages;
-        var includeFiles = IncludeScopedFiles;
-        var token = StartAiOperation();
+        var token = StartAiOperation(question: true);
         AiPendingQuestion = question;
         var operationVersion = _aiOperationVersion;
         AiAnswer = string.Empty;
         AiCitations = string.Empty;
         IHarnessQuestionSession? harnessQuestion = null;
         IReadOnlyList<HarnessImageAsset> imageAssets = [];
+        CodexCliAiClient? directImageClient = null;
+        CodexCliScopedMedia? scopedMedia = null;
+        CodexCliMaterialSession? codexMaterials = null;
         IReadOnlyList<AiConversationTurn>? harnessConversation = null;
+        AiQuestionBudgetLedger? routingBudget = null;
+        var route = ChatQuestionRoute.Full;
         try
         {
-            var currentScope = _liveSession.ScopeManager.GetCurrent()?.Scope;
-            if (!await BeginPendingChatTurnAsync(question, currentScope))
+            var capturedScope = _chatScopeManager!.GetCurrent();
+            if (!localOnly && capturedScope is null) throw new NoActiveScopeException();
+            token.ThrowIfCancellationRequested();
+            if (!localOnly) _chatScopeManager!.GetActive(capturedScope!.Generation);
+            if (!await BeginPendingChatTurnAsync(question, capturedScope?.Scope))
             {
                 PreserveAiDraft(question);
                 return;
             }
             token.ThrowIfCancellationRequested();
-            if (capturedAttachments.Length == 0 && IsCapabilityQuestion(question))
+            if (capabilitiesOnly)
             {
                 await AnswerCapabilitiesAsync(question, token);
                 return;
             }
-            var generation = _liveSession.ScopeManager.GetCurrent()!.Generation;
+            if (mediaReceiptOnly)
+            {
+                AnswerMediaReceipt(question, token);
+                return;
+            }
+            var generation = capturedScope!.Generation;
+            // Read once, before routing: a direct answer is final and must follow the profile and confirmed context.
+            var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+            var dynamicContextMemory = await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
+            _chatScopeManager!.GetActive(generation);
+            if (autoRoute)
+            {
+                // The router answers "explain point 2" itself, so it gets the same history as any other request;
+                // two turns within 6 KiB left it without any long answer to explain.
+                var context = GetConversationContext(capturedScope.Scope, selectedAttachmentIds,
+                    mediaScope.QqImages, mediaScope.QqFiles);
+                var routeRequest = new AiRequest(model, question, [])
+                {
+                    IsChatRouting = true, ReasoningEffort = reasoningEffort,
+                    MaximumOutputTokens = questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
+                    ConversationTurns = context, WorkspaceMemory = workspaceMemory, DynamicContextMemory = dynamicContextMemory
+                };
+                SetAiStage("判断需要哪些材料");
+                AiLoadingDetail = "正在根据问题选择回答方式，尚未读取新的群聊原文。";
+                if (client is IHarnessQuestionLifecycle routingLifecycle)
+                {
+                    if (ensureRuntime is not null) await ensureRuntime(token);
+                    harnessQuestion = await routingLifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
+                        questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit,
+                        CurrentChatSessionId), token);
+                    client = harnessQuestion;
+                    fullReadService = fullReadService!.WithClient(harnessQuestion);
+                }
+                else
+                {
+                    var sizingClient = client;
+                    routingBudget = new(questionBudgetSettings ?? new(), request => sizingClient is ILocalAiRequestInputSizer sizer
+                        ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
+                }
+                var routingResponse = await CompleteChatRouteRequestAsync(client, routeRequest, routingBudget, generation, token);
+                var decision = ChatQuestionRouting.Parse(routingResponse);
+                route = decision.Route;
+                // Only the full-range path reads QQ images and files; a targeted search would silently drop them.
+                if (route == ChatQuestionRoute.Search && usesMedia) route = ChatQuestionRoute.Full;
+                if (route == ChatQuestionRoute.Direct)
+                {
+                    AiAnswer = decision.Answer!;
+                    AiEvidenceNotice = "直接回答 · 本轮未读取新的 QQ 归档和附件。";
+                    AiRuntimeStatus = "已直接回答。";
+                    CaptureRoutingUsage(routingBudget);
+                    CaptureHarnessUsage(harnessQuestion);
+                    AddChatTurn(question, $"{model} · {effort} · 直接回答", generation, token,
+                        mediaScope: mediaScope, mediaReceipt: CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope));
+                    return;
+                }
+                AiLoadingDetail = route == ChatQuestionRoute.Search ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
+            }
+            else AiLoadingDetail = fullReadService is null ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
             if (!await EnsureArchiveReadyForQuestionAsync(token)) { PreserveAiDraft(question); return; }
             token.ThrowIfCancellationRequested();
-            _liveSession.ScopeManager.GetActive(generation);
+            _chatScopeManager!.GetActive(generation);
+            SetAiStage(QuestionUsedArchivedOnly ? "使用已有归档 · 准备回答" : "准备材料");
+            if (attachedImageIds.Count > 0)
+            {
+                SetAiStage("准备附加图片");
+                if (_prepareHarnessImages is null)
+                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
+                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+                if (imageAssets.Count != attachedImageIds.Count || !attachedImageIds.SetEquals(imageAssets.Select(image => image.Id)))
+                    throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
+            }
             if (client is IHarnessQuestionLifecycle lifecycle)
             {
                 if (ensureRuntime is not null) await ensureRuntime(token);
-                if (_prepareHarnessImages is not null)
-                    imageAssets = await _prepareHarnessImages(capturedAttachments.Select(item => item.Id).ToArray(), token);
-                else if (capturedAttachments.Any(item => AttachmentWorkspace.IsImageFormat(item.Format)))
-                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪；未将图片当成已读文字发送。");
-                var scopedImages = includeImages && SelectedCount > 0 && _prepareHarnessImageMaterials is not null
-                    ? await _prepareHarnessImageMaterials(generation, token) : null;
-                var scopedFiles = includeFiles && SelectedCount > 0 && _prepareHarnessFileMaterials is not null
-                    ? await _prepareHarnessFileMaterials(generation, token) : null;
+                if (isDirectCodexModel)
+                {
+                    // Startup only loaded the direct CLI catalog. The native media tools have a separate catalog.
+                    var proxyModels = await ReadProviderModelsAsync(client, token);
+                    if (!proxyModels.Any(item => item.Id == model))
+                        throw new LocalAiException("model_not_listed", "当前订阅代理未提供所选模型的图片和文件工具。");
+                }
+                var scopedImages = includeScopedImages && _prepareHarnessImageMaterials is not null
+                    ? await _prepareHarnessImageMaterials(generation, mediaGroupIds, token) : null;
+                if (selectedPdfs.Length > 0 && _prepareHarnessFileMaterials is null)
+                    throw new LocalAiException("attachment_unavailable", "所选 PDF 的逐页读取服务不可用。");
+                var fileMaterials = (includeScopedFiles || selectedPdfs.Length > 0) && _prepareHarnessFileMaterials is not null
+                    ? await _prepareHarnessFileMaterials(generation, mediaGroupIds, selectedPdfs, token) : null;
                 harnessQuestion = await lifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
                     questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit, CurrentChatSessionId, imageAssets,
                     questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens)
-                    { ImageMaterials = scopedImages, FileMaterials = scopedFiles }, token);
-                harnessConversation = await PrepareHarnessHistoryAsync(harnessQuestion, _liveSession.ScopeManager.GetActive(generation).Scope,
-                    capturedAttachments.Select(item => item.Id).ToHashSet(StringComparer.Ordinal), token);
+                    { ImageMaterials = scopedImages, FileMaterials = fileMaterials }, token);
                 client = harnessQuestion;
                 fullReadService = fullReadService?.WithClient(harnessQuestion);
             }
-            if (fullReadService is not null)
+            if (harnessQuestion is not null)
+                harnessConversation = await PrepareHarnessHistoryAsync(harnessQuestion, _chatScopeManager!.GetActive(generation).Scope,
+                    selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles, token, compactOlder: route != ChatQuestionRoute.Search, mediaGroups: mediaGroupIds);
+            _chatScopeManager!.GetActive(generation);
+            LocalAiEvidence? targetedEvidence = null;
+            if (route == ChatQuestionRoute.Search || fullReadService is null)
             {
-                var attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedAttachmentWorkspace, token);
-                _liveSession.ScopeManager.GetActive(generation);
+                SetAiStage("查找相关原文");
+                // InputByteBudget covers the whole request. Leave room for the instruction, workspace and dynamic
+                // memory and the conversation turns; evidence that does not fit falls back to the full read.
+                var evidenceBytes = fullReadService is null ? LocalAiEvidenceBuilder.DefaultEvidenceBytes :
+                    Math.Max(1, Math.Min(LocalAiEvidenceBuilder.DefaultEvidenceBytes,
+                        fullReadService.InputByteBudget - TargetedRequestNonEvidenceReserveBytes));
+                targetedEvidence = await Task.Run(() => _localAiEvidence.Build(generation, question, token, evidenceBytes), token);
+                targetedEvidence.EnsureScopeStillActive();
+                if ((targetedEvidence.HasNoMatches || targetedEvidence.ExceedsBudget) && fullReadService is not null)
+                {
+                    route = ChatQuestionRoute.Full;
+                    AiLoadingDetail = targetedEvidence.ExceedsBudget
+                        ? "相关原文较多，一次请求放不下；改为逐段读取所选范围内的全部归档文本。"
+                        : "未找到相关片段，改为逐段读取所选范围内的归档文本。";
+                }
+            }
+            if (fullReadService is not null && route != ChatQuestionRoute.Search)
+            {
+                var attachedEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedAttachmentWorkspace, token);
+                var attachmentEvidence = attachedEvidence;
+                if (client is CodexCliAiClient direct)
+                {
+                    var attachScoped = attachAllGroupIds.Count > 0;
+                    if (attachScoped || selectedPdfs.Any(pdf => pdf.IsStatusOnly))
+                    {
+                        SetAiStage("准备所选群聊的图片和文件");
+                        var scopedImages = attachScoped && _prepareHarnessImageMaterials is { } readImages
+                            ? await readImages(generation, attachAllGroupIds, token) : null;
+                        var scannedPdfs = selectedPdfs.Where(pdf => pdf.IsStatusOnly).ToArray();
+                        var scopedFiles = (attachScoped || scannedPdfs.Length > 0) && _prepareHarnessFileMaterials is { } readFiles
+                            ? await readFiles(generation, attachAllGroupIds, scannedPdfs, token) : null;
+                        if (attachScoped && (scopedImages is null || scopedFiles is null))
+                            throw new LocalAiException("attachment_unavailable", "所选群聊的媒体读取服务不可用，请重新连接后重试。");
+                        scopedMedia = await CodexCliScopedMedia.PrepareAsync(generation, scopedImages, scopedFiles, imageAssets,
+                            attachedEvidence, token, question);
+                        attachmentEvidence = scopedMedia.Evidence;
+                    }
+                    var directImages = scopedMedia?.Images ?? imageAssets;
+                    if (directImages.Count > 0)
+                    {
+                        directImageClient = direct.WithImages(directImages);
+                        fullReadService = fullReadService.WithClient(directImageClient);
+                    }
+                    if (onDemandGroupIds.Count > 0 && _openCodexMaterials is { } openMaterials &&
+                        _prepareHarnessImageMaterials is { } listImages && _prepareHarnessFileMaterials is { } listFiles)
+                    {
+                        SetAiStage("准备按需读取的图片和文件");
+                        var onDemandImages = await listImages(generation, onDemandGroupIds, token);
+                        var onDemandFiles = await listFiles(generation, onDemandGroupIds, [], token);
+                        if (onDemandImages.Items.Count > 0 || onDemandFiles.Items.Count > 0)
+                        {
+                            codexMaterials = await openMaterials(generation, onDemandImages.Items.Count > 0 ? onDemandImages : null,
+                                onDemandFiles.Items.Count > 0 ? onDemandFiles : null, token);
+                            directImageClient = (directImageClient ?? direct).WithMaterialTools(codexMaterials.Tools);
+                            fullReadService = fullReadService.WithClient(directImageClient);
+                        }
+                    }
+                }
+                _chatScopeManager!.GetActive(generation);
                 var unitLabel = attachmentEvidence.Count > 0 ? "条消息/附件分段" : "条归档消息";
                 // What the model was actually given, not just the ticked boxes (vision, empty scope).
                 var offered = harnessQuestion?.MediaOffer ?? default;
-                AiRuntimeStatus = (offered.Images, offered.Files) switch
+                AiRuntimeStatus = (offered.Images, includeScopedFiles && offered.Files) switch
                 {
                     (true, true) => "正在准备所选范围的完整归档文本与图片、文件目录；媒体内容由模型按需读取。",
-                    (true, false) => "正在准备所选范围的完整归档文本与图片目录；图片由模型按需读取，本题不读取QQ文件。",
+                    (true, false) => "正在准备所选范围的完整归档文本与图片目录；图片由模型按需读取。",
                     (false, true) => "正在准备所选范围的完整归档文本与文件目录；文件由模型按需读取，本题不读取QQ图片。",
-                    _ => "正在准备所选范围的完整归档文本；本题不读取QQ图片和文件。"
-                } + (includeImages && !offered.Images && harnessQuestion?.ImageReadStatus.CandidateImages > 0
+                    _ => "正在准备所选范围的完整归档文本。"
+                } + (selectedPdfs.Length == 0 ? string.Empty : offered.PageImages
+                    ? " 本题手动选择的 PDF 可按需逐页查看。"
+                    : selectedPdfs.Any(pdf => pdf.IsStatusOnly) && scopedMedia is not null
+                        ? " 所选 PDF 提供可提取的文字，扫描件逐页提供页面画面。"
+                        : " 本题只提供所选 PDF 中可提取的文字。") +
+                    (includeScopedImages && !offered.Images && harnessQuestion?.ImageReadStatus.CandidateImages > 0
                     ? "当前模型不支持看图，图片未提供给模型。" : string.Empty);
                 var progressGate = new Lock();
                 var acceptingProgress = true;
@@ -254,17 +481,24 @@ public sealed partial class MainWindowViewModel
                     {
                         if (!acceptingProgress) return;
                         if (_disposed || !_aiBusy || operationVersion != _aiOperationVersion || token.IsCancellationRequested) return;
-                        try { _liveSession.ScopeManager.GetActive(generation); }
+                        try { _chatScopeManager!.GetActive(generation); }
                         catch (Exception exception) when (exception is NoActiveScopeException or StaleScopeException) { return; }
                         CaptureHarnessContextUsage(harnessQuestion);
+                        AiLoadingDetail = $"所选范围 · 已处理 {update.ProcessedMessages:N0}/{update.TotalMessages:N0} {unitLabel}";
+                        if (harnessQuestion?.MediaOffer.Any == true)
+                            AiLoadingDetail += $" · 已返回图片 {harnessQuestion.ImageReadStatus.DeliveredImages} 张、PDF 画面 {harnessQuestion.ImageReadStatus.DeliveredFilePages} 页、文件文字 {harnessQuestion.FileReadStatus.ReturnedPages} 段";
                         AiEvidenceNotice = $"全量阅读进度：已处理 {update.ProcessedMessages} / {update.TotalMessages} {unitLabel}。";
                         AiRuntimeStatus = update.Stage switch
                         {
                             "loading" => "正在核对所选范围全部归档，尚未调用模型。",
-                            "reducing" => $"已读 {update.ProcessedMessages} / {update.TotalMessages} 条；正在合并所有分段发现，不是重新抽样。",
+                            "reducing" => $"已读 {update.ProcessedMessages} / {update.TotalMessages} 条；正在整理主题，保留已提取的每项内容和出处。",
                             "complete" => $"已处理 {update.ProcessedMessages} / {update.TotalMessages} 条；正在整理最终回答。",
                             "connecting" => "正在连接模型服务；尚未收到本段回答。",
                             "waiting_model" => $"等待模型响应：本段 {update.BatchIndex}/{update.BatchCount}，范围 {update.TotalMessages} 条。整段返回后才计入已完成，不是实时阅读百分比。",
+                            "waiting_review" => $"正在对照同批原文复核遗漏、证据和主题：第 {update.BatchIndex}/{update.BatchCount} 段。复核完成后才显示回答。",
+                            "review_streaming" => $"正在接收文字复核结果：已接收 {update.ReceivedCharacters} 字符，尚未完成。",
+                            "retrying_sources" or "retrying_sources_streaming" => "模型漏填了原文出处，正在同一批材料内重做一次。",
+                            "repairing_quote" => "正在重新核对引文是否与原文一致。",
                             "streaming" => $"正在生成：本段 {update.BatchIndex}/{update.BatchCount}，已接收 {update.ReceivedCharacters} 字符；完成后核对引用。",
                             _ => $"正在全量阅读：已处理 {update.ProcessedMessages} / {update.TotalMessages} 条，第 {update.BatchIndex} / {update.BatchCount} 段。"
                         };
@@ -272,22 +506,29 @@ public sealed partial class MainWindowViewModel
                         {
                             "loading" => "准备材料",
                             "connecting" => "连接模型",
-                            "waiting_model" => $"等待模型响应 · {update.BatchIndex}/{update.BatchCount} 段",
+                            "waiting_model" => $"等待模型响应 · 提取 {update.BatchIndex}/{update.BatchCount} 段",
+                            "waiting_review" => $"复核原文与初稿 · {update.BatchIndex}/{update.BatchCount} 段",
+                            "review_streaming" => $"正在复核 · 已接收 {update.ReceivedCharacters} 字符",
+                            "retrying_sources" or "retrying_sources_streaming" => $"补齐原文出处 · {update.BatchIndex}/{update.BatchCount} 段",
+                            "repairing_quote" => $"核对逐字引文 · {update.BatchIndex}/{update.BatchCount} 段",
                             "streaming" => $"正在生成 · 已接收 {update.ReceivedCharacters} 字符",
-                            "reducing" => "合并结果",
-                            "complete" => "整理回答",
+                            "reducing" => "整理主题",
+                            "complete" => "整理最终回答",
                             _ => $"准备第 {update.BatchIndex}/{update.BatchCount} 段"
                         });
-                        if (update.Stage == "waiting_model") AiStreamingText = string.Empty;
+                        if (update.Stage is "waiting_model" or "waiting_review" or "review_streaming" or
+                            "retrying_sources" or "retrying_sources_streaming" or "repairing_quote" or "reducing") AiStreamingText = string.Empty;
                         else if (update.Stage == "streaming")
                             AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
                     }
                 });
-                var conversation = harnessConversation ?? GetConversationContext(_liveSession.ScopeManager.GetActive(generation).Scope);
-                var prepared = await fullReadService.PrepareAsync(generation, model, question, token, conversation,
-                    questionBudgetSettings, reasoningEffort, attachmentEvidence);
+                var conversation = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
+                    selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles);
+                var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
+                    questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget);
+                prepared.EvidenceReview = evidenceReview;
                 token.ThrowIfCancellationRequested();
-                _liveSession.ScopeManager.GetActive(generation);
+                _chatScopeManager!.GetActive(generation);
                 if (IsAiBudgetConfigured) ReportAiBudgetPreview(prepared.Preview);
                 FullReadAiResult full;
                 try { full = await fullReadService.ExecutePreparedAsync(prepared, progress, token); }
@@ -297,30 +538,64 @@ public sealed partial class MainWindowViewModel
                     lock (progressGate) acceptingProgress = false;
                 }
                 token.ThrowIfCancellationRequested();
-                _liveSession.ScopeManager.GetActive(generation);
-                AiAnswer = full.Completion.Answer;
-                AiEvidenceNotice = full.Notice;
-                AppendHarnessPersistenceNotice(harnessQuestion);
-                AppendHarnessImageNotices(imageAssets);
-                if (QuestionUsedArchivedOnly) AiEvidenceNotice += "\n本题按已有归档回答；部分历史未核对，不能代表截至此刻的完整情况。";
-                AiCitations = full.Citations;
+                _chatScopeManager!.GetActive(generation);
                 _answerTokenUsage = full.TokenUsage;
                 _answerModelRequests = full.RequestCount;
                 _answerUsageRequests = full.UsageReportedRequests;
+                CaptureRoutingUsage(routingBudget);
+                var (answer, sourceEvidence) = scopedMedia is null
+                    ? (full.Completion.Answer, full.SourceEvidence)
+                    : scopedMedia.RestoreSourceIds(full.Completion.Answer, full.SourceEvidence);
+                if (useDirectCodex && full.RequestCount > 0)
+                {
+                    await RevealBufferedCodexAnswerAsync(answer, generation, token);
+                    AiStreamingText = string.Empty;
+                }
+                AiAnswer = answer;
+                AiEvidenceNotice = full.RequestCount == 0 && autoRoute
+                    ? "模型已选择回答路径，本机核对后没有发送原文。"
+                    : full.Notice;
+                AppendHarnessPersistenceNotice(harnessQuestion);
+                AppendHarnessImageNotices(imageAssets);
+                if (scopedMedia is not null)
+                {
+                    var directIdSet = directImageClient?.ReadVisualSourceIds ?? System.Collections.Frozen.FrozenSet<string>.Empty;
+                    var mediaNotice = string.Join("\n", new[] { scopedMedia.ImageNotice(directIdSet), scopedMedia.FileNotice }
+                        .Where(notice => !string.IsNullOrWhiteSpace(notice)));
+                    if (mediaNotice.Length > 0) AiEvidenceNotice += "\n" + mediaNotice;
+                }
+                if (useDirectCodex && selectedPdfs.Length > 0)
+                    AiEvidenceNotice += "\n附加 PDF 提供可提取的文字，图片和排版仅以已发送的页面画面为准。";
+                if (QuestionUsedArchivedOnly) AiEvidenceNotice += "\n本题按已有归档回答；部分历史未核对，不能代表截至此刻的完整情况。";
+                AiCitations = full.Citations;
                 CaptureHarnessUsage(harnessQuestion);
-                AiRuntimeStatus = full.RequestCount == 0 ? "未调用模型，不消耗模型额度。" :
+                AiRuntimeStatus = full.RequestCount == 0 ? _answerModelRequests == 0 ? "未调用模型，不消耗模型额度。" :
+                    "模型已选择路径；本机没有可总结的原文，未发起正文请求。" :
                     attachmentEvidence.Count > 0
                         ? $"已完成 {full.ProcessedMessages} / {full.TotalMessages} {unitLabel}的全文处理；共 {_answerModelRequests} 次模型请求。请核对引用及未解析内容提示。"
                         : $"已完成所选归档 {full.ProcessedMessages} / {full.TotalMessages} 条的全量处理；共 {_answerModelRequests} 次模型请求。请核对引用，QQ 历史仍可能缺失。";
-                AddChatTurn(question, full.RequestCount == 0 ? "本地范围检查" : $"{model} · {effort} · 全量", generation, token, full.SourceEvidence);
+                var attachedTextUnits = capturedAttachments.Where(item =>
+                    !AttachmentWorkspace.IsImageFormat(item.Format) && !item.IsStatusOnly).Sum(item => item.UnitCount);
+                AddChatTurn(question, full.RequestCount == 0 ? "本地范围检查" : $"{model} · {effort} · 全量",
+                    generation, token, sourceEvidence, mediaScope,
+                    full.RequestCount > 0 ? CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope, attachedTextUnits,
+                        directImageClient?.ReadVisualSourceIds, scopedMedia) : null);
                 return;
             }
             AiRuntimeStatus = "正在本地筛选当前范围的证据…";
-            var evidence = await Task.Run(() => _localAiEvidence.Build(generation, question, token), token);
+            var evidence = targetedEvidence!;
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             AiEvidenceNotice = evidence.Notice;
             if (QuestionUsedArchivedOnly) AiEvidenceNotice += "\n本题按已有归档回答；部分历史未核对。";
+            if (evidence.ExceedsBudget)
+            {
+                AiAnswer = "所选范围内与问题相关的原文较多，超过单次请求容量；当前服务没有逐段阅读通道，没有只发送其中一部分。" +
+                    "请缩小时间范围、减少会话或把问题写得更具体后重试。";
+                AiRuntimeStatus = "未调用模型，不消耗订阅额度。";
+                AddChatTurn(question, "本地检索", generation, token);
+                return;
+            }
             if (evidence.HasNoMatches)
             {
                 AiAnswer = evidence.ScopedMessagesScanned == 0
@@ -331,28 +606,39 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             _ = evidence.GetSourceContextForSend();
-            var request = new AiRequest(model, question + "\n检索限制：" + evidence.Notice,
+            var request = new AiRequest(model, question + "\n只回答当前问题。以下是定向检索片段，不能据此断定群史完整。若证据不足，请指出缺少什么。\n检索限制：" + evidence.Notice,
                 evidence.Entries.Select(entry => new AiEvidence(entry.MessageId, entry.OriginalText, entry.Citation)).ToArray())
-            { ConversationTurns = harnessConversation ?? GetConversationContext(_liveSession.ScopeManager.GetActive(generation).Scope), ReasoningEffort = reasoningEffort };
+            {
+                ConversationTurns = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
+                    selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles),
+                ReasoningEffort = reasoningEffort, WorkspaceMemory = workspaceMemory,
+                DynamicContextMemory = dynamicContextMemory
+            };
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             if (ensureRuntime is not null) await ensureRuntime(token);
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             AiRuntimeStatus = $"正在请求{recipient}回答；仅发送当前检索片段。";
-            SetAiStage("等待模型响应");
-            var response = await client.CompleteAsync(request, token);
+            SetAiStage("正在回答 · 定向查找");
+            AiLoadingDetail = $"已找到 {evidence.Entries.Count} 条参考片段 · 仅核对当前问题";
+            var response = await CompleteChatRouteRequestAsync(client, request, routingBudget, generation, token);
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             if (response.Status != AiCompletionStatus.Completed)
                 throw new LocalAiException("incomplete", "本次回答未完整生成或被模型拒绝；未保存为完成回答，可恢复问题后重试。");
+            // Removing out-of-range citation markers can leave nothing; never save that as a completed answer.
+            if (string.IsNullOrWhiteSpace(response.Answer))
+                throw new LocalAiException("citations_only", "本次回答只有不属于本次材料的引用编号，没有可用正文；未保存为完成回答，可恢复问题后重试。");
             AiAnswer = response.Answer;
             _answerTokenUsage = response.Usage;
             _answerModelRequests = 1;
             _answerUsageRequests = response.Usage is null ? 0 : 1;
+            CaptureRoutingUsage(routingBudget);
             CaptureHarnessUsage(harnessQuestion);
             AppendHarnessPersistenceNotice(harnessQuestion);
             AppendHarnessImageNotices(imageAssets);
+            AiEvidenceNotice += FullReadAiService.DroppedCitationNotice(response.DroppedCitations);
             AiCitations = string.Join("\n", evidence.Entries.Select(entry => entry.Citation));
             AiRuntimeStatus = response.Status switch
             {
@@ -361,7 +647,8 @@ public sealed partial class MainWindowViewModel
                 _ => "模型未能完成回答，请根据原文核对或调整问题。"
             };
             if (response.Status != AiCompletionStatus.Completed) SetWorkspaceNotice(AiRuntimeStatus);
-            AddChatTurn(question, $"{model} · {effort}", generation, token, request.Evidence);
+            AddChatTurn(question, $"{model} · {effort} · 定向查找", generation, token, request.Evidence, mediaScope,
+                CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope));
         }
         catch (OperationCanceledException exception) { var budgetFailure = (IAiQuestionBudgetFailure?)CaptureHarnessBudgetFailure(harnessQuestion) ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);
@@ -375,22 +662,30 @@ public sealed partial class MainWindowViewModel
             var budgetFailure = (IAiQuestionBudgetFailure?)harnessFailure ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);
             PreserveAiDraft(question);
-            AiRuntimeStatus = harnessFailure?.Message ?? (exception is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException ? exception.Message : "本次 AI 请求未完成，未把失败当作成功。请检查订阅登录与模型状态。");
-            if (_fullReadAiService is not null && !token.IsCancellationRequested)
-                AiEvidenceNotice = "本次全量处理未完成；不展示部分结果冒充完整总结。" +
-                    (budgetFailure is not null ? "\n" + budgetFailure.BudgetStatus.Summary : string.Empty);
-            SetWorkspaceNotice(AiRuntimeStatus + (AiEvidenceNotice.Length == 0 ? string.Empty : "\n" + AiEvidenceNotice));
-            DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Failed,
-                exception is LocalAiException { Code: "unauthorized" } ? DiagnosticFailure.Authentication : DiagnosticFailure.Unexpected);
+            AiRuntimeStatus = harnessFailure?.Message ?? (exception switch
+            {
+                AttachmentReadException => AttachmentFailureMessage(exception) + " 本次问题未发送，草稿可恢复。",
+                LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException => exception.Message,
+                _ => "本次 AI 请求未完成，未把失败当作成功。请在「模型」设置里检测连接。"
+            });
+            // Persist the same error shown in the popup, with usage reported only once.
+            if (budgetFailure is not null && !AiRuntimeStatus.Contains(budgetFailure.BudgetStatus.Summary, StringComparison.Ordinal))
+                AiRuntimeStatus += "\n" + budgetFailure.BudgetStatus.Summary;
+            AiEvidenceNotice = AiRuntimeStatus;
+            SetWorkspaceNotice(AiRuntimeStatus);
+            DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(exception));
         }
         finally
         {
+            CaptureRoutingUsage(routingBudget);
             CaptureHarnessUsage(harnessQuestion);
             if (harnessQuestion is not null)
             {
                 try { await harnessQuestion.DisposeAsync(); }
                 catch { SetWorkspaceNotice("本次模型任务的结束清理未能确认；回答和本机历史保留，请重试连接模型。"); }
             }
+            scopedMedia?.Dispose();
+            codexMaterials?.Dispose();
             foreach (var image in imageAssets) image.Dispose();
             await MarkPendingChatTurnInterruptedAsync();
             await ChatHistorySaveTask;
@@ -402,6 +697,47 @@ public sealed partial class MainWindowViewModel
                     milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
             FinishAiOperation();
         }
+    }
+
+    private static string? ReadWorkspaceMemory(Func<string?> readMemory)
+    {
+        try { return WorkspaceMemoryPrompt.Capture(readMemory(), _ => MemoryReadFailure()); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or System.Security.SecurityException)
+        { throw MemoryReadFailure(); }
+    }
+
+    private static LocalAiException MemoryReadFailure() => new("workspace_memory_unreadable",
+        "记忆文档暂时无法读取。请在设置中检查文件内容和权限后重试，本题未发送给模型。");
+
+    private async Task RevealBufferedCodexAnswerAsync(string answer, Guid generation, CancellationToken token)
+    {
+        if (!System.Windows.SystemParameters.ClientAreaAnimation) return;
+        // Some CLI versions only send a completed message. Unfold the already validated text
+        // through the same Markdown preview without making another model request.
+        var count = Math.Min(answer.Length, Presentation.StreamingPreviewText.MaximumCharacters);
+        if (count > 0 && char.IsHighSurrogate(answer[count - 1])) count--;
+        var preview = Presentation.StreamingPreviewText.Format(answer[..count]);
+        var elements = StringInfo.ParseCombiningCharacters(preview);
+        var shown = preview.StartsWith(AiStreamingText, StringComparison.Ordinal) ? AiStreamingText.Length : 0;
+        var first = Array.BinarySearch(elements, shown);
+        if (first < 0) first = ~first;
+        var remaining = elements.Length - first;
+        if (remaining < 2 || shown > 0 && remaining < 12) return;
+
+        AiRuntimeStatus = "模型已返回，正在显示回答。";
+        SetAiStage("显示回答");
+        var steps = Math.Min(remaining, Math.Clamp(remaining / 45, 3, 12));
+        for (var step = 1; step <= steps; step++)
+        {
+            token.ThrowIfCancellationRequested();
+            _chatScopeManager!.GetActive(generation);
+            var next = first + remaining * step / steps;
+            var end = next == elements.Length ? preview.Length : elements[next];
+            AiStreamingText = Presentation.StreamingPreviewText.Format(preview[..end]);
+            await Task.Delay(52, token);
+        }
+        _chatScopeManager!.GetActive(generation);
     }
 
     private void PreserveAiDraft(string question)

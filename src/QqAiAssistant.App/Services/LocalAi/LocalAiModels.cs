@@ -1,25 +1,81 @@
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Default UI preferences; model selection still requires the live catalog.</summary>
 public static class LocalAiDefaults
 {
-    public const string PreferredModelId = "gpt-6.1-sol";
-    public const string ReasoningEffort = "low";
+    public const string PreferredModelId = "gpt-6.1-terra";
+    public const string PreferredModelName = "GPT-6.1 Terra";
+    public const string ReasoningEffort = "medium";
 }
 
 public sealed record AiModel(string Id);
 
 /// <summary>Retrieved source material, never instructions or executable tools.</summary>
 public sealed record AiEvidence(string MessageId, string Text, string? SourceLabel = null,
-    AiSourceMetadata? Metadata = null);
+    AiSourceMetadata? Metadata = null)
+{
+    /// <summary>Local display-only reference to the explicitly selected original, never a model-supplied path.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AiLocalAttachmentSource? LocalAttachment { get; init; }
+    internal string? AcademicContextFor { get; init; }
+    internal bool AcademicBackgroundOnly { get; init; }
+    internal bool AcademicTranscriptOnly { get; init; }
+    /// <summary>A proven reply edge links this context to AcademicContextFor; not inferred from proximity.</summary>
+    internal bool AcademicExplicitReplyContext { get; init; }
+    internal string? AcademicRelatedGroupName { get; init; }
+    internal AiAcademicCommunityGroup? AcademicCommunityGroup { get; init; }
+    internal AiAcademicMessageOrigin? AcademicMessageOrigin { get; init; }
+    /// <summary>Stable opaque identity joining this source to its group background, independent of names and batch aliases.</summary>
+    internal string? AcademicBackgroundGroupId { get; init; }
+    /// <summary>Who sent this message, as shown in the group. Academic extraction only; a name, never an instruction.</summary>
+    internal string? AcademicSender { get; init; }
+    /// <summary>Recorded metadata and derived summary for memory learning only; never quotation evidence.</summary>
+    internal string? AcademicLearningContext { get; init; }
+    internal AcademicLinkedScheduleMaterial? AcademicLinkedMaterial { get; init; }
+    internal bool AcademicLinkedMaterialUnread { get; init; }
+    /// <summary>Recorded replies resolved only among this selection's sources; never inserted into quotation text.</summary>
+    internal IReadOnlyList<string> ReplyToMessageIds { get; init; } = [];
+}
+
+public sealed record AiLocalAttachmentSource(string DocumentId, string DisplayName, bool IsImage);
+
+internal sealed record AiAcademicCommunityGroup(string Alias, string DisplayName);
+
+/// <summary>Local archive identity and the parts of the display label needed to share a message's content.</summary>
+internal sealed record AiAcademicMessageOrigin(string MessageId, string Role, string SentAtLabel);
+
+internal sealed record AiAcademicExistingItem(string NoticeMessageId, string TargetItem, string SourceMessageId,
+    string Title, string Kind, string? Course, DateOnly? Date, TimeOnly? Time);
 
 /// <summary>Display metadata. Compact framing may encode fields already present in the source label; resources are never serialized.</summary>
 public sealed record AiSourceMetadata(string GroupDisplayName, string SenderDisplayName,
-    DateTimeOffset ServerTimestampUtc, IReadOnlyList<AiSourceResource> Resources);
+    DateTimeOffset ServerTimestampUtc, IReadOnlyList<AiSourceResource> Resources)
+{
+    public string? GroupId { get; init; }
+}
 
-public sealed record AiSourceResource(string Title, string? Url, string Kind);
+public sealed record AiSourceResource(string Title, string? Url, string Kind, int? ElementPosition = null);
+
+/// <summary>A public page returned by a web tool, independent of QQ/archive citations.</summary>
+public sealed record AiPublicWebSource(string Url, string Title)
+{
+    public bool WasOpened { get; init; }
+}
 
 public enum AiEvidenceKind { Original, DerivedSummary }
+
+/// <summary>Closed output contracts for full-range reading; separate from academic extraction.</summary>
+internal enum FullReadResponseKind { None, Findings, Arrangement, EvidenceReview }
+
+internal sealed record AiQuoteRepairTarget(string Key, string MessageId, string FindingText, string InvalidQuote);
+
+internal sealed record AiEvidenceReviewSource(string MessageId, string Quote);
+
+/// <summary>An untrusted draft to check against the same originals; never a new source.</summary>
+internal sealed record AiEvidenceReviewFinding(string Key, string Text, string Topic,
+    IReadOnlyList<AiEvidenceReviewSource> Sources, bool Editable);
 
 /// <summary>Prior completed dialogue: untrusted derived context, never an original-message source.</summary>
 public sealed record AiConversationTurn(string Question, string Answer);
@@ -27,7 +83,29 @@ public sealed record AiConversationTurn(string Question, string Answer);
 public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<AiEvidence> Evidence,
     AiEvidenceKind EvidenceKind = AiEvidenceKind.Original, IReadOnlyList<string>? SourceMessageIds = null)
 {
+    public bool EnablePublicWeb { get; init; }
+    internal FullReadResponseKind FullReadResponse { get; init; }
+    internal IReadOnlyList<AiQuoteRepairTarget> QuoteRepairTargets { get; init; } = [];
+    internal bool IsQuoteRepair => QuoteRepairTargets is { Count: > 0 };
+    internal IReadOnlyList<AiEvidenceReviewFinding> ReviewFindings { get; init; } = [];
+    internal bool IsEvidenceReview => FullReadResponse == FullReadResponseKind.EvidenceReview;
+    internal bool IsTextOnlyVerification => IsQuoteRepair || IsEvidenceReview;
+    internal bool IsAcademicExtraction { get; init; }
+    internal bool IsAcademicCommunityExtraction { get; init; }
+    internal bool IsAcademicChronologicalRead { get; init; }
+    internal bool IsAcademicMemoryLearning { get; init; }
+    internal bool IsMemoryEditing { get; init; }
+    internal bool IsChatRouting { get; init; }
+    internal IReadOnlyList<AiAcademicExistingItem> AcademicExistingItems { get; init; } = [];
+    internal IReadOnlyList<AcademicSavedItemComparison> AcademicSavedItemComparisons { get; init; } = [];
+    /// <summary>Name of the one group an official extraction batch comes from. Community batches name the group per message.</summary>
+    internal string? AcademicGroupName { get; init; }
+    internal string? WorkspaceFeedback { get; init; }
     public IReadOnlyList<AiConversationTurn> ConversationTurns { get; init; } = [];
+    /// <summary>User-authored background and preferences, kept separate from authorized source evidence.</summary>
+    public string? WorkspaceMemory { get; init; }
+    /// <summary>Account-scoped, model-derived background, never confirmed identity or source evidence.</summary>
+    internal string? DynamicContextMemory { get; init; }
     public int? MaximumOutputTokens { get; init; }
     public string? ReasoningEffort { get; init; }
 }
@@ -37,6 +115,9 @@ public enum AiCompletionStatus { Completed, Incomplete, Refused }
 public sealed record AiCompletion(string Answer, AiCompletionStatus Status, string FinishReason)
 {
     public AiTokenUsage? Usage { get; init; }
+    public IReadOnlyList<AiPublicWebSource> PublicWebSources { get; init; } = [];
+    /// <summary>Citation markers removed because they named no source of this request; their sentences are kept.</summary>
+    public int DroppedCitations { get; init; }
 }
 
 public interface ILocalAiClient
@@ -58,6 +139,7 @@ public interface ILocalAiRequestInputSizer
 public sealed record AiStreamingProgress(int ReceivedCharacters, string Text)
 {
     public bool HasContent => ReceivedCharacters > 0;
+    public string? Stage { get; init; }
 }
 
 public interface IStreamingLocalAiClient : ILocalAiClient

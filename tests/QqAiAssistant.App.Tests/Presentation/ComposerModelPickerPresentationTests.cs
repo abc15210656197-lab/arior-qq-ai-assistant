@@ -87,7 +87,8 @@ public sealed class ComposerModelPickerPresentationTests
         Assert.Equal(.25, slider.TickFrequency);
         Assert.Equal(vm.AiReasoningOptions.Count, Named<ItemsControl>(root, "ComposerReasoningLabels").Items.Count);
         Assert.InRange(root.ActualWidth, 331.9, 332.1);
-        Assert.InRange(root.ActualHeight, 120, 360);
+        Assert.InRange(root.ActualHeight, 299.9, 300.1);
+        var overviewSize = root.RenderSize;
         RenderWhenRequested(root, "model-picker-overview.png");
 
         vm.OpenComposerModelListCommand.Execute(null);
@@ -97,6 +98,7 @@ public sealed class ComposerModelPickerPresentationTests
         Assert.Equal(2, Named<ItemsControl>(root, "ComposerProviderChoices").Items.Count);
         var choices = Named<ItemsControl>(root, "ComposerModelChoices");
         Assert.Equal(3, choices.Items.Count);
+        Assert.Equal(overviewSize, root.RenderSize);
         for (var index = 0; index < choices.Items.Count; index++)
         {
             var item = Assert.IsAssignableFrom<FrameworkElement>(choices.ItemContainerGenerator.ContainerFromIndex(index));
@@ -111,6 +113,51 @@ public sealed class ComposerModelPickerPresentationTests
         Assert.Equal(Visibility.Collapsed, list.Visibility);
         Assert.Equal("gpt-6-astra", vm.SelectedAiModel);
     });
+
+    [Fact]
+    public void CatalogKeepsThePopupSizeAndScrollsOverflow() => InSta(() =>
+    {
+        using var fixture = CreatePopup();
+        var (root, vm) = fixture;
+        Layout(root);
+        var initialSize = root.RenderSize;
+
+        vm.OpenComposerModelListCommand.Execute(null);
+        vm.AiModels.Clear();
+        var status = Named<TextBlock>(root, "ComposerModelCatalogStatus");
+        status.SetCurrentValue(TextBlock.TextProperty, string.Concat(Enumerable.Repeat("正在检查 Codex 订阅和模型目录。", 30)));
+        Layout(root);
+        Assert.Equal(initialSize, root.RenderSize);
+        var scroll = Named<ScrollViewer>(root, "ComposerModelCatalogScroll");
+        Assert.True(scroll.ExtentHeight > scroll.ViewportHeight);
+
+        for (var i = 0; i < 24; i++) vm.AiModels.Add($"synthetic-model-{i}");
+        Layout(root);
+        Assert.Equal(initialSize, root.RenderSize);
+        Assert.True(scroll.ExtentHeight > scroll.ViewportHeight);
+
+        vm.ShowComposerModelOverviewCommand.Execute(null);
+        Layout(root);
+        Assert.Equal(initialSize, root.RenderSize);
+    });
+
+    [Fact]
+    public void PopupUsesTheFixedComposerSlotAndOffersBothScreenEdgePlacements()
+    {
+        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var popup = document.Descendants(Ui + "Popup").Single(element =>
+            (string?)element.Attribute(Xaml + "Name") == "ComposerModelPopup");
+        Assert.Equal("{Binding ElementName=ComposerActionSlot}", (string?)popup.Attribute("PlacementTarget"));
+        Assert.Equal("None", (string?)popup.Attribute("PopupAnimation"));
+
+        var positions = MainWindow.ComposerModelPlacements(new Size(332, 344), new Size(32, 32), new Point());
+        Assert.Equal(new Point(-339, -352), positions[0].Point);
+        Assert.Equal(new Point(-339, 40), positions[1].Point);
+        var shorter = MainWindow.ComposerModelPlacements(new Size(332, 180), new Size(32, 32), new Point());
+        Assert.Equal(positions[0].Point.X, shorter[0].Point.X);
+        Assert.Equal(positions[0].Point.Y + 344, shorter[0].Point.Y + 180);
+        Assert.Equal(positions[1].Point, shorter[1].Point);
+    }
 
     [Fact]
     public void ChangingTheLiveSliderOptionCountDoesNotSilentlySelectTheNewModelsMaximumEffort() => InSta(() =>
@@ -143,6 +190,7 @@ public sealed class ComposerModelPickerPresentationTests
         var editor = document.Descendants().Single(element => (string?)element.Attribute(Xaml + "Name") == "QuestionComposerEditor");
         var popup = editor.Descendants(Ui + "Popup").Single(element => (string?)element.Attribute(Xaml + "Name") == "ComposerModelPopup");
         var markup = new XElement(popup.Element(Ui + "Border")!);
+        foreach (var handler in markup.Descendants().Attributes("IsVisibleChanged").ToArray()) handler.Remove();
         markup.SetAttributeValue(XNamespace.Xmlns + "x", Xaml.NamespaceName);
         var app = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "App.styles.xaml"));
         // Resources belong to a containing element so StaticResource attributes

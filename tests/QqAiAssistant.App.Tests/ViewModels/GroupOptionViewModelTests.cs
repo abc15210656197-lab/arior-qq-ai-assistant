@@ -100,6 +100,27 @@ public sealed class GroupOptionViewModelTests
     }
 
     [Fact]
+    public void SidebarShowsUnsummarizedForGroupsAndNoSummaryCountWhereNothingSummarizes()
+    {
+        var groupDescriptor = new ConversationDescriptor(new("55555", ConversationKind.Group, "20001"), "课程群");
+        var group = new GroupOptionViewModel(new DesktopGroup(groupDescriptor.Identity.ScopeKey, groupDescriptor.DisplayName,
+            groupDescriptor, UnreadMessages: 9, ArchivedMessages: 50) { UnsummarizedMessages = 4 });
+        Assert.Equal("群聊 · 未总结 4 · 已存 50", group.ConversationDetail);
+        Assert.DoesNotContain("未读", group.ConversationDetail);
+
+        var changed = new List<string?>();
+        group.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+        group.IsBulkSelectionIgnored = true;
+        Assert.Equal("群聊 · 已隐藏，不总结 · 已存 50", group.ConversationDetail);
+        Assert.Contains(nameof(GroupOptionViewModel.ConversationDetail), changed);
+
+        var friendDescriptor = new ConversationDescriptor(new("55555", ConversationKind.Private, "10002"), "同学");
+        var friend = new GroupOptionViewModel(new DesktopGroup(friendDescriptor.Identity.ScopeKey, friendDescriptor.DisplayName,
+            friendDescriptor, ArchivedMessages: 12) { UnsummarizedMessages = 12 });
+        Assert.Equal("好友 / 私聊 · 已存 12", friend.ConversationDetail);
+    }
+
+    [Fact]
     public void RemarkAndCurrentStateUpdateNotifyTheirActualDependenciesAndKeepSelection()
     {
         var identity = new ConversationRef("55555", ConversationKind.Private, "10002");

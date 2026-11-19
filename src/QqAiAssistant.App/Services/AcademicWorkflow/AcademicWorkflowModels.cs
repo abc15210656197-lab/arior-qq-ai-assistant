@@ -1,0 +1,307 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+public enum AcademicItemKind { Task, Event }
+
+public enum AcademicDateRole { Unspecified, Start, Deadline, ExamStartCutoff, PublishedDeadlinePending }
+
+internal static class AcademicClockTime
+{
+    internal const string EndOfDayText = "24:00";
+    // A minute-precision deadline at the end of its stated date. TimeOnly has no 24:00.
+    internal static readonly TimeOnly EndOfDay = TimeOnly.MaxValue;
+
+    internal static string? Format(TimeOnly? time) => time == EndOfDay
+        ? EndOfDayText
+        : time?.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+}
+
+public enum AcademicChange { Create, Update, Cancel }
+
+public enum AcademicItemStatus { Preview, Active, Review, Dismissed, Cancelled }
+public enum AcademicItemDisposition { Pending, Unrelated, Read, Held }
+public enum AcademicParticipationDecision { Participating, Declined }
+
+public enum AcademicRelevanceKind { Relevant, Unrelated, Uncertain }
+
+public enum AcademicReviewReasonOrigin { Model, Rule }
+
+public sealed record AcademicMemoryRelevance(AcademicRelevanceKind Kind, string AudienceQuote, string MemoryQuote,
+    string Reason, string MemoryFingerprint);
+
+public sealed record AcademicLearnedRelevance(string RuleId, string GroupId, string MessageId, string Quote, string Reason);
+
+public sealed record AcademicSource(string MessageId, string GroupId, string GroupName, DateTimeOffset SentAtUtc,
+    string? PublisherKey = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool IsCommunity = false);
+
+/// <summary>Transient text from the authorized source, never stored in the work queue.</summary>
+public sealed record AcademicNotice(AcademicSource Source, string Text, string? SenderName = null,
+    IReadOnlyList<AcademicNotice>? Context = null, bool IsExplicitReplyContext = false, bool IsBackgroundOnlyContext = false,
+    IReadOnlyList<AcademicItem>? ExistingItems = null, bool IsHistoricalReferenceContext = false,
+    IReadOnlyList<AcademicNotice>? RelatedContext = null, bool IsExpandedContext = false)
+{
+    internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
+    internal IReadOnlyList<string> LinkedUrls { get; init; } = [];
+    internal bool IsMaterialOnlyMessage { get; init; }
+    internal AcademicLinkedScheduleMaterial? LinkedMaterial { get; init; }
+    internal string? LinkedMaterialAnchorId { get; init; }
+    internal bool LinkedMaterialUnread { get; init; }
+    internal IReadOnlyList<AcademicSavedItemComparison> SavedItemsForComparison { get; init; } = [];
+}
+
+internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKind Kind, string? Course, string? Audience,
+    AcademicDateRole? DateRole, DateOnly? Date, TimeOnly? Time, TimeOnly? EndTime, string? Location, string? TimeWording,
+    string? ActivityTitle, AcademicSavedSessionComparison? Session, bool IsOfficial, bool IsCompleted);
+
+internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location);
+
+public sealed record AcademicLinkedScheduleMaterial(string Url, string Title, bool IsImage);
+
+public sealed record AcademicScheduleEvidence(AcademicSource Source, string Quote)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicLinkedScheduleMaterial? LinkedMaterial { get; init; }
+}
+
+public sealed record AcademicCandidate(string Title, AcademicItemKind Kind, string Evidence, string? Course = null,
+    DateOnly? Date = null, TimeOnly? Time = null, string? Location = null, bool NeedsReview = false,
+    AcademicChange Change = AcademicChange.Create, string? Details = null, TimeOnly? EndTime = null, string? Audience = null,
+    AcademicScheduleEvidence? ScheduleEvidence = null, string? DisplayTitle = null,
+    AcademicDateRole? DateRole = null, ImmutableArray<DateOnly>? DateOptions = null)
+{
+    internal const int MaximumReviewReasonLength = 160;
+    internal const string CommunityReviewReason = "此事项来自其他群聊，目前只有非官方来源，请核对后采用。";
+    internal const string UnresolvedScheduleChangeReviewReason = "原文涉及旧安排、改期或取消，无法直接作为新增事项。";
+    internal const string UngroundedTimeReviewReason = "原文不足以核实模型给出的时刻，或无法把原文中的时刻对应到该事项。";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool HasUnresolvedScheduleChange => Change == AcademicChange.Create && NeedsReview &&
+        ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule && ReviewReason == UnresolvedScheduleChangeReviewReason;
+
+    internal bool HasSingleDayCalendarSchedule => Date is { } date && date != default && UnrepresentableRange is null &&
+        !HasUnresolvedScheduleChange && DateOptions is null && DateRole != AcademicDateRole.PublishedDeadlinePending &&
+        !AcademicNoticeExtractor.HasProvisionalSchedule(this);
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicMemoryRelevance? MemoryRelevance { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicLearnedRelevance? LearnedRelevance { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReviewReason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicReviewReasonOrigin? ReviewReasonOrigin { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScheduleWording { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicUnrepresentableRange? UnrepresentableRange { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicRegistration? Registration { get; init; }
+    /// <summary>
+    /// The course or platform the source group is dedicated to, as the model read it from the group's
+    /// name and as it literally appears there. It names the subject when the notice itself does not;
+    /// item identity and merging still use <see cref="Course"/>, which comes from the notice text.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupCourse { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? TargetItemId { get; init; }
+
+    internal AcademicCandidate RequireReview(string reason) => this with
+    {
+        NeedsReview = true,
+        ReviewReason = reason,
+        ReviewReasonOrigin = AcademicReviewReasonOrigin.Rule
+    };
+
+    internal AcademicCandidate ClearReview() => this with
+    {
+        NeedsReview = false,
+        ReviewReason = null,
+        ReviewReasonOrigin = null
+    };
+}
+
+/// <summary>Source timing that cannot be projected as a single-day entry. A known end is used only for expiry.</summary>
+public sealed record AcademicUnrepresentableRange(DateTimeOffset? EndsAtUtc);
+
+public sealed record AcademicRegistration(string ActivityTitle, AcademicRegistrationSession? Session = null)
+{
+    internal const int MaximumSessions = 12;
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<AcademicRegistrationSession>? Sessions { get; init; }
+
+    public IReadOnlyList<AcademicRegistrationSession> GetSessions()
+    {
+        if (Sessions is { IsDefaultOrEmpty: false } sessions) return sessions;
+        return Session is { } legacy ? [legacy] : [];
+    }
+}
+
+public sealed record AcademicRegistrationSession(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location,
+    string? ScheduleWording, AcademicScheduleEvidence Evidence)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+
+    internal string TitleIdentity(string fallback) => string.Concat((Title ?? fallback).Normalize(NormalizationForm.FormKC)
+        .Where(char.IsLetterOrDigit)).ToUpperInvariant();
+
+    // A legacy single entry can be named by later rechecks of the same notice.
+    internal bool MatchesLegacyOccurrence(AcademicRegistrationSession known) => Date == known.Date &&
+        (Time is null || known.Time is null || Time == known.Time) &&
+        (Location is null || known.Location is null || Location.Contains(known.Location, StringComparison.Ordinal) ||
+            known.Location.Contains(Location, StringComparison.Ordinal));
+}
+
+public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? Source, DateTimeOffset ChangedAtUtc);
+
+public sealed record AcademicCourseOccurrence(string Course, DateOnly Date, TimeOnly StartTime, TimeOnly EndTime,
+    string? Location = null, string? Teacher = null, string? CourseCode = null, string? ClassCode = null,
+    int? TeachingWeek = null, int? StartPeriod = null, int? EndPeriod = null);
+
+public sealed record AcademicTimetable(string TermId, string TermName, string SourceUrl, DateTimeOffset ImportedAtUtc,
+    IReadOnlyList<AcademicCourseOccurrence> Occurrences);
+
+public sealed record AcademicCourseOrigin(string TermId, string TermName, string SourceUrl, DateTimeOffset ImportedAtUtc,
+    AcademicCourseOccurrence Occurrence);
+
+public sealed record AcademicCalendarPlacement(DateOnly Date, TimeOnly? Time)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreserveSourceTiming { get; init; }
+}
+
+public sealed record AcademicItem(string Id, AcademicCandidate Value, AcademicItemStatus Status,
+    IReadOnlyList<AcademicSource> Sources, bool IsCompleted = false, bool IsManual = false,
+    string? TargetItemId = null, IReadOnlyList<AcademicRevision>? PreviousValues = null,
+    AcademicCourseOrigin? Timetable = null, bool IsAdopted = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MarkedUnrelated { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RemovedFromUnrelated { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicItemDisposition? Disposition { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicCalendarPlacement? CalendarPlacement { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicItemDisposition? ReadReturnDisposition { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicParticipationDecision? Participation { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? RegistrationItemId { get; init; }
+
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal AcademicStandaloneReviewLabel? StandaloneReview { get; init; }
+
+    public AcademicItemDisposition GetDisposition(bool autoUnrelated = false)
+    {
+        if (Disposition is { } chosen) return chosen;
+        if (MarkedUnrelated) return AcademicItemDisposition.Unrelated;
+        if (Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled) return AcademicItemDisposition.Read;
+        if (Timetable is not null || IsCompleted || IsManual || IsAdopted) return AcademicItemDisposition.Held;
+        return autoUnrelated ? AcademicItemDisposition.Unrelated : AcademicItemDisposition.Pending;
+    }
+
+    public AcademicItem? GetCalendarItem()
+    {
+        if (GetDisposition() != AcademicItemDisposition.Held || RemovedFromUnrelated ||
+            Status is AcademicItemStatus.Cancelled or AcademicItemStatus.Dismissed) return null;
+        if (Participation == AcademicParticipationDecision.Participating && Value.Registration is not null &&
+            CalendarPlacement is not { PreserveSourceTiming: false })
+        {
+            if (Value is not { HasSingleDayCalendarSchedule: true, Date: { } date }) return null;
+            // With listed sessions the activity is placed per session; the main item stands only for the registration
+            // deadline, so an activity time on it would place one session twice (or pick one slot for the user).
+            if (Value.DateRole != AcademicDateRole.Deadline && Value.Registration.GetSessions().Count > 0) return null;
+            return this with { Status = AcademicItemStatus.Active,
+                CalendarPlacement = new(date, Value.Time) { PreserveSourceTiming = true } };
+        }
+        if (CalendarPlacement is not { } placement)
+            return Disposition is null && Value.Date is not null ? this : null;
+        if (placement.PreserveSourceTiming && Value.Date == placement.Date && Value.Time == placement.Time)
+            return this with { Status = AcademicItemStatus.Active };
+
+        TimeOnly? placedEnd = null;
+        if (placement.Time is { } time && Value.Time is { } originalStart && Value.EndTime is { } originalEnd)
+        {
+            var end = time.Add(originalEnd - originalStart, out var wrappedDays);
+            if (wrappedDays == 0 && end > time) placedEnd = end;
+        }
+        return this with
+        {
+            Status = AcademicItemStatus.Active,
+            Value = Value with
+            {
+                Date = placement.Date,
+                Time = placement.Time,
+                EndTime = placedEnd,
+                DateOptions = null,
+                DateRole = AcademicDateRole.Start,
+                Change = AcademicChange.Create,
+                ScheduleWording = placement.Time is null ? "全天" : null,
+                UnrepresentableRange = null,
+                ScheduleEvidence = null
+            }
+        };
+    }
+
+    public IEnumerable<AcademicItem> GetCalendarItems()
+    {
+        if (GetCalendarItem() is { } primary) yield return primary;
+        if (GetDisposition() != AcademicItemDisposition.Held || RemovedFromUnrelated ||
+            Status is AcademicItemStatus.Cancelled or AcademicItemStatus.Dismissed ||
+            Participation != AcademicParticipationDecision.Participating ||
+            Value.Registration is not { } registration) yield break;
+        var sessions = registration.GetSessions();
+        var legacy = registration.Session is { } legacySession &&
+            sessions.Where(legacySession.MatchesLegacyOccurrence).Take(2).ToArray() is [var match] ? match : null;
+        foreach (var session in sessions)
+        {
+            var sessionValue = new AcademicCandidate(session.Title ?? registration.ActivityTitle, AcademicItemKind.Event, Value.Evidence,
+                Date: session.Date, Time: session.Time, EndTime: session.EndTime, Location: session.Location, Audience: Value.Audience,
+                ScheduleEvidence: session.Evidence, DateRole: AcademicDateRole.Start) { ScheduleWording = session.ScheduleWording };
+            if (!sessionValue.HasSingleDayCalendarSchedule) continue;
+            var childId = Id + "/registration-session";
+            if (!ReferenceEquals(legacy, session))
+            {
+                var key = session.TitleIdentity(registration.ActivityTitle);
+                if (sessions.Count(other => other.TitleIdentity(registration.ActivityTitle) == key) > 1)
+                    key = FormattableString.Invariant($"{key}\n{session.Date.DayNumber}\n{session.Time?.Ticks}\n{session.Location}");
+                childId += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 12));
+            }
+            yield return new(childId, sessionValue, AcademicItemStatus.Active, Sources, IsAdopted: IsAdopted)
+            {
+                Disposition = AcademicItemDisposition.Held,
+                CalendarPlacement = new(session.Date, session.Time) { PreserveSourceTiming = true },
+                RegistrationItemId = Id
+            };
+        }
+    }
+}
+// IsAdopted records an explicit acceptance made through the legacy review workflow.
+
+public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Attempts, DateTimeOffset RetryAtUtc,
+    long AuthorizationVersion);
+
+public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? EnabledAtUtc, IReadOnlyList<string> GroupIds,
+    IReadOnlyList<AcademicItem> Items, int Pending, int PreviewPending, bool PreviewConfirmed, bool PreviewSeeded,
+    DateTimeOffset? NextAttemptUtc, long AuthorizationVersion, int Failed = 0, int PreviewFailures = 0,
+    bool RequiresProviderAuthorization = false, IReadOnlyList<AcademicTimetable>? Timetables = null)
+{
+    public IReadOnlyList<string> CommunityGroupIds { get; init; } = [];
+    public DateTimeOffset? CommunityThroughUtc { get; init; }
+    public long CommunityAuthorizationVersion { get; init; }
+}

@@ -41,6 +41,21 @@ public sealed class QwenProtectedCredentialStoreTests
         Assert.Empty(Directory.GetFiles(fixture.StatePath));
     }
 
+    [Fact]
+    public void TokenPlanAndWorkspaceKeysAreStoredAndValidatedSeparately()
+    {
+        const string tokenPlanKey = "sk-sp-synthetic-token-plan-only-key";
+        using var fixture = new SyntheticStore();
+        fixture.Store.SaveApiKey(SyntheticKey);
+        fixture.TokenPlanStore.SaveApiKey(tokenPlanKey);
+
+        Assert.Throws<QwenCredentialException>(() => fixture.Store.SaveApiKey(tokenPlanKey));
+        Assert.Throws<QwenCredentialException>(() => fixture.TokenPlanStore.SaveApiKey(SyntheticKey));
+        Assert.Equal(SyntheticKey, fixture.Store.ReadApiKey());
+        Assert.Equal(tokenPlanKey, fixture.TokenPlanStore.ReadApiKey());
+        Assert.True(File.Exists(Path.Combine(fixture.StatePath, QwenProtectedCredentialStore.TokenPlanCredentialFileName)));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -137,10 +152,12 @@ public sealed class QwenProtectedCredentialStoreTests
             var runtime = new VerifiedRuntimeLayout(layout, new Capacity(availableBytes),
                 "synthetic-qwen-credential-volume", DateTimeOffset.UtcNow, availableBytes);
             Store = new QwenProtectedCredentialStore(runtime);
+            TokenPlanStore = new QwenProtectedCredentialStore(runtime, tokenPlan: true);
             StatePath = layout.State;
             KeyPath = Path.Combine(layout.State, QwenProtectedCredentialStore.CredentialFileName);
         }
         internal QwenProtectedCredentialStore Store { get; }
+        internal QwenProtectedCredentialStore TokenPlanStore { get; }
         internal string StatePath { get; }
         internal string KeyPath { get; }
         public void Dispose()

@@ -16,7 +16,8 @@ public sealed partial class LiveDesktopSession : IDesktopQqImageSession
         {
             lock (_imagePreviewLock)
                 return _imagePreviews ??= new QqImagePreviewService(_archive.ReadScopedMessage,
-                    ResolveQqImageSourceAsync, _lifetime.Token, readNative: ReadQqNativeImageAsync);
+                    ResolveQqImageSourceAsync, _lifetime.Token, readNative: ReadQqNativeImageAsync, snapshot: OriginalStore.SnapshotAsync,
+                    openRetained: TryOpenAutomaticallyRetainedQqAttachment);
         }
     }
 

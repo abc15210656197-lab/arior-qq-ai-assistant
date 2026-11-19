@@ -4,7 +4,8 @@ namespace QqAiAssistant.Platform.Windows.Storage;
 
 public enum ArchiveTimelineReceiptState { Finished, Attempted, Paused, Failed }
 public enum ArchiveTimelineReason { None, ContentConflict, SourceUnavailable, StorageDenied, InvalidData, AccessDenied, StorageIo, StateInvalid, Unknown,
-    CursorMissing, CursorRepeated, Incomplete, SourceTimeout, SourceTransport, SourceHttpRejected, SourceApiRejected, SourceUnsupported, SourceInvalidResponse }
+    CursorMissing, CursorRepeated, Incomplete, SourceTimeout, SourceTransport, SourceHttpRejected, SourceApiRejected, SourceUnsupported,
+    SourceInvalidResponse, SourceNoHistoryAnchor, SourceEmptyConversation }
 public sealed record ArchiveTimelineConversation(string ScopeKey, string DisplayName);
 public sealed record ArchiveTimelineBucket(string ScopeKey, int Index, long Messages, long Conflicts);
 public sealed record ArchiveTimelineReceipt(string ScopeKey, DateTimeOffset StartUtc, DateTimeOffset EndUtc,

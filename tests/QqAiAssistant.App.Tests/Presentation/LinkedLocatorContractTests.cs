@@ -31,7 +31,7 @@ public sealed class LinkedLocatorContractTests
     [InlineData(true, 1)]
     [InlineData(false, 2)]
     [InlineData(true, 2)]
-    public void CoarsePointerMotionIsUniformWithinEachProgressiveSection(bool end, int section) => InSta(() =>
+    public void CoarsePointerMotionFollowsTheSmoothCurveToExactTime(bool end, int section) => InSta(() =>
     {
         var now = Start.AddDays(10);
         var range = new TimeRangeViewModel(now.AddDays(-40), now.AddDays(1), now.AddDays(-15), now,
@@ -46,14 +46,13 @@ public sealed class LinkedLocatorContractTests
             1 => now.AddDays(-4),
             _ => now.AddDays(-10)
         };
-        var pointerStart = timeline.OverviewX(first.AddSeconds(30));
-        var pointerStep = timeline.OverviewX(first.AddHours(1).AddSeconds(30)) - pointerStart;
         var detailPositions = new List<double>();
 
         timeline.BeginInteraction(fine: false, end);
         for (var index = 0; index <= 12; index++)
         {
-            timeline.MoveInteraction(pointerStart + pointerStep * index);
+            // Equal hours sit at gradually changing pointer distances on the logarithmic overview.
+            timeline.MoveInteraction(timeline.OverviewX(first.AddHours(index).AddSeconds(30)));
             Layout(timeline);
             AssertTimeClose(first.AddHours(index).AddSeconds(30), timeline.ActiveLocatorTime!.Value);
             Assert.Same(frozen, timeline.DetailDomain);
@@ -77,7 +76,7 @@ public sealed class LinkedLocatorContractTests
     [InlineData(true, 1)]
     [InlineData(false, 7)]
     [InlineData(true, 7)]
-    public void CrossingProgressiveBoundariesKeepsExactContinuousTimeAndFrozenDetailGeometry(bool end, int boundaryDays) => InSta(() =>
+    public void CrossingTheDayAndWeekHasNoCornerAndKeepsExactTimeAndFrozenDetailGeometry(bool end, int boundaryDays) => InSta(() =>
     {
         var now = Start.AddDays(10);
         var range = new TimeRangeViewModel(now.AddDays(-40), now.AddDays(1), now.AddDays(-15), now,
@@ -109,7 +108,8 @@ public sealed class LinkedLocatorContractTests
         var before = overviewPositions[1] - overviewPositions[0];
         var after = overviewPositions[4] - overviewPositions[3];
         Assert.True(before > 0 && after > 0);
-        AssertClose(boundaryDays == 1 ? 5.6 : .30 * 23 / (.42 * 6), after / before, .00001);
+        // The former segment boundaries are ordinary points of one smooth curve now.
+        AssertClose(1, after / before, .001);
         timeline.EndInteraction();
         Layout(timeline);
         AssertRefit(timeline, range);
@@ -119,7 +119,7 @@ public sealed class LinkedLocatorContractTests
     [InlineData(900, true)]
     [InlineData(620, true)]
     [InlineData(110, false)]
-    public void OverviewLabelsRestoreProgressiveAnchorsAndKeepTheRecentDayWide(double width, bool hasDayLabel) => InSta(() =>
+    public void OverviewLabelsSitWhereTheCurvePlacesTheirTimesAndCrowdedOnesAreOmitted(double width, bool hasLabels) => InSta(() =>
     {
         var now = Start.AddDays(10);
         var range = new TimeRangeViewModel(now.AddDays(-40), now.AddDays(1), now.AddDays(-15), now,
@@ -128,34 +128,69 @@ public sealed class LinkedLocatorContractTests
         timeline.Measure(new Size(width, 132));
         timeline.Arrange(new Rect(0, 0, width, 132));
         timeline.UpdateLayout();
+        var rail = width - 2 * RangeTimeline.Gutter;
+        const double span = 30 * 1440; // the default month: fifteen days selected plus a day of margin is shorter
         var markers = timeline.OverviewMarkers;
         Assert.Equal(0, markers[0].Fraction);
         Assert.Equal(1, markers[^1].Fraction);
-        AssertClose(.42, Assert.Single(markers, item => item.Label == "一周").Fraction, 1e-10);
-        Assert.Equal(hasDayLabel, markers.Any(item => item.Label == "一天"));
-        if (hasDayLabel) AssertClose(.72, Assert.Single(markers, item => item.Label == "一天").Fraction, 1e-10);
+        Assert.Equal(hasLabels, markers.Any(item => item.Label == "一周"));
+        Assert.Equal(hasLabels, markers.Any(item => item.Label == "一天"));
+        if (hasLabels)
+        {
+            AssertClose(TimelineScale.ToFraction(7 * 1440, span), Assert.Single(markers, item => item.Label == "一周").Fraction, 1e-10);
+            AssertClose(TimelineScale.ToFraction(1440, span), Assert.Single(markers, item => item.Label == "一天").Fraction, 1e-10);
+        }
         for (var index = 1; index < markers.Count; index++)
-            Assert.True((markers[index].Fraction - markers[index - 1].Fraction) * (width - 2 * RangeTimeline.Gutter) >= 28);
-        AssertClose((width - 2 * RangeTimeline.Gutter) * .28,
-            timeline.OverviewX(now) - timeline.OverviewX(now.AddDays(-1)), 1e-7);
-        AssertClose((width - 2 * RangeTimeline.Gutter) * .30,
-            timeline.OverviewX(now.AddDays(-1)) - timeline.OverviewX(now.AddDays(-7)), 1e-7);
+            Assert.True((markers[index].Fraction - markers[index - 1].Fraction) * rail >= 28);
+        AssertClose(rail * (1 - TimelineScale.ToFraction(1440, span)), timeline.OverviewX(now) - timeline.OverviewX(now.AddDays(-1)), 1e-6);
+        // The recent day is wider than the six days before it would be at the same speed.
+        Assert.True(timeline.OverviewX(now) - timeline.OverviewX(now.AddDays(-1)) >
+            (timeline.OverviewX(now.AddDays(-1)) - timeline.OverviewX(now.AddDays(-7))) / 6 * 3);
     });
 
     [Fact]
-    public void AnOlderOverviewStretchesOnlyTheOldestSectionAndPreservesDayAndWeekAnchors() => InSta(() =>
+    public void OverviewOnlyKeepsTheUpperRailAndDropsTheDetailRailItsHandlesAndStatus() => InSta(() =>
+    {
+        var range = Range();
+        var timeline = new RangeTimeline { DataContext = range, IsOverviewOnly = true, SegmentsSource = new[] { Segment(Start, Start.AddDays(1)) } };
+        timeline.Measure(new Size(Width, RangeTimeline.OverviewOnlyHeight));
+        timeline.Arrange(new Rect(0, 0, Width, RangeTimeline.OverviewOnlyHeight));
+        timeline.UpdateLayout();
+        Assert.Equal(RangeTimeline.OverviewOnlyHeight, timeline.ActualHeight);
+        var handles = Descendants(timeline).OfType<Thumb>().ToArray();
+        Assert.Equal(2, handles.Count(handle => handle.Visibility == Visibility.Visible));
+        Assert.All(handles.Where(handle => handle.Visibility == Visibility.Visible),
+            handle => Assert.StartsWith("Overview", AutomationProperties.GetAutomationId(handle)));
+        Assert.Equal(Visibility.Collapsed, Assert.Single(Descendants(timeline).OfType<Canvas>()).Visibility);
+
+        // Dragging an end shows its exact time under the upper rail, with no locator line to a lower rail.
+        timeline.BeginInteraction(fine: false, end: false);
+        timeline.MoveInteraction(timeline.OverviewX(Start.AddDays(-3)));
+        timeline.UpdateLayout();
+        var label = Descendants(timeline).OfType<Border>().Single(border => border.Name == "TimelineLocatorLabel");
+        Assert.Equal(Visibility.Visible, label.Visibility);
+        Assert.Equal(Visibility.Collapsed, Descendants(timeline).OfType<Border>().Single(border => border.Name == "TimelineLocatorLine").Visibility);
+        Assert.Equal(Visibility.Collapsed, Descendants(timeline).OfType<Border>().Single(border => border.Name == "TimelineOriginDetail").Visibility);
+        Assert.InRange(label.Margin.Top, timeline.OverviewRailY, RangeTimeline.OverviewOnlyHeight);
+        timeline.EndInteraction();
+        Assert.Equal(Start.AddDays(-3), range.StartUtcInclusive);
+    });
+
+    [Fact]
+    public void AnOlderOverviewRescalesTheSameCurveAndKeepsTheRecentDayAtLeastAsWide() => InSta(() =>
     {
         var now = Start.AddDays(100);
         var range = new TimeRangeViewModel(now.AddDays(-120), now.AddDays(1), now.AddDays(-90), now,
             DisplayZone, new FixedTimeProvider(now));
         var timeline = new RangeTimeline { DataContext = range };
         Layout(timeline);
+        const double span = 91 * 1440; // ninety selected days plus a day of margin
         Assert.Equal("更早", timeline.OverviewMarkers[0].Label);
-        AssertClose(.42, Assert.Single(timeline.OverviewMarkers, marker => marker.Label == "一周").Fraction);
-        AssertClose(.72, Assert.Single(timeline.OverviewMarkers, marker => marker.Label == "一天").Fraction);
-        AssertClose(RangeTimeline.Gutter + RailWidth * .42, timeline.OverviewX(now.AddDays(-7)));
-        AssertClose(RangeTimeline.Gutter + RailWidth * .72, timeline.OverviewX(now.AddDays(-1)));
-        Assert.InRange(timeline.OverviewX(range.StartUtcInclusive), RangeTimeline.Gutter, RangeTimeline.Gutter + RailWidth * .42);
+        AssertClose(TimelineScale.ToFraction(7 * 1440, span), Assert.Single(timeline.OverviewMarkers, marker => marker.Label == "一周").Fraction);
+        AssertClose(TimelineScale.ToFraction(1440, span), Assert.Single(timeline.OverviewMarkers, marker => marker.Label == "一天").Fraction);
+        AssertClose(RangeTimeline.Gutter + RailWidth * TimelineScale.ToFraction(1440, span), timeline.OverviewX(now.AddDays(-1)));
+        Assert.True(TimelineScale.ToFraction(1440, span) > TimelineScale.ToFraction(1440, 30 * 1440));
+        Assert.InRange(timeline.OverviewX(range.StartUtcInclusive), RangeTimeline.Gutter, timeline.OverviewX(now.AddDays(-7)));
     });
 
     [Theory]
@@ -183,7 +218,8 @@ public sealed class LinkedLocatorContractTests
         timeline.BeginInteraction(fine, end);
         for (var index = 0; index < 5; index++)
         {
-            timeline.MoveInteraction(pointerStart + (pointerNext - pointerStart) * index);
+            // The lower rail is linear; the upper rail is a curve, so its pointer follows the curve.
+            timeline.MoveInteraction(fine ? pointerStart + (pointerNext - pointerStart) * index : timeline.OverviewX(first.AddSeconds(index * 5)));
             Layout(timeline);
             AssertTimeClose(first.AddSeconds(index * 5), timeline.ActiveLocatorTime!.Value);
             Assert.Same(frozen, timeline.DetailDomain);

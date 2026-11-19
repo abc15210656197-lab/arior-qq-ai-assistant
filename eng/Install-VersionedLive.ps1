@@ -13,7 +13,7 @@ $dotnetExe = Join-Path $runtimeRoot 'Toolchain\dotnet\dotnet.exe'
 $hostModelPath = Join-Path $runtimeRoot 'Toolchain\dotnet\sdk\10.0.400\Microsoft.NET.HostModel.dll'
 $appHostTemplate = Join-Path $runtimeRoot 'Toolchain\dotnet\packs\Microsoft.NETCore.App.Host.win-x64\10.0.11\runtimes\win-x64\native\apphost.exe'
 $markerName = '.qq-ai-live.json'
-$shortcutName = '南大 QQ AI 学业助手.lnk'
+$shortcutName = 'Arior.lnk'
 
 function New-VersionedReleaseName {
     param([Parameter(Mandatory)][DateTimeOffset]$Timestamp, [Parameter(Mandatory)][Guid]$Id)
@@ -445,7 +445,7 @@ Invoke-VersionedShortcutCommit -Preflight {
     $shortcut.Arguments = '--live'
     $shortcut.WorkingDirectory = $liveRoot
     $shortcut.IconLocation = "$liveIcon,0"
-    $shortcut.Description = '南大 QQ AI 学业助手：本地归档查询与已授权范围 AI。'
+    $shortcut.Description = 'Arior：本地归档查询与已授权范围 AI。'
     $shortcut.WindowStyle = 1
     $shortcut.Save()
 } -VerifyInstalled {

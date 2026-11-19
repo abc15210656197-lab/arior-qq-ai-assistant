@@ -10,9 +10,10 @@ namespace QqAiAssistant.Platform.Windows.Security;
 /// Current-user DPAPI is not a sandbox against other processes running as this user.
 /// This class never reads a browser, environment variables or subscription credentials.
 /// </summary>
-public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime)
+public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime, bool tokenPlan = false)
 {
     internal const string CredentialFileName = "qwen-api-key.dpapi";
+    internal const string TokenPlanCredentialFileName = "qwen-token-plan-api-key.dpapi";
     private readonly VerifiedRuntimeLayout _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
     private readonly Lock _sync = new();
 
@@ -28,7 +29,9 @@ public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime)
                     if (!File.Exists(KeyPath)) return false;
                     var length = new FileInfo(KeyPath).Length;
                     if (length is < 32 or > 4096) throw new CryptographicException();
-                    return true;
+                    // A key saved for the other Qwen plan by an earlier build is not usable here; report it as not
+                    // configured so the user is asked for the right key, instead of "configured" and then failing.
+                    return !HoldsOtherPlanKey();
                 }
                 catch { throw Error("credential_unavailable"); }
             }
@@ -59,7 +62,7 @@ public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime)
     /// </summary>
     public void SaveApiKey(string apiKey)
     {
-        if (!IsValidApiKey(apiKey)) throw Error("invalid_key");
+        if (!(tokenPlan ? IsTokenPlanApiKey(apiKey) : IsWorkspaceApiKey(apiKey))) throw Error("invalid_key");
         lock (_sync)
         {
             byte[]? plaintext = null;
@@ -115,7 +118,31 @@ public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime)
     public static bool IsValidApiKey(string? apiKey) => apiKey is { Length: >= 16 and <= 512 } &&
         apiKey.All(character => character >= '!' && character <= '~');
 
-    private string KeyPath => Path.Combine(_runtime.State, CredentialFileName);
+    public static bool IsTokenPlanApiKey(string? apiKey) =>
+        IsValidApiKey(apiKey) && apiKey!.StartsWith("sk-sp-", StringComparison.Ordinal);
+
+    public static bool IsWorkspaceApiKey(string? apiKey) =>
+        IsValidApiKey(apiKey) && !apiKey!.StartsWith("sk-sp-", StringComparison.Ordinal);
+
+    private string KeyPath => Path.Combine(_runtime.State, tokenPlan ? TokenPlanCredentialFileName : CredentialFileName);
+
+    private bool HoldsOtherPlanKey()
+    {
+        byte[]? encrypted = null;
+        byte[]? plaintext = null;
+        try
+        {
+            encrypted = File.ReadAllBytes(KeyPath);
+            plaintext = WindowsProtectedSecret.Unprotect(encrypted);
+            return plaintext.Length is >= 16 and <= 512 && plaintext.All(value => value >= (byte)'!' && value <= (byte)'~') &&
+                plaintext.AsSpan().StartsWith("sk-sp-"u8) != tokenPlan;
+        }
+        finally
+        {
+            if (encrypted is not null) CryptographicOperations.ZeroMemory(encrypted);
+            if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
 
     private byte[] ReadPlaintext()
     {
@@ -129,7 +156,8 @@ public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime)
             encrypted = new byte[checked((int)input.Length)];
             input.ReadExactly(encrypted);
             plaintext = WindowsProtectedSecret.Unprotect(encrypted);
-            if (plaintext.Length is < 16 or > 512 || plaintext.Any(value => value < (byte)'!' || value > (byte)'~'))
+            if (plaintext.Length is < 16 or > 512 || plaintext.Any(value => value < (byte)'!' || value > (byte)'~') ||
+                plaintext.AsSpan().StartsWith("sk-sp-"u8) != tokenPlan)
                 throw new CryptographicException();
             var result = plaintext;
             plaintext = null;

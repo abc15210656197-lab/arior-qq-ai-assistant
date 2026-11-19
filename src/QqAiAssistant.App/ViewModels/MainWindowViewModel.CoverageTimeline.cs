@@ -13,6 +13,7 @@ public sealed partial class MainWindowViewModel
     private long _coverageVersion;
     private CancellationTokenSource? _coverageReadCancellation;
     private CancellationTokenSource? _coverageDebounceCancellation;
+    private QueryScope? _questionCoverageCheck;
     private CoverageTimelineSegment? _coverageSelection;
     private string _coverageSummary = "选择会话，查看这段时间的收录状态";
     private string _coverageDetails = string.Empty;
@@ -44,23 +45,29 @@ public sealed partial class MainWindowViewModel
             TimeRange.PropertyChanged -= CoverageTimeRangeChanged;
             _coverageReadCancellation?.Cancel();
             _coverageDebounceCancellation?.Cancel();
+            _coverageBoardReadCancellation?.Cancel();
+            _coverageBoardDebounce?.Cancel();
         });
         QueueCoverageRefresh(scopeChanged: true);
+        QueueCoverageBoardRefresh(scopeChanged: true);
     }
 
-    private void CoverageSourceChanged() => QueueCoverageRefresh(false);
-    private void CoverageRangeChanged(object? sender, EventArgs args) => QueueCoverageRefresh(true);
+    private void CoverageSourceChanged() { QueueCoverageRefresh(false); QueueCoverageBoardRefresh(false); }
+    private void CoverageRangeChanged(object? sender, EventArgs args) { QueueCoverageRefresh(true); QueueCoverageBoardRefresh(true); }
     private void CoverageTimeRangeChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName != nameof(TimeRangeViewModel.IsTimelineInteracting)) return;
         // Invalidate an outstanding snapshot before the first handle movement.
         // Ending the interaction schedules one trailing read for its final scope.
         QueueCoverageRefresh(scopeChanged: TimeRange.IsTimelineInteracting, restartDebounce: true);
+        QueueCoverageBoardRefresh(scopeChanged: TimeRange.IsTimelineInteracting);
     }
     private void CoverageViewModelChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName == nameof(SelectedCount)) QueueCoverageRefresh(true);
-        if (args.PropertyName == nameof(IsAiBusy)) RetryCoverageSegmentCommand?.NotifyCanExecuteChanged();
+        if (args.PropertyName != nameof(IsAiBusy)) return;
+        RetryCoverageSegmentCommand?.NotifyCanExecuteChanged();
+        _retryCoverageBoardSegmentCommand?.NotifyCanExecuteChanged();
     }
     private void QueueCoverageRefresh(bool scopeChanged, bool restartDebounce = false)
     {
@@ -72,11 +79,55 @@ public sealed partial class MainWindowViewModel
             _coverageVersion++;
             _coverageReadCancellation?.Cancel();
             SelectCoverageSegment(null);
-            PublishCoveragePlaceholder("正在更新状态；灰色表示尚未核对，不沿用旧范围的结果。");
+            PublishCoveragePlaceholder("正在读取这段时间的状态；读完前显示为加载中。", CoverageTimelineState.Loading);
         }
         if (TimeRange.IsTimelineInteracting) return;
         if (!_coverageReading) CoverageTimelineRefreshTask = RefreshCoverageLoopAsync();
     }
+
+    private QueryScope? BeginQuestionCoverageCheck(IArchiveReadinessSession readiness, QueryScope scope)
+    {
+        if (_coverageSource is null || readiness is not IQuestionArchiveReadinessSession) return null;
+        var now = TimeRange.CaptureUtcNow();
+        var end = scope.EndUtcExclusive > now ? now : scope.EndUtcExclusive;
+        if (end <= scope.StartUtcInclusive) return null;
+        var start = ArchiveRangeReadinessPlanner.QuestionFreshStart(scope.StartUtcInclusive, end);
+        var check = new QueryScope(scope.GroupIds, start, end);
+        _questionCoverageCheck = check;
+        PublishCoverageSegments(CoverageTimelineSegments.ToArray());
+        return check;
+    }
+
+    private void EndQuestionCoverageCheck(QueryScope? check)
+    {
+        if (check is null || !ReferenceEquals(_questionCoverageCheck, check)) return;
+        _questionCoverageCheck = null;
+        // Leave the current color visible while awaiting fresh receipts. A read that
+        // began before the check ended could contain old receipts and no live activity.
+        _coverageReadCancellation?.Cancel();
+        QueueCoverageRefresh(false);
+    }
+
+    private void PublishCoverageSegments(IReadOnlyList<CoverageTimelineSegment> segments)
+    {
+        if (_questionCoverageCheck is { } check)
+        {
+            segments = segments.Select(segment =>
+            {
+                if (segment.EndUtc <= check.StartUtcInclusive || segment.StartUtc >= check.EndUtcExclusive)
+                    return segment;
+                var states = segment.Conversations.Select(item =>
+                    check.GroupIds.Contains(item.ScopeKey) && item.State is not (CoverageTimelineState.Failed or CoverageTimelineState.NeedsContinuation)
+                        ? item with { State = CoverageTimelineState.Synchronizing, Reason = "本次提问正在核对这段来源记录。" }
+                        : item).ToArray();
+                return segment with { State = CoverageTimelinePlanner.Aggregate(states), Conversations = states };
+            }).ToArray();
+        }
+        ReplaceCoverageSegments(segments);
+        if (_coverageSelection is { } selected)
+            SelectCoverageSegment(segments.FirstOrDefault(item => item.StartUtc == selected.StartUtc && item.EndUtc == selected.EndUtc));
+    }
+
     private async Task RefreshCoverageLoopAsync()
     {
         _coverageReading = true;
@@ -103,7 +154,7 @@ public sealed partial class MainWindowViewModel
                 var version = _coverageVersion;
                 var scope = CaptureSelectedLocalScope();
                 if (scope is null)
-                { PublishCoveragePlaceholder(string.Empty); continue; }
+                { PublishCoveragePlaceholder(string.Empty, CoverageTimelineState.Unknown); continue; }
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
                 _coverageReadCancellation = cancellation;
                 try
@@ -116,16 +167,14 @@ public sealed partial class MainWindowViewModel
                     var segments = await Task.Run(() => CoverageTimelinePlanner.Build(snapshot), cancellation.Token);
                     cancellation.Token.ThrowIfCancellationRequested();
                     if (_disposed || version != _coverageVersion || TimeRange.IsTimelineInteracting) continue;
-                    ReplaceCoverageSegments(segments);
+                    PublishCoverageSegments(segments);
                     CoverageTimelineSummary = CoverageScopeLabel(scope) + " · 点色条查看详情";
-                    if (_coverageSelection is { } selected)
-                        SelectCoverageSegment(segments.FirstOrDefault(item => item.StartUtc == selected.StartUtc && item.EndUtc == selected.EndUtc));
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception)
                 {
                     if (!_disposed && version == _coverageVersion)
-                        PublishCoveragePlaceholder("时间状态暂未读取成功；灰色表示尚未核对，可稍后重试。");
+                        PublishCoveragePlaceholder("时间状态暂未读取成功；灰色表示尚未核对，可稍后重试。", CoverageTimelineState.Unknown);
                 }
                 finally { if (ReferenceEquals(_coverageReadCancellation, cancellation)) _coverageReadCancellation = null; }
             }
@@ -133,7 +182,7 @@ public sealed partial class MainWindowViewModel
         catch (OperationCanceledException) { }
         finally { _coverageReading = false; }
     }
-    private void PublishCoveragePlaceholder(string reason)
+    private void PublishCoveragePlaceholder(string reason, CoverageTimelineState state)
     {
         var scope = CaptureSelectedLocalScope();
         if (scope is null)
@@ -145,7 +194,7 @@ public sealed partial class MainWindowViewModel
         }
         var conversations = scope.GroupIds.Select(key => new CoverageTimelineConversationStatus(key,
             Groups.FirstOrDefault(group => group.GroupId == key)?.DisplayName ?? "所选会话",
-            CoverageTimelineState.Unknown, 0, 0, reason)).ToArray();
+            state, 0, 0, reason)).ToArray();
         const int buckets = CoverageTimelinePlanner.DisplayBucketCount;
         var step = Math.Max(1, (scope.EndUtcExclusive.UtcTicks - scope.StartUtcInclusive.UtcTicks + buckets - 1) / buckets);
         var segments = new List<CoverageTimelineSegment>(buckets);
@@ -155,9 +204,9 @@ public sealed partial class MainWindowViewModel
             if (start >= scope.EndUtcExclusive.UtcTicks) break;
             segments.Add(new(new DateTimeOffset(start, TimeSpan.Zero),
                 new DateTimeOffset(Math.Min(scope.EndUtcExclusive.UtcTicks, start + step), TimeSpan.Zero),
-                CoverageTimelineState.Unknown, conversations));
+                state, conversations));
         }
-        ReplaceCoverageSegments(segments);
+        PublishCoverageSegments(segments);
         CoverageTimelineSummary = CoverageScopeLabel(scope) + " · " + reason;
     }
     private string CoverageScopeLabel(QueryScope scope)
@@ -189,24 +238,28 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(HasCoverageTimelineDetails));
         RetryCoverageSegmentCommand?.NotifyCanExecuteChanged();
     }
-    private async Task RetryCoverageSegmentAsync()
+    private Task RetryCoverageSegmentAsync()
     {
-        if (_coverageSelection is not { } selected || _liveSession is not IArchiveRefreshSession refresh) return;
-        var scope = CaptureSelectedLocalScope();
-        if (scope is null) return;
+        if (_coverageSelection is not { } selected || CaptureSelectedLocalScope() is not { } scope) return Task.CompletedTask;
+        var version = _coverageVersion;
+        return RetryCoverageRangeAsync(new QueryScope(scope.GroupIds, selected.StartUtc, selected.EndUtc), () => version == _coverageVersion);
+    }
+
+    // Backfills exactly one period for the given chats; the caller says whether its view still shows that period.
+    private async Task RetryCoverageRangeAsync(QueryScope exact, Func<bool> stillCurrent)
+    {
+        if (_liveSession is not IArchiveRefreshSession refresh) return;
         _automaticArchiveSync?.Cancel();
         _manualArchiveSync?.Cancel();
         _manualArchiveSync?.Dispose();
         _manualArchiveSync = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var cancellation = _manualArchiveSync;
         _manualArchiveSyncRunning = true;
-        var version = _coverageVersion;
         var noticeBeforeRetry = WorkspaceNoticeMessage;
         try
         {
-            var exact = new QueryScope(scope.GroupIds, selected.StartUtc, selected.EndUtc);
             var result = await SynchronizeCapturedRangeAsync(refresh, exact, cancellation.Token, forcedRefresh: refresh);
-            if (!_disposed && version == _coverageVersion)
+            if (!_disposed && stillCurrent())
             {
                 if (result.NothingRequested)
                     AddApplicationNotice("这段时间尚未到来，没有可核对的来源记录；未发出请求，现有提示保留。");
@@ -232,6 +285,7 @@ public sealed partial class MainWindowViewModel
         {
             if (ReferenceEquals(_manualArchiveSync, cancellation)) _manualArchiveSyncRunning = false;
             QueueCoverageRefresh(false);
+            QueueCoverageBoardRefresh(false);
         }
     }
 }

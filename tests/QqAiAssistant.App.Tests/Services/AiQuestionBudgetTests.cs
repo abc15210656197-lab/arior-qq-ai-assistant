@@ -1,3 +1,4 @@
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
@@ -16,11 +17,11 @@ public sealed class AiQuestionBudgetTests
     {
         var settings = new AiQuestionBudgetSettings();
         Assert.Equal(0, settings.TokenLimit);
-        Assert.Equal(8192, settings.MaximumOutputTokens);
+        Assert.Equal(65_536, settings.MaximumOutputTokens);
         Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(4999));
         Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(10_000_001));
         Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(maximumOutputTokens: 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(maximumOutputTokens: 8193));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(maximumOutputTokens: 65_537));
         Assert.Equal(1, new AiQuestionBudgetSettings(5000, 1).MaximumOutputTokens);
     }
 
@@ -81,16 +82,19 @@ public sealed class AiQuestionBudgetTests
         Assert.Equal(18_192, prepared.Preview.InputReservationTokens);
         Assert.Equal(128, prepared.Preview.OutputReservationTokens);
         Assert.False(prepared.Preview.RequiresReduction);
+        Assert.Equal(1, prepared.Preview.KnownReviewRequests);
         var result = await service.ExecutePreparedAsync(prepared);
 
         Assert.Equal(1, fixture.Store.Reads);
-        Assert.Equal(128, Assert.Single(client.Requests).MaximumOutputTokens);
-        Assert.Equal(new AiTokenUsage(90, 10, 100), result.TokenUsage);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.All(client.Requests, request => Assert.Equal(128, request.MaximumOutputTokens));
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(new AiTokenUsage(180, 20, 200), result.TokenUsage);
         Assert.Equal(result.TokenUsage, result.BudgetStatus!.ActualUsage);
-        Assert.Equal(1, result.BudgetStatus.StartedRequests);
+        Assert.Equal(2, result.BudgetStatus.StartedRequests);
         Assert.True(client.SizerCalls >= 2);
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ExecutePreparedAsync(prepared));
-        Assert.Single(client.Requests);
+        Assert.Equal(2, client.Requests.Count);
     }
 
     [Fact]
@@ -111,10 +115,10 @@ public sealed class AiQuestionBudgetTests
     }
 
     [Fact]
-    public async Task PreviewCanWarnWithoutRejectingTheSumAndAllOriginalAndReductionCallsShareOneLedger()
+    public async Task PreviewCanWarnWithoutRejectingTheSumAndAllOriginalReviewAndReductionCallsShareOneLedger()
     {
         var messages = Enumerable.Range(1, 3).Select(index => Message(index.ToString(), new string('a', 5000), index)).ToArray();
-        var fixture = Create(messages, 26_000);
+        var fixture = Create(messages, 34_000);
         var client = new Client();
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new(20_000, 128));
@@ -126,15 +130,16 @@ public sealed class AiQuestionBudgetTests
         var result = await service.ExecutePreparedAsync(prepared);
 
         Assert.Contains(client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
+        Assert.Equal(prepared.Preview.OriginalBatchCount, client.Requests.Count(request => request.IsEvidenceReview));
         Assert.Equal(result.RequestCount, result.BudgetStatus!.StartedRequests);
         Assert.Equal(result.RequestCount, result.BudgetStatus.UsageReportedRequests);
         Assert.Equal(result.RequestCount * 100L, result.BudgetStatus.ActualTotalTokens);
         Assert.Equal(messages.Select(item => item.VisibleText), client.Requests
-            .Where(request => request.EvidenceKind == AiEvidenceKind.Original).SelectMany(request => request.Evidence).Select(item => item.Text));
+            .Where(FullReadReviewTestReply.IsExtraction).SelectMany(request => request.Evidence).Select(item => item.Text));
     }
 
     [Fact]
-    public async Task InsufficientRemainderStopsBeforeTheNextOriginalWithoutDroppingAnyPlanContent()
+    public async Task InsufficientRemainderStopsBeforeReviewWithoutPublishingTheUnreviewedDraft()
     {
         var messages = Enumerable.Range(1, 3).Select(index => Message(index.ToString(), new string('a', 5000), index)).ToArray();
         var fixture = Create(messages, 26_000);
@@ -145,7 +150,7 @@ public sealed class AiQuestionBudgetTests
         var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => service.ExecutePreparedAsync(prepared));
 
         Assert.Equal("full_read_token_budget_exceeded", error.Code);
-        Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(Assert.Single(client.Requests)));
         Assert.Equal(18_000, error.BudgetStatus.ActualTotalTokens);
         Assert.Equal(1, error.BudgetStatus.UsageReportedRequests);
         Assert.False(error.BudgetStatus.HasUncertainUsage);
@@ -165,13 +170,14 @@ public sealed class AiQuestionBudgetTests
         Assert.Equal("full_read_token_usage_unknown", error.Code);
         Assert.Single(client.Requests);
         Assert.True(error.BudgetStatus.HasUncertainUsage);
-        Assert.Equal(26_384, error.BudgetStatus.UncertainReservedTokens);
+        // The unconfirmed call keeps its input reservation plus the whole answer allowance.
+        Assert.Equal(26_384 - 8192 + AiQuestionBudgetSettings.DefaultMaximumOutputTokens, error.BudgetStatus.UncertainReservedTokens);
         Assert.Equal(0, error.BudgetStatus.UsageReportedRequests);
         Assert.Contains("未确定", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task FailureAfterOneCompletedChunkPreservesKnownUsageAndTheFailedCallReservation()
+    public async Task FailedReviewPreservesExtractionUsageAndTheFailedCallReservation()
     {
         var fixture = Create([Message("one", new string('a', 20_000))], 26_000);
         var client = new Client { FailAtCall = 2 };
@@ -182,10 +188,13 @@ public sealed class AiQuestionBudgetTests
 
         Assert.Equal("full_read_connection_failed", error.Code);
         Assert.Equal(2, client.Requests.Count);
+        Assert.True(FullReadReviewTestReply.IsExtraction(client.Requests[0]));
+        Assert.True(client.Requests[1].IsEvidenceReview);
         Assert.Equal(new AiTokenUsage(90, 10, 100), error.BudgetStatus.ActualUsage);
         Assert.Equal(1, error.BudgetStatus.UsageReportedRequests);
         Assert.Equal(2, error.BudgetStatus.StartedRequests);
-        Assert.Equal(26_384, error.BudgetStatus.UncertainReservedTokens);
+        // The unconfirmed call keeps its input reservation plus the whole answer allowance.
+        Assert.Equal(26_384 - 8192 + AiQuestionBudgetSettings.DefaultMaximumOutputTokens, error.BudgetStatus.UncertainReservedTokens);
     }
 
     [Fact]
@@ -232,7 +241,8 @@ public sealed class AiQuestionBudgetTests
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
         Assert.Null(result.BudgetStatus);
         Assert.Null(result.TokenUsage);
-        Assert.Null(Assert.Single(client.Requests).MaximumOutputTokens);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.All(client.Requests, request => Assert.Null(request.MaximumOutputTokens));
     }
 
     private static AiRequest Request() => new(Model, "合成问题", [new("id", "合成原文")]);
@@ -272,9 +282,15 @@ public sealed class AiQuestionBudgetTests
             Requests.Add(request);
             if (Requests.Count == FailAtCall) throw new LocalAiException("connection_failed", "合成连接失败");
             CancelBeforeReply?.Cancel();
-            var ids = request.EvidenceKind == AiEvidenceKind.Original
-                ? request.Evidence.Select(item => item.MessageId) : request.SourceMessageIds!;
-            return Task.FromResult(new AiCompletion("合成发现" + string.Concat(ids.Select(id => "[message_id:" + id + "]")),
+            if (request.IsEvidenceReview)
+                return Task.FromResult(FullReadReviewTestReply.NoChanges(request, ReportedUsage));
+            var answer = request.FullReadResponse == FullReadResponseKind.Arrangement
+                ? JsonSerializer.Serialize(new { sections = new[] { new { title = "合成分组",
+                    finding_ids = request.Evidence.Select(item => item.MessageId).ToArray() } } })
+                : JsonSerializer.Serialize(new { findings = request.Evidence.Select(item => new {
+                    text = "合成发现", sources = new[] { new { message_id = item.MessageId, quote = item.Text } }
+                }).ToArray() });
+            return Task.FromResult(new AiCompletion(answer,
                 AiCompletionStatus.Completed, "stop") { Usage = ReportedUsage });
         }
     }

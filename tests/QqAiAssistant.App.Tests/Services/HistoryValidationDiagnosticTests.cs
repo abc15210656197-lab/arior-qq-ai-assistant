@@ -27,6 +27,25 @@ public sealed class HistoryValidationDiagnosticTests
         Assert.DoesNotContain("secret", JsonSerializer.Serialize(item), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("full_read_output_limit", DiagnosticFailure.ModelOutputLimit)]
+    [InlineData("full_read_unknown_citation", DiagnosticFailure.ModelCitationRejected)]
+    [InlineData("full_read_invalid_findings", DiagnosticFailure.ModelCitationRejected)]
+    [InlineData("full_read_timeout", DiagnosticFailure.ModelTimeout)]
+    [InlineData("timeout", DiagnosticFailure.ModelTimeout)]
+    [InlineData("authentication_failed", DiagnosticFailure.Authentication)]
+    [InlineData("rate_limited", DiagnosticFailure.ModelRateLimited)]
+    [InlineData("unauthorized", DiagnosticFailure.Authentication)]
+    [InlineData("something_new", DiagnosticFailure.Unexpected)]
+    public void FailedQuestionIsRecordedWithItsClosedFailureKind(string code, DiagnosticFailure expected)
+    {
+        // A failed question used to be recorded only as Unexpected, hiding e.g. an output overflow.
+        Assert.Equal(expected, DiagnosticEvents.ForAskAi(new QqAiAssistant.App.Services.LocalAi.LocalAiException(code, "synthetic secret text")));
+        Assert.Equal(DiagnosticFailure.Unexpected, DiagnosticEvents.ForAskAi(new InvalidOperationException("synthetic")));
+        // With a per-question budget the same code arrives wrapped with the budget status.
+        Assert.Equal(expected, DiagnosticEvents.ForAskAi(new AiQuestionBudgetException(code, "synthetic", new AiQuestionBudgetStatus(0, null, 1, 1, 0, 0, 0))));
+    }
+
     [Fact]
     public void MissingKernelAnchorIsRecordedAsItsOwnFailureNotUnexpected()
     {

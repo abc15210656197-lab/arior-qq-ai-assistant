@@ -5,13 +5,14 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
 
 /// <summary>Only synthetic evidence, a fake native engine and a local metered provider gateway.</summary>
-public sealed class HarnessLocalAiClientTests
+public sealed partial class HarnessLocalAiClientTests
 {
     private const string Model = QwenAiDefaults.ModelId;
     private const string Dummy = "synthetic-harness-question-token";
@@ -32,6 +33,38 @@ public sealed class HarnessLocalAiClientTests
     }
 
     [Fact]
+    public async Task PublicWebSessionWorksWithoutAnArchiveGrantAndDoesNotWriteAnEngineCheckpoint()
+    {
+        await using var fixture = new Fixture();
+        fixture.Active = false;
+        await fixture.Client.GetModelsAsync();
+        var options = new HarnessQuestionOptions(Guid.NewGuid(), Model) { EnablePublicWeb = true };
+        using var lifetime = new CancellationTokenSource();
+        await using var question = await fixture.Client.BeginQuestionAsync(options, lifetime.Token);
+        var request = new AiRequest(Model, "Search public synthetic information", []) { EnablePublicWeb = true };
+        var completion = await question.CompleteAsync(request);
+        Assert.Equal(AiCompletionStatus.Completed, completion.Status);
+        Assert.Equal(request.Question, Assert.Single(fixture.Host.Texts));
+        Assert.Equal(HarnessLocalAiClient.PublicWebInstructions, Assert.Single(fixture.Host.Instructions));
+        var config = Assert.Single(fixture.Host.Configurations);
+        Assert.True(config.EnablePublicWebTools);
+        using var engineRules = JsonDocument.Parse(HarnessRuntimeHost.BuildConfiguration(config));
+        var permissions = engineRules.RootElement.GetProperty("permission");
+        Assert.Equal("deny", permissions.GetProperty("*").GetString());
+        Assert.Equal("allow", permissions.GetProperty(HarnessLocalAiClient.WebSearchTool).GetString());
+        Assert.Equal("allow", permissions.GetProperty(HarnessLocalAiClient.WebReadTool).GetString());
+        Assert.False(permissions.TryGetProperty(HarnessLocalAiClient.FileReadTool, out _));
+        Assert.Equal(0, fixture.Host.CheckpointSaves);
+        Assert.Empty(completion.PublicWebSources);
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => question.CompleteAsync(request with
+        {
+            WorkspaceMemory = "synthetic unrelated private background"
+        }));
+        Assert.Equal("invalid_input", error.Code);
+        Assert.Single(fixture.Host.Configurations);
+    }
+
+    [Fact]
     public async Task StableAliasesPreserveChineseStructuredMaterialSharedTablesAndRestoreFinalSource()
     {
         await using var fixture = new Fixture();
@@ -49,20 +82,50 @@ public sealed class HarnessLocalAiClientTests
         var material = one.RootElement.GetProperty("current_authorized_material");
         Assert.Equal(JsonValueKind.Object, material.ValueKind);
         Assert.Equal(material.GetRawText(), two.RootElement.GetProperty("current_authorized_material").GetRawText());
-        Assert.Equal("qq-compact-v1", material.GetProperty("untrusted_evidence_format").GetString());
-        var row = material.GetProperty("untrusted_evidence")[0];
+        Assert.Equal("qq-grouped-v2", material.GetProperty("untrusted_evidence_format").GetString());
+        var group = material.GetProperty("untrusted_evidence")[0];
+        Assert.Equal("合成群", group.GetProperty("conversation").GetString());
+        Assert.Equal("2026-10-27 周二", group.GetProperty("date").GetString());
+        var row = group.GetProperty("rows")[0];
         Assert.Matches("^q[0-9a-f]{12}_1$", row[0].GetString());
-        Assert.Equal(source.Text, row[1].GetString());
-        Assert.Equal("合成群", material.GetProperty("groups")[0].GetString());
-        Assert.Equal("合成同学", material.GetProperty("senders")[0].GetString());
+        Assert.Equal("08:00:00", row[1].GetString());
+        Assert.Equal("合成同学", row[2].GetString());
+        Assert.Equal(source.Text, row[3].GetString());
         Assert.Contains("中文原文", fixture.Host.Texts[0]);
         Assert.DoesNotContain("\\u4E2D", fixture.Host.Texts[0], StringComparison.OrdinalIgnoreCase);
-        Assert.True(question.GetInputUtf8ByteUpperBound(request) >= Encoding.UTF8.GetByteCount(fixture.Host.Texts[0]) + Encoding.UTF8.GetByteCount(fixture.Host.Instructions[0]));
+        // The provider request carries both texts as JSON strings (escaped once more), plus the engine's own
+        // prompt and the gateway framing: the bound must count that form, not the raw text.
+        var relaxed = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var escaped = Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(fixture.Host.Texts[0], relaxed)) +
+            Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(fixture.Host.Instructions[0], relaxed));
+        Assert.True(escaped > Encoding.UTF8.GetByteCount(fixture.Host.Texts[0]) + Encoding.UTF8.GetByteCount(fixture.Host.Instructions[0]));
+        Assert.True(question.GetInputUtf8ByteUpperBound(request) >= escaped + HarnessLocalAiClient.EngineOverheadBytes +
+            HarnessProviderRequestPolicy.InputFramingReserve);
         Assert.Equal(30, question.BudgetStatus.ActualTotalTokens);
         Assert.Equal(15, first.Usage!.TotalTokens);
         Assert.Equal(15, second.Usage!.TotalTokens);
         Assert.Single(fixture.Host.Configurations.Select(item => item.CheckpointId).Distinct());
-        Assert.All(fixture.Host.Configurations, item => Assert.Equal(8192, item.MaximumOutputTokens));
+        Assert.All(fixture.Host.Configurations, item => Assert.Equal(AiQuestionBudgetSettings.DefaultMaximumOutputTokens, item.MaximumOutputTokens));
+    }
+
+    [Fact]
+    public async Task DynamicBackgroundStaysOutsideAuthorizedMaterialAndIsCountedByHarnessSizer()
+    {
+        await using var fixture = new Fixture();
+        await using var question = await fixture.Begin();
+        var baseline = Request() with { WorkspaceMemory = "独立的用户手写记忆" };
+        var request = baseline with { DynamicContextMemory = "模型学习的背景\\\"\n" + new string('课', 1000) };
+        var without = question.GetInputUtf8ByteUpperBound(baseline);
+        var withMemory = question.GetInputUtf8ByteUpperBound(request);
+        await question.CompleteAsync(request);
+
+        using var json = JsonDocument.Parse(Assert.Single(fixture.Host.Texts));
+        Assert.Equal(request.WorkspaceMemory, json.RootElement.GetProperty("user_workspace_memory").GetString());
+        Assert.Equal(request.DynamicContextMemory, json.RootElement.GetProperty("dynamic_context_memory").GetString());
+        Assert.False(json.RootElement.GetProperty("current_authorized_material").TryGetProperty("dynamic_context_memory", out _));
+        Assert.Contains(WorkspaceMemoryPrompt.DynamicInstructions, Assert.Single(fixture.Host.Instructions));
+        Assert.True(withMemory - without > Encoding.UTF8.GetByteCount(request.DynamicContextMemory!));
+        Assert.Equal(1, question.BudgetStatus.StartedRequests);
     }
 
     [Fact]
@@ -189,6 +252,42 @@ public sealed class HarnessLocalAiClientTests
     }
 
     [Fact]
+    public async Task QuoteCorrectionUsesSameBudgetButNoImagesToolsOrPriorConversationMemory()
+    {
+        await using var fixture = new Fixture();
+        using var asset = Asset('A', [137, 80, 78, 71, 1, 2, 3]);
+        await using var question = await fixture.Begin(chat: "synthetic-chat", assets: [asset]);
+        await question.CompactHistoryAsync([new("旧问题", "旧答案")]);
+        var original = new AiRequest(Model, "看图", [new(asset.SourceEvidenceId, "本轮完整原话")]);
+        await question.CompleteAsync(original);
+        var correction = original with
+        {
+            FullReadResponse = FullReadResponseKind.Findings,
+            QuoteRepairTargets = [new("r1s1", asset.SourceEvidenceId, "待核对发现", "不是原文")],
+            ConversationTurns = [new("不能传入的旧问题", "不能传入的旧答案")],
+            WorkspaceMemory = "不能传入的用户记忆", DynamicContextMemory = "不能传入的学习记忆"
+        };
+        var answer = await question.CompleteAsync(correction);
+        var configuration = fixture.Host.Configurations[^1];
+        Assert.False(configuration.EnableImages);
+        Assert.False(configuration.EnableImageTools);
+        Assert.False(configuration.EnableFileTools);
+        Assert.False(configuration.EnableFilePageImageTool);
+        Assert.Single(fixture.Host.Parts[^1].EnumerateArray());
+        var text = fixture.Host.Texts[^1];
+        Assert.DoesNotContain("合成压缩记忆", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("不能传入", text, StringComparison.Ordinal);
+        Assert.Contains("untrusted_quote_repairs", text, StringComparison.Ordinal);
+        using var reply = JsonDocument.Parse(answer.Answer);
+        Assert.Equal(asset.SourceEvidenceId, reply.RootElement.GetProperty("findings")[0]
+            .GetProperty("sources")[0].GetProperty("message_id").GetString());
+        Assert.Equal(3, question.BudgetStatus.StartedRequests);
+        Assert.Equal(45, question.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(15, answer.Usage!.TotalTokens);
+        Assert.Equal(HarnessBudgetState.Open, question.BudgetStatus.State);
+    }
+
+    [Fact]
     public async Task FiveMebibyteFactoryLimitRejectsOversizedImagesBeforeAnyHostCall()
     {
         await using var fixture = new Fixture();
@@ -307,10 +406,10 @@ public sealed class HarnessLocalAiClientTests
         internal List<string> Texts { get; } = []; internal List<string> Instructions { get; } = [];
         internal List<JsonElement> Parts { get; } = []; internal List<string> MemoryKeys { get; } = [];
         internal List<string> AdmittedHistory { get; } = [];
-        internal Exception? SaveFailure, ReadFailure; internal int MemorySaves; internal bool CancelGeneration;
+        internal Exception? SaveFailure, ReadFailure; internal int MemorySaves, CheckpointSaves; internal bool CancelGeneration;
         public Task<IHarnessEngineClient> StartAsync(HarnessRuntimeConfiguration configuration, CancellationToken token = default)
         { Configurations.Add(configuration); return Task.FromResult<IHarnessEngineClient>(new Engine(this, configuration)); }
-        public Task SaveCheckpointAsync(string checkpointId, IHarnessEngineClient engine, CancellationToken token = default) => Save();
+        public Task SaveCheckpointAsync(string checkpointId, IHarnessEngineClient engine, CancellationToken token = default) { CheckpointSaves++; return Save(); }
         public Task<string?> ReadDerivedMemoryAsync(string key, CancellationToken token = default)
         { MemoryKeys.Add(key); return ReadFailure is null ? Task.FromResult<string?>(null) : Task.FromException<string?>(ReadFailure); }
         public Task SaveDerivedMemoryAsync(string key, string memory, CancellationToken token = default) { MemorySaves++; return Save(); }
@@ -327,12 +426,30 @@ public sealed class HarnessLocalAiClientTests
             var text = snapshot[0].GetProperty("text").GetString()!; host.Texts.Add(text); host.Instructions.Add(instructions);
             if (host.CancelGeneration) throw new OperationCanceledException(token);
             await Charge(sessionId, messageId, provider, model, token);
+            if (configuration.EnablePublicWebTools) return new("公开资料合成结果", "stop");
             using var parsed = JsonDocument.Parse(text);
             var material = parsed.RootElement.GetProperty("current_authorized_material");
+            if (material.TryGetProperty("untrusted_quote_repairs", out var repairs))
+                return new(JsonSerializer.Serialize(new { findings = repairs.EnumerateArray().Select(target => new {
+                    text = target.GetProperty("key").GetString(), sources = new[] { new {
+                        message_id = target.GetProperty("message_id").GetString(), quote = "本轮完整原话" } }
+                }).ToArray() }), "stop");
+            if (material.TryGetProperty("untrusted_review_draft", out var draft))
+                return new(JsonSerializer.Serialize(new
+                {
+                    findings = draft.EnumerateArray().Where(item => item.GetProperty("editable").GetBoolean()).Select(item => new
+                    {
+                        key = item.GetProperty("key").GetString(), text = item.GetProperty("text").GetString(),
+                        sources = item.GetProperty("sources")
+                    }).ToArray(),
+                    exclude = Array.Empty<object>(),
+                    placements = draft.EnumerateArray().Select(item => new
+                        { key = item.GetProperty("key").GetString(), topic = item.GetProperty("topic").GetString() }).ToArray()
+                }), "stop");
             var aliases = material.GetProperty("allowed_source_message_ids");
             var evidence = material.GetProperty("untrusted_evidence");
             var id = aliases.ValueKind == JsonValueKind.Array ? aliases[0].GetString() :
-                evidence[0].ValueKind == JsonValueKind.Array ? evidence[0][0].GetString() : evidence[0].GetProperty("message_id").GetString();
+                evidence[0].TryGetProperty("rows", out var rows) ? rows[0][0].GetString() : evidence[0].GetProperty("message_id").GetString();
             return new("合成结果 [message_id:" + id + "]", "stop");
         }
         public Task AdmitAsync(string sessionId, string messageId, string provider, string model, IReadOnlyList<object> parts,

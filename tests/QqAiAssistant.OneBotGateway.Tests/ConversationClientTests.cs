@@ -229,6 +229,48 @@ public sealed class ConversationClientTests
         Assert.Equal(0, observed);
     }
 
+    [Theory]
+    [InlineData("10001000", "20002000", "group_name", "新群名", 1)]
+    [InlineData("99999999", "20002000", "group_name", "新群名", 0)]
+    [InlineData("10001000", "99999999", "group_name", "陌生会话", 0)]
+    [InlineData("10001000", "20002000", "title", "群头衔", 0)]
+    [InlineData("10001000", "20002000", "group_name", "", 0)]
+    public void VerifiedRenameNoticeWakesCatalogWithoutProducingAMessage(
+        string selfId, string groupId, string noticeKind, string name, int expectedSignals)
+    {
+        using var client = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), new Handler());
+        var observed = 0;
+        client.GroupNameChangeObserved += () => observed++;
+        var group = new ConversationDescriptor(new ConversationRef(Account, ConversationKind.Group, Peer), "原群名");
+        var selected = new Dictionary<string, ConversationDescriptor> { [group.Identity.ScopeKey] = group };
+        using var value = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            post_type = "notice", notice_type = "notify", sub_type = noticeKind,
+            self_id = long.Parse(selfId, System.Globalization.CultureInfo.InvariantCulture),
+            group_id = groupId, name_new = name
+        }));
+
+        Assert.Null(client.ObserveSelectedConversationEvent(value.RootElement, Account, selected, Observed, "batch_rename"));
+        Assert.Equal(expectedSignals, observed);
+        Assert.Equal("原群名", selected[Peer].DisplayName);
+    }
+
+    [Fact]
+    public void VerifiedDirectoryNameUpdatesRealtimeNormalizationWithoutChangingSubscription()
+    {
+        using var client = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), new Handler());
+        var group = new ConversationDescriptor(new ConversationRef(Account, ConversationKind.Group, "123456"), "原群名");
+        var selected = new Dictionary<string, ConversationDescriptor> { [group.Identity.ScopeKey] = group };
+        using var value = JsonDocument.Parse(OneBotMessageNormalizerTests.GroupMessage.Replace(
+            "\"post_type\":\"message\"", "\"post_type\":\"message\",\"self_id\":10001000", StringComparison.Ordinal));
+        var envelope = client.ObserveSelectedConversationEvent(value.RootElement, Account, selected, Observed, "batch_known",
+            id => id == group.Identity.ScopeKey ? "新群名" : null);
+
+        Assert.NotNull(envelope);
+        Assert.Equal(group.Identity, envelope.Message.Conversation);
+        Assert.Equal("新群名", envelope.Message.GroupDisplayName);
+    }
+
     [Fact]
     public void RealtimeRequiresSelfAccountBeforeParsingSelectedMessageContents()
     {

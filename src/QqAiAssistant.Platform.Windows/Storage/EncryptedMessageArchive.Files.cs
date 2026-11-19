@@ -8,10 +8,10 @@ public sealed record ArchiveScopedFileMessages(IReadOnlyList<CanonicalMessage> M
 public sealed partial class EncryptedMessageArchive
 {
     /// <summary>Bounded newest file-message metadata inside the explicit scope. No attachment is downloaded or opened.</summary>
-    public ArchiveScopedFileMessages ReadScopedFileMessages(QueryScope scope, int maximum = 256, CancellationToken token = default)
+    public ArchiveScopedFileMessages ReadScopedFileMessages(QueryScope scope, int maximum = MaximumFullReadMessages, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        if (maximum is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(maximum));
+        if (maximum is < 1 or > MaximumFullReadMessages) throw new ArgumentOutOfRangeException(nameof(maximum));
         token.ThrowIfCancellationRequested();
         lock (_sync)
         {
@@ -27,7 +27,7 @@ public sealed partial class EncryptedMessageArchive
             {
                 token.ThrowIfCancellationRequested();
                 var length = ParseLong(row[3]!);
-                if (length > 1024 * 1024 || bytes + length > 8L * 1024 * 1024) { complete = false; continue; }
+                if (bytes + length > MaximumFullReadPayloadBytes) { complete = false; continue; }
                 bytes += length;
                 var payload = _connection.Query("SELECT payload FROM messages WHERE id=?", row[0]!)[0][0]!;
                 var message = StoredMessageCodec.Decode(payload);

@@ -35,7 +35,7 @@ public sealed partial class MainWindowViewModel
     {
         if (question is null || _disposed) return;
         var status = question.BudgetStatus;
-        if (status.ScopeGeneration != _liveSession?.ScopeManager.GetCurrent()?.Generation) return;
+        if (status.ScopeGeneration != _chatScopeManager?.GetCurrent()?.Generation) return;
         _contextUsedTokens = status.CurrentContextTokens;
         _contextUsageIsEstimated = status.ContextUsageIsEstimated;
         NotifyContextUsage();

@@ -10,7 +10,7 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class HarnessProviderRequestPolicyTests
 {
     [Theory]
-    [InlineData(null, false, 0)]
+    [InlineData(null, true, 4096)]
     [InlineData("none", false, 0)]
     [InlineData("low", true, 4096)]
     [InlineData("medium", true, 16384)]
@@ -84,7 +84,9 @@ public sealed class HarnessProviderRequestPolicyTests
             """{"model":"ignored","input":[{"role":"user","content":[{"type":"input_text","text":"合成问题"}]}],"max_output_tokens":999999,"reasoning":{"effort":"max"},"truncation":"auto","store":true,"background":false,"include":["reasoning.encrypted_content"]}""");
         using var json = JsonDocument.Parse(request.Json);
         var root = json.RootElement;
-        Assert.Equal(128, root.GetProperty("max_output_tokens").GetInt32());
+        // No cap is sent, so the budget must not treat a longer reported output as unknown usage.
+        Assert.False(root.TryGetProperty("max_output_tokens", out _));
+        Assert.True(request.OutputUncapped);
         Assert.Equal("medium", root.GetProperty("reasoning").GetProperty("effort").GetString());
         Assert.Equal("disabled", root.GetProperty("truncation").GetString());
         Assert.True(root.GetProperty("stream").GetBoolean());

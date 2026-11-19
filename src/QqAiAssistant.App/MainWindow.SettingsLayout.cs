@@ -1,10 +1,128 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
 
 namespace QqAiAssistant.App;
 
 public partial class MainWindow
 {
+    private bool _settingsSidebarOpen;
+    private DispatcherOperation? _settingsSidebarUpdate;
+    private SidebarSweep? _settingsSidebarSweep;
+    private bool _settingsLayoutHooked;
+    private DispatcherOperation? _settingsSelectionSync;
+
+    private void HookSettingsLayout()
+    {
+        if (_settingsLayoutHooked) return;
+        _settingsLayoutHooked = true;
+        SettingsTabs.SelectionChanged += SettingsTabs_OnSelectionChanged;
+        // The workspace is shown by bindings, the settings rail by this code. Whenever the workspace appears or
+        // disappears, re-check the rail so a missed or stalled update cannot leave it beside the workspace.
+        WorkspaceBody.IsVisibleChanged += (_, _) => QueueSettingsSidebarUpdate();
+    }
+
+    private void SettingsTabs_OnSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        // Lists inside a settings page raise SelectionChanged through the tab control as well.
+        if (!ReferenceEquals(args.OriginalSource, SettingsTabs) ||
+            _settingsSelectionSync is { Status: DispatcherOperationStatus.Pending }) return;
+        // After the TwoWay binding has written the page: the view model may redirect a retired page number.
+        _settingsSelectionSync = Dispatcher.InvokeAsync(() =>
+        {
+            _settingsSelectionSync = null;
+            if (!_closed) SettingsTabSelection.Synchronize(SettingsTabs);
+        }, DispatcherPriority.DataBind);
+    }
+
+    private void QueueSettingsSidebarUpdate()
+    {
+        if (_settingsSidebarUpdate is { Status: DispatcherOperationStatus.Pending }) return;
+        _settingsSidebarUpdate = Dispatcher.InvokeAsync(() =>
+        {
+            _settingsSidebarUpdate = null;
+            UpdateSettingsSidebar(animate: true);
+        }, DispatcherPriority.DataBind);
+    }
+
+    private void UpdateSettingsSidebar(bool animate)
+    {
+        if (_closed) return;
+        HookSettingsLayout();
+        SettingsTabs.ApplyTemplate();
+        if (SettingsTabs.Template?.FindName("SettingsNavigationRail", SettingsTabs) is not FrameworkElement navigation) return;
+        var history = _chatViewModel?.IsHistoryVisible == true;
+        var open = !history && _chatViewModel?.IsSettingsVisible == true;
+        var wasOpen = _settingsSidebarOpen;
+        _settingsSidebarOpen = open;
+
+        try
+        {
+            if (open)
+            {
+                if (!wasOpen) SettingsTabSelection.Synchronize(SettingsTabs);
+                SettingsHost.Visibility = Visibility.Visible;
+            }
+            var canAnimate = animate && !history && _shellEntranceFinished && SystemParameters.ClientAreaAnimation &&
+                WorkspaceEntranceViewport.IsVisible && WorkspaceEntranceViewport.ActualHeight >= 1;
+            if (!canAnimate || wasOpen == open && _settingsSidebarSweep is null)
+            {
+                SettleSettingsSidebar(navigation, open, showWorkspace: !history);
+                return;
+            }
+            if (wasOpen == open) return;
+
+            var target = open ? navigation : WorkspaceSidebarSurface;
+            if (_settingsSidebarSweep is null)
+            {
+                var shown = open ? WorkspaceSidebarSurface : navigation;
+                if (!shown.IsVisible)
+                {
+                    SettleSettingsSidebar(navigation, open, showWorkspace: true);
+                    return;
+                }
+                if (shown.IsKeyboardFocusWithin) Keyboard.ClearFocus();
+                if (open) CloseSidebarSearch();
+                SetAcademicSidebarInteraction(WorkspaceSidebarSurface, false);
+                SetAcademicSidebarInteraction(navigation, false);
+                _settingsSidebarSweep = new SidebarSweep(shown, target, WorkspaceEntranceViewport.ActualHeight);
+            }
+
+            _settingsSidebarSweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
+        }
+        catch
+        {
+            // A handler that fails on the way (focus, visibility) must not leave the rail and the overlay
+            // half switched, with the settings rail standing beside the workspace.
+            SettleSettingsSidebar(navigation, open, showWorkspace: !history);
+            throw;
+        }
+    }
+
+    private void SettingsHost_OnSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.HeightChanged) _settingsSidebarSweep?.SetHeight(args.NewSize.Height);
+    }
+
+    private void SettleSettingsSidebar(FrameworkElement navigation, bool open, bool showWorkspace)
+    {
+        _settingsSidebarSweep?.Detach();
+        _settingsSidebarSweep = null;
+        // The overlay first: a visibility handler that fails further down must not leave the rail over the workspace.
+        SettingsHost.Visibility = open ? Visibility.Visible : Visibility.Hidden;
+        SetAcademicSidebarSurface(navigation, open);
+        SetAcademicSidebarSurface(WorkspaceSidebarSurface, showWorkspace && !open);
+        if (!open || SettingsTabs.Template.FindName("SettingsBackButton", SettingsTabs) is not Button back) return;
+        back.Click -= SettingsBack_OnClick;
+        back.Click += SettingsBack_OnClick;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (IsActive && _settingsSidebarOpen && back.IsVisible && !SettingsHost.IsKeyboardFocusWithin) back.Focus();
+        }, DispatcherPriority.Loaded);
+    }
+
     private void SettingsColumns_OnLoaded(object sender, RoutedEventArgs args)
     { if (sender is Grid host) InstallSettingsColumns(host); }
 
@@ -20,18 +138,21 @@ public partial class MainWindow
     }
 }
 
-/// <summary>Settings sections use the available content width; compact windows retain one readable column.</summary>
+/// <summary>
+/// Settings sections are stacked in one column, top to bottom, at a readable width; on a wide page the
+/// column stays left-aligned instead of stretching lines across the whole window.
+/// </summary>
 public sealed class SettingsColumnsPanel : Panel
 {
     private const double Gap = 32;
-    private const double TwoColumnThreshold = 680;
-    private int Columns(double width) => width >= TwoColumnThreshold && InternalChildren.Count > 1 ? 2 : 1;
+    internal const double MaximumColumnWidth = 760;
+    private static int Columns(double width) => 1;
 
     protected override Size MeasureOverride(Size availableSize)
     {
-        var width = double.IsFinite(availableSize.Width) ? Math.Max(0, availableSize.Width) : TwoColumnThreshold;
+        var width = double.IsFinite(availableSize.Width) ? Math.Max(0, availableSize.Width) : MaximumColumnWidth;
         var columns = Columns(width);
-        var cellWidth = Math.Max(0, (width - Gap * (columns - 1)) / columns);
+        var cellWidth = Math.Min(MaximumColumnWidth, Math.Max(0, (width - Gap * (columns - 1)) / columns));
         var height = 0d;
         for (var start = 0; start < InternalChildren.Count; start += columns)
         {
@@ -50,7 +171,7 @@ public sealed class SettingsColumnsPanel : Panel
     protected override Size ArrangeOverride(Size finalSize)
     {
         var columns = Columns(finalSize.Width);
-        var cellWidth = Math.Max(0, (finalSize.Width - Gap * (columns - 1)) / columns);
+        var cellWidth = Math.Min(MaximumColumnWidth, Math.Max(0, (finalSize.Width - Gap * (columns - 1)) / columns));
         var top = 0d;
         for (var start = 0; start < InternalChildren.Count; start += columns)
         {

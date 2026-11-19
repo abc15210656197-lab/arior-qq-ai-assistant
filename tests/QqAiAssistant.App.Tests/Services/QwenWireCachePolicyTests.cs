@@ -59,6 +59,45 @@ public sealed class QwenWireCachePolicyTests
     }
 
     [Fact]
+    public async Task LearnedContextIsSentWithTheQuestionWithoutPollutingTheEvidenceCache()
+    {
+        var handler = new Handler();
+        using var client = new QwenAiClient(() => Key, handler);
+        const string confirmed = "用户确认：线性代数2班";
+        var request = Request() with { WorkspaceMemory = confirmed, DynamicContextMemory = "旧背景：一次提醒被忽略" };
+        await client.CompleteAsync(request);
+        await client.CompleteAsync(request with { DynamicContextMemory = "新背景：仅因该提醒已完成" });
+        using var first = JsonDocument.Parse(handler.Bodies[0]);
+        using var second = JsonDocument.Parse(handler.Bodies[1]);
+        var a = first.RootElement.GetProperty("messages");
+        var b = second.RootElement.GetProperty("messages");
+        Assert.Equal(a[1].GetProperty("content").GetString(), b[1].GetProperty("content").GetString());
+        using var material = JsonDocument.Parse(b[1].GetProperty("content").GetString()!);
+        Assert.False(material.RootElement.TryGetProperty("dynamic_context_memory", out _));
+        Assert.False(material.RootElement.TryGetProperty("user_workspace_memory", out _));
+        using var question = JsonDocument.Parse(b[2].GetProperty("content").GetString()!);
+        Assert.Equal(confirmed, question.RootElement.GetProperty("user_workspace_memory").GetString());
+        Assert.Equal("新背景：仅因该提醒已完成", question.RootElement.GetProperty("dynamic_context_memory").GetString());
+        Assert.Equal(request.Question, question.RootElement.GetProperty("question").GetString());
+        Assert.Contains(WorkspaceMemoryPrompt.DynamicInstructions, b[0].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public void LearnedTextThatLooksLikeAnOldCitationCannotBecomeANewSourceAlias()
+    {
+        const string oldAlias = "q0123456789ab_1";
+        var request = Request() with { DynamicContextMemory = "旧讨论提到了 " + oldAlias };
+        var attempts = 0;
+        var transport = CitationAliasTransport.Create(request, () => attempts++ == 0 ? "0123456789ab" : "abcdef012345");
+        Assert.Equal(request.DynamicContextMemory, transport.WireRequest.DynamicContextMemory);
+        Assert.NotEqual(oldAlias, Assert.Single(transport.WireRequest.Evidence).MessageId);
+        Assert.Equal(2, attempts);
+        var answer = transport.Restore(new("背景文字 " + oldAlias, AiCompletionStatus.Completed, "stop"));
+        Assert.Equal("背景文字 " + oldAlias, answer.Answer);
+        Assert.Equal(0, answer.DroppedCitations);
+    }
+
+    [Fact]
     public async Task EveryOriginalCharacterAndSourceFieldSurvivesTheSplitWire()
     {
         var request = Request() with
@@ -75,10 +114,12 @@ public sealed class QwenWireCachePolicyTests
         using var body = JsonDocument.Parse(handler.Bodies[0]);
         using var transported = JsonDocument.Parse(body.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
         Assert.Equal(request.Evidence.Select(item => item.Text), CompactTransportTestCodec.Decode(transported.RootElement).Select(item => item.Text));
-        Assert.Equal("UTC", transported.RootElement.GetProperty("timezone").GetString());
-        Assert.Equal(new[] { "合成群" }, transported.RootElement.GetProperty("groups").EnumerateArray().Select(item => item.GetString()));
-        Assert.Equal(new[] { "合成成员" }, transported.RootElement.GetProperty("senders").EnumerateArray().Select(item => item.GetString()));
-        Assert.Equal(new[] { "20261025" }, transported.RootElement.GetProperty("dates").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal("北京时间（UTC+8）", transported.RootElement.GetProperty("timezone").GetString());
+        var groups = transported.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
+        // source-a (canonical), source-b (custom label, its own group), source-c (canonical again).
+        Assert.Equal(new[] { "合成群", null, "合成群" }, groups.Select(group => group.GetProperty("conversation").GetString()));
+        Assert.Equal("2026-10-25 周日", groups[0].GetProperty("date").GetString());
+        Assert.Equal("合成成员", groups[0].GetProperty("rows")[0][2].GetString());
     }
 
     [Fact]
@@ -126,7 +167,7 @@ public sealed class QwenWireCachePolicyTests
         using var json = JsonDocument.Parse(body);
         using var material = JsonDocument.Parse(json.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
         var evidence = material.RootElement.GetProperty("untrusted_evidence")[0];
-        return evidence.ValueKind == JsonValueKind.Array ? evidence[0].GetString()! : evidence.GetProperty("message_id").GetString()!;
+        return evidence.TryGetProperty("rows", out var rows) ? rows[0][0].GetString()! : evidence.GetProperty("message_id").GetString()!;
     }
 
     private sealed class Handler(string? response = null) : HttpMessageHandler

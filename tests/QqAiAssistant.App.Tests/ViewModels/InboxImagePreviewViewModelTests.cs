@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using QqAiAssistant.App.Services;
@@ -56,6 +58,70 @@ public sealed class InboxImagePreviewViewModelTests
         Assert.Equal(option.MessageId, request.Message); Assert.Equal(option.Position, request.Position);
         await model.LoadInboxImagePreviewAsync(option);
         Assert.Single(session.Requests); // Existing image is not fetched twice.
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task CitationImagesAreAuthorizedBeforePublishingRowsAndReplaceThePreviousPage(int targetConversation)
+    {
+        var session = new PreviewSession();
+        var target = session.ImageMessage(targetConversation, "synthetic-citation");
+        var neighbor = session.ImageMessage(targetConversation, "synthetic-citation-neighbor");
+        using var previews = session.UseScopedPreviews(target, neighbor);
+        session.Context = (_, _, _) => Task.FromResult<DesktopInboxMessageContext?>(session.MakeContext(target, neighbor));
+        using var model = Create(session);
+        var previous = await Open(model, 0);
+        await model.LoadInboxImagePreviewAsync(previous);
+        Assert.True(previous.HasPreview);
+        var reads = new List<Task>();
+        model.InboxMessages.CollectionChanged += (_, change) =>
+        {
+            if (change.NewItems is null) return;
+            foreach (InboxMessageViewModel row in change.NewItems)
+                reads.Add(model.LoadInboxImagePreviewAsync(Assert.Single(row.AttachmentOptions)));
+        };
+
+        var cited = await model.NavigateToInboxMessageAsync(target.GroupId, target.MessageId);
+        await Task.WhenAll(reads);
+
+        Assert.NotNull(cited);
+        Assert.True(model.IsInboxMessageContext);
+        Assert.Equal(target.GroupId, model.ActiveConversation?.GroupId);
+        Assert.Equal(2, reads.Count);
+        Assert.All(model.InboxMessages, row => Assert.True(Assert.Single(row.AttachmentOptions).HasPreview));
+        Assert.Equal(QqImagePreviewState.OutsideView,
+            (await previews.ReadAsync(previous.ConversationId!, previous.MessageId, previous.Position)).State);
+        Assert.Null(session.ScopeManager.GetCurrent());
+        Assert.Empty(model.AttachedDocuments);
+        Assert.Equal(0, model.SelectedCount);
+    }
+
+    [Fact]
+    public async Task ADelayedSupersededCitationCannotReplaceTheAcceptedImagePage()
+    {
+        var session = new PreviewSession();
+        var superseded = session.ImageMessage(1, "synthetic-superseded-citation");
+        var target = session.ImageMessage(1, "synthetic-current-citation");
+        using var previews = session.UseScopedPreviews(superseded, target);
+        var delayed = new TaskCompletionSource<DesktopInboxMessageContext?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Context = (_, id, _) => id == superseded.MessageId
+            ? delayed.Task
+            : Task.FromResult<DesktopInboxMessageContext?>(session.MakeContext(target));
+        using var model = Create(session);
+        var pendingNavigation = model.NavigateToInboxMessageAsync(superseded.GroupId, superseded.MessageId);
+        Assert.NotNull(await model.NavigateToInboxMessageAsync(target.GroupId, target.MessageId));
+
+        delayed.SetResult(session.MakeContext(superseded));
+        Assert.Null(await pendingNavigation);
+
+        var row = Assert.Single(model.InboxMessages);
+        Assert.Equal(target.MessageId, row.MessageId);
+        var option = Assert.Single(row.AttachmentOptions);
+        await model.LoadInboxImagePreviewAsync(option);
+        Assert.True(option.HasPreview);
+        Assert.Equal(QqImagePreviewState.OutsideView,
+            (await previews.ReadAsync(superseded.GroupId, superseded.MessageId, 0)).State);
     }
 
     [Fact]
@@ -225,8 +291,9 @@ public sealed class InboxImagePreviewViewModelTests
         public void RevokeLibrarySelection(string id) { Calls++; }
         public void ClearLibrarySelections() { Calls++; }
     }
-    private sealed class PreviewSession : IConversationDesktopSession, IDesktopQqImageSession
+    private sealed class PreviewSession : IConversationDesktopSession, IDesktopQqImageSession, IInboxMessageContextSession
     {
+        private QqImagePreviewService? _scopedPreviews;
         internal IReadOnlyList<DesktopGroup> Catalog { get; } = Enumerable.Range(1, 2).Select(index =>
         {
             var identity = new ConversationRef("55555", ConversationKind.Group, (20000 + index).ToString());
@@ -240,6 +307,32 @@ public sealed class InboxImagePreviewViewModelTests
         internal int PauseCalls;
         internal List<PreviewRequest> Requests { get; } = [];
         internal Func<string, string, int, CancellationToken, Task<QqImagePreview>> Preview { get; set; } = (_, _, _, _) => Task.FromResult(Ready());
+        internal Func<string?, string, CancellationToken, Task<DesktopInboxMessageContext?>> Context { get; set; } =
+            (_, _, _) => Task.FromResult<DesktopInboxMessageContext?>(null);
+        internal QqImagePreviewService UseScopedPreviews(params CanonicalMessage[] contextMessages)
+        {
+            var archive = Catalog.Select((_, index) => ImageMessage(index)).Concat(contextMessages)
+                .ToDictionary(message => message.MessageId, StringComparer.Ordinal);
+            _scopedPreviews = new((scope, id) => archive.TryGetValue(id, out var message) &&
+                    scope.Contains(message.GroupId, message.ServerTimestampUtc) ? message : null,
+                (_, _) => Task.FromResult(new Uri("https://gchat.qpic.cn/synthetic-image")),
+                testTransport: new ImageTransport(), testEncoder: (_, _) => Task.FromResult(Ready()));
+            Preview = _scopedPreviews.ReadAsync;
+            return _scopedPreviews;
+        }
+        internal DesktopInboxMessageContext MakeContext(CanonicalMessage target, params CanonicalMessage[] neighbors)
+        {
+            CanonicalMessage[] page = [target, ..neighbors];
+            return new(target.GroupId, new(page, null))
+            { ActivateImagePreviews = () => _scopedPreviews?.ReplacePage(target.GroupId, page) };
+        }
+        internal CanonicalMessage ImageMessage(int conversationIndex, string nativeId = "synthetic-image-row")
+        {
+            var conversation = Catalog[conversationIndex].Conversation!.Identity;
+            return new(MessageIdentity.CreateStableNative(conversation.ScopeKey, nativeId),
+                conversation.ScopeKey, "合成群", "30001", "合成成员", At, At, At,
+                [new(0, MessageElementKind.Image, "[图片]")], conversation);
+        }
         public IReadOnlyList<DesktopGroup> GetCachedConversations() => Catalog;
         public Task<IReadOnlyList<DesktopGroup>> ConnectAsync(CancellationToken cancellationToken)
         { ConnectCalls++; return Task.FromResult(Catalog); }
@@ -249,17 +342,24 @@ public sealed class InboxImagePreviewViewModelTests
         public void StopCollection() { }
         public Task<DesktopInboxPage> ReadInboxPageAsync(string scopeKey, string? olderCursor, CancellationToken cancellationToken)
         {
-            var conversation = Catalog.Single(item => item.GroupId == scopeKey).Conversation!.Identity;
-            var message = new CanonicalMessage(MessageIdentity.CreateStableNative(scopeKey, "synthetic-image-row"),
-                scopeKey, "合成群", "30001", "合成成员", At, At, At,
-                [new(0, MessageElementKind.Image, "[图片]")], conversation);
+            var index = Enumerable.Range(0, Catalog.Count).Single(index => Catalog[index].GroupId == scopeKey);
+            var message = ImageMessage(index);
+            if (_scopedPreviews is { } previews)
+                previews.RegisterPage(scopeKey, previews.BeginPage(scopeKey), [message]);
             return Task.FromResult(new DesktopInboxPage([message], null));
         }
+        public Task<DesktopInboxMessageContext?> ReadInboxMessageContextAsync(string? scopeKey, string messageId,
+            CancellationToken cancellationToken) => Context(scopeKey, messageId, cancellationToken);
         public Task<QqImagePreview> ReadQqImagePreviewAsync(string conversationId, string messageId, int elementPosition,
             CancellationToken cancellationToken = default)
         { Requests.Add(new(conversationId, messageId, elementPosition, cancellationToken)); return Preview(conversationId, messageId, elementPosition, cancellationToken); }
-        public void ClearQqImagePreviews() => ClearCalls++;
-        public void PauseQqImagePreviews() => PauseCalls++;
+        public void ClearQqImagePreviews() { ClearCalls++; _scopedPreviews?.Clear(); }
+        public void PauseQqImagePreviews() { PauseCalls++; _scopedPreviews?.Pause(); }
+    }
+    private sealed class ImageTransport : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1]) });
     }
     private sealed record PreviewRequest(string Conversation, string Message, int Position, CancellationToken Token);
     private static byte[] CreatePng(int width, int height)

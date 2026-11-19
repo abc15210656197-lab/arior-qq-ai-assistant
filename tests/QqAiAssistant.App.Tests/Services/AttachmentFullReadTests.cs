@@ -1,3 +1,4 @@
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
@@ -33,7 +34,9 @@ public sealed class AttachmentFullReadTests
 
         Assert.Equal(2, result.TotalMessages);
         Assert.Equal(2, result.ProcessedMessages);
-        Assert.Equal(new[] { message.MessageId, attachment.MessageId }, Assert.Single(client.Requests).Evidence.Select(item => item.MessageId));
+        var original = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(new[] { message.MessageId, attachment.MessageId }, original.Evidence.Select(item => item.MessageId));
         Assert.Contains("1个本次选定的用户附件文字单元", result.Notice, StringComparison.Ordinal);
         Assert.Contains(attachment.SourceLabel!, result.Citations, StringComparison.Ordinal);
     }
@@ -50,7 +53,9 @@ public sealed class AttachmentFullReadTests
             fixture.Active.Generation, Model, "这份文件说了什么？", new ProgressSink(updates.Add),
             attachmentEvidence: [attachment]);
 
-        Assert.Single(client.Requests);
+        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(2, result.RequestCount);
         Assert.Equal(1, result.TotalMessages);
         Assert.Equal(1, result.ProcessedMessages);
         Assert.Equal("stop", result.Completion.FinishReason);
@@ -71,8 +76,10 @@ public sealed class AttachmentFullReadTests
 
         Assert.Equal(2, result.TotalMessages);
         Assert.Equal(2, result.ProcessedMessages);
-        Assert.Equal(1, result.RequestCount);
-        Assert.Contains(Assert.Single(client.Requests).Evidence, item => item.Text == "文件中的合成正文");
+        Assert.Equal(2, result.RequestCount);
+        Assert.Contains(Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence,
+            item => item.Text == "文件中的合成正文");
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
     }
 
     [Fact]
@@ -90,7 +97,7 @@ public sealed class AttachmentFullReadTests
 
         var result = await service.ExecutePreparedAsync(prepared, new ProgressSink(updates.Add));
 
-        var originals = client.Requests.Where(item => item.EvidenceKind == AiEvidenceKind.Original).ToArray();
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
         Assert.True(originals.Length > 1);
         Assert.Equal(original.Text, string.Concat(originals.SelectMany(item => item.Evidence).Select(item => item.Text)));
         Assert.All(originals, request =>
@@ -102,6 +109,7 @@ public sealed class AttachmentFullReadTests
             Assert.False(char.IsHighSurrogate(fragment.Text[^1]));
         });
         Assert.All(client.Requests, item => Assert.Equal("high", item.ReasoningEffort));
+        Assert.Equal(originals.Length, result.ReviewRequestCount);
         Assert.All(updates.Where(item => item.Stage == "reading" && item.BatchIndex < originals.Length),
             item => Assert.Equal(0, item.ProcessedMessages));
         Assert.Equal(1, result.ProcessedMessages);
@@ -120,12 +128,16 @@ public sealed class AttachmentFullReadTests
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "总结全部页", attachmentEvidence: attachments);
 
-        var originals = client.Requests.Where(item => item.EvidenceKind == AiEvidenceKind.Original).ToArray();
+        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
         Assert.True(originals.Length > 1);
         Assert.Contains(client.Requests, item => item.EvidenceKind == AiEvidenceKind.DerivedSummary);
         Assert.Equal(attachments.Select(item => item.MessageId), originals.SelectMany(item => item.Evidence).Select(item => item.MessageId));
         Assert.Equal(attachments.Select(item => item.Text), originals.SelectMany(item => item.Evidence).Select(item => item.Text));
-        Assert.All(client.Requests, request => Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, 26_000));
+        Assert.All(client.Requests, request => Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1,
+            request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes : 26_000));
+        Assert.Equal(originals.Length, result.ReviewRequestCount);
+        Assert.Equal(client.Requests.Count, result.UsageReportedRequests);
+        Assert.Equal(client.Requests.Count * 15L, result.TokenUsage!.TotalTokens);
         Assert.Equal(attachments.Length, result.ProcessedMessages);
         Assert.Equal(attachments.Length, result.SourceEvidence.Count);
         Assert.All(attachments, item => Assert.Contains(item.SourceLabel!, result.Citations, StringComparison.Ordinal));
@@ -136,13 +148,18 @@ public sealed class AttachmentFullReadTests
     {
         var attachments = Enumerable.Range(1, 4).Select(index => Attachment("unit_" + index, new string('x', 7000))).ToArray();
         var fixture = Create([], 26_000);
-        var client = new Client(_ => Complete(Cite(attachments[^1].MessageId)));
+        var client = new Client(_ => Findings(attachments[^1]));
+        var updates = new List<FullReadProgress>();
 
         var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结", attachmentEvidence: attachments));
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new ProgressSink(updates.Add), attachmentEvidence: attachments));
 
-        Assert.Equal("full_read_unknown_citation", error.Code);
-        Assert.DoesNotContain(Assert.Single(client.Requests).Evidence, item => item.MessageId == attachments[^1].MessageId);
+        // A real selected attachment is still invalid as a source before this batch has read it.
+        var first = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(first));
+        Assert.DoesNotContain(first.Evidence, item => item.MessageId == attachments[^1].MessageId);
+        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.DoesNotContain(updates, update => update.Stage == "complete");
     }
 
     [Fact]
@@ -150,12 +167,13 @@ public sealed class AttachmentFullReadTests
     {
         var attachments = new[] { Attachment("p1", "合成第一页"), Attachment("p2", "合成第二页") };
         var fixture = Create([]);
-        var client = new Client(_ => Complete(Cite(attachments[1].MessageId)));
+        var client = new Client(_ => Findings(attachments[1]));
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "第二页说了什么？", attachmentEvidence: attachments);
 
-        Assert.Equal(2, Assert.Single(client.Requests).Evidence.Count);
+        Assert.Equal(2, Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence.Count);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(attachments[1], Assert.Single(result.SourceEvidence));
         Assert.DoesNotContain(attachments[0].SourceLabel!, result.Citations, StringComparison.Ordinal);
     }
@@ -169,14 +187,18 @@ public sealed class AttachmentFullReadTests
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
             budgetSettings: new(25_000, 128), attachmentEvidence: [Attachment("p1", "合成正文")]);
         Assert.Equal(1, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(1, prepared.Preview.KnownReviewRequests);
         Assert.Equal(128, prepared.Preview.OutputReservationTokens);
         Assert.Empty(client.Requests);
 
         var result = await service.ExecutePreparedAsync(prepared);
 
-        Assert.Equal(128, Assert.Single(client.Requests).MaximumOutputTokens);
-        Assert.Equal(1, result.BudgetStatus!.StartedRequests);
-        Assert.Equal(15, result.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.All(client.Requests, request => Assert.Equal(128, request.MaximumOutputTokens));
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(2, result.BudgetStatus!.StartedRequests);
+        Assert.Equal(2, result.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(30, result.BudgetStatus.ActualTotalTokens);
         Assert.Equal(0, result.BudgetStatus.PendingReservationTokens);
     }
 
@@ -283,7 +305,7 @@ public sealed class AttachmentFullReadTests
         var proposal = manager.Propose(new QueryScope(["group-a"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
         var store = new Store(messages);
-        return new(manager, active, new FullReadPlanner(manager, store, byteBudget), store);
+        return new(manager, active, new FullReadPlanner(manager, store, byteBudget, timeProvider: new FixedTestClock(Start.AddDays(2))), store);
     }
 
     private static CanonicalMessage Message(string id, string text, MessageElementKind kind = MessageElementKind.Text)
@@ -296,7 +318,13 @@ public sealed class AttachmentFullReadTests
     private static string AttachmentId(string unit) => "attachment_" + new string('a', 64) + "_" + unit;
     private static AiEvidence Attachment(string unit, string text, string? label = null) =>
         new(AttachmentId(unit), text, label ?? "用户附件 · 合成资料.pdf · " + unit);
-    private static string Cite(string id) => "[message_id:" + id + "]";
+    private static AiCompletion Findings(params AiEvidence[] sources) => Complete(JsonSerializer.Serialize(new
+    {
+        findings = sources.Select(source => new
+        {
+            text = "合成发现。", sources = new[] { new { message_id = source.MessageId, quote = source.Text } }
+        }).ToArray()
+    }));
     private static AiCompletion Complete(string answer) => new(answer, AiCompletionStatus.Completed, "stop")
         { Usage = new(10, 5, 15) };
 
@@ -317,9 +345,18 @@ public sealed class AttachmentFullReadTests
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
-            var ids = request.EvidenceKind == AiEvidenceKind.Original
-                ? request.Evidence.Select(item => item.MessageId) : request.SourceMessageIds!;
-            return Task.FromResult(complete?.Invoke(request) ?? Complete(string.Concat(ids.Select(Cite))));
+            if (request.IsEvidenceReview)
+                return Task.FromResult(FullReadReviewTestReply.NoChanges(request, new(10, 5, 15)));
+            if (request.FullReadResponse == FullReadResponseKind.Arrangement)
+                return Task.FromResult(Complete(JsonSerializer.Serialize(new
+                {
+                    sections = new[] { new { title = "合成主题", finding_ids = request.Evidence.Select(item =>
+                    {
+                        using var document = JsonDocument.Parse(item.Text);
+                        return document.RootElement.GetProperty("finding_id").GetString();
+                    }).ToArray() } }
+                })));
+            return Task.FromResult(complete?.Invoke(request) ?? Findings(request.Evidence.ToArray()));
         }
     }
 

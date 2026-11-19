@@ -50,4 +50,29 @@ public sealed class RecentContactMergeTests
         Assert.Equal("临时会话", added.DisplayName);
         Assert.Equal(Now.AddMinutes(-5), added.LastActivityUtc);
     }
+
+    [Fact]
+    public void FastGroupNameCheckOnlyRenamesCurrentGroupsById()
+    {
+        var group = new ConversationRef("12345", ConversationKind.Group, "20001");
+        var friend = new ConversationRef("12345", ConversationKind.Private, "20001");
+        var historical = new ConversationRef("12345", ConversationKind.Group, "20002");
+        var unchanged = new ConversationRef("12345", ConversationKind.Group, "20003");
+        ConversationDescriptor[] cached =
+        [
+            new(group, "原群名", lastActivityUtc: Now),
+            new(friend, "合成好友"),
+            new(historical, "归档时的群名", isCurrent: false),
+            new(unchanged, "仍用同名")
+        ];
+        var renamed = LiveDesktopSession.FindCurrentGroupNameChanges(
+            [new(group.PeerId, "新群名", 2, 100), new(historical.PeerId, "历史群的后续名字", 2, 100),
+                new(unchanged.PeerId, "仍用同名", 3, 100), new("20004", "新增群", 1, 100)],
+            cached);
+
+        var entry = Assert.Single(renamed);
+        Assert.Equal(group, entry.Identity);
+        Assert.Equal("新群名", entry.DisplayName);
+        Assert.Equal(Now, entry.LastActivityUtc);
+    }
 }

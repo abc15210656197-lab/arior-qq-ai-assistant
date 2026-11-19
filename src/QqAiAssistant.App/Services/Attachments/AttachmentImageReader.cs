@@ -1,3 +1,4 @@
+using System.IO;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices.WindowsRuntime;
 using QqAiAssistant.App.Services.Harness;
@@ -13,24 +14,22 @@ internal static class AttachmentImageReader
     internal const uint MaximumDimension = 2048;
     internal const long InputTokenUpperBound = 32768;
     internal static Task<HarnessImageAsset> PrepareAsync(AttachmentDocumentInfo info, byte[] original, CancellationToken token) =>
+        PrepareAsync(info, new MemoryStream(original, writable: false), token);
+
+    internal static Task<HarnessImageAsset> PrepareAsync(AttachmentDocumentInfo info, Stream original, CancellationToken token) =>
         Task.Run(async () =>
         {
             byte[]? pixels = null; byte[]? encoded = null;
             try
             {
                 token.ThrowIfCancellationRequested();
-                using var input = new InMemoryRandomAccessStream();
-                using (var writer = new DataWriter(input.GetOutputStreamAt(0)))
-                {
-                    writer.WriteBytes(original);
-                    await writer.StoreAsync().AsTask(token).ConfigureAwait(false);
-                    using var detached = writer.DetachStream();
-                }
+                using var input = new AttachmentReadStream(original).AsRandomAccessStream();
                 input.Seek(0);
                 var decoder = await BitmapDecoder.CreateAsync(input).AsTask(token).ConfigureAwait(false);
-                if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 ||
-                    (ulong)decoder.PixelWidth * decoder.PixelHeight > WindowsAttachmentOcr.MaximumSourcePixels)
-                    throw new AttachmentReadException("image_dimensions", "图片像素过大，未发送给模型；请缩小图片后重新选择。");
+                if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0)
+                    throw new AttachmentReadException("image_dimensions", "这张图片的尺寸无效，无法解码，原件未改动。");
+                if (!WindowsAttachmentOcr.CanDecode(decoder.PixelWidth, decoder.PixelHeight))
+                    throw new AttachmentReadException("image_dimensions", "本机暂没有足够内存解码此图，原件未改动。");
                 var scale = Math.Min(1d, MaximumDimension / (double)Math.Max(decoder.PixelWidth, decoder.PixelHeight));
                 var transform = new BitmapTransform
                 {
@@ -52,13 +51,19 @@ internal static class AttachmentImageReader
                     pixels[offset + 3] = 255;
                 }
                 using var output = new InMemoryRandomAccessStream();
-                var quality = new BitmapPropertySet { ["ImageQuality"] = new BitmapTypedValue(0.9f, PropertyType.Single) };
-                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output, quality).AsTask(token).ConfigureAwait(false);
-                encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)bitmap.PixelWidth,
-                    (uint)bitmap.PixelHeight, 96, 96, pixels);
-                await encoder.FlushAsync().AsTask(token).ConfigureAwait(false);
+                foreach (var level in new[] { 0.9f, 0.8f, 0.65f, 0.5f })
+                {
+                    output.Size = 0;
+                    output.Seek(0);
+                    var quality = new BitmapPropertySet { ["ImageQuality"] = new BitmapTypedValue(level, PropertyType.Single) };
+                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output, quality).AsTask(token).ConfigureAwait(false);
+                    encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)bitmap.PixelWidth,
+                        (uint)bitmap.PixelHeight, 96, 96, pixels);
+                    await encoder.FlushAsync().AsTask(token).ConfigureAwait(false);
+                    if (output.Size is > 0 and <= 2 * 1024 * 1024) break;
+                }
                 if (output.Size is 0 or > 2 * 1024 * 1024)
-                    throw new AttachmentReadException("image_size", "图片规范化后仍超过 2 MiB，请分辨率缩小后重新选择；原件已保留。");
+                    throw new AttachmentReadException("image_size", "无法生成模型可接收的视觉副本；原件已保留。");
                 output.Seek(0);
                 using var reader = new DataReader(output.GetInputStreamAt(0));
                 await reader.LoadAsync((uint)output.Size).AsTask(token).ConfigureAwait(false);

@@ -7,11 +7,11 @@ namespace QqAiAssistant.App.Services;
 /// <summary>URL-first, then an exact native file capability. No path is accepted or exposed.</summary>
 internal static class QqFileSnapshotReader
 {
-    internal static async Task<MemoryStream> ReadAsync(Func<CancellationToken, Task<Uri>> resolve,
-        Func<Uri, CancellationToken, Task<MemoryStream>> download,
-        Func<CancellationToken, Task<MemoryStream>>? readNative, Action verifySource, CancellationToken token)
+    internal static async Task<T> ReadAsync<T>(Func<CancellationToken, Task<Uri>> resolve,
+        Func<Uri, CancellationToken, Task<T>> download,
+        Func<CancellationToken, Task<T>>? readNative, Action verifySource, CancellationToken token) where T : Stream
     {
-        MemoryStream? bytes = null;
+        T? bytes = null;
         try
         {
             Check();
@@ -23,13 +23,14 @@ internal static class QqFileSnapshotReader
             catch (AttachmentReadException error) when (readNative is not null && CanUseNative(error.Code))
             { Check(); bytes = await readNative(token).ConfigureAwait(false); }
             Check();
-            if (bytes.Length is < 1 or > AttachmentWorkspace.MaximumFileBytes) throw QqAttachmentFailures.Create("file_size");
+            if (bytes.Length < 1) throw QqAttachmentFailures.Create("file_size");
             bytes.Position = 0;
             var result = bytes; bytes = null; return result;
         }
         finally
         {
-            if (bytes is not null) { if (bytes.TryGetBuffer(out var raw)) CryptographicOperations.ZeroMemory(raw.AsSpan()); bytes.Dispose(); }
+            if (bytes is MemoryStream memory && memory.TryGetBuffer(out var raw)) CryptographicOperations.ZeroMemory(raw.AsSpan());
+            bytes?.Dispose();
         }
         void Check() { token.ThrowIfCancellationRequested(); verifySource(); token.ThrowIfCancellationRequested(); }
     }

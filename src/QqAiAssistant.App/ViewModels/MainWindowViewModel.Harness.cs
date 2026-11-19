@@ -1,4 +1,5 @@
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Search.Authorization;
@@ -8,35 +9,49 @@ namespace QqAiAssistant.App.ViewModels;
 public sealed partial class MainWindowViewModel
 {
     private Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyList<HarnessImageAsset>>>? _prepareHarnessImages;
-    private Func<Guid, CancellationToken, Task<HarnessImageMaterialSource>>? _prepareHarnessImageMaterials;
-    private Func<Guid, CancellationToken, Task<HarnessFileMaterialSource>>? _prepareHarnessFileMaterials;
-    private bool _includeScopedImages = true;
-    private bool _includeScopedFiles = true;
+    // The set passed in is the selected conversations whose images and files are given to the model (the
+    // sidebar icon); it can be empty when only chosen PDFs are read. Explicitly attached files are unaffected.
+    private Func<Guid, IReadOnlySet<string>, CancellationToken, Task<HarnessImageMaterialSource>>? _prepareHarnessImageMaterials;
+    private Func<Guid, IReadOnlySet<string>, IReadOnlyList<AttachmentDocumentInfo>, CancellationToken, Task<HarnessFileMaterialSource>>? _prepareHarnessFileMaterials;
 
-    /// <summary>
-    /// Per-question choice to let the model read QQ images in the selected conversations. Captured
-    /// when a question starts; off withholds the image tools and tells the model none were provided.
-    /// Explicitly attached files and images are unaffected.
-    /// </summary>
-    public bool IncludeScopedImages { get => _includeScopedImages; set => SetProperty(ref _includeScopedImages, value); }
-
-    /// <summary>Same choice for QQ files, including PDF page images.</summary>
-    public bool IncludeScopedFiles { get => _includeScopedFiles; set => SetProperty(ref _includeScopedFiles, value); }
-    public void ConfigureHarnessImageMaterials(Func<Guid, CancellationToken, Task<HarnessImageMaterialSource>> prepare) =>
+    public void ConfigureHarnessImageMaterials(Func<Guid, CancellationToken, Task<HarnessImageMaterialSource>> prepare)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        ConfigureHarnessImageMaterials((generation, _, token) => prepare(generation, token));
+    }
+    internal void ConfigureHarnessImageMaterials(Func<Guid, IReadOnlySet<string>, CancellationToken, Task<HarnessImageMaterialSource>> prepare) =>
         _prepareHarnessImageMaterials = prepare ?? throw new ArgumentNullException(nameof(prepare));
-    public void ConfigureHarnessFileMaterials(Func<Guid, CancellationToken, Task<HarnessFileMaterialSource>> prepare) =>
+    public void ConfigureHarnessFileMaterials(Func<Guid, CancellationToken, Task<HarnessFileMaterialSource>> prepare)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        ConfigureHarnessFileMaterials((generation, _, selectedPdfs, token) => selectedPdfs.Count == 0
+            ? prepare(generation, token) : throw new LocalAiException("attachment_unavailable", "所选 PDF 的逐页读取服务不可用。"));
+    }
+    internal void ConfigureHarnessFileMaterials(Func<Guid, IReadOnlySet<string>, IReadOnlyList<AttachmentDocumentInfo>, CancellationToken,
+        Task<HarnessFileMaterialSource>> prepare) =>
         _prepareHarnessFileMaterials = prepare ?? throw new ArgumentNullException(nameof(prepare));
     public void ConfigureHarnessImagePreparation(Func<IReadOnlyList<string>, CancellationToken,
         Task<IReadOnlyList<HarnessImageAsset>>> prepare) => _prepareHarnessImages = prepare ?? throw new ArgumentNullException(nameof(prepare));
 
+    // Opens the 按需读取 material tools of one Codex CLI question; disposing the session revokes them.
+    private Func<Guid, HarnessImageMaterialSource?, HarnessFileMaterialSource?, CancellationToken, Task<CodexCliMaterialSession>>? _openCodexMaterials;
+    internal void ConfigureCodexMaterialTools(
+        Func<Guid, HarnessImageMaterialSource?, HarnessFileMaterialSource?, CancellationToken, Task<CodexCliMaterialSession>> open) =>
+        _openCodexMaterials = open ?? throw new ArgumentNullException(nameof(open));
+
     private async Task<IReadOnlyList<AiConversationTurn>> PrepareHarnessHistoryAsync(IHarnessQuestionSession question,
-        QueryScope scope, IReadOnlySet<string> selectedAttachments, CancellationToken token)
+        QueryScope scope, IReadOnlySet<string> selectedAttachments, bool qqImages, bool qqFiles, CancellationToken token,
+        bool compactOlder = true, IReadOnlySet<string>? mediaGroups = null)
     {
+        if (!compactOlder) return GetConversationContext(scope, selectedAttachments, qqImages, qqFiles, mediaGroups);
         var all = _chatHistoryStore is { } store && CurrentChatSessionId is { } session
-            ? await HarnessConversationHistory.ReadEligibleAsync(store, session, scope, token, selectedAttachments)
-            : GetConversationContext(scope);
+            ? await HarnessConversationHistory.ReadEligibleAsync(store, session, scope, token, selectedAttachments, qqImages, qqFiles, mediaGroups ?? SelectedMediaGroupIds)
+            : GetConversationContext(scope, selectedAttachments, qqImages, qqFiles, mediaGroups);
         var recent = LocalAiRequestSizer.CaptureConversationTurns(all);
-        var older = all.Take(all.Count - recent.Count).ToArray();
+        // Older turns are compacted into memory sent with every later request: drop their citation
+        // markers too, or the model copies those IDs. The memory fingerprint covers this stripped text.
+        var older = all.Take(all.Count - recent.Count)
+            .Select(turn => new AiConversationTurn(turn.Question, LocalAiRequestSizer.WithoutCitations(turn.Answer))).ToArray();
         if (older.Length != 0)
         {
             SetAiStage("压缩较早对话");
@@ -75,6 +90,25 @@ public sealed partial class MainWindowViewModel
             AiEvidenceNotice += (AiEvidenceNotice.Length == 0 ? string.Empty : "\n") + notice;
     }
 
+    private static ChatHistoryMediaReceipt CaptureMediaReceipt(IHarnessQuestionSession? question,
+        IReadOnlyList<HarnessImageAsset> imageAssets, ChatHistoryMediaScope selection, int attachedTextUnits = 0,
+        IReadOnlySet<string>? directVisualSources = null, CodexCliScopedMedia? directMedia = null)
+    {
+        var offer = question?.MediaOffer ?? default;
+        var images = question?.ImageReadStatus ?? HarnessImageReadStatus.Empty;
+        var files = question?.FileReadStatus ?? HarnessFileReadStatus.Empty;
+        var readVisualSources = question?.ReadVisualSourceIds ?? directVisualSources;
+        var sentAttachedImages = readVisualSources is null ? 0 : imageAssets.Count(asset =>
+            readVisualSources.Contains(asset.SourceEvidenceId));
+        var receivedPdfPages = directMedia is not null && readVisualSources is not null
+            ? directMedia.DeliveredPdfPages(readVisualSources) : images.DeliveredFilePages;
+        return new(selection.QqImages && offer.Images, offer.Files, offer.PageImages,
+            directMedia?.CandidateImages ?? images.CandidateImages,
+            directMedia is not null && readVisualSources is not null ? directMedia.DeliveredImages(readVisualSources) : images.DeliveredImages,
+            directMedia?.CandidateFiles ?? files.CandidateFiles, directMedia?.FileUnits ?? files.ReturnedPages,
+            receivedPdfPages, sentAttachedImages, attachedTextUnits);
+    }
+
     private static AiQuestionBudgetException? CaptureHarnessBudgetFailure(IHarnessQuestionSession? question)
     {
         if (question is null) return null;
@@ -82,8 +116,16 @@ public sealed partial class MainWindowViewModel
         if (status.State is not (HarnessBudgetState.BudgetExceeded or HarnessBudgetState.UsageUnknown) &&
             status.UncertainReservedTokens == 0) return null;
         var unknown = status.State == HarnessBudgetState.UsageUnknown || status.UncertainReservedTokens != 0;
-        return new AiQuestionBudgetException(unknown ? "harness_usage_unknown" : "harness_budget_exceeded",
-            unknown ? "本题有模型消耗未能确认；已保留保护量并停止后续请求。" : "本题总预算不足；下一次模型请求没有发出。请缩小范围或调整预算后重试。",
+        var providerMessage = status.ProviderFailureCode switch
+        {
+            "qwen_authentication_failed" => "千问拒绝了 API Key。请在模型设置里核对工作空间和 API Key。",
+            "qwen_access_denied" => "千问拒绝了模型访问。请检查百炼服务开通状态和当前工作空间的模型权限。",
+            "qwen_rate_limited" => "千问额度、余额或请求频率受限。请检查百炼账户用量。",
+            _ => null
+        };
+        return new AiQuestionBudgetException(providerMessage is not null ? status.ProviderFailureCode! :
+            unknown ? "harness_usage_unknown" : "harness_budget_exceeded",
+            providerMessage ?? (unknown ? "本题有模型消耗未能确认；已保留保护量并停止后续请求。" : "本题总预算不足；下一次模型请求没有发出。请缩小范围或调整预算后重试。"),
             new(status.TokenLimit, status.ActualUsage, status.StartedRequests, status.UsageReportedRequests,
                 status.UncertainReservedTokens, status.PendingReservationTokens, status.LastRequestedReservationTokens));
     }

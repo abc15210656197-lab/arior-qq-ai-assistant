@@ -1,7 +1,9 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App;
@@ -26,10 +28,45 @@ public partial class MainWindow
         return ring;
     }
 
-    private void ComposerModelPopup_OnOpened(object? sender, EventArgs eventArgs)
+    private void ComposerModelPopup_OnLoaded(object sender, RoutedEventArgs eventArgs)
     {
-        ComposerPlusToggle.IsChecked = false;
-        if (DataContext is MainWindowViewModel viewModel) viewModel.OpenComposerModelPicker();
+        if (sender is not Popup { Child: FrameworkElement panel } popup ||
+            popup.CustomPopupPlacementCallback is not null) return;
+        popup.CustomPopupPlacementCallback = ComposerModelPlacements;
+        var maximumHeight = panel.MaxHeight;
+        ResizeComposerModelPopup(panel, RenderSize, maximumHeight);
+        SizeChanged += (_, args) => ResizeComposerModelPopup(panel, args.NewSize, maximumHeight);
+    }
+
+    private static void ResizeComposerModelPopup(FrameworkElement panel, Size windowSize, double maximumHeight)
+    {
+        if (windowSize.Width <= 0 || windowSize.Height <= 0) return;
+        panel.MaxWidth = Math.Max(1, windowSize.Width - 24);
+        panel.MaxHeight = Math.Clamp(windowSize.Height - 64, 1, maximumHeight);
+    }
+
+    private void ComposerModelPage_OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (sender is not FrameworkElement page) return;
+        page.BeginAnimation(OpacityProperty, null);
+        if (args.NewValue is not true || !ComposerModelPopup.IsOpen || !SystemParameters.ClientAreaAnimation) return;
+        page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(155))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop
+        });
+    }
+
+    internal static CustomPopupPlacement[] ComposerModelPlacements(Size popup, Size anchor, Point offset)
+    {
+        // The fixed send/stop slot sits seven DIPs to the right of the model toggle.
+        // Align to that slot so a changing model label cannot move the popup.
+        var x = offset.X - popup.Width - 7;
+        return
+        [
+            new(new Point(x, offset.Y - popup.Height - 8), PopupPrimaryAxis.Horizontal),
+            new(new Point(x, offset.Y + anchor.Height + 8), PopupPrimaryAxis.Horizontal)
+        ];
     }
 }
 

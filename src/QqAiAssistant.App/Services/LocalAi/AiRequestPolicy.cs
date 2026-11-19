@@ -10,7 +10,38 @@ internal static class AiRequestPolicy
         if (!modelAllowed(request.ModelId)) throw error("model_not_listed");
         RequireText(request.Question, LocalAiClient.MaximumQuestionCharacters, error);
         if (!Enum.IsDefined(request.EvidenceKind)) throw error("invalid_input");
-        if (request.MaximumOutputTokens is < 1 or > 8192) throw error("invalid_input");
+        if (!Enum.IsDefined(request.FullReadResponse)) throw error("invalid_input");
+        if (request.EnablePublicWeb && !IsIsolatedPublicWebRequest(request)) throw error("invalid_input");
+        if (request.IsChatRouting && (request.FullReadResponse != FullReadResponseKind.None ||
+            request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
+            request.IsMemoryEditing || request.IsQuoteRepair || request.EvidenceKind != AiEvidenceKind.Original ||
+            // A direct answer is the final answer: it uses the profile and confirmed context like any other.
+            request.Evidence is not { Count: 0 } || request.WorkspaceFeedback is not null))
+            throw error("invalid_input");
+        if (request.IsMemoryEditing && (request.FullReadResponse != FullReadResponseKind.None ||
+            request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
+            request.IsQuoteRepair || request.EvidenceKind != AiEvidenceKind.DerivedSummary ||
+            request.SourceMessageIds is not { Count: 0 } || request.WorkspaceMemory is not null || request.DynamicContextMemory is not null ||
+            request.WorkspaceFeedback is not null || request.ConversationTurns is not { Count: 0 } ||
+            request.AcademicExistingItems is not { Count: 0 } || request.Evidence is not { Count: 1 } ||
+            request.Evidence[0] is not { MessageId: "memory-draft", SourceLabel: null, Metadata: null, LocalAttachment: null } ||
+            request.Evidence[0].ReplyToMessageIds is not { Count: 0 } || request.Evidence[0].AcademicRelatedGroupName is not null))
+            throw error("invalid_input");
+        var repairs = request.QuoteRepairTargets?.ToArray() ?? throw error("invalid_input");
+        var isQuoteRepair = repairs.Length > 0;
+        if (isQuoteRepair && request.FullReadResponse != FullReadResponseKind.Findings) throw error("invalid_input");
+        if (repairs.Length > LocalAiClient.MaximumEvidenceCount) throw error("input_too_large");
+        var reviewFindings = request.ReviewFindings?.ToArray() ?? throw error("invalid_input");
+        if (reviewFindings.Length > LocalAiClient.MaximumEvidenceCount) throw error("input_too_large");
+        if (!request.IsEvidenceReview && reviewFindings.Length != 0 ||
+            request.IsEvidenceReview && (request.EvidenceKind != AiEvidenceKind.Original || isQuoteRepair))
+            throw error("invalid_input");
+        if (request.FullReadResponse != FullReadResponseKind.None &&
+            (request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
+             request.FullReadResponse == FullReadResponseKind.Findings && request.EvidenceKind != AiEvidenceKind.Original ||
+             request.FullReadResponse == FullReadResponseKind.Arrangement && request.EvidenceKind != AiEvidenceKind.DerivedSummary))
+            throw error("invalid_input");
+        if (request.MaximumOutputTokens is < 1 or > AiQuestionBudgetSettings.DefaultMaximumOutputTokens) throw error("invalid_input");
         if (!ReasoningEffortPolicy.IsCapturedValue(request.ReasoningEffort)) throw error("invalid_input");
         if (request.EvidenceKind == AiEvidenceKind.Original && request.SourceMessageIds is not null)
             throw error("invalid_input");
@@ -26,22 +57,116 @@ internal static class AiRequestPolicy
         if (evidence.Length > LocalAiClient.MaximumEvidenceCount) throw error("input_too_large");
         var total = 0;
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in evidence)
+        for (var index = 0; index < evidence.Length; index++)
         {
+            var item = evidence[index];
             if (item is null || !IsSourceId(item.MessageId) || !ids.Add(item.MessageId)) throw error("invalid_input");
             if (string.IsNullOrEmpty(item.Text) || item.Text.IndexOf('\0') >= 0) throw error("invalid_input");
             if (item.Text.Length > LocalAiClient.MaximumEvidenceCharacters) throw error("input_too_large");
             if (item.SourceLabel is not null) RequireText(item.SourceLabel, 1024, error);
-            total = checked(total + item.Text.Length + (item.SourceLabel?.Length ?? 0));
-            if (total > LocalAiClient.MaximumEvidenceCharacters) throw error("input_too_large");
+            if (item.AcademicLearningContext is { } learningContext)
+            {
+                if (!request.IsAcademicMemoryLearning) throw error("invalid_input");
+                RequireText(learningContext, 160_000, error);
+                total = checked(total + learningContext.Length);
+            }
+            if (!request.IsAcademicExtraction && (item.AcademicLinkedMaterial is not null || item.AcademicLinkedMaterialUnread))
+                throw error("invalid_input");
+            if (item.ReplyToMessageIds is null || item.ReplyToMessageIds.Count > LocalAiClient.MaximumEvidenceCount)
+                throw error("input_too_large");
+            var replies = item.ReplyToMessageIds.ToArray();
+            if (replies.Any(id => !IsSourceId(id))) throw error("invalid_input");
+            evidence[index] = item with { ReplyToMessageIds = Array.AsReadOnly(replies) };
+            total = checked(total + item.Text.Length + (item.SourceLabel?.Length ?? 0) + (item.AcademicSender?.Length ?? 0) +
+                (item.AcademicBackgroundGroupId?.Length ?? 0) + replies.Sum(id => id.Length));
+            if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
         }
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var repair in repairs)
+        {
+            if (repair is null || string.IsNullOrWhiteSpace(repair.Key) || repair.Key.Length > 80 ||
+                repair.Key.Any(char.IsControl) || !keys.Add(repair.Key) || !ids.Contains(repair.MessageId))
+                throw error("invalid_input");
+            RequireText(repair.FindingText, LocalAiClient.MaximumEvidenceCharacters, error);
+            RequireText(repair.InvalidQuote, LocalAiClient.MaximumEvidenceCharacters, error);
+            total = checked(total + repair.Key.Length + repair.MessageId.Length + repair.FindingText.Length + repair.InvalidQuote.Length);
+            if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
+        }
+        keys.Clear();
+        for (var index = 0; index < reviewFindings.Length; index++)
+        {
+            var finding = reviewFindings[index];
+            if (finding is null || string.IsNullOrWhiteSpace(finding.Key) || finding.Key.Length > 80 ||
+                finding.Key != finding.Key.Trim() || finding.Key.Any(char.IsControl) || !keys.Add(finding.Key))
+                throw error("invalid_input");
+            RequireText(finding.Text, LocalAiClient.MaximumEvidenceCharacters, error);
+            RequireText(finding.Topic, 160, error);
+            if (finding.Topic != finding.Topic.Trim() || finding.Topic.Any(char.IsControl) || finding.Sources is null)
+                throw error("invalid_input");
+            if (finding.Sources.Count > LocalAiClient.MaximumEvidenceCount) throw error("input_too_large");
+            var sources = finding.Sources.ToArray();
+            if (finding.Editable ? sources.Length == 0 : sources.Length != 0) throw error("invalid_input");
+            total = checked(total + finding.Key.Length + finding.Text.Length + finding.Topic.Length);
+            if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
+            foreach (var source in sources)
+            {
+                if (source is null || !IsSourceId(source.MessageId) || !ids.Contains(source.MessageId))
+                    throw error("invalid_input");
+                RequireText(source.Quote, LocalAiClient.MaximumEvidenceCharacters, error);
+                total = checked(total + source.MessageId.Length + source.Quote.Length);
+                if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
+            }
+            reviewFindings[index] = finding with { Sources = Array.AsReadOnly(sources) };
+        }
+        var existing = request.AcademicExistingItems?.ToArray() ?? throw error("invalid_input");
+        var comparison = request.AcademicSavedItemComparisons?.ToArray() ?? throw error("invalid_input");
+        if (request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
+            !request.IsAcademicChronologicalRead && evidence.Any(item => item.AcademicTranscriptOnly) ||
+            (comparison.Length > 0 && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning)) ||
+            (request.IsAcademicMemoryLearning ? !AcademicMemoryWire.IsValid(request, evidence, existing) :
+            request.IsAcademicExtraction ? !AcademicExtractionWire.IsValid(request, evidence, existing, comparison) :
+            request.IsAcademicCommunityExtraction || request.WorkspaceFeedback is not null || existing.Length != 0 ||
+            request.AcademicGroupName is not null || evidence.Any(item =>
+                item.AcademicContextFor is not null || item.AcademicBackgroundOnly || item.AcademicExplicitReplyContext ||
+                item.AcademicCommunityGroup is not null || item.AcademicBackgroundGroupId is not null ||
+                item.AcademicSender is not null)))
+            throw error("invalid_input");
         IReadOnlyList<AiConversationTurn> conversationTurns;
-        try { conversationTurns = LocalAiRequestSizer.CaptureConversationTurns(request.ConversationTurns); }
+        try { conversationTurns = isQuoteRepair ? [] : LocalAiRequestSizer.CaptureConversationTurns(request.ConversationTurns); }
         catch (ArgumentException) { throw error("invalid_input"); }
         return new AiRequest(request.ModelId, request.Question, Array.AsReadOnly(evidence), request.EvidenceKind,
             sourceIds is null ? null : Array.AsReadOnly(sourceIds))
-        { ConversationTurns = conversationTurns, MaximumOutputTokens = request.MaximumOutputTokens, ReasoningEffort = request.ReasoningEffort };
+        {
+            EnablePublicWeb = request.EnablePublicWeb,
+            FullReadResponse = request.FullReadResponse,
+            QuoteRepairTargets = Array.AsReadOnly(repairs),
+            ReviewFindings = Array.AsReadOnly(reviewFindings),
+            IsAcademicExtraction = request.IsAcademicExtraction,
+            IsAcademicCommunityExtraction = request.IsAcademicCommunityExtraction,
+            IsAcademicChronologicalRead = request.IsAcademicChronologicalRead,
+            IsAcademicMemoryLearning = request.IsAcademicMemoryLearning,
+            IsMemoryEditing = request.IsMemoryEditing,
+            IsChatRouting = request.IsChatRouting,
+            AcademicExistingItems = Array.AsReadOnly(existing),
+            AcademicSavedItemComparisons = Array.AsReadOnly(comparison),
+            AcademicGroupName = request.AcademicGroupName,
+            WorkspaceMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.Capture(request.WorkspaceMemory, error),
+            WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(request.WorkspaceFeedback, error),
+            DynamicContextMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.CaptureDynamic(request.DynamicContextMemory, error),
+            ConversationTurns = conversationTurns, MaximumOutputTokens = request.MaximumOutputTokens, ReasoningEffort = request.ReasoningEffort
+        };
     }
+
+    internal static bool IsIsolatedPublicWebRequest(AiRequest request) =>
+        request.Evidence is { Count: 0 } && request.EvidenceKind == AiEvidenceKind.Original &&
+        request.SourceMessageIds is null && request.ConversationTurns is { Count: 0 } &&
+        request.WorkspaceMemory is null && request.DynamicContextMemory is null && request.WorkspaceFeedback is null &&
+        request.FullReadResponse == FullReadResponseKind.None &&
+        request.QuoteRepairTargets is { Count: 0 } && request.ReviewFindings is { Count: 0 } &&
+        request.AcademicExistingItems is { Count: 0 } && request.AcademicSavedItemComparisons is { Count: 0 } &&
+        request.AcademicGroupName is null &&
+        !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicCommunityExtraction &&
+        !request.IsAcademicChronologicalRead && !request.IsAcademicMemoryLearning && !request.IsMemoryEditing;
 
     internal static bool IsModelId(string? id) => !string.IsNullOrEmpty(id) && id.Length <= 128 &&
         id.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':' or '/');

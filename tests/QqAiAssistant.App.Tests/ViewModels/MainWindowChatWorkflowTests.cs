@@ -76,9 +76,9 @@ public sealed class MainWindowChatWorkflowTests
 
         await RunAsync(test.ViewModel, test.ViewModel.ConnectAiModelCommand);
 
-        Assert.Equal(new[] { "synthetic-first", "gpt-6.1-sol", "synthetic-other" }, test.ViewModel.AiModels);
+        Assert.Equal(new[] { "synthetic-first", LocalAiDefaults.PreferredModelId, "synthetic-other" }, test.ViewModel.AiModels);
         Assert.Equal(LocalAiDefaults.PreferredModelId, test.ViewModel.SelectedAiModel);
-        Assert.Equal("低", test.ViewModel.AiEffortLabel);
+        Assert.Equal("中", test.ViewModel.AiEffortLabel);
         Assert.Equal(1, test.Client.ModelCalls);
         Assert.Equal(0, test.Client.CompletionCalls);
         Assert.Equal(0, test.Store.BodyReads);

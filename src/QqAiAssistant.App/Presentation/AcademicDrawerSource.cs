@@ -1,0 +1,134 @@
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Presentation;
+
+internal interface IAcademicDrawerSource
+{
+    event Action? Changed;
+    AcademicDrawerSnapshot GetSnapshot();
+    AcademicStandaloneReviewSnapshot? ReadStandaloneReview() => null;
+    Task<AcademicStandaloneReviewLabel?> SubmitStandaloneReviewChoiceAsync(string context, string itemId,
+        string revision, AcademicStandaloneReviewDecision decision, string? reason) =>
+        Task.FromException<AcademicStandaloneReviewLabel?>(new NotSupportedException("当前学业数据源不支持独立审阅。"));
+    Task<AcademicStandaloneRelearnResult?> RelearnStandaloneReviewAsync(string context, bool joint = false) =>
+        Task.FromException<AcademicStandaloneRelearnResult?>(new NotSupportedException("当前学业数据源不支持重新学习独立审阅。"));
+    Task EnableAsync(IReadOnlyList<string> groupIds);
+    Task EnableCommunityAsync(IReadOnlyList<string> groupIds);
+    Task SaveReadingRulesAsync(IReadOnlyList<AcademicReadingRule> rules, string? expectedContext = null) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持保存读取规则。"));
+    Task AuthorizeReadingRuleAsync(string ruleId, IReadOnlyList<string> expectedGroupIds, string? expectedContext = null) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持授权规则组。"));
+    Task SetPausedAsync(bool paused);
+    Task ImportPreviewAsync();
+    Task RetryAsync();
+    Task RefreshAsync();
+    Task RecheckItemAsync(string itemId);
+    Task SaveAsync(AcademicDrawerDraft draft);
+    Task SetCompletedAsync(string itemId, bool completed);
+    Task ResolveReviewAsync(string itemId, bool accept);
+    Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持移动事项。"));
+    Task SetParticipationAsync(string itemId, bool participate) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持保存报名决定。"));
+    Task RestoreReadItemAsync(string itemId) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持恢复已读事项。"));
+    Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持将挂起事项加入周历。"));
+    Task DismissReviewBeforeAsync(DateTimeOffset cutoffExclusiveUtc) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持批量忽略。"));
+    Task OpenEvidenceAsync(AcademicSource source);
+    Task<AcademicProfileDiscovery?> DiscoverProfileAsync();
+    Task SaveProfileAsync(AcademicProfile profile);
+    Task KeepItemAsync(string itemId);
+    Task MarkItemUnrelatedAsync(string itemId) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持移动事项。"));
+    Task DeleteUnrelatedItemAsync(string itemId) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持删除事项。"));
+    Task BuildGroupBackgroundsAsync() =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持生成群聊背景。"));
+    Task InitializeGroupMemoriesAsync() =>
+        Task.FromException(new NotSupportedException("当前数据源不支持首次全量记忆整理。"));
+    Task BuildGroupBackgroundAsync(string groupId) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持逐群更新记忆。"));
+    Task RetryFailedGroupMemoriesRecentWeekAsync() =>
+        Task.FromException(new NotSupportedException("当前数据源不支持近一周重试。"));
+    Task SaveGroupBackgroundSummaryAsync(string groupId, string text, string? expectedVersion) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持编辑记忆正文。"));
+    Task SaveGroupBackgroundSummaryAsync(string groupId, string text, string? expectedVersion,
+        IReadOnlyDictionary<string, DateTimeOffset> includedAnswers) =>
+        SaveGroupBackgroundSummaryAsync(groupId, text, expectedVersion);
+    Task<MemoryEditProposal> ProposeMemoryEditAsync(string target, string text, string instruction,
+        CancellationToken cancellationToken) =>
+        Task.FromException<MemoryEditProposal>(new NotSupportedException("当前数据源不支持 AI 帮改。"));
+    Task PauseGroupBackgroundsAsync() =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持暂停群聊背景阅读。"));
+    Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync() =>
+        Task.FromException<AcademicReviewRuleLearningResetResult>(new NotSupportedException("当前数据源不支持清空待确认规则。"));
+    Task ClearGeneratedGroupBackgroundsAsync() =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持清除自动整理的群背景。"));
+    Task SaveGroupBackgroundNoteAsync(string groupId, string note) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持保存群聊背景补充。"));
+    Task AnswerClarificationAsync(string id, string answer) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持保存补充回答。"));
+    Task DismissClarificationAsync(string id) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持暂不回答。"));
+}
+
+internal sealed record AcademicReviewRuleLearningResetResult(int RemainingRules, int RemainingPendingRecords, int RemainingRecentRecords);
+
+internal sealed record AcademicDrawerGroup(string Id, string Name);
+
+internal sealed record AcademicReadingRuleScope(IReadOnlyList<string> EligibleGroupIds, IReadOnlySet<string> AuthorizedGroupIds)
+{
+    internal bool NeedsAuthorization => EligibleGroupIds.Any(id => !AuthorizedGroupIds.Contains(id));
+}
+
+internal sealed record AcademicDrawerSnapshot(
+    AcademicWorkflowSnapshot? Workflow,
+    IReadOnlyList<AcademicDrawerGroup> EligibleGroups,
+    string StatusText,
+    bool CanEnable,
+    bool IsPaused = false,
+    int PreviewFailures = 0,
+    bool ScopeChanged = false,
+    bool CanRetryResummary = false,
+    AcademicProfile? Profile = null,
+    IReadOnlyDictionary<string, string>? UnrelatedItems = null)
+{
+    internal IReadOnlyList<AcademicDrawerGroup> EligibleCommunityGroups { get; init; } = [];
+    internal IReadOnlyList<AcademicReadingRule> ReadingRules { get; init; } = AcademicReadingRule.Defaults();
+    internal IReadOnlyDictionary<string, AcademicReadingRuleScope> ReadingScopesByRule { get; init; } =
+        new Dictionary<string, AcademicReadingRuleScope>(StringComparer.Ordinal);
+    internal string? ReadingRulesContext { get; init; }
+    internal bool CommunityScopeChanged { get; init; }
+    internal bool CommunityEnabled { get; init; }
+    internal bool CommunityRetryPending { get; init; }
+    internal string? CommunityStatusText { get; init; }
+    internal bool IsRefreshing { get; init; }
+    internal IReadOnlyList<AcademicGroupBackground> GroupBackgrounds { get; init; } = [];
+    internal IReadOnlyList<AcademicGroupRecentContext> RecentGroupContexts { get; init; } = [];
+    internal IReadOnlyList<AcademicDrawerGroup> AllVisibleGroups { get; init; } = [];
+    internal bool IsBuildingGroupBackgrounds { get; init; }
+    internal string? GroupBackgroundStatus { get; init; }
+    internal AcademicGroupBackgroundActivity? GroupBackgroundActivity { get; init; }
+    internal IReadOnlyList<AcademicGroupBackgroundOutcome> GroupBackgroundOutcomes { get; init; } = [];
+    internal IReadOnlyDictionary<string, string> GroupBackgroundNotes { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    internal IReadOnlyDictionary<string, AcademicGroupMemoryRevision> GroupMemoryRevisions { get; init; } =
+        new Dictionary<string, AcademicGroupMemoryRevision>(StringComparer.Ordinal);
+    internal IReadOnlyList<AcademicGroupMemoryEntry> GroupMemoryEntries { get; init; } = [];
+    internal IReadOnlyList<AcademicClarificationQuestion> Clarifications { get; init; } = [];
+    internal string? UnrelatedReason(AcademicItem item) => UnrelatedItems?.GetValueOrDefault(item.Id);
+}
+
+internal sealed record AcademicDrawerDraft(
+    string? Id,
+    string Title,
+    AcademicItemKind Kind,
+    string? Course,
+    DateOnly? Date,
+    TimeOnly? Time,
+    string? Location,
+    string? Details,
+    TimeOnly? EndTime = null);

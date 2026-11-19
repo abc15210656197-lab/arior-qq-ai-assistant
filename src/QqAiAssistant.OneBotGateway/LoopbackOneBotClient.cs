@@ -20,6 +20,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     /// <summary>Transport metadata only: no account, peer, body or credential leaves these hooks.</summary>
     public event Action? EventStreamConnected;
     public event Action? UnknownConversationObserved;
+    public event Action? GroupNameChangeObserved;
     /// <summary>A realtime message rejected by validation; the exception carries only closed categories.</summary>
     public event Action<OneBotGatewayException>? InvalidEventRejected;
 
@@ -59,9 +60,13 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         return new OneBotLoginInfo(userId, OptionalDisplayName(data, "nickname", userId));
     }
 
-    public async Task<IReadOnlyList<OneBotGroup>> GetGroupsAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<OneBotGroup>> GetGroupsAsync(CancellationToken cancellationToken = default) =>
+        GetGroupsAsync(noCache: false, cancellationToken);
+
+    public async Task<IReadOnlyList<OneBotGroup>> GetGroupsAsync(bool noCache, CancellationToken cancellationToken)
     {
-        var data = await InvokeAsync(ReadAction.Groups, new { }, cancellationToken);
+        var data = await InvokeAsync(ReadAction.Groups, new { no_cache = noCache }, cancellationToken,
+            forceServerPacing: noCache);
         RequireArray(data, ConversationLimits.MaximumSelected);
         var groups = data.EnumerateArray().Select(value => new OneBotGroup(
             JsonFields.Digits(value, "group_id"),
@@ -560,28 +565,9 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     {
         ArgumentNullException.ThrowIfNull(expected);
         cancellationToken.ThrowIfCancellationRequested();
-        RequireReference(nativeMessageId, nameof(nativeMessageId), 128);
         var conversation = expected.Conversation ?? throw new ArgumentException(
             "A verified account-qualified conversation is required.", nameof(expected));
-        // SnowLuma references are "sl:<message_id>[:<seq>]"; the archive may map an older
-        // NapCat identity to one (conservative merge), so the reference shape is checked
-        // here and the refreshed message is compared field by field below.
-        string apiMessageId;
-        if (SnowLuma)
-        {
-            if (!SourceNativeIdentity.TryGetApiMessageId(BackfillSource, nativeMessageId, out apiMessageId) ||
-                expected.Identity.Kind != MessageIdentityKind.StableNative)
-                throw new ArgumentException("The native reference must belong to the retained message.", nameof(nativeMessageId));
-        }
-        else
-        {
-            if (!long.TryParse(nativeMessageId, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var nativeValue) ||
-                nativeValue == 0 || nativeValue.ToString(CultureInfo.InvariantCulture) != nativeMessageId ||
-                expected.Identity.Kind != MessageIdentityKind.StableNative ||
-                expected.MessageId != MessageIdentity.CreateStableNative(expected.GroupId, "napcat:" + nativeMessageId).MessageId)
-                throw new ArgumentException("The native reference must belong to the retained message.", nameof(nativeMessageId));
-            apiMessageId = nativeMessageId;
-        }
+        var apiMessageId = RetainedApiMessageId(expected, nativeMessageId);
         if (elementPosition < 0 || elementPosition >= expected.Elements.Count)
             throw new ArgumentOutOfRangeException(nameof(elementPosition));
         var selected = expected.Elements[elementPosition];
@@ -592,20 +578,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         if (requiredKind == MessageElementKind.File)
             RequireReference(expectedFile, nameof(expected), 2048);
 
-        JsonElement data;
-        try { data = await InvokeAsync(ReadAction.Message, new { message_id = apiMessageId }, cancellationToken); }
-        catch (OneBotGatewayException failure) when (failure.Failure == OneBotGatewayFailure.ApiRejected && !SnowLuma)
-        {
-            // NapCat's public short ID is stable, but its short-ID -> native-message
-            // map lives only in memory. An old ID cannot warm itself through get_msg.
-            if (!await TryRecoverRetainedMediaCacheAsync(expected, nativeMessageId, cancellationToken)) throw;
-            data = await InvokeAsync(ReadAction.Message, new { message_id = nativeMessageId }, cancellationToken);
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        if (JsonFields.Text(data, "message_type", 16) != (conversation.Kind == ConversationKind.Group ? "group" : "private") ||
-            (JsonFields.OptionalText(data, "self_id") is not null && JsonFields.Digits(data, "self_id") != conversation.AccountId) ||
-            JsonFields.Identifier(data, "message_id", allowNegative: true) != apiMessageId)
-            throw MediaSourceMismatch();
+        var data = await ReadRetainedMessagePayloadAsync(expected, conversation, apiMessageId, cancellationToken);
         verifyRaw?.Invoke(data);
         var observed = _timeProvider.GetUtcNow();
         var fresh = conversation.Kind == ConversationKind.Group
@@ -622,7 +595,8 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         return media;
     }
 
-    private static void ValidateRetainedMediaMessage(CanonicalMessage expected, CanonicalMessage fresh, bool allowMergedIdentity = false)
+    private static void ValidateRetainedMediaMessage(CanonicalMessage expected, CanonicalMessage fresh,
+        bool allowMergedIdentity = false, bool allowRecoveredShare = false)
     {
         // A conservatively merged message keeps its older NapCat identity; every other field must match exactly.
         if (fresh.Conversation != expected.Conversation || (!allowMergedIdentity && fresh.MessageId != expected.MessageId) || fresh.GroupId != expected.GroupId ||
@@ -632,6 +606,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         for (var index = 0; index < expected.Elements.Count; index++)
         {
             var retained = expected.Elements[index]; var incoming = fresh.Elements[index];
+            if (allowRecoveredShare && IsRecoveredShareCard(retained, incoming)) continue;
             if (retained.Position != incoming.Position || retained.Kind != incoming.Kind || retained.Text != incoming.Text)
                 throw MediaSourceMismatch();
             var retainedAttributes = retained.Attributes.Where(pair => !VolatileUrl(retained, pair.Key)).ToArray();
@@ -677,8 +652,14 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         }
     }
 
+    public IAsyncEnumerable<SourceMessageEnvelope> ReadConversationEventsAsync(
+        string accountId, IReadOnlyDictionary<string, ConversationDescriptor> selectedConversations,
+        CancellationToken cancellationToken = default) =>
+        ReadConversationEventsAsync(accountId, selectedConversations, null, cancellationToken);
+
     public async IAsyncEnumerable<SourceMessageEnvelope> ReadConversationEventsAsync(
         string accountId, IReadOnlyDictionary<string, ConversationDescriptor> selectedConversations,
+        Func<string, string?>? currentGroupName,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         accountId = JsonFields.RequireDigits(accountId);
@@ -697,7 +678,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
             {
                 using var document = ParseDocument(payload);
                 envelope = ObserveSelectedConversationEvent(document.RootElement, accountId, captured,
-                    _timeProvider.GetUtcNow(), batchId);
+                    _timeProvider.GetUtcNow(), batchId, currentGroupName);
             }
             catch (OneBotGatewayException exception) when (exception.Failure == OneBotGatewayFailure.InvalidMessage)
             {
@@ -744,11 +725,39 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     }
 
     internal SourceMessageEnvelope? ObserveSelectedConversationEvent(JsonElement value, string accountId,
-        IReadOnlyDictionary<string, ConversationDescriptor> selectedConversations, DateTimeOffset observedAt, string batchId)
+        IReadOnlyDictionary<string, ConversationDescriptor> selectedConversations, DateTimeOffset observedAt, string batchId,
+        Func<string, string?>? currentGroupName = null)
     {
         if (IsUnknownConversationEvent(value, accountId, selectedConversations))
             UnknownConversationObserved?.Invoke();
-        return NormalizeSelectedConversationEvent(value, accountId, selectedConversations, observedAt, batchId, RealtimeSource);
+        if (IsKnownGroupNameChange(value, accountId, selectedConversations))
+            GroupNameChangeObserved?.Invoke();
+        return NormalizeSelectedConversationEvent(value, accountId, selectedConversations, observedAt, batchId, RealtimeSource,
+            currentGroupName);
+    }
+
+    private static bool IsKnownGroupNameChange(JsonElement value, string accountId,
+        IReadOnlyDictionary<string, ConversationDescriptor> selectedConversations)
+    {
+        // NapCat and SnowLuma both emit this notice. It is a wake signal only:
+        // read the verified directory to learn the new name, never take it from a message.
+        if (value.ValueKind != JsonValueKind.Object ||
+            TextField(value, "post_type") != "notice" ||
+            TextField(value, "notice_type") != "notify" ||
+            TextField(value, "sub_type") != "group_name" ||
+            TextField(value, "self_id") != accountId ||
+            TextField(value, "group_id") is not { } groupId ||
+            !selectedConversations.TryGetValue(groupId, out var group) ||
+            group.Identity.Kind != ConversationKind.Group || group.Identity.AccountId != accountId ||
+            group.Identity.ScopeKey != groupId || !group.IsCurrent)
+            return false;
+        return value.TryGetProperty("name_new", out var name) && name.ValueKind == JsonValueKind.String &&
+            name.GetString() is { Length: > 0 and <= 256 } newName &&
+            !string.IsNullOrWhiteSpace(newName) && !newName.Any(char.IsControl);
+
+        static string? TextField(JsonElement element, string field) =>
+            element.TryGetProperty(field, out var value) && value.ValueKind is JsonValueKind.String or JsonValueKind.Number
+                ? JsonFields.OptionalText(element, field) : null;
     }
 
     private static bool IsUnknownConversationEvent(JsonElement value, string accountId,
@@ -776,7 +785,8 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
 
     internal static SourceMessageEnvelope? NormalizeSelectedConversationEvent(
         JsonElement value, string accountId, IReadOnlyDictionary<string, ConversationDescriptor> selectedConversations,
-        DateTimeOffset observedAt, string batchId, MessageSourceType sourceType = MessageSourceType.NapCatRealtime)
+        DateTimeOffset observedAt, string batchId, MessageSourceType sourceType = MessageSourceType.NapCatRealtime,
+        Func<string, string?>? currentGroupName = null)
     {
         accountId = JsonFields.RequireDigits(accountId);
         if (value.ValueKind != JsonValueKind.Object ||
@@ -793,7 +803,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
             if (!selectedConversations.TryGetValue(groupId, out var group) ||
                 group.Identity.Kind != ConversationKind.Group || group.Identity.AccountId != accountId ||
                 group.Identity.ScopeKey != groupId) return null;
-            return OneBotMessageNormalizer.NormalizeGroupMessage(value, group.DisplayName, observedAt,
+            return OneBotMessageNormalizer.NormalizeGroupMessage(value, currentGroupName?.Invoke(groupId) ?? group.DisplayName, observedAt,
                 sourceType, batchId, group.Identity);
         }
         if (messageType.GetString() != "private") return null;
@@ -875,9 +885,9 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     private static bool ReachesQqServer(ReadAction action) => action is ReadAction.Friends or ReadAction.GroupHistory or
         ReadAction.FriendHistory or ReadAction.Forward or ReadAction.RootFiles or ReadAction.FileUrl or ReadAction.PrivateFileUrl;
 
-    private async Task PaceServerRequestAsync(ReadAction action, CancellationToken cancellationToken)
+    private async Task PaceServerRequestAsync(ReadAction action, CancellationToken cancellationToken, bool forceServerPacing)
     {
-        if (_options.ServerRequestSpacing <= TimeSpan.Zero || !ReachesQqServer(action)) return;
+        if (_options.ServerRequestSpacing <= TimeSpan.Zero || !(forceServerPacing || ReachesQqServer(action))) return;
         await _serverPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -891,11 +901,12 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         finally { _serverPacer.Release(); }
     }
 
-    private async Task<JsonElement> InvokeAsync(ReadAction action, object parameters, CancellationToken cancellationToken)
+    private async Task<JsonElement> InvokeAsync(ReadAction action, object parameters, CancellationToken cancellationToken,
+        bool forceServerPacing = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Spacing is waited before the request timeout starts.
-        await PaceServerRequestAsync(action, cancellationToken).ConfigureAwait(false);
+        await PaceServerRequestAsync(action, cancellationToken, forceServerPacing).ConfigureAwait(false);
         // The private closed enum is the complete allowlist. There is no string-action API.
         var route = action switch
         {

@@ -20,7 +20,12 @@ public sealed class GroupOptionViewModel : ObservableObject
     private string? _remark;
     private long _unreadMessages;
     private long _archivedMessages;
+    private long _unsummarizedMessages;
     private bool _isCurrent = true;
+    private bool _isBulkSelectionIgnored;
+    private bool _isMemorySelected;
+    private ConversationMediaMode _mediaMode;
+    private RelayCommand? _cycleMediaModeCommand;
     public bool HasVerifiedConversation { get; private set; }
 
     public GroupOptionViewModel(
@@ -46,14 +51,62 @@ public sealed class GroupOptionViewModel : ObservableObject
 
     public string DisplayName => _displayName;
     public ConversationKind Kind { get; private set; } = ConversationKind.Group;
+    public bool IsGroup => Kind == ConversationKind.Group;
+    public bool IsMemorySelected { get => _isMemorySelected; internal set => SetProperty(ref _isMemorySelected, value); }
+    public bool IsBulkSelectionIgnored
+    {
+        get => IsGroup && _isBulkSelectionIgnored;
+        set
+        {
+            if (IsGroup && SetProperty(ref _isBulkSelectionIgnored, value)) OnPropertyChanged(nameof(ConversationDetail));
+        }
+    }
+    /// <summary>
+    /// How a question that includes this conversation gives the model its QQ images and files. The window sets
+    /// the starting value (official groups attach all, others none); the sidebar icon cycles it.
+    /// </summary>
+    public ConversationMediaMode MediaMode
+    {
+        get => _mediaMode;
+        set
+        {
+            if (!Enum.IsDefined(value) || !SetProperty(ref _mediaMode, value)) return;
+            OnPropertyChanged(nameof(IsMediaAssociated));
+            OnPropertyChanged(nameof(MediaAssociationToolTip));
+        }
+    }
+    /// <summary>Whether the model gets this conversation's images and files at all (either mode).</summary>
+    public bool IsMediaAssociated
+    {
+        get => _mediaMode != ConversationMediaMode.None;
+        set => MediaMode = !value ? ConversationMediaMode.None :
+            _mediaMode == ConversationMediaMode.None ? ConversationMediaMode.All : _mediaMode;
+    }
+    public RelayCommand CycleMediaModeCommand => _cycleMediaModeCommand ??= new(() => MediaMode = NextMediaMode(_mediaMode));
+    internal static ConversationMediaMode NextMediaMode(ConversationMediaMode mode) => mode switch
+    {
+        ConversationMediaMode.None => ConversationMediaMode.OnDemand,
+        ConversationMediaMode.OnDemand => ConversationMediaMode.All,
+        _ => ConversationMediaMode.None
+    };
+    public string MediaAssociationToolTip => MediaModeLabel(_mediaMode);
+    internal static string MediaModeLabel(ConversationMediaMode mode) => mode switch
+    {
+        ConversationMediaMode.OnDemand => "图片和文件 · 按需读取",
+        ConversationMediaMode.All => "图片和文件 · 全部附上",
+        _ => "图片和文件 · 不给模型"
+    };
     public string? Remark => _remark;
     public string NameAndRemark => string.IsNullOrWhiteSpace(Remark) || Remark == DisplayName
         ? DisplayName : $"{Remark}（{DisplayName}）";
     public long UnreadMessages => _unreadMessages;
     public long ArchivedMessages => _archivedMessages;
     public bool IsCurrent => _isCurrent;
-    public string ConversationDetail => $"{(Kind == ConversationKind.Private ? "好友 / 私聊" : "群聊")} · 本地未读 {UnreadMessages} · 已存 {ArchivedMessages}" +
-        (IsCurrent ? string.Empty : " · 历史会话");
+    public long UnsummarizedMessages => _unsummarizedMessages;
+    // Background summaries read group chats only, and never hidden ones; for those a count would never go down.
+    public string ConversationDetail => (Kind == ConversationKind.Private ? "好友 / 私聊 · " :
+        IsBulkSelectionIgnored ? "群聊 · 已隐藏，不总结 · " : $"群聊 · 未总结 {UnsummarizedMessages} · ") +
+        $"已存 {ArchivedMessages}" + (IsCurrent ? string.Empty : " · 历史会话");
 
     public void Update(DesktopGroup conversation)
     {
@@ -65,6 +118,7 @@ public sealed class GroupOptionViewModel : ObservableObject
         var current = conversation.Conversation?.IsCurrent ?? true;
         if (_displayName == conversation.DisplayName && _remark == remark && HasVerifiedConversation == verified &&
             Kind == kind && _unreadMessages == conversation.UnreadMessages &&
+            _unsummarizedMessages == conversation.UnsummarizedMessages &&
             _archivedMessages == conversation.ArchivedMessages && _isCurrent == current) return;
 
         var previousName = NameAndRemark;
@@ -74,6 +128,7 @@ public sealed class GroupOptionViewModel : ObservableObject
         var verifiedChanged = HasVerifiedConversation != verified;
         var kindChanged = Kind != kind;
         var unreadChanged = _unreadMessages != conversation.UnreadMessages;
+        var unsummarizedChanged = _unsummarizedMessages != conversation.UnsummarizedMessages;
         var archivedChanged = _archivedMessages != conversation.ArchivedMessages;
         var currentChanged = _isCurrent != current;
         _displayName = conversation.DisplayName;
@@ -81,6 +136,7 @@ public sealed class GroupOptionViewModel : ObservableObject
         HasVerifiedConversation = verified;
         Kind = kind;
         _unreadMessages = conversation.UnreadMessages;
+        _unsummarizedMessages = conversation.UnsummarizedMessages;
         _archivedMessages = conversation.ArchivedMessages;
         _isCurrent = current;
         if (nameChanged)
@@ -92,8 +148,13 @@ public sealed class GroupOptionViewModel : ObservableObject
         if (remarkChanged) OnPropertyChanged(nameof(Remark));
         if (previousName != NameAndRemark) OnPropertyChanged(nameof(NameAndRemark));
         if (verifiedChanged) OnPropertyChanged(nameof(HasVerifiedConversation));
-        if (kindChanged) OnPropertyChanged(nameof(Kind));
+        if (kindChanged)
+        {
+            OnPropertyChanged(nameof(Kind));
+            OnPropertyChanged(nameof(IsGroup));
+        }
         if (unreadChanged) OnPropertyChanged(nameof(UnreadMessages));
+        if (unsummarizedChanged) OnPropertyChanged(nameof(UnsummarizedMessages));
         if (archivedChanged) OnPropertyChanged(nameof(ArchivedMessages));
         if (currentChanged) OnPropertyChanged(nameof(IsCurrent));
         if (previousDetail != ConversationDetail) OnPropertyChanged(nameof(ConversationDetail));

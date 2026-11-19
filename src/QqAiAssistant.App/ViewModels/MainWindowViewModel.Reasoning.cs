@@ -77,7 +77,8 @@ public sealed partial class MainWindowViewModel
         var saved = !string.IsNullOrWhiteSpace(SelectedAiModel) &&
             _reasoningSelections.TryGetValue(AiReasoningPreferences.SelectionKey(IsQwenProvider, SelectedAiModel), out var value) ? value : null;
         var selected = _aiReasoningOptions.FirstOrDefault(item => item.Value == saved) ??
-            _aiReasoningOptions.FirstOrDefault(item => item.Value == (IsQwenProvider ? "none" : "low")) ?? _aiReasoningOptions.FirstOrDefault();
+            _aiReasoningOptions.FirstOrDefault(item => item.Value == ReasoningEffortPolicy.DefaultEffort(IsQwenProvider, SelectedAiModel)) ??
+            _aiReasoningOptions.FirstOrDefault();
         if (saved is not null && selected?.Value != saved)
             AiReasoningPreferenceStatus = "已保存的档位不适用于当前模型，暂用原有默认值；其他模型的选择保留。";
         _selectedAiReasoningOption = selected;

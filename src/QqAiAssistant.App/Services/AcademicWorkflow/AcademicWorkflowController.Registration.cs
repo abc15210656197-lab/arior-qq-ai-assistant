@@ -1,0 +1,24 @@
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+internal sealed partial class AcademicWorkflowController
+{
+    public async Task SetParticipationAsync(string itemId, bool participate)
+    {
+        await ChangeAsync(store =>
+        {
+            var snapshot = GetSnapshot();
+            RequireVisibleDispositionItem(snapshot, itemId);
+            store.SetParticipation(itemId, participate, snapshot.UnrelatedItems?.ContainsKey(itemId) == true);
+        }).ConfigureAwait(false);
+        // Once the user takes part, read the notice and its linked pages again for the registration deadline and the
+        // actual sessions. The choice is already saved; this only fills in or flags dates, in the background.
+        if (participate) _ = RecheckAfterParticipationAsync(itemId);
+    }
+
+    private async Task RecheckAfterParticipationAsync(string itemId)
+    {
+        try { await RecheckItemAsync(itemId, afterParticipation: true).ConfigureAwait(false); }
+        // The recheck reports its own outcome (busy, model unavailable, source changed); the saved choice stands.
+        catch (Exception) { }
+    }
+}

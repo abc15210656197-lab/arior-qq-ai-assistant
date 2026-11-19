@@ -1,10 +1,45 @@
 using System.Net;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Presentation;
 
 /// <summary>Navigation validation only. This policy never resolves hosts or downloads content.</summary>
 public static class AnswerLinkPolicy
 {
+    internal const int MaximumPublicSources = 32;
+
+    internal static AiPublicWebSource[] CapturePublicSources(IReadOnlyList<AiPublicWebSource>? sources)
+    {
+        var verified = new Dictionary<string, AiPublicWebSource>(StringComparer.Ordinal);
+        foreach (var candidate in (sources ?? []).Take(MaximumPublicSources))
+        {
+            if (candidate is null || !TryGetWebUri(candidate.Url, out var uri) || IsQqAttachmentHost(uri!)) continue;
+            var url = uri!.AbsoluteUri;
+            var identity = PublicSourceIdentity(url);
+            if (verified.TryGetValue(identity, out var existing) && (!candidate.WasOpened || existing.WasOpened)) continue;
+            var clipped = (candidate.Title ?? string.Empty).AsSpan();
+            if (clipped.Length > 240)
+                clipped = clipped[..(char.IsHighSurrogate(clipped[239]) ? 239 : 240)];
+            var title = string.Concat(clipped.ToString().Where(character => !char.IsControl(character))).Trim();
+            verified[identity] = new(url, title.Length == 0 ? uri.IdnHost : title) { WasOpened = candidate.WasOpened };
+        }
+        return verified.Values.ToArray();
+    }
+
+    internal static string PublicSourceIdentity(string url)
+    {
+        if (!TryGetWebUri(url, out var safe) || safe!.Query.Length < 2) return url;
+        // Only remove well-known attribution parameters. Content-selecting query fields
+        // remain part of a page's identity.
+        var query = string.Join("&", safe.Query[1..].Split('&').Where(parameter =>
+        {
+            var key = parameter.Split('=', 2)[0].ToLowerInvariant();
+            return !key.StartsWith("utm_", StringComparison.Ordinal) &&
+                key is not ("trk" or "gclid" or "fbclid" or "msclkid");
+        }));
+        return query.Length == safe.Query.Length - 1 ? safe.AbsoluteUri : new UriBuilder(safe) { Query = query }.Uri.AbsoluteUri;
+    }
+
     public static bool TryGetWebUri(string? candidate, out Uri? uri)
     {
         uri = null;
@@ -30,5 +65,14 @@ public static class AnswerLinkPolicy
             host.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase))) return false;
         uri = parsed;
         return true;
+    }
+
+    internal static bool IsQqAttachmentHost(Uri uri)
+    {
+        var host = uri.IdnHost.TrimEnd('.');
+        return host.Equals("download.ftn.qq.com", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith("-download.ftn.qq.com", StringComparison.OrdinalIgnoreCase) ||
+            host.Equals("multimedia.nt.qq.com.cn", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".qpic.cn", StringComparison.OrdinalIgnoreCase);
     }
 }

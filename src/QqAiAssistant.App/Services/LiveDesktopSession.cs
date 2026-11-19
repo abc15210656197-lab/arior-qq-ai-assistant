@@ -32,7 +32,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     private Task _realtimeTask = Task.CompletedTask;
     private Task _pipeTask = Task.CompletedTask;
     private volatile bool _realtimeReceiving;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     private LiveDesktopSession(EncryptedMessageArchive archive, VerifiedRuntimeLayout runtime, Action<Action> dispatch)
     {
@@ -45,6 +45,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
         var tools = new ScopedMcpToolService(ScopeManager, archive, this);
         _pipeTask = ObservePipeAsync(new McpNamedPipeServer(McpNamedPipeOptions.DefaultPipeName, tools));
         _catalogRefreshTask = Task.Run(ObserveCatalogRefreshAsync);
+        _attachmentDownloadTask = Task.Run(ObserveQqAttachmentDownloadsAsync);
     }
 
     public ActiveQueryScopeManager ScopeManager { get; }
@@ -99,6 +100,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             var resumeInbox = _allInboxRequested;
             _collectionCancellation?.Cancel();
             await DrainRealtimeAsync();
+            _attachmentDownloadClient = null;
             _client?.Dispose();
             _client = null;
             try
@@ -107,6 +109,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
                 try
                 {
                     var login = await candidate.GetLoginInfoAsync(cancellationToken);
+                    if (_archive.BoundAccountId != login.UserId) RevokeAllChatScopes();
                     _archive.BindAccount(login.UserId);
                     var groups = await candidate.GetGroupsAsync(cancellationToken);
                     var friends = await candidate.GetFriendsAsync(cancellationToken);
@@ -136,6 +139,8 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
                     _sourceBackoffUntil = null;
                     await Task.Run(() => CaptureStartupBaseline(login.UserId, recentAvailable), cancellationToken);
                     _client = candidate;
+                    _attachmentDownloadClient = candidate;
+                    WakeQqAttachmentDownloads();
                     PublishCatalog();
                     if (resumeInbox) ResumeInboxIfRequested(cancellationToken);
                     Publish(new(true, $"已加载 {groups.Count} 个群、{friends.Count} 位好友及最近会话；只读接入，不发送消息。" +
@@ -188,7 +193,8 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     }
 
     private async Task<ArchiveRangeReadiness> SynchronizeCoreAsync(IReadOnlyList<DesktopCollectionChoice> groups,
-        DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool skipIfBusy = false)
+        DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken,
+        HistoryPageBudget? budget = null, HistoryBackfillReadOptions? readOptions = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(groups);
@@ -196,12 +202,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             groups.Select(group => group.GroupId).Distinct(StringComparer.Ordinal).Count() != groups.Count)
             throw new ArgumentException("Choose distinct enabled conversations within the local resource limit.", nameof(groups));
         _ = new QueryScope(groups.Select(group => group.GroupId), startUtcInclusive, endUtcExclusive);
-        if (skipIfBusy)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!_operation.Wait(0)) return HistoryBusy(groups);
-        }
-        else await _operation.WaitAsync(cancellationToken);
+        await _operation.WaitAsync(cancellationToken);
         try
         {
             if (_client is null) throw new InvalidOperationException("The local QQ connection is not ready.");
@@ -210,7 +211,8 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             var selected = _archive.GetConversationDescriptors()
                 .Where(item => groups.Any(choice => choice.GroupId == item.Identity.ScopeKey)).ToArray();
             if (selected.Length != groups.Count) throw new InvalidOperationException("Refresh the verified conversation catalog before backfill.");
-            return await BackfillConversationsAsync(selected, startUtcInclusive, endUtcExclusive, _historyCancellation.Token);
+            return await BackfillConversationsAsync(selected, startUtcInclusive, endUtcExclusive, _historyCancellation.Token,
+                budget: budget, readOptions: readOptions);
         }
         finally { _operation.Release(); }
     }
@@ -338,7 +340,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
         _disposed = true;
         _startupPreparation?.Cancel();
         if (_startupStatusSubscribed) { StatusChanged -= ObserveStartupPreparationStatus; _startupStatusSubscribed = false; }
-        ScopeManager.Revoke();
+        RevokeAllChatScopes();
         _lifetime.Cancel();
         StopCollection();
         await _operation.WaitAsync();
@@ -347,6 +349,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             await DrainRealtimeAsync();
             await _pipeTask;
             await _catalogRefreshTask;
+            await _attachmentDownloadTask;
             await DrainCatalogPublicationAsync();
             _client?.Dispose();
             _collectionCancellation?.Dispose();

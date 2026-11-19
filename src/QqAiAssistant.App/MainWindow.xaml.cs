@@ -19,18 +19,26 @@ public partial class MainWindow : Window
     private string _lastPendingQuestion = string.Empty;
     private bool _closed;
     private readonly DispatcherTimer _statusTimer;
+    private readonly DispatcherTimer _workspaceNoticeTimer;
+    private bool _workspaceNoticeReady;
 
     public MainWindow()
     {
         InitializeComponent();
+        ConfigureAcademicRuleEditor();
+        GroupMemoryManagement.AiEditRequested += OpenMemoryAiEditor;
+        ConfigureShellChrome();
+        ConfigureComposerPopupMotion();
         WheelScrollBehavior.SetIsEnabled(this, true);
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += OnStatusTick;
         _statusTimer.Start();
+        _workspaceNoticeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        _workspaceNoticeTimer.Tick += OnWorkspaceNoticeTimeout;
         MinHeight = Math.Min(640, SystemParameters.WorkArea.Height);
         MinWidth = Math.Min(980, SystemParameters.WorkArea.Width);
-        MaxHeight = SystemParameters.WorkArea.Height;
-        MaxWidth = SystemParameters.WorkArea.Width;
+        // Bound the initial restored size only. Windows maximizes the outer frame
+        // to the current monitor, including the resize border outside its work area.
         Width = Math.Min(1280, SystemParameters.WorkArea.Width);
         Height = Math.Min(820, SystemParameters.WorkArea.Height);
         DataContextChanged += OnChatDataContextChanged;
@@ -38,8 +46,15 @@ public partial class MainWindow : Window
         Deactivated += OnInboxForegroundChanged;
         StateChanged += OnInboxForegroundChanged;
         IsVisibleChanged += OnInboxVisibilityChanged;
+        Closing += (_, args) =>
+        {
+            if (DataContext is not MainWindowViewModel { HasAnyActiveChatQuestion: true } viewModel) return;
+            args.Cancel = true;
+            viewModel.ReportCloseWhileAnswering();
+        };
         Closed += OnChatWindowClosed;
         ObserveChat(DataContext as MainWindowViewModel);
+        ConfigureWorkspaceTransitions();
     }
 
     private void QuestionInput_OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)
@@ -72,16 +87,9 @@ public partial class MainWindow : Window
         ComposerModelToggle.IsChecked = false;
     }
 
-    private async void DeleteFileLibraryCopy_OnClick(object sender, RoutedEventArgs eventArgs)
-    {
-        if (DataContext is not MainWindowViewModel viewModel || !viewModel.CanDeleteFileLibraryItem ||
-            viewModel.SelectedFileLibraryItem is not { } selected) return;
-        var confirmedId = selected.Item.Id;
-        var choice = MessageBox.Show(this,
-            $"删除“{selected.DisplayName}”在助手中的原件、预览和解析缓存？\n\n不会删除你原来的本机来源文件，也不会撤回 QQ 消息。QQ 原件可能无法再次下载，请确认不再需要。\n\n数据库中清除的空间供后续复用，数据库文件不一定立即缩小。",
-            "删除助手副本", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-        if (choice == MessageBoxResult.Yes) await viewModel.DeleteFileLibraryManagedCopyAsync(confirmedId);
-    }
+    // The in-app confirmation of 存储管理 captures the selected file; only that file is deleted, after 删除 there.
+    private void DeleteFileLibraryCopy_OnClick(object sender, RoutedEventArgs eventArgs) =>
+        OpenStorageConfirmation(sender, model => model.BeginFileLibraryDelete());
 
     private async void QqAttachment_OnClick(object sender, RoutedEventArgs eventArgs)
     {
@@ -131,6 +139,7 @@ public partial class MainWindow : Window
         previous.Click += async (_, _) => await Load(number - 1);
         next.Click += async (_, _) => await Load(number + 1);
         preview.Closed += (_, _) => { cancellation.Cancel(); cancellation.Dispose(); };
+        OwnedWindowMotion.Attach(preview);
         preview.Show();
         await Load(1);
     }
@@ -140,6 +149,7 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement { DataContext: GroupOptionViewModel conversation } &&
             DataContext is MainWindowViewModel viewModel)
         {
+            if (TryOpenConversationMemory(viewModel, conversation)) return;
             viewModel.ActiveConversation = conversation;
             viewModel.ShowInboxCommand.Execute(null);
         }
@@ -172,7 +182,7 @@ public partial class MainWindow : Window
     private void AnswerHost_OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
         => RenderAnswer(sender);
 
-    private static void RenderAnswer(object sender)
+    private void RenderAnswer(object sender)
     {
         if (sender is not ContentControl host) return;
         if (host.DataContext is not ChatTurnViewModel turn)
@@ -183,11 +193,32 @@ public partial class MainWindow : Window
 
         var document = turn.Presentation;
         if (host.Content is AnswerView existing && ReferenceEquals(existing.Document, document)) return;
-        host.Content = new AnswerView(document);
+        host.Content = new AnswerView(document, streaming: false, openAttachment: attachment =>
+            OpenAnswerAttachmentAsync(attachment, document.Citations.FirstOrDefault(citation => citation.MessageId == attachment.MessageId)),
+            navigateSource: citation => NavigateToInboxMessageAsync(citation.GroupId, citation.MessageId),
+            openAttachmentFolder: attachment => OpenLocalAnswerAttachmentAsync(attachment, selectInExplorer: true),
+            animateEntrance: turn.TryConsumeCompletionEntrance());
     }
 
     private void OnChatDataContextChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
-        => ObserveChat(eventArgs.NewValue as MainWindowViewModel);
+    {
+        var viewModel = eventArgs.NewValue as MainWindowViewModel;
+        var animatedDestination = _newChatTransitionRunning && ReferenceEquals(viewModel, _newChatTransitionTarget);
+        if (!animatedDestination) CancelNewChatTransition();
+        ResetAcademicPeekMotion();
+        ObserveChat(viewModel);
+        if (!IsLoaded || _closed || viewModel is null) return;
+        if (!animatedDestination) ResetThreadWelcome(viewModel);
+        if (!viewModel.IsChatEmpty) ScheduleConversationScroll(viewModel);
+    }
+
+    private void HistorySession_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: ChatHistorySession session } ||
+            _chatViewModel is not { } viewModel) return;
+        viewModel.SelectedHistorySession = session;
+        viewModel.OpenSelectedHistoryCommand.Execute(null);
+    }
 
     private void ObserveChat(MainWindowViewModel? viewModel)
     {
@@ -198,14 +229,18 @@ public partial class MainWindow : Window
             _chatViewModel.IsInboxForeground = false;
             _chatViewModel.ChatTurns.CollectionChanged -= OnChatTurnsChanged;
             _chatViewModel.PropertyChanged -= OnChatViewModelPropertyChanged;
+            _chatViewModel.NewChatStarting -= OnNewChatStarting;
         }
         _chatViewModel = viewModel;
+        RefreshWorkspaceNoticeCountdown();
         UpdateInboxForeground();
+        UpdateSettingsSidebar(animate: false);
         _lastAiBusy = viewModel?.IsAiBusy ?? false;
         _lastPendingQuestion = viewModel?.AiPendingQuestion ?? string.Empty;
         if (viewModel is null || _closed) return;
         viewModel.ChatTurns.CollectionChanged += OnChatTurnsChanged;
         viewModel.PropertyChanged += OnChatViewModelPropertyChanged;
+        viewModel.NewChatStarting += OnNewChatStarting;
     }
 
     private void OnChatTurnsChanged(object? sender, NotifyCollectionChangedEventArgs eventArgs)
@@ -230,30 +265,73 @@ public partial class MainWindow : Window
 
     private void OnChatViewModelPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
-        if (eventArgs.PropertyName is nameof(MainWindowViewModel.IsSettingsVisible) or nameof(MainWindowViewModel.IsHistoryVisible))
+        if (sender is MainWindowViewModel memoryViewModel && eventArgs.PropertyName is
+            nameof(MainWindowViewModel.SelectedMemoryGroupId) or nameof(MainWindowViewModel.IsMemoryManagementVisible))
         {
-            UpdateInboxForeground();
+            ForActiveChat(memoryViewModel, () =>
+            {
+                SynchronizeSelectedGroupMemory(memoryViewModel);
+                UpdateInboxForeground();
+            });
             return;
         }
-        if (sender is MainWindowViewModel streamingViewModel && eventArgs.PropertyName == nameof(MainWindowViewModel.AiStreamingText))
+        if (eventArgs.PropertyName == nameof(MainWindowViewModel.WorkspaceNoticeAutoDismiss) &&
+            sender is MainWindowViewModel noticeViewModel)
         {
-            ForActiveChat(streamingViewModel, () =>
-            {
-                if (ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset < 70)
-                    ScheduleConversationScroll(streamingViewModel);
-            });
+            ForActiveChat(noticeViewModel, RefreshWorkspaceNoticeCountdown);
+            return;
+        }
+        if (eventArgs.PropertyName == nameof(MainWindowViewModel.IsChatEmpty) &&
+            _chatViewModel is { IsChatEmpty: false } && !_newChatTransitionRunning)
+            PlayFirstQuestionLandmarkExit();
+        else if (eventArgs.PropertyName == nameof(MainWindowViewModel.IsChatEmpty) && ReferenceEquals(sender, _chatViewModel) &&
+                 _chatViewModel is { IsChatEmpty: true } && _landmarkExitRequested && !_newChatTransitionRunning)
+            RestoreWelcomeAfterEmptiedThread();
+        if (eventArgs.PropertyName == nameof(MainWindowViewModel.WorkspaceGreeting))
+        {
+            RefreshGreetingAnimation();
+            return;
+        }
+        if (eventArgs.PropertyName is nameof(MainWindowViewModel.IsSettingsVisible) or nameof(MainWindowViewModel.IsHistoryVisible))
+        {
+            // Queue the rail first: a failing inbox refresh must not keep the settings rail beside the workspace.
+            QueueSettingsSidebarUpdate();
+            UpdateInboxForeground();
             return;
         }
         if (sender is not MainWindowViewModel viewModel ||
             eventArgs.PropertyName is not (nameof(MainWindowViewModel.AiPendingQuestion) or nameof(MainWindowViewModel.IsAiBusy))) return;
         ForActiveChat(viewModel, () =>
         {
+            if (!string.IsNullOrEmpty(viewModel.AiPendingQuestion))
+            {
+                if (eventArgs.PropertyName == nameof(MainWindowViewModel.AiPendingQuestion) &&
+                    _lastPendingQuestion.Length == 0 && !viewModel.HasChatTurns)
+                {
+                    CancelNewChatTransition();
+                    PlayFirstQuestionAcademicPeekExit();
+                }
+                PlayFirstQuestionLandmarkExit();
+            }
             var changed = _lastAiBusy != viewModel.IsAiBusy ||
                 !string.Equals(_lastPendingQuestion, viewModel.AiPendingQuestion, StringComparison.Ordinal);
             _lastAiBusy = viewModel.IsAiBusy;
             _lastPendingQuestion = viewModel.AiPendingQuestion;
             if (changed) ScheduleConversationScroll(viewModel);
         });
+    }
+
+    private void StreamingAnswerHost_OnLoaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ContentControl host || host.Content is StreamingAnswerView) return;
+        var preview = new StreamingAnswerView();
+        preview.SetBinding(StreamingAnswerView.MarkdownProperty, nameof(MainWindowViewModel.AiStreamingText));
+        preview.PreviewUpdated += (_, _) =>
+        {
+            if (_chatViewModel is { } viewModel && ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset < 70)
+                ScheduleConversationScroll(viewModel);
+        };
+        host.Content = preview;
     }
 
     private void ForActiveChat(MainWindowViewModel viewModel, Action action)
@@ -284,8 +362,14 @@ public partial class MainWindow : Window
     {
         _statusTimer.Stop();
         _statusTimer.Tick -= OnStatusTick;
+        _workspaceNoticeTimer.Stop();
+        _workspaceNoticeTimer.Tick -= OnWorkspaceNoticeTimeout;
         if (_chatViewModel is not null) _chatViewModel.IsInboxForeground = false;
         _closed = true;
+        _answerAttachmentLifetime.Cancel();
+        _answerAttachmentLifetime.Dispose();
+        StopWorkspaceTransitions();
+        DisposeWorkspaceLandmark();
         DataContextChanged -= OnChatDataContextChanged;
         Closed -= OnChatWindowClosed;
         Activated -= OnInboxForegroundChanged;
@@ -295,9 +379,24 @@ public partial class MainWindow : Window
         ObserveChat(null);
     }
 
+    private void RefreshWorkspaceNoticeCountdown()
+    {
+        _workspaceNoticeTimer.Stop();
+        if (_workspaceNoticeReady && _chatViewModel is { WorkspaceNoticeAutoDismiss: true })
+            _workspaceNoticeTimer.Start();
+    }
+
+    private void OnWorkspaceNoticeTimeout(object? sender, EventArgs e)
+    {
+        _workspaceNoticeTimer.Stop();
+        _chatViewModel?.DismissTransientWorkspaceNotice();
+    }
+
     private void OnStatusTick(object? sender, EventArgs e)
     {
-        if (!_closed && _chatViewModel?.IsAiBusy == true) _chatViewModel.RefreshWorkspaceStatus();
+        if (_closed || _chatViewModel is not { } viewModel) return;
+        viewModel.RefreshGreeting(DateTimeOffset.Now);
+        if (viewModel.IsAiBusy) viewModel.RefreshWorkspaceStatus();
     }
 
     private void OnInboxForegroundChanged(object? sender, EventArgs eventArgs) => UpdateInboxForeground();
@@ -305,7 +404,8 @@ public partial class MainWindow : Window
     private void UpdateInboxForeground()
     {
         if (_chatViewModel is not null)
-            _chatViewModel.IsInboxForeground = !_closed && !_chatViewModel.IsSettingsVisible && !_chatViewModel.IsHistoryVisible && IsActive && IsVisible && WindowState != WindowState.Minimized;
+            _chatViewModel.IsInboxForeground = !_closed && !_chatViewModel.IsSettingsVisible && !_chatViewModel.IsHistoryVisible &&
+                !_chatViewModel.IsMemoryManagementVisible && IsActive && IsVisible && WindowState != WindowState.Minimized;
         if (_chatViewModel is { IsInboxForeground: true }) _ = RefreshVisibleInboxImagesAsync();
     }
 }

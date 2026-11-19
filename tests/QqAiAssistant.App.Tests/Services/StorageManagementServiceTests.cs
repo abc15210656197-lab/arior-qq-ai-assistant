@@ -305,6 +305,163 @@ public sealed class StorageManagementServiceTests
         Assert.DoesNotContain("synthetic private upstream", result.Notice, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task OtherConversationsKeepTheirSavedQqOriginalsWithinTheRollingLimitOldestFirstAndOfficialOnesStay()
+    {
+        using var fixture = new Fixture();
+        const string official = Group, chatA = "20002", chatB = "20003";
+        var sources = new[] { (official, "old-official", 0), (chatA, "oldest-other", 1), (chatB, "middle-other", 2), (chatA, "newest-other", 3) }
+            .Select(item => (Group: item.Item1, Envelope: EnvelopeIn(item.Item1, item.Item2, Old.AddHours(item.Item3)))).ToArray();
+        fixture.Archive.Ingest(sources.Select(source => source.Envelope).ToArray());
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (group, envelope) in sources)
+        {
+            using var bytes = new MemoryStream(RandomNumberGenerator.GetBytes(1_000_000));
+            var item = new PendingQqAttachmentDownload(envelope.Message.MessageId, group, envelope.Message.ServerTimestampUtc, 0, 0);
+            ids[envelope.Message.MessageId] = await fixture.Workspace.RetainQqOriginalAsync(bytes, "合成图片.png", item, () => { }, CancellationToken.None);
+        }
+        Assert.Equal(AttachmentWorkspace.DefaultOtherMediaRollingBytes, (await fixture.Library.ReadSnapshotAsync()).OtherMediaRollingBytes);
+        await fixture.Library.SetOtherMediaRollingBytesAsync(2_500_000);
+
+        var (removed, newestRemoved) = await fixture.Library.EnforceOtherMediaRollingLimitAsync(new HashSet<string>([official]), CancellationToken.None);
+
+        // Three other originals (3 MB) over a 2.5 MB limit: only the oldest of them goes; the older official one stays.
+        Assert.Equal(1, removed);
+        Assert.Equal(sources[1].Envelope.Message.ServerTimestampUtc, newestRemoved);
+        var remaining = fixture.Archive.ReadLibraryAssets(Account).Select(asset => asset.Id).ToHashSet();
+        Assert.Contains(ids[sources[0].Envelope.Message.MessageId], remaining);
+        Assert.DoesNotContain(ids[sources[1].Envelope.Message.MessageId], remaining);
+        Assert.Contains(ids[sources[2].Envelope.Message.MessageId], remaining);
+        Assert.Contains(ids[sources[3].Envelope.Message.MessageId], remaining);
+        Assert.Equal(0, (await fixture.Library.EnforceOtherMediaRollingLimitAsync(new HashSet<string>([official]), CancellationToken.None)).Removed);
+    }
+
+    [Fact]
+    public async Task ConversationCacheActionRemovesOnlyThatConversationsQqFilesAndKeepsMessagesAndLocalFiles()
+    {
+        using var fixture = new Fixture();
+        var mine = EnvelopeIn(Group, "mine", Old); var other = EnvelopeIn("20002", "other", Old);
+        fixture.Archive.Ingest([mine, other]);
+        var mineId = await RetainAsync(fixture, mine, Group); var otherId = await RetainAsync(fixture, other, "20002");
+        var local = await fixture.Workspace.ImportLocalAsync(fixture.Input("local.txt", Text));
+        var snapshot = await fixture.Service.ReadSnapshotAsync();
+        Assert.True(Assert.Single(snapshot.Conversations, item => item.Id == Group).FileBytes >= 1_000_000);
+
+        var plan = await fixture.Service.PreviewCleanupAsync(new(DateTimeOffset.UtcNow, [Group],
+            StorageCleanupContent.ManagedFiles | StorageCleanupContent.ParsedCache, ConversationScopedOnly: true));
+        Assert.Equal(1, plan.Files); Assert.Equal(0, plan.Messages);
+        Assert.True(plan.Selection.ConversationScopedOnly);
+        Assert.DoesNotContain(plan.Notices, item => item.Contains("本机文件", StringComparison.Ordinal));
+        await fixture.Service.ExecuteCleanupAsync(plan.Id);
+
+        var remaining = fixture.Archive.ReadLibraryAssets(Account).Select(item => item.Id).ToHashSet();
+        Assert.DoesNotContain(mineId, remaining); Assert.Contains(otherId, remaining); Assert.Contains(local.Id, remaining);
+        Assert.Equal(2, fixture.Archive.SnapshotMessages().Count);
+        Assert.Null(fixture.Archive.GetManuallyClearedBefore(Group));
+    }
+
+    [Fact]
+    public async Task ConversationDeleteAllRemovesItsMessagesKeepsFileSourcesForASecondPassAndBlocksBackfill()
+    {
+        using var fixture = new Fixture();
+        var withFile = EnvelopeIn(Group, "with-file", Old); var plain = EnvelopeIn(Group, "plain", Old.AddMinutes(1));
+        fixture.Archive.Ingest([withFile, plain]);
+        await RetainAsync(fixture, withFile, Group);
+        var local = await fixture.Workspace.ImportLocalAsync(fixture.Input("local.txt", Text));
+
+        var plan = await fixture.Service.PreviewCleanupAsync(new(DateTimeOffset.UtcNow, [Group],
+            StorageCleanupContent.Messages | StorageCleanupContent.ManagedFiles | StorageCleanupContent.ParsedCache, ConversationScopedOnly: true));
+        Assert.Equal(1, plan.Messages); Assert.Equal(1, plan.ProtectedMessages); Assert.Equal(1, plan.Files);
+        Assert.Contains(plan.Notices, item => item.Contains("仍有关联文件", StringComparison.Ordinal));
+        await fixture.Service.ExecuteCleanupAsync(plan.Id);
+
+        Assert.Equal(withFile.Message.MessageId, Assert.Single(fixture.Archive.SnapshotMessages()).MessageId);
+        Assert.Equal(local.Id, Assert.Single(fixture.Archive.ReadLibraryAssets(Account)).Id);
+        Assert.NotNull(fixture.Archive.GetManuallyClearedBefore(Group));
+        var second = await fixture.Service.PreviewCleanupAsync(new(DateTimeOffset.UtcNow, [Group],
+            StorageCleanupContent.Messages | StorageCleanupContent.ManagedFiles | StorageCleanupContent.ParsedCache, ConversationScopedOnly: true));
+        Assert.Equal(1, second.Messages); Assert.Equal(0, second.ProtectedMessages);
+    }
+
+    [Fact]
+    public async Task CacheEstimateFollowsThePreviewRulesAndNeitherInvalidatesAPreviewNorDeletes()
+    {
+        using var fixture = new Fixture();
+        var mine = EnvelopeIn(Group, "mine", Old); fixture.Archive.Ingest([mine]);
+        await RetainAsync(fixture, mine, Group);
+        var local = await fixture.Workspace.ImportLocalAsync(fixture.Input("local.txt", Text));
+        await fixture.Checkpoints.WriteAsync(new string('C', 64), "synthetic checkpoint"u8.ToArray());
+
+        var estimate = await fixture.Service.EstimateCacheAsync(new(DateTimeOffset.UtcNow, []));
+        var library = Assert.IsType<StorageLibraryCacheEstimate>(estimate.Library);
+        Assert.Equal(1, estimate.HarnessFiles); Assert.True(estimate.HarnessBytes > 0);
+        var parsed = await fixture.Service.PreviewCleanupAsync(Selection(StorageCleanupContent.ParsedCache));
+        Assert.Equal(parsed.Files, library.ParsedFiles); Assert.Equal(parsed.LogicalDatabaseBytes, library.ParsedBytes);
+        var media = await fixture.Service.PreviewCleanupAsync(Selection(StorageCleanupContent.ManagedFiles));
+        Assert.Equal(media.Files, library.MediaFiles); Assert.Equal(media.PhysicalFileBytes, library.MediaFileBytes);
+        Assert.Equal(media.LogicalDatabaseBytes, library.MediaParsedBytes);
+
+        // A protected attachment is left out, as a preview protects it; and an estimate holds no preview of its own.
+        var protectedEstimate = await fixture.Service.EstimateCacheAsync(new(DateTimeOffset.UtcNow, [local.Id]));
+        Assert.Equal(library.MediaFiles - 1, protectedEstimate.Library!.MediaFiles);
+        Assert.Equal(2, fixture.Archive.ReadLibraryAssets(Account).Count);
+        var result = await fixture.Service.ExecuteCleanupAsync(media.Id);
+        Assert.Equal(media.Files, result.Files);
+        Assert.Empty(fixture.Archive.ReadLibraryAssets(Account));
+    }
+
+    [Fact]
+    public async Task TheNarrowLibraryReadsReturnExactlyWhatTheFullReadReturns()
+    {
+        using var fixture = new Fixture(); var source = Envelope("source"); fixture.Archive.Ingest([source]);
+        await fixture.Workspace.ImportLocalAsync(fixture.Input("first.txt", Text));
+        // A legacy parsed entry without a library row comes through the same union.
+        var legacy = new string('A', 64);
+        var info = new AttachmentDocumentInfo(legacy, "synthetic.txt", "text", 1, 9, false, "", source.Message.MessageId);
+        fixture.Archive.SaveAttachment(Account, legacy, source.Message.MessageId, JsonSerializer.Serialize(info), [new(1, "synthetic", 0, 9)]);
+
+        var all = fixture.Archive.ReadLibraryAssets(Account);
+        Assert.Equal(2, all.Count);
+        Assert.Equal(all, fixture.Archive.ReadLibraryAssetsById(Account, all.Select(item => item.Id).Reverse().Append("missing"), default));
+        Assert.Equal(all.Select(item => (item.Id, item.BlobId, item.Manifest)),
+            fixture.Archive.ReadLibraryManifests(Account).Select(item => (item.Id, item.BlobId, item.Manifest)));
+        Assert.Empty(fixture.Archive.ReadLibraryAssetsById(Account, [], default));
+    }
+
+    [Theory]
+    [InlineData(false, StorageCleanupContent.ManagedFiles)]
+    [InlineData(true, StorageCleanupContent.ManagedFiles | StorageCleanupContent.HarnessCache)]
+    [InlineData(true, StorageCleanupContent.QuestionHistory)]
+    [InlineData(true, StorageCleanupContent.Logs)]
+    public async Task AConversationActionMustNameAConversationAndPlanNothingAccountWide(bool named, StorageCleanupContent content)
+    {
+        using var fixture = new Fixture(); fixture.Archive.Ingest([Envelope("source")]);
+        var error = await Assert.ThrowsAsync<StorageManagementException>(() => fixture.Service.PreviewCleanupAsync(
+            new(DateTimeOffset.UtcNow, named ? new[] { Group } : Array.Empty<string>(), content, ConversationScopedOnly: true)));
+        Assert.Equal("invalid_selection", error.Code);
+    }
+
+    private static async Task<string> RetainAsync(Fixture fixture, SourceMessageEnvelope envelope, string group)
+    {
+        using var bytes = new MemoryStream(RandomNumberGenerator.GetBytes(1_000_000));
+        var item = new PendingQqAttachmentDownload(envelope.Message.MessageId, group, envelope.Message.ServerTimestampUtc, 0, 0);
+        return await fixture.Workspace.RetainQqOriginalAsync(bytes, "合成图片.png", item, () => { }, CancellationToken.None);
+    }
+
+    private static SourceMessageEnvelope EnvelopeIn(string group, string nativeId, DateTimeOffset sent)
+    {
+        var conversation = new ConversationRef(Account, ConversationKind.Group, group);
+        var message = new CanonicalMessage(MessageIdentity.CreateStableNative(group, "synthetic-" + nativeId), group,
+            "合成测试群", "synthetic-sender", "合成发言人", sent, sent, sent,
+            [new MessageElement(0, MessageElementKind.Image, "[图片]")], conversation);
+        var observation = new MessageObservation("synthetic-observation-" + nativeId, message.MessageId,
+            MessageSourceType.NapCatRealtime, "synthetic-batch", nativeId,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(nativeId))).ToLowerInvariant(), "synthetic/v1", "synthetic/1",
+            new SourceTimestampMetadata(sent.ToString("O", CultureInfo.InvariantCulture), SourceTimestampKind.Iso8601,
+                SourceTimeZoneStatus.ExplicitOffset, originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], sent);
+        return new(message, observation);
+    }
+
     private static StorageCleanupSelection Selection(StorageCleanupContent content) => new(DateTimeOffset.UtcNow, [], content);
     private static void SaveChat(EncryptedMessageArchive archive, string session) =>
         archive.SaveChatHistoryTurn(Account, session, "synthetic", Old, Old, Guid.NewGuid().ToString("N"), "{\"answer\":\"synthetic\"}");

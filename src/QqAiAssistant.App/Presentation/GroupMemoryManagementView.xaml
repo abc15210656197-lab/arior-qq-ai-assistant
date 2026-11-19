@@ -1,0 +1,354 @@
+<UserControl x:Class="QqAiAssistant.App.Presentation.GroupMemoryManagementView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
+             x:ClassModifier="internal" Foreground="{DynamicResource InkBrush}">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="MemoryBooleanVisibility"/>
+    <Style x:Key="MemoryAction" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+      <Setter Property="MinHeight" Value="30"/><Setter Property="Margin" Value="0,0,8,6"/>
+      <Setter Property="Padding" Value="11,5"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="Normal"/>
+    </Style>
+    <Style x:Key="MemoryQuietAction" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+      <Setter Property="MinHeight" Value="28"/><Setter Property="Padding" Value="8,4"/><Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="MemoryAiAction" TargetType="Button" BasedOn="{StaticResource MemoryAction}">
+      <Setter Property="Background" Value="{StaticResource AccentBrush}"/><Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+      <Setter Property="Foreground" Value="White"/><Setter Property="ToolTip" Value="告诉 AI 怎么改；采纳后填入草稿，由你保存。"/>
+    </Style>
+    <Style x:Key="MemorySection" TargetType="Border">
+      <Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="17,15"/>
+      <Setter Property="Margin" Value="0,0,0,12"/>
+    </Style>
+    <Style x:Key="MemoryWorkMarker" TargetType="Border">
+      <Setter Property="Width" Value="11"/><Setter Property="Height" Value="11"/>
+      <Setter Property="CornerRadius" Value="2"/><Setter Property="Background" Value="{StaticResource AcademicGoldFrame}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding HasModelRequest}" Value="True"><Setter Property="Background" Value="{StaticResource AccentBrush}"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="MemoryOutcomeBadge" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource SidebarBrush}"/>
+      <Setter Property="CornerRadius" Value="4"/><Setter Property="Padding" Value="7,3"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Outcome}" Value="Complete"><Setter Property="Background" Value="#E6EDDA"/></DataTrigger>
+        <DataTrigger Binding="{Binding Outcome}" Value="Unchanged"><Setter Property="Background" Value="#EEEAEE"/></DataTrigger>
+        <DataTrigger Binding="{Binding Outcome}" Value="Failed"><Setter Property="Background" Value="#F4E0DA"/></DataTrigger>
+        <DataTrigger Binding="{Binding Outcome}" Value="Running"><Setter Property="Background" Value="{StaticResource AccentSoftBrush}"/></DataTrigger>
+        <DataTrigger Binding="{Binding Outcome}" Value="Queued"><Setter Property="Background" Value="#EEEAEE"/></DataTrigger>
+        <DataTrigger Binding="{Binding Outcome}" Value="Checkpoint"><Setter Property="Background" Value="{StaticResource AcademicGoldTint}"/></DataTrigger>
+        <DataTrigger Binding="{Binding Outcome}" Value="Pending"><Setter Property="Background" Value="#EEEAEE"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="MemoryDisclosure" TargetType="Expander">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
+        <StackPanel>
+          <ToggleButton IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                        HorizontalContentAlignment="Stretch" Cursor="Hand" FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}">
+            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+              <Border Padding="3,5" Background="Transparent">
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="22"/></Grid.ColumnDefinitions>
+                  <ContentPresenter Content="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}" VerticalAlignment="Center"/>
+                  <Path x:Name="DisclosureArrow" Grid.Column="1" Data="M0,0 L4,4 8,0" Width="8" Height="4" Stroke="{StaticResource AccentBrush}"
+                        StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin=".5,.5">
+                    <Path.RenderTransform><RotateTransform Angle="0"/></Path.RenderTransform>
+                  </Path>
+                </Grid>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="DisclosureArrow" Property="Stroke" Value="{StaticResource AccentDarkBrush}"/></Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                  <Trigger.EnterActions><BeginStoryboard><Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="DisclosureArrow" Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
+                                     To="180" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                  </Storyboard></BeginStoryboard></Trigger.EnterActions>
+                  <Trigger.ExitActions><BeginStoryboard><Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="DisclosureArrow" Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
+                                     To="0" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                  </Storyboard></BeginStoryboard></Trigger.ExitActions>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate></ToggleButton.Template>
+          </ToggleButton>
+          <ContentPresenter x:Name="DisclosureContent" ContentSource="Content" Visibility="Collapsed" Margin="0,5,0,0">
+            <ContentPresenter.RenderTransform><TranslateTransform/></ContentPresenter.RenderTransform>
+          </ContentPresenter>
+        </StackPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsExpanded" Value="True">
+            <Setter TargetName="DisclosureContent" Property="Visibility" Value="Visible"/>
+            <Trigger.EnterActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="DisclosureContent" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.2"/>
+              <DoubleAnimation Storyboard.TargetName="DisclosureContent" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
+                               From="-5" To="0" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+            </Storyboard></BeginStoryboard></Trigger.EnterActions>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <DataTemplate x:Key="MemoryQuestionTemplate">
+      <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,12">
+        <StackPanel>
+          <TextBlock Text="{Binding Question}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+          <TextBlock Text="{Binding Reason}" Style="{StaticResource Caption}" Margin="0,5,0,8"/>
+          <ItemsControl ItemsSource="{Binding Options}">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate><DataTemplate>
+              <Button Content="{Binding}" Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Click="ChooseOption_OnClick" Style="{StaticResource MemoryAction}"/>
+            </DataTemplate></ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Text="{Binding AnswerPrompt}" Style="{StaticResource Caption}" Margin="0,3,0,5"/>
+          <TextBox Text="{Binding Answer, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="96" MaxHeight="240" MaxLength="4000"
+                   VerticalScrollBarVisibility="Auto" Foreground="{StaticResource InkBrush}" AutomationProperties.Name="{Binding Question, StringFormat=回答：{0}}"/>
+          <WrapPanel Margin="0,8,0,0">
+            <Button Content="{Binding SaveAnswerLabel}" Click="SaveAnswer_OnClick" IsEnabled="{Binding CanSaveAnswer}" Style="{StaticResource MemoryAction}"/>
+            <Button Content="AI 帮改" Click="AiEditAnswer_OnClick" Style="{StaticResource MemoryAiAction}"/>
+            <Button Content="暂不回答" Click="DismissQuestion_OnClick" Visibility="{Binding CanDismiss, Converter={StaticResource MemoryBooleanVisibility}}" Style="{StaticResource MemoryQuietAction}" Margin="0,0,6,6"/>
+            <Button Content="查看原文" Click="QuestionEvidence_OnClick" Style="{StaticResource MemoryQuietAction}" Margin="0,0,6,6"/>
+            <TextBlock Text="{Binding AnswerStatus}" Style="{StaticResource Caption}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+          </WrapPanel>
+          <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource Caption}"/>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+  <Grid x:Name="MemoryRoot" Background="{StaticResource CanvasBrush}" TextElement.Foreground="{StaticResource InkBrush}">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border x:Name="OverviewCard" Background="#FBF8F1" BorderBrush="{StaticResource AcademicGoldLine}"
+            BorderThickness="1" CornerRadius="12" Padding="12,6" Margin="0,0,0,10">
+      <Expander x:Name="RunOverview" Style="{StaticResource MemoryDisclosure}" IsExpanded="False">
+        <Expander.Header>
+          <Grid Margin="1,0,8,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="整理总览" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0"/>
+            <TextBlock x:Name="RunHeadline" Grid.Column="1" Text="未隐藏群聊的记忆" Style="{StaticResource Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            <ItemsControl x:Name="RunMarkers" Grid.Column="2" VerticalAlignment="Center" AutomationProperties.Name="正在整理的群聊">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Border Style="{StaticResource MemoryWorkMarker}" Margin="5,0,0,0" ToolTip="{Binding StatusTooltip}" AutomationProperties.Name="{Binding StatusTooltip}"/>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Grid.Column="3" Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="14,0,0,0">
+              <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                <Setter Property="Text" Value="展开"/>
+                <Style.Triggers><DataTrigger Binding="{Binding IsExpanded, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True"><Setter Property="Text" Value="收起"/></DataTrigger></Style.Triggers>
+              </Style></TextBlock.Style>
+            </TextBlock>
+          </Grid>
+        </Expander.Header>
+        <ScrollViewer MaxHeight="246" Focusable="False" FocusVisualStyle="{x:Null}" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="1,2,7,4">
+            <WrapPanel>
+              <Button x:Name="ContinueAllButton" Content="更新全部群聊" Click="ContinueAll_OnClick" Style="{StaticResource MemoryAction}" Background="{StaticResource AccentBrush}" Foreground="White" BorderBrush="{StaticResource AccentBrush}"
+                      ToolTip="已有记忆的群只整理新增消息，最多带上切割点前 10 条作上下文。首次整理读取全部本机归档。"/>
+              <Button x:Name="RetryFailedButton" Content="重试失败群 · 最近一周" Click="RetryFailedRecentWeek_OnClick" Style="{StaticResource MemoryAction}" ToolTip="只重试失败群，先阅读最近一周的消息；不会标记为全部归档已读。"/>
+              <Button x:Name="InitializeButton" Content="从零重建" Click="Initialize_OnClick" Style="{StaticResource MemoryQuietAction}" Margin="0,0,8,6" ToolTip="使用 CLI Astra · xhigh，作废旧的 AI 总结和自动记忆，重新阅读全部未隐藏群的归档。保留原始消息及你明确保存的资料、回答。"/>
+              <Button x:Name="PauseButton" Content="暂停" Click="Pause_OnClick" Style="{StaticResource MemoryAction}"/>
+              <StackPanel x:Name="ParallelismPanel" Orientation="Horizontal" Margin="3,0,0,6"
+                          ToolTip="每轮开始前选定同时整理的群数，选择会自动保存。">
+                <TextBlock Text="同时整理" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox x:Name="ParallelismPicker" Width="55" MinHeight="28" FontSize="12"
+                          AutomationProperties.Name="同时整理群数" SelectionChanged="Parallelism_OnSelectionChanged"/>
+                <TextBlock Text="个群" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="5,0,0,0"/>
+              </StackPanel>
+            </WrapPanel>
+            <TextBlock x:Name="ReadStatus" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="1,1,0,0"
+                       ToolTip="模型结果通过校验并保存后，进度才会增加。续读的上下文不计入新增条数。"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <Grid x:Name="RunActivity" Visibility="Collapsed" Margin="1,9,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <ItemsControl x:Name="ActiveRunRows" Margin="0,0,12,0">
+                <ItemsControl.ItemTemplate><DataTemplate>
+                  <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1"
+                          Margin="0,0,0,3" Padding="4,5" ToolTip="{Binding StatusTooltip}">
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <Border Style="{StaticResource MemoryWorkMarker}" Margin="0,3,8,0" VerticalAlignment="Top"/>
+                      <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding Work.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <TextBlock Grid.Column="2" Text="{Binding Wait}" Foreground="{StaticResource AccentBrush}" FontFamily="Consolas"
+                                 FontSize="12" Margin="8,0,0,0" VerticalAlignment="Top"/>
+                    </Grid>
+                  </Border>
+                </DataTemplate></ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Border x:Name="RunMetrics" Grid.Column="1" VerticalAlignment="Top" MinWidth="176" MaxWidth="236" Padding="10,7"
+                      Background="{StaticResource AcademicGoldPaper}" CornerRadius="7">
+                <StackPanel>
+                  <TextBlock Text="本轮运行" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
+                  <TextBlock x:Name="RunModel" Style="{StaticResource Caption}" Foreground="{StaticResource AccentBrush}" Margin="0,2,0,6"/>
+                  <TextBlock x:Name="RunTiming" Style="{StaticResource Caption}" Margin="0,0,0,3"/>
+                  <TextBlock x:Name="RunRequests" Style="{StaticResource Caption}" Margin="0,0,0,3"/>
+                  <TextBlock x:Name="RunUsage" Style="{StaticResource Caption}" Foreground="{StaticResource InkBrush}"
+                             ToolTip="只累计本次执行中模型已返回的 token。订阅额度另计。"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+            <Expander x:Name="RunResults" Style="{StaticResource MemoryDisclosure}" Visibility="Collapsed" Margin="0,4,0,0">
+              <Expander.Header>
+                <WrapPanel VerticalAlignment="Center">
+                  <TextBlock Text="本轮结果" x:Name="ResultHeading" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <ItemsControl x:Name="ResultCounts">
+                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate><DataTemplate>
+                      <Border Style="{StaticResource MemoryOutcomeBadge}" Margin="0,0,5,2">
+                        <TextBlock Text="{Binding Label}" FontSize="11"/>
+                      </Border>
+                    </DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </WrapPanel>
+              </Expander.Header>
+              <ItemsControl x:Name="ResultRows">
+                <ItemsControl.ItemTemplate><DataTemplate>
+                  <Grid Margin="1,0,2,3">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="62"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Center" Style="{StaticResource MemoryOutcomeBadge}">
+                      <TextBlock Text="{Binding Label}" Foreground="{StaticResource InkBrush}" FontSize="11"/>
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                    <TextBlock Grid.Column="2" Text="{Binding Detail}" Style="{StaticResource Caption}" TextWrapping="Wrap" MaxWidth="220" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                  </Grid>
+                </DataTemplate></ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Expander>
+          </StackPanel>
+        </ScrollViewer>
+      </Expander>
+    </Border>
+    <ScrollViewer x:Name="GroupDetailsScroll" Grid.Row="1" Focusable="False" FocusVisualStyle="{x:Null}" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Foreground="{StaticResource InkBrush}">
+      <StackPanel Margin="0,0,10,18">
+        <Border VerticalAlignment="Top" Background="{StaticResource MemoryPaper}">
+          <Border.Style><Style TargetType="Border" BasedOn="{StaticResource MemorySection}"><Style.Triggers><DataTrigger Binding="{Binding HasSelectedGroup}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Border.Style>
+          <TextBlock Text="从左侧选择群聊，查看和校准它的记忆。" Style="{StaticResource Caption}" Margin="0,6"/>
+        </Border>
+        <StackPanel Visibility="{Binding HasSelectedGroup, Converter={StaticResource MemoryBooleanVisibility}}">
+          <TextBlock Text="{Binding SelectedGroup.GroupName}" Foreground="{StaticResource InkBrush}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="1,0,0,6"/>
+          <DockPanel Margin="0,0,0,10">
+            <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+              <Button Content="校准记忆" Click="OpenCalibration_OnClick" Style="{StaticResource MemoryQuietAction}" Foreground="{StaticResource AccentBrush}"/>
+              <Button x:Name="RefreshGroupButton" Content="更新这个群" Click="RefreshGroup_OnClick" Style="{StaticResource MemoryQuietAction}"
+                      ToolTip="从这个群上次成功整理的位置接着读。没有新增消息时保留原记忆。"/>
+            </WrapPanel>
+            <StackPanel><TextBlock Text="{Binding SelectedBackground.CoverageLabel}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding SelectedGroup.ModelLabel}" Style="{StaticResource Caption}" Margin="0,2,0,0"/></StackPanel>
+          </DockPanel>
+          <Border x:Name="GroupBackgroundCard" Style="{StaticResource MemorySection}" Background="{StaticResource MemoryPaper}"
+                  BorderBrush="{StaticResource AcademicGoldFrame}" BorderThickness="3,0,0,0">
+            <StackPanel>
+              <StackPanel DataContext="{Binding SelectedBackground}">
+                <DockPanel Margin="0,0,0,8">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                    <Button x:Name="ToggleBackgroundEditor" Click="ToggleBackgroundEditor_OnClick">
+                      <Button.Style><Style TargetType="Button" BasedOn="{StaticResource MemoryQuietAction}">
+                        <Setter Property="Content" Value="编辑正文"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding IsEditing}" Value="True"><Setter Property="Content" Value="收起编辑"/></DataTrigger></Style.Triggers>
+                      </Style></Button.Style>
+                    </Button>
+                    <Button Content="AI 帮改" Click="AiEditBackground_OnClick" Style="{StaticResource MemoryAction}"
+                            Background="{StaticResource AccentSoftBrush}" BorderBrush="{StaticResource LineBrush}" Margin="5,0,0,0"/>
+                  </StackPanel>
+                  <TextBlock Text="群聊背景" Style="{StaticResource SectionTitle}" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock Text="{Binding OriginLabel}" Margin="0,0,0,11">
+                  <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                    <Style.Triggers><DataTrigger Binding="{Binding IsEmpty}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                  </Style></TextBlock.Style>
+                </TextBlock>
+                <p:MemoryTextPreview x:Name="BackgroundPreview" AutomationProperties.Name="群聊背景正文" Foreground="{StaticResource InkBrush}">
+                  <p:MemoryTextPreview.Style><Style TargetType="p:MemoryTextPreview">
+                    <Setter Property="Markdown" Value="{Binding Draft}"/>
+                    <Style.Triggers><DataTrigger Binding="{Binding IsEditing}" Value="True">
+                      <Setter Property="Visibility" Value="Collapsed"/><Setter Property="Markdown" Value=""/>
+                    </DataTrigger></Style.Triggers>
+                  </Style></p:MemoryTextPreview.Style>
+                </p:MemoryTextPreview>
+                <TextBlock Text="{Binding EmptyHint}" Margin="0,3,0,7" IsHitTestVisible="False">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                        <Style.Triggers>
+                          <MultiDataTrigger>
+                            <MultiDataTrigger.Conditions>
+                              <Condition Binding="{Binding IsEmpty}" Value="True"/>
+                              <Condition Binding="{Binding IsEditing}" Value="False"/>
+                            </MultiDataTrigger.Conditions>
+                            <Setter Property="Visibility" Value="Visible"/>
+                          </MultiDataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <StackPanel Visibility="{Binding IsEditing, Converter={StaticResource MemoryBooleanVisibility}}">
+                  <TextBox x:Name="BackgroundEditor" Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
+                           MinHeight="200" MaxHeight="560" MaxLength="16384" VerticalScrollBarVisibility="Auto" Foreground="{StaticResource InkBrush}"
+                           VerticalContentAlignment="Top" AutomationProperties.Name="编辑群聊背景正文"/>
+                  <WrapPanel Margin="0,10,0,0">
+                    <Button Content="保存背景" Click="SaveBackground_OnClick" IsEnabled="{Binding HasUnsavedChanges}" Style="{StaticResource MemoryAiAction}" ToolTip="保存当前正文"/>
+                    <Button Content="重载已保存版本" Click="ReloadBackground_OnClick" Style="{StaticResource MemoryQuietAction}" Margin="0,0,8,6" ToolTip="放弃此处未保存的正文，读取最新已保存内容。"/>
+                  </WrapPanel>
+                </StackPanel>
+                <TextBlock Text="{Binding Status}" Style="{StaticResource Caption}" Foreground="{StaticResource AccentBrush}"
+                           AutomationProperties.LiveSetting="Polite"/>
+              </StackPanel>
+              <StackPanel DataContext="{Binding SelectedGroup}">
+                <StackPanel Visibility="{Binding HasRecentUpdates, Converter={StaticResource MemoryBooleanVisibility}}">
+                  <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,12,0,0"><TextBlock Text="最近动态" Foreground="{StaticResource AcademicGoldInk}" FontWeight="SemiBold"/></Border>
+                  <ItemsControl ItemsSource="{Binding RecentUpdates}"><ItemsControl.ItemTemplate><DataTemplate>
+                    <Grid Margin="0,9,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <TextBlock Text="{Binding DateLabel}" Style="{StaticResource Caption}" Margin="0,2,5,0"/>
+                      <StackPanel Grid.Column="1"><TextBlock Text="{Binding Text}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" LineHeight="22"/><Button Content="查看依据" Click="RecentEvidence_OnClick" HorizontalAlignment="Left" Style="{StaticResource MemoryQuietAction}" Padding="0,4"/></StackPanel>
+                    </Grid>
+                  </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                </StackPanel>
+                <Expander Header="阅读范围与依据" Style="{StaticResource MemoryDisclosure}" Margin="0,10,0,0" FontSize="12">
+                  <StackPanel Margin="0,5,0,0">
+                    <TextBlock Text="{Binding RangeLabel}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding UpdatedLabel}" Style="{StaticResource Caption}" Margin="0,4,0,8"/>
+                    <StackPanel DataContext="{Binding DataContext.SelectedBackground, ElementName=MemoryRoot}"
+                                Visibility="{Binding HasGeneratedUpdate, Converter={StaticResource MemoryBooleanVisibility}}" Margin="0,0,0,12">
+                      <TextBlock Text="AI 更新参考" Foreground="{StaticResource AcademicGoldInk}" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                      <p:MemoryTextPreview Markdown="{Binding GeneratedUpdate}" AutomationProperties.Name="AI 更新参考"/>
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding Citations}"><ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="0,0,0,10">
+                      <TextBlock Text="{Binding Quote}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/><Button Content="{Binding Label}" Click="Evidence_OnClick" HorizontalAlignment="Left" Style="{StaticResource MemoryQuietAction}" Padding="0,4"/>
+                    </StackPanel></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                  </StackPanel>
+                </Expander>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource MemorySection}" Background="{StaticResource MemoryLavender}">
+            <StackPanel>
+              <TextBlock x:Name="CalibrationHeading" Text="校准记忆" Style="{StaticResource SectionTitle}" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
+              <Expander x:Name="NoteDisclosure" Header="我的补充" Style="{StaticResource MemoryDisclosure}" DataContext="{Binding SelectedGroup}">
+                <StackPanel>
+                  <TextBlock Text="补充你的身份、参与情况，或纠正上面的理解。" Style="{StaticResource Caption}" Margin="0,0,0,7"/>
+                  <TextBox Text="{Binding Note, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap" Foreground="{StaticResource InkBrush}"
+                           MinHeight="120" MaxHeight="300" MaxLength="4000" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="逐群记忆补充与校准" VerticalContentAlignment="Top"/>
+                  <WrapPanel Margin="0,10,0,0">
+                    <Button Content="保存补充" Click="SaveNote_OnClick" IsEnabled="{Binding HasUnsavedNote}" Style="{StaticResource MemoryAction}"/>
+                    <Button Content="AI 帮改" Click="AiEditNote_OnClick" Style="{StaticResource MemoryAiAction}"/>
+                    <TextBlock Text="{Binding NoteStatus}" Style="{StaticResource Caption}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Expander>
+              <StackPanel Visibility="{Binding HasPendingQuestions, Converter={StaticResource MemoryBooleanVisibility}}" Margin="0,8,0,0">
+                <TextBlock Text="{Binding QuestionCountLabel}" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap"/>
+                <ItemsControl ItemsSource="{Binding PendingQuestions}" ItemTemplate="{StaticResource MemoryQuestionTemplate}"/>
+              </StackPanel>
+              <Expander Header="暂不回答与已无需回答" Style="{StaticResource MemoryDisclosure}" Margin="0,3,0,0" Visibility="{Binding HasArchivedQuestions, Converter={StaticResource MemoryBooleanVisibility}}">
+                <ItemsControl ItemsSource="{Binding ArchivedQuestions}" ItemTemplate="{StaticResource MemoryQuestionTemplate}"/>
+              </Expander>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+    <TextBlock x:Name="ActionStatus" Grid.Row="2" AutomationProperties.LiveSetting="Polite" Margin="2,4,0,0"><TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+      <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/><Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+    </Style></TextBlock.Style></TextBlock>
+  </Grid>
+</UserControl>

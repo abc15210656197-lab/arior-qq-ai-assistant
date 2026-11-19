@@ -4,10 +4,11 @@ using System.IO;
 
 namespace QqAiAssistant.App.Services;
 
-public enum CoverageTimelineState { Unknown, Archived, Synchronizing, RequestFinished, NeedsContinuation, Failed }
+/// <summary>Loading: this session has not concluded its own check yet, or the timeline is still being read.</summary>
+public enum CoverageTimelineState { Unknown, Archived, Synchronizing, RequestFinished, NeedsContinuation, Failed, Loading }
 public sealed record CoverageTimelineActivity(string ScopeKey, DateTimeOffset StartUtc, DateTimeOffset EndUtc,
     bool IsActive, ArchiveTimelineReceiptState? Outcome = null, ArchiveTimelineReason Reason = ArchiveTimelineReason.None,
-    DateTimeOffset? ObservedUtc = null);
+    DateTimeOffset? ObservedUtc = null, bool IsPending = false);
 public sealed record CoverageTimelineSnapshot(ArchiveCoverageTimeline Archive, IReadOnlyList<CoverageTimelineActivity> Activities);
 public interface ICoverageTimelineSource
 {
@@ -26,11 +27,15 @@ public sealed record CoverageTimelineSegment(DateTimeOffset StartUtc, DateTimeOf
     public string Label => CoverageTimelinePlanner.Label(State);
     public string Color => State switch
     {
-        CoverageTimelineState.Archived => "#4988B8",
-        CoverageTimelineState.Synchronizing or CoverageTimelineState.RequestFinished => "#348163",
+        CoverageTimelineState.Archived => "#AAA0AD",
+        CoverageTimelineState.Synchronizing => "#9270A1",
+        CoverageTimelineState.RequestFinished => "#348163",
         CoverageTimelineState.NeedsContinuation => "#C48627",
-        CoverageTimelineState.Failed => "#BD4D50", _ => "#D2CDD3"
+        CoverageTimelineState.Failed => "#BD4D50",
+        CoverageTimelineState.Loading => LoadingColor, _ => "#D2CDD3"
     };
+    /// <summary>Base colour of the loading state; drawn as a moving light-blue shimmer so it cannot be read as a result.</summary>
+    public const string LoadingColor = "#B9CCDF";
     public string Summary => $"{Label} · 已核对 {Finished}/{Conversations.Count} · 未确认 {Pending} · 失败 {Failed}";
 }
 
@@ -44,7 +49,8 @@ public static class CoverageTimelinePlanner
         CoverageTimelineState.Synchronizing => "正在同步",
         CoverageTimelineState.RequestFinished => "来源核对请求结束",
         CoverageTimelineState.NeedsContinuation => "待续查 / 内容冲突",
-        CoverageTimelineState.Failed => "请求失败", _ => "未核对"
+        CoverageTimelineState.Failed => "请求失败",
+        CoverageTimelineState.Loading => "加载中 / 本次核对未完成", _ => "未核对"
     };
 
     public static IReadOnlyList<CoverageTimelineSegment> Build(CoverageTimelineSnapshot snapshot)
@@ -78,37 +84,63 @@ public static class CoverageTimelinePlanner
                 var closed = localReceipts.Concat(localActivities.Where(item => !item.IsActive && item.Outcome.HasValue)
                     .Select(item => new ArchiveTimelineReceipt(item.ScopeKey, item.StartUtc, item.EndUtc, item.Outcome!.Value, item.Reason, item.ObservedUtc))).ToArray();
                 var finished = closed.Where(item => item.State == ArchiveTimelineReceiptState.Finished).ToArray();
-                var failure = closed.Where(item => item.State is ArchiveTimelineReceiptState.Failed or ArchiveTimelineReceiptState.Paused)
+                // A source limit (no kernel paging anchor yet, QQ refusing an empty conversation) means "cannot be
+                // checked right now", not a failed or resumable request: it never paints the bar red or yellow.
+                var limits = closed.Where(IsSourceLimit).ToArray();
+                var failure = closed.Where(item => item.State is ArchiveTimelineReceiptState.Failed or ArchiveTimelineReceiptState.Paused && !IsSourceLimit(item))
                     .Where(item => !Covers(finished.Where(done => item.ObservedUtc.HasValue && done.ObservedUtc >= item.ObservedUtc),
                         Max(start, item.StartUtc), Min(end, item.EndUtc)))
                     .OrderByDescending(item => item.ObservedUtc).FirstOrDefault();
+                // The attempt row of a run that then stopped at such a limit belongs to that limit.
+                var attempted = closed.Where(item => item.State == ArchiveTimelineReceiptState.Attempted &&
+                    !limits.Any(limit => (limit.ObservedUtc ?? DateTimeOffset.MinValue) >= (item.ObservedUtc ?? DateTimeOffset.MinValue))).ToArray();
+                var limit = limits.OrderByDescending(item => item.ObservedUtc).FirstOrDefault();
                 CoverageTimelineState state;
                 string reason;
-                // A new attempt is activity, not evidence that an earlier gap disappeared.
-                // Keep confirmed coverage and unresolved outcomes stable until a terminal
-                // receipt actually changes what is known about this interval.
+                // Keep a known gap visible during retries. An earlier receipt cannot
+                // certify the part of the selection currently being rechecked.
                 if ((count?.Conflicts ?? 0) > 0) { state = CoverageTimelineState.NeedsContinuation; reason = "存在同 ID 内容冲突；原归档保留，当前来源内容不确定。"; }
+                // Until this session's own check concludes, earlier receipts may still be overturned: show loading,
+                // not an earlier green or yellow that the running check could change a moment later.
+                else if (localActivities.Any(item => item.IsPending))
+                {
+                    var running = localActivities.Any(item => item.IsActive);
+                    state = running ? CoverageTimelineState.Synchronizing : CoverageTimelineState.Loading;
+                    reason = running ? "这段时间正在执行本机来源补查。" : "本次启动的来源核对尚未完成；完成后显示实际状态。";
+                }
                 else if (failure is not null)
                 {
                     state = failure.State == ArchiveTimelineReceiptState.Failed ? CoverageTimelineState.Failed : CoverageTimelineState.NeedsContinuation;
                     reason = Reason(failure.Reason, failure.State == ArchiveTimelineReceiptState.Paused);
                 }
-                else if (Covers(finished, start, end)) { state = CoverageTimelineState.RequestFinished; reason = "来源核对请求已翻至起点或来源末尾；不是 QQ 历史完整的证明。"; }
                 else if (localActivities.Any(item => item.IsActive)) { state = CoverageTimelineState.Synchronizing; reason = "这段时间正在执行本机来源补查。"; }
-                else if (closed.Any(item => item.State == ArchiveTimelineReceiptState.Attempted)) { state = CoverageTimelineState.NeedsContinuation; reason = "曾尝试补查，但这整段没有完成收据，可继续核对。"; }
-                else if ((count?.Messages ?? 0) > 0) { state = CoverageTimelineState.Archived; reason = "这段内有已归档消息，但没有覆盖整段的完成收据；不代表连续或完整。"; }
-                else { state = CoverageTimelineState.Unknown; reason = "这段尚无可确认的来源核对记录；没有消息不代表群里没说。"; }
+                else if (Covers(finished, start, end)) { state = CoverageTimelineState.RequestFinished; reason = "来源核对请求已翻至起点或来源末尾；不是 QQ 历史完整的证明。"; }
+                else if (attempted.Length != 0) { state = CoverageTimelineState.NeedsContinuation; reason = "曾尝试补查，但这整段没有完成收据，可继续核对。"; }
+                else if ((count?.Messages ?? 0) > 0)
+                {
+                    state = CoverageTimelineState.Archived;
+                    reason = limit is not null ? Reason(limit.Reason, paused: true) + "这段已有归档消息，不代表连续或完整。"
+                        : "这段内有已归档消息，但没有覆盖整段的完成收据；不代表连续或完整。";
+                }
+                else
+                {
+                    state = CoverageTimelineState.Unknown;
+                    reason = limit is not null ? Reason(limit.Reason, paused: true) : "这段尚无可确认的来源核对记录；没有消息不代表群里没说。";
+                }
                 states.Add(new(conversation.ScopeKey, SafeName(conversation.DisplayName), state, count?.Messages ?? 0, count?.Conflicts ?? 0, reason));
             }
-            var aggregate = states.Any(item => item.State == CoverageTimelineState.Failed) ? CoverageTimelineState.Failed :
-                states.Any(item => item.State == CoverageTimelineState.NeedsContinuation) ? CoverageTimelineState.NeedsContinuation :
-                states.Any(item => item.State == CoverageTimelineState.Synchronizing) ? CoverageTimelineState.Synchronizing :
-                states.All(item => item.State == CoverageTimelineState.RequestFinished) ? CoverageTimelineState.RequestFinished :
-                states.Any(item => item.ArchivedMessages > 0) ? CoverageTimelineState.Archived : CoverageTimelineState.Unknown;
-            segments.Add(new(start, end, aggregate, states.AsReadOnly()));
+            segments.Add(new(start, end, Aggregate(states), states.AsReadOnly()));
         }
         return segments.AsReadOnly();
     }
+
+    internal static CoverageTimelineState Aggregate(IReadOnlyList<CoverageTimelineConversationStatus> states) =>
+        states.Any(item => item.State == CoverageTimelineState.Failed) ? CoverageTimelineState.Failed :
+        states.Any(item => item.State == CoverageTimelineState.NeedsContinuation) ? CoverageTimelineState.NeedsContinuation :
+        states.Any(item => item.State == CoverageTimelineState.Synchronizing) ? CoverageTimelineState.Synchronizing :
+        states.Any(item => item.State == CoverageTimelineState.Loading) ? CoverageTimelineState.Loading :
+        states.All(item => item.State == CoverageTimelineState.RequestFinished) ? CoverageTimelineState.RequestFinished :
+        states.Any(item => item.ArchivedMessages > 0) ? CoverageTimelineState.Archived : CoverageTimelineState.Unknown;
 
     private static bool Covers(IEnumerable<ArchiveTimelineReceipt> receipts, DateTimeOffset start, DateTimeOffset end)
     {
@@ -125,6 +157,8 @@ public static class CoverageTimelinePlanner
     private static DateTimeOffset Min(DateTimeOffset left, DateTimeOffset right) => left < right ? left : right;
     private static DateTimeOffset Max(DateTimeOffset left, DateTimeOffset right) => left > right ? left : right;
     private static bool Overlaps(DateTimeOffset start, DateTimeOffset end, DateTimeOffset otherStart, DateTimeOffset otherEnd) => otherEnd > start && otherStart < end;
+    private static bool IsSourceLimit(ArchiveTimelineReceipt item) => item.State == ArchiveTimelineReceiptState.Paused &&
+        item.Reason is ArchiveTimelineReason.SourceNoHistoryAnchor or ArchiveTimelineReason.SourceEmptyConversation;
     private static string SafeName(string value) => new(value.Where(character => !char.IsControl(character)).Take(256).ToArray());
     private static string Reason(ArchiveTimelineReason reason, bool paused) => reason switch
     {
@@ -140,6 +174,8 @@ public static class CoverageTimelinePlanner
         ArchiveTimelineReason.SourceApiRejected => "QQ 来源拒绝本次查询；实时在线不代表历史可查。",
         ArchiveTimelineReason.SourceUnsupported => "当前来源不支持这项历史查询。",
         ArchiveTimelineReason.SourceInvalidResponse => "来源响应未通过安全核验；已有原文保留。",
+        ArchiveTimelineReason.SourceNoHistoryAnchor => "当前 QQ 内核还没有这个会话的翻页起点，暂不能核对；收到它的新消息后会自动补查。",
+        ArchiveTimelineReason.SourceEmptyConversation => "QQ 不提供本机尚无消息的会话的记录，暂不能核对。",
         ArchiveTimelineReason.ContentConflict => "来源内容冲突，原归档保留。",
         _ => paused ? "这段请求已暂停；已存记录保留，可续查。" : "本次来源请求未完成；可检查连接后重试。"
     };
