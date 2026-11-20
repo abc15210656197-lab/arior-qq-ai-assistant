@@ -21,7 +21,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task _worker;
-    private AcademicWorkflowStore? _store;
+    private volatile AcademicWorkflowStore? _store;
     private string? _account;
     private AcademicDrawerGroup[] _groups = [];
     private CancellationTokenSource? _running;
@@ -384,9 +384,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private Task ChangeAsync(Action<AcademicWorkflowStore> change, bool cancelCurrent = false,
         Func<string>? completionNotice = null)
     {
-        AcademicWorkflowStore? expected;
-        lock (_gate)
-            expected = _store;
+        // Capture the account at the call site without making the dispatcher wait for a background reader.
+        var expected = _store;
         return Task.Run(() =>
         {
             lock (_gate)
