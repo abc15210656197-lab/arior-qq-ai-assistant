@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -8,6 +9,23 @@ namespace QqAiAssistant.App.Presentation;
 
 internal partial class AcademicDrawer
 {
+    private readonly HashSet<string> _savingDispositions = new(StringComparer.Ordinal);
+
+    internal sealed partial class AcademicDrawerRow : INotifyPropertyChanged
+    {
+        public bool IsSavingDisposition { get; private set; }
+        public bool CanInteract => !IsSavingDisposition;
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        internal void SetSavingDisposition(bool saving)
+        {
+            if (IsSavingDisposition == saving) return;
+            IsSavingDisposition = saving;
+            PropertyChanged?.Invoke(this, new(nameof(IsSavingDisposition)));
+            PropertyChanged?.Invoke(this, new(nameof(CanInteract)));
+        }
+    }
+
     private static AcademicItemDisposition? InboxFolder(AcademicDrawerSnapshot snapshot, AcademicItem item)
     {
         if (item.RemovedFromUnrelated || item.Status is AcademicItemStatus.Cancelled or AcademicItemStatus.Preview) return null;
@@ -51,8 +69,10 @@ internal partial class AcademicDrawer
                 ? _snapshot.UnrelatedReason(item) ?? "你已移到与我无关。" : null;
             var needsDecision = item.Value.Registration is not null && item.Participation is null;
             var displayed = folder == AcademicItemDisposition.Held && !needsDecision ? item.GetCalendarItem() ?? item : item;
-            return new AcademicDrawerRow(displayed, null, item.Id == _calendarItemToExpand,
+            var row = new AcademicDrawerRow(displayed, null, item.Id == _calendarItemToExpand,
                 unrelatedReason: unrelatedReason, folder: folder);
+            row.SetSavingDisposition(_savingDispositions.Contains(item.Id));
+            return row;
         }).ToArray();
     }
 
@@ -72,9 +92,29 @@ internal partial class AcademicDrawer
 
     private async void ItemDisposition_OnClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not Button { DataContext: AcademicDrawerRow row, Tag: string tag } ||
-            !Enum.TryParse<AcademicItemDisposition>(tag, out var target)) return;
-        await RunAsync(() => _source.SetItemDispositionAsync(row.Item.Id, target), "事项未能移动，请重试。");
+        if (_busy || _detached || sender is not Button { DataContext: AcademicDrawerRow row, Tag: string tag } ||
+            !Enum.TryParse<AcademicItemDisposition>(tag, out var target) || !_savingDispositions.Add(row.Item.Id)) return;
+        row.SetSavingDisposition(true);
+        SetActionError(null);
+        try
+        {
+            await _source.SetItemDispositionAsync(row.Item.Id, target);
+            if (_detached) return;
+            QueueSnapshotRefresh();
+            await SnapshotRefreshTask;
+        }
+        catch (Exception)
+        {
+            if (!_detached) SetActionError("事项未能移动，请重试。");
+        }
+        finally
+        {
+            _savingDispositions.Remove(row.Item.Id);
+            row.SetSavingDisposition(false);
+            // A refresh during the save can replace the row while reusing its list container.
+            foreach (var current in _rows.OfType<AcademicDrawerRow>())
+                if (current.Item.Id == row.Item.Id) current.SetSavingDisposition(false);
+        }
     }
 
     private async void Participation_OnClick(object sender, RoutedEventArgs args)

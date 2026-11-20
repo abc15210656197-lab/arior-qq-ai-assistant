@@ -152,8 +152,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 try
                 {
                     profile = PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text);
-                    unrelated = AcademicNoticeRelevance.Classify(workflow, profile, store.ReadProfileKeptItemIds(), _workspaceMemory.Text,
-                        workflow.CommunityGroupIds.ToHashSet(StringComparer.Ordinal), store.ReadActiveRelevanceRules(availableGroups));
+                    unrelated = ClassifyVisibleItems(store, workflow, profile, availableGroups);
                 }
                 catch (System.IO.InvalidDataException)
                 {
@@ -258,10 +257,27 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     public Task SetCompletedAsync(string itemId, bool completed) => ChangeAsync(store => store.SetCompleted(itemId, completed));
     public Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition) => ChangeAsync(store =>
     {
-        var snapshot = GetSnapshot();
-        RequireVisibleDispositionItem(snapshot, itemId);
-        store.SetItemDisposition(itemId, disposition, snapshot.UnrelatedItems?.GetValueOrDefault(itemId));
+        var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        var workflow = store.Snapshot(availableGroupIds: availableGroups);
+        var item = workflow.Items.FirstOrDefault(row => row.Id == itemId && row.Timetable is null)
+            ?? throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+        string? unrelatedReason = null;
+        if (item.GetDisposition() != item.GetDisposition(autoUnrelated: true))
+        {
+            try
+            {
+                var profile = PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text);
+                unrelatedReason = ClassifyVisibleItems(store, workflow, profile, availableGroups, itemId).GetValueOrDefault(itemId);
+            }
+            catch (InvalidDataException) { /* The drawer also falls back to the recorded disposition. */ }
+        }
+        store.SetItemDisposition(itemId, disposition, unrelatedReason);
     });
+
+    private IReadOnlyDictionary<string, string> ClassifyVisibleItems(AcademicWorkflowStore store,
+        AcademicWorkflowSnapshot workflow, AcademicProfile profile, IReadOnlySet<string> availableGroups, string? onlyItemId = null) =>
+        AcademicNoticeRelevance.Classify(workflow, profile, store.ReadProfileKeptItemIds(), _workspaceMemory.Text,
+            workflow.CommunityGroupIds.ToHashSet(StringComparer.Ordinal), store.ReadActiveRelevanceRules(availableGroups), onlyItemId);
 
     public Task RestoreReadItemAsync(string itemId) => ChangeAsync(store =>
     {

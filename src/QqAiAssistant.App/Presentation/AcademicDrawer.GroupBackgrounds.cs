@@ -127,7 +127,7 @@ internal partial class AcademicDrawer
             row.Update(group.Name, background, note, !official.Contains(group.Id), recent);
             return row;
         }).ToArray();
-        ReconcileRows(rows, next, (left, right) => left.GroupId == right.GroupId, ReferenceEquals);
+        ReconcileRows(rows, next, row => row.GroupId, ReferenceEquals);
     }
 
     internal sealed class GroupBackgroundRow : INotifyPropertyChanged

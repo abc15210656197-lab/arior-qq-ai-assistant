@@ -92,7 +92,7 @@ internal partial class AcademicDrawer
         var selected = visible.Where(question => (question.Status != AcademicClarificationStatus.Pending) == processed);
         var ordered = processed ? selected.OrderByDescending(question => question.UpdatedAtUtc) : selected.OrderBy(question => question.CreatedAtUtc);
         var next = ordered.ThenBy(question => question.Id, StringComparer.Ordinal).Select(question => editors[question.Id]).ToArray();
-        ReconcileRows(rows, next, (left, right) => left.Id == right.Id, ReferenceEquals);
+        ReconcileRows(rows, next, row => row.Id, ReferenceEquals);
     }
 
     internal sealed class ClarificationRow : INotifyPropertyChanged

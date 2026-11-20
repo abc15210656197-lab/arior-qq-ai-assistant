@@ -9,13 +9,15 @@ internal static partial class AcademicNoticeRelevance
     internal const string LearnedReasonPrefix = "根据你的处理习惯 · ";
     internal static IReadOnlyDictionary<string, string> Classify(AcademicWorkflowSnapshot workflow,
         AcademicProfile profile, IReadOnlySet<string> kept, string? workspaceMemory = null,
-        IReadOnlySet<string>? communityGroupIds = null, IReadOnlyDictionary<string, AcademicLearnedMemory>? learnedRules = null)
+        IReadOnlySet<string>? communityGroupIds = null, IReadOnlyDictionary<string, AcademicLearnedMemory>? learnedRules = null,
+        string? onlyItemId = null)
     {
         var groups = workflow.GroupIds.ToHashSet(StringComparer.Ordinal);
         var unrelated = new Dictionary<string, string>(StringComparer.Ordinal);
         var fingerprint = MemoryFingerprint(workspaceMemory);
         foreach (var item in workflow.Items)
         {
+            if (onlyItemId is not null && item.Id != onlyItemId) continue;
             if (item.Disposition is AcademicItemDisposition.Unrelated)
             {
                 unrelated[item.Id] = item.MarkedUnrelated ? "你已将这条通知移到与我无关。" : "此事项归入与我无关。";

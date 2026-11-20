@@ -89,6 +89,7 @@ public sealed class GroupMemoryManagementRenderTests
         try
         {
             application.Resources = LoadApplicationResources();
+            AssertPendingDispositionLeavesOtherRowsInteractive();
             AssertMemoryEditPreviewBlursOnlyDuringGeneration();
             AssertReadingRulesEditorSavesCategoryAndGroup();
             AssertLearningReviewDialogFitsAndTracksPendingRules();
@@ -855,6 +856,63 @@ public sealed class GroupMemoryManagementRenderTests
         finally { drawer.Detach(); }
     }
 
+    private static void AssertPendingDispositionLeavesOtherRowsInteractive()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var items = new[] { "first", "second" }.Select(id => new AcademicItem(id,
+            new("合成事项 " + id, AcademicItemKind.Task, "合成问卷"),
+            AcademicItemStatus.Review, [new(id, "synthetic-0", GroupName, now)])).ToArray();
+        var workflow = new AcademicWorkflowSnapshot(true, now, [], items, 0, 0, true, true, null, 1);
+        var firstWrite = new TaskCompletionSource();
+        var submissions = new List<string>();
+        var provider = new SyntheticSource(workflow, [])
+        {
+            BeforeDisposition = id =>
+            {
+                submissions.Add(id);
+                return submissions.Count == 1 ? firstWrite.Task : Task.CompletedTask;
+            }
+        };
+        var drawer = new AcademicDrawer(provider);
+        try
+        {
+            AsInApplication(() =>
+            {
+                Layout(drawer, 1000, 700);
+                var rows = Assert.IsType<ListBox>(drawer.FindName("ItemList"));
+                Button Ignore(string id) => Assert.Single(Descendants(rows).OfType<Button>(), button =>
+                    Equals(button.Tag, "Unrelated") && button.DataContext is AcademicDrawer.AcademicDrawerRow row && row.Item.Id == id);
+                void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+
+                var first = Ignore("first");
+                Click(first);
+                Click(first); // A routed event can be raised even on a disabled control.
+                Assert.Equal(new[] { "first" }, submissions);
+                var second = Ignore("second");
+                Assert.True(second.IsEnabled, "A pending disposition disabled an unrelated row.");
+                Click(second);
+                Drain(drawer.SnapshotRefreshTask);
+                Assert.Equal(new[] { "first", "second" }, submissions);
+                Assert.DoesNotContain(rows.Items.OfType<AcademicDrawer.AcademicDrawerRow>(), row => row.Item.Id == "second");
+
+                firstWrite.SetException(new InvalidOperationException("模拟保存失败"));
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                Drain(drawer.SnapshotRefreshTask);
+                Layout(drawer, 1000, 700);
+                Assert.True(Ignore("first").IsEnabled);
+                Click(Ignore("first"));
+                Drain(drawer.SnapshotRefreshTask);
+                Assert.Equal(new[] { "first", "second", "first" }, submissions);
+                Assert.Empty(rows.Items);
+            });
+        }
+        finally
+        {
+            firstWrite.TrySetResult();
+            drawer.Detach();
+        }
+    }
+
     private static void AssertDirectParticipationInChecklist()
     {
         var now = DateTimeOffset.UtcNow;
@@ -996,6 +1054,7 @@ public sealed class GroupMemoryManagementRenderTests
         public AcademicSource? LastOpenedEvidence { get; private set; }
         public AcademicDrawerDraft? LastSavedDraft { get; private set; }
         public (string ItemId, AcademicItemDisposition Disposition) LastDisposition { get; private set; }
+        public Func<string, Task>? BeforeDisposition { get; init; }
         public (string ItemId, bool Participates) LastParticipation { get; private set; }
         public AcademicRegistration? RecheckedRegistration { get; init; }
         public int ActiveGroupCount { get; set; } = 3;
@@ -1056,10 +1115,14 @@ public sealed class GroupMemoryManagementRenderTests
         }
         public Task SetCompletedAsync(string itemId, bool completed) => Task.CompletedTask;
         public Task ResolveReviewAsync(string itemId, bool accept) => Task.CompletedTask;
-        public Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition)
+        public async Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition)
         {
             LastDisposition = (itemId, disposition);
-            return Task.CompletedTask;
+            if (BeforeDisposition is null) return;
+            await BeforeDisposition(itemId);
+            if (workflow is not null)
+                workflow = workflow with { Items = workflow.Items.Select(item => item.Id == itemId
+                    ? item with { Disposition = disposition } : item).ToArray() };
         }
         public Task SetParticipationAsync(string itemId, bool participate)
         {

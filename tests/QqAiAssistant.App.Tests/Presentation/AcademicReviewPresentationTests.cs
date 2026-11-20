@@ -40,6 +40,25 @@ public sealed class AcademicReviewPresentationTests
     }
 
     [Fact]
+    public void Removing_one_row_from_a_large_sorted_folder_takes_linear_key_reads()
+    {
+        var initial = Enumerable.Range(0, 2000).Select(id => new Row(id.ToString(), "pending")).ToArray();
+        var rows = new ObservableCollection<Row>(initial);
+        var next = initial.Where((_, index) => index != 1000).Select(row => row with { }).ToArray();
+        var changes = new List<NotifyCollectionChangedAction>();
+        rows.CollectionChanged += (_, args) => changes.Add(args.Action);
+        var keyReads = 0;
+
+        AcademicDrawer.ReconcileRows(rows, next, row => { keyReads++; return row.Id; },
+            (left, right) => left == right);
+
+        Assert.InRange(keyReads, 0, initial.Length * 5);
+        Assert.Equal([NotifyCollectionChangedAction.Remove], changes);
+        Assert.Same(initial[999], rows[999]);
+        Assert.Same(initial[1001], rows[1000]);
+    }
+
+    [Fact]
     public void Temporarily_disabling_review_actions_does_not_change_the_paper_background()
     {
         Exception? failure = null;
@@ -89,7 +108,7 @@ public sealed class AcademicReviewPresentationTests
     }
 
     private static void Update(ObservableCollection<Row> current, IReadOnlyList<Row> next) =>
-        AcademicDrawer.ReconcileRows(current, next, (left, right) => left.Id == right.Id,
+        AcademicDrawer.ReconcileRows(current, next, row => row.Id,
             (left, right) => left == right);
 
     private sealed record Row(string Id, string State);

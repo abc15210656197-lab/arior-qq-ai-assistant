@@ -107,6 +107,8 @@ public sealed class AcademicNoticeRelevanceTests
         var male = new AcademicItem("male", Item(ownClause, "男生"), AcademicItemStatus.Review, [source]);
         var split = workflow with { Items = [workflow.Items[0], male] };
         Assert.Equal("item", Assert.Single(AcademicNoticeRelevance.Classify(split, Profile, kept)).Key);
+        Assert.Equal("item", Assert.Single(AcademicNoticeRelevance.Classify(split, Profile, kept, onlyItemId: "item")).Key);
+        Assert.Empty(AcademicNoticeRelevance.Classify(split, Profile, kept, onlyItemId: "male"));
         Assert.Empty(AcademicNoticeRelevance.Classify(split with
         {
             Items = [workflow.Items[0], male with { Sources = [source with { MessageId = "different" }] }]

@@ -271,8 +271,7 @@ internal partial class AcademicDrawer : UserControl
                 ? BuildFolderRows(items, today, time).Cast<object>().Concat(_clarificationRows).ToArray()
                 : BuildFolderRows(items, today, time);
         ReconcileRows(_rows, rows,
-            (left, right) => left is AcademicDrawerRow a && right is AcademicDrawerRow b
-                ? a.Item.Id == b.Item.Id : ReferenceEquals(left, right),
+            row => row is AcademicDrawerRow item ? item.Item.Id : row,
             (left, right) => left is AcademicDrawerRow a && right is AcademicDrawerRow b
                 ? a.SameContent(b) : ReferenceEquals(left, right));
         ItemList.Visibility = Visible(rows.Length > 0);
@@ -287,20 +286,22 @@ internal partial class AcademicDrawer : UserControl
         };
     }
 
-    internal static void ReconcileRows<T>(ObservableCollection<T> current, IReadOnlyList<T> next,
-        Func<T, T, bool> sameIdentity, Func<T, T, bool> sameContent)
+    internal static void ReconcileRows<T, TKey>(ObservableCollection<T> current, IReadOnlyList<T> next,
+        Func<T, TKey> key, Func<T, T, bool> sameContent) where TKey : notnull
     {
-        // Keep unaffected row objects and their containers (including expanded evidence).
-        // Replacing ItemsSource for a single review action resets the whole visual list.
+        // Row keys are unique within each view. After removing obsolete rows, an ordinary
+        // review action leaves the survivors in place and needs only a single forward pass.
+        var newKeys = next.Select(key).ToHashSet();
         for (var index = current.Count - 1; index >= 0; index--)
-            if (!next.Any(row => sameIdentity(current[index], row))) current.RemoveAt(index);
+            if (!newKeys.Remove(key(current[index]))) current.RemoveAt(index);
         for (var index = 0; index < next.Count; index++)
         {
-            var existing = index;
-            while (existing < current.Count && !sameIdentity(current[existing], next[index])) existing++;
-            if (existing == current.Count) current.Insert(index, next[index]);
+            var id = key(next[index]);
+            if (newKeys.Contains(id)) current.Insert(index, next[index]);
             else
             {
+                var existing = index;
+                while (!EqualityComparer<TKey>.Default.Equals(key(current[existing]), id)) existing++;
                 if (existing != index) current.Move(existing, index);
                 if (!sameContent(current[index], next[index])) current[index] = next[index];
             }
@@ -314,9 +315,9 @@ internal partial class AcademicDrawer : UserControl
         _weekLaneLimit = WeekLaneLimit(WeekCalendar.ActualWidth);
         var week = BuildWeekLayout(start, today, now, agenda, _showTimetable, _weekLaneLimit) with { HasDropCandidates = tray.Length > 0 };
         HeldWeekTraySurface.Visibility = Visible(tray.Length > 0);
-        ReconcileRows(_heldWeekRows, tray, (left, right) => left.Item.Id == right.Item.Id,
+        ReconcileRows(_heldWeekRows, tray, row => row.Item.Id,
             (left, right) => left.SameContent(right));
-        ReconcileRows(_weekDays, week.Days, (left, right) => left.Date == right.Date,
+        ReconcileRows(_weekDays, week.Days, day => day.Date,
             (left, right) => left.SameContent(right));
         if (_weekLayout is null || !_weekLayout.HasSameFrame(week))
         {
@@ -837,7 +838,7 @@ internal partial class AcademicDrawer : UserControl
             entry is ClarificationRow ? clarification : item;
     }
 
-    internal sealed class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
+    internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
         string? unrelatedReason = null, bool isPast = false, AcademicItemDisposition? folder = null)
     {
         private readonly WeekCardColors _weekColors = GetWeekCardColors(item);
