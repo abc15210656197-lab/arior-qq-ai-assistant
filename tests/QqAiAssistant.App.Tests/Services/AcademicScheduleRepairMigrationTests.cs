@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.Platform.Windows.Storage;
 
@@ -11,6 +13,51 @@ public sealed class AcademicScheduleRepairMigrationTests
     private static readonly DateTimeOffset Sent = new(2026, 11, 8, 4, 0, 0, TimeSpan.Zero);
     private static readonly AcademicSource Source = new("synthetic-night", Group, "合成通知群", Sent);
     private const string Text = "夜间观测时间：11月13日23:30-00:30。";
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public void PreviouslyCheckedStoreRecoversRejectedClockWithoutChangingUserPlacement(bool held, bool? followsSource)
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Store;
+        var original = new AcademicCandidate("参观展馆", AcademicItemKind.Event, "开展参观活动",
+            Date: new DateOnly(2026, 11, 13), DateRole: AcademicDateRole.Start)
+            .RequireReview(AcademicCandidate.UngroundedTimeReviewReason);
+        var notice = new AcademicNotice(Source, "定于11月13日下午15:45开展参观活动，地点后续通知。");
+        Assert.True(store.Enqueue(Source));
+        store.Apply(Assert.Single(store.GetDueJobs(Sent, 10)), [original], Sent);
+        var id = Assert.Single(store.Snapshot(false).Items).Id;
+        if (held) store.SetItemDisposition(id, AcademicItemDisposition.Held);
+        var before = Assert.Single(store.Snapshot(false).Items);
+        var unrelated = Source with { MessageId = "other-event", SentAtUtc = Sent.AddHours(1) };
+        Assert.True(store.Enqueue(unrelated));
+        store.Apply(Assert.Single(store.GetDueJobs(unrelated.SentAtUtc, 10)),
+            [new("参加答疑", AcademicItemKind.Event, "答疑时间另行通知。", NeedsReview: true)], unrelated.SentAtUtc);
+
+        var placement = followsSource is { } follows ? new AcademicCalendarPlacement(before.Value.Date!.Value,
+            follows ? null : new TimeOnly(9, 30)) { PreserveSourceTiming = follows } : null;
+        store = fixture.ReopenAfterVersionTen(id, placement);
+        var selected = Assert.Single(store.GetScheduleRepairItems([Group])!);
+        Assert.Equal(before.Id, selected.Id);
+        var recovered = AcademicNoticeExtractor.RecoverGroundedSchedule(selected.Value, notice);
+        Assert.True(store.ApplyScheduleRepairs([Group], [(selected, recovered)]));
+        var reopened = fixture.Reopen();
+        var after = reopened.Snapshot(false).Items.Single(item => item.Id == before.Id);
+        Assert.Equal(before.Value.Date, after.Value.Date);
+        Assert.Equal(new TimeOnly(15, 45), after.Value.Time);
+        Assert.Null(after.Value.EndTime);
+        Assert.Null(after.Value.Location);
+        Assert.NotEqual(AcademicCandidate.UngroundedTimeReviewReason, after.Value.ReviewReason);
+        Assert.Equal(before.Status, after.Status);
+        Assert.Equal(before.GetDisposition(), after.GetDisposition());
+        if (followsSource is { } usesOriginal)
+            Assert.Equal(usesOriginal ? new TimeOnly(15, 45) : placement!.Time, after.GetCalendarItem()!.Value.Time);
+        else Assert.Null(after.GetCalendarItem());
+        Assert.Null(reopened.GetScheduleRepairItems([Group]));
+    }
 
     [Theory]
     [InlineData(AcademicItemKind.Event)]
@@ -155,6 +202,18 @@ public sealed class AcademicScheduleRepairMigrationTests
             "schedule-migration-test-" + Guid.NewGuid().ToString("N") + ".db");
         private readonly EncryptedMessageArchive _archive;
         internal AcademicWorkflowStore Store { get; }
+        internal AcademicWorkflowStore Reopen() => new(_archive, Account);
+        internal AcademicWorkflowStore ReopenAfterVersionTen(string itemId, AcademicCalendarPlacement? placement)
+        {
+            var (payload, _) = _archive.ReadAcademicWorkflowState(Account);
+            var state = JsonNode.Parse(payload!)!.AsObject();
+            state["ScheduleRepairVersion"] = 10;
+            state["ScheduleRepairGroups"] = new JsonArray(Group);
+            if (placement is not null)
+                state["Items"]!.AsArray().Single(item => (string?)item!["Id"] == itemId)!["CalendarPlacement"] = JsonSerializer.SerializeToNode(placement);
+            _archive.WriteAcademicWorkflowState(Account, payload, state.ToJsonString(), [], []);
+            return Reopen();
+        }
         internal Fixture()
         {
             _archive = EncryptedMessageArchive.OpenForTests(_path, _key);

@@ -1163,6 +1163,31 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Theory]
+    [InlineData("下午16:10", "16:10", "16:10", true)]
+    [InlineData("下午4:10", "4:10", "16:10", true)]
+    [InlineData("下午16:10", "下午16:10", "16:10", true)]
+    [InlineData("上午9:25", "9:25", "09:25", true)]
+    [InlineData("下午4:10", "4:10", "04:10", false)]
+    [InlineData("上午16:10", "16:10", "16:10", false)]
+    [InlineData("下午16:10", "6:10", "16:10", false)]
+    [InlineData("下午16:10", "16:01", "16:10", false)]
+    public async Task ClockQuoteCanOmitDayPeriodOnlyWhenTheCompleteClockSupportsTheValue(
+        string source, string quote, string modelTime, bool matches)
+    {
+        var text = $"书院定于11月25日{source}开展专题课程，具体地点请等待后续通知。";
+        var result = await ExtractOne(text, JsonSerializer.Serialize(new
+        {
+            title = "专题课程", kind = "event", evidence = text, change = "create",
+            date = "2026-11-25", date_quote = "11月25日", time = modelTime, time_quote = quote
+        }));
+        Assert.Equal(new DateOnly(2026, 11, 25), result.Date);
+        Assert.Equal(matches ? TimeOnly.Parse(modelTime) : (TimeOnly?)null, result.Time);
+        Assert.Null(result.EndTime);
+        Assert.Null(result.Location);
+        Assert.Equal(!matches, result.NeedsReview);
+    }
+
+    [Theory]
     [InlineData("不是11月13日线代考试，大家不要误传。", "11月13日线代考试", "create")]
     [InlineData("听说11月13日线代考试取消。", "11月13日线代考试取消", "cancel")]
     [InlineData("线代考试暂定11月13日。", "线代考试暂定11月13日", "create")]

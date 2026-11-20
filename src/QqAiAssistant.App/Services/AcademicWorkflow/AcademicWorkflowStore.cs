@@ -13,7 +13,7 @@ public sealed partial class AcademicWorkflowStore
     private const string CodexRecipient = "openai-codex";
     private const string QwenRecipient = "aliyun-qwen";
     private const int SourceScheduleRepairVersion = 7;
-    private const int CurrentScheduleRepairVersion = 10;
+    private const int CurrentScheduleRepairVersion = 11;
     public const int MaximumPreviewSources = 20000;
     public const int MaximumPendingJobs = 25000;
     private const int MaximumProcessedJobs = 30000;
@@ -448,15 +448,21 @@ public sealed partial class AcademicWorkflowStore
             var legacyDismissed = LegacyDismissedItemIds();
             return _state.Items.Where(item => !item.RemovedFromUnrelated &&
                 item.Sources.Any(source => !source.IsCommunity && groups.Contains(source.GroupId, StringComparer.Ordinal)) &&
-                (NeedsLegacyCalendarRepair(item, legacyDismissed) || repairAllSourceSchedules && !item.IsManual && !item.IsCompleted &&
-                item.Disposition is not (AcademicItemDisposition.Held or AcademicItemDisposition.Read) &&
+                (NeedsLegacyCalendarRepair(item, legacyDismissed) || !item.IsManual && !item.IsCompleted &&
                 item.Status is AcademicItemStatus.Active or AcademicItemStatus.Preview or AcademicItemStatus.Review &&
                 item.Value.Change != AcademicChange.Cancel &&
+                (CanRecoverRejectedClock(item) || repairAllSourceSchedules &&
+                item.Disposition is not (AcademicItemDisposition.Held or AcademicItemDisposition.Read) &&
                 (item.Value.Time is null || item.Value.EndTime is null ||
                     item.Value.Title == "待核对的学业事项" || item.Sources.Any(source =>
-                        AcademicNoticeExtractor.HasUnrepresentableScheduleRange(item.Value, source.SentAtUtc))))).ToArray();
+                        AcademicNoticeExtractor.HasUnrepresentableScheduleRange(item.Value, source.SentAtUtc)))))).ToArray();
         }
     }
+
+    private static bool CanRecoverRejectedClock(AcademicItem item) => !item.IsAdopted &&
+        item.GetDisposition() is AcademicItemDisposition.Pending or AcademicItemDisposition.Held &&
+        item.Value is { Time: null, ReviewReasonOrigin: AcademicReviewReasonOrigin.Rule,
+            ReviewReason: AcademicCandidate.UngroundedTimeReviewReason };
 
     internal bool ApplyScheduleRepairs(string[] groups, IReadOnlyList<(AcademicItem Original, AcademicCandidate Value)> repairs)
     {
@@ -475,6 +481,9 @@ public sealed partial class AcademicWorkflowStore
                 var restoreCalendar = NeedsLegacyCalendarRepair(original, legacyDismissed);
                 var placement = restoreCalendar ? SourceCalendarPlacement(value) : original.CalendarPlacement;
                 if (restoreCalendar && placement is null) continue;
+                if (!restoreCalendar && CanRecoverRejectedClock(original) && value.Time is { } clock &&
+                    placement is { PreserveSourceTiming: true, Time: null } && placement.Date == value.Date)
+                    placement = placement with { Time = clock };
                 var rangeNeedsReview = value.NeedsReview &&
                     value.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule &&
                     value.ReviewReason == AcademicNoticeExtractor.UnrepresentableRangeReviewReason;

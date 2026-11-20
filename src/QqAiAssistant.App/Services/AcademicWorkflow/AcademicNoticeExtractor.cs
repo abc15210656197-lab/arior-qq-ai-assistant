@@ -1378,9 +1378,20 @@ public sealed partial class AcademicNoticeExtractor
             expected == inferred.Date) ? inferred.Date : null;
 
     private static TimeOnly? UseInferredTime(string? value, string? quote, TimeOnly? time, string? source) =>
-        (quote is null || quote == source) &&
+        (quote is null || MatchesInferredClockQuote(quote, source)) &&
         (value is null || ParseModelTime(value, allowEndOfDay: time == AcademicClockTime.EndOfDay) is { } expected &&
             expected == time) ? time : null;
+
+    private static bool MatchesInferredClockQuote(string quote, string? source)
+    {
+        if (source is null) return false;
+        if (quote == source) return true;
+        // The cited clock may omit its day period. Compare the complete clock body, while
+        // the inferred value above still comes from the full source (e.g. 下午4:10 = 16:10).
+        var clock = ClockTime.Match(source);
+        return clock.Success && clock.Groups["period"].Success &&
+            source.AsSpan(clock.Groups["hour"].Index).SequenceEqual(quote.AsSpan());
+    }
 
     private static string EvidenceTitle(string quote)
     {
