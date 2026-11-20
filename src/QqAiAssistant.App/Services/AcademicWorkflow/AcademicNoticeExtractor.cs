@@ -85,7 +85,16 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex DateClue = Pattern(
         "今天|今日|今晚|明天|明日|明晚|后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|月底|月初|[0-9]{1,2}月[0-9]{1,2}|[0-9]{1,2}[/-][0-9]{1,2}|[0-9]{1,2}[日号]");
     private static readonly Regex BroadSchedulePeriod = Pattern(
-        "(?:上上|下下|上|本|这|下)(?:周|星期)|(?:上|本|这|下)个?月(?:初|中|底|末)?|月(?:初|中|底|末)");
+        "(?:上上|下下|上|本|这|下)(?:周末|周|星期)|周末|(?:上|本|这|下)个?月(?:初|中|底|末)?|月(?:初|中|底|末)");
+    private static readonly Regex AffirmativeScheduleReply = Pattern(
+        @"^(?:有(?:的(?:有的)?)?|是的|对的?|照常|(?:如期|照常|正常)(?:举行|举办|进行))[\s。！!，,～~]*$");
+    private static readonly Regex OccurrenceQuestion = Pattern(
+        @"(?:还有|还会有|会有|有没有|有)\s*(?:一场)?\s*$");
+    private static readonly Regex OccurrenceQuestionEnding = Pattern(
+        @"^(?:\s*活动)?\s*(?:吗|嘛|么|呢)?$");
+    private static readonly Regex OccurrenceVerbEnding = Pattern(
+        @"^(?:\s*活动)?\s*(?:还|会|照常|如期)*(?:举行|举办|开展|进行)\s*(?:吗|嘛|么|呢)?$");
+    private static readonly Regex AlternativeQuestion = Pattern("还是|或者|或是|哪(?:天|个|场)|挪到|不(?:会|办|举行|举办)");
     private const string AbsoluteDatePattern =
         @"(?:(?<year>[0-9０-９]{4})[ \t]*年[ \t]*|(?<relativeYear>今年|明年|来年|后年)[ \t]*)?(?<month>[0-9０-９]{1,2})[ \t]*月[ \t]*(?<day>[0-9０-９]{1,2})(?:[ \t]*[日号])?|(?<year>[0-9０-９]{4})[-/.．](?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})|(?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})";
     private static readonly Regex AbsoluteDate = Pattern("^(?:" + AbsoluteDatePattern + ")$");
@@ -342,9 +351,14 @@ public sealed partial class AcademicNoticeExtractor
         var source = FindQuoteContext(quote, notice.Text, 0);
         var titleInNotice = quote.Contains(item.Title, StringComparison.Ordinal);
         var titleCitations = ReadDisplayTitleCitations(item, sourceAlias, notice, context);
+        var modelDisplayTitle = item.DisplayTitle?.Trim().TrimEnd('。', '！', '!');
+        var occurrenceSubject = modelDisplayTitle ?? item.Title;
+        var approximatePeriod = kind == AcademicItemKind.Event && change == AcademicChange.Create
+            ? ReadConfirmedOccurrencePeriod(notice, context, titleCitations, occurrenceSubject) : null;
         var sourcedTaskTitle = !titleInNotice && kind == AcademicItemKind.Task && change == AcademicChange.Create
             ? ReadSourcedTaskTitle(item.Title, quote, sourceAlias, titleCitations) : null;
         var titleGrounded = !MetadataTitle.IsMatch(item.Title) && (titleInNotice || sourcedTaskTitle is not null ||
+            approximatePeriod is not null && item.Title == occurrenceSubject ||
             !GenericTitle.IsMatch(item.Title) && !ProceduralTitle.IsMatch(item.Title) && context is not null &&
                 AcademicHistoricalReference.HasSubject(notice, HistoricalSubject(item), context.Values) ||
             target is not null && (target.Source.Text.Contains(item.Title, StringComparison.Ordinal) ||
@@ -422,6 +436,8 @@ public sealed partial class AcademicNoticeExtractor
         var audience = Ground(item.Audience, quote, 96);
         var originalDetails = Ground(item.Details, quote, 240);
         var details = ReadSummary(item.Summary, notice.Text, contextEvidence?.Quote);
+        if (titleGrounded && approximatePeriod is not null && date is null && options is null && unrepresentableRange is null)
+            details = $"{approximatePeriod}举行，具体日期和时刻待确认。" + details;
         var addsGroundedSupplement = supplement && target is not null &&
             (date is not null && target.Item.Value.Date is null || time is not null && target.Item.Value.Time is null ||
                 location is not null && location != target.Item.Value.Location ||
@@ -499,7 +515,6 @@ public sealed partial class AcademicNoticeExtractor
             ? contextWording ?? (date == inferred.Date ? inferred.Wording : null) : null;
         var evidence = options?.Evidence ?? (inferred.UnrepresentableRange is not null || date == inferred.Date && (date is not null || wording is not null)
             ? inferred.Evidence : null) ?? quote;
-        var modelDisplayTitle = item.DisplayTitle?.Trim().TrimEnd('。', '！', '!');
         var contextualDisplayTitle = titleGrounded && titleCitations is not null && IsDisplayTitle(modelDisplayTitle)
             ? sourcedTaskTitle is null ? modelDisplayTitle : GroundDisplayTitle(modelDisplayTitle, title, quote, kind)
             : null;
@@ -595,6 +610,46 @@ public sealed partial class AcademicNoticeExtractor
         return sources.Any(source => source.Source == sourceAlias) ? sources : null;
     }
 
+    private static string? ReadConfirmedOccurrencePeriod(AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context, HashSet<(string Source, string Quote)>? citations, string subject)
+    {
+        // The model links the messages. Confirm that the affirmative reply and the cited question
+        // support a broad period for the same event before putting the period in the synopsis.
+        if (context is null || citations is null || !IsDisplayTitle(subject) ||
+            GenericTitle.IsMatch(subject) || ProceduralTitle.IsMatch(subject) || !AffirmativeScheduleReply.IsMatch(notice.Text.Trim()))
+            return null;
+
+        var periods = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (source, quote) in citations)
+        {
+            if (!context.TryGetValue(source, out var question) || question.Source.GroupId != notice.Source.GroupId ||
+                question.LinkedMaterial is not null || question.Source.SentAtUtc >= notice.Source.SentAtUtc)
+                continue;
+            var age = notice.Source.SentAtUtc - question.Source.SentAtUtc;
+            if (age > (question.IsExplicitReplyContext ? AcademicHistoricalReference.QuestionWindow : AcademicNoticeContextSelector.NearbyWindow)) continue;
+
+            var clause = question.Text.Split(SegmentBreaks, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .LastOrDefault()?.TrimEnd('？', '?');
+            if (clause is null || !AcademicHistoricalReference.LooksLikeQuestion(question.Text) ||
+                AlternativeQuestion.IsMatch(clause) ||
+                PriorSchedule.IsMatch(clause) || Cancellation.IsMatch(clause) || Uncertain.IsMatch(clause) ||
+                DateToken.IsMatch(clause) || TimeToken.IsMatch(clause) ||
+                !AcademicHistoricalReference.IsPrimarySubject(clause, subject) || !quote.Contains(subject, StringComparison.Ordinal))
+                continue;
+
+            var subjectIndex = clause.IndexOf(subject, StringComparison.Ordinal);
+            var afterSubject = clause[(subjectIndex + subject.Length)..];
+            if (!OccurrenceVerbEnding.IsMatch(afterSubject) &&
+                !(OccurrenceQuestion.IsMatch(clause.AsSpan(0, subjectIndex)) && OccurrenceQuestionEnding.IsMatch(afterSubject)))
+                continue;
+
+            var matches = BroadSchedulePeriod.Matches(clause);
+            if (matches.Count == 1 && BroadSchedulePeriod.Matches(quote).Any(match => match.Value == matches[0].Value))
+                periods.Add(matches[0].Value);
+        }
+        return periods.Count == 1 ? periods.Single() : null;
+    }
+
     private static string? ReadSourcedTaskTitle(string title, string evidence, string sourceAlias,
         HashSet<(string Source, string Quote)>? citations)
     {
@@ -665,8 +720,8 @@ public sealed partial class AcademicNoticeExtractor
         // A broad period cannot populate a calendar date, but dropping it from the prose loses the answer.
         // Keep only periods stated in this notice or its verified schedule evidence; exact dates stay separate.
         if (BroadSchedulePeriod.Matches(summary).Any(match =>
-                !original.Contains(match.Value, StringComparison.Ordinal) &&
-                scheduleQuote?.Contains(match.Value, StringComparison.Ordinal) != true) ||
+                !BroadSchedulePeriod.Matches(original).Any(period => period.Value == match.Value) &&
+                (scheduleQuote is null || !BroadSchedulePeriod.Matches(scheduleQuote).Any(period => period.Value == match.Value))) ||
             DateClue.IsMatch(BroadSchedulePeriod.Replace(summary, ""))) return null;
         var text = summary.Trim();
         var phrase = text.TrimEnd('。', '.', '！', '!', '？', '?');
