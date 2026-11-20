@@ -199,6 +199,9 @@ public sealed record AcademicItem(string Id, AcademicCandidate Value, AcademicIt
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicParticipationDecision? Participation { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<string>? ConfirmedRegistrationSessionIds { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? RegistrationItemId { get; init; }
 
@@ -223,9 +226,9 @@ public sealed record AcademicItem(string Id, AcademicCandidate Value, AcademicIt
             CalendarPlacement is not { PreserveSourceTiming: false })
         {
             if (Value is not { HasSingleDayCalendarSchedule: true, Date: { } date }) return null;
-            // With listed sessions the activity is placed per session; the main item stands only for the registration
-            // deadline, so an activity time on it would place one session twice (or pick one slot for the user).
-            if (Value.DateRole != AcademicDateRole.Deadline && Value.Registration.GetSessions().Count > 0) return null;
+            if (Value.DateRole != AcademicDateRole.Deadline &&
+                (Value.Registration.GetSessions().Count != 0 || GetRegistrationSessions() is not [var direct] ||
+                    !IsRegistrationSessionSelected(direct))) return null;
             return this with { Status = AcademicItemStatus.Active,
                 CalendarPlacement = new(date, Value.Time) { PreserveSourceTiming = true } };
         }
@@ -258,6 +261,36 @@ public sealed record AcademicItem(string Id, AcademicCandidate Value, AcademicIt
         };
     }
 
+    public IReadOnlyList<AcademicRegistrationSession> GetRegistrationSessions()
+    {
+        if (Value.Registration is not { } registration) return [];
+        var sessions = registration.GetSessions();
+        if (sessions.Count != 0) return sessions;
+        if (Value is not { Kind: AcademicItemKind.Event, HasSingleDayCalendarSchedule: true, Date: { } date } ||
+            Value.DateRole == AcademicDateRole.Deadline) return [];
+        var evidence = Value.ScheduleEvidence ?? (Sources.FirstOrDefault() is { } source && !string.IsNullOrWhiteSpace(Value.Evidence)
+            ? new AcademicScheduleEvidence(source, Value.Evidence) : null);
+        return evidence is null ? [] : [new(date, Value.Time, Value.EndTime, Value.Location, Value.ScheduleWording, evidence)
+            { Title = registration.ActivityTitle }];
+    }
+
+    public bool IsRegistrationSessionSelected(AcademicRegistrationSession session) =>
+        Participation == AcademicParticipationDecision.Participating &&
+        ConfirmedRegistrationSessionIds is { IsDefaultOrEmpty: false } ids &&
+        ids.Contains(RegistrationSessionId(session), StringComparer.Ordinal);
+
+    internal string RegistrationSessionId(AcademicRegistrationSession session)
+    {
+        var registration = Value.Registration!;
+        // A named replacement for the sole legacy occurrence keeps its confirmation at the same time and place.
+        var legacy = registration.Session;
+        var title = legacy is { Title: null } && legacy.MatchesLegacyOccurrence(session) &&
+            registration.GetSessions().Count(legacy.MatchesLegacyOccurrence) == 1
+            ? legacy.TitleIdentity(registration.ActivityTitle) : session.TitleIdentity(registration.ActivityTitle);
+        var key = FormattableString.Invariant($"{title}\n{session.Date.DayNumber}\n{session.Time?.Ticks}\n{session.EndTime?.Ticks}\n{session.Location?.Trim()}\n{session.ScheduleWording?.Trim()}");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+    }
+
     public IEnumerable<AcademicItem> GetCalendarItems()
     {
         if (GetCalendarItem() is { } primary) yield return primary;
@@ -270,6 +303,7 @@ public sealed record AcademicItem(string Id, AcademicCandidate Value, AcademicIt
             sessions.Where(legacySession.MatchesLegacyOccurrence).Take(2).ToArray() is [var match] ? match : null;
         foreach (var session in sessions)
         {
+            if (!IsRegistrationSessionSelected(session)) continue;
             var sessionValue = new AcademicCandidate(session.Title ?? registration.ActivityTitle, AcademicItemKind.Event, Value.Evidence,
                 Date: session.Date, Time: session.Time, EndTime: session.EndTime, Location: session.Location, Audience: Value.Audience,
                 ScheduleEvidence: session.Evidence, DateRole: AcademicDateRole.Start) { ScheduleWording = session.ScheduleWording };

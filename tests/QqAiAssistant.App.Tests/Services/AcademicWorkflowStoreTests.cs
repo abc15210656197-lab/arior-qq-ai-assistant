@@ -47,7 +47,7 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
-    public void RegistrationDecisionPersistsDistinctDeadlineAndSessionWithOneInboxItem()
+    public void RegistrationAndSingleSessionDecisionsPersistSeparatelyWithOneInboxItem()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -65,6 +65,19 @@ public sealed class AcademicWorkflowStoreTests
         var held = Assert.Single(store.Snapshot().Items);
         Assert.Equal(AcademicParticipationDecision.Participating, held.Participation);
         Assert.Equal(AcademicItemDisposition.Held, held.GetDisposition());
+        Assert.Equal(held.Id, Assert.Single(held.GetCalendarItems()).Id);
+        var session = Assert.Single(held.GetRegistrationSessions());
+        Assert.False(held.IsRegistrationSessionSelected(session));
+        var scope = new QueryScope([Group], Start, Start.AddDays(7));
+        var deadlinePrompt = store.BuildQuestionSchedulePrompt(scope, Start, 8192);
+        Assert.NotNull(deadlinePrompt);
+        Assert.Contains("2026-11-12", deadlinePrompt);
+        Assert.DoesNotContain("2026-11-14", deadlinePrompt);
+
+        store.SetRegistrationSession(held.Id, session, true);
+        store = fixture.Open();
+        held = Assert.Single(store.Snapshot().Items);
+        Assert.True(held.IsRegistrationSessionSelected(session));
         var calendar = held.GetCalendarItems().ToArray();
         Assert.Equal(2, calendar.Length);
         Assert.Equal(pending.Id, calendar[0].Id);
@@ -82,7 +95,6 @@ public sealed class AcademicWorkflowStoreTests
         Assert.True(calendar[0].IsCompleted);
         Assert.False(calendar[1].IsCompleted);
         Assert.Empty(store.ReadFeedback());
-        var scope = new QueryScope([Group], Start, Start.AddDays(7));
         var prompt = store.BuildQuestionSchedulePrompt(scope, Start, 8192);
         Assert.NotNull(prompt);
         Assert.Contains("2026-11-12", prompt);
@@ -118,11 +130,11 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Null(pending.Participation);
         Assert.Equal(AcademicItemDisposition.Pending, pending.GetDisposition());
         store.SetParticipation(id, participate: true);
-        Assert.Equal(2, Assert.Single(store.Snapshot().Items).GetCalendarItems().Count());
+        Assert.Equal(id, Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems()).Id);
     }
 
     [Fact]
-    public void RegistrationRecheckAddsNewlyVerifiedSessionAndKeepsOriginalChoice()
+    public void RegistrationRecheckOffersNewlyVerifiedSessionWithoutAddingItToCalendar()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -142,7 +154,8 @@ public sealed class AcademicWorkflowStoreTests
         var verified = Assert.Single(fixture.Open().Snapshot().Items);
         Assert.Equal(id, verified.Id);
         Assert.Equal(AcademicParticipationDecision.Participating, verified.Participation);
-        Assert.Equal(2, verified.GetCalendarItems().Count());
+        Assert.False(verified.IsRegistrationSessionSelected(Assert.Single(verified.GetRegistrationSessions())));
+        Assert.Equal(id, Assert.Single(verified.GetCalendarItems()).Id);
     }
 
     [Fact]
@@ -176,6 +189,8 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Null(restored.Participation);
 
         store.SetParticipation(id, participate: true);
+        Assert.Equal(oldPlacement, Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems()).CalendarPlacement);
+        store.SetRegistrationSession(id, complete.Registration!.Session!, true);
         var projected = Assert.Single(fixture.Open().Snapshot().Items).GetCalendarItems().ToArray();
         Assert.Equal(2, projected.Length);
         Assert.Equal(oldPlacement, projected[0].CalendarPlacement);
@@ -271,7 +286,7 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
-    public void OneSignupDecisionProjectsAllVerifiedSessionsAcrossWeeksWithStableIds()
+    public void SeparateSessionChoicesSurviveReorderingAndCanBeRemovedIndividually()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -283,10 +298,26 @@ public sealed class AcademicWorkflowStoreTests
         Process(store, source.MessageId, source.SentAtUtc, current);
         var item = Assert.Single(store.Snapshot().Items);
         Assert.Empty(item.GetCalendarItems());
+        Assert.Throws<InvalidOperationException>(() => store.SetRegistrationSession(item.Id, sessions[0], true));
         store.SetParticipation(item.Id, participate: true);
+        Assert.Equal(item.Id, Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems()).Id);
 
+        store.SetRegistrationSession(item.Id, sessions[1], true);
+        store.SetRegistrationSession(item.Id, sessions[1], true);
         store = fixture.Open();
         var restored = Assert.Single(store.Snapshot().Items);
+        Assert.False(restored.IsRegistrationSessionSelected(sessions[0]));
+        Assert.True(restored.IsRegistrationSessionSelected(sessions[1]));
+        var chosen = Assert.Single(restored.GetCalendarItems(), card => card.RegistrationItemId == item.Id);
+        Assert.Equal(sessions[1].Date, chosen.Value.Date);
+        var reordered = restored with { Value = restored.Value with
+        {
+            Registration = restored.Value.Registration! with { Sessions = sessions.Reverse().ToImmutableArray() }
+        } };
+        Assert.Equal(chosen.Id, Assert.Single(reordered.GetCalendarItems(), card => card.RegistrationItemId == item.Id).Id);
+
+        store.SetRegistrationSession(item.Id, sessions[0], true);
+        restored = Assert.Single(store.Snapshot().Items);
         var cards = restored.GetCalendarItems().ToArray();
         Assert.Equal(3, cards.Length);
         Assert.Equal(3, cards.Select(card => card.Id).Distinct().Count());
@@ -299,13 +330,13 @@ public sealed class AcademicWorkflowStoreTests
             Assert.Equal(session.Location, projected.Value.Location);
             Assert.Equal(session.Evidence, projected.Value.ScheduleEvidence);
         }
-        var reordered = restored with { Value = restored.Value with
-        {
-            Registration = restored.Value.Registration! with { Sessions = sessions.Reverse().ToImmutableArray() }
-        } };
-        Assert.Equal(cards.Select(card => card.Id).Order(), reordered.GetCalendarItems().Select(card => card.Id).Order());
         store.SetCompleted(item.Id, true);
         Assert.Equal(2, Assert.Single(store.Snapshot().Items).GetCalendarItems().Count(card => !card.IsCompleted));
+        store.SetRegistrationSession(item.Id, sessions[0], false);
+        store.SetRegistrationSession(item.Id, sessions[0], false);
+        var remaining = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.False(remaining.IsRegistrationSessionSelected(sessions[0]));
+        Assert.Equal(new[] { item.Id, chosen.Id }, remaining.GetCalendarItems().Select(card => card.Id));
     }
 
     [Fact]
@@ -319,6 +350,7 @@ public sealed class AcademicWorkflowStoreTests
         Process(store, source.MessageId, source.SentAtUtc, legacy);
         var id = Assert.Single(store.Snapshot().Items).Id;
         store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, legacy.Registration!.Session!, true);
         var priorId = Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems(), card => card.RegistrationItemId == id).Id;
 
         var refreshed = legacy with { Registration = new(legacy.Registration!.ActivityTitle) { Sessions = WorkshopSessions(source) } };
@@ -329,8 +361,130 @@ public sealed class AcademicWorkflowStoreTests
         var updated = Assert.Single(fixture.Open().Snapshot().Items);
         Assert.Equal(2, updated.Value.Registration!.GetSessions().Count);
         var cards = updated.GetCalendarItems().ToArray();
-        Assert.Equal(3, cards.Length);
+        Assert.Equal(2, cards.Length);
         Assert.Equal(priorId, Assert.Single(cards, card => card.Value.Title == "观测站参观").Id);
+    }
+
+    [Fact]
+    public void OldParticipatingRecordWithoutSessionSelectionsShowsOnlyItsDeadline()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("legacy-registration-choice", Start.AddMinutes(1));
+        Process(store, source.MessageId, source.SentAtUtc, OptionalRegistration(source));
+        var item = Assert.Single(store.Snapshot().Items);
+        store.SetParticipation(item.Id, participate: true);
+        store.SetRegistrationSession(item.Id, Assert.Single(item.GetRegistrationSessions()), true);
+        var (payload, _) = fixture.Archive.ReadAcademicWorkflowState("10001");
+        var legacy = JsonNode.Parse(payload!)!.AsObject();
+        Assert.True(Assert.Single(legacy["Items"]!.AsArray())!.AsObject().Remove("ConfirmedRegistrationSessionIds"));
+        fixture.Archive.WriteAcademicWorkflowState("10001", payload, legacy.ToJsonString(), [], []);
+
+        var reopened = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(AcademicParticipationDecision.Participating, reopened.Participation);
+        Assert.False(reopened.IsRegistrationSessionSelected(Assert.Single(reopened.GetRegistrationSessions())));
+        Assert.Equal(item.Id, Assert.Single(reopened.GetCalendarItems()).Id);
+    }
+
+    [Fact]
+    public void DirectRegistrationEventRequiresConfirmationAndKeepsItsExistingCalendarId()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("single-lecture", Start.AddMinutes(1));
+        var lecture = new AcademicCandidate("可选专题讲座", AcademicItemKind.Event, "可选专题讲座11月14日14:30在报告厅举行。",
+            Date: new(2026, 11, 14), Time: new(14, 30), DateRole: AcademicDateRole.Start, Location: "报告厅",
+            ScheduleEvidence: new(source, "11月14日14:30在报告厅举行。")) { Registration = new("可选专题讲座") };
+        Process(store, source.MessageId, source.SentAtUtc, lecture);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        var item = Assert.Single(store.Snapshot().Items);
+        Assert.Empty(item.GetCalendarItems());
+        var session = Assert.Single(item.GetRegistrationSessions());
+        Assert.Equal(lecture.Date, session.Date);
+        store.SetRegistrationSession(id, session, true);
+        store = fixture.Open();
+        var card = Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems());
+        Assert.Equal(id, card.Id);
+        Assert.Equal(lecture.Time, card.Value.Time);
+        Assert.Equal(lecture.ScheduleEvidence, card.Value.ScheduleEvidence);
+        store.SetRegistrationSession(id, session, false);
+        Assert.Empty(Assert.Single(fixture.Open().Snapshot().Items).GetCalendarItems());
+    }
+
+    [Fact]
+    public void ReschedulingAConfirmedSessionRequiresAnotherChoiceWithoutClearingItsSibling()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var publisher = new string('A', 64);
+        var source = Source("original-workshop", Start.AddMinutes(1)) with { PublisherKey = publisher };
+        var sessions = WorkshopSessions(source);
+        var candidate = OptionalRegistration(source) with { Registration = new("实验室开放日") { Sessions = sessions } };
+        Process(store, source.MessageId, source.SentAtUtc, candidate, publisher: publisher);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        foreach (var session in sessions) store.SetRegistrationSession(id, session, true);
+
+        var change = Source("revised-workshop", Start.AddMinutes(2)) with { PublisherKey = publisher };
+        var moved = sessions[0] with { Date = sessions[0].Date.AddDays(1), Evidence = new(change, "观测站参观改在11月15日14:30举行。") };
+        Process(store, change.MessageId, change.SentAtUtc, candidate with
+        {
+            Change = AcademicChange.Update, Evidence = moved.Evidence.Quote,
+            Registration = new("实验室开放日") { Sessions = [moved] }
+        }, publisher: publisher);
+        store = fixture.Open();
+        var refreshed = Assert.Single(store.Snapshot().Items);
+        Assert.Contains(moved, refreshed.GetRegistrationSessions());
+        Assert.False(refreshed.IsRegistrationSessionSelected(moved));
+        Assert.True(refreshed.IsRegistrationSessionSelected(sessions[1]));
+        Assert.Equal(sessions[1].Date, Assert.Single(refreshed.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Date);
+        Assert.Throws<InvalidOperationException>(() => store.SetRegistrationSession(id, sessions[0], true));
+
+        var reversal = Source("restored-workshop", Start.AddMinutes(3)) with { PublisherKey = publisher };
+        var originalTime = sessions[0] with { Evidence = new(reversal, "观测站参观恢复至11月14日14:30。") };
+        Process(store, reversal.MessageId, reversal.SentAtUtc, candidate with
+        {
+            Change = AcademicChange.Update, Evidence = originalTime.Evidence.Quote,
+            Registration = new("实验室开放日") { Sessions = [originalTime] }
+        }, publisher: publisher);
+        store = fixture.Open();
+        var reverted = Assert.Single(store.Snapshot().Items);
+        Assert.Contains(originalTime, reverted.GetRegistrationSessions());
+        Assert.False(reverted.IsRegistrationSessionSelected(originalTime));
+        Assert.True(reverted.IsRegistrationSessionSelected(sessions[1]));
+        Assert.Equal(sessions[1].Date, Assert.Single(reverted.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Date);
+        store.SetRegistrationSession(id, originalTime, true);
+        Assert.Contains(Assert.Single(fixture.Open().Snapshot().Items).GetCalendarItems(), card => card.Value.Date == originalTime.Date);
+    }
+
+    [Fact]
+    public void AddingASecondOccurrenceWithTheSameTitleKeepsOnlyTheOriginalSelection()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("repeat-workshop", Start.AddMinutes(1));
+        var sessions = WorkshopSessions(source);
+        var initial = OptionalRegistration(source) with { Registration = new("实验室开放日") { Sessions = [sessions[0]] } };
+        Process(store, source.MessageId, source.SentAtUtc, initial);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, sessions[0], true);
+
+        var repeat = sessions[1] with { Title = sessions[0].Title };
+        var verified = initial with { Registration = initial.Registration! with { Sessions = [repeat, sessions[0]] } };
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        Assert.Equal(1, store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), verified)], groups, Start.AddMinutes(2))!.Updated);
+        var item = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(2, item.GetRegistrationSessions().Count);
+        Assert.True(item.IsRegistrationSessionSelected(sessions[0]));
+        Assert.False(item.IsRegistrationSessionSelected(repeat));
+        Assert.Equal(sessions[0].Date, Assert.Single(item.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Date);
     }
 
     private static ImmutableArray<AcademicRegistrationSession> WorkshopSessions(AcademicSource source) =>

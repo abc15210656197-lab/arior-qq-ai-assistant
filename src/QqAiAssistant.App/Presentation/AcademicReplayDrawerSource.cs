@@ -78,6 +78,9 @@ internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDispo
     public Task SetParticipationAsync(string itemId, bool participate) => ChangeAsync(store =>
         store.SetParticipation(itemId, participate, _snapshot.UnrelatedItems?.ContainsKey(itemId) == true));
 
+    public Task SetRegistrationSessionAsync(string itemId, AcademicRegistrationSession session, bool selected) => ChangeAsync(store =>
+        store.SetRegistrationSession(itemId, session, selected, _groupIds));
+
     public Task RestoreReadItemAsync(string itemId) => ChangeAsync(store => store.RestoreReadItem(itemId));
 
     public Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>

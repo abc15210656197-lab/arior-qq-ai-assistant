@@ -1,0 +1,75 @@
+using System.Windows;
+using System.Windows.Controls;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Presentation;
+
+internal partial class AcademicDrawer
+{
+    private async Task RecordParticipationAsync(AcademicDrawerRow row, bool participate)
+    {
+        var origin = _page;
+        if (!await RunAsync(() => _source.SetParticipationAsync(row.PersistedItemId, participate),
+                "活动选择未能保存，请重试。") || !participate || _detached || _page != origin ||
+            row.Item.GetRegistrationSessions().Count == 0)
+            return;
+
+        SelectPage(DrawerPage.Held);
+        var heldRow = _rows.OfType<AcademicDrawerRow>().FirstOrDefault(current => current.PersistedItemId == row.PersistedItemId);
+        if (heldRow is not null) ItemList.ScrollIntoView(heldRow);
+    }
+
+    private async void RegistrationSession_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: RegistrationChoice choice } button || !button.IsEnabled || _detached)
+            return;
+        button.IsEnabled = false;
+        SetActionError(null);
+        try
+        {
+            await _source.SetRegistrationSessionAsync(choice.ItemId, choice.Session, !choice.IsSelected);
+            if (_detached) return;
+            QueueSnapshotRefresh();
+            await SnapshotRefreshTask;
+        }
+        catch (Exception)
+        {
+            if (!_detached) SetActionError("场次选择未能保存，请重试。");
+        }
+        finally
+        {
+            button.ClearValue(IsEnabledProperty);
+        }
+    }
+
+    internal sealed partial class AcademicDrawerRow
+    {
+        public bool ShowsRegistrationChoices => Folder == AcademicItemDisposition.Held &&
+            Item.Participation == AcademicParticipationDecision.Participating && Item.GetRegistrationSessions().Count > 0;
+        public bool ShowsRegistrationSummary => HasRegistration && !ShowsRegistrationChoices;
+
+        public IReadOnlyList<RegistrationChoice> RegistrationChoices => !ShowsRegistrationChoices ? [] :
+            Item.GetRegistrationSessions().OrderBy(session => session.Date).ThenBy(session => session.Time)
+                .ThenBy(session => session.Title, StringComparer.CurrentCulture)
+                .Select(session => new RegistrationChoice(PersistedItemId, session,
+                    session.Title ?? Item.Value.Registration!.ActivityTitle, Item.IsRegistrationSessionSelected(session))).ToArray();
+
+        private bool SameSessionSelections(AcademicDrawerRow other) =>
+            (Item.ConfirmedRegistrationSessionIds ?? []).SequenceEqual(other.Item.ConfirmedRegistrationSessionIds ?? []);
+    }
+
+    internal sealed record RegistrationChoice(string ItemId, AcademicRegistrationSession Session, string Title, bool IsSelected)
+    {
+        public string Arrangement => string.Join(" · ", new[]
+        {
+            FormatDay(Session.Date),
+            ScheduleTimeLabel(new AcademicCandidate(Title, AcademicItemKind.Event, Session.Evidence.Quote,
+                Date: Session.Date, Time: Session.Time, EndTime: Session.EndTime, DateRole: AcademicDateRole.Start)
+                { ScheduleWording = Session.ScheduleWording }),
+            Session.Location
+        }.Where(part => !string.IsNullOrWhiteSpace(part)));
+
+        public string ActionLabel => IsSelected ? "移出周历" : "加入周历";
+        public string AccessibleAction => $"{Title}，{Arrangement}，{ActionLabel}";
+    }
+}

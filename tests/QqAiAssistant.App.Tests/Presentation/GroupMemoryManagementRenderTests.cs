@@ -840,18 +840,27 @@ public sealed class GroupMemoryManagementRenderTests
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
             Layout(drawer, 850, 620);
             Assert.Equal((item.Id, true), provider.LastParticipation);
-            if (legacyHeld)
-                Assert.False(Assert.IsType<AcademicDrawer.AcademicDrawerRow>(Assert.Single(rows.Items)).AsksParticipation);
-            else Assert.Empty(rows.Items);
+            row = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(Assert.Single(rows.Items));
+            Assert.Equal((item.Id, AcademicItemDisposition.Held), (row.PersistedItemId, row.Folder));
+            Assert.True(row.ShowsRegistrationChoices);
+            Assert.False(row.AsksParticipation);
+            Assert.All(row.RegistrationChoices, choice => Assert.False(choice.IsSelected));
+            Assert.Equal(new TimeOnly(17, 0), Assert.Single(AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot())).Value.Time);
+            ChangeSession(drawer, rows, firstSession.Time, "加入周历");
             var planned = AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()).ToArray();
-            Assert.Equal(legacyHeld ? 3 : 2, planned.Length);
+            Assert.Equal(2, planned.Length);
             Assert.Equal(new TimeOnly(17, 0), planned[0].Value.Time);
             Assert.Equal(new TimeOnly(19, 0), planned[1].Value.Time);
-            if (legacyHeld) Assert.Contains(planned, entry => entry.Value.Time == new TimeOnly(20, 30) && entry.Value.Location == "展示区");
             var session = new AcademicDrawer.AcademicDrawerRow(planned[1], null);
             Assert.Equal(item.Id, session.PersistedItemId);
             Assert.False(session.CanEdit);
             Assert.False(session.CanMarkRead);
+            if (legacyHeld) ChangeSession(drawer, rows, secondSession.Time, "加入周历");
+            ChangeSession(drawer, rows, firstSession.Time, "移出周历");
+            planned = AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()).ToArray();
+            Assert.Equal(legacyHeld ? 2 : 1, planned.Length);
+            Assert.DoesNotContain(planned, entry => entry.Value.Time == firstSession.Time);
+            if (legacyHeld) Assert.Contains(planned, entry => entry.Value.Time == secondSession.Time && entry.Value.Location == "展示区");
         }
         finally { drawer.Detach(); }
     }
@@ -934,12 +943,33 @@ public sealed class GroupMemoryManagementRenderTests
             Assert.Contains("10:00–11:30", row.RegistrationSessionLabel);
             Assert.DoesNotContain("报名", row.ParticipationHint);
             var button = Assert.Single(Descendants(rows).OfType<Button>(), candidate => Equals(candidate.Content, "我要参加"));
-            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+            AsInApplication(() =>
+            {
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+                Drain(drawer.SnapshotRefreshTask);
+            });
+            Layout(drawer, 850, 620);
+            Assert.Empty(AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()));
+            ChangeSession(drawer, rows, item.Value.Time, "加入周历");
             var planned = Assert.Single(AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()));
             Assert.Equal(item.Id, planned.Id);
             Assert.Equal(new TimeOnly(10, 0), planned.Value.Time);
+            ChangeSession(drawer, rows, item.Value.Time, "移出周历");
+            Assert.Empty(AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()));
         }
         finally { drawer.Detach(); }
+    }
+
+    private static void ChangeSession(AcademicDrawer drawer, ListBox rows, TimeOnly? time, string action)
+    {
+        var button = Assert.Single(Descendants(rows).OfType<Button>(), candidate => Equals(candidate.Content, action) &&
+            candidate.DataContext is AcademicDrawer.RegistrationChoice choice && choice.Session.Time == time);
+        AsInApplication(() =>
+        {
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+            Drain(drawer.SnapshotRefreshTask);
+        });
+        Layout(drawer, 850, 620);
     }
 
     private static void AssertProfileSelectedWhileHiddenSurvivesFirstShow()
@@ -1132,6 +1162,18 @@ public sealed class GroupMemoryManagementRenderTests
                 {
                     Disposition = participate ? AcademicItemDisposition.Held : AcademicItemDisposition.Read,
                     Participation = participate ? AcademicParticipationDecision.Participating : AcademicParticipationDecision.Declined
+                }).ToArray() };
+            return Task.CompletedTask;
+        }
+        public Task SetRegistrationSessionAsync(string itemId, AcademicRegistrationSession session, bool selected)
+        {
+            if (workflow is not null)
+                workflow = workflow with { Items = workflow.Items.Select(item =>
+                {
+                    if (item.Id != itemId) return item;
+                    var id = item.RegistrationSessionId(session);
+                    var current = item.ConfirmedRegistrationSessionIds ?? [];
+                    return item with { ConfirmedRegistrationSessionIds = selected ? current.Add(id) : current.Remove(id) };
                 }).ToArray() };
             return Task.CompletedTask;
         }

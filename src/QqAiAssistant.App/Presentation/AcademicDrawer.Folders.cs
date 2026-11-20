@@ -32,9 +32,43 @@ internal partial class AcademicDrawer
         return item.GetDisposition(snapshot.UnrelatedReason(item) is not null);
     }
 
-    internal static IEnumerable<AcademicItem> PlacedCalendarItems(AcademicDrawerSnapshot snapshot) =>
-        (snapshot.Workflow?.Items ?? []).Where(item => InboxFolder(snapshot, item) == AcademicItemDisposition.Held)
-            .SelectMany(item => item.GetCalendarItems());
+    internal static IEnumerable<AcademicItem> PlacedCalendarItems(AcademicDrawerSnapshot snapshot)
+    {
+        var held = (snapshot.Workflow?.Items ?? []).Where(item => InboxFolder(snapshot, item) == AcademicItemDisposition.Held);
+        var placed = held.SelectMany(item => item.GetCalendarItems(), (parent, card) => (Parent: parent, Card: card));
+        foreach (var group in placed.GroupBy(entry => ForwardedSessionKey(entry.Card)))
+        {
+            var first = group.First();
+            if (group.Key is null || group.Count() == 1)
+            {
+                foreach (var entry in group) yield return entry.Card;
+                continue;
+            }
+            var named = group.Where(entry => entry.Card.Value.Title != entry.Parent.Value.Registration?.ActivityTitle).ToArray();
+            if (named.Select(entry => entry.Card.Value.Title).Distinct().Skip(1).Any() ||
+                group.GroupBy(entry => entry.Parent.Id).Any(parent => parent.Count() > 1))
+            {
+                foreach (var entry in group) yield return entry.Card;
+                continue;
+            }
+
+            yield return (named.Length > 0 ? named[0].Card : first.Card) with
+            {
+                Sources = group.SelectMany(entry => entry.Card.Sources).DistinctBy(source => (source.GroupId, source.MessageId)).ToArray()
+            };
+        }
+    }
+
+    private static (string Url, DateOnly Date, TimeOnly Start, TimeOnly? End, string Location, string Quote)?
+        ForwardedSessionKey(AcademicItem item)
+    {
+        var value = item.Value;
+        if (item.RegistrationItemId is null || value.Date is not { } date || value.Time is not { } start ||
+            string.IsNullOrWhiteSpace(value.Location) || value.ScheduleEvidence is not { LinkedMaterial: { } material } evidence ||
+            string.IsNullOrWhiteSpace(evidence.Quote) || !Uri.TryCreate(material.Url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)) return null;
+        return (uri.AbsoluteUri, date, start, value.EndTime, value.Location.Trim(), evidence.Quote.Trim());
+    }
 
     private static bool IsHeldFolderItem(AcademicItem item) => item.Timetable is null;
 
@@ -78,7 +112,8 @@ internal partial class AcademicDrawer
 
     private AcademicDrawerRow[] HeldWeekRows(IReadOnlyList<AcademicItem> items) => InAgendaOrder(items.Where(item =>
             InboxFolder(_snapshot, item) == AcademicItemDisposition.Held && IsHeldFolderItem(item) && item.GetCalendarItem() is null))
-        .Select(item => new AcademicDrawerRow(item, null, folder: AcademicItemDisposition.Held)).ToArray();
+        .Select(item => new AcademicDrawerRow(item, null, folder: AcademicItemDisposition.Held))
+        .Where(row => row.CanPlaceInWeek).ToArray();
 
     private void HeldTab_OnClick(object sender, RoutedEventArgs args) => SelectPage(DrawerPage.Held);
 
@@ -121,7 +156,7 @@ internal partial class AcademicDrawer
     {
         if (sender is Button { DataContext: AcademicDrawerRow { AsksParticipation: true } row, Tag: string tag } &&
             bool.TryParse(tag, out var participate))
-            await RunAsync(() => _source.SetParticipationAsync(row.Item.Id, participate), "活动选择未能保存，请重试。");
+            await RecordParticipationAsync(row, participate);
     }
 
     private async void RestoreReadItem_OnClick(object sender, RoutedEventArgs args)

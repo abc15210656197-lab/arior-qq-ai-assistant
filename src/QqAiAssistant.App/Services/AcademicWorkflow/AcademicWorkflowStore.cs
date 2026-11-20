@@ -910,6 +910,7 @@ public sealed partial class AcademicWorkflowStore
     {
         if (next.Items.Length > MaximumItems)
             throw new InvalidOperationException("The academic workflow has reached its item limit.");
+        next = PruneRegistrationSessionSelections(next);
         next = next with { Revision = _state.Revision + 1 };
         var payload = JsonSerializer.Serialize(next, JsonOptions);
         var rows = jobs.Select(job => new ArchiveAcademicWorkflowJob(job.Source.MessageId, job.Source.SentAtUtc.UtcTicks,

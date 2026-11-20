@@ -193,6 +193,7 @@ public sealed partial class AcademicWorkflowStore
             CalendarPlacement = match.CalendarPlacement,
             ReadReturnDisposition = match.ReadReturnDisposition,
             Participation = match.Participation,
+            ConfirmedRegistrationSessionIds = match.ConfirmedRegistrationSessionIds,
             StandaloneReview = match.StandaloneReview,
             IsAdopted = match.IsAdopted,
             Value = incoming.Value with { LearnedRelevance = null,

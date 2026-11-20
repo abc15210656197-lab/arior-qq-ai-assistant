@@ -724,7 +724,31 @@
                               Margin="0,9,0,0" Visibility="{Binding HasRegistration, Converter={StaticResource BooleanVisibility}}">
                         <StackPanel>
                           <TextBlock Text="{Binding RegistrationSessionLabel}" TextWrapping="Wrap" FontSize="12"
+                                     Visibility="{Binding ShowsRegistrationSummary, Converter={StaticResource BooleanVisibility}}"
                                      Foreground="{StaticResource AcademicGoldInk}"/>
+                          <StackPanel Visibility="{Binding ShowsRegistrationChoices, Converter={StaticResource BooleanVisibility}}">
+                            <TextBlock Text="选择要加入周历的场次" FontSize="13" FontWeight="SemiBold"/>
+                            <ItemsControl ItemsSource="{Binding RegistrationChoices}">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                  <Grid Margin="0,5,0,0">
+                                    <Grid.ColumnDefinitions>
+                                      <ColumnDefinition Width="*"/>
+                                      <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,8,0" VerticalAlignment="Center">
+                                      <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                                      <TextBlock Text="{Binding Arrangement}" TextWrapping="Wrap" FontSize="12" ToolTip="{Binding Session.Evidence.Quote}"
+                                                 Foreground="{StaticResource AcademicGoldInk}"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="{Binding ActionLabel}" VerticalAlignment="Center"
+                                            AutomationProperties.Name="{Binding AccessibleAction}" Click="RegistrationSession_OnClick"
+                                            Style="{StaticResource AcademicChoiceChip}"/>
+                                  </Grid>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                          </StackPanel>
                           <StackPanel Margin="0,6,0,0" Visibility="{Binding AsksParticipation, Converter={StaticResource BooleanVisibility}}">
                             <TextBlock Text="{Binding ParticipationQuestion}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"/>
                             <WrapPanel Margin="0,5,0,0">

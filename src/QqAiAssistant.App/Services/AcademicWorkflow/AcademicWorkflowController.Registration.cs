@@ -15,6 +15,12 @@ internal sealed partial class AcademicWorkflowController
         if (participate) _ = RecheckAfterParticipationAsync(itemId);
     }
 
+    public Task SetRegistrationSessionAsync(string itemId, AcademicRegistrationSession session, bool selected) => ChangeAsync(store =>
+    {
+        var groups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        store.SetRegistrationSession(itemId, session, selected, groups);
+    });
+
     private async Task RecheckAfterParticipationAsync(string itemId)
     {
         try { await RecheckItemAsync(itemId, afterParticipation: true).ConfigureAwait(false); }

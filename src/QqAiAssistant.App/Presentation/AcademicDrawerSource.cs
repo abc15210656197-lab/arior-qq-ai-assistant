@@ -31,6 +31,8 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持移动事项。"));
     Task SetParticipationAsync(string itemId, bool participate) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持保存报名决定。"));
+    Task SetRegistrationSessionAsync(string itemId, AcademicRegistrationSession session, bool selected) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持选择活动场次。"));
     Task RestoreReadItemAsync(string itemId) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持恢复已读事项。"));
     Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) =>

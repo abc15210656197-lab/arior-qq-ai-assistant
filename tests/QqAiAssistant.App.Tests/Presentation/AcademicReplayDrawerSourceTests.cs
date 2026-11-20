@@ -42,6 +42,10 @@ public sealed class AcademicReplayDrawerSourceTests
                 Assert.Empty(AcademicDrawer.PlacedCalendarItems(review.GetSnapshot()));
                 await review.RestoreReadItemAsync(relevant.Id);
                 await review.SetParticipationAsync(relevant.Id, participate: true);
+                var registered = review.GetSnapshot();
+                Assert.Equal(relevant.Id, Assert.Single(AcademicDrawer.PlacedCalendarItems(registered)).Id);
+                var session = Assert.Single(relevant.GetRegistrationSessions());
+                await review.SetRegistrationSessionAsync(relevant.Id, session, selected: true);
                 await review.AnswerClarificationAsync(visibleQuestion.Id, "我不担任本次开放日志愿者。");
                 await review.SetItemDispositionAsync(other.Id, AcademicItemDisposition.Pending);
                 Assert.Null(review.GetSnapshot().UnrelatedReason(other));
@@ -56,6 +60,11 @@ public sealed class AcademicReplayDrawerSourceTests
             Assert.Equal(new TimeOnly(17, 0), Assert.Single(calendar, item => item.Id == relevant.Id).Value.Time);
             Assert.Equal(new TimeOnly(14, 30), Assert.Single(calendar, item => item.RegistrationItemId == relevant.Id).Value.Time);
             Assert.Equal(new TimeOnly(10, 0), Assert.Single(calendar, item => item.Id == other.Id).Value.Time);
+            var savedRegistration = Assert.Single(snapshot.Workflow!.Items, item => item.Id == relevant.Id);
+            var savedSession = Assert.Single(savedRegistration.GetRegistrationSessions());
+            Assert.True(savedRegistration.IsRegistrationSessionSelected(savedSession));
+            await reopened.SetRegistrationSessionAsync(relevant.Id, savedSession, selected: false);
+            Assert.DoesNotContain(AcademicDrawer.PlacedCalendarItems(reopened.GetSnapshot()), item => item.RegistrationItemId == relevant.Id);
             var answered = Assert.Single(AcademicDrawer.VisibleClarifications(snapshot));
             Assert.Equal(AcademicClarificationStatus.Answered, answered.Status);
             Assert.Equal("我不担任本次开放日志愿者。", answered.Answer);

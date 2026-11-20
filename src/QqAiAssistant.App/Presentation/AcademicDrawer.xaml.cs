@@ -863,7 +863,7 @@ internal partial class AcademicDrawer : UserControl
         public bool CanRestoreRead => CanMove && Folder == AcademicItemDisposition.Read;
         public bool CanDeleteUnrelated => Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
-        public bool CanPlaceInWeek => Folder == AcademicItemDisposition.Held && Item.GetCalendarItem() is null;
+        public bool CanPlaceInWeek => Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;
         public string? ReviewReason => Folder == AcademicItemDisposition.Pending ? ReviewReasonText(Item) : null;
         public bool HasReviewReason => ReviewReason is not null;
         public string Title => AcademicItemSynopsis.Display(Item);
@@ -900,10 +900,9 @@ internal partial class AcademicDrawer : UserControl
             Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Held;
         public string ParticipationQuestion => IsTask ? "你要报名参加吗？" : "你要参加吗？";
         public string ParticipationAction => IsTask ? "我要报名" : "我要参加";
-        public string ParticipationHint => !IsTask ? "将已核实的活动时间排入周历。" :
-            Item.Value.Registration?.GetSessions().Count is > 0
-                ? "将已核实的报名截止与活动时间排入周历。报名表请通过原通知提交。"
-                : "将已核实的报名截止排入周历。报名表请通过原通知提交。";
+        public string ParticipationHint => IsTask
+            ? "已核实的报名截止会加入周历。活动场次可逐场选择，报名表请通过原通知提交。"
+            : "确认参加后，可逐场选择加入周历。";
         public string RegistrationSessionLabel
         {
             get
@@ -997,7 +996,7 @@ internal partial class AcademicDrawer : UserControl
             UnrelatedReason == other.UnrelatedReason && IsPast == other.IsPast && Folder == other.Folder &&
             Item.Id == other.Item.Id && Item.Value == other.Item.Value && Item.Status == other.Item.Status &&
             Item.IsCompleted == other.Item.IsCompleted && Item.IsManual == other.Item.IsManual && Item.Timetable == other.Item.Timetable &&
-            Item.Participation == other.Item.Participation && Item.RegistrationItemId == other.Item.RegistrationItemId &&
+            Item.Participation == other.Item.Participation && SameSessionSelections(other) && Item.RegistrationItemId == other.Item.RegistrationItemId &&
             Item.Sources.SequenceEqual(other.Item.Sources) &&
             (Item.PreviousValues ?? []).SequenceEqual(other.Item.PreviousValues ?? []);
 

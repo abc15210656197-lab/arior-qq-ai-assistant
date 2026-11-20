@@ -24,6 +24,7 @@ public sealed partial class AcademicWorkflowStore
             items[index] = item with
             {
                 Participation = decision,
+                ConfirmedRegistrationSessionIds = null,
                 Disposition = disposition,
                 ReadReturnDisposition = participate ? null : previous,
                 // Keep a prior manual placement. Unplaced items use the current verified source timing.
@@ -31,6 +32,54 @@ public sealed partial class AcademicWorkflowStore
             };
             Persist(_state with { Items = items });
         }
+    }
+
+    internal void SetRegistrationSession(string itemId, AcademicRegistrationSession session, bool selected,
+        IReadOnlySet<string>? availableGroups = null)
+    {
+        lock (_sync)
+        {
+            var (items, index) = FindDispositionItem(itemId);
+            var item = items[index];
+            if (item.Participation != AcademicParticipationDecision.Participating ||
+                item.GetDisposition() != AcademicItemDisposition.Held ||
+                item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) ||
+                item.Value.Registration is not { } registration || item.Value.Change != AcademicChange.Create ||
+                availableGroups is not null && !item.Sources.Any(source => availableGroups.Contains(source.GroupId)))
+                throw new InvalidOperationException("这条报名事项已变化，请刷新后再选择场次。");
+
+            var key = item.RegistrationSessionId(session);
+            var current = item.GetRegistrationSessions().Where(candidate =>
+                candidate.TitleIdentity(registration.ActivityTitle) == session.TitleIdentity(registration.ActivityTitle) &&
+                item.RegistrationSessionId(candidate) == key).Take(2).ToArray();
+            if (current is not [var occurrence] || availableGroups is not null && !availableGroups.Contains(occurrence.Evidence.Source.GroupId))
+                throw new InvalidOperationException("这个场次的安排已变化，请核对后重新选择。");
+
+            var confirmed = item.ConfirmedRegistrationSessionIds ?? [];
+            if (confirmed.Contains(key, StringComparer.Ordinal) == selected) return;
+            var updated = selected ? confirmed.Add(key) : confirmed.Remove(key);
+            items[index] = item with { ConfirmedRegistrationSessionIds = updated.IsEmpty ? null : updated };
+            Persist(_state with { Items = items });
+        }
+    }
+
+    private AcademicWorkflowState PruneRegistrationSessionSelections(AcademicWorkflowState next)
+    {
+        if (ReferenceEquals(next.Items, _state.Items)) return next;
+        AcademicItem[]? updated = null;
+        for (var index = 0; index < next.Items.Length; index++)
+        {
+            var item = next.Items[index];
+            if (item.ConfirmedRegistrationSessionIds is not { IsDefaultOrEmpty: false } confirmed ||
+                index < _state.Items.Length && ReferenceEquals(item, _state.Items[index])) continue;
+            var current = item.Participation == AcademicParticipationDecision.Participating
+                ? item.GetRegistrationSessions().Select(item.RegistrationSessionId).Where(confirmed.Contains).Distinct().ToImmutableArray()
+                : [];
+            if (current.Length == confirmed.Length) continue;
+            updated ??= next.Items.ToArray();
+            updated[index] = item with { ConfirmedRegistrationSessionIds = current.IsEmpty ? null : current };
+        }
+        return updated is null ? next : next with { Items = updated };
     }
 
     private static AcademicRegistration? MergeRegistration(AcademicRegistration? existing, AcademicRegistration? incoming,
