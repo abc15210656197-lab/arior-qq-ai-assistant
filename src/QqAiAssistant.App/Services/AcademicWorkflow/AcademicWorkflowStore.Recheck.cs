@@ -139,9 +139,11 @@ public sealed partial class AcademicWorkflowStore
         if (wording is not null && !AcademicNoticeExtractor.IsGroundedScheduleWording(wording, evidence) &&
             (scheduleEvidence is null || !AcademicNoticeExtractor.IsGroundedScheduleWording(wording, scheduleEvidence.Quote)))
             evidence = original.Evidence;
+        var title = candidate.DisplayTitle ?? (candidate.Title.Length <= 80 ? candidate.Title : original.DisplayTitle);
         var merged = original with
         {
-            DisplayTitle = candidate.DisplayTitle ?? (candidate.Title.Length <= 80 ? candidate.Title : original.DisplayTitle),
+            DisplayTitle = title,
+            SubjectEvidence = candidate.SubjectEvidence ?? (title == (original.DisplayTitle ?? original.Title) ? original.SubjectEvidence : null),
             Evidence = evidence,
             Course = original.Course ?? candidate.Course,
             GroupCourse = candidate.GroupCourse ?? original.GroupCourse,

@@ -145,6 +145,7 @@ public sealed partial class AcademicWorkflowStore
             !explicitlyRechecked && !target.Source.IsCommunity && target.Original.Status == AcademicItemStatus.Active ||
             target.Original.IsAdopted || target.Original.Timetable is not null || target.Original.TargetItemId is not null ||
             target.Original.PreviousValues is { Count: > 0 } ||
+            target.Original.Value.SubjectEvidence is not null ||
             target.Original.Value.ScheduleEvidence is { } schedule &&
                 (schedule.Source.GroupId != target.Source.GroupId || schedule.Source.MessageId != target.Source.MessageId) ||
             !extracted.TryGetValue(target.Source.MessageId, out var candidates) || candidates.Count != 0 ||
@@ -174,9 +175,11 @@ public sealed partial class AcademicWorkflowStore
         var dateRole = (addedOptions ? candidate.DateRole : original.DateRole) ??
             (original.Date is not null && original.Date == candidate.Date || dates is not null
             ? candidate.DateRole : null);
+        var title = candidate.DisplayTitle ?? (candidate.SubjectEvidence is not null ? candidate.Title : original.DisplayTitle);
         var merged = original with
         {
-            DisplayTitle = candidate.DisplayTitle ?? original.DisplayTitle,
+            DisplayTitle = title,
+            SubjectEvidence = candidate.SubjectEvidence ?? (title == original.DisplayTitle ? original.SubjectEvidence : null),
             GroupCourse = candidate.GroupCourse ?? original.GroupCourse,
             Details = candidate.Details ?? original.Details,
             Date = addedOptions ? null : original.Date,

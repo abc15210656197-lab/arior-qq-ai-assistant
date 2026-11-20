@@ -46,6 +46,7 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     IReadOnlyList<AcademicNotice>? RelatedContext = null, bool IsExpandedContext = false)
 {
     internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
+    internal bool IsReplyAncestorContext { get; init; }
     internal IReadOnlyList<string> LinkedUrls { get; init; } = [];
     internal bool IsMaterialOnlyMessage { get; init; }
     internal AcademicLinkedScheduleMaterial? LinkedMaterial { get; init; }
@@ -97,6 +98,8 @@ public sealed record AcademicCandidate(string Title, AcademicItemKind Kind, stri
     public AcademicReviewReasonOrigin? ReviewReasonOrigin { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ScheduleWording { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicScheduleEvidence? SubjectEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicUnrepresentableRange? UnrepresentableRange { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

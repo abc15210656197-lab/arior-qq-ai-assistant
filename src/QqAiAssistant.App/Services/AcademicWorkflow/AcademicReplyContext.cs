@@ -18,7 +18,36 @@ internal static class AcademicReplyContext
                 message.Conversation == anchor.Conversation)
             .DistinctBy(message => message.MessageId, StringComparer.Ordinal)
             .ToDictionary(message => message.MessageId, StringComparer.Ordinal);
-        var replies = ScopedReplyEvidence.Resolve(messages, scope, store, check);
+        var replies = ScopedReplyEvidence.Resolve(messages, scope, store, check).ToDictionary();
+        if (availableCharacters > 0 && store is IAcademicReplyArchive archive)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            IReadOnlyList<CanonicalMessage> level = [anchor];
+            for (var depth = 0; depth < 2 && level.Count > 0; depth++)
+            {
+                var next = new List<CanonicalMessage>();
+                foreach (var message in level)
+                {
+                    if (!visited.Add(message.MessageId) || !message.Elements.Any(e => e.Kind == MessageElementKind.ReplyReference)) continue;
+                    check();
+                    var targets = archive.ReadAcademicReplyTargets(scope, message);
+                    check();
+                    var previous = targets.Where(row => row.MessageId != message.MessageId && row.Conversation == anchor.Conversation &&
+                        row.GroupId == anchor.GroupId && scope.Contains(row.GroupId, row.ServerTimestampUtc) &&
+                        row.ServerTimestampUtc <= message.ServerTimestampUtc).ToArray();
+                    // A short native handle may look unique among neighbors and collide elsewhere in scope.
+                    replies[message.MessageId] = previous.Select(row => row.MessageId).ToArray();
+                    foreach (var row in previous)
+                    {
+                        // Rechecks may already have recovered a URL for this exact archived
+                        // source. Keep that richer in-memory copy when resolving its parent.
+                        messages.TryAdd(row.MessageId, row);
+                        next.Add(messages[row.MessageId]);
+                    }
+                }
+                level = next;
+            }
+        }
         check();
         return AcademicNoticeContextSelector.Select(anchor, groupName, messages.Values.ToArray(),
             availableCharacters, replies);

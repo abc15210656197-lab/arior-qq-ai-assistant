@@ -14,6 +14,34 @@ public sealed class AcademicDrawerLayoutTests
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     [Fact]
+    public void SubjectEvidenceSurvivesReloadAndOpensItsSourceWhenTimeIsUnknown()
+    {
+        var now = DateTimeOffset.UnixEpoch.AddDays(10);
+        var reminder = new AcademicSource("reminder", "group", "通知群", now);
+        var announcement = reminder with { MessageId = "announcement", SentAtUtc = now.AddDays(-1) };
+        var value = new AcademicCandidate("来参加讲座", AcademicItemKind.Event, "请参加讲座。")
+        {
+            SubjectEvidence = new(announcement, "流体力学专题讲座")
+        };
+        var item = new AcademicItem("event", value, AcademicItemStatus.Review, [reminder]);
+        var saved = System.Text.Json.JsonSerializer.Serialize(item);
+        var reopened = System.Text.Json.JsonSerializer.Deserialize<AcademicItem>(saved)!;
+        var row = new AcademicDrawer.AcademicDrawerRow(reopened, null);
+        Assert.False(row.HasScheduleEvidence);
+        Assert.Contains(value.Evidence, row.Evidence);
+        Assert.Contains(value.SubjectEvidence.Quote, row.Evidence);
+        Assert.Equal(announcement, Assert.Single(row.Sources, source => source.IsSubjectEvidence).Source);
+        var same = new AcademicDrawer.AcademicDrawerRow(item with { Value = value with
+            { ScheduleEvidence = value.SubjectEvidence } }, null);
+        Assert.True(same.HasScheduleEvidence);
+        Assert.Equal(value.Evidence, same.Evidence);
+        Assert.DoesNotContain(same.Sources, source => source.IsSubjectEvidence);
+        var legacy = new AcademicDrawer.AcademicDrawerRow(item with { Value = value with { SubjectEvidence = null } }, null);
+        Assert.Equal(value.Evidence, legacy.Evidence);
+        Assert.Single(legacy.Sources);
+    }
+
+    [Fact]
     public void WeekDetailsBeginsAtTheClickedCardAndUsesACenteredFallback()
     {
         var target = new Rect(320, 120, 480, 300);

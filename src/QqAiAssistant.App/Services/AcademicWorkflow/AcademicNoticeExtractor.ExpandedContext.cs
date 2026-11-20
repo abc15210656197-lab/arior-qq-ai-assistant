@@ -4,6 +4,41 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicNoticeExtractor
 {
+    private static (string Title, AcademicScheduleEvidence Evidence)? ReadQuotedEventSubject(ReplyItem item, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context, HashSet<(string Source, string Quote)>? citations)
+    {
+        if (context is null || citations is null) return null;
+        // Only the model's verbatim citation of a verified reply target can supply a missing subject.
+        // A neighbouring notice, even one from the same room or sender, cannot do so.
+        var quotedReplies = citations.Where(citation => context.TryGetValue(citation.Source, out var reply) &&
+                reply.IsExplicitReplyContext && !reply.IsBackgroundOnlyContext && reply.LinkedMaterial is null &&
+                reply.Source.GroupId == notice.Source.GroupId && reply.Source.SentAtUtc <= notice.Source.SentAtUtc)
+            .Select(citation => new AcademicScheduleEvidence(context[citation.Source].Source, citation.Quote)).ToArray();
+        if (quotedReplies.Length == 0) return null;
+        foreach (var proposed in new[] { item.Title, item.DisplayTitle })
+        {
+            if (!IsDisplayTitle(proposed)) continue;
+            if (FindEvidence(proposed) is { } exact) return (proposed, exact);
+            // A displayed name may put the notice's action before or after the original title.
+            // Remove only a verb or a generic action phrase reproduced in the notice itself.
+            for (var length = 1; length <= proposed.Length - 4; length++)
+            {
+                var headless = proposed[length..].Trim();
+                if (GroundedAction(proposed[..length]) && FindEvidence(headless) is { } prefix) return (headless, prefix);
+                var tailless = proposed[..^length].Trim();
+                if (GroundedAction(proposed[^length..]) && FindEvidence(tailless) is { } suffix) return (tailless, suffix);
+            }
+        }
+        return null;
+
+        bool GroundedAction(string text) => item.Evidence.Contains(text.Trim(), StringComparison.Ordinal) &&
+            (TaskTitleActions.Contains(text.Trim(), StringComparer.Ordinal) || AcademicContextExpansionPolicy.IsGenericSubject(text.Trim()));
+
+        AcademicScheduleEvidence? FindEvidence(string value) => value.Length >= 4 && !GenericTitle.IsMatch(value) &&
+            !ProceduralTitle.IsMatch(value) && !AcademicContextExpansionPolicy.IsGenericSubject(value)
+                ? quotedReplies.FirstOrDefault(reply => AcademicHistoricalReference.IsPrimarySubject(reply.Quote, value)) : null;
+    }
+
     private static void AppendRelatedContext(AcademicNotice notice, string noticeId,
         Dictionary<string, AcademicNotice> context, List<AiEvidence> evidence, ref long remainingCharacters,
         Dictionary<string, AiAcademicCommunityGroup>? groups = null)

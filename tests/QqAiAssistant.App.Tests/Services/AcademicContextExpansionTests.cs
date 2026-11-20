@@ -223,8 +223,103 @@ public sealed class AcademicContextExpansionTests
 
     private static AcademicNotice Notice(bool community = false) =>
         new(new("anchor", "group", "当前群", Sent, IsCommunity: community), Original);
+
+    [Theory]
+    [InlineData(true, "工艺楼205", true)]
+    [InlineData(false, "工艺楼205", false)]
+    [InlineData(true, "工艺楼302", false)]
+    public async Task EventReminderUsesOnlyTheScheduleOfItsCitedReply(bool explicitReply, string priorVenue, bool linked)
+    {
+        const string reminder = "请同学们尽快到工艺楼205参加活动。";
+        var original = $"纸艺工作坊于11月14日14:00在{priorVenue}举行。";
+        var anchor = Notice() with { Text = reminder, Context = [History() with { Text = original,
+            IsExplicitReplyContext = explicitReply, IsExpandedContext = false }] };
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "参加活动", display_title = "参加纸艺工作坊", kind = "event", evidence = reminder, change = "create",
+            display_title_sources = new[] { new { source = "m1", quote = reminder }, new { source = "m2", quote = original } },
+            location = "工艺楼205", date = "2026-11-14", date_quote = "11月14日", time = "14:00", time_quote = "14:00",
+            schedule_source = "m2", schedule_evidence = original
+        } } } });
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(new Client([reply])).ExtractAsync([anchor]))["anchor"]);
+        if (linked)
+        {
+            Assert.Equal("纸艺工作坊", candidate.Title);
+            Assert.Equal("history", candidate.SubjectEvidence?.Source.MessageId);
+            Assert.Equal(new DateOnly(2026, 11, 14), candidate.Date);
+            Assert.Equal(new TimeOnly(14, 0), candidate.Time);
+            Assert.Equal(original.TrimEnd('。'), candidate.ScheduleEvidence?.Quote?.TrimEnd('。'));
+        }
+        else
+        {
+            Assert.Null(candidate.Date);
+            Assert.Null(candidate.Time);
+            Assert.Null(candidate.ScheduleEvidence);
+        }
+    }
+
+    [Fact]
+    public async Task NamedReplyWithoutScheduleRetainsTopicAndCitationButDoesNotTurnPostingTimeIntoAStart()
+    {
+        const string original = "光谱测量实践课的入选人员请加入通知群。";
+        const string reminder = "请尽快到实验楼参加活动。";
+        var anchor = Notice() with { Text = reminder, Context = [History() with { Text = original,
+            IsExplicitReplyContext = true, IsExpandedContext = false }] };
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "参加活动", display_title = "光谱测量实践课", kind = "event", evidence = reminder, change = "create",
+            display_title_sources = new[] { new { source = "m1", quote = reminder }, new { source = "m2", quote = original } }
+        } } } });
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(new Client([reply])).ExtractAsync([anchor]))["anchor"]);
+        Assert.Equal("光谱测量实践课", candidate.Title);
+        Assert.Equal(original, candidate.SubjectEvidence?.Quote);
+        Assert.Null(candidate.Date);
+        Assert.Null(candidate.Time);
+    }
     private static AcademicNotice History() =>
         new(new("history", "group", "当前群", Sent.AddDays(-2)), Earlier, IsExpandedContext: true);
+
+    [Theory]
+    [InlineData(true, "实验楼305室", false, true)]
+    [InlineData(true, "展厅203室", false, false)]
+    [InlineData(false, "实验楼305室", false, false)]
+    [InlineData(true, "实验楼305室", true, false)]
+    public async Task CitedSessionMatchesTheVerifiedReplyChainAndNamedRoom(bool verifiedAncestor, string sessionRoom,
+        bool anotherSessionInSameRoom, bool accepted)
+    {
+        const string reminder = "请尽快到实验楼305室参加活动。";
+        const string list = "第九期开放工坊的入选名单已发布。";
+        var schedule = $"体验时间：11月14日（周六）14:00–15:00 地点：{sessionRoom}";
+        var scheduleSource = new AcademicSource("website-card", "group", "当前群", Sent.AddDays(-2));
+        var parent = History() with { Text = list, IsExplicitReplyContext = true, IsExpandedContext = false,
+            ArchiveReplyIds = [scheduleSource.MessageId] };
+        var ancestor = new AcademicNotice(scheduleSource, "此前分享的网页", IsBackgroundOnlyContext: true)
+            { IsReplyAncestorContext = verifiedAncestor, LinkedMaterialAnchorId = "anchor" };
+        var page = anotherSessionInSameRoom ? schedule + "\n时间：11月14日（周六）17:00–18:00\n地点：" + sessionRoom : schedule;
+        var material = new AcademicNotice(scheduleSource, page)
+        {
+            LinkedMaterialAnchorId = "anchor",
+            LinkedMaterial = new("https://example.org/notice", "探索新材料的一天", false)
+        };
+        var notice = Notice() with { Text = reminder, Context = [parent, ancestor], AttachedMaterials = [material] };
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "参加活动", display_title = "第九期开放工坊参加活动", kind = "event", evidence = reminder, change = "create",
+            display_title_sources = new[] { new { source = "m1", quote = reminder }, new { source = "m3", quote = list } },
+            location = "实验楼305室", date = "2026-11-14", date_quote = "11月14日", time = "14:00", time_quote = "14:00",
+            end_time = "15:00", end_time_quote = "15:00", schedule_source = "m2", schedule_evidence = schedule
+        } } } });
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(new Client([reply])).ExtractAsync([notice]))["anchor"]);
+        Assert.Equal(list, candidate.SubjectEvidence?.Quote);
+        if (accepted)
+        {
+            Assert.Equal(new DateOnly(2026, 11, 14), candidate.Date);
+            Assert.Equal(new TimeOnly(14, 0), candidate.Time);
+            Assert.Equal(new TimeOnly(15, 0), candidate.EndTime);
+            Assert.Equal(scheduleSource, candidate.ScheduleEvidence?.Source);
+        }
+        else Assert.Null(candidate.ScheduleEvidence);
+    }
 
     private sealed class Client(IReadOnlyList<string> replies) : ILocalAiClient
     {

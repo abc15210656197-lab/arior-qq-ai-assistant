@@ -58,6 +58,20 @@ public sealed class AcademicContextExpansionPolicyTests
         Assert.Contains("实验报告", request.QueryTerms);
     }
 
+    [Theory]
+    [InlineData("实验中心305室", true)]
+    [InlineData("实验中心306室", false)]
+    public void AnUnnamedEventSearchesItsQuotedVenueBeforeGenericReminderText(string modelVenue, bool present)
+    {
+        const string text = "请准时到实验中心305室参加活动。";
+        var candidate = new AcademicCandidate("参加活动", AcademicItemKind.Event, text, Location: modelVenue);
+        var request = AcademicContextExpansionPolicy.Analyze(Notice(text), [candidate]);
+        Assert.True(request.MissingFields.HasFlag(AcademicInformationGap.Subject));
+        Assert.DoesNotContain("参加活动", request.QueryTerms);
+        if (present) Assert.Equal(modelVenue, request.QueryTerms.First());
+        else Assert.DoesNotContain(modelVenue, request.QueryTerms);
+    }
+
     [Fact]
     public void CommunityReviewAloneAndAnAbsentLocationDoNotTriggerAnotherSearch()
     {

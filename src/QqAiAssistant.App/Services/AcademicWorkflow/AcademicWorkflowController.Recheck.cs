@@ -45,6 +45,7 @@ internal sealed partial class AcademicWorkflowController
         var token = operation.Token;
         try
         {
+            var reading = ReadingOptionsFor(batch.Source);
             var (archived, text, neighbors, end) = await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
@@ -55,11 +56,13 @@ internal sealed partial class AcademicWorkflowController
                 if (original.Length > AcademicNoticeExtractor.MaximumBatchCharacters / 2)
                     throw new InvalidOperationException("这条通知过长，暂时无法单独核对；原事项已保留。");
                 var through = DateTimeOffset.UtcNow;
-                return (message, original, _session.ReadAcademicContextCandidates(account, message, enabledAt.AddDays(-7), through, token), through);
+                return (message, original, _session.ReadAcademicContextCandidates(account, message, enabledAt.AddDays(-7), through, token,
+                    reading.Window), through);
             }, token).ConfigureAwait(false);
-            var priorCards = AcademicNoticeContextSelector.UnparsedMaterialCarriers(archived, batch.Source.GroupName, neighbors)
-                .Where(LiveDesktopSession.HasUnparsedAcademicShare).ToArray();
-            var pendingCards = priorCards.Append(archived).Where(LiveDesktopSession.HasUnparsedAcademicShare).ToArray();
+            var pendingCards = reading.ReadWebLinks
+                ? AcademicNoticeContextSelector.UnparsedMaterialCarriers(archived, batch.Source.GroupName, neighbors)
+                    .Append(archived).Where(LiveDesktopSession.HasUnparsedAcademicShare).ToArray()
+                : [];
             var recovered = await Task.WhenAll(pendingCards.Select(message => _session.RecoverAcademicSharesAsync(account, message, token)))
                 .ConfigureAwait(false);
             var repairs = recovered.Where((message, index) => !ReferenceEquals(message, pendingCards[index]))
@@ -70,11 +73,12 @@ internal sealed partial class AcademicWorkflowController
                     $"从 QQ 重新读到 {repairs.Count} 条分享消息，正在核对正文与网页资料…", true);
             var notices = new List<AcademicNotice> { new(batch.Source, text, anchor.SenderDisplayName)
             {
+                ReadsWebLinks = reading.ReadWebLinks,
                 LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(anchor)
             } };
             var refreshedNeighbors = neighbors.Select(message => repairs.GetValueOrDefault(message.MessageId) ?? message).ToArray();
             var recheckContext = _session.SelectAcademicContext(account, anchor, batch.Source.GroupName, refreshedNeighbors,
-                enabledAt.AddDays(-7), end, AcademicNoticeExtractor.MaximumBatchCharacters - text.Length, token);
+                enabledAt.AddDays(-7), end, AcademicNoticeExtractor.MaximumBatchCharacters - text.Length, token, reading.Window);
             if (recheckContext.Count != 0) notices[0] = notices[0] with { Context = recheckContext };
             var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
             if (memory.Unavailable) throw new InvalidOperationException("记忆文档暂不可读，原事项已保留。");

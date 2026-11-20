@@ -48,6 +48,51 @@ public sealed class AcademicReplyContextTests
     }
 
     [Fact]
+    public void FollowsTheQuotedParentOutsideNeighborsAndKeepsItsOwnParentAsBackground()
+    {
+        var anchor = Message("anchor", "请尽快入场", Sent, nativeReply: "88");
+        var parent = Message("parent", "来参加读书分享会", Sent.AddHours(-28), nativeReply: "71");
+        var earlier = Message("earlier", "报名安排在周一", Sent.AddDays(-3), nativeReply: "61");
+        var store = new ReplyArchive(new() { [anchor.MessageId] = parent, [parent.MessageId] = earlier });
+        var scope = new QueryScope([anchor.GroupId], Sent.AddDays(-5), Sent.AddDays(1), true);
+        var context = AcademicReplyContext.Select(anchor, "兴趣群", [], scope, store, 8_000, () => { });
+        var direct = Assert.Single(context, row => row.IsExplicitReplyContext);
+        Assert.Equal(parent.MessageId, direct.Source.MessageId);
+        Assert.Equal([earlier.MessageId], direct.ArchiveReplyIds);
+        var ancestor = Assert.Single(context, row => row.IsReplyAncestorContext);
+        Assert.Equal(earlier.MessageId, ancestor.Source.MessageId);
+        Assert.True(ancestor.IsBackgroundOnlyContext);
+        Assert.Equal(anchor.MessageId, ancestor.LinkedMaterialAnchorId);
+        Assert.Equal([anchor.MessageId, parent.MessageId], store.Reads);
+    }
+
+    [Fact]
+    public void TextlessQuotedShareRetainsItsSourceWithoutSupplyingInventedEvidence()
+    {
+        var anchor = Message("anchor", "请进场", Sent, nativeReply: "31");
+        var parent = Message("parent", "参加无障碍工作坊", Sent.AddHours(-26), nativeReply: "27");
+        var share = Share("article");
+        var unrelated = Share("other-article");
+        var store = new ReplyArchive(new() { [anchor.MessageId] = parent, [parent.MessageId] = share });
+        var scope = new QueryScope([anchor.GroupId], Sent.AddDays(-7), Sent.AddDays(1), true);
+        var context = AcademicReplyContext.Select(anchor, "通知群", [unrelated], scope, store, 8_000, () => { });
+        var carrier = Assert.Single(context, row => row.IsReplyAncestorContext);
+        Assert.Equal(share.MessageId, carrier.Source.MessageId);
+        Assert.Empty(carrier.Text);
+        Assert.Equal(anchor.MessageId, carrier.LinkedMaterialAnchorId);
+        Assert.DoesNotContain(context, row => row.Source.MessageId == unrelated.MessageId);
+
+        CanonicalMessage Share(string id)
+        {
+            var row = Message(id, "卡片", Sent.AddDays(-3));
+            return new(row.Identity, row.GroupId, row.GroupDisplayName, row.SenderId, row.SenderDisplayName,
+                row.ServerTimestampUtc, row.FirstObservedAtUtc, row.LastObservedAtUtc,
+                [new(0, MessageElementKind.Unknown, "[未解析消息段]", new Dictionary<string, string> { ["segment_type"] = "json" })],
+                row.Conversation);
+        }
+    }
+
+    [Fact]
     public void AResolvedQuestionAlsoGuidesHistoricalContextInsteadOfACloserUnrelatedQuestion()
     {
         var question = Message("question", "这周末还有英语口语角吗？", Sent.AddHours(-4));
@@ -185,6 +230,18 @@ public sealed class AcademicReplyContextTests
         elements.Add(new(elements.Count, MessageElementKind.Text, text));
         return new(MessageIdentity.CreateStableNative(group, id), group, "合成群", "444", "合成成员", at, at, at,
             elements, new(account, ConversationKind.Group, group));
+    }
+
+    private sealed class ReplyArchive(Dictionary<string, CanonicalMessage> targets) : IMessageQueryStore, IAcademicReplyArchive
+    {
+        internal List<string> Reads { get; } = [];
+        public IReadOnlyList<CanonicalMessage> SnapshotMessages() => throw new InvalidOperationException("Unscoped read forbidden");
+        public IReadOnlyList<CanonicalMessage> SnapshotMessages(QueryScope scope) => throw new InvalidOperationException("No broad read");
+        public IReadOnlyList<CanonicalMessage> ReadAcademicReplyTargets(QueryScope scope, CanonicalMessage anchor)
+        {
+            Reads.Add(anchor.MessageId);
+            return targets.TryGetValue(anchor.MessageId, out var target) ? [target] : [];
+        }
     }
 
     private sealed class NativeStore(Dictionary<string, string> references, Action? onRead = null)

@@ -353,11 +353,13 @@ public sealed partial class AcademicNoticeExtractor
         var titleCitations = ReadDisplayTitleCitations(item, sourceAlias, notice, context);
         var modelDisplayTitle = item.DisplayTitle?.Trim().TrimEnd('。', '！', '!');
         var occurrenceSubject = modelDisplayTitle ?? item.Title;
+        var replySubject = kind == AcademicItemKind.Event && change == AcademicChange.Create
+            ? ReadQuotedEventSubject(item, notice, context, titleCitations) : null;
         var approximatePeriod = kind == AcademicItemKind.Event && change == AcademicChange.Create
             ? ReadConfirmedOccurrencePeriod(notice, context, titleCitations, occurrenceSubject) : null;
         var sourcedTaskTitle = !titleInNotice && kind == AcademicItemKind.Task && change == AcademicChange.Create
             ? ReadSourcedTaskTitle(item.Title, quote, sourceAlias, titleCitations) : null;
-        var titleGrounded = !MetadataTitle.IsMatch(item.Title) && (titleInNotice || sourcedTaskTitle is not null ||
+        var titleGrounded = !MetadataTitle.IsMatch(item.Title) && (titleInNotice || sourcedTaskTitle is not null || replySubject is not null ||
             approximatePeriod is not null && item.Title == occurrenceSubject ||
             !GenericTitle.IsMatch(item.Title) && !ProceduralTitle.IsMatch(item.Title) && context is not null &&
                 AcademicHistoricalReference.HasSubject(notice, HistoricalSubject(item), context.Values) ||
@@ -406,7 +408,7 @@ public sealed partial class AcademicNoticeExtractor
         string? contextWording = null;
         var contextNeedsReview = false;
         if (unrepresentableRange is null && options is null && change == AcademicChange.Create && titleGrounded && time is null &&
-            ReadContextSchedule(item, notice, context, kind, date, registration?.ActivityTitle) is { } linked)
+            ReadContextSchedule(item, notice, context, kind, date, registration?.ActivityTitle, replySubject?.Title) is { } linked)
         {
             var linkedDate = linked.Schedule.Date;
             var addedDate = date is null && linkedDate is not null;
@@ -510,7 +512,7 @@ public sealed partial class AcademicNoticeExtractor
         // A course, location, audience or detail that is not word for word in the quote is left out
         // (it is null above). The arrangement itself is not in doubt, so the item is not sent to review.
         // Keep the verified identity stable for merging. The UI never needs to show a raw timing fragment.
-        var title = titleGrounded ? sourcedTaskTitle ?? item.Title : EvidenceTitle(quote);
+        var title = titleGrounded ? replySubject?.Title ?? sourcedTaskTitle ?? item.Title : EvidenceTitle(quote);
         var wording = unrepresentableRange is null && time is null && options is null
             ? contextWording ?? (date == inferred.Date ? inferred.Wording : null) : null;
         var evidence = options?.Evidence ?? (inferred.UnrepresentableRange is not null || date == inferred.Date && (date is not null || wording is not null)
@@ -533,6 +535,7 @@ public sealed partial class AcademicNoticeExtractor
         var candidate = new AcademicCandidate(title, kind, evidence, course, date, time, location, item.NeedsReview, change, details, endTime, audience,
             contextEvidence, displayTitle == title ? null : displayTitle, target is not null && date is null ? null : role, options?.Dates)
         {
+            SubjectEvidence = replySubject?.Evidence,
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             ScheduleWording = wording,
@@ -731,14 +734,18 @@ public sealed partial class AcademicNoticeExtractor
 
     private static ContextSchedule? ReadContextSchedule(ReplyItem item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, AcademicItemKind kind, DateOnly? existingDate,
-        string? activityTitle = null)
+        string? activityTitle = null, string? replySubject = null)
     {
         if (context is null || FindScheduleContext(item, context) is not { } linked) return null;
         var quote = item.ScheduleEvidence!;
         var currentLocation = Ground(item.Location, item.Evidence, 96);
         var subject = linked.IsHistoricalReferenceContext ? HistoricalSubject(item) :
-            linked.LinkedMaterial is not null ? activityTitle ?? item.Title : item.Title;
-        var schedule = ReadLinkedSchedule(notice, linked, subject, quote, kind, existingDate, currentLocation, item.Evidence);
+            linked.LinkedMaterial is not null ? activityTitle ?? replySubject ?? item.Title :
+            linked.IsExplicitReplyContext && replySubject is not null ? replySubject : item.Title;
+        if (replySubject is not null && linked.IsExplicitReplyContext && currentLocation is not null &&
+            !linked.Text.Contains(currentLocation, StringComparison.Ordinal)) return null;
+        var schedule = ReadLinkedSchedule(notice, linked, subject, quote, kind, existingDate, currentLocation, item.Evidence,
+            fromReply: replySubject is not null);
         if (schedule.Date is null || existingDate is not null && schedule.Date != existingDate) return null;
         var anchorDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         if (schedule.Date < anchorDay || existingDate is null &&
@@ -749,6 +756,9 @@ public sealed partial class AcademicNoticeExtractor
         foreach (var other in context.Values)
         {
             if (ReferenceEquals(linked, other)) continue;
+            if (replySubject is not null && currentLocation is not null && other.LinkedMaterial is not null &&
+                !other.LinkedMaterialUnread && other.Source == linked.Source &&
+                HasCompetingVenueSchedule(other.Text, currentLocation, schedule, anchorDay)) return null;
             if (linked.IsHistoricalReferenceContext && other.IsHistoricalReferenceContext)
             {
                 var alternatives = HistoricalSchedules(notice, other, subject, kind, existingDate, currentLocation, item.Evidence);
@@ -760,7 +770,8 @@ public sealed partial class AcademicNoticeExtractor
             var alternative = FindQuoteContext(subject, other.Text, 0).Clause.Trim();
             if (alternative.Length == 0) alternative = other.Text.Trim();
             if (!IsText(alternative, 1200, multiline: true)) continue;
-            var competing = ReadLinkedSchedule(notice, other, subject, alternative, kind, existingDate, currentLocation);
+            var competing = ReadLinkedSchedule(notice, other, subject, alternative, kind, existingDate, currentLocation,
+                fromReply: replySubject is not null);
             if (competing.Date is not null && (competing.Date != schedule.Date ||
                 competing.Time is not null && schedule.Time is not null && competing.Time != schedule.Time)) return null;
         }
@@ -780,10 +791,12 @@ public sealed partial class AcademicNoticeExtractor
             ? linked : null;
 
     private static ScheduleEvidence ReadLinkedSchedule(AcademicNotice notice, AcademicNotice linked, string title,
-        string quote, AcademicItemKind kind, DateOnly? existingDate, string? currentLocation = null, string? currentEvidence = null)
+        string quote, AcademicItemKind kind, DateOnly? existingDate, string? currentLocation = null, string? currentEvidence = null,
+        bool fromReply = false)
     {
         if (linked.IsBackgroundOnlyContext) return default;
-        if (linked.LinkedMaterial is not null) return ReadLinkedMaterialSchedule(notice, linked, title, quote, kind);
+        if (linked.LinkedMaterial is not null)
+            return ReadLinkedMaterialSchedule(notice, linked, title, quote, kind, fromReply, currentLocation);
         if (linked.IsHistoricalReferenceContext)
         {
             var choices = HistoricalSchedules(notice, linked, title, kind, existingDate, currentLocation, currentEvidence);

@@ -89,6 +89,8 @@ public sealed partial class AcademicWorkflowStore
                     var pending = candidate with
                     {
                         TargetItemId = null,
+                        SubjectEvidence = candidate.SubjectEvidence is { } subject
+                            ? subject with { Source = subject.Source with { IsCommunity = true } } : null,
                         ScheduleEvidence = candidate.ScheduleEvidence is { } evidence
                             ? evidence with { Source = evidence.Source with { IsCommunity = true } } : null,
                         Registration = MarkCommunityRegistration(candidate.Registration)

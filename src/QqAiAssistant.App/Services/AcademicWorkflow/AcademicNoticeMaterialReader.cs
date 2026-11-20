@@ -102,11 +102,22 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     private static (AcademicSource Source, string Url)[] MaterialLinks(AcademicNotice notice,
         IReadOnlyList<AcademicNotice>? transcript)
     {
-        var context = (notice.Context ?? []).Where(row => !row.IsBackgroundOnlyContext &&
+        var context = (notice.Context ?? []).Where(row => (!row.IsBackgroundOnlyContext || IsBoundReplyWebSource(notice, row)) &&
             row.Source.GroupId == notice.Source.GroupId && row.LinkedMaterialAnchorId == notice.Source.MessageId);
         if (transcript is not null) context = context.Concat(RelatedSources(notice, transcript));
         return context.Prepend(notice).SelectMany(source => URLs(source).Select(url => (source.Source, Url: url)))
             .DistinctBy(link => link.Url, StringComparer.Ordinal).Take(MaximumPagesPerNotice + 1).ToArray();
+    }
+
+    internal static bool IsBoundReplyWebSource(AcademicNotice notice, AcademicNotice row)
+    {
+        if (row.Source.GroupId != notice.Source.GroupId || row.Source.SentAtUtc > notice.Source.SentAtUtc ||
+            row.LinkedMaterialAnchorId != notice.Source.MessageId) return false;
+        if (row.IsExplicitReplyContext && !row.IsBackgroundOnlyContext) return true;
+        return row.IsReplyAncestorContext && (notice.Context ?? []).Any(parent =>
+            parent.IsExplicitReplyContext && !parent.IsBackgroundOnlyContext && parent.Source.GroupId == row.Source.GroupId &&
+            parent.Source.SentAtUtc >= row.Source.SentAtUtc && parent.Source.SentAtUtc <= notice.Source.SentAtUtc &&
+            parent.ArchiveReplyIds.Contains(row.Source.MessageId, StringComparer.Ordinal));
     }
 
     private static string[] URLs(AcademicNotice notice) =>

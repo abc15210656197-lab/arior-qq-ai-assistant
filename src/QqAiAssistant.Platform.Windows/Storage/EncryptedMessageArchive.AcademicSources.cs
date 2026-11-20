@@ -7,6 +7,70 @@ public sealed record AcademicArchiveMessageIndex(string MessageId, string GroupI
 
 public sealed partial class EncryptedMessageArchive
 {
+    // Index the compact kernel reference (not message bodies). Existing observations acquire
+    // the same index as new observations, including SnowLuma observations merged onto older IDs.
+    private const string ObservationExternalId =
+        "CASE WHEN length(CAST(payload AS BLOB))<=65536 AND json_valid(payload) THEN json_extract(payload,'$.ExternalId') END";
+    private static readonly string SnowObservationFilter =
+        $"source IN ({(int)MessageSourceType.SnowLumaRealtime},{(int)MessageSourceType.SnowLumaBackfill})";
+
+    private void InitializeAcademicReplyIndex() => _connection.Execute(
+        $"CREATE INDEX IF NOT EXISTS academic_reply_native ON observations(({ObservationExternalId}),message_id) WHERE {SnowObservationFilter}");
+
+    public IReadOnlyList<CanonicalMessage> ReadAcademicReplyTargets(QueryScope scope, CanonicalMessage anchor)
+    {
+        ArgumentNullException.ThrowIfNull(anchor);
+        if (!scope.AllowContext || scope.GroupIds.Count != 1 || !scope.Contains(anchor.GroupId, anchor.ServerTimestampUtc) ||
+            anchor.GroupId.StartsWith("qqdm:", StringComparison.Ordinal)) return [];
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (ReadBoundAccount() is not { } account || anchor.Conversation is { } conversation &&
+                (conversation.AccountId != account || conversation.Kind != ConversationKind.Group)) return [];
+            var original = ReadAcademicContextReply(account, scope, anchor.MessageId);
+            if (original is null || original.Conversation != anchor.Conversation) return [];
+            var result = new List<CanonicalMessage>();
+            foreach (var element in original.Elements.Where(e => e.Kind == MessageElementKind.ReplyReference).Take(2))
+            {
+                CanonicalMessage? target = null;
+                if (element.Attributes.TryGetValue("message_id", out var id))
+                {
+                    if (!string.IsNullOrWhiteSpace(id) && id.Length <= 160 && !id.Any(char.IsControl))
+                        target = ReadAcademicContextReply(account, scope, id);
+                }
+                else if (element.Attributes.TryGetValue("native_id", out var handle) &&
+                    SourceNativeIdentity.TryParseSnowLuma("sl:" + handle, out var parsed, out var seq) &&
+                    parsed == handle && seq is null && ReadScopedNativeMessageReference(scope, original.MessageId, snowLuma: true) is not null)
+                    target = FindUniqueReply(handle);
+                if (target is not null && target.MessageId != original.MessageId && target.Conversation == original.Conversation &&
+                    target.GroupId == original.GroupId && target.ServerTimestampUtc <= original.ServerTimestampUtc &&
+                    result.All(row => row.MessageId != target.MessageId))
+                    result.Add(target);
+            }
+            return result;
+
+            CanonicalMessage? FindUniqueReply(string handle)
+            {
+                // ':' and ';' bound exactly the prefix sl:<handle>: . The short handle
+                // can collide; never pick the nearest message to resolve an ambiguity.
+                var prefix = "sl:" + handle;
+                var rows = _connection.Query($"""
+                    SELECT DISTINCT o.message_id,o.reference FROM (
+                        SELECT message_id,{ObservationExternalId} AS reference FROM observations
+                        WHERE {SnowObservationFilter} AND ({ObservationExternalId})>=? AND ({ObservationExternalId})<?
+                            AND CASE WHEN json_valid(payload) THEN
+                                json_extract(payload,'$.MessageId')=message_id AND json_extract(payload,'$.SourceType')=source END
+                    ) o JOIN messages m ON m.id=o.message_id
+                    WHERE m.group_id=? AND m.sent_ticks>=? AND m.sent_ticks<=? LIMIT 2
+                    """, prefix + ":", prefix + ";", original.GroupId, scope.StartUtcInclusive.UtcTicks, original.ServerTimestampUtc.UtcTicks);
+                if (rows.Count != 1) return null;
+                var message = ReadAcademicContextReply(account, scope, rows[0][0]!);
+                return message?.Identity.Kind == MessageIdentityKind.StableNative &&
+                    ObservationProvesMessageLocked(MessageSourceType.SnowLumaRealtime, message, rows[0][1]) ? message : null;
+            }
+        }
+    }
+
     public IReadOnlyList<AcademicArchiveMessageIndex> ReadAcademicRealtimeReceipts(string accountId, int limit,
         IReadOnlyCollection<string>? groupIds = null)
     {

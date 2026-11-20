@@ -93,6 +93,30 @@ public sealed class SnowLumaMergeTests
         Assert.Equal(3, archive.SnapshotMessages().Count);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OutgoingNativeReplyRequiresOneEarlierProvenTargetWithinScope(bool collision)
+    {
+        using var directory = new TestDirectory();
+        using var archive = Open(directory);
+        var old = NapCat("71", "分组安排", Start);
+        archive.Ingest([old]);
+        archive.IngestHistory([SnowLuma("181", "-32", "分组安排", Start, backfill: true)]);
+        if (collision) archive.Ingest([SnowLuma("182", "-32", "同一短编号的另一条消息", Start.AddHours(1), false)]);
+        var sent = Start.AddDays(3);
+        var reply = Envelope(MessageIdentity.CreateStableNative(Group, "qqseq:230"), "sl:14:230", "请留意", sent,
+            Sender, MessageSourceType.SnowLumaRealtime, "onebot11-snowluma/v1", replyTo: "-32");
+        archive.Ingest([reply]);
+        var scope = new QueryScope([Group], Start, sent.AddSeconds(1), allowContext: true);
+        var targets = archive.ReadAcademicReplyTargets(scope, reply.Message);
+        if (collision) Assert.Empty(targets);
+        else Assert.Equal(old.Message.MessageId, Assert.Single(targets).MessageId);
+        Assert.Empty(archive.ReadAcademicReplyTargets(new([Group], sent.AddHours(-1), sent.AddSeconds(1), true), reply.Message));
+        Assert.Empty(archive.ReadAcademicReplyTargets(new(["44004"], Start, sent.AddSeconds(1), true), reply.Message));
+        Assert.Empty(archive.ReadAcademicReplyTargets(new([Group], Start, sent.AddSeconds(1)), reply.Message));
+    }
+
     private static EncryptedMessageArchive Open(TestDirectory directory)
     {
         var archive = directory.Open();
@@ -110,11 +134,13 @@ public sealed class SnowLumaMergeTests
             text, at, sender, backfill ? MessageSourceType.SnowLumaBackfill : MessageSourceType.SnowLumaRealtime, "onebot11-snowluma/v1");
 
     private static SourceMessageEnvelope Envelope(MessageIdentity identity, string externalId, string text, DateTimeOffset sent,
-        string sender, MessageSourceType source, string schema)
+        string sender, MessageSourceType source, string schema, string? replyTo = null)
     {
         var observed = sent.AddMinutes(1);
         var message = new CanonicalMessage(identity, Group, "合成课程群", sender, "合成同学", sent, observed, observed,
-            [new MessageElement(0, MessageElementKind.Text, text)], Conversation);
+            replyTo is null ? [new(0, MessageElementKind.Text, text)] :
+            [new(0, MessageElementKind.ReplyReference, "[回复]", new Dictionary<string, string> { ["native_id"] = replyTo }),
+                new(1, MessageElementKind.Text, text)], Conversation);
         var observation = new MessageObservation("obs-" + Guid.NewGuid().ToString("N"), identity.MessageId, source, "synthetic-batch",
             externalId, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(externalId))).ToLowerInvariant(), schema, "qqai-onebot/v1",
             new SourceTimestampMetadata(sent.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), SourceTimestampKind.UnixSeconds,

@@ -586,6 +586,8 @@ public sealed partial class AcademicWorkflowStore
                 var displayedSchedule = item.GetCalendarItem()?.Value ?? item.Value;
                 var sameSchedule = MatchesSchedule(normalized, item.Value) || MatchesSchedule(normalized, displayedSchedule);
                 var edited = normalized with { Evidence = item.Value.Evidence,
+                    SubjectEvidence = normalized.Title == item.Value.Title || normalized.Title == item.Value.DisplayTitle
+                        ? item.Value.SubjectEvidence : null,
                     Date = sameSchedule ? item.Value.Date : normalized.Date,
                     Time = sameSchedule ? item.Value.Time : normalized.Time,
                     EndTime = sameSchedule ? item.Value.EndTime : normalized.EndTime,

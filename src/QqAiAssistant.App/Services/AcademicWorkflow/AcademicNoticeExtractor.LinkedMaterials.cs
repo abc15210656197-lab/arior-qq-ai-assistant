@@ -22,12 +22,17 @@ public sealed partial class AcademicNoticeExtractor
         foreach (var item in linked)
         {
             var material = item.LinkedMaterial!;
+            if (item.IsExcerpt && material.Origin == AcademicMaterialOrigin.Web &&
+                linked.Any(other => !other.IsExcerpt && !other.LinkedMaterialUnread && other.Source == item.Source &&
+                    other.LinkedMaterial is { } current && current.Origin == AcademicMaterialOrigin.Web &&
+                    current.IsImage == material.IsImage && current.Url == material.Url)) continue;
             var content = item.Text.Length <= remaining ? item :
                 item with { Text = "本次未能纳入这份通知资料。", LinkedMaterialUnread = true };
             var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
             context.Add(alias, content);
             var role = material.IsImage ? "网页图片识别文字" : "网页正文";
             if (content.Source != notice.Source) role += " · 来自关联的群聊消息";
+            if (content.IsExcerpt && material.Origin == AcademicMaterialOrigin.Web) role += " · 此前读取的网页原文节选";
             evidence.Add(BuildEvidence(alias, content, role) with
             {
                 AcademicContextFor = anchor,
@@ -42,22 +47,43 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static ScheduleEvidence ReadLinkedMaterialSchedule(AcademicNotice notice, AcademicNotice linked, string title,
-        string quote, AcademicItemKind kind)
+        string quote, AcademicItemKind kind, bool fromReply = false, string? currentLocation = null)
     {
         var topic = CompactTopic(title);
         if (linked.LinkedMaterial is not { } material || linked.LinkedMaterialUnread ||
             !IsBoundLinkedMaterial(notice, linked) || topic.Length < 4 || GenericTitle.IsMatch(title) ||
-            linked.Source != notice.Source && !CompactTopic(notice.Text).Contains(topic, StringComparison.Ordinal) ||
-            !linked.Text.Contains(quote, StringComparison.Ordinal) ||
+            !linked.Text.Contains(quote, StringComparison.Ordinal)) return default;
+        var replyVenue = fromReply && currentLocation is { Length: >= 2 } && quote.Contains(currentLocation, StringComparison.Ordinal) &&
+            (notice.Context ?? []).Any(source => source.Source == linked.Source &&
+                AcademicNoticeMaterialReader.IsBoundReplyWebSource(notice, source));
+        // The verified reply chain identifies the publication. A consecutive quote naming the actual
+        // room identifies its session even when the page headline and the parent use different names.
+        if (!replyVenue && (linked.Source != notice.Source && !CompactTopic(notice.Text).Contains(topic, StringComparison.Ordinal) ||
             !CompactTopic(material.Title).Contains(topic, StringComparison.Ordinal) &&
-                !CompactTopic(linked.Text).Contains(topic, StringComparison.Ordinal)) return default;
+            !CompactTopic(linked.Text).Contains(topic, StringComparison.Ordinal))) return default;
         var noticeDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         // The web page has its own publication clock. Require a calendar date in the quoted
         // material rather than converting a web page's “tomorrow” using the QQ send time.
         var schedule = ReadSchedule(quote, quote, kind, AcademicChange.Create, noticeDay);
         if (schedule.DateSource is not { } date || !AbsoluteDate.IsMatch(date) ||
             AbsoluteDate.Match(date).Groups["relativeYear"].Success) return default;
+        if (replyVenue && HasCompetingVenueSchedule(linked.Text, currentLocation!, schedule, noticeDay)) return default;
         return schedule;
+    }
+
+    private static bool HasCompetingVenueSchedule(string text, string venue, ScheduleEvidence chosen, DateOnly day)
+    {
+        var lines = text.Split(['\r', '\n', '。', '；', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var line = lines[index];
+            if (!line.Contains(venue, StringComparison.Ordinal)) continue;
+            if (!TimeToken.IsMatch(line) && index > 0 && ScheduleLine.IsMatch(lines[index - 1])) line = lines[index - 1] + " " + line;
+            if (!TimeToken.IsMatch(line) || !ScheduleDateTokens(line).Any(token => AbsoluteDate.IsMatch(token.Value))) continue;
+            var found = ReadSchedule(line, line, AcademicItemKind.Event, AcademicChange.Create, day);
+            if (found.Date != chosen.Date || found.Time != chosen.Time || found.EndTime != chosen.EndTime) return true;
+        }
+        return false;
     }
 
     private static bool IsBoundLinkedMaterial(AcademicNotice notice, AcademicNotice linked) => linked.Source == notice.Source ||

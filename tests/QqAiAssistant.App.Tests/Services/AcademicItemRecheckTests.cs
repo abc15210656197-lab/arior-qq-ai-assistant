@@ -14,6 +14,29 @@ public sealed class AcademicItemRecheckTests
     private static readonly HashSet<string> Available = new(StringComparer.Ordinal) { Official, Community };
 
     [Fact]
+    public void RecheckPersistsQuotedSubjectWhenTheReminderHasNoVerifiedSchedule()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Official], Now.AddDays(-3));
+        var anchor = new AcademicSource("reminder", Official, "课程群", Now.AddHours(-1));
+        var full = anchor with { MessageId = "original", SentAtUtc = Now.AddDays(-1) };
+        var value = new AcademicCandidate("参加活动", AcademicItemKind.Event, "请尽快到会场参加活动。", NeedsReview: true);
+        Assert.True(store.Enqueue(anchor));
+        store.Apply(Assert.Single(store.GetDueJobs(Now, 1)), [value], Now);
+        var item = Assert.Single(store.Snapshot().Items);
+        var batch = store.GetItemRecheckBatch(item.Id, Available, Now)!;
+        var updated = value with { DisplayTitle = "流体力学专题讲座", SubjectEvidence = new(full, "流体力学专题讲座") };
+        var matches = AcademicWorkflowController.MatchItemRecheckCandidates(batch, [updated]);
+        Assert.Equal(1, store.ApplyItemRecheckBatch(batch, matches, Available, Now)!.Updated);
+        var stored = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(item.Id, stored.Id);
+        Assert.Equal(updated.SubjectEvidence, stored.Value.SubjectEvidence);
+        Assert.Equal(updated.DisplayTitle, stored.Value.DisplayTitle);
+        Assert.Null(stored.Value.Date);
+    }
+
+    [Fact]
     public void RecheckUpdatesBothVenuesFromOneSourceWithoutAppendingOrTouchingAnotherSource()
     {
         using var fixture = new Fixture();

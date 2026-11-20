@@ -881,13 +881,36 @@ internal partial class AcademicDrawer : UserControl
         public string TimeLabel => ScheduleTimeLabel(Item.Value);
         public string? Details => Item.Timetable is { } origin ? TimetableDetails(origin) : Item.Value.Details;
         public bool HasDetails => Item.Timetable is not null && !string.IsNullOrWhiteSpace(Details);
-        public string Evidence => Item.Value.Evidence;
+        public string Evidence
+        {
+            get
+            {
+                var original = Item.Value.Evidence;
+                if (Item.Value.SubjectEvidence is not { } subject ||
+                    Item.Sources.Any(source => SameMessage(source, subject.Source)) &&
+                    original.Contains(subject.Quote, StringComparison.Ordinal) ||
+                    Item.Value.ScheduleEvidence is { } schedule && SameMessage(schedule.Source, subject.Source) &&
+                    schedule.Quote.Contains(subject.Quote, StringComparison.Ordinal))
+                    return original;
+                return original + "\n\n活动名称依据\n" + subject.Quote;
+            }
+        }
         public bool HasEvidence => Item.Sources.Count > 0 || !string.IsNullOrWhiteSpace(Evidence);
-        public IReadOnlyList<AcademicDrawerEvidence> Sources =>
-            Item.Sources.OrderBy(source => source.IsCommunity).Select(source => new AcademicDrawerEvidence(source)).ToArray();
+        public IReadOnlyList<AcademicDrawerEvidence> Sources
+        {
+            get
+            {
+                var sources = Item.Sources.OrderBy(source => source.IsCommunity).Select(source => new AcademicDrawerEvidence(source));
+                if (Item.Value.SubjectEvidence is { } subject && !Item.Sources.Any(source => SameMessage(source, subject.Source)) &&
+                    !(HasScheduleEvidence && Item.Value.ScheduleEvidence is { } schedule && SameMessage(schedule.Source, subject.Source)))
+                    sources = sources.Append(new(subject.Source, subject.Quote) { IsSubjectEvidence = true });
+                return sources.ToArray();
+            }
+        }
+        private static bool SameMessage(AcademicSource left, AcademicSource right) =>
+            left.GroupId == right.GroupId && left.MessageId == right.MessageId;
         public bool HasScheduleEvidence => Item.Value.ScheduleEvidence is { LinkedMaterial: null } schedule &&
-            (schedule.Quote != Evidence || !Item.Sources.Any(source => source.GroupId == schedule.Source.GroupId &&
-                source.MessageId == schedule.Source.MessageId));
+            (schedule.Quote != Item.Value.Evidence || !Item.Sources.Any(source => SameMessage(source, schedule.Source)));
         public bool HasDistinctWeekScheduleSource => Item.Value.ScheduleEvidence is { Source: var schedule } &&
             !Item.Sources.Any(source => source.GroupId == schedule.GroupId && source.MessageId == schedule.MessageId);
         public AcademicDrawerEvidence? ScheduleEvidence => Item.Value.ScheduleEvidence is { } schedule
@@ -1021,7 +1044,8 @@ internal partial class AcademicDrawer : UserControl
     internal sealed record AcademicDrawerEvidence(AcademicSource Source, string? Quote = null)
     {
         public bool IsCommunity => Source.IsCommunity;
-        public string Label => (IsCommunity ? "其他群聊" : "官方通知") + " · " + Source.GroupName + " · " +
+        public bool IsSubjectEvidence { get; init; }
+        public string Label => (IsSubjectEvidence ? "活动名称依据 · " : "") + (IsCommunity ? "其他群聊" : "官方通知") + " · " + Source.GroupName + " · " +
             BeijingTime.DateTimeWithWeekday(Source.SentAtUtc);
     }
 

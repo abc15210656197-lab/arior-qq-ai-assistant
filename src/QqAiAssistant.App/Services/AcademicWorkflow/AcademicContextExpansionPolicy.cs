@@ -14,6 +14,7 @@ internal sealed record AcademicContextExpansionRequest(AcademicInformationGap Mi
 internal static class AcademicContextExpansionPolicy
 {
     internal const int MaximumQueryTerms = 4;
+    internal static bool IsGenericSubject(string title) => GenericSubject.IsMatch(title);
     internal const int MaximumQueryTermLength = 32;
     private const string Gap = @"未(?:能|知|明确|核实|确认|找到)|不(?:明|详|清楚)|待(?:核对|核实|确认|查)|缺(?:少|失)|无法|仍需|尚需|需要.{0,6}(?:核对|核实|确认|查)";
     private static readonly Regex SubjectGap = FieldGap("名称|主题|标题|具体事项|哪项|什么活动");
@@ -22,7 +23,8 @@ internal static class AcademicContextExpansionPolicy
     private static readonly Regex LocationGap = FieldGap("地点|教室|场地|地址|会议链接|会议号");
     private static readonly Regex GenericSubject = Pattern(
         @"^(?:(?:待核对|待核实|待确认|未明确|未知|不详)(?:的)?(?:学业)?(?:事项|日程|活动|安排|任务|名称)|" +
-        @"(?:事项|日程|活动|安排|活动名称|名称|主题)(?:待核对|待核实|待确认|未明确|未知|不详)?|报名|待办|任务)[。！! ]*$");
+        @"(?:事项|日程|活动|安排|活动名称|名称|主题)(?:待核对|待核实|待确认|未明确|未知|不详)?|" +
+        @"(?:报名|参加|参与|出席|前往|到场)(?:本次|这次|此次|该)?(?:活动|会议|讲座|培训|课程|比赛)|报名|待办|任务)[。！! ]*$");
     private static readonly Regex HistoryRequest = Pattern(
         @"(?:回查|查阅|查找|查看|查证|寻找|补查|需要|缺少|未找到).{0,18}(?:历史|之前|此前|上次|原通知|上下文|前文|原安排)|" +
         @"(?:历史|之前|此前|上次|原通知|上下文|前文|原安排).{0,18}(?:待查|待核对|待核实|需要查|需查|不足|不全|缺失)");
@@ -97,6 +99,10 @@ internal static class AcademicContextExpansionPolicy
         foreach (var candidate in candidates.Take(64))
         {
             Add(AcademicHistoricalReference.SubjectWithoutCurrentLocation(candidate.DisplayTitle ?? candidate.Title, candidate.Location));
+            // A reminder may omit the subject yet retain a searchable room or venue.
+            // Use the model's value only when the source itself contains it.
+            if (candidate.Location is { Length: > 0 } location && notice.Text.Contains(location, StringComparison.Ordinal))
+                Add(location);
             Add(candidate.Course);
             Add(candidate.GroupCourse);
         }

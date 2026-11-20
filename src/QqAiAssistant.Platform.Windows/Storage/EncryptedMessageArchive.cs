@@ -17,7 +17,7 @@ public sealed record ArchiveRangeSummary(long Messages, DateTimeOffset? FirstMes
 
 /// <summary>Durable full-page encrypted archive. The public factory requires a verified D-drive write capability.</summary>
 public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStore, IBoundedMessageQueryStore, IFullScopeMessageQueryStore,
-    IMessageContentAvailabilityStore, IScopedNativeMessageReferenceStore, IDisposable
+    IMessageContentAvailabilityStore, IScopedNativeMessageReferenceStore, IAcademicReplyArchive, IDisposable
 {
     public const int MaximumFullReadMessages = 100_000;
     public const long MaximumFullReadPayloadBytes = 64L * 1024 * 1024;
@@ -46,6 +46,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
         InitializeConversations();
         InitializeContentAvailability();
         InitializeSourceAliases();
+        InitializeAcademicReplyIndex();
         InitializeChatHistory();
         InitializeAttachments();
         InitializeQqAttachmentDownloads();

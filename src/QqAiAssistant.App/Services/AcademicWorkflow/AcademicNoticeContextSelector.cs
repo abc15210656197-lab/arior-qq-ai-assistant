@@ -43,6 +43,9 @@ internal static class AcademicNoticeContextSelector
         var isShortReply = IsShortAnswer(anchorText, anchorTopics);
         var allowBackground = anchorText.Length <= ShortNoticeCharacters && (anchorTopics.Count == 0 || !Clock.IsMatch(anchorText));
         var replyIds = ReplyIds(anchor).ToHashSet(StringComparer.Ordinal);
+        var priorReplyIds = neighbors.Where(row => replyIds.Contains(row.MessageId) && IsSameGroup(anchor, row) &&
+                row.ServerTimestampUtc <= anchor.ServerTimestampUtc)
+            .SelectMany(ReplyIds).ToHashSet(StringComparer.Ordinal);
         var options = neighbors.Where(message => IsSameGroup(anchor, message))
             .DistinctBy(message => message.MessageId, StringComparer.Ordinal)
             .Select(message => (Message: message, Notice: MaterialCarrier(message, groupName,
@@ -55,7 +58,11 @@ internal static class AcademicNoticeContextSelector
         var referenceQuestion = refersToHistory
             ? AcademicHistoricalReference.ReferenceQuestion(anchor, options.Select(item => item.Message), replyIds) : null;
         var referenceText = anchorText + "\n" + PlainText(referenceQuestion);
-        var ranked = options.Where(item => !string.IsNullOrWhiteSpace(item.Notice.Text))
+        // QQ can archive a share card's identity without a text body. A verified reply
+        // edge still lets the store recover web excerpts saved for that exact source.
+        // Empty bodies are never offered to the model as quotations.
+        var ranked = options.Where(item => !string.IsNullOrWhiteSpace(item.Notice.Text) ||
+                replyIds.Contains(item.Message.MessageId) || priorReplyIds.Contains(item.Message.MessageId))
             .Select(item => (item.Message, item.Notice, Rank: Rank((item.Message, item.Notice.Text, item.Notice.IsExplicitReplyContext))))
             .Where(item => item.Rank != ContextRank.Excluded)
             .OrderBy(item => item.Rank)
@@ -72,8 +79,12 @@ internal static class AcademicNoticeContextSelector
                 continue;
             result.Add(item.Notice with
             {
-                LinkedMaterialAnchorId = materialCarriers.Contains(item.Message.MessageId) ? anchor.MessageId : null,
-                IsBackgroundOnlyContext = item.Rank is ContextRank.Background or ContextRank.PossibleQuestion or ContextRank.ReferenceQuestion,
+                ArchiveReplyIds = ReplyIds(item.Message).ToArray(),
+                IsReplyAncestorContext = item.Rank == ContextRank.ReplyAncestor,
+                LinkedMaterialAnchorId = materialCarriers.Contains(item.Message.MessageId) || replyIds.Contains(item.Message.MessageId) ||
+                    item.Rank == ContextRank.ReplyAncestor
+                    ? anchor.MessageId : null,
+                IsBackgroundOnlyContext = item.Rank is ContextRank.Background or ContextRank.PossibleQuestion or ContextRank.ReferenceQuestion or ContextRank.ReplyAncestor,
                 IsHistoricalReferenceContext = item.Rank == ContextRank.HistoricalReference ||
                     refersToHistory && item.Rank == ContextRank.ExplicitReply && item.Message.ServerTimestampUtc < anchor.ServerTimestampUtc &&
                     anchor.ServerTimestampUtc - item.Message.ServerTimestampUtc <= AcademicHistoricalReference.MaximumLookback &&
@@ -92,6 +103,9 @@ internal static class AcademicNoticeContextSelector
         ContextRank Rank((CanonicalMessage Message, string Text, bool IsReply) item)
         {
             if (item.IsReply) return ContextRank.ExplicitReply;
+            // A quoted notice's own parent can supply topic background. Its time and
+            // venue are not automatically evidence for the current message.
+            if (priorReplyIds.Contains(item.Message.MessageId)) return ContextRank.ReplyAncestor;
             if (materialCarriers.Contains(item.Message.MessageId)) return ContextRank.LinkedMaterial;
 
             var separation = item.Message.ServerTimestampUtc - anchor.ServerTimestampUtc;
@@ -122,7 +136,7 @@ internal static class AcademicNoticeContextSelector
         }
     }
 
-    private enum ContextRank { ExplicitReply, LinkedMaterial, Linked, ReferenceQuestion, HistoricalReference, PossibleQuestion, Background, Excluded }
+    private enum ContextRank { ExplicitReply, ReplyAncestor, LinkedMaterial, Linked, ReferenceQuestion, HistoricalReference, PossibleQuestion, Background, Excluded }
 
     internal static IReadOnlyList<CanonicalMessage> UnparsedMaterialCarriers(CanonicalMessage anchor, string groupName,
         IReadOnlyList<CanonicalMessage> authorizedNeighbors)

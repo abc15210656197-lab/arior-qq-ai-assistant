@@ -9,8 +9,12 @@ public sealed partial class AcademicWorkflowStore
     internal void AttachSavedItemComparisons(List<AcademicNotice> notices, IReadOnlySet<string> visibleAuthorizedGroups)
     {
         for (var index = 0; index < notices.Count; index++)
-            if (notices[index].SavedItemsForComparison.Count != 0)
-                notices[index] = notices[index] with { SavedItemsForComparison = [] };
+        {
+            var notice = notices[index];
+            if (notice.SavedItemsForComparison.Count != 0 || notice.AttachedMaterials.Any(IsSavedWebExcerpt))
+                notices[index] = notice with { SavedItemsForComparison = [],
+                    AttachedMaterials = notice.AttachedMaterials.Where(material => !IsSavedWebExcerpt(material)).ToArray() };
+        }
         (AcademicSavedItemComparison Value, string[] SearchTerms, DateTimeOffset SentAt)[] pool;
         HashSet<string> authorized;
         lock (_sync)
@@ -19,6 +23,7 @@ public sealed partial class AcademicWorkflowStore
             authorized = LearningGroups(_state);
             authorized.IntersectWith(visibleAuthorizedGroups);
             if (authorized.Count == 0 || notices.Count == 0) return;
+            AttachReplyWebExcerpts(notices, authorized);
             // A merged item's chosen title and time can derive from any contributing source. Require
             // the whole current derivation to be in scope rather than sending a hidden group's words.
             pool = _state.Items.Where(item => !item.IsManual && item.Timetable is null &&
@@ -55,6 +60,45 @@ public sealed partial class AcademicWorkflowStore
             }
             notices[index] = notice with { SavedItemsForComparison = matched };
         }
+    }
+
+    private static bool IsSavedWebExcerpt(AcademicNotice material) =>
+        material.IsExcerpt && material.LinkedMaterial is { Origin: AcademicMaterialOrigin.Web };
+
+    private void AttachReplyWebExcerpts(List<AcademicNotice> notices, IReadOnlySet<string> authorized)
+    {
+        // Only an actual reply target or its resolved ancestor can reuse its archived web passages.
+        // A match on title, room, time, group name or another post of the same URL is insufficient.
+        var carriersByNotice = notices.Select((notice, index) => (Notice: notice, Index: index))
+            .Where(row => row.Notice.ReadsWebLinks && authorized.Contains(row.Notice.Source.GroupId))
+            .Select(row => (row.Index, Carriers: (row.Notice.Context ?? [])
+                .Where(context => AcademicNoticeMaterialReader.IsBoundReplyWebSource(row.Notice, context))
+                .Select(context => context.Source).ToArray()))
+            .Where(row => row.Carriers.Length != 0).ToArray();
+        if (carriersByNotice.Length == 0) return;
+
+        var keys = carriersByNotice.SelectMany(row => row.Carriers).Select(Key).ToHashSet();
+        var quotes = _state.Items.Where(item => !item.IsManual && item.Timetable is null &&
+                item.Sources.Count > 0 && item.Sources.All(source => authorized.Contains(source.GroupId)))
+            .SelectMany(item => CandidateScheduleEvidence(item.Value))
+            .Where(evidence => evidence.LinkedMaterial is { Origin: AcademicMaterialOrigin.Web } && keys.Contains(Key(evidence.Source)))
+            .Distinct().ToLookup(evidence => Key(evidence.Source));
+        foreach (var (index, carriers) in carriersByNotice)
+        {
+            var notice = notices[index];
+            var material = carriers.SelectMany(source => quotes[Key(source)].Select(evidence =>
+                new AcademicNotice(source, evidence.Quote)
+                {
+                    LinkedMaterial = evidence.LinkedMaterial,
+                    LinkedMaterialAnchorId = notice.Source.MessageId,
+                    IsExcerpt = true
+                })).ToArray();
+            if (material.Length != 0)
+                notices[index] = notice with { AttachedMaterials = notice.AttachedMaterials.Concat(material).ToArray() };
+        }
+
+        static (string Group, string Message, DateTimeOffset Sent) Key(AcademicSource source) =>
+            (source.GroupId, source.MessageId, source.SentAtUtc);
     }
 
     private static AcademicSavedItemComparison? ComparisonValue(AcademicItem item)

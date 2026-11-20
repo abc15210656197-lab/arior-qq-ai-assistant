@@ -107,6 +107,46 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Equal(calendar.Select(item => item.Id), Assert.Single(store.Snapshot().Items).GetCalendarItems().Select(item => item.Id));
     }
 
+    [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, false, false)]
+    public void SavedWebQuoteRequiresAnAuthorizedReplyChainToItsOriginalCarrier(bool web, bool sameGroup,
+        bool hasChain, bool expected)
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group, OtherGroup], Start);
+        var cardSource = Source("article-card", Start.AddMinutes(1), sameGroup ? Group : OtherGroup);
+        var article = new AcademicLinkedScheduleMaterial("https://example.org/physics", "校园开放日", false);
+        var original = OptionalRegistration(cardSource);
+        var session = original.Registration!.Session!;
+        session = session with { Evidence = session.Evidence with { LinkedMaterial = article } };
+        Process(store, "saved-invitation", Start.AddMinutes(2), original with { Registration = new("实验室开放日", session) },
+            cardSource.GroupId);
+        var reminder = Source("reminder", Start.AddMinutes(5));
+        var parent = new AcademicNotice(Source("intermediate", Start.AddMinutes(3)), "入选人员见群通知。", IsExplicitReplyContext: true)
+        { ArchiveReplyIds = hasChain ? [cardSource.MessageId] : ["another-unrelated-card"] };
+        var ancestor = new AcademicNotice(cardSource, "原网页卡片", IsBackgroundOnlyContext: true)
+        { IsReplyAncestorContext = true, LinkedMaterialAnchorId = reminder.MessageId };
+        var notices = new List<AcademicNotice> { new(reminder, "请到场。", Context: [parent, ancestor]) { ReadsWebLinks = web } };
+        store = fixture.Open();
+        store.AttachSavedItemComparisons(notices, new HashSet<string> { Group, OtherGroup });
+        if (!expected)
+        {
+            Assert.Empty(notices[0].AttachedMaterials);
+            return;
+        }
+        var retrieved = Assert.Single(notices[0].AttachedMaterials);
+        Assert.Equal(session.Evidence.Quote, retrieved.Text);
+        Assert.Equal(cardSource, retrieved.Source);
+        Assert.Equal(article, retrieved.LinkedMaterial);
+        Assert.True(retrieved.IsExcerpt);
+        store.AttachSavedItemComparisons(notices, new HashSet<string> { OtherGroup });
+        Assert.Empty(notices[0].AttachedMaterials);
+    }
+
     [Fact]
     public void RegistrationDeclineIsReversibleAndAddsNoBehaviorFeedback()
     {

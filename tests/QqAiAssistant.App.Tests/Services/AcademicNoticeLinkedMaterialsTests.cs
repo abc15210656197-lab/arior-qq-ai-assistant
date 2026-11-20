@@ -18,6 +18,36 @@ public sealed class AcademicNoticeLinkedMaterialsTests
     private static readonly DateTimeOffset Sent = new(2026, 11, 16, 9, 0, 0, TimeSpan.Zero);
 
     [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task WebReaderFollowsOnlyAnEnabledVerifiedReplyChain(bool enabled, bool hasChain, bool expected)
+    {
+        var handler = new Fixture();
+        using var http = new HttpClient(handler);
+        var reader = new AcademicNoticeMaterialReader(new PublicWebService(http), (_, _) => Task.FromResult<string?>(PosterQuote));
+        var parent = new AcademicNotice(new("parent", "group", "通知群", Sent.AddDays(-1)), "入选名单见附件。",
+            IsExplicitReplyContext: true) { ArchiveReplyIds = hasChain ? ["original"] : ["other"] };
+        var ancestor = new AcademicNotice(new("original", "group", "通知群", Sent.AddDays(-2)), "网页卡片",
+            IsBackgroundOnlyContext: true)
+        { LinkedUrls = [ArticleUrl], IsReplyAncestorContext = true, LinkedMaterialAnchorId = "reminder" };
+        var reminder = new AcademicNotice(new("reminder", "group", "通知群", Sent), "请准时到场。", Context: [parent, ancestor])
+        { ReadsWebLinks = enabled };
+
+        var result = await reader.ReadBatchAsync([reminder], default);
+        if (expected)
+        {
+            Assert.Contains(ArticleUrl, handler.Calls);
+            Assert.All(result["reminder"], material => Assert.Equal(ancestor.Source, material.Source));
+        }
+        else
+        {
+            Assert.Empty(handler.Calls);
+            Assert.Empty(result);
+        }
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]

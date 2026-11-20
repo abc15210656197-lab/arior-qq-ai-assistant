@@ -208,6 +208,7 @@ public sealed partial class AcademicWorkflowStore
 
     private static IEnumerable<AcademicScheduleEvidence> CandidateScheduleEvidence(AcademicCandidate candidate)
     {
+        if (candidate.SubjectEvidence is { } subject) yield return subject;
         if (candidate.ScheduleEvidence is { } own) yield return own;
         foreach (var session in candidate.Registration?.GetSessions() ?? [])
             if (session?.Evidence is { } evidence) yield return evidence;
