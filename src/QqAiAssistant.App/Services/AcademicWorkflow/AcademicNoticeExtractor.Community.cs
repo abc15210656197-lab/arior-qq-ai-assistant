@@ -81,7 +81,8 @@ public sealed partial class AcademicNoticeExtractor
             {
                 if (row?.Source is null || !seen.Add(row.Source) || !byAlias.TryGetValue(row.Source, out var notice) ||
                     !result.ContainsKey(notice.Source.MessageId)) throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
-                if (row.Items is null || row.Items.Length > MaximumItemsPerMessage) throw Rejected(DiagnosticFailure.ExtractionItemCount);
+                if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
+                    throw Rejected(DiagnosticFailure.ExtractionItemCount);
                 if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
                     throw Rejected(DiagnosticFailure.ExtractionDisposition);
                 ReadLookup(result, row, notice);
@@ -233,7 +234,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (row?.Source is null || !byAlias.Remove(row.Source, out var notice))
                 throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
-            if (row.Items is null || row.Items.Length > MaximumItemsPerMessage)
+            if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
                 throw Rejected(DiagnosticFailure.ExtractionItemCount);
             if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
                 throw Rejected(DiagnosticFailure.ExtractionDisposition);

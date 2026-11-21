@@ -96,6 +96,24 @@ public sealed class AcademicChronologicalExtractionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task SingleNoticeCanKeepMoreThanEightCompleteModelItems(bool chronological)
+    {
+        var items = Enumerable.Range(1, 10).Select(index => new
+        {
+            title = $"提交第{index}组观察记录", kind = "task", change = "create", evidence = $"请提交第{index}组观察记录。"
+        }).ToArray();
+        var notice = Notice("checklist", string.Join('\n', items.Select(item => item.evidence)), Sent);
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", disposition = "actionable", items } });
+        var stub = new Stub(reply);
+
+        var result = chronological ? await Extract(stub, [notice], []) : await new AcademicNoticeExtractor(stub).ExtractCommunityAsync([notice]);
+
+        Assert.Equal(items.Select(item => item.title), result[notice.Source.MessageId].Select(candidate => candidate.Title));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task RetainsModelArrangementsWithDifferentEndTimesAndPlaces(bool chronological)
     {
         const string first = "校园交流定于11月24日16:00–17:00在甲楼301举行。";
