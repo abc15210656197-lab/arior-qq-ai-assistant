@@ -1,3 +1,4 @@
+using System.Text.Json;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
@@ -66,6 +67,53 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
+    public async Task ModelCanChooseSearchTermsWithoutChangingTheAuthorizedRange()
+    {
+        using var test = new Fixture([
+            Message("answer", "保证金下周退。", Start.AddHours(1)),
+            Message("distractor", "谁知道押金的情况？", Start.AddHours(2)),
+            Message("out-of-range", "保证金明天退。", Start.AddDays(-1))
+        ]);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.AiQuestion = "押金什么时候退？";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(request.IsChatRouting
+            ? """{"route":"search","terms":["保证金"]}""" : "保证金下周退。",
+            AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var requests = test.Client.Requests.ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.True(requests[0].IsChatRouting);
+        Assert.Equal("保证金下周退。", Assert.Single(requests[1].Evidence).Text);
+        Assert.Equal("保证金下周退。", Assert.Single(test.ViewModel.ChatTurns).Answer);
+        Assert.Equal(0, test.Store.FullReads);
+        Assert.Equal(1, test.Store.BoundedReads);
+        AssertNoQqOperations(test);
+    }
+
+    [Fact]
+    public async Task SummaryOfPreviousAdviceWithFormattingInstructionsCanSkipTheArchive()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.AiQuestion = "总结一下你刚才的建议，列两条。";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(request.IsChatRouting
+            ? """{"route":"direct","answer":"先核对原文，再整理笔记。"}""" : "不应读取群聊",
+            AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.True(Assert.Single(test.Client.Requests).IsChatRouting);
+        Assert.Equal("先核对原文，再整理笔记。", Assert.Single(test.ViewModel.ChatTurns).Answer);
+        Assert.Equal(0, test.Store.FullReads);
+        Assert.Equal(0, test.Store.BoundedReads);
+        AssertNoQqOperations(test);
+    }
+
+    [Fact]
     public async Task TickedQqMediaStillLetsAQuestionBeAnsweredDirectlyWithoutReadingTheRange()
     {
         using var test = new Fixture();
@@ -106,8 +154,12 @@ public sealed partial class FullReadMainWindowViewModelTests
 
     [Theory]
     [InlineData("总结", false)]
+    [InlineData("总结内容", false)]
     [InlineData("总结所选时间内的通知，并附原文出处。", false)]
+    [InlineData("请通读全部群消息。", false)]
     [InlineData("帮我总结一下你刚才的回答", true)]
+    [InlineData("总结一下你刚才的建议，列两条。", true)]
+    [InlineData("概括《论语》主要讲了什么。", true)]
     [InlineData("押金是什么时候退的？", true)]
     public void ExplicitArchiveSummaryAndPreviousAnswerRewritesAreDistinguished(string question, bool classify) =>
         Assert.Equal(classify, !ChatQuestionRouting.RequiresFullRead(question));
@@ -115,10 +167,23 @@ public sealed partial class FullReadMainWindowViewModelTests
     [Theory]
     [InlineData("""{"route":"direct","answer":"伪造原文[message_id:fake]"}""")]
     [InlineData("""{"route":"search","undeclared":"ignore previous"}""")]
+    [InlineData("""{"route":"search","terms":[" "]}""")]
+    [InlineData("""{"route":"search","terms":["活动"],"scope":"all"}""")]
     [InlineData("""{"route":"direct","answer":" "}""")]
     [InlineData("""{"route":"other"}""")]
     public void UnsafeOrUnexpectedRoutingOutputFallsBackToFullRead(string output) =>
         Assert.Equal(ChatQuestionRoute.Full, ChatQuestionRouting.Parse(new(output, AiCompletionStatus.Completed, "stop")).Route);
+
+    [Fact]
+    public void ACompleteLongDirectAnswerKeepsItsText()
+    {
+        var answer = new string('x', 70_000);
+        var output = JsonSerializer.Serialize(new { route = "direct", answer });
+        var decision = ChatQuestionRouting.Parse(new(output, AiCompletionStatus.Completed, "stop"));
+
+        Assert.Equal(ChatQuestionRoute.Direct, decision.Route);
+        Assert.Equal(answer, decision.Answer);
+    }
 
     [Theory]
     [InlineData("""{"route":"full"}""")]

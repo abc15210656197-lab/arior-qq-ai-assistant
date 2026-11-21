@@ -280,6 +280,7 @@ public sealed partial class MainWindowViewModel
         IReadOnlyList<AiConversationTurn>? harnessConversation = null;
         AiQuestionBudgetLedger? routingBudget = null;
         var route = ChatQuestionRoute.Full;
+        IReadOnlyList<string>? searchTerms = null;
         try
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
@@ -339,6 +340,7 @@ public sealed partial class MainWindowViewModel
                 var routingResponse = await CompleteChatRouteRequestAsync(client, routeRequest, routingBudget, generation, token);
                 var decision = ChatQuestionRouting.Parse(routingResponse);
                 route = decision.Route;
+                searchTerms = decision.SearchTerms;
                 // Only the full-range path reads QQ images and files; a targeted search would silently drop them.
                 if (route == ChatQuestionRoute.Search && usesMedia) route = ChatQuestionRoute.Full;
                 if (route == ChatQuestionRoute.Direct)
@@ -404,7 +406,7 @@ public sealed partial class MainWindowViewModel
                 var evidenceBytes = fullReadService is null ? LocalAiEvidenceBuilder.DefaultEvidenceBytes :
                     Math.Max(1, Math.Min(LocalAiEvidenceBuilder.DefaultEvidenceBytes,
                         fullReadService.InputByteBudget - TargetedRequestNonEvidenceReserveBytes));
-                targetedEvidence = await Task.Run(() => _localAiEvidence.Build(generation, question, token, evidenceBytes), token);
+                targetedEvidence = await Task.Run(() => _localAiEvidence.Build(generation, question, token, evidenceBytes, searchTerms), token);
                 targetedEvidence.EnsureScopeStillActive();
                 if ((targetedEvidence.HasNoMatches || targetedEvidence.ExceedsBudget) && fullReadService is not null)
                 {
@@ -497,7 +499,6 @@ public sealed partial class MainWindowViewModel
                             "waiting_model" => $"等待模型响应：本段 {update.BatchIndex}/{update.BatchCount}，范围 {update.TotalMessages} 条。整段返回后才计入已完成，不是实时阅读百分比。",
                             "waiting_review" => $"正在对照同批原文复核遗漏、证据和主题：第 {update.BatchIndex}/{update.BatchCount} 段。复核完成后才显示回答。",
                             "review_streaming" => $"正在接收文字复核结果：已接收 {update.ReceivedCharacters} 字符，尚未完成。",
-                            "retrying_sources" or "retrying_sources_streaming" => "模型漏填了原文出处，正在同一批材料内重做一次。",
                             "repairing_quote" => "正在重新核对引文是否与原文一致。",
                             "streaming" => $"正在生成：本段 {update.BatchIndex}/{update.BatchCount}，已接收 {update.ReceivedCharacters} 字符；完成后核对引用。",
                             _ => $"正在全量阅读：已处理 {update.ProcessedMessages} / {update.TotalMessages} 条，第 {update.BatchIndex} / {update.BatchCount} 段。"
@@ -509,7 +510,6 @@ public sealed partial class MainWindowViewModel
                             "waiting_model" => $"等待模型响应 · 提取 {update.BatchIndex}/{update.BatchCount} 段",
                             "waiting_review" => $"复核原文与初稿 · {update.BatchIndex}/{update.BatchCount} 段",
                             "review_streaming" => $"正在复核 · 已接收 {update.ReceivedCharacters} 字符",
-                            "retrying_sources" or "retrying_sources_streaming" => $"补齐原文出处 · {update.BatchIndex}/{update.BatchCount} 段",
                             "repairing_quote" => $"核对逐字引文 · {update.BatchIndex}/{update.BatchCount} 段",
                             "streaming" => $"正在生成 · 已接收 {update.ReceivedCharacters} 字符",
                             "reducing" => "整理主题",
@@ -517,7 +517,7 @@ public sealed partial class MainWindowViewModel
                             _ => $"准备第 {update.BatchIndex}/{update.BatchCount} 段"
                         });
                         if (update.Stage is "waiting_model" or "waiting_review" or "review_streaming" or
-                            "retrying_sources" or "retrying_sources_streaming" or "repairing_quote" or "reducing") AiStreamingText = string.Empty;
+                            "repairing_quote" or "reducing") AiStreamingText = string.Empty;
                         else if (update.Stage == "streaming")
                             AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
                     }
