@@ -19,13 +19,17 @@ public sealed partial class AcademicNoticeExtractor
         // The model's quote was not in its anchor. Only text from that actual message can be shown as evidence.
         var quote = notice.Text[..Math.Min(notice.Text.Length, 1200)].Trim();
         if (!IsText(quote, 1200, multiline: true)) return null;
-        const string reason = "模型所引文字与这条通知不符，请对照实际原文确认。";
+        var reason = AnchorQuoteReviewReason(notice);
         var title = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : item.Title;
+        var candidate = new AcademicCandidate(item.Title, item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
+            quote, Details: IsText(item.Summary, 240, multiline: true) ? item.Summary.Trim() : null,
+            DisplayTitle: title == item.Title ? null : title).RequireReview(reason);
+        if (date is null && time is null && endTime is null && location is null)
+            return candidate;
+
         var proposal = new AcademicScheduleProposal(false, title, date, time, endTime, location,
             new(notice.Source, quote), reason) { DateRole = ProposalDateRole(item.DateRole) };
-        return new AcademicCandidate(item.Title, item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
-            quote, Details: IsText(item.Summary, 240, multiline: true) ? item.Summary.Trim() : null,
-            DisplayTitle: title == item.Title ? null : title) { ScheduleProposals = [proposal] }.RequireReview(reason);
+        return candidate with { ScheduleProposals = [proposal] };
     }
 
     private static AcademicCandidate AttachModelScheduleProposals(ReplyItem item, AcademicCandidate candidate,

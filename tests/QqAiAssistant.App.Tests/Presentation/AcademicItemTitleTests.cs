@@ -129,12 +129,15 @@ public sealed class AcademicItemTitleTests
     }
 
     [Fact]
-    public void Week_details_keep_model_selected_requirements_even_if_also_cited_in_the_source()
+    public void Week_details_show_verbatim_repeated_text_once_without_changing_the_model_summary()
     {
         const string detail = "需要自带计算器。";
         var item = Item("期末考试", null);
         item = item with { Value = item.Value with { Evidence = "下周一开始考试。" + detail, Details = detail } };
-        Assert.Equal(detail, AcademicItemSynopsis.WeekDetails(item, item.Value.Details));
+        Assert.Null(AcademicItemSynopsis.WeekDetails(item, item.Value.Details));
+        Assert.Contains(detail, AcademicItemSynopsis.Display(item), StringComparison.Ordinal);
+        Assert.Equal(detail, item.Value.Details);
+        Assert.Equal("请带文具。", AcademicItemSynopsis.WeekDetails(item, "请带文具。"));
         Assert.Null(AcademicItemSynopsis.WeekDetails(item, item.Value.Title));
     }
 

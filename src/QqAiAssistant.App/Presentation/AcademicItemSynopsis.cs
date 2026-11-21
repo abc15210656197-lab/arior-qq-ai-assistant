@@ -19,7 +19,8 @@ internal static class AcademicItemSynopsis
     internal static string? WeekDetails(AcademicItem item, string? details)
     {
         details = details?.Trim();
-        return string.IsNullOrEmpty(details) || AcademicItemTitle.Display(item).Contains(details, StringComparison.Ordinal)
+        return string.IsNullOrEmpty(details) || AcademicItemTitle.Display(item).Contains(details, StringComparison.Ordinal) ||
+            item.Value.Evidence.Contains(details, StringComparison.Ordinal)
             ? null : details;
     }
 }

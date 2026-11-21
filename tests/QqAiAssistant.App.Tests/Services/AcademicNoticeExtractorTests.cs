@@ -1713,7 +1713,7 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Fact]
-    public async Task AQuoteMismatchKeepsTheOriginalProposalAndDoesNotDropItsSibling()
+    public async Task AQuoteMismatchWithoutScheduleFieldsStaysInTheNormalReviewList()
     {
         const string evidence = "请提交实验报告，同时填写实验节次问卷。";
         var model = new FakeClient(Completed("""
@@ -1728,7 +1728,9 @@ public sealed class AcademicNoticeExtractorTests
         Assert.Equal("制作实验报告", proposed.Title);
         Assert.Equal("地点待了解。", proposed.Details);
         Assert.True(proposed.NeedsReview);
-        Assert.Equal(evidence, Assert.Single(proposed.ScheduleProposals!.Value).Evidence.Quote);
+        Assert.Contains("与这条通知不符", proposed.ReviewReason, StringComparison.Ordinal);
+        Assert.Equal(evidence, proposed.Evidence);
+        Assert.Null(proposed.ScheduleProposals);
         Assert.False(items[1].NeedsReview);
     }
 

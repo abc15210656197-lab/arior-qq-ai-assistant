@@ -992,10 +992,17 @@ internal partial class AcademicDrawer : UserControl
                     value.Registration is not null ? "报名截止依据" : "时间依据", schedule.Quote, linked);
             if (value.Registration is not { } registration) yield break;
             var sessions = registration.GetSessions();
-            foreach (var session in sessions.OrderBy(session => session.Date).ThenBy(session => session.Time))
-                if (session.Evidence is { LinkedMaterial: { } poster } evidence)
-                    yield return new(evidence.IsUserCorrected ? (session.Title ?? registration.ActivityTitle) + " · 用户核定 · 原始来源" : sessions.Count == 1 ? "活动时间依据" :
-                        (session.Title ?? registration.ActivityTitle) + " · 时间依据", evidence.Quote, poster);
+            var linkedSessions = sessions.OrderBy(session => session.Date).ThenBy(session => session.Time)
+                .Where(session => session.Evidence.LinkedMaterial is not null)
+                .GroupBy(session => (session.Evidence.LinkedMaterial!.Url, session.Evidence.Quote, session.Evidence.IsUserCorrected));
+            foreach (var group in linkedSessions)
+            {
+                var names = string.Join("、", group.Select(session => session.Title ?? registration.ActivityTitle)
+                    .Distinct(StringComparer.Ordinal));
+                var heading = group.Key.IsUserCorrected ? names + " · 用户核定 · 原始来源" :
+                    sessions.Count == 1 ? "活动时间依据" : names + " · 时间依据";
+                yield return new(heading, group.Key.Quote, group.First().Evidence.LinkedMaterial!);
+            }
         }
         public bool HasMore => HasDetails || HasEvidence || HasScheduleEvidence || HasLinkedScheduleEvidence || HasHistory || CanDeleteUnrelated;
         public bool CanEdit => Folder == AcademicItemDisposition.Held && Item.Status == AcademicItemStatus.Active &&

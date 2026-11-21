@@ -59,7 +59,7 @@ internal static class AcademicExtractionPrompt
         5. 时间
         date 用 yyyy-MM-dd，time/end_time 用 HH:mm；每个非空的日期或时刻都要有出自本事项可用原文的逐字 quote，没有就填 null。evidence 应覆盖事项主体及其时间字段的连续原文，不能只截介绍句却从截取范围之外取日期。一条消息分对象、分场次或列多个事项时，时间字段及 evidence 只引用本事项的分句或段落，省略其他场次的日期和时刻。需要引用共同活动名或补足主语时，另用 display_title_sources 引用。
         同一长公告的名称和截止分开写时，evidence 优先摘包含办理动作与截止的连续原文，title 从这段里取一个原有的动作或办理对象短语。用 display_title_sources 另外引用同一条通知的名称原文，生成包含名称和动作的 display_title。不要因为名称和时刻不在同一段就遗漏有明确依据的截止。
-        日期和时刻已由当前 source 给出时，逐字填写 date_quote、time_quote 或 end_time_quote，schedule_source 和 schedule_evidence 都留 null。只有确实借用另一条获准关联的原文补足时间时，才在 schedule_source 填它的编号并填写 schedule_evidence；schedule_source 绝不能等于当前 source。
+        日期和时刻已由当前 source 给出时，逐字填写 date_quote、time_quote 或 end_time_quote，schedule_source 和 schedule_evidence 都留 null。发送时间只用于解释“今天”“周几”等相对日期，不能直接当作活动时间或截止。确实借用另一条获准关联的原文补足时间时，用 schedule_source 与 schedule_evidence 引用它。缺少依据时，由你决定要继续查找还是保留待核实。
         每个时间引用只摘该字段自身的原文，不带别的时间字段或“前”“截止”“开始”等用途字样。例如“周五14:00前提交”的 date_quote 为“周五”、time_quote 为“14:00”，用途填 date_role=deadline，evidence 则保留完整要求。报名截止和审核后的到场时间分别对应不同安排，即使同行也只引用本事项所需的连续分句。
         相对日期按该消息的北京时间发送日期解释（材料已标星期）；“周五”取发信日起最近的周五；没有年份的月日先按发信年份算；若这样算出的日期比发信日早半年以上（年底发出、讲的是次年年初），按下一年填写。原文确实无法判断属于哪一年时标待确认。
         date_role 区分截止（deadline）与开始（start），与日期是否已知分开判断：明确截止但未公布日期时 date_role=deadline、date=null；活动日期不是报名截止。只写开始时间时，保留 time 及其原文，end_time 和 end_time_quote 填 null。截止时刻填 time 并标 deadline，不能当作开始或区间结束。原文有明确起止才填写两端。
@@ -76,7 +76,8 @@ internal static class AcademicExtractionPrompt
         标题由你拟定。让人单看标题就知道关于什么、要做什么。日期、地点已另列时通常省略，区分不同活动或场次时可保留。省去通知套话和“日程待核对”之类的占位词。原文只是短答时，title 可用原话作匹配线索，display_title 应结合问句写完整。取消、停课和改期要写明实际发生的变化。
         display_title_sources 每项为 {"source":"本轮编号","quote":"连续逐字原话"}，必须包含当前通知；用了绑定上下文的主语时一并列出。简短答复肯定前文同一事项的举行问句时，引用答复和问句中同时包含事项和时间范围的原话，保留原有的模糊时间范围，date/time 没有具体依据时留空。
         summary 用自己的话补充标题没有交代的对象、做法、条件和例外。若日期、时刻、地点有多个选项、条件、冲突或只有模糊范围，用摘要完整说明并保留影响行动的不确定性。结构字段无法表达复杂安排时，用摘要保留；需要人工判断时标 needs_review 并说明具体疑点。没有可补充的为 null。
-        evidence 是支持该事项的连续逐字原文；course、audience、location、details 填写时须逐字出现在 evidence 中；原文写明适用人群时，audience 取这段原话。group_course 只取自 group_name 中表示专属课程或平台的连续原文，群名看不出专属课程时为 null。
+        evidence 从当前 source 的 text 原样复制一段能支撑该事项的连续文字，保留其中的断行和标点，勿拼接不同消息或补字。摘要、改写和对前文的理解写在 title/display_title/summary。如果当前消息是简短回应，evidence 只引回应本身，关联问句或通知另用 display_title_sources、schedule_source 引用。输出前确认每个 quote 能在其标注来源里定位。course、audience、location、details 填写时须逐字出现在 evidence 中。group_course 取自 group_name 中专属课程或平台的连续原文，无法确定时为 null。
+        如果通知是图片，先看实际可用的原图和识别文字。引用识别文字里确实可定位的内容。如果关键信息只能从原图看出，在 summary 说明来自图片，evidence 摘出图上实际看见的文字，needs_review 标明哪些字段需对照原图。图片未读到或字迹不清时，用已读材料和补查判断，图片占位文字本身不能证明事项。
 
         7. 何时标待确认
         needs_review 只用于已经符合建项条件的事项。仅当安排是否成立或执行方式确实未定、来源冲突，或已知事项的具体主体/适用条件仍有歧义，且解决可能改变用户是否参加、何时行动或怎样办理时，才填 true 并说明具体疑点。明确转达、有条件的通知、礼貌措辞或单个缺失字段，本身都不是待确认理由；按依据填写，其余留空。只有孤立疑问、猜测或无从辨认主题的短句时，回到上下文找证据。

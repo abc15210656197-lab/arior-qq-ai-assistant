@@ -38,4 +38,34 @@ public sealed class AcademicDrawerProposalReviewTests
         AcademicDrawer.ProposalRow Proposal(string id, bool isSession, DateOnly? date, TimeOnly? time) =>
             new(id, AcademicItemKind.Event, new(isSession, id, date, time, null, null, evidence, "核对时刻"), false);
     }
+
+    [Fact]
+    public void RepeatedPosterExcerptIsShownOnceForTheSessionsItSupports()
+    {
+        var day = new DateOnly(2026, 11, 25);
+        var source = new AcademicSource("message", "group", "通知群", DateTimeOffset.UnixEpoch.AddDays(1));
+        var poster = new AcademicLinkedScheduleMaterial("https://example.org/poster.png", "活动海报", true);
+        var sharedProof = new AcademicScheduleEvidence(source, "有上午与下午两场。") { LinkedMaterial = poster };
+        var separateProof = sharedProof with { Quote = "晚间另有加场。" };
+        var deadlineProof = sharedProof with { Quote = "报名于本周一截止。" };
+        var item = new AcademicItem("registration", new("工作坊报名", AcademicItemKind.Task, "详情见活动海报。",
+            ScheduleEvidence: deadlineProof)
+        {
+            Registration = new("工作坊") { Sessions = [
+                Session("上午场", new(10, 0), sharedProof), Session("下午场", new(14, 0), sharedProof),
+                Session("晚场", new(18, 0), separateProof)] }
+        }, AcademicItemStatus.Active, [source]);
+        var row = new AcademicDrawer.AcademicDrawerRow(item, null);
+
+        Assert.Collection(row.LinkedScheduleEvidence,
+            proof => Assert.Equal(("报名截止依据", deadlineProof.Quote), (proof.Heading, proof.Quote)),
+            proof => Assert.Equal(("上午场、下午场 · 时间依据", sharedProof.Quote), (proof.Heading, proof.Quote)),
+            proof => Assert.Equal(("晚场 · 时间依据", separateProof.Quote), (proof.Heading, proof.Quote)));
+        Assert.Contains("10:00", row.RegistrationSessionLabel);
+        Assert.Contains("14:00", row.RegistrationSessionLabel);
+        Assert.Contains("18:00", row.RegistrationSessionLabel);
+
+        AcademicRegistrationSession Session(string title, TimeOnly time, AcademicScheduleEvidence evidence) =>
+            new(day, time, null, null, null, evidence) { Title = title };
+    }
 }
