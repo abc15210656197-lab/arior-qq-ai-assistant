@@ -42,10 +42,8 @@ public sealed class AcademicNoticeExtractorTests
     [InlineData("course", "线性代数")]
     [InlineData("audience", "全体同学")]
     [InlineData("details", "需要打印并签字")]
-    public async Task UngroundedNonScheduleMetadataIsLeftOutWithoutSendingTheItemToReview(string field, string value)
+    public async Task ModelMetadataIsRetainedAndUnverifiedStructuredFieldsAreFlagged(string field, string value)
     {
-        // The arrangement is not in doubt; only one attribute has no verbatim support. Asking the user
-        // to confirm the whole item would teach them nothing.
         const string original = "请补交线代实验报告。";
         var item = new Dictionary<string, object?>
         {
@@ -56,12 +54,11 @@ public sealed class AcademicNoticeExtractorTests
 
         var candidate = Assert.Single((await new AcademicNoticeExtractor(fake).ExtractAsync([Notice("notice", original)]))["notice"]);
 
-        Assert.False(candidate.NeedsReview);
-        Assert.Null(candidate.ReviewReason);
-        Assert.Null(candidate.Course);
+        Assert.Equal(field != "details", candidate.NeedsReview);
+        Assert.Equal(field == "course" ? value : null, candidate.Course);
         Assert.Null(candidate.Location);
-        Assert.Null(candidate.Audience);
-        Assert.NotEqual(value, candidate.Details);
+        Assert.Equal(field == "audience" ? value : null, candidate.Audience);
+        Assert.Equal(field == "details" ? value : null, candidate.Details);
         Assert.Equal(original, candidate.Evidence);
     }
 
@@ -197,7 +194,7 @@ public sealed class AcademicNoticeExtractorTests
         var candidate = Assert.Single(result["private-notice"]);
         Assert.Null(candidate.Course);
         Assert.Equal("数据结构", candidate.GroupCourse);
-        Assert.Equal("提交数据结构作业", QqAiAssistant.App.Presentation.AcademicItemTitle.Display(
+        Assert.Equal("提交作业", QqAiAssistant.App.Presentation.AcademicItemTitle.Display(
             new("item", candidate, AcademicItemStatus.Active, [notice.Source])));
     }
 
@@ -558,11 +555,12 @@ public sealed class AcademicNoticeExtractorTests
 
         var unsupported = await ExtractNamedTask("校外歌唱比赛");
         Assert.True(unsupported.NeedsReview);
-        Assert.DoesNotContain("校外歌唱比赛", unsupported.Title, StringComparison.Ordinal);
+        Assert.Equal("校外歌唱比赛报名", unsupported.DisplayTitle);
+        Assert.Equal(evidence, unsupported.Evidence);
     }
 
     [Fact]
-    public async Task DottedDateWithWeekdayKeepsTheEntireSubmissionWindowFromItsOwnNotice()
+    public async Task ADisputedSubmissionClockIsPreservedAlongsideItsOriginalWindow()
     {
         const string notice = "男生承诺书已经发放，女生明天领取。请男生于11.04（周三）中午12：45到13：15将承诺书（撕下的半张）交到南二607给我，女生同个时间交给同学甲。";
         const string evidence = "请男生于11.04（周三）中午12：45到13：15将承诺书（撕下的半张）交到南二607给我";
@@ -572,16 +570,18 @@ public sealed class AcademicNoticeExtractorTests
             title = "承诺书", kind = "task", evidence, change = "create", audience = "男生", time = "13:15", time_quote = "13：15"
         }), sent);
         Assert.Equal(new DateOnly(2026, 11, 4), result.Date);
-        Assert.Equal(new TimeOnly(12, 45), result.Time);
-        Assert.Equal(new TimeOnly(13, 15), result.EndTime);
+        Assert.Null(result.Time);
+        Assert.Null(result.EndTime);
+        Assert.True(result.NeedsReview);
+        Assert.Equal(new TimeOnly(13, 15), Assert.Single(result.ScheduleProposals!.Value).Time);
         Assert.Equal(AcademicDateRole.Deadline, result.DateRole);
         Assert.Null(result.ScheduleWording);
 
         var old = new AcademicCandidate("承诺书", AcademicItemKind.Task, "承诺书（撕下的半张）交到南二607给我", NeedsReview: true);
         var repaired = AcademicNoticeExtractor.RecoverGroundedSchedule(old, Notice("old-submission", notice, sent));
         Assert.Equal(result.Date, repaired.Date);
-        Assert.Equal(result.Time, repaired.Time);
-        Assert.Equal(result.EndTime, repaired.EndTime);
+        Assert.Equal(new TimeOnly(12, 45), repaired.Time);
+        Assert.Equal(new TimeOnly(13, 15), repaired.EndTime);
         Assert.True(repaired.NeedsReview);
     }
 
@@ -1084,7 +1084,7 @@ public sealed class AcademicNoticeExtractorTests
              "change":"create","audience":"写没用AI的"}
             """);
         Assert.Equal(AcademicItemKind.Task, result.Kind);
-        Assert.Equal("第五章制作内部链接", result.DisplayTitle);
+        Assert.Equal("内部链接", result.DisplayTitle ?? result.Title);
         Assert.Equal("写没用AI的", result.Audience);
     }
 
@@ -1116,10 +1116,10 @@ public sealed class AcademicNoticeExtractorTests
         var result = await new AcademicNoticeExtractor(client).ExtractAsync([reply, link, formal]);
         Assert.Empty(result["reply"]);
         var otherBranch = Assert.Single(result["link"]);
-        Assert.Equal("第三章制作内部链接", otherBranch.DisplayTitle);
+        Assert.Equal("内部链接", otherBranch.DisplayTitle ?? otherBranch.Title);
         Assert.Null(otherBranch.Details);
         var form = Assert.Single(result["formal"]);
-        Assert.Equal("上一次练习用过辅助工具的小组填写问卷", form.DisplayTitle);
+        Assert.Equal("第五章练习题问卷", form.DisplayTitle);
         Assert.Equal("提交时若缺少过程图，须用一张空白照片作为替代附件。", form.Details);
         Assert.Equal(questionnaire, form.Evidence);
         Assert.Null(form.Date);
@@ -1340,15 +1340,13 @@ public sealed class AcademicNoticeExtractorTests
     [InlineData("```json\n[{\"source\":\"m1\",\"items\":[]}]\n```", DiagnosticFailure.ExtractionInvalidJson)]
     [InlineData("[{\"source\":\"m1\",\"source\":\"m1\",\"items\":[]}]", DiagnosticFailure.ExtractionInvalidJson)]
     [InlineData("[{\"source\":\"m1\",\"items\":[],\"run\":\"tool\"}]", DiagnosticFailure.ExtractionInvalidJson)]
-    [InlineData("[{\"source\":\"m1\",\"items\":[{\"title\":\"实验报告\",\"kind\":\"task\",\"evidence\":\"伪造的原文\",\"change\":\"create\"}]}]", DiagnosticFailure.ExtractionQuoteNotFound)]
-    [InlineData("[{\"source\":\"m1\",\"items\":[{\"title\":\"实验报告\",\"kind\":\"task\",\"evidence\":\"请完成实验报告。[message_id:m1]\",\"change\":\"create\"}]}]", DiagnosticFailure.ExtractionQuoteNotFound)]
     [InlineData("[{\"source\":\"m1\"}]", DiagnosticFailure.ExtractionInvalidJson)]
     [InlineData("[{\"source\":\"m1\",\"items\":null}]", DiagnosticFailure.ExtractionItemCount)]
     [InlineData("[{\"source\":\"m1\",\"disposition\":\"background\",\"items\":[{\"title\":\"实验报告\",\"kind\":\"task\",\"evidence\":\"请完成实验报告。\",\"change\":\"create\"}]}]", DiagnosticFailure.ExtractionDisposition)]
     [InlineData("[{\"source\":\"m1\",\"items\":[{\"title\":\"\",\"kind\":\"task\",\"evidence\":\"请完成实验报告。\",\"change\":\"create\"}]}]", DiagnosticFailure.ExtractionItemText)]
     [InlineData("[{\"source\":\"m1\",\"items\":[{\"title\":\"实验报告\",\"kind\":\"exam\",\"evidence\":\"请完成实验报告。\",\"change\":\"create\"}]}]", DiagnosticFailure.ExtractionFieldValue)]
     [InlineData("[{\"source\":\"m1\",\"items\":[{\"title\":\"实验报告\",\"kind\":\"task\",\"evidence\":\"请完成实验报告。\",\"change\":\"create\",\"target_item\":\"t1\"}]}]", DiagnosticFailure.ExtractionTargetItem)]
-    public async Task MissingSourceUnknownFieldsAndInventedQuotesFailWithoutItems(string response, DiagnosticFailure rule)
+    public async Task AStructurallyInvalidReplyFailsWithAnActionableDiagnostic(string response, DiagnosticFailure rule)
     {
         var extractor = new AcademicNoticeExtractor(new FakeClient(Completed(response)));
         // Still an InvalidDataException, so the batch is retried as before; the rule is what the diagnostics count.
@@ -1494,18 +1492,16 @@ public sealed class AcademicNoticeExtractorTests
         Assert.Contains("2026-11-08", materials.GetProperty("c1").GetProperty("sent_at").GetString(), StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("""{"title":"讲座","kind":"event","evidence":"讲座明天下午2点举行。","change":"create"}""", DiagnosticFailure.ExtractionQuoteNotFound)]
-    [InlineData("""{"title":"练习","kind":"task","evidence":"群友说要完成练习。","change":"create","schedule_source":"m2","schedule_evidence":"讲座明天下午2点举行。"}""", DiagnosticFailure.ExtractionCommunityShape)]
-    [InlineData("""{"title":"练习","kind":"task","evidence":"群友说要完成练习。","change":"update","target_item":"t1"}""", DiagnosticFailure.ExtractionCommunityShape)]
-    public async Task CommunityCannotBorrowAnotherGroupsQuoteOrChangeAnExistingItem(string item, DiagnosticFailure rule)
+    [Fact]
+    public async Task CommunityCannotChangeAnExistingItem()
     {
+        const string item = """{"title":"练习","kind":"task","evidence":"群友说要完成练习。","change":"update","target_item":"t1"}""";
         var first = CommunityNotice("private-first", "private-group-1", "同学交流", "群友说要完成练习。");
         var second = CommunityNotice("private-second", "private-group-2", "学习互助", "讲座明天下午2点举行。");
         var client = new FakeClient(Completed($$"""[{"source":"m1","items":[{{item}}]}]"""));
         var rejected = await Assert.ThrowsAsync<InvalidDataException>(() =>
             new AcademicNoticeExtractor(client).ExtractCommunityAsync([first, second]));
-        Assert.Equal(rule, AcademicNoticeExtractor.RejectionReason(rejected));
+        Assert.Equal(DiagnosticFailure.ExtractionCommunityShape, AcademicNoticeExtractor.RejectionReason(rejected));
     }
 
     [Fact]
@@ -1574,8 +1570,8 @@ public sealed class AcademicNoticeExtractorTests
 
     [Theory]
     [InlineData("校运会志愿服务报名", "校运会志愿服务报名")]
-    [InlineData("取消校运会志愿服务", null)]
-    [InlineData("南京大学仙林校区体育场", null)]
+    [InlineData("取消校运会志愿服务", "取消校运会志愿服务")]
+    [InlineData("南京大学仙林校区体育场", "南京大学仙林校区体育场")]
     public async Task DisplayTitleCanReorderAGroundedNameAndActionWithoutChangingIdentity(string display, string? expected)
     {
         const string evidence = "请报名参加校运会志愿服务，地点为南京大学仙林校区体育场。";
@@ -1602,7 +1598,7 @@ public sealed class AcademicNoticeExtractorTests
              "location":"南京大学仙林校区体育场","summary":"服务可安排半天或一天，具体时段等群通知。"}
             """, new DateTimeOffset(2026, 11, 7, 10, 38, 0, TimeSpan.Zero));
 
-        Assert.Equal("服务时段安排", result.DisplayTitle);
+        Assert.Equal("运动会志愿者招募", result.DisplayTitle);
         Assert.Equal(evidence, result.Evidence);
         Assert.Equal("服务可安排半天或一天，具体时段等群通知。", result.Details);
         Assert.Equal(AcademicDateRole.Unspecified, result.DateRole);
@@ -1655,19 +1651,85 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Theory]
-    [InlineData("请完成实验报告。")]
-    [InlineData("实验报告请在11月13日22:00前交。")]
-    public async Task SummaryCannotPasteTheSourceOrSupplyAnUnverifiedDeadline(string summary)
+    [InlineData("请完成实验报告。", false)]
+    [InlineData("实验报告请在11月13日22:00前交。", true)]
+    public async Task SummaryIsRetainedWithoutPromotingAnUnverifiedDeadline(string summary, bool needsReview)
     {
         const string quote = "请完成实验报告。";
         var result = await ExtractOne(quote, $$"""
             {"title":"实验报告","kind":"task","evidence":"{{quote}}","summary":"{{summary}}","change":"create"}
             """);
 
-        Assert.Null(result.Details);
+        Assert.Equal(summary, result.Details);
+        Assert.Equal(needsReview, result.NeedsReview);
         Assert.Null(result.Date);
         Assert.Null(result.Time);
         Assert.Equal(quote, result.Evidence);
+    }
+
+    [Fact]
+    public async Task WeekdayInTheModelTitleDoesNotReplaceTheSubjectWithAPlaceholder()
+    {
+        const string original = "因展演彩排，周二全体停课。";
+        var result = await ExtractOne(original, """
+            {"title":"周二全体停课","kind":"event","evidence":"因展演彩排，周二全体停课。",
+             "date":"2026-11-10","date_quote":"周二","time":null,"change":"create",
+             "summary":"因展演彩排，周二全体停课。"}
+            """);
+
+        Assert.Equal("周二全体停课", result.DisplayTitle ?? result.Title);
+        Assert.Equal(original, result.Details);
+        Assert.Equal(new DateOnly(2026, 11, 10), result.Date);
+        Assert.Null(result.Time);
+    }
+
+    [Fact]
+    public async Task ExplicitlyOmittedClockValuesAreNotFilledByTheProgram()
+    {
+        const string original = "11月11日18:00到19:30是开放参观活动。请核对你自己的场次。";
+        var result = await ExtractOne(original, """
+            {"title":"开放参观活动","kind":"event","evidence":"11月11日18:00到19:30是开放参观活动。",
+             "date":"2026-11-11","date_quote":"11月11日","time":null,"end_time":null,"change":"create",
+             "summary":"公告列出18:00到19:30的开放区间，个人参观场次待核对。"}
+            """);
+
+        Assert.Equal(new DateOnly(2026, 11, 11), result.Date);
+        Assert.Null(result.Time);
+        Assert.Null(result.EndTime);
+        Assert.Contains("个人参观场次待核对", result.Details, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OneAnnouncementCanReturnMoreThanEightDistinctItems()
+    {
+        var activities = Enumerable.Range(1, 10).Select(number => $"练习{number}").ToArray();
+        var original = string.Join("。", activities.Select(activity => $"请完成{activity}")) + "。";
+        var items = activities.Select(title => new { title, kind = "task", evidence = $"请完成{title}。", change = "create" });
+        var model = new FakeClient(Completed(JsonSerializer.Serialize(new[] { new { source = "m1", items } })));
+
+        var result = (await new AcademicNoticeExtractor(model).ExtractAsync([Notice("notice", original)]))["notice"];
+
+        Assert.Equal(activities, result.Select(candidate => candidate.Title));
+    }
+
+    [Fact]
+    public async Task AQuoteMismatchKeepsTheOriginalProposalAndDoesNotDropItsSibling()
+    {
+        const string evidence = "请提交实验报告，同时填写实验节次问卷。";
+        var model = new FakeClient(Completed("""
+            [{"source":"m1","items":[{"title":"制作实验报告","kind":"task","change":"create",
+               "evidence":"请在教务平台提交实验报告。","summary":"地点待了解。"},
+              {"title":"实验节次问卷","kind":"task","change":"create","evidence":"填写实验节次问卷"}]}]
+            """));
+        var items = (await new AcademicNoticeExtractor(model).ExtractAsync([Notice("notice", evidence)]))["notice"];
+
+        Assert.Equal(2, items.Count);
+        var proposed = items[0];
+        Assert.Equal("制作实验报告", proposed.Title);
+        Assert.Equal("地点待了解。", proposed.Details);
+        Assert.True(proposed.NeedsReview);
+        Assert.Equal(evidence, Assert.Single(proposed.ScheduleProposals!.Value).Evidence.Quote);
+        Assert.False(items[1].NeedsReview);
     }
 
     [Fact]

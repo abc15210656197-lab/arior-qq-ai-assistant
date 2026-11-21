@@ -142,15 +142,23 @@ public sealed class AcademicReplyContextTests
     [InlineData("信物成绩预计下月公布，具体日期未定。", false)]
     [InlineData("信物成绩预计下周三公布。", false)]
     [InlineData("信物成绩预计明天公布。", false)]
-    public async Task SummaryRetainsOnlyAnOriginalBroadPeriodWithoutInventingADay(string summary, bool expected)
+    public async Task SummaryIsPreservedWhileUnverifiedDateLanguageIsFlagged(string summary, bool supported)
     {
         const string text = "信物成绩下周出。";
         var response = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
         { title = "信物成绩", kind = "event", evidence = text, change = "create", summary } } } });
         var notice = new AcademicNotice(new("answer", "123", "课程群", Sent), text);
         var result = Assert.Single((await new AcademicNoticeExtractor(new Client(response)).ExtractAsync([notice]))["answer"]);
-        Assert.Equal(expected ? summary : null, result.Details);
+        Assert.Equal(summary, result.Details);
+        if (!supported)
+        {
+            Assert.True(result.NeedsReview);
+            Assert.Contains("摘要", result.ReviewReason);
+        }
+        else Assert.DoesNotContain("摘要", result.ReviewReason ?? string.Empty);
         Assert.Null(result.Date);
+        Assert.Null(result.Time);
+        Assert.Null(result.ScheduleEvidence);
     }
 
     [Fact]

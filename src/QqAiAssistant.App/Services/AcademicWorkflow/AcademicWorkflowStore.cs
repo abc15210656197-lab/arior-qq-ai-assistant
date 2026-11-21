@@ -21,7 +21,7 @@ public sealed partial class AcademicWorkflowStore
     private const int MaximumSourcesPerItem = 20;
     private const int MaximumRevisionsPerItem = 20;
     private const int MaximumAuthorizedGroups = 256;
-    private const int MaximumResultsPerMessage = 128;
+    internal const int MaximumResultsPerMessage = 128;
     private const int MaximumAttempts = 4;
     private static readonly IReadOnlyDictionary<string, DateTimeOffset> NoHandledJobs = new Dictionary<string, DateTimeOffset>();
     private static readonly JsonSerializerOptions JsonOptions = new()

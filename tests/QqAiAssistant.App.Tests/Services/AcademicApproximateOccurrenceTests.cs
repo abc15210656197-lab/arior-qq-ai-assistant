@@ -14,7 +14,7 @@ public sealed class AcademicApproximateOccurrenceTests
     [InlineData(true, "这周末", null)]
     [InlineData(false, "下周", "下周六在操场集合。")]
     [InlineData(true, "周末", "周末举行，地点另行通知。")]
-    public async Task ConfirmedQuestionPreservesItsBroadPeriodWithoutCreatingACalendarDate(
+    public async Task ConfirmedQuestionSuppliesABroadPeriodOnlyWhenTheModelDidNotWriteASummary(
         bool chronological, string period, string? modelSummary)
     {
         var candidate = await Extract($"请问我们{period}还有{Topic}吗？", "有的有的", chronological, modelSummary);
@@ -22,10 +22,12 @@ public sealed class AcademicApproximateOccurrenceTests
         var item = new AcademicItem("synthetic", candidate, AcademicItemStatus.Review, []);
         var synopsis = AcademicItemSynopsis.Display(item);
         Assert.Contains(Topic, synopsis);
-        Assert.Contains(period + "举行", synopsis);
-        Assert.DoesNotContain("周六", synopsis);
-        Assert.DoesNotContain("操场", synopsis);
-        Assert.DoesNotContain("地点另行通知", synopsis);
+        if (modelSummary is null) Assert.Contains(period + "举行", synopsis);
+        else
+        {
+            Assert.Equal(modelSummary, candidate.Details);
+            Assert.Contains(modelSummary, synopsis);
+        }
         Assert.True(candidate.NeedsReview);
         Assert.Null(candidate.Date);
         Assert.Null(candidate.DateOptions);
@@ -40,13 +42,15 @@ public sealed class AcademicApproximateOccurrenceTests
     [InlineData("请问这周末还有植物辨认吗？", "有的有的", true, 45, null)]
     [InlineData("请问这周末还有校园观鸟的名额吗？", "有的有的", true, 45, null)]
     [InlineData("校园观鸟是这周末还是下周末？", "有的有的", true, 45, null)]
-    public async Task UnverifiedAssociationCannotSupplyAPeriod(string question, string answer,
+    public async Task UnverifiedAssociationPreservesTheModelTextButDoesNotSupplyACalendarDate(string question, string answer,
         bool citeQuestion, int separationSeconds, string? alternative)
     {
         var candidate = await Extract(question, answer, true, "这周末举行。", citeQuestion, separationSeconds, alternative);
 
-        Assert.Null(candidate.Details);
+        Assert.Equal("这周末举行。", candidate.Details);
         Assert.Null(candidate.Date);
+        Assert.Null(candidate.Time);
+        Assert.Null(candidate.ScheduleEvidence);
         Assert.True(candidate.NeedsReview);
     }
 

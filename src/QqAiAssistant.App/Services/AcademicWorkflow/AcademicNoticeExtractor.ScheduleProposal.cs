@@ -15,16 +15,17 @@ public sealed partial class AcademicNoticeExtractor
         var time = ParseModelTime(item.Time, item.Kind == "task");
         var endTime = ParseModelTime(item.EndTime, false);
         var location = IsText(item.Location, 200) ? item.Location : null;
-        if (date is null && time is null && endTime is null && location is null) return null;
 
         // The model's quote was not in its anchor. Only text from that actual message can be shown as evidence.
         var quote = notice.Text[..Math.Min(notice.Text.Length, 1200)].Trim();
         if (!IsText(quote, 1200, multiline: true)) return null;
         const string reason = "模型所引文字与这条通知不符，请对照实际原文确认。";
-        var proposal = new AcademicScheduleProposal(false, item.Title, date, time, endTime, location,
+        var title = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : item.Title;
+        var proposal = new AcademicScheduleProposal(false, title, date, time, endTime, location,
             new(notice.Source, quote), reason) { DateRole = ProposalDateRole(item.DateRole) };
-        return new AcademicCandidate(EvidenceTitle(quote), item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
-            quote) { ScheduleProposals = [proposal] }.RequireReview(reason);
+        return new AcademicCandidate(item.Title, item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
+            quote, Details: IsText(item.Summary, 240, multiline: true) ? item.Summary.Trim() : null,
+            DisplayTitle: title == item.Title ? null : title) { ScheduleProposals = [proposal] }.RequireReview(reason);
     }
 
     private static AcademicCandidate AttachModelScheduleProposals(ReplyItem item, AcademicCandidate candidate,
@@ -48,7 +49,8 @@ public sealed partial class AcademicNoticeExtractor
             time == TimeOnly.MinValue;
         if (!titleGrounded) mismatches.Add("名称");
         if (!sameMidnight && date is not null && date != candidate.Date) mismatches.Add("日期");
-        if (!sameMidnight && time is not null && time != candidate.Time) mismatches.Add("开始时间");
+        if (!sameMidnight && time is not null && time != candidate.Time)
+            mismatches.Add(role == AcademicDateRole.Deadline ? "截止时间" : "开始时间");
         if (endTime is not null && endTime != candidate.EndTime) mismatches.Add("结束时间");
         if (location is not null && location != candidate.Location) mismatches.Add("地点");
         if (role is not null && candidate.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
@@ -62,7 +64,8 @@ public sealed partial class AcademicNoticeExtractor
                 ? new AcademicScheduleEvidence(linked.Source, item.ScheduleEvidence!) { LinkedMaterial = linked.LinkedMaterial }
                 : new AcademicScheduleEvidence(notice.Source, item.Evidence!);
             var reason = reviewRule ?? $"请对照原文确认{string.Join("、", mismatches)}。";
-            proposals.Add(new(false, item.Title!, date, time, endTime, location, evidence, reason) { DateRole = role });
+            var title = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : item.Title;
+            proposals.Add(new(false, title, date, time, endTime, location, evidence, reason) { DateRole = role });
             candidate = candidate.RequireReview(reason);
         }
 

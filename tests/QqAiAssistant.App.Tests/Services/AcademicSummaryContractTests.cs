@@ -32,7 +32,7 @@ public sealed class AcademicSummaryContractTests
     [InlineData("m4", "另一条通知的主题是悦读平台第五章练习。")]
     [InlineData("m3", "编造的第五章主题")]
     [InlineData("m404", "授权来源之外")]
-    public async Task DisplaySummaryCannotBorrowAnotherNoticesContextOrInventItsQuote(string source, string quote)
+    public async Task DisplaySummaryIsPreservedForReviewWhenItsCitationDoesNotMatchThisNotice(string source, string quote)
     {
         const string original = "请填写问卷。";
         var response = JsonSerializer.Serialize(new object[]
@@ -46,27 +46,38 @@ public sealed class AcademicSummaryContractTests
         var two = Notice("two", "另一条通知。") with { Context = [Notice("other-context", "另一条通知的主题是悦读平台第五章练习。") ] };
         var item = Assert.Single((await new AcademicNoticeExtractor(new Client(response)).ExtractAsync([one, two]))["one"]);
         Assert.Equal("问卷", item.Title);
-        Assert.NotEqual("悦读平台第五章练习问卷", item.DisplayTitle);
+        Assert.Equal("悦读平台第五章练习问卷", item.DisplayTitle);
+        Assert.True(item.NeedsReview);
+        Assert.Contains("标题引用", item.ReviewReason);
+        Assert.Null(item.SubjectEvidence);
         Assert.Equal(original, item.Evidence);
     }
 
     [Fact]
-    public async Task HistoricalContextAloneCannotRenameAnUnrelatedCurrentItem()
+    public async Task HistoricalContextAloneCannotVerifyTheNewDisplayTitleOfAnUnrelatedItem()
     {
         const string response = """[{"source":"m1","items":[{"title":"问卷","display_title":"悦读平台第五章练习问卷","kind":"task","evidence":"请填写问卷。","change":"create","display_title_sources":[{"source":"m2","quote":"悦读平台第五章练习"}]}]}]""";
         var notice = Notice("notice", "请填写问卷。") with { Context = [Notice("context", "悦读平台第五章练习")] };
         var item = Assert.Single((await new AcademicNoticeExtractor(new Client(response)).ExtractAsync([notice]))["notice"]);
-        Assert.NotEqual("悦读平台第五章练习问卷", item.DisplayTitle);
+        Assert.Equal("问卷", item.Title);
+        Assert.Equal("悦读平台第五章练习问卷", item.DisplayTitle);
+        Assert.True(item.NeedsReview);
+        Assert.Contains("标题引用", item.ReviewReason);
+        Assert.Null(item.SubjectEvidence);
     }
 
     [Fact]
-    public async Task CommunityDisplaySummaryCannotBorrowEvenAnotherAuthorizedGroupsSource()
+    public async Task CommunityDisplaySummaryKeepsItsTextButCannotCiteAnotherAuthorizedGroup()
     {
         const string response = """[{"source":"m1","items":[{"title":"问卷","display_title":"悦读平台第五章练习问卷","kind":"task","evidence":"听说需要填写问卷。","change":"create","display_title_sources":[{"source":"m1","quote":"填写问卷"},{"source":"m2","quote":"悦读平台第五章练习"}]}]}]""";
         var notice = Notice("notice", "听说需要填写问卷。") with { Source = Notice("notice", "").Source with { IsCommunity = true } };
         var other = Notice("other", "悦读平台第五章练习") with { Source = Notice("other", "").Source with { GroupId = "other-group", IsCommunity = true } };
         var item = Assert.Single((await new AcademicNoticeExtractor(new Client(response)).ExtractCommunityAsync([notice, other]))["notice"]);
-        Assert.NotEqual("悦读平台第五章练习问卷", item.DisplayTitle);
+        Assert.Equal("问卷", item.Title);
+        Assert.Equal("悦读平台第五章练习问卷", item.DisplayTitle);
+        Assert.True(item.NeedsReview);
+        Assert.Contains("标题引用", item.ReviewReason);
+        Assert.Null(item.SubjectEvidence);
         Assert.NotEqual(AcademicCandidate.CommunityReviewReason, item.ReviewReason);
     }
 
