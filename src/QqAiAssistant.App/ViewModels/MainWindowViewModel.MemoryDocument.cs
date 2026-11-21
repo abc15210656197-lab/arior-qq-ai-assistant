@@ -74,6 +74,7 @@ public sealed partial class MainWindowViewModel
         ConfigureLearningSettings();
         SubscribeLearningChanges(workflow);
         OnPropertyChanged(nameof(ClearAcademicFeedbackCommand));
+        NotifyAcademicChatCommands();
         PropertyChanged += OnMemorySettingsVisibilityChanged;
     }
 

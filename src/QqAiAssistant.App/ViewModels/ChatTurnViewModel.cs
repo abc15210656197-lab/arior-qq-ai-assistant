@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services.LocalAi;
@@ -15,6 +16,10 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal ChatHistoryMediaScope? MediaScope { get; init; }
     internal ChatHistoryMediaReceipt? MediaReceipt { get; init; }
     internal AiPublicWebSource[]? PublicWebSources { get; init; }
+    public ObservableCollection<AcademicChatProposalViewModel>? AcademicProposals { get; init; }
+    public bool HasAcademicProposals => AcademicProposals is { Count: > 0 };
+    public ObservableCollection<AcademicChatReferenceChip>? ReferencedAcademicItems { get; init; }
+    public bool HasReferencedAcademicItems => ReferencedAcademicItems is { Count: > 0 };
     public ChatHistoryTurnStatus HistoryStatus { get; init; } = ChatHistoryTurnStatus.Completed;
     public DateTimeOffset? CompletedAtUtc { get; init; }
     public TimeSpan Elapsed { get; init; }

@@ -21,7 +21,7 @@ public sealed partial class MainWindowViewModel
     public ReadOnlyObservableCollection<AttachedDocumentViewModel> AttachedDocuments { get; private set; } = null!;
     public RelayCommand CancelAttachmentImportCommand { get; private set; } = null!;
     public bool HasAttachments => _attachedDocuments.Count != 0;
-    public bool HasAttachmentStrip => HasAttachments || IsAttachmentBusy || !string.IsNullOrWhiteSpace(AttachmentStatus);
+    public bool HasAttachmentStrip => HasAttachments || HasMentionedAcademicItems || IsAttachmentBusy || !string.IsNullOrWhiteSpace(AttachmentStatus);
     public bool CanAddLocalAttachments => !_disposed && !_aiBusy && !IsAttachmentBusy && !IsFileLibraryBusy && !IsStorageManagementBusy && !IsSharedStorageBusy &&
         _attachmentWorkspace is not null && _attachedDocuments.Count < MaximumAttachedDocuments;
     public bool IsAttachmentBusy

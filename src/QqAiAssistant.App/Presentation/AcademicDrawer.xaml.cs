@@ -112,6 +112,29 @@ internal partial class AcademicDrawer : UserControl
         _clock.Start();
     }
 
+    internal void FocusItem(string itemId)
+    {
+        if (_detached || string.IsNullOrWhiteSpace(itemId)) return;
+        var item = _snapshot.Workflow?.Items.FirstOrDefault(candidate => candidate.Id == itemId);
+        if (item is null)
+        {
+            QueueSnapshotRefresh();
+            return;
+        }
+        var page = InboxFolder(_snapshot, item) switch
+        {
+            AcademicItemDisposition.Held => DrawerPage.Held,
+            AcademicItemDisposition.Read => DrawerPage.Read,
+            AcademicItemDisposition.Unrelated => DrawerPage.Unrelated,
+            _ => DrawerPage.Agenda
+        };
+        if (IsDrawerDialogOpen) HideDialog();
+        _showWeek = false;
+        SelectPage(page, expandItemId: item.Id);
+        if (_rows.OfType<AcademicDrawerRow>().FirstOrDefault(candidate => candidate.Item.Id == item.Id) is { } row)
+            ItemList.ScrollIntoView(row);
+    }
+
     internal void Detach()
     {
         _detached = true;

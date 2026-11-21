@@ -304,6 +304,26 @@ public partial class MainWindow
         }).ToArray();
     }
 
+    private void FocusAcademicItemFromChat(string itemId)
+    {
+        if (_closed || _academicDrawer is null || string.IsNullOrWhiteSpace(itemId)) return;
+        if (DataContext is MainWindowViewModel vm && !vm.IsAiMode) vm.ShowAiCommand.Execute(null);
+        // On non-empty chats AcademicDrawerLayer's style collapses it; temporarily elevate local visibility
+        // while the drawer is opened from a chat reference chip, and restore style control on close.
+        if (!AcademicDrawerLayer.IsVisible) AcademicDrawerLayer.Visibility = Visibility.Visible;
+        if (!_academicDrawerOpen && AcademicDrawerHost.Visibility != Visibility.Visible)
+        {
+            CloseComposerMenus();
+            _academicDrawerOpen = true;
+            AcademicDrawerHost.Visibility = Visibility.Visible;
+            AcademicDrawerHost.IsHitTestVisible = true;
+            AcademicSchedulePeek.Visibility = Visibility.Hidden;
+            _academicDrawer.ShowPreparedSnapshot();
+            SetAcademicSidebarOpen(true, animate: false);
+        }
+        _ = Dispatcher.InvokeAsync(() => _academicDrawer?.FocusItem(itemId), DispatcherPriority.Loaded);
+    }
+
     private void AcademicSchedulePeek_OnClick(object sender, RoutedEventArgs args)
     {
         if (_academicDrawer is null || _academicPeekMoving || _academicDrawerOpen ||
@@ -344,6 +364,7 @@ public partial class MainWindow
         void Finish()
         {
             AcademicDrawerHost.Visibility = Visibility.Hidden;
+            AcademicDrawerLayer.ClearValue(VisibilityProperty);
             QueueAcademicSchedulePeekRefresh();
             QueueAcademicDrawerWarmup();
             if (restoreFocus && AcademicSchedulePeek.IsVisible) AcademicSchedulePeek.Focus();

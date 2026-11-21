@@ -1159,6 +1159,41 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         throw new InvalidOperationException("仅支持重新整理 QQ 群批次（立即读取或定时整理）。");
     }, completionNotice: () => "已安排重新整理该批次消息。");
 
+    internal IReadOnlyList<AcademicItem> ReadMentionableItems()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _store is not { } store) return [];
+            var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+            var workflow = store.Snapshot(includeTimetableItems: false, availableGroupIds: availableGroups);
+            return workflow.Items
+                .Where(item => !item.RemovedFromUnrelated && item.Timetable is null &&
+                    item.Status is not (AcademicItemStatus.Cancelled or AcademicItemStatus.Preview))
+                .OrderBy(item => item.GetDisposition() switch
+                {
+                    AcademicItemDisposition.Pending => 0,
+                    AcademicItemDisposition.Held => 1,
+                    AcademicItemDisposition.Read => 2,
+                    _ => 3
+                })
+                .ThenBy(item => item.Value.Date ?? DateOnly.MaxValue)
+                .ThenBy(item => item.Value.DisplayTitle ?? item.Value.Title, StringComparer.CurrentCulture)
+                .ToArray();
+        }
+    }
+
+    internal async Task<AcademicItem> ApplyChatImportProposalAsync(AcademicChatImportProposal proposal,
+        AcademicItemDisposition targetDisposition, string? modelId = null,
+        string? rawModelOutput = null, string? contextSummary = null)
+    {
+        AcademicItem? saved = null;
+        await ChangeAsync(store =>
+        {
+            saved = store.ApplyChatImportProposal(proposal, targetDisposition, DateTimeOffset.UtcNow, modelId, rawModelOutput, contextSummary);
+        }).ConfigureAwait(false);
+        return saved!;
+    }
+
     private void SetNotice(string? notice, bool refresh = false)
     {
         lock (_gate)

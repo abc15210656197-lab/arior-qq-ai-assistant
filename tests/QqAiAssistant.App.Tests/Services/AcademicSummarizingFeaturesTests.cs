@@ -195,6 +195,102 @@ public sealed class AcademicSummarizingFeaturesTests
     }
 
     [Fact]
+    public void ChatImportParsesCreateAndUpdateProposalsAndAppliesWithRevisionHistoryAndLedger()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["group-1"], BaseTime.AddHours(-1));
+
+        // 1. Parse and commit a newly created Notice & Task from WeChat pasted text.
+        var createJson = """
+            ```json
+            {
+              "reply": "识别到 1 条作业待办和 1 条调课纯通知。",
+              "proposals": [
+                {
+                  "action": "create",
+                  "target_item_id": null,
+                  "kind": "task",
+                  "title": "提交大物实验报告",
+                  "course": "大学物理实验",
+                  "date": "2026-11-28",
+                  "time": "24:00",
+                  "end_time": null,
+                  "location": "教学立方",
+                  "details": "PDF 格式上传",
+                  "evidence": "微信群通知：本周六24:00前在教学立方提交大物实验报告PDF",
+                  "change_summary": null
+                },
+                {
+                  "action": "create",
+                  "target_item_id": null,
+                  "kind": "notice",
+                  "title": "大物课件已更新",
+                  "course": "大学物理",
+                  "date": null,
+                  "time": null,
+                  "end_time": null,
+                  "location": null,
+                  "details": "第7章PPT已发微信群",
+                  "evidence": "第7章PPT已发微信群",
+                  "change_summary": null
+                }
+              ]
+            }
+            ```
+            """;
+        var parsedCreate = AcademicChatImportService.ParseModelReply(createJson, "微信群通知", []);
+        Assert.Equal(2, parsedCreate.Proposals.Count);
+
+        var createdTask = store.ApplyChatImportProposal(parsedCreate.Proposals[0], AcademicItemDisposition.Held, BaseTime, "gpt-6.1-terra");
+        var createdNotice = store.ApplyChatImportProposal(parsedCreate.Proposals[1], AcademicItemDisposition.Pending, BaseTime.AddSeconds(1), "gpt-6.1-terra");
+        Assert.Equal(AcademicItemDisposition.Held, createdTask.GetDisposition());
+        Assert.NotNull(createdTask.GetCalendarItem());
+        Assert.Equal(AcademicItemDisposition.Pending, createdNotice.GetDisposition());
+        Assert.Equal(AcademicItemKind.Notice, createdNotice.Value.Kind);
+
+        // 2. Mention existing item with @ and parse an update proposal.
+        var mentionBlock = AcademicChatImportService.BuildMentionContextBlock([createdTask]);
+        Assert.Contains(createdTask.Id, mentionBlock);
+        Assert.Contains("提交大物实验报告", mentionBlock);
+
+        var updateJson = $$"""
+            {
+              "reply": "已识别到截止时间顺延。",
+              "proposals": [{
+                "action": "update",
+                "target_item_id": "{{createdTask.Id}}",
+                "kind": "task",
+                "title": "提交大物实验报告",
+                "course": "大学物理实验",
+                "date": "2026-11-30",
+                "time": "18:00",
+                "end_time": null,
+                "location": "教学立方",
+                "details": "老师口头同意顺延到周一傍晚",
+                "evidence": "老师刚口头说实验报告改到11月30日18:00交",
+                "change_summary": "日期：2026-11-28 24:00 → 2026-11-30 18:00"
+              }]
+            }
+            """;
+        var parsedUpdate = AcademicChatImportService.ParseModelReply(updateJson, "老师口头通知", [createdTask]);
+        var updateProposal = Assert.Single(parsedUpdate.Proposals);
+        Assert.Equal(AcademicChatProposalAction.Update, updateProposal.Action);
+        Assert.Equal(createdTask.Id, updateProposal.TargetItemId);
+
+        var updated = store.ApplyChatImportProposal(updateProposal, AcademicItemDisposition.Pending, BaseTime.AddMinutes(5), "gpt-6.1-terra");
+        Assert.Equal(new DateOnly(2026, 11, 30), updated.Value.Date);
+        Assert.Equal(new TimeOnly(18, 0), updated.Value.Time);
+        Assert.NotNull(updated.PreviousValues);
+        Assert.Single(updated.PreviousValues!);
+        Assert.Equal(new DateOnly(2026, 11, 28), updated.PreviousValues![0].Value.Date);
+
+        var ledger = fixture.Open().ReadProcessingLedger();
+        Assert.Equal(3, ledger.Count);
+        Assert.All(ledger, run => Assert.Equal(AcademicProcessingRunMode.ChatImport, run.Mode));
+    }
+
+    [Fact]
     public async Task NoticeDeadlineRedlineAndManualRejectClarificationSuppressionHold()
     {
         // 1. Notice with deadline violates Summarizing structural fence: date_role forced unspecified, 24:00 stripped, flagged for review.
@@ -336,6 +432,66 @@ public sealed class AcademicSummarizingFeaturesTests
         var truncated = AcademicProcessingLedgerBuilder.TruncateRawOutput(longRaw);
         Assert.NotNull(truncated);
         Assert.Contains("原文共 4500 字，此处截断", truncated);
+    }
+
+    [Fact]
+    public async Task ChatImportIncludesRecentConversationContextAndRecordsRawOutputAndContextInLedger()
+    {
+        var capturingClient = new CapturingStubAiClient("""
+            {
+              "reply": "已根据前文整理出修改建议。",
+              "proposals": [{
+                "action": "create",
+                "target_item_id": null,
+                "kind": "notice",
+                "title": "线代课件已更新",
+                "course": "线性代数",
+                "date": null,
+                "time": null,
+                "end_time": null,
+                "location": null,
+                "details": "链接 https://example.edu/slides",
+                "evidence": "课件传在 https://example.edu/slides 了",
+                "change_summary": null
+              }]
+            }
+            """);
+        var recentTurns = new[]
+        {
+            new AcademicChatContextTurn("user", "刚才老师在群里发的那个线代课件在哪？", BaseTime.AddMinutes(-2)),
+            new AcademicChatContextTurn("assistant", "目前还没看到课件链接。", BaseTime.AddMinutes(-1))
+        };
+        var parsed = await AcademicChatImportService.ParseAsync(
+            capturingClient, "gpt-6.1-terra", "medium",
+            "课件传在 https://example.edu/slides 了",
+            [], [], [], null, CancellationToken.None, recentTurns);
+
+        Assert.NotNull(capturingClient.LastRequest);
+        Assert.Contains("提交前的最近对话上下文", capturingClient.LastRequest!.Question);
+        Assert.Contains("刚才老师在群里发的那个线代课件在哪", capturingClient.LastRequest.Question);
+        Assert.NotNull(parsed.RawModelOutput);
+        Assert.NotNull(parsed.ContextSummary);
+
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["20001"], BaseTime.AddHours(-1));
+        store.ApplyChatImportProposal(Assert.Single(parsed.Proposals), AcademicItemDisposition.Pending,
+            BaseTime, "gpt-6.1-terra", parsed.RawModelOutput, parsed.ContextSummary);
+        var ledgerRun = Assert.Single(fixture.Open().ReadProcessingLedger());
+        Assert.Contains("example.edu/slides", ledgerRun.RawModelOutput);
+        Assert.Contains("线代课件", ledgerRun.ContextSummary);
+    }
+
+    private sealed class CapturingStubAiClient(string answer) : ILocalAiClient
+    {
+        public AiRequest? LastRequest { get; private set; }
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new("gpt-6.1-terra")]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            LastRequest = request;
+            return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop"));
+        }
     }
 
     private sealed class StubAiClient(string answer) : ILocalAiClient

@@ -245,7 +245,9 @@ public sealed partial class MainWindowViewModel
 
     private void AddChatTurn(string question, string modelLabel, Guid? generation, CancellationToken cancellationToken,
         IReadOnlyList<AiEvidence>? sources = null, ChatHistoryMediaScope? mediaScope = null, ChatHistoryMediaReceipt? mediaReceipt = null,
-        bool includeInModelContext = true, AiPublicWebSource[]? publicWebSources = null)
+        bool includeInModelContext = true, AiPublicWebSource[]? publicWebSources = null,
+        ObservableCollection<AcademicChatProposalViewModel>? academicProposals = null,
+        ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
@@ -263,6 +265,8 @@ public sealed partial class MainWindowViewModel
             MediaScope = mediaScope,
             MediaReceipt = mediaReceipt,
             PublicWebSources = publicWebSources,
+            AcademicProposals = academicProposals,
+            ReferencedAcademicItems = referencedAcademicItems,
             CompletedAtUtc = now,
             Elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero,
             TokenUsage = _answerTokenUsage,

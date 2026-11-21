@@ -52,6 +52,7 @@ public sealed partial class MainWindowViewModel
         (PublicWebEnabled ? HasAvailableAiModel
             : (!HasAttachments || (_attachmentWorkspace is not null && _fullReadAiService is not null)) &&
               ((!HasAttachments && (IsCapabilityQuestion(question) || IsMediaReceiptQuestion(question))) ||
+                  (HasMentionedAcademicItems && HasAvailableAiModel) ||
                   (_chatScopeManager?.GetCurrent() is not null && HasAvailableAiModel)));
     private bool HasAvailableAiModel => !string.IsNullOrWhiteSpace(SelectedAiModel) && AiModels.Contains(SelectedAiModel);
     public string AiQuestion
@@ -83,6 +84,7 @@ public sealed partial class MainWindowViewModel
         Func<CancellationToken, Task>? ensureRuntime, Func<CancellationToken, Task<bool>>? loginSubscription,
         FullReadAiService? fullReadAiService)
     {
+        InitializeAcademicChat();
         InitializeAttachments();
         _localAiClient = client;
         _localAiEvidence = evidence;
@@ -124,6 +126,7 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(CanAuthorize));
         AuthorizeCommand.NotifyCanExecuteChanged();
         _saveAiBudgetPreferenceCommand?.NotifyCanExecuteChanged();
+        NotifyAcademicChatCommands();
         RefreshChatProperties();
     }
 
@@ -227,6 +230,8 @@ public sealed partial class MainWindowViewModel
         if (!CanAskAi) return;
         var model = SelectedAiModel ?? string.Empty;
         var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
+        var mentionedItems = ResolveMentionedItemsSnapshot();
+        var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems);
         var selectedPdfs = capturedAttachments.Where(item => item.Format == "pdf").ToArray();
         // Images and files are read only from the selected conversations that give them to the model (sidebar icon).
         var mediaGroupIds = SelectedMediaGroupIds;
@@ -251,6 +256,7 @@ public sealed partial class MainWindowViewModel
         var useDirectCodex = isDirectCodexModel && (!usesMedia || _directCodexClient is CodexCliAiClient);
         // Consume the accepted draft before creating its token: the public setter invalidates old requests.
         AiQuestion = string.Empty;
+        ClearMentionedAcademicItems();
         _failedAiDraft = string.Empty;
         OnPropertyChanged(nameof(HasRecoverableAiDraft));
         var client = useDirectCodex ? _directCodexClient! : _localAiClient;
@@ -284,10 +290,11 @@ public sealed partial class MainWindowViewModel
         try
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
-            if (!localOnly && capturedScope is null) throw new NoActiveScopeException();
+            var mentionedOnly = !localOnly && capturedScope is null && mentionedItems.Count > 0;
+            if (!localOnly && !mentionedOnly && capturedScope is null) throw new NoActiveScopeException();
             token.ThrowIfCancellationRequested();
-            if (!localOnly) _chatScopeManager!.GetActive(capturedScope!.Generation);
-            if (!await BeginPendingChatTurnAsync(question, capturedScope?.Scope))
+            if (!localOnly && !mentionedOnly) _chatScopeManager!.GetActive(capturedScope!.Generation);
+            if (!await BeginPendingChatTurnAsync(question, capturedScope?.Scope, includeInModelContext: !mentionedOnly))
             {
                 PreserveAiDraft(question);
                 return;
@@ -303,10 +310,19 @@ public sealed partial class MainWindowViewModel
                 AnswerMediaReceipt(question, token);
                 return;
             }
+            if (mentionedOnly)
+            {
+                await AskMentionedItemsOnlyAsync(question, mentionedItems, capturedAttachments, token);
+                return;
+            }
             var generation = capturedScope!.Generation;
             // Read once, before routing: a direct answer is final and must follow the profile and confirmed context.
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
             var dynamicContextMemory = await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
+            if (mentionContext.Length > 0)
+                dynamicContextMemory = string.IsNullOrWhiteSpace(dynamicContextMemory)
+                    ? mentionContext
+                    : mentionContext + "\n\n" + dynamicContextMemory;
             _chatScopeManager!.GetActive(generation);
             if (autoRoute)
             {

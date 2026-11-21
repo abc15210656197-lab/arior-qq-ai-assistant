@@ -1,8 +1,10 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
@@ -27,6 +29,8 @@ public partial class MainWindow : Window
         GroupMemoryManagement.AiEditRequested += OpenMemoryAiEditor;
         ConfigureShellChrome();
         ConfigureComposerPopupMotion();
+        QuestionInput.TextChanged += QuestionInput_OnTextChanged;
+        DataObject.AddPastingHandler(QuestionInput, QuestionInput_OnPasting);
         WheelScrollBehavior.SetIsEnabled(this, true);
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += OnStatusTick;
@@ -55,14 +59,134 @@ public partial class MainWindow : Window
         ConfigureWorkspaceTransitions();
     }
 
+    private int _mentionTriggerStart = -1;
+
     private void QuestionInput_OnPreviewKeyDown(object sender, KeyEventArgs eventArgs)
     {
+        if (DataContext is MainWindowViewModel vm && vm.IsAcademicMentionPopupOpen)
+        {
+            if (eventArgs.Key == Key.Down)
+            {
+                eventArgs.Handled = true;
+                if (vm.AcademicMentionSuggestions.Count > 0)
+                    vm.SelectedAcademicMentionIndex = (vm.SelectedAcademicMentionIndex + 1) % vm.AcademicMentionSuggestions.Count;
+                return;
+            }
+            if (eventArgs.Key == Key.Up)
+            {
+                eventArgs.Handled = true;
+                if (vm.AcademicMentionSuggestions.Count > 0)
+                    vm.SelectedAcademicMentionIndex = (vm.SelectedAcademicMentionIndex - 1 + vm.AcademicMentionSuggestions.Count) % vm.AcademicMentionSuggestions.Count;
+                return;
+            }
+            if (eventArgs.Key == Key.Escape)
+            {
+                eventArgs.Handled = true;
+                _mentionTriggerStart = -1;
+                vm.CloseAcademicMentionPopup();
+                return;
+            }
+            if (eventArgs.Key is Key.Enter or Key.Tab && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                eventArgs.Handled = true;
+                if (vm.SelectedAcademicMentionIndex >= 0 && vm.SelectedAcademicMentionIndex < vm.AcademicMentionSuggestions.Count)
+                    AcceptAcademicMention(vm, vm.AcademicMentionSuggestions[vm.SelectedAcademicMentionIndex]);
+                return;
+            }
+        }
         // IME composition uses ImeProcessed rather than Enter; Shift+Enter stays a newline.
         if (eventArgs.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
         eventArgs.Handled = true;
         if (sender is TextBox input) input.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
         if (DataContext is MainWindowViewModel viewModel && viewModel.AskAiCommand.CanExecute(null))
             viewModel.AskAiCommand.Execute(null);
+    }
+
+    private void QuestionInput_OnTextChanged(object sender, TextChangedEventArgs eventArgs)
+    {
+        if (DataContext is not MainWindowViewModel vm || sender is not TextBox input) return;
+        var caret = input.CaretIndex;
+        var text = input.Text ?? string.Empty;
+        if (caret <= 0 || caret > text.Length)
+        {
+            _mentionTriggerStart = -1;
+            vm.CloseAcademicMentionPopup();
+            return;
+        }
+        var atIndex = text.LastIndexOf('@', caret - 1);
+        if (atIndex >= 0)
+        {
+            var token = text[(atIndex + 1)..caret];
+            if (!token.Any(char.IsWhiteSpace) && token.Length <= 40)
+            {
+                _mentionTriggerStart = atIndex;
+                vm.UpdateAcademicMentionFilter(token);
+                return;
+            }
+        }
+        _mentionTriggerStart = -1;
+        vm.CloseAcademicMentionPopup();
+    }
+
+    private void AcademicMentionItem_OnClick(object sender, RoutedEventArgs eventArgs)
+    {
+        if (DataContext is MainWindowViewModel vm && sender is FrameworkElement { DataContext: AcademicMentionOption option })
+            AcceptAcademicMention(vm, option);
+    }
+
+    private void OpenAcademicMention_OnClick(object sender, RoutedEventArgs eventArgs)
+    {
+        CloseComposerMenus();
+        if (DataContext is not MainWindowViewModel vm) return;
+        QuestionInput.Focus();
+        var caret = QuestionInput.CaretIndex;
+        var text = QuestionInput.Text ?? string.Empty;
+        var insert = "@";
+        QuestionInput.Text = text.Insert(caret, insert);
+        QuestionInput.CaretIndex = caret + insert.Length;
+        _mentionTriggerStart = caret;
+        vm.UpdateAcademicMentionFilter(string.Empty);
+    }
+
+    private void AcceptAcademicMention(MainWindowViewModel vm, AcademicMentionOption option)
+    {
+        var text = QuestionInput.Text ?? string.Empty;
+        var caret = QuestionInput.CaretIndex;
+        var start = _mentionTriggerStart;
+        _mentionTriggerStart = -1;
+        if (start >= 0 && start <= caret && caret <= text.Length)
+        {
+            var replacement = $"@{option.Title} ";
+            QuestionInput.Text = text[..start] + replacement + text[caret..];
+            QuestionInput.CaretIndex = start + replacement.Length;
+        }
+        vm.AddAcademicMention(option);
+        QuestionInput.Focus();
+    }
+
+    private async void QuestionInput_OnPasting(object sender, DataObjectPastingEventArgs eventArgs)
+    {
+        if (DataContext is not MainWindowViewModel viewModel || !viewModel.CanAddLocalAttachments) return;
+        if (!Clipboard.ContainsImage()) return;
+        var image = Clipboard.GetImage();
+        if (image is null) return;
+        eventArgs.CancelCommand();
+        string? tempPath = null;
+        try
+        {
+            tempPath = MainWindowViewModel.CreateClipboardImageTempPath();
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                encoder.Save(stream);
+            await viewModel.AddLocalAttachmentsAsync([tempPath]);
+        }
+        catch { /* Leave clipboard untouched if encoding fails. */ }
+        finally
+        {
+            if (tempPath is not null)
+                try { File.Delete(tempPath); } catch { }
+        }
     }
 
     private async void AddAttachment_OnClick(object sender, RoutedEventArgs eventArgs)
@@ -227,6 +351,7 @@ public partial class MainWindow : Window
             _chatViewModel.IsInboxForeground = false;
             _chatViewModel.PropertyChanged -= OnChatViewModelPropertyChanged;
             _chatViewModel.NewChatStarting -= OnNewChatStarting;
+            _chatViewModel.FocusAcademicItemRequested -= FocusAcademicItemFromChat;
         }
         _chatViewModel = viewModel;
         RefreshWorkspaceNoticeCountdown();
@@ -236,6 +361,7 @@ public partial class MainWindow : Window
         if (viewModel is null || _closed) return;
         viewModel.PropertyChanged += OnChatViewModelPropertyChanged;
         viewModel.NewChatStarting += OnNewChatStarting;
+        viewModel.FocusAcademicItemRequested += FocusAcademicItemFromChat;
     }
 
     private void OnChatViewModelPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)

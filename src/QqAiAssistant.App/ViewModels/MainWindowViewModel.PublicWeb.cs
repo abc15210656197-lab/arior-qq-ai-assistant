@@ -21,7 +21,11 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    public string AiQuestionHint => PublicWebEnabled ? "提问或粘贴公开网页链接…" : "问问这段聊天…";
+    public string AiQuestionHint => PublicWebEnabled
+        ? "提问或粘贴公开网页链接…"
+        : HasMentionedAcademicItems
+            ? "针对 @ 提及的事项提问，或点「整理为事项」更新日程…"
+            : "问问这段聊天…";
 
     private async Task AskPublicWebAsync(string question, string model, ILocalAiClient client,
         Func<CancellationToken, Task>? ensureRuntime)

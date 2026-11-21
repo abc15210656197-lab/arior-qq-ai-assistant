@@ -1,0 +1,518 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.ViewModels;
+
+public sealed class AcademicMentionOption(
+    string id,
+    string title,
+    string kindLabel,
+    string scheduleLabel,
+    string folderLabel,
+    string searchText) : ObservableObject
+{
+    private bool _isHighlighted;
+
+    public string Id { get; } = id;
+    public string Title { get; } = title;
+    public string KindLabel { get; } = kindLabel;
+    public string ScheduleLabel { get; } = scheduleLabel;
+    public string FolderLabel { get; } = folderLabel;
+    public string SearchText { get; } = searchText;
+    public bool IsHighlighted
+    {
+        get => _isHighlighted;
+        set => SetProperty(ref _isHighlighted, value);
+    }
+}
+
+public sealed record AcademicMentionChip(
+    string Id,
+    string Title,
+    string ToolTip,
+    RelayCommand RemoveCommand);
+
+public sealed record AcademicChatReferenceChip(
+    string ItemId,
+    string Title,
+    RelayCommand FocusCommand);
+
+public sealed class AcademicChatProposalViewModel : ObservableObject
+{
+    private readonly Func<AcademicChatImportProposal, AcademicItemDisposition, Task<AcademicItem>> _commit;
+    private readonly Action<AcademicItem>? _onCommitted;
+    private bool _busy;
+    private string _statusText = string.Empty;
+    private bool _resolved;
+
+    internal AcademicChatProposalViewModel(
+        AcademicChatImportProposal proposal,
+        Func<AcademicChatImportProposal, AcademicItemDisposition, Task<AcademicItem>> commit,
+        Action<AcademicItem>? onCommitted = null)
+    {
+        Proposal = proposal;
+        _commit = commit;
+        _onCommitted = onCommitted;
+        ActionBadge = proposal.Action == AcademicChatProposalAction.Update
+            ? "修改已有事项"
+            : proposal.Kind switch
+            {
+                AcademicItemKind.Event => "新建日程",
+                AcademicItemKind.Notice => "新建通知",
+                _ => "新建待办"
+            };
+        Title = proposal.Title;
+        TargetLabel = string.IsNullOrWhiteSpace(proposal.TargetItemTitle) ? string.Empty : $"原事项：{proposal.TargetItemTitle}";
+        var meta = new List<string>();
+        if (!string.IsNullOrWhiteSpace(proposal.Course)) meta.Add(proposal.Course);
+        if (proposal.Date is { } d)
+        {
+            var timePart = proposal.Time is { } t
+                ? proposal.EndTime is { } et
+                    ? $" {AcademicClockTime.Format(t)}–{AcademicClockTime.Format(et)}"
+                    : $" {AcademicClockTime.Format(t)}"
+                : "";
+            meta.Add($"{d:yyyy-MM-dd}{timePart}");
+        }
+        if (!string.IsNullOrWhiteSpace(proposal.Location)) meta.Add(proposal.Location);
+        MetaLine = string.Join(" · ", meta);
+        Details = proposal.Details ?? string.Empty;
+        ChangeSummary = proposal.ChangeSummary ?? string.Empty;
+
+        SaveToPendingCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Pending, "✓ 已存入待确认"),
+            () => !_busy && !_resolved && IsCreate);
+        SaveToHeldCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Held, "✓ 已直接挂起"),
+            () => !_busy && !_resolved && IsCreate);
+        ApplyUpdateCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Pending, "✓ 已更新原事项"),
+            () => !_busy && !_resolved && IsUpdate);
+        DismissCommand = new RelayCommand(() =>
+        {
+            if (_busy || _resolved) return;
+            _resolved = true;
+            StatusText = "已放弃";
+            NotifyState();
+        }, () => !_busy && !_resolved);
+    }
+
+    internal AcademicChatImportProposal Proposal { get; }
+    public string ActionBadge { get; }
+    public string Title { get; }
+    public string TargetLabel { get; }
+    public bool HasTarget => TargetLabel.Length > 0;
+    public string MetaLine { get; }
+    public bool HasMeta => MetaLine.Length > 0;
+    public string Details { get; }
+    public bool HasDetails => Details.Length > 0;
+    public string ChangeSummary { get; }
+    public bool HasChangeSummary => ChangeSummary.Length > 0;
+    public bool IsCreate => Proposal.Action == AcademicChatProposalAction.Create;
+    public bool IsUpdate => Proposal.Action == AcademicChatProposalAction.Update;
+    public bool IsPending => !_resolved;
+    public bool IsResolved => _resolved;
+    public string StatusText { get => _statusText; private set => SetProperty(ref _statusText, value); }
+    public AsyncRelayCommand SaveToPendingCommand { get; }
+    public AsyncRelayCommand SaveToHeldCommand { get; }
+    public AsyncRelayCommand ApplyUpdateCommand { get; }
+    public RelayCommand DismissCommand { get; }
+
+    private async Task CommitAsync(AcademicItemDisposition target, string doneText)
+    {
+        if (_busy || _resolved) return;
+        _busy = true;
+        StatusText = "正在保存…";
+        NotifyState();
+        try
+        {
+            var saved = await _commit(Proposal, target);
+            _resolved = true;
+            StatusText = doneText;
+            _onCommitted?.Invoke(saved);
+        }
+        catch (Exception error)
+        {
+            StatusText = "保存失败：" + error.Message;
+        }
+        finally
+        {
+            _busy = false;
+            NotifyState();
+        }
+    }
+
+    private void NotifyState()
+    {
+        OnPropertyChanged(nameof(IsPending));
+        OnPropertyChanged(nameof(IsResolved));
+        SaveToPendingCommand.NotifyCanExecuteChanged();
+        SaveToHeldCommand.NotifyCanExecuteChanged();
+        ApplyUpdateCommand.NotifyCanExecuteChanged();
+        DismissCommand.NotifyCanExecuteChanged();
+    }
+}
+
+public sealed partial class MainWindowViewModel
+{
+    private readonly ObservableCollection<AcademicMentionChip> _mentionedAcademicItems = [];
+    private readonly ObservableCollection<AcademicMentionOption> _academicMentionSuggestions = [];
+    private bool _isAcademicMentionPopupOpen;
+    private int _selectedAcademicMentionIndex;
+
+    public event Action<string>? FocusAcademicItemRequested;
+
+    public ReadOnlyObservableCollection<AcademicMentionChip> MentionedAcademicItems { get; private set; } = null!;
+    public ReadOnlyObservableCollection<AcademicMentionOption> AcademicMentionSuggestions { get; private set; } = null!;
+    public bool HasMentionedAcademicItems => _mentionedAcademicItems.Count > 0;
+    public bool IsAcademicMentionPopupOpen
+    {
+        get => _isAcademicMentionPopupOpen;
+        set => SetProperty(ref _isAcademicMentionPopupOpen, value);
+    }
+    public int SelectedAcademicMentionIndex
+    {
+        get => _selectedAcademicMentionIndex;
+        set
+        {
+            if (!SetProperty(ref _selectedAcademicMentionIndex, value)) return;
+            UpdateMentionHighlights();
+        }
+    }
+    public AsyncRelayCommand ImportToAcademicCommand { get; private set; } = null!;
+
+    public bool CanImportToAcademic => IsAiAvailable && !_disposed && !_historyDraining && !_aiBusy &&
+        !IsAttachmentBusy && !IsFileLibraryBusy && !IsStorageManagementBusy && !IsSharedStorageBusy &&
+        HasAvailableAiModel && _academicFeedback is not null &&
+        (!string.IsNullOrWhiteSpace(AiQuestion) || HasAttachments);
+
+    private void UpdateMentionHighlights()
+    {
+        for (var i = 0; i < _academicMentionSuggestions.Count; i++)
+            _academicMentionSuggestions[i].IsHighlighted = i == _selectedAcademicMentionIndex;
+    }
+
+    private void InitializeAcademicChat()
+    {
+        MentionedAcademicItems = new(_mentionedAcademicItems);
+        AcademicMentionSuggestions = new(_academicMentionSuggestions);
+        ImportToAcademicCommand = new AsyncRelayCommand(ImportToAcademicAsync, () => CanImportToAcademic);
+    }
+
+    private void NotifyAcademicChatCommands()
+    {
+        OnPropertyChanged(nameof(CanImportToAcademic));
+        ImportToAcademicCommand?.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(HasMentionedAcademicItems));
+        OnPropertyChanged(nameof(HasAttachmentStrip));
+        OnPropertyChanged(nameof(AiQuestionHint));
+    }
+
+    public void UpdateAcademicMentionFilter(string? query)
+    {
+        if (_disposed || _academicFeedback is not { } workflow)
+        {
+            CloseAcademicMentionPopup();
+            return;
+        }
+        var items = workflow.ReadMentionableItems();
+        var pinned = _mentionedAcademicItems.Select(chip => chip.Id).ToHashSet(StringComparer.Ordinal);
+        var needle = (query ?? string.Empty).Trim();
+        var options = items
+            .Where(item => !pinned.Contains(item.Id))
+            .Select(ToMentionOption)
+            .Where(option => needle.Length == 0 ||
+                option.SearchText.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            .Take(12)
+            .ToArray();
+
+        _academicMentionSuggestions.Clear();
+        foreach (var option in options) _academicMentionSuggestions.Add(option);
+        _selectedAcademicMentionIndex = options.Length > 0 ? 0 : -1;
+        OnPropertyChanged(nameof(SelectedAcademicMentionIndex));
+        UpdateMentionHighlights();
+        IsAcademicMentionPopupOpen = options.Length > 0;
+    }
+
+    public void CloseAcademicMentionPopup()
+    {
+        IsAcademicMentionPopupOpen = false;
+        SelectedAcademicMentionIndex = -1;
+    }
+
+    public void AddAcademicMention(AcademicMentionOption option)
+    {
+        ArgumentNullException.ThrowIfNull(option);
+        if (_mentionedAcademicItems.Any(chip => chip.Id == option.Id)) return;
+        if (_mentionedAcademicItems.Count >= 8) return;
+        var id = option.Id;
+        var tip = $"{option.KindLabel} · {option.FolderLabel}" + (option.ScheduleLabel.Length > 0 ? $" · {option.ScheduleLabel}" : "");
+        _mentionedAcademicItems.Add(new AcademicMentionChip(id, option.Title, tip,
+            new RelayCommand(() => RemoveAcademicMention(id))));
+        CloseAcademicMentionPopup();
+        NotifyAcademicChatCommands();
+        RefreshLocalAiAvailability();
+    }
+
+    public void RemoveAcademicMention(string itemId)
+    {
+        var existing = _mentionedAcademicItems.FirstOrDefault(chip => chip.Id == itemId);
+        if (existing is null) return;
+        _mentionedAcademicItems.Remove(existing);
+        NotifyAcademicChatCommands();
+        RefreshLocalAiAvailability();
+    }
+
+    public void ClearMentionedAcademicItems()
+    {
+        if (_mentionedAcademicItems.Count == 0) return;
+        _mentionedAcademicItems.Clear();
+        NotifyAcademicChatCommands();
+    }
+
+    private IReadOnlyList<AcademicItem> ResolveMentionedItemsSnapshot()
+    {
+        if (_mentionedAcademicItems.Count == 0 || _academicFeedback is not { } workflow) return [];
+        var ids = _mentionedAcademicItems.Select(chip => chip.Id).ToHashSet(StringComparer.Ordinal);
+        return workflow.ReadMentionableItems().Where(item => ids.Contains(item.Id)).ToArray();
+    }
+
+    private static AcademicMentionOption ToMentionOption(AcademicItem item)
+    {
+        var v = item.Value;
+        var title = v.DisplayTitle ?? v.Title;
+        var kind = v.Kind switch { AcademicItemKind.Task => "待办", AcademicItemKind.Notice => "通知", _ => "日程" };
+        var folder = item.GetDisposition() switch
+        {
+            AcademicItemDisposition.Held => item.GetCalendarItem() is not null ? "周历" : "挂起",
+            AcademicItemDisposition.Read => "已读",
+            AcademicItemDisposition.Unrelated => "与我无关",
+            _ => "待确认"
+        };
+        var schedule = v.Date is { } d
+            ? d.ToString("MM-dd") + (v.Time is { } t ? " " + AcademicClockTime.Format(t) : "")
+            : v.ScheduleWording ?? "";
+        var search = $"{title} {v.Course} {v.Location} {v.Details} {schedule} {kind} {folder}";
+        return new AcademicMentionOption(item.Id, title, kind, schedule, folder, search);
+    }
+
+    private IReadOnlyList<AcademicChatContextTurn> CaptureRecentAcademicChatContext()
+    {
+        var turns = new List<AcademicChatContextTurn>();
+        foreach (var turn in ChatTurns.TakeLast(6))
+        {
+            if (!string.IsNullOrWhiteSpace(turn.Question))
+                turns.Add(new AcademicChatContextTurn("user", turn.Question, turn.StartedAtUtc));
+            if (!string.IsNullOrWhiteSpace(turn.Answer))
+                turns.Add(new AcademicChatContextTurn("assistant", turn.Answer, turn.CompletedAtUtc));
+        }
+        return turns;
+    }
+
+    private AcademicChatReferenceChip CreateAcademicReferenceChip(string itemId, string title) =>
+        new(itemId, title, new RelayCommand(() => FocusAcademicItemRequested?.Invoke(itemId)));
+
+    private void RestoreMentionedAcademicChips(IReadOnlyList<AcademicMentionChip> previousChips)
+    {
+        if (previousChips.Count == 0 || _mentionedAcademicItems.Count > 0) return;
+        foreach (var chip in previousChips) _mentionedAcademicItems.Add(chip);
+        NotifyAcademicChatCommands();
+        RefreshLocalAiAvailability();
+    }
+
+    private async Task ImportToAcademicAsync()
+    {
+        if (!CanImportToAcademic || _localAiClient is null || _academicFeedback is not { } workflow) return;
+        var rawInput = AiQuestion.Trim();
+        var model = SelectedAiModel ?? string.Empty;
+        var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
+        var capturedMentionChips = _mentionedAcademicItems.ToArray();
+        var mentionedItems = ResolveMentionedItemsSnapshot();
+        var recentTurns = CaptureRecentAcademicChatContext();
+        var displayQuestion = rawInput.Length > 0
+            ? $"[整理为学业事项] {rawInput}"
+            : $"[整理为学业事项] 整理已附加的 {capturedAttachments.Length} 个文件/图片";
+        if (mentionedItems.Count > 0 && rawInput.Length == 0)
+            displayQuestion += "（关联：" + string.Join("、", mentionedItems.Select(i => "@" + (i.Value.DisplayTitle ?? i.Value.Title))) + "）";
+
+        var isDirectCodexModel = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null;
+        var client = isDirectCodexModel ? _directCodexClient! : _localAiClient;
+        var ensureRuntime = isDirectCodexModel ? null : _ensureAiRuntime;
+        var reasoningEffort = CaptureAiReasoningEffort();
+        var effort = AiEffortLabel;
+        var capturedWorkspace = _attachmentWorkspace;
+        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
+            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+
+        AiQuestion = string.Empty;
+        _failedAiDraft = string.Empty;
+        OnPropertyChanged(nameof(HasRecoverableAiDraft));
+        ClearMentionedAcademicItems();
+
+        var token = StartAiOperation(question: true);
+        AiPendingQuestion = displayQuestion;
+        AiAnswer = string.Empty;
+        AiCitations = string.Empty;
+        AiEvidenceNotice = string.Empty;
+        SetAiStage("正在解析为学业事项预览");
+        AiLoadingDetail = "只生成待确认预览卡片，点击确认前不会改动日程。";
+
+        try
+        {
+            if (!await BeginPendingChatTurnAsync(displayQuestion, includeInModelContext: false))
+            {
+                PreserveAiDraft(rawInput);
+                RestoreMentionedAcademicChips(capturedMentionChips);
+                return;
+            }
+            token.ThrowIfCancellationRequested();
+            if (ensureRuntime is not null) await ensureRuntime(token);
+
+            IReadOnlyList<HarnessImageAsset> imageAssets = [];
+            if (attachedImageIds.Count > 0)
+            {
+                SetAiStage("正在读取附加图片");
+                if (_prepareHarnessImages is null)
+                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
+                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+            }
+
+            IReadOnlyList<AiEvidence> attachmentEvidence = [];
+            if (capturedAttachments.Length > 0 && capturedWorkspace is not null)
+            {
+                SetAiStage("正在读取附加文档内容");
+                attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedWorkspace, token);
+            }
+
+            var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+            SetAiStage("正在整理学业事项预览卡片");
+            var parsed = await AcademicChatImportService.ParseAsync(
+                client, model, reasoningEffort, rawInput, attachmentEvidence, imageAssets,
+                mentionedItems, workspaceMemory, token, recentTurns);
+
+            token.ThrowIfCancellationRequested();
+            var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
+                mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
+            var proposalViewModels = new ObservableCollection<AcademicChatProposalViewModel>(
+                parsed.Proposals.Select(p => new AcademicChatProposalViewModel(
+                    p,
+                    (proposal, targetDisposition) => workflow.ApplyChatImportProposalAsync(
+                        proposal, targetDisposition, model, parsed.RawModelOutput, parsed.ContextSummary),
+                    saved =>
+                    {
+                        var title = saved.Value.DisplayTitle ?? saved.Value.Title;
+                        if (!referencedChips.Any(chip => chip.ItemId == saved.Id))
+                            referencedChips.Add(CreateAcademicReferenceChip(saved.Id, title));
+                    })));
+
+            AiAnswer = parsed.Reply;
+            AiEvidenceNotice = proposalViewModels.Count > 0
+                ? $"对话随手录入 · 已生成 {proposalViewModels.Count} 张预览卡片（请核对后点击确认入账）"
+                : "对话随手录入 · 未识别出需入账的学业事项";
+            AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
+            AddChatTurn(displayQuestion, $"{model} · {effort} · 事项录入", null, token,
+                includeInModelContext: false, academicProposals: proposalViewModels,
+                referencedAcademicItems: referencedChips);
+            if (capturedAttachments.Length > 0) ClearSelectedAttachments();
+        }
+        catch (OperationCanceledException)
+        {
+            PreserveAiDraft(rawInput);
+            RestoreMentionedAcademicChips(capturedMentionChips);
+            AiRuntimeStatus = "已取消整理，可恢复输入内容。";
+        }
+        catch (Exception error)
+        {
+            PreserveAiDraft(rawInput);
+            RestoreMentionedAcademicChips(capturedMentionChips);
+            AiRuntimeStatus = error is LocalAiException or CliProxyRuntimeException
+                ? error.Message
+                : "未能完成事项解析，可恢复输入后重试。";
+            AiEvidenceNotice = AiRuntimeStatus;
+            SetWorkspaceNotice(AiRuntimeStatus);
+        }
+        finally
+        {
+            await MarkPendingChatTurnInterruptedAsync();
+            await ChatHistorySaveTask;
+            FinishAiOperation();
+        }
+    }
+
+    private async Task AskMentionedItemsOnlyAsync(string question, IReadOnlyList<AcademicItem> mentionedItems,
+        IReadOnlyList<AttachmentDocumentInfo> capturedAttachments, CancellationToken token)
+    {
+        var model = SelectedAiModel ?? string.Empty;
+        var isDirectCodexModel = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null;
+        var client = isDirectCodexModel ? _directCodexClient! : _localAiClient!;
+        var ensureRuntime = isDirectCodexModel ? null : _ensureAiRuntime;
+        var reasoningEffort = CaptureAiReasoningEffort();
+        var effort = AiEffortLabel;
+        var version = _aiOperationVersion;
+
+        if (ensureRuntime is not null) await ensureRuntime(token);
+        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
+            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<HarnessImageAsset> imageAssets = [];
+        if (attachedImageIds.Count > 0 && _prepareHarnessImages is not null)
+            imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+        IReadOnlyList<AiEvidence> attachmentEvidence = capturedAttachments.Count > 0 && _attachmentWorkspace is not null
+            ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
+            : [];
+
+        var evidence = new List<AiEvidence>
+        {
+            new("mentioned-items", AcademicChatImportService.BuildMentionContextBlock(mentionedItems), "用户 @ 提及的已有学业事项")
+        };
+        var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
+        foreach (var item in attachmentEvidence)
+        {
+            if (seenIds.Add(item.MessageId)) evidence.Add(item);
+        }
+        foreach (var img in imageAssets)
+        {
+            if (seenIds.Add(img.SourceEvidenceId))
+                evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容回答。", "用户附加图片"));
+        }
+
+        var effectiveClient = client is CodexCliAiClient codex && imageAssets.Count > 0
+            ? codex.WithImages(imageAssets)
+            : client;
+        var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+        var request = new AiRequest(model, question, evidence)
+        {
+            ReasoningEffort = reasoningEffort,
+            WorkspaceMemory = workspaceMemory,
+            AcademicImages = imageAssets,
+            MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
+        };
+        SetAiStage("正在结合 @ 提及的事项回答");
+        var progress = new Progress<AiStreamingProgress>(update =>
+        {
+            if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
+            if (update.HasContent) AiStreamingText = update.Text;
+            else if (update.Stage is { Length: > 0 } stage) SetAiStage(stage);
+        });
+        var response = effectiveClient is IStreamingLocalAiClient streaming
+            ? await streaming.CompleteStreamingAsync(request, progress, token)
+            : await effectiveClient.CompleteAsync(request, token);
+        if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
+            throw new LocalAiException("incomplete", "回答未完整返回，可恢复问题后重试。");
+        AiAnswer = response.Answer;
+        AiEvidenceNotice = $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。";
+        AiRuntimeStatus = "回答已完成。";
+        var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
+            mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
+        AddChatTurn(question, $"{model} · {effort} · @事项问答", null, token,
+            includeInModelContext: false, referencedAcademicItems: referencedChips);
+    }
+
+    internal static string CreateClipboardImageTempPath()
+    {
+        var tempDir = Path.Combine(@"D:\QQ-AI-Assistant\Temp");
+        Directory.CreateDirectory(tempDir);
+        return Path.Combine(tempDir, $"clipboard-{Guid.NewGuid():N}.png");
+    }
+}
