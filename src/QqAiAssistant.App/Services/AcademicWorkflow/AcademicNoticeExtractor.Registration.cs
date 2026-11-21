@@ -15,14 +15,15 @@ public sealed partial class AcademicNoticeExtractor
         RegistrationReply? reply;
         try { reply = registration.Deserialize<RegistrationReply>(JsonOptions); }
         catch (JsonException) { return null; }
-        if (reply is null || !IsDisplayTitle(reply.ActivityTitle) || GenericTitle.IsMatch(reply.ActivityTitle)) return null;
-        var activity = reply.ActivityTitle;
-        if (ContainsTopic(notice.Text, activity)) return reply;
-        var titleCitations = ReadDisplayTitleCitations(item, sourceAlias, notice, context);
-        return titleCitations?.Any(citation => context?.GetValueOrDefault(citation.Source) is
+        if (reply is null || !IsText(reply.ActivityTitle, 160, multiline: true)) return null;
+        var activity = UnwrapRegistrationHeading(reply.ActivityTitle);
+        if (!IsText(activity, 160)) return null;
+        var grounded = ContainsTopic(notice.Text, activity) ||
+            ReadDisplayTitleCitations(item, sourceAlias, notice, context)?.Any(citation => context?.GetValueOrDefault(citation.Source) is
             { LinkedMaterial: not null, LinkedMaterialUnread: false } linked && linked.Source.GroupId == notice.Source.GroupId &&
             linked.LinkedMaterialAnchorId == notice.Source.MessageId &&
-            ContainsTopic(citation.Quote, activity)) == true ? reply : null;
+            ContainsTopic(citation.Quote, activity)) == true;
+        return reply with { ActivityTitle = activity, ActivityTitleGrounded = grounded };
     }
 
     private static AcademicRegistration? ReadRegistration(RegistrationReply? reply, AcademicCandidate candidate,
@@ -32,7 +33,7 @@ public sealed partial class AcademicNoticeExtractor
         if (candidate.LearnedRelevance is not null || candidate.DateRole == AcademicDateRole.Start && candidate.Kind == AcademicItemKind.Task ||
             reply?.ActivityTitle is not { } activity) return null;
         var registration = new AcademicRegistration(activity);
-        if (candidate.Kind != AcademicItemKind.Task) return registration;
+        if (candidate.Kind != AcademicItemKind.Task) return reply.ActivityTitleGrounded ? registration : null;
         var proposals = reply.Sessions ?? [reply.Session];
         var sessions = proposals.Select(ReadSession).OfType<AcademicRegistrationSession>()
             .DistinctBy(session => (session.Title, session.Date, session.Time, session.EndTime, session.Location))
@@ -45,13 +46,25 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (proposed is null) return null;
             var source = proposed.ScheduleSource is { } alias ? context?.GetValueOrDefault(alias) : notice;
-            if (source is null || source.IsBackgroundOnlyContext || source.IsHistoricalReferenceContext || source.LinkedMaterialUnread ||
+            string? reason = null;
+            if (source is null)
+            {
+                source = notice;
+                reason = "模型所指的场次来源无法核对，请参照报名通知确认。";
+            }
+            else if (source.IsBackgroundOnlyContext || source.IsHistoricalReferenceContext || source.LinkedMaterialUnread ||
                 source.Source.GroupId != notice.Source.GroupId || source.LinkedMaterial is not null && !IsBoundLinkedMaterial(notice, source))
                 return null;
-            if (source != notice && source.LinkedMaterial is null && (!IsText(proposed.NoticeTopic, 80) ||
-                !ContainsTopic(notice.Text, proposed.NoticeTopic) || !ContainsTopic(source.Text, proposed.NoticeTopic))) return null;
-            var verified = ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, out var reason);
-            if (verified is null && ReadRegistrationProposal(proposed, activity, source, reason) is { } suggestion &&
+            else if (!reply.ActivityTitleGrounded || source != notice && source.LinkedMaterial is null &&
+                (!IsText(proposed.NoticeTopic, 80) || !ContainsTopic(notice.Text, proposed.NoticeTopic) ||
+                    !ContainsTopic(source.Text, proposed.NoticeTopic)))
+            {
+                reason = "场次和报名通知是否属于同一活动仍需确认。";
+            }
+            var verified = reason is null
+                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, out reason)
+                : null;
+            if (verified is null && ReadRegistrationProposal(proposed, activity, source, reason!) is { } suggestion &&
                 !review.Any(existing => existing.Id == suggestion.Id)) review.Add(suggestion);
             return verified;
         }
@@ -60,12 +73,13 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicScheduleProposal? ReadRegistrationProposal(RegistrationSessionReply proposed, string activity,
         AcademicNotice source, string reason)
     {
-        var title = UnwrapRegistrationHeading(proposed.Title ?? activity);
-        if (!IsText(title, 160) ||
-            !DateOnly.TryParseExact(proposed.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ||
-            proposed.Time is not null && ParseModelTime(proposed.Time, false) is null ||
-            proposed.EndTime is not null && ParseModelTime(proposed.EndTime, false) is null ||
-            proposed.Location is not null && !IsText(proposed.Location, 200)) return null;
+        var title = UnwrapRegistrationHeading(string.IsNullOrWhiteSpace(proposed.Title) ? activity : proposed.Title);
+        if (!IsText(title, 160)) return null;
+        var date = DateOnly.TryParseExact(proposed.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var parsedDate) && parsedDate != default ? parsedDate : (DateOnly?)null;
+        var time = ParseModelTime(proposed.Time, false);
+        var end = ParseModelTime(proposed.EndTime, false);
+        var location = IsText(proposed.Location, 200) ? proposed.Location : null;
         var excerpt = proposed.ScheduleEvidence;
         var exact = IsText(excerpt, 1200, multiline: true) && source.Text.Contains(excerpt, StringComparison.Ordinal);
         if (!exact)
@@ -76,9 +90,19 @@ public sealed partial class AcademicNoticeExtractor
             var from = anchor is null ? 0 : source.Text.IndexOf(anchor, StringComparison.Ordinal);
             excerpt = source.Text.Substring(from, Math.Min(1200, source.Text.Length - from));
         }
-        return new(true, title, date, ParseModelTime(proposed.Time, false), ParseModelTime(proposed.EndTime, false),
-            proposed.Location, new(source.Source, excerpt!) { LinkedMaterial = source.LinkedMaterial },
-            exact ? reason : "模型所引文字与来源不符，请对照下面的来源原文确认。");
+        var reviewReason = exact ? reason : reason + "模型所引文字无法核对。";
+        if (date is null) reviewReason += "采用前请补充具体日期。";
+        var unparsed = new[]
+        {
+            date is null && IsText(proposed.Date, 24) ? proposed.Date : null,
+            time is null && IsText(proposed.Time, 24) ? proposed.Time : null,
+            end is null && IsText(proposed.EndTime, 24) ? proposed.EndTime : null
+        }.OfType<string>().ToArray();
+        var unparsedTiming = unparsed.Length == 0 ? null : string.Join("、", unparsed);
+        if (unparsedTiming is not null) reviewReason += $"模型填写的是「{unparsedTiming}」。";
+        return new(true, title, date, time, end, location,
+            new(source.Source, excerpt!) { LinkedMaterial = source.LinkedMaterial }, reviewReason)
+            { UnparsedModelTiming = unparsedTiming };
     }
 
     private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
@@ -131,7 +155,7 @@ public sealed partial class AcademicNoticeExtractor
             reason = "关联资料给出了不同的场次时间。";
             return null;
         }
-        var location = Ground(proposed.Location, quote, 96);
+        var location = Ground(proposed.Location, quote, 200);
         if (proposed.Location is not null && location is null)
         {
             reason = "模型给出的地点无法在这场活动的时间依据中核实。";
@@ -249,15 +273,26 @@ public sealed partial class AcademicNoticeExtractor
     {
         var candidates = source.ToArray();
         return candidates.Where(candidate => candidate.Kind != AcademicItemKind.Event || candidate.Change != AcademicChange.Create ||
+            candidate.NeedsReview ||
+            candidate.ScheduleProposals is { IsDefaultOrEmpty: false } ||
             !candidates.Any(other => other.Kind == AcademicItemKind.Task && other.Registration is { } registration &&
+                (candidate.Details is null || candidate.Details == other.Details) &&
+                (candidate.Audience is null || candidate.Audience == other.Audience) &&
+                (candidate.Course is null || candidate.Course == other.Course) &&
                 registration.GetSessions().Any(session => session.Date == candidate.Date && session.Time == candidate.Time &&
+                    (candidate.EndTime is null || candidate.EndTime == session.EndTime) &&
+                    (candidate.Location is null || candidate.Location == session.Location) &&
+                    (candidate.ScheduleWording is null || candidate.ScheduleWording == session.ScheduleWording) &&
                     (NormalizeClarificationSubject(candidate.Title) == NormalizeClarificationSubject(session.Title ?? registration.ActivityTitle) ||
                         candidate.DisplayTitle is { } label && NormalizeClarificationSubject(label) ==
                             NormalizeClarificationSubject(session.Title ?? registration.ActivityTitle)))))
             .ToArray();
     }
 
-    private sealed record RegistrationReply(string? ActivityTitle, RegistrationSessionReply? Session, RegistrationSessionReply?[]? Sessions);
+    private sealed record RegistrationReply(string? ActivityTitle, RegistrationSessionReply? Session, RegistrationSessionReply?[]? Sessions)
+    {
+        public bool ActivityTitleGrounded { get; init; }
+    }
 
     private sealed record RegistrationSessionReply(string? Date, string? DateQuote, string? Time, string? TimeQuote,
         string? EndTime, string? EndTimeQuote, string? Location, string? ScheduleSource, string? ScheduleEvidence,

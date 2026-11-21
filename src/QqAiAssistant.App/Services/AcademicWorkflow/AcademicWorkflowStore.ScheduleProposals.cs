@@ -31,6 +31,8 @@ public sealed partial class AcademicWorkflowStore
             var value = item.Value with { ScheduleProposals = remaining.IsEmpty ? null : remaining };
             if (accept)
             {
+                if (correction is null && proposal.UnparsedModelTiming is not null)
+                    throw new ArgumentException("请核对模型给出的日期和时间，再保存。", nameof(correction));
                 var chosen = correction ?? new(proposal.Title, proposal.Date, proposal.Time, proposal.EndTime, proposal.Location);
                 if (correction is null && !proposal.IsRegistrationSession)
                 {
@@ -126,8 +128,10 @@ public sealed partial class AcademicWorkflowStore
     private static (AcademicCandidate Value, AcademicRegistrationSession? Previous, AcademicRegistrationSession Session)
         WithAcceptedSession(AcademicCandidate value, AcademicScheduleCorrection chosen, AcademicScheduleEvidence evidence)
     {
-        if (value.Registration is not { } registration || value.Kind != AcademicItemKind.Task || chosen.Date is not { } date)
-            throw new InvalidOperationException("请为报名场次确认具体日期，再保存。");
+        if (value.Registration is not { } registration || value.Kind != AcademicItemKind.Task)
+            throw new InvalidOperationException("这条报名事项已变化，请刷新后再操作。");
+        if (chosen.Date is not { } date)
+            throw new ArgumentException("请为报名场次确认具体日期，再保存。", nameof(chosen));
         var accepted = new AcademicRegistrationSession(date, chosen.Time, chosen.EndTime, chosen.Location, null, evidence)
             { Title = chosen.Title.Trim() };
         var sessions = registration.GetSessions().Select(prior =>

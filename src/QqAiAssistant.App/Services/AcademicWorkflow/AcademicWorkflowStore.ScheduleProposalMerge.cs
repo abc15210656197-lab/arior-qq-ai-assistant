@@ -10,6 +10,7 @@ public sealed partial class AcademicWorkflowStore
             ValidProposalText(proposal.Reason, AcademicCandidate.MaximumReviewReasonLength) &&
             (proposal.DateRole is not { } role || Enum.IsDefined(role)) &&
             (proposal.Location is null || ValidProposalText(proposal.Location, 200)) &&
+            (proposal.UnparsedModelTiming is null || ValidProposalText(proposal.UnparsedModelTiming, 80)) &&
             IsScheduleEvidenceValid(proposal.Evidence) && HasValidSourceMetadata(proposal.Evidence.Source));
 
     private static bool ValidProposalText(string? text, int maximum) =>

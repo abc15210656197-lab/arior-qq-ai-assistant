@@ -102,8 +102,7 @@ public sealed partial class AcademicNoticeExtractor
                         foreach (var (alias, source) in context) bindings.TryAdd(alias, source);
                     }
                 }
-                var distinct = RemoveRedundantRegistrationItems(candidates
-                    .DistinctBy(item => (item.Title, item.Kind, item.Date, item.Time, item.Audience, item.Details, item.Registration?.ActivityTitle)));
+                var distinct = RemoveRedundantRegistrationItems(candidates.Distinct());
                 result[notice.Source.MessageId] = distinct;
                 if (bindings.Count > 0) attachEvidence(notice.Source.MessageId, bindings.Values.ToArray());
                 result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
@@ -241,7 +240,7 @@ public sealed partial class AcademicNoticeExtractor
             var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
                     memory, memoryFingerprint, row.Source, relevanceRules))
                 .OfType<AcademicCandidate>()
-                .DistinctBy(item => (item.Title, item.Kind, item.Date, item.Time, item.Audience, item.Details, item.Registration?.ActivityTitle)));
+                .Distinct());
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
             ReadLookup(result, row, notice);
@@ -255,8 +254,7 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
         IReadOnlyDictionary<string, string> relevanceRules)
     {
-        if (item is null || item.Change != "create" || item.TargetItem is not null ||
-            (item.ScheduleSource is not null || item.ScheduleEvidence is not null) && FindScheduleContext(item, context) is null)
+        if (item is null || item.Change != "create" || item.TargetItem is not null)
             throw Rejected(DiagnosticFailure.ExtractionCommunityShape);
         // Not every lead is sent to review: its other-group origin is shown on the item itself.
         return ValidateCandidate(item, notice, context, targets: null, memory, memoryFingerprint, sourceAlias, relevanceRules);

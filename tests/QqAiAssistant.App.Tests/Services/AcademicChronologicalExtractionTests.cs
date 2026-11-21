@@ -96,6 +96,71 @@ public sealed class AcademicChronologicalExtractionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task RetainsModelArrangementsWithDifferentEndTimesAndPlaces(bool chronological)
+    {
+        const string first = "校园交流定于11月24日16:00–17:00在甲楼301举行。";
+        const string second = "校园交流定于11月24日16:00–18:00在乙楼403举行。";
+        var notice = Notice("schedule", first + "\n" + second, Sent);
+        var reply = JsonSerializer.Serialize(new[] { new
+        {
+            source = "m1", disposition = "actionable", items = new[] { Item(first, "17:00", "甲楼301"), Item(second, "18:00", "乙楼403") }
+        } });
+        var stub = new Stub(reply);
+        var result = chronological ? await Extract(stub, [notice], []) : await new AcademicNoticeExtractor(stub).ExtractCommunityAsync([notice]);
+
+        var readings = result[notice.Source.MessageId];
+        Assert.Equal(2, readings.Count);
+        Assert.Contains(readings, item => Preserves(item, new(17, 0), "甲楼301"));
+        Assert.Contains(readings, item => Preserves(item, new(18, 0), "乙楼403"));
+
+        static object Item(string evidence, string end, string place) => new
+        {
+            title = "校园交流", kind = "event", change = "create", evidence,
+            date = "2026-11-24", date_quote = "11月24日", time = "16:00", time_quote = "16:00",
+            end_time = end, end_time_quote = end, location = place
+        };
+
+        static bool Preserves(AcademicCandidate item, TimeOnly end, string place) =>
+            item.EndTime == end && item.Location == place ||
+            (item.ScheduleProposals ?? []).Any(suggestion => suggestion.EndTime == end && suggestion.Location == place);
+    }
+
+    [Fact]
+    public async Task InvalidScheduleReferenceDoesNotDiscardOtherItemsOrAttachAnotherGroupsEvidence()
+    {
+        const string first = "校园交流欢迎报名。";
+        const string second = "请在11月24日18:00前提交阅读笔记。";
+        const string foreign = "科学讲座11月25日16:00在乙楼403举行。";
+        var original = Notice("current", first + "\n" + second, Sent);
+        var other = Notice("other", foreign, Sent) with { Source = new("other", "other-group", "合成其他群", Sent, IsCommunity: true) };
+        var reply = JsonSerializer.Serialize(new[] { new
+        {
+            source = "m1", disposition = "actionable", items = new[]
+            {
+                (object)new { title = "校园交流", kind = "event", change = "create", evidence = first,
+                    schedule_source = "m2", schedule_evidence = foreign, date = "2026-11-25", time = "16:00", location = "乙楼403" },
+                new { title = "提交阅读笔记", kind = "task", change = "create", evidence = second,
+                    date = "2026-11-24", date_quote = "11月24日", time = "18:00", time_quote = "18:00", date_role = "deadline" }
+            }
+        } });
+
+        var records = await new AcademicNoticeExtractor(new Stub(reply)).ExtractCommunityAsync([original, other]);
+        var items = records[original.Source.MessageId];
+        Assert.Equal(2, items.Count);
+        var pending = Assert.Single(items, item => item.Title == "校园交流");
+        Assert.True(pending.NeedsReview);
+        Assert.Null(pending.Date);
+        Assert.Null(pending.ScheduleEvidence);
+        var proposed = Assert.Single(pending.ScheduleProposals ?? []);
+        Assert.Equal(new DateOnly(2026, 11, 25), proposed.Date);
+        Assert.Equal(original.Source, proposed.Evidence.Source);
+        Assert.Equal(first, proposed.Evidence.Quote);
+        Assert.Contains(items, item => item.Title == "提交阅读笔记" && item.Time == new TimeOnly(18, 0));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task RecheckingAnOldItemRequiresAnExplicitBackgroundDecisionWithVerbatimEvidence(bool community)
     {
         const string original = "我今天在另一所学校上课，教室还没通知。";

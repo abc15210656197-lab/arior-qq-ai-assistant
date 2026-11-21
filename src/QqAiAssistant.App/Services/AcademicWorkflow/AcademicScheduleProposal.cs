@@ -12,12 +12,24 @@ public sealed record AcademicScheduleProposal(bool IsRegistrationSession, string
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AcademicDateRole? DateRole { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UnparsedModelTiming { get; init; }
+
     [JsonIgnore]
-    public string Id => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+    public string Id
     {
-        Evidence.Source.GroupId, Evidence.Source.MessageId, Material = Evidence.LinkedMaterial?.Url,
-        IsRegistrationSession, Title, Date, Time, EndTime, Location, DateRole
-    })));
+        get
+        {
+            var identity = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Evidence.Source.GroupId, Evidence.Source.MessageId, Material = Evidence.LinkedMaterial?.Url,
+                IsRegistrationSession, Title, Date, Time, EndTime, Location, DateRole
+            });
+            if (UnparsedModelTiming is not null)
+                identity = JsonSerializer.SerializeToUtf8Bytes(new { Original = identity, UnparsedModelTiming });
+            return Convert.ToHexStringLower(SHA256.HashData(identity));
+        }
+    }
 }
 
 public sealed partial record AcademicScheduleEvidence

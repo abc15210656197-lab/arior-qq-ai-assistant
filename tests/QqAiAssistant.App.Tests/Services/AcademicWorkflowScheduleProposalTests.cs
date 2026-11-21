@@ -122,6 +122,29 @@ public sealed class AcademicWorkflowScheduleProposalTests : IDisposable
     }
 
     [Fact]
+    public void AnUnparsedSessionClockIsPreservedUntilTheUserGivesTheIntendedTime()
+    {
+        var store = Open();
+        var proposal = Proposal(true) with { Time = null, EndTime = null, UnparsedModelTiming = "下午" };
+        var distinct = proposal with { UnparsedModelTiming = "傍晚" };
+        var item = Seed(store, new AcademicCandidate("开放日报名", AcademicItemKind.Task, Evidence.Quote)
+            { Registration = new("开放日"), ScheduleProposals = [proposal, distinct] });
+
+        Assert.NotEqual(proposal.Id, distinct.Id);
+        Assert.Throws<ArgumentException>(() => store.ResolveScheduleProposal(item.Id, proposal.Id, true, Visible));
+        var pending = Assert.Single(Open().Snapshot().Items);
+        Assert.Empty(pending.GetRegistrationSessions());
+        Assert.Contains(pending.PendingScheduleProposals, entry => entry.Id == proposal.Id && entry.UnparsedModelTiming == "下午");
+
+        var edit = new AcademicScheduleCorrection(proposal.Title, proposal.Date, new(16, 0), new(17, 0), proposal.Location);
+        Open().ResolveScheduleProposal(item.Id, proposal.Id, true, Visible, edit);
+        var saved = Assert.Single(Open().Snapshot().Items);
+        Assert.Equal(new TimeOnly(16, 0), Assert.Single(saved.GetRegistrationSessions()).Time);
+        Assert.Equal(distinct.Id, Assert.Single(saved.PendingScheduleProposals).Id);
+        Assert.Empty(saved.GetCalendarItems());
+    }
+
+    [Fact]
     public void ConfirmingOnlyTheDateRolePreservesTheClockAndUpdatesItsMeaning()
     {
         var store = Open();

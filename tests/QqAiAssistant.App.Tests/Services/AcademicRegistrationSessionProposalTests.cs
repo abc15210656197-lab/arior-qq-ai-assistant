@@ -4,6 +4,64 @@ namespace QqAiAssistant.App.Tests.Services;
 
 public sealed partial class AcademicRegistrationSessionExtractionTests
 {
+    [Fact]
+    public async Task UnknownSessionSourcePreservesModelFieldsButDisplaysOnlyTheRealSignupNotice()
+    {
+        var proposed = FirstSession("09:10", "10:05") with { SourceOverride = "m999" };
+        var candidate = await ExtractCandidateAsync(Article, proposed, SecondSession());
+
+        Assert.True(IsVerifiedSecondSession(Assert.Single(candidate.Registration!.GetSessions())));
+        var pending = Assert.Single(candidate.ScheduleProposals ?? []);
+        Assert.True(pending.IsRegistrationSession);
+        Assert.Equal(proposed.Title, pending.Title);
+        Assert.Equal(new DateOnly(2026, 9, 15), pending.Date);
+        Assert.Equal(new TimeOnly(9, 10), pending.Time);
+        Assert.Equal(new TimeOnly(10, 5), pending.EndTime);
+        Assert.Equal(proposed.Location, pending.Location);
+        Assert.Equal(NoticeText, pending.Evidence.Quote);
+        Assert.Null(pending.Evidence.LinkedMaterial);
+        Assert.Contains("场次来源无法核对", pending.Reason);
+    }
+
+    [Fact]
+    public async Task ADateThatCannotBePlacedOnTheCalendarDoesNotDropTheProposedSession()
+    {
+        var proposed = FirstSession("09:10", "10:05") with { Date = "下周末" };
+        var candidate = await ExtractCandidateAsync(Article, proposed);
+
+        Assert.Empty(candidate.Registration!.GetSessions());
+        var pending = Assert.Single(candidate.ScheduleProposals ?? []);
+        Assert.Null(pending.Date);
+        Assert.Equal(proposed.Title, pending.Title);
+        Assert.Equal(new TimeOnly(9, 10), pending.Time);
+        Assert.Equal(new TimeOnly(10, 5), pending.EndTime);
+        Assert.Equal(proposed.Location, pending.Location);
+        Assert.Contains("下周末", pending.Reason);
+    }
+
+    [Fact]
+    public async Task GroundedActivityTitleWithAWeekdayAndPunctuationStillShowsItsSessions()
+    {
+        const string activity = "周末公开课：" + Series;
+        var candidate = await ExtractCandidateAsync(activity + "，" + NoticeText, activity, Article, [SecondSession()]);
+
+        Assert.Equal(activity, candidate.Registration!.ActivityTitle);
+        Assert.True(IsVerifiedSecondSession(Assert.Single(candidate.Registration.GetSessions())));
+        Assert.Empty(candidate.ScheduleProposals ?? []);
+    }
+
+    [Fact]
+    public async Task AnUnverifiedLinkBetweenTheModelActivityAndNoticeDoesNotDiscardItsSessions()
+    {
+        const string activity = "模型给出的另一项活动名";
+        var proposed = SecondSession();
+        var candidate = await ExtractCandidateAsync(NoticeText, activity, Article, [proposed]);
+
+        Assert.Equal(activity, candidate.Registration!.ActivityTitle);
+        Assert.Empty(candidate.Registration.GetSessions());
+        AssertPendingSession(proposed, Assert.Single(candidate.ScheduleProposals ?? []));
+    }
+
     [Theory]
     [InlineData("09:10", "10:05", "东岭楼308")]
     [InlineData("09:10", "15:15", "西园楼206")]

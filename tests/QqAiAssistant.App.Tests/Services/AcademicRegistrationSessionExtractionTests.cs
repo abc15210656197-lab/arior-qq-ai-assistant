@@ -139,7 +139,7 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
     private const string ArticleUrl = "https://example.org/field-observations";
 
     private sealed record Proposal(string Title, string? TitleQuote, string Date, string DateQuote, string Time,
-        string EndTime, string Location, string Evidence);
+        string EndTime, string Location, string Evidence, string? SourceOverride = null);
 
     private static Proposal FirstSession(string from, string to) =>
         new(FirstTitle, PrintedTitle, "2026-09-15", "9月15日", from, to, "西园楼206", FirstSchedule);
@@ -157,12 +157,16 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
         return Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions();
     }
 
-    private static async Task<AcademicCandidate> ExtractCandidateAsync(string articleText, params Proposal[] proposals)
+    private static Task<AcademicCandidate> ExtractCandidateAsync(string articleText, params Proposal[] proposals) =>
+        ExtractCandidateAsync(NoticeText, Series, articleText, proposals);
+
+    private static async Task<AcademicCandidate> ExtractCandidateAsync(string noticeText, string activityTitle,
+        string articleText, Proposal[] proposals)
     {
         var source = new AcademicSource("notice", "group", "社区通知", new(2026, 9, 10, 1, 0, 0, TimeSpan.Zero));
         var article = new AcademicNotice(source, articleText) { LinkedMaterial = new(ArticleUrl, Series, false) };
-        var notice = new AcademicNotice(source, NoticeText) { AttachedMaterials = [article] };
-        var result = await new AcademicNoticeExtractor(new ModelReply(proposals)).ExtractAsync([notice]);
+        var notice = new AcademicNotice(source, noticeText) { AttachedMaterials = [article] };
+        var result = await new AcademicNoticeExtractor(new ModelReply(proposals, noticeText, activityTitle)).ExtractAsync([notice]);
         var candidate = Assert.Single(result[source.MessageId]);
         Assert.Equal(AcademicDateRole.Deadline, candidate.DateRole);
         Assert.Equal(new DateOnly(2026, 9, 12), candidate.Date);
@@ -170,7 +174,7 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
         return candidate;
     }
 
-    private sealed class ModelReply(Proposal[] proposals) : ILocalAiClient
+    private sealed class ModelReply(Proposal[] proposals, string noticeText, string activityTitle) : ILocalAiClient
     {
         private static readonly JsonSerializerOptions ReplyOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
@@ -188,13 +192,13 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
                 title = p.Title, title_quote = p.TitleQuote, notice_topic = Series,
                 date = p.Date, date_quote = p.DateQuote, time = p.Time, time_quote = p.Time,
                 end_time = p.EndTime, end_time_quote = p.EndTime, location = p.Location,
-                schedule_source = article.MessageId, schedule_evidence = p.Evidence
+                schedule_source = p.SourceOverride ?? article.MessageId, schedule_evidence = p.Evidence
             });
             var item = new
             {
-                title = Series, kind = "task", change = "create", evidence = NoticeText,
+                title = Series, kind = "task", change = "create", evidence = noticeText,
                 date_role = "deadline", date = "2026-09-12", date_quote = "9月12日", time = "17:00", time_quote = "17:00",
-                registration = new { activity_title = Series, sessions }
+                registration = new { activity_title = activityTitle, sessions }
             };
             var reply = JsonSerializer.Serialize(new[] { new { source = anchor.MessageId, items = new[] { item } } }, ReplyOptions);
             return Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
