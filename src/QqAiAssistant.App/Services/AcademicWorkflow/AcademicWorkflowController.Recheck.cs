@@ -82,6 +82,7 @@ internal sealed partial class AcademicWorkflowController
                     $"从 QQ 重新读到 {repairs.Count} 条分享消息，正在核对正文与网页资料…", true);
             var notices = new List<AcademicNotice> { new(batch.Source, text, anchor.SenderDisplayName)
             {
+                RecheckTarget = AcademicRecheckTarget.From(batch.Targets.Single(target => target.Original.Id == itemId).Original, batch.Source, text),
                 ReadsWebLinks = reading.ReadWebLinks,
                 LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(anchor)
             } };

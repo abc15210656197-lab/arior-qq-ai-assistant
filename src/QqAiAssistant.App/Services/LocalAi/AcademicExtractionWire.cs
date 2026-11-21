@@ -220,6 +220,14 @@ internal static class AcademicExtractionWire
                 source_label = evidence.SourceLabel
             })
         }, options);
+        var targets = request.Evidence.Where(row => row.AcademicRecheckTarget is not null && EvidenceKind(row) == "notice")
+            .ToDictionary(row => row.MessageId, row =>
+            {
+                var target = row.AcademicRecheckTarget!;
+                return new { kind = target.Kind, role = target.Role, label = target.Label };
+            }, StringComparer.Ordinal);
+        if (targets.Count != 0)
+            body = string.Concat("{\"recheck_targets\":", JsonSerializer.Serialize(targets, options), ",", body.AsSpan(1));
         // Lookup outcomes are local metadata. Keep them outside source text, and keep the first pass unchanged.
         var statuses = request.Evidence.Where(row => row.AcademicLookupStatus is not null && EvidenceKind(row) == "notice")
             .ToDictionary(row => row.MessageId, row => row.AcademicLookupStatus!, StringComparer.Ordinal);

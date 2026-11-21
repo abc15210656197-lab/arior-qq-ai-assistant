@@ -365,6 +365,7 @@ public sealed partial class AcademicNoticeExtractor
             // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
             AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
             AcademicLookupStatus = notice.LookupStatus,
+            AcademicRecheckTarget = notice.RecheckTarget,
             AcademicBackgroundGroupId = AcademicExtractionWire.BackgroundGroupId(notice.Source.GroupId),
             AcademicMessageOrigin = new(notice.Source.MessageId, role, sentAtLabel)
         };

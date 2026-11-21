@@ -39,6 +39,23 @@ public sealed record AcademicSource(string MessageId, string GroupId, string Gro
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool IsCommunity = false);
 
+/// <summary>Identifies the saved action being rechecked. Its label is a search hint, never schedule evidence.</summary>
+internal sealed record AcademicRecheckTarget(string Kind, string Role, string? Label)
+{
+    internal static AcademicRecheckTarget From(AcademicItem item, AcademicSource source, string sourceText)
+    {
+        var value = item.Value;
+        var registration = value.Registration;
+        var label = registration?.ActivityTitle ?? value.Title;
+        var role = registration is not null ? "registration" : value.Kind == AcademicItemKind.Event ? "occurrence" :
+            value.DateRole is AcademicDateRole.Deadline or AcademicDateRole.PublishedDeadlinePending ? "deadline" : "task";
+        // A merged card may have acquired a label from another group. Only reuse it here if this source also says it.
+        var sameGroup = item.Sources.All(s => s.GroupId == source.GroupId);
+        return new(value.Kind == AcademicItemKind.Event ? "event" : "task", role,
+            sameGroup || sourceText.Contains(label, StringComparison.Ordinal) ? label : null);
+    }
+}
+
 /// <summary>Transient text from the authorized source, never stored in the work queue.</summary>
 public sealed record AcademicNotice(AcademicSource Source, string Text, string? SenderName = null,
     IReadOnlyList<AcademicNotice>? Context = null, bool IsExplicitReplyContext = false, bool IsBackgroundOnlyContext = false,
@@ -46,6 +63,7 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     IReadOnlyList<AcademicNotice>? RelatedContext = null, bool IsExpandedContext = false)
 {
     internal string? LookupStatus { get; init; }
+    internal AcademicRecheckTarget? RecheckTarget { get; init; }
     internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
     internal bool IsReplyAncestorContext { get; init; }
     internal IReadOnlyList<string> LinkedUrls { get; init; } = [];
