@@ -1388,6 +1388,7 @@
                 <ComboBox x:Name="KindInput" SelectionChanged="KindInput_OnSelectionChanged" AutomationProperties.Name="事项类型">
                   <ComboBoxItem Content="待办"/>
                   <ComboBoxItem Content="日程"/>
+                  <ComboBoxItem Content="通知"/>
                 </ComboBox>
                 <UniformGrid Columns="3">
                   <StackPanel Margin="0,0,5,0">

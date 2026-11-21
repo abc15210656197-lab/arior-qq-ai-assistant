@@ -978,6 +978,7 @@ public sealed partial class AcademicWorkflowStore
                 groupCourse.Any(char.IsControl)) ||
             candidate.Details is { Length: > 1600 } || candidate.Audience is { Length: > 300 } ||
             candidate.Time is not null && candidate.Date is null ||
+            candidate.Kind == AcademicItemKind.Notice && candidate.DateRole == AcademicDateRole.Deadline ||
             candidate.Time == AcademicClockTime.EndOfDay && (candidate.Kind != AcademicItemKind.Task ||
                 candidate.DateRole is not (null or AcademicDateRole.Deadline) || candidate.EndTime is not null) ||
             candidate.EndTime is { } end && (candidate.Time is not { } start || end <= start))

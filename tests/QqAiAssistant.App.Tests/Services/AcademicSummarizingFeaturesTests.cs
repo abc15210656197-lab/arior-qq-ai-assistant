@@ -1,0 +1,115 @@
+using System.IO;
+using System.Security.Cryptography;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed class AcademicSummarizingFeaturesTests
+{
+    private static readonly DateTimeOffset BaseTime = new(2026, 11, 21, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task PureInformationalNoticeExtractsWithoutSpuriousReviewAndFlowsThroughReadRestore()
+    {
+        var source = new AcademicSource("notice-info-1", "20001", "线性代数课程群", BaseTime);
+        var notice = new AcademicNotice(source, "期中考试成绩已上传至教学立方，同学们可自行登录查看。", "任课老师");
+        var reply = """
+            [{
+              "source": "m1",
+              "disposition": "actionable",
+              "decision_reason": "课程成绩已公布，属于值得知晓的重要纯通知。",
+              "items": [{
+                "title": "期中考试成绩已上传",
+                "display_title": "线性代数期中考试成绩已公布",
+                "display_title_sources": [{"source": "m1", "quote": "期中考试成绩已上传至教学立方"}],
+                "kind": "notice",
+                "summary": "成绩已传教学立方，可自行查看。",
+                "evidence": "期中考试成绩已上传至教学立方，同学们可自行登录查看。",
+                "change": "create",
+                "target_item": null,
+                "needs_review": false,
+                "review_reason": null,
+                "course": null,
+                "group_course": "线性代数",
+                "audience": null,
+                "relevance": "uncertain",
+                "audience_quote": null,
+                "memory_quote": null,
+                "relevance_reason": null,
+                "location": null,
+                "details": null,
+                "date_role": "unspecified",
+                "date_options": null,
+                "date": null,
+                "date_quote": null,
+                "time": null,
+                "time_quote": null,
+                "end_time": null,
+                "end_time_quote": null,
+                "schedule_source": null,
+                "schedule_evidence": null
+              }]
+            }]
+            """;
+        var extractor = new AcademicNoticeExtractor(new StubAiClient(reply));
+        var extracted = await extractor.ExtractAsync([notice]);
+        var candidate = Assert.Single(extracted[source.MessageId]);
+        Assert.Equal(AcademicItemKind.Notice, candidate.Kind);
+        Assert.False(candidate.NeedsReview);
+        Assert.Null(candidate.Date);
+        Assert.Equal("知晓通知", AcademicDrawer.ScheduleTimeLabel(candidate));
+
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([source.GroupId], BaseTime.AddMinutes(-10));
+        Assert.True(store.Enqueue(source));
+        var job = Assert.Single(store.GetDueJobs(BaseTime, 4));
+        store.Apply(job, [candidate], BaseTime);
+
+        var saved = Assert.Single(store.Snapshot(false).Items);
+        Assert.Equal(AcademicItemKind.Notice, saved.Value.Kind);
+        Assert.Equal(AcademicItemDisposition.Pending, saved.GetDisposition());
+
+        store.SetItemDisposition(saved.Id, AcademicItemDisposition.Read);
+        var readItem = Assert.Single(store.Snapshot(false).Items);
+        Assert.Equal(AcademicItemDisposition.Read, readItem.GetDisposition());
+
+        store.RestoreReadItem(saved.Id);
+        var restored = Assert.Single(store.Snapshot(false).Items);
+        Assert.Equal(AcademicItemDisposition.Pending, restored.GetDisposition());
+    }
+
+    private sealed class StubAiClient(string answer) : ILocalAiClient
+    {
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new("gpt-6.1-terra")]);
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop"));
+    }
+
+    private sealed class TestArchive : IDisposable
+    {
+        private readonly string _path = Path.Combine(Path.GetTempPath(), $"arior-sum-features-{Guid.NewGuid():N}.db");
+        private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+        private EncryptedMessageArchive? _archive;
+
+        internal AcademicWorkflowStore Open()
+        {
+            _archive ??= EncryptedMessageArchive.OpenForTests(_path, _key);
+            _archive.BindAccount("10001");
+            return new AcademicWorkflowStore(_archive, "10001");
+        }
+
+        public void Dispose()
+        {
+            _archive?.Dispose();
+            CryptographicOperations.ZeroMemory(_key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+                if (File.Exists(_path + suffix)) File.Delete(_path + suffix);
+        }
+    }
+}

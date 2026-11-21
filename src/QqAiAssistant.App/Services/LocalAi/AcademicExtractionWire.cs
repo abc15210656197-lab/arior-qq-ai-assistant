@@ -355,7 +355,12 @@ internal static class AcademicExtractionWire
     {
         item_id = item.ItemId,
         title = item.Title,
-        kind = item.Kind == AcademicItemKind.Task ? "task" : "event",
+        kind = item.Kind switch
+        {
+            AcademicItemKind.Task => "task",
+            AcademicItemKind.Notice => "notice",
+            _ => "event"
+        },
         course = item.Course,
         audience = item.Audience,
         date_role = item.DateRole switch

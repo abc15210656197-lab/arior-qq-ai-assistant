@@ -534,8 +534,12 @@ internal partial class AcademicDrawer : UserControl
         var value = proposal is null ? item?.Value : new AcademicCandidate(proposal.Title, proposal.Kind, proposal.EvidenceText,
             Date: proposal.Proposal.Date, Time: proposal.Proposal.Time, EndTime: proposal.Proposal.EndTime, Location: proposal.Proposal.Location);
         EditHeading.Text = proposal is not null ? "修改后采用" : item is null ? "新增学业事项" : "编辑学业事项";
-        KindInput.SelectedIndex = (value?.Kind ?? (_showWeek ? AcademicItemKind.Event : AcademicItemKind.Task))
-            == AcademicItemKind.Event ? 1 : 0;
+        KindInput.SelectedIndex = (value?.Kind ?? (_showWeek ? AcademicItemKind.Event : AcademicItemKind.Task)) switch
+        {
+            AcademicItemKind.Event => 1,
+            AcademicItemKind.Notice => 2,
+            _ => 0
+        };
         KindInput.IsEnabled = proposal is null && value?.Registration is null;
         CourseInput.IsEnabled = DetailsInput.IsEnabled = proposal is null;
         TitleInput.Text = proposal?.Title ?? (item is null ? "" : AcademicItemTitle.Display(item));
@@ -563,12 +567,17 @@ internal partial class AcademicDrawer : UserControl
         var title = TitleInput.Text.Trim();
         if (title.Length == 0) { EditError.Text = "请输入事项标题。"; return; }
         var date = DateInput.SelectedDate;
-        var kind = KindInput.SelectedIndex == 1 ? AcademicItemKind.Event : AcademicItemKind.Task;
+        var kind = KindInput.SelectedIndex switch
+        {
+            1 => AcademicItemKind.Event,
+            2 => AcademicItemKind.Notice,
+            _ => AcademicItemKind.Task
+        };
         var time = TimeInput.SelectedTime;
         var endTime = EndTimeInput.SelectedTime;
         if (time == AcademicClockTime.EndOfDay && kind != AcademicItemKind.Task)
         {
-            EditError.Text = "日程的开始时间不能是 24:00，请选择实际开始时刻。";
+            EditError.Text = "日程或通知的时间不能是 24:00，请选择实际时刻。";
             return;
         }
         if (date is null && (time is not null || endTime is not null) ||
@@ -817,7 +826,7 @@ internal partial class AcademicDrawer : UserControl
         if (candidate.DateOptions is not null)
             return role == AcademicDateRole.Deadline ? "截止日期待核对" : "具体时段待确认";
         if (!string.IsNullOrWhiteSpace(candidate.ScheduleWording)) return candidate.ScheduleWording;
-        if (candidate.Date is null) return role == AcademicDateRole.Deadline ? "未设截止" : "时间待定";
+        if (candidate.Date is null) return candidate.Kind == AcademicItemKind.Notice ? "知晓通知" : role == AcademicDateRole.Deadline ? "未设截止" : "时间待定";
         if (candidate.Time is not { } time)
             return candidate.DateRole == AcademicDateRole.Deadline ? "当日截止" :
                 role == AcademicDateRole.Deadline ? "截止时刻未注明" : "具体时刻未注明";
@@ -1086,7 +1095,12 @@ internal partial class AcademicDrawer : UserControl
             get
             {
                 var candidate = Item.Value;
-                var type = Item.Timetable is not null ? "课程" : candidate.Kind == AcademicItemKind.Task ? "待办" : "日程";
+                var type = Item.Timetable is not null ? "课程" : candidate.Kind switch
+                {
+                    AcademicItemKind.Task => "待办",
+                    AcademicItemKind.Notice => "通知",
+                    _ => "日程"
+                };
                 var action = candidate.Change switch { AcademicChange.Update => "改期或修改", AcademicChange.Cancel => "取消安排", _ => "" };
                 var state = Item.Status == AcademicItemStatus.Cancelled ? "已取消" : Item.IsCompleted ? "已完成" :
                     Item.Participation == AcademicParticipationDecision.Participating ? (IsTask ? "已选择报名" : "已选择参加") :

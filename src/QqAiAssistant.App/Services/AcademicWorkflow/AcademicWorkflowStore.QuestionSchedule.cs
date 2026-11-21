@@ -104,7 +104,12 @@ public sealed partial class AcademicWorkflowStore
         var source = item.Sources.Where(entry => scopeGroups.Contains(entry.GroupId)).OrderByDescending(entry => entry.SentAtUtc).FirstOrDefault();
         return new
         {
-            kind = value.Kind == AcademicItemKind.Task ? "待办" : "日程",
+            kind = value.Kind switch
+            {
+                AcademicItemKind.Task => "待办",
+                AcademicItemKind.Notice => "通知",
+                _ => "日程"
+            },
             title = value.DisplayTitle ?? value.Title,
             status = placed is not null ? "已排入周历" : item.GetDisposition() == AcademicItemDisposition.Held ? "已挂起·未排入周历" : "待确认",
             placement = placed?.CalendarPlacement is { PreserveSourceTiming: false } ? "personal" : null,

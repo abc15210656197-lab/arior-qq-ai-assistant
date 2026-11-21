@@ -115,7 +115,12 @@ public sealed partial class AcademicWorkflowStore
 
     private static object FeedbackPromptValue(AcademicFeedbackValue value) => new
     {
-        title = value.Title, kind = value.Kind == AcademicItemKind.Task ? "待办" : "日程", course = value.Course,
+        title = value.Title, kind = value.Kind switch
+        {
+            AcademicItemKind.Task => "待办",
+            AcademicItemKind.Notice => "通知",
+            _ => "日程"
+        }, course = value.Course,
         date = value.Date, time = value.Time, end_time = value.EndTime, location = value.Location
     };
 

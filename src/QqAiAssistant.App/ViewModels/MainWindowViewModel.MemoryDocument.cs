@@ -155,7 +155,12 @@ public sealed partial class MainWindowViewModel
 
     private static string DescribeFeedbackValue(AcademicFeedbackValue value) => string.Join(" · ", new[]
     {
-        value.Title, value.Kind == AcademicItemKind.Task ? "待办" : "日程", value.Course,
+        value.Title, value.Kind switch
+        {
+            AcademicItemKind.Task => "待办",
+            AcademicItemKind.Notice => "通知",
+            _ => "日程"
+        }, value.Course,
         value.Date?.ToString("yyyy-MM-dd"), value.Time?.ToString("HH:mm"), value.EndTime?.ToString("HH:mm"),
         value.Location, value.Details
     }.Where(text => !string.IsNullOrWhiteSpace(text)));

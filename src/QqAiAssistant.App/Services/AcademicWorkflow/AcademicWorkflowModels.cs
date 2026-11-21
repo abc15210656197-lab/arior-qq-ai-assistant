@@ -4,7 +4,7 @@ using System.Text;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
-public enum AcademicItemKind { Task, Event }
+public enum AcademicItemKind { Task, Event, Notice }
 
 public enum AcademicDateRole { Unspecified, Start, Deadline, ExamStartCutoff, PublishedDeadlinePending }
 
@@ -47,11 +47,19 @@ internal sealed record AcademicRecheckTarget(string Kind, string Role, string? L
         var value = item.Value;
         var registration = value.Registration;
         var label = registration?.ActivityTitle ?? value.Title;
-        var role = registration is not null ? "registration" : value.Kind == AcademicItemKind.Event ? "occurrence" :
+        var role = registration is not null ? "registration" :
+            value.Kind == AcademicItemKind.Event ? "occurrence" :
+            value.Kind == AcademicItemKind.Notice ? "notice" :
             value.DateRole is AcademicDateRole.Deadline or AcademicDateRole.PublishedDeadlinePending ? "deadline" : "task";
         // A merged card may have acquired a label from another group. Only reuse it here if this source also says it.
         var sameGroup = item.Sources.All(s => s.GroupId == source.GroupId);
-        return new(value.Kind == AcademicItemKind.Event ? "event" : "task", role,
+        var kindWire = value.Kind switch
+        {
+            AcademicItemKind.Event => "event",
+            AcademicItemKind.Notice => "notice",
+            _ => "task"
+        };
+        return new(kindWire, role,
             sameGroup || sourceText.Contains(label, StringComparison.Ordinal) ? label : null);
     }
 }

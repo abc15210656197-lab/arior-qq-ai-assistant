@@ -339,7 +339,12 @@ public sealed partial class AcademicNoticeExtractor
             var alias = AcademicExtractionWire.TargetId(targets.Count + 1);
             targets.Add(alias, new(item, source.Value));
             evidence.Add(new(noticeId, alias, source.Key, item.Value.Title,
-                item.Value.Kind == AcademicItemKind.Task ? "task" : "event", item.Value.Course, item.Value.Date, item.Value.Time));
+                item.Value.Kind switch
+                {
+                    AcademicItemKind.Task => "task",
+                    AcademicItemKind.Notice => "notice",
+                    _ => "event"
+                }, item.Value.Course, item.Value.Date, item.Value.Time));
         }
         return targets;
     }
@@ -400,6 +405,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             "task" => AcademicItemKind.Task,
             "event" => AcademicItemKind.Event,
+            "notice" => AcademicItemKind.Notice,
             _ => throw Rejected(DiagnosticFailure.ExtractionFieldValue)
         };
         var change = item.Change switch
@@ -427,7 +433,9 @@ public sealed partial class AcademicNoticeExtractor
             ? ReadConfirmedOccurrencePeriod(notice, context, titleCitations, occurrenceSubject) : null;
         var sourcedTaskTitle = !titleInNotice && kind == AcademicItemKind.Task && change == AcademicChange.Create
             ? ReadSourcedTaskTitle(item.Title, quote, sourceAlias, titleCitations) : null;
-        var titleGrounded = !MetadataTitle.IsMatch(item.Title) && (titleInNotice || sourcedTaskTitle is not null || replySubject is not null ||
+        var sourcedNoticeTitle = !titleInNotice && kind == AcademicItemKind.Notice && change == AcademicChange.Create &&
+            titleCitations is not null && IsDisplayTitle(item.Title) && !GenericTitle.IsMatch(item.Title);
+        var titleGrounded = !MetadataTitle.IsMatch(item.Title) && (titleInNotice || sourcedTaskTitle is not null || sourcedNoticeTitle || replySubject is not null ||
             approximatePeriod is not null && item.Title == occurrenceSubject ||
             !GenericTitle.IsMatch(item.Title) && !ProceduralTitle.IsMatch(item.Title) && context is not null &&
                 AcademicHistoricalReference.HasSubject(notice, HistoricalSubject(item), context.Values) ||
@@ -510,7 +518,11 @@ public sealed partial class AcademicNoticeExtractor
                 location is not null && location != target.Item.Value.Location ||
                 details is not null && details != target.Item.Value.Details && originalDetails is not null);
         var newSchedule = newTiming.Clause[newTiming.Offset..];
-        var role = unrepresentableRange is not null ? AcademicDateRole.Unspecified :
+        var noticeHasForbiddenDeadline = kind == AcademicItemKind.Notice &&
+            (item.DateRole == "deadline" || time == AcademicClockTime.EndOfDay);
+        if (noticeHasForbiddenDeadline && time == AcademicClockTime.EndOfDay)
+            time = null;
+        var role = kind == AcademicItemKind.Notice || unrepresentableRange is not null ? AcademicDateRole.Unspecified :
             time == AcademicClockTime.EndOfDay ? AcademicDateRole.Deadline :
             ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote);
         var roleMismatch = role != AcademicDateRole.Unspecified && item.DateRole is not null && item.DateRole != "unspecified" &&
@@ -525,12 +537,14 @@ public sealed partial class AcademicNoticeExtractor
                 : !addsGroundedSupplement || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)),
             AcademicChange.Cancel => !Cancellation.IsMatch(quote) || CancellationReversed.IsMatch(source.Clause) ||
                 Reschedule.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause),
-            _ => PriorSchedule.IsMatch(source.Clause) ||
-                Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)
+            _ => kind != AcademicItemKind.Notice && (PriorSchedule.IsMatch(source.Clause) ||
+                Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause))
         };
         string? reviewRule = null;
         if (invalidScheduleReference)
             reviewRule = "模型引用的时间上下文无法与这条通知核对。";
+        else if (noticeHasForbiddenDeadline)
+            reviewRule = "纯知晓通知（notice）不应包含截止时间；若有明确截止请改判为待办（task）并核对原文。";
         else if (unrepresentableRange is not null)
             reviewRule = UnrepresentableRangeReviewReason;
         else if (!titleGrounded)
