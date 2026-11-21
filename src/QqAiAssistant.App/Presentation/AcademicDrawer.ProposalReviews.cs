@@ -1,7 +1,9 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Presentation;
 
@@ -15,6 +17,31 @@ internal partial class AcademicDrawer
             .SelectMany(item => item.PendingScheduleProposals.Select(proposal =>
             new ProposalRow(item.Id, proposal.IsRegistrationSession ? AcademicItemKind.Event : item.Value.Kind,
                 proposal, _resolvingProposals.Contains((item.Id, proposal.Id))))).ToArray();
+
+    internal static IEnumerable<object> MergePendingTimelineRows(IEnumerable<AcademicDrawerRow> items, IReadOnlyList<ProposalRow> proposals)
+    {
+        var replaced = proposals.Where(row => !row.Proposal.IsRegistrationSession)
+            .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
+        return items.Where(row => !replaced.Contains(row.PersistedItemId)).Select(row =>
+                (Row: (object)row, When: PendingTimelineTime(row.Item.Value.Date, row.Item.Value.Time, PublicationSource(row.Item)),
+                    SourceTime: LatestSourceTime(row.Item), row.IsCompleted, row.Title))
+            .Concat(proposals.Select(row =>
+                (Row: (object)row, When: PendingTimelineTime(row.Proposal.Date, row.Proposal.Time, row.Proposal.Evidence.Source),
+                    SourceTime: row.Proposal.Evidence.Source.SentAtUtc, IsCompleted: false, row.Title)))
+            .OrderBy(entry => entry.When)
+            .ThenBy(entry => entry.IsCompleted)
+            .ThenByDescending(entry => entry.SourceTime)
+            .ThenBy(entry => entry.Title, StringComparer.CurrentCulture)
+            .Select(entry => entry.Row);
+    }
+
+    private static (DateOnly Date, TimeOnly Time) PendingTimelineTime(DateOnly? date, TimeOnly? time, AcademicSource? source)
+    {
+        if (date is { } day) return (day, time ?? TimeOnly.MaxValue);
+        if (source is null || source.SentAtUtc == default) return (DateOnly.MaxValue, TimeOnly.MaxValue);
+        var publication = BeijingTime.Of(source.SentAtUtc).DateTime;
+        return (DateOnly.FromDateTime(publication), TimeOnly.FromDateTime(publication));
+    }
 
     private async void ResolveProposal_OnClick(object sender, RoutedEventArgs args)
     {
@@ -66,23 +93,32 @@ internal partial class AcademicDrawer
         public AcademicItemKind Kind => kind;
         public AcademicScheduleProposal Proposal => proposal;
         public (string, string) Key => (itemId, proposal.Id);
+        public string DateLabel => proposal.Date is { } day ? FormatDay(day) : proposal.Evidence.Source.SentAtUtc != default
+            ? "消息发布于 " + BeijingTime.Of(proposal.Evidence.Source.SentAtUtc).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : "未定日期";
         public string SourceLabel => string.Join(" · ", new[] { "模型建议待核实", proposal.Evidence.Source.GroupName,
             proposal.Evidence.LinkedMaterial?.Title }.Where(value => !string.IsNullOrWhiteSpace(value)));
         public string Title => proposal.Title;
         public string Reason => proposal.Reason;
         public string EvidenceText => proposal.Evidence.Quote;
-        public string ScheduleLabel
+        public AcademicDrawerEvidence SourceLink => new(proposal.Evidence.Source);
+        public string? Location => proposal.Location;
+        public bool HasLocation => !string.IsNullOrWhiteSpace(Location);
+        public string TimeLabel
         {
             get
             {
                 var time = FormatInputTime(proposal.Time);
                 if (proposal.EndTime is { } end)
                     time = time.Length == 0 ? $"结束 {FormatInputTime(end)}" : $"{time}–{FormatInputTime(end)}";
-                var when = string.Join(" ", new[] { proposal.Date?.ToString("yyyy-MM-dd"), time }
-                    .Where(value => !string.IsNullOrWhiteSpace(value)));
-                if (when.Length != 0 && proposal.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline)
-                    when = (proposal.DateRole == AcademicDateRole.Deadline ? "截止 " : "开始 ") + when;
-                return string.Join(" · ", new[] { when, proposal.Location }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                if (time.Length == 0) return proposal.DateRole == AcademicDateRole.Deadline ? "截止时刻待核实" : "时刻待核实";
+                if (proposal.Time is null) return time;
+                return proposal.DateRole switch
+                {
+                    AcademicDateRole.Deadline => "截止 " + time,
+                    AcademicDateRole.Start => "开始 " + time,
+                    _ => time
+                };
             }
         }
         public bool CanResolve => !saving;

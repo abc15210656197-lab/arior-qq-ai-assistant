@@ -30,9 +30,14 @@ public sealed partial class GroupMemoryManagementRenderTests
         {
             Participation = AcademicParticipationDecision.Participating, Disposition = AcademicItemDisposition.Read
         };
+        AcademicSource? openedSource = null;
         try
         {
-            using (var replay = AcademicReplayDrawerSource.Open(directory, [parent], []))
+            using (var replay = AcademicReplayDrawerSource.Open(directory, [parent], [], openEvidence: source =>
+            {
+                openedSource = source;
+                return Task.CompletedTask;
+            }))
                 AsInApplication(() => Exercise(replay));
             using var reopened = AcademicReplayDrawerSource.Open(directory, [parent], []);
             var stored = Assert.Single(reopened.GetSnapshot().Workflow!.Items);
@@ -73,7 +78,10 @@ public sealed partial class GroupMemoryManagementRenderTests
                 expand.IsExpanded = true;
                 Layout(drawer);
                 Assert.Contains(Descendants(expand).OfType<TextBox>(), text => text.Text == evidence.Quote);
-                Click(Action(firstRow, "采用建议"));
+                Click(Action(firstRow, "打开 QQ 原消息"));
+                Assert.Equal(first.Evidence.Source, openedSource);
+                Drain(drawer.SnapshotRefreshTask);
+                Click(Action(Row(first.Title), "采用建议"));
                 WaitForRows(2);
 
                 Click(Action(Row(edit.Title), "修改后采用"));

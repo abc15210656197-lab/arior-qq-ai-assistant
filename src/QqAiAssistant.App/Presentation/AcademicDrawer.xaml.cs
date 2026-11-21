@@ -304,11 +304,10 @@ internal partial class AcademicDrawer : UserControl
             return;
         }
         proposals ??= PendingProposalRows(items);
-        var replaced = proposals.Where(row => !row.Proposal.IsRegistrationSession).Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
         var rows = _page == DrawerPage.Agenda && _showProcessedClarifications
             ? _clarificationRows.Cast<object>().ToArray()
             : _page == DrawerPage.Agenda
-                ? proposals.Cast<object>().Concat(BuildFolderRows(items, today, time).Where(row => !replaced.Contains(row.PersistedItemId)))
+                ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals)
                     .Concat(_clarificationRows).ToArray()
                 : BuildFolderRows(items, today, time);
         ReconcileRows(_rows, rows,

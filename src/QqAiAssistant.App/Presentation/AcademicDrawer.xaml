@@ -881,23 +881,42 @@
                 </StackPanel>
               </DataTemplate>
               <DataTemplate x:Key="ChecklistProposalTemplate">
-                <Border Style="{StaticResource AcademicPaperCard}" Margin="13,9,13,1">
-                  <StackPanel>
-                    <TextBlock Text="{Binding SourceLabel}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{Binding Title}" Margin="0,5,0,3" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                    <TextBlock Text="{Binding ScheduleLabel}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
-                    <TextBlock Text="{Binding Reason}" Margin="0,5,0,0" Foreground="{StaticResource AcademicGoldInk}"
-                               FontSize="12" TextWrapping="Wrap"/>
-                    <Expander Header="对照原文" Margin="0,7,0,0">
-                      <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                               MaxHeight="165" VerticalScrollBarVisibility="Auto"/>
-                    </Expander>
-                    <WrapPanel Margin="0,8,0,0" IsEnabled="{Binding CanResolve}">
-                      <Button Content="采用建议" Tag="Accept" Click="ResolveProposal_OnClick" Style="{StaticResource AcademicAction}"/>
+                <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1" Padding="13,8">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="143"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel Margin="0,1,10,0">
+                      <TextBlock Text="{Binding DateLabel}" TextWrapping="Wrap" Foreground="{StaticResource AcademicGoldInk}"
+                                 FontSize="12" FontWeight="SemiBold"/>
+                      <TextBlock Text="{Binding TimeLabel}" TextWrapping="Wrap" Foreground="{StaticResource MutedInkBrush}"
+                                 FontSize="11" Margin="0,3,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="0,0,7,0">
+                      <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding SourceLabel}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
+                                 TextWrapping="Wrap" Margin="0,3,0,0"/>
+                      <TextBlock Text="{Binding Location}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
+                                 TextWrapping="Wrap" Margin="0,3,0,0"
+                                 Visibility="{Binding HasLocation, Converter={StaticResource BooleanVisibility}}"/>
+                      <TextBlock Text="{Binding Reason}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"
+                                 TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <WrapPanel Grid.Column="2" VerticalAlignment="Top" HorizontalAlignment="Right" MaxWidth="188"
+                               IsEnabled="{Binding CanResolve}">
+                      <Button Content="采用建议" Tag="Accept" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
                       <Button Content="修改后采用" Click="EditProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
                       <Button Content="舍弃建议" Tag="Reject" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
                     </WrapPanel>
-                  </StackPanel>
+                    <Expander Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Header="对照原文" Margin="0,4,0,0"
+                              FontSize="11" Foreground="{StaticResource AcademicGoldInk}">
+                      <StackPanel Margin="12,5,0,1">
+                        <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                                 MaxHeight="165" VerticalScrollBarVisibility="Auto"/>
+                        <Button Content="打开 QQ 原消息" DataContext="{Binding SourceLink}" Click="OpenEvidence_OnClick"
+                                Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                      </StackPanel>
+                    </Expander>
+                  </Grid>
                 </Border>
               </DataTemplate>
               <DataTemplate x:Key="ChecklistClarificationTemplate">
