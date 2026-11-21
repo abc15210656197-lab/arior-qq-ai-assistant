@@ -58,7 +58,7 @@ public static partial class FullReadFindings
         var findingIndex = 0;
         foreach (var row in rows.EnumerateArray())
         {
-            // A finding with empty sources is left to the one-time missing-source retry, not a reason to fail the repair.
+            // A finding with no proposed sources has no quotation that needs repairing.
             var (text, sourceRows) = ReadFindingRow(row, ++findingIndex, allowEmptySources: true);
             if (sourceRows.GetArrayLength() == 0) continue;
             _ = ReadFindingSources(sourceRows, text, findingIndex, fragments, readMedia, targets);
@@ -71,7 +71,7 @@ public static partial class FullReadFindings
     /// text, source IDs, valid quotations, order, counts and optional sections remain unchanged.
     /// </summary>
     internal static string ApplyQuoteRepair(FullReadQuoteRepairPlan plan, string repairResponse,
-        IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia)
+        IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia, bool allowEmptySources = false)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(evidence);
@@ -116,7 +116,7 @@ public static partial class FullReadFindings
         // Recheck all untouched sources as well if the caller's evidence changed since planning.
         // The normal service still parses the whole reply again at its own allocation boundary.
         nextId = 0;
-        _ = Parse(patchedJson, evidence, readMedia, ref nextId);
+        _ = Parse(patchedJson, evidence, readMedia, ref nextId, allowEmptySources);
         return patchedJson;
     }
 

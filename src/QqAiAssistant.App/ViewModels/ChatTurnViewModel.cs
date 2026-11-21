@@ -23,7 +23,9 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     public int UsageReportedRequests { get; init; }
     public string SourceWarning => EvidenceNotice.Contains("处引用编号不属于本次材料", StringComparison.Ordinal)
         ? "部分结论的出处未核实。请打开原文核对。"
-        : string.Empty;
+        : EvidenceNotice.Contains(ExamScheduleEvidence.UnverifiedDateNotice, StringComparison.Ordinal)
+            ? ExamScheduleEvidence.UnverifiedDateNotice
+            : string.Empty;
     public bool HasSourceWarning => SourceWarning.Length > 0;
     public bool HasMediaReceipt => MediaReceipt is not null;
     public bool IsPublicWebAnswer => PublicWebSources is not null;

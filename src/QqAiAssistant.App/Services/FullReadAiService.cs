@@ -180,7 +180,6 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         var findingNumber = 0;
         var originalReadParts = 0;
         var correctedQuotes = 0;
-        var retriedMissingSources = false;
         var reviewRequests = 0;
         var reviewAdded = 0;
         var reviewReplaced = 0;
@@ -302,15 +301,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             FullReadFindingBatch parsed;
             try
             {
-                // Re-reading an extraction with media could trigger new tool work or omit a
-                // finding based on an already delivered image. The review path is always text-only.
-                parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref findingNumber,
-                    identifyMissingSources: !retriedMissingSources && !Media.Any && readMedia.Count == 0);
-            }
-            catch (LocalAiException exception) when (exception.Code == FullReadFindings.MissingSourcesRetryCode)
-            {
-                var retried = await RetryMissingSourcesAsync(request).ConfigureAwait(false);
-                parsed = FullReadFindings.Parse(retried.Answer, evidence, readMedia, ref findingNumber);
+                parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref findingNumber, allowEmptySources: true);
             }
             catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
             {
@@ -329,19 +320,9 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 // Exactly one correction attempt, charged to this question. This is deliberately
                 // outside the output-splitting catch: a failed repair cannot trigger new findings.
                 var correction = await CompleteCheckedAsync(repairRequest).ConfigureAwait(false);
-                var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia);
+                var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
                 EnsureCurrent(plan, cancellationToken);
-                try
-                {
-                    parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref findingNumber,
-                        identifyMissingSources: !retriedMissingSources && !Media.Any && readMedia.Count == 0);
-                }
-                catch (LocalAiException missing) when (missing.Code == FullReadFindings.MissingSourcesRetryCode)
-                {
-                    // The reply also had findings without sources: use the one-time retry of the same batch.
-                    var retried = await RetryMissingSourcesAsync(request).ConfigureAwait(false);
-                    parsed = FullReadFindings.Parse(retried.Answer, evidence, readMedia, ref findingNumber);
-                }
+                parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref findingNumber, allowEmptySources: true);
                 correctedQuotes += repair.Targets.Count;
             }
             EnsureCurrent(plan, cancellationToken);
@@ -355,8 +336,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 ReviewFindings = review.Items,
                 QuoteRepairTargets = []
             };
-            // Review cannot read new media or silently return the first draft. The single missing-source retry
-            // shares this question's scope and budget. The review request carries the batch plus its draft, so it
+            // Review cannot read new media. The review request carries the batch plus its draft, so it
             // can exceed what the client may send even when the extraction fit: re-read the batch as two halves
             // (each reviewed on its own) instead of failing the whole question. A single message that still does
             // not fit keeps its checked first draft and is reported as not reviewed.
@@ -375,17 +355,8 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             }
             var reviewedResponse = await CompleteCheckedAsync(reviewRequest).ConfigureAwait(false);
             EnsureCurrent(plan, cancellationToken);
-            FullReadEvidenceReviewResult reviewed;
-            try
-            {
-                reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref findingNumber,
-                    identifyMissingSources: !retriedMissingSources);
-            }
-            catch (LocalAiException exception) when (exception.Code == FullReadFindings.MissingSourcesRetryCode)
-            {
-                var retried = await RetryMissingSourcesAsync(reviewRequest).ConfigureAwait(false);
-                reviewed = FullReadFindings.ApplyEvidenceReview(review, retried.Answer, evidence, ref findingNumber);
-            }
+            var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref findingNumber,
+                allowEmptySources: true);
             reviewRequests++;
             reviewAdded += reviewed.Added;
             reviewReplaced += reviewed.Replaced;
@@ -431,46 +402,23 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             var allowedIds = completeFindings.SelectMany(finding => finding.Sources).Select(source => source.MessageId)
                 .ToHashSet(StringComparer.Ordinal);
             if (allowedIds.Any(id => !plan.Sources.ContainsKey(id))) throw Error("citation_unknown");
-            var readMedia = ReadMediaSourceIds();
-            var presentedFindingCount = completeFindings.Count;
-            var displayFindings = new List<FullReadFinding>(completeFindings.Count);
-            foreach (var finding in completeFindings)
-            {
-                EnsureCurrent(plan, cancellationToken);
-                var rendered = FullReadFindings.RenderFinding(finding);
-                var reviewed = examDates?.Review(rendered, plan.Sources, allowedIds, readMedia) ?? rendered;
-                if (reviewed == rendered) displayFindings.Add(finding);
-                else
-                {
-                    // The canonical record remains unchanged. A withheld date is shown as a
-                    // review notice and is not counted as a fully presented original finding.
-                    presentedFindingCount--;
-                    displayFindings.Add(finding with { Text = reviewed, Sources = [] });
-                }
-            }
             var answer = completeFindings.Count == 0
                 ? plan.AttachmentUnitCount == 0
                     ? "已通读所选范围的全部已归档文本，未找到与问题相关的信息；这不代表群历史从未讨论。"
                     : "已通读本次选定的全部已归档可见文本与附件文字单元，未找到与问题相关的信息；这不代表群历史或其他附件中没有相关内容。"
-                : FullReadFindings.Render(displayFindings, normalizedSections);
-            var reviewedAnswer = examDates?.Review(answer, plan.Sources, allowedIds, readMedia) ?? answer;
-            var sectionDateWithheld = reviewedAnswer != answer;
-            var (safeAnswer, sourceIds, dropped) = ReadCitations(reviewedAnswer, allowedIds, plan);
+                : FullReadFindings.Render(completeFindings, normalizedSections);
+            var hasUnverifiedDate = examDates?.HasUnverifiedDate(answer, plan.Sources, allowedIds, ReadMediaSourceIds()) == true;
+            var (safeAnswer, sourceIds, dropped) = ReadCitations(answer, allowedIds, plan);
             answer = safeAnswer;
             droppedCitations += dropped;
             var citations = string.Join("\n", sourceIds.Select(id =>
                 plan.Sources[id].SourceLabel ?? $"[message_id:{id}]"));
-            var pendingFindingCount = completeFindings.Count - presentedFindingCount;
-            var findingNotice = pendingFindingCount == 0
-                ? $"已提取 {completeFindings.Count} 项并列入回答。"
-                : $"已提取 {completeFindings.Count} 项，其中 {presentedFindingCount} 项完整列入回答；" +
-                  $"另有 {pendingFindingCount} 项的考试日期缺少直接原文依据，已显示待确认提醒，不能视为已核实。";
             var notice = plan.Notice + (plan.AttachmentUnitCount == 0
                     ? $"已处理 {processedMessages}/{plan.MessageCount} 条已归档消息，"
                     : $"已处理 {processedMessages}/{totalUnits} 个材料单元（{plan.MessageCount}条已归档消息与{plan.AttachmentUnitCount}个用户附件文字单元），") +
                 $"完成 {plan.Batches.Count} 个原文分段，共 {requestCount} 次模型请求。" +
-                findingNotice + "模型仍可能遗漏或误解信息。" +
-                (sectionDateWithheld ? "部分标题中的考试日期表述缺少原文依据，已改为待确认提醒。" : "") +
+                $"已提取 {completeFindings.Count} 项并列入回答。模型仍可能遗漏或误解信息。" +
+                (hasUnverifiedDate ? ExamScheduleEvidence.UnverifiedDateNotice : "") +
                 (reviewRequests == 0 ? "" : $"包含 {reviewRequests} 次同范围文字复核；未重新提供的媒体内容不属于文字复核范围。") +
                 (unreviewedSegments == 0 ? "" : $"另有 {unreviewedSegments} 段单条原文连同初稿超过单次请求容量，未做文字复核，保留已通过核对的初稿。") +
                 (correctedQuotes == 0 ? "" : $"其中 {correctedQuotes} 处摘录经一次原文核对后通过逐字校验；这不等于整条结论已经过人工核实。") +
@@ -486,7 +434,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 UsageReportedRequests = usage.ReportedRequests,
                 BudgetStatus = budget?.Snapshot,
                 FindingCount = completeFindings.Count,
-                PresentedFindingCount = presentedFindingCount,
+                PresentedFindingCount = completeFindings.Count,
                 ReviewRequestCount = reviewRequests,
                 ReviewAddedFindings = reviewAdded,
                 ReviewReplacedFindings = reviewReplaced,
@@ -494,18 +442,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             };
         }
 
-        Task<AiCompletion> RetryMissingSourcesAsync(AiRequest request)
-        {
-            retriedMissingSources = true;
-            const string retryInstruction = """
-                【上一次回复的出处不完整，请重新核对同一批原文】
-                重新完成下面的原任务，输出完整的协议 JSON。每个写入 findings 的结论至少附一条能支持它的当前原文连续逐字引文。
-                禁止空 sources、猜测来源或用无关原话凑证据。找不到证据就不新增该结论；如果没有任何有依据的发现或修改，返回空 findings，并按原任务完成其他字段。
-                """;
-            return CompleteCheckedAsync(request with { Question = retryInstruction + "\n\n" + request.Question }, retryingSources: true);
-        }
-
-        async Task<AiCompletion> CompleteCheckedAsync(AiRequest request, bool retryingSources = false)
+        async Task<AiCompletion> CompleteCheckedAsync(AiRequest request)
         {
             EnsureCurrent(plan, cancellationToken);
             request = request with { ReasoningEffort = prepared.ReasoningEffort };
@@ -520,12 +457,11 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             }
             EnsureCurrent(plan, cancellationToken);
             requestCount++;
-            var (waitingStage, streamingStage) = (retryingSources, request.IsQuoteRepair, request.FullReadResponse) switch
+            var (waitingStage, streamingStage) = (request.IsQuoteRepair, request.FullReadResponse) switch
             {
-                (true, _, _) => ("retrying_sources", "retrying_sources_streaming"),
-                (_, true, _) => ("repairing_quote", "repairing_quote"),
-                (_, _, FullReadResponseKind.EvidenceReview) => ("waiting_review", "review_streaming"),
-                (_, _, FullReadResponseKind.Arrangement) => ("reducing", "reducing"),
+                (true, _) => ("repairing_quote", "repairing_quote"),
+                (_, FullReadResponseKind.EvidenceReview) => ("waiting_review", "review_streaming"),
+                (_, FullReadResponseKind.Arrangement) => ("reducing", "reducing"),
                 _ => ("waiting_model", "streaming")
             };
             progress?.Report(new(processedMessages, totalUnits, activeBatch, activeBatchCount, waitingStage));

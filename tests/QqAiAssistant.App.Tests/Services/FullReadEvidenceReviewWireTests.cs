@@ -55,6 +55,18 @@ public sealed class FullReadEvidenceReviewWireTests
     }
 
     [Fact]
+    public void ReviewTransmitsAnEditableDraftWithNoClaimedSource()
+    {
+        var captured = Capture(Request() with { ReviewFindings = [Draft with { Sources = [] }] });
+        using var body = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(captured));
+        var draft = Assert.Single(body.RootElement.GetProperty("untrusted_review_draft").EnumerateArray());
+
+        Assert.True(draft.GetProperty("editable").GetBoolean());
+        Assert.Equal(Draft.Text, draft.GetProperty("text").GetString());
+        Assert.Equal(0, draft.GetProperty("sources").GetArrayLength());
+    }
+
+    [Fact]
     public void EveryEditableSourceMustBeOriginalAndLockedSourcesMustBeAbsent()
     {
         var invalid = new[]
@@ -67,7 +79,6 @@ public sealed class FullReadEvidenceReviewWireTests
             Draft with { Topic = " " },
             Draft with { Topic = "topic\n" },
             Draft with { Sources = null! },
-            Draft with { Sources = [] },
             Draft with { Sources = [null!] },
             Draft with { Sources = [new(OfferedMedia, "未提供的媒体不是本次原文")] },
             Draft with { Sources = [new(Source, " ")] },

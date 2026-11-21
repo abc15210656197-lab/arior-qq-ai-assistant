@@ -105,7 +105,7 @@ internal static class AiRequestPolicy
                 throw error("invalid_input");
             if (finding.Sources.Count > LocalAiClient.MaximumEvidenceCount) throw error("input_too_large");
             var sources = finding.Sources.ToArray();
-            if (finding.Editable ? sources.Length == 0 : sources.Length != 0) throw error("invalid_input");
+            if (!finding.Editable && sources.Length != 0) throw error("invalid_input");
             total = checked(total + finding.Key.Length + finding.Text.Length + finding.Topic.Length);
             if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
             foreach (var source in sources)

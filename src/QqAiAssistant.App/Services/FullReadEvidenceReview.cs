@@ -40,7 +40,7 @@ public static partial class FullReadFindings
     }
 
     internal static FullReadEvidenceReviewResult ApplyEvidenceReview(FullReadEvidenceReviewPlan plan,
-        string json, IReadOnlyList<AiEvidence> evidence, ref int nextId, bool identifyMissingSources = false)
+        string json, IReadOnlyList<AiEvidence> evidence, ref int nextId, bool allowEmptySources = false)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(evidence);
@@ -69,7 +69,7 @@ public static partial class FullReadFindings
         // No readMedia allowance: a revision can only cite this request's actual original text.
         var temporaryId = 0;
         var checkedChanges = Parse(new JsonObject { ["findings"] = projected }.ToJsonString(), evidence,
-            ImmutableHashSet<string>.Empty, ref temporaryId, identifyMissingSources).Findings;
+            ImmutableHashSet<string>.Empty, ref temporaryId, allowEmptySources).Findings;
 
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in ReadArray(root["exclude"], InvalidEvidenceReview).EnumerateArray())

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
@@ -13,7 +14,7 @@ public sealed class FullReadAiServiceTests
     private const string Model = "gpt-6.1-sol";
 
     [Fact]
-    public async Task ExamScheduleDoesNotJoinReviewAndRelativeDatesAcrossSources()
+    public async Task ExamScheduleKeepsTheAnswerAndSourcesWhenAnExamDateNeedsChecking()
     {
         var review = Message("review", "线性代数：本周四的课我们讲历年试卷");
         var hearsay = Message("hearsay", "下周上课，时长最后一节，范围到第六章");
@@ -31,13 +32,17 @@ public sealed class FullReadAiServiceTests
         Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(2, result.RequestCount);
-        Assert.Contains("这条考试日期缺少对应的原文依据", result.Completion.Answer);
+        Assert.Contains("线代考试是11月5日。", result.Completion.Answer);
         Assert.Contains("同学提到下周上课", result.Completion.Answer);
         Assert.Contains("考前辅导是10月31日", result.Completion.Answer);
-        Assert.DoesNotContain("11月5日", result.Completion.Answer);
         Assert.DoesNotContain("同步考场", result.Completion.Answer);
-        Assert.Equal(new[] { hearsay.MessageId, prep.MessageId }.Order(),
+        Assert.Equal(new[] { review.MessageId, hearsay.MessageId, otherCourse.MessageId, prep.MessageId }.Order(),
             result.SourceEvidence.Select(source => source.MessageId).Order());
+        Assert.Equal(result.FindingCount, result.PresentedFindingCount);
+        Assert.Contains(ExamScheduleEvidence.UnverifiedDateNotice, result.Notice);
+        var turn = new ChatTurnViewModel("线性代数考试什么时候", result.Completion.Answer,
+            result.Citations, result.Notice, Model, result.SourceEvidence);
+        Assert.Equal(ExamScheduleEvidence.UnverifiedDateNotice, turn.SourceWarning);
     }
 
     [Fact]
@@ -58,9 +63,11 @@ public sealed class FullReadAiServiceTests
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Contains("考试时间：11月7日 09:00", result.Completion.Answer);
         Assert.Contains(Cite(notice.MessageId), result.Completion.Answer);
-        Assert.DoesNotContain("11月9日", result.Completion.Answer);
-        Assert.DoesNotContain("11月5日", result.Completion.Answer);
-        Assert.Equal(notice.MessageId, Assert.Single(result.SourceEvidence).MessageId);
+        Assert.Contains("11月9日", result.Completion.Answer);
+        Assert.Contains("11月5日", result.Completion.Answer);
+        Assert.Equal(new[] { notice.MessageId, otherSession.MessageId, mixed.MessageId }.Order(),
+            result.SourceEvidence.Select(source => source.MessageId).Order());
+        Assert.Contains(ExamScheduleEvidence.UnverifiedDateNotice, result.Notice);
     }
 
     [Fact]
@@ -445,67 +452,46 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task SourceLessTextExtractionRetriesOnceWithinTheSameScopeAndBudget()
+    public async Task SourceLessTextExtractionKeepsBothFindingsAndMarksTheUnsupportedOne()
     {
-        var fixture = Create([Message("one", "周五开放")]);
-        var calls = 0;
+        var notice = Message("one", "周五开放");
+        var fixture = Create([notice]);
         var usage = new AiTokenUsage(20, 10, 30);
-        var client = new RecordingClient(request => (++calls == 1
-            ? Findings(new FindingSpec("尚未核验的发现", []))
-            : ForRequest(request, "周五开放。")) with { Usage = usage });
-        var progress = new List<FullReadProgress>();
+        var client = new RecordingClient(_ => Findings(new FindingSpec("开放对象可能需预约。", []),
+            Finding("周五开放。", notice)) with { Usage = usage });
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
-            fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add),
+            fixture.Active.Generation, Model, "总结",
             budgetSettings: new AiQuestionBudgetSettings());
 
-        Assert.Equal(3, result.RequestCount);
-        Assert.Equal(3, result.BudgetStatus!.StartedRequests);
-        Assert.Equal(client.Requests[0].Evidence.ToArray(), client.Requests[1].Evidence.ToArray());
-        Assert.Contains("禁止空 sources", client.Requests[1].Question, StringComparison.Ordinal);
-        Assert.True(client.Requests[2].IsEvidenceReview);
-        Assert.DoesNotContain("尚未核验的发现", result.Completion.Answer, StringComparison.Ordinal);
-        Assert.Contains("周五开放", result.Completion.Answer, StringComparison.Ordinal);
-        Assert.Single(progress, item => item.Stage == "retrying_sources");
+        Assert.Equal(2, result.RequestCount);
+        Assert.Equal(2, result.BudgetStatus!.StartedRequests);
+        Assert.True(client.Requests[1].IsEvidenceReview);
+        Assert.Contains("**待核对 · 缺少原文出处**\n开放对象可能需预约。", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Contains($"周五开放。 {Cite(notice.MessageId)}", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Equal(notice.MessageId, Assert.Single(result.SourceEvidence).MessageId);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task SourceLessReviewRetriesWithoutMediaAndRejectsASecondInvalidResponse(bool validRetry)
+    [Fact]
+    public async Task CompleteReviewMayAddAnUnverifiedFindingWithoutLosingTheOriginal()
     {
         var fixture = Create([Message("one", "周五开放")]);
-        var attempts = 0;
         var client = new RecordingClient(request => !request.IsEvidenceReview ? ForRequest(request, "周五开放。") :
-            ++attempts == 2 && validRetry ? FullReadReviewTestReply.NoChanges(request) :
             Completed(JsonSerializer.Serialize(new
             {
                 findings = new[] { new { key = "a1", text = "没有出处的修订", sources = Array.Empty<object>() } },
                 exclude = Array.Empty<object>(),
-                placements = Array.Empty<object>()
+                placements = new[] { new { key = Assert.Single(request.ReviewFindings).Key, topic = "开放" },
+                    new { key = "a1", topic = "开放" } }
             }))) { SupplyDefaultReview = false };
-        var progress = new List<FullReadProgress>();
-        var pending = new FullReadAiService(client, fixture.Planner).AnswerAsync(
-            fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
 
-        if (validRetry)
-        {
-            var result = await pending;
-            Assert.Contains("周五开放", result.Completion.Answer, StringComparison.Ordinal);
-            Assert.DoesNotContain("没有出处的修订", result.Completion.Answer, StringComparison.Ordinal);
-        }
-        else
-        {
-            var error = await Assert.ThrowsAsync<LocalAiException>(() => pending);
-            Assert.Equal("full_read_invalid_findings", error.Code);
-            Assert.Contains("sources 为空", error.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain(progress, item => item.Stage == "complete");
-        }
-        Assert.Equal(3, client.Requests.Count);
-        Assert.True(client.Requests[2].IsTextOnlyVerification);
-        Assert.Equal(client.Requests[1].Evidence.ToArray(), client.Requests[2].Evidence.ToArray());
-        Assert.Equal(client.Requests[1].ReviewFindings.ToArray(), client.Requests[2].ReviewFindings.ToArray());
-        Assert.Single(progress, item => item.Stage == "retrying_sources");
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+
+        Assert.Contains("周五开放", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Contains("**待核对 · 缺少原文出处**\n没有出处的修订", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.True(client.Requests[1].IsTextOnlyVerification);
+        Assert.Equal(1, result.ReviewAddedFindings);
     }
 
     [Fact]
@@ -1026,7 +1012,7 @@ public sealed class FullReadAiServiceTests
             Assert.Contains("本次原文只是选择的一部分", request.Question, StringComparison.Ordinal);
             Assert.DoesNotContain("所选范围内未见", request.Question, StringComparison.Ordinal);
             // Each segment keeps fact rules; later arrangement cannot repair or rewrite its interpretation.
-            Assert.Contains("考试日期例外", request.Question, StringComparison.Ordinal);
+            Assert.Contains("询问考试安排时逐项核对", request.Question, StringComparison.Ordinal);
             Assert.Contains("不编造地址或访问链接", request.Question, StringComparison.Ordinal);
             Assert.Contains("不为写章节而压缩或漏掉独立信息", request.Question, StringComparison.Ordinal);
         });
@@ -1043,7 +1029,7 @@ public sealed class FullReadAiServiceTests
         var wholeQuestion = Assert.Single(wholeClient.Requests, FullReadReviewTestReply.IsExtraction).Question;
         Assert.Contains("所选范围内未见", wholeQuestion, StringComparison.Ordinal);
         Assert.Contains("不带“本周、这周、下周”的“周X、星期X”", wholeQuestion, StringComparison.Ordinal);
-        Assert.Contains("考试日期例外", wholeQuestion, StringComparison.Ordinal);
+        Assert.Contains("询问考试安排时逐项核对", wholeQuestion, StringComparison.Ordinal);
     }
 
     [Fact]

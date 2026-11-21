@@ -6,6 +6,7 @@ namespace QqAiAssistant.App.Services;
 /// <summary>Checks exact dates in model answers to explicit exam-date questions.</summary>
 internal sealed class ExamScheduleEvidence
 {
+    internal const string UnverifiedDateNotice = "部分考试日期缺少可核实的原文依据，请打开原文核对。";
     private const string Exam = "(?:期中考试|期末考试|考试|期中考|期末考|补考|重考)";
     private const string When = "(?:在?什么时候|何时|哪一天|哪天|几月几[日号]|几号|几点)";
     private const string Prefix = @"^(?:请问\s*|帮我查(?:一下)?\s*|帮我看(?:一下)?\s*|查一下\s*)?";
@@ -53,15 +54,12 @@ internal sealed class ExamScheduleEvidence
             ? null : new(course, match.Groups["exam"].Value);
     }
 
-    internal string Review(string answer, IReadOnlyDictionary<string, AiEvidence> sources,
+    internal bool HasUnverifiedDate(string answer, IReadOnlyDictionary<string, AiEvidence> sources,
         IReadOnlySet<string> allowedIds, IReadOnlySet<string> readMedia)
     {
-        // Keep the model's explanation and cited clues. Only withhold a concrete date claim
-        // whose own citations don't show that date for the requested exam.
-        var lines = answer.Split('\n');
-        for (var i = 0; i < lines.Length; i++)
+        foreach (var answerLine in answer.Split('\n'))
         {
-            var line = lines[i].Replace("**", string.Empty, StringComparison.Ordinal);
+            var line = answerLine.Replace("**", string.Empty, StringComparison.Ordinal);
             var claims = ExamDate.Matches(line).Where(match =>
             {
                 var clauseStart = line.LastIndexOfAny(Breaks, Math.Max(0, match.Index - 1)) + 1;
@@ -75,9 +73,9 @@ internal sealed class ExamScheduleEvidence
             if (cited.Any(readMedia.Contains)) continue;
             if (claims.Any(claim => !cited.Any(id =>
                     sources.TryGetValue(id, out var source) && SupportsDate(source, claim))))
-                lines[i] = "这条考试日期缺少对应的原文依据。";
+                return true;
         }
-        return string.Join('\n', lines);
+        return false;
     }
 
     private bool SupportsDate(AiEvidence source, Match claim)

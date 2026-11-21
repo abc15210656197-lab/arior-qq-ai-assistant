@@ -52,12 +52,10 @@ public static partial class FullReadFindings
     /// </summary>
     public static FullReadFindingBatch Parse(string json, IReadOnlyList<AiEvidence> evidence,
         IReadOnlySet<string> readMedia, ref int nextId) =>
-        Parse(json, evidence, readMedia, ref nextId, identifyMissingSources: false);
-
-    internal const string MissingSourcesRetryCode = "full_read_retry_missing_sources";
+        Parse(json, evidence, readMedia, ref nextId, allowEmptySources: false);
 
     internal static FullReadFindingBatch Parse(string json, IReadOnlyList<AiEvidence> evidence,
-        IReadOnlySet<string> readMedia, ref int nextId, bool identifyMissingSources)
+        IReadOnlySet<string> readMedia, ref int nextId, bool allowEmptySources)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         ArgumentNullException.ThrowIfNull(readMedia);
@@ -71,24 +69,15 @@ public static partial class FullReadFindings
         var findings = new List<FullReadFinding>(rows.GetArrayLength());
         var allocatedId = nextId;
         var findingIndex = 0;
-        int? firstMissingSource = null;
         foreach (var row in rows.EnumerateArray())
         {
             findingIndex++;
-            var (text, sourceRows) = ReadFindingRow(row, findingIndex, identifyMissingSources);
-            if (sourceRows.GetArrayLength() == 0)
-            {
-                firstMissingSource ??= findingIndex;
-                continue;
-            }
+            var (text, sourceRows) = ReadFindingRow(row, findingIndex, allowEmptySources);
             var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, readMedia);
             if (allocatedId == int.MaxValue) throw InvalidFindings(FindingsFailure.IdAllocation, findingIndex);
             var id = "f" + (++allocatedId).ToString("D6", CultureInfo.InvariantCulture);
             findings.Add(new(id, text, sources));
         }
-        if (firstMissingSource is { } missing)
-            throw new LocalAiException(MissingSourcesRetryCode, InvalidFindings(FindingsFailure.EmptySources, missing).Message);
-
         IReadOnlyList<FullReadFindingSection> proposed = [];
         if (root.TryGetValue("sections", out var sectionRows))
         {
@@ -217,9 +206,9 @@ public static partial class FullReadFindings
     public static string RenderFinding(FullReadFinding finding)
     {
         ArgumentNullException.ThrowIfNull(finding);
+        if (finding.Sources.Count == 0) return "**待核对 · 缺少原文出处**\n" + finding.Text;
         var suffix = string.Concat(finding.Sources.Select(source => source.MessageId)
             .Distinct(StringComparer.Ordinal).Select(id => " [message_id:" + id + "]"));
-        if (suffix.Length == 0) return finding.Text;
         var result = new StringBuilder();
         var text = finding.Text;
         var start = 0;
