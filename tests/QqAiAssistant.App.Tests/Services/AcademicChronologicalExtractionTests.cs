@@ -9,6 +9,33 @@ public sealed class AcademicChronologicalExtractionTests
     private static readonly DateTimeOffset Sent = new(2026, 11, 14, 10, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task FiveHundredShortMessagesFitInOneRequestAndAllRemainAccountedFor()
+    {
+        var notices = Enumerable.Range(1, 500).Select(index => Notice($"archive-{index}", "收到", Sent.AddSeconds(index))).ToArray();
+        var batch = Assert.Single(AcademicCommunityReadBatch.Plan(notices, Sent, new HashSet<string>()));
+        var client = new Stub("""[{"source":"m500","disposition":"background","items":[]}]""");
+
+        var result = await Extract(client, batch.Anchors, batch.Transcript);
+
+        Assert.Equal(notices.Select(notice => notice.Source.MessageId), result.Keys);
+        Assert.Equal(Enumerable.Range(1, notices.Length).Select(AcademicExtractionWire.MessageId),
+            client.Request!.Evidence.Select(item => item.MessageId));
+    }
+
+    [Fact]
+    public async Task TruncatedChronologicalOutputCanRetryWithSmallerBatches()
+    {
+        var notices = new[] { Notice("first", "收到", Sent), Notice("second", "知道了", Sent.AddSeconds(1)) };
+        var client = new Stub("[", AiCompletionStatus.Incomplete, "length");
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => Extract(client, notices, []));
+
+        Assert.Equal("output_limit", error.Code);
+        var split = AcademicWorkflowController.SplitCommunityBatch(notices, error)!.Value;
+        Assert.Equal(notices, split.First.Concat(split.Second));
+    }
+
+    [Fact]
     public async Task AnUnquotedAnswerCanCiteItsQuestionFromTheChronologicalTranscript()
     {
         const string questionText = "信物考试什么时候出分？";
@@ -108,7 +135,8 @@ public sealed class AcademicChronologicalExtractionTests
     private static AcademicNotice Notice(string id, string text, DateTimeOffset at) =>
         new(new(id, "group", "合成信物群", at, IsCommunity: true), text, "合成发布人");
 
-    private sealed class Stub(string answer) : ILocalAiClient
+    private sealed class Stub(string answer, AiCompletionStatus status = AiCompletionStatus.Completed,
+        string finishReason = "stop") : ILocalAiClient
     {
         internal AiRequest? Request { get; private set; }
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
@@ -117,7 +145,7 @@ public sealed class AcademicChronologicalExtractionTests
         {
             Request = request;
             _ = CodexCliAiClient.Prepare(request);
-            return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop"));
+            return Task.FromResult(new AiCompletion(answer, status, finishReason));
         }
     }
 }

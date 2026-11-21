@@ -145,23 +145,20 @@ public sealed class AcademicCommunityHistoryIntegrationTests
     public void ChronologicalBatchesUseTheWholeWindowWhenItFitsAndNeverReplayCompletedRows()
     {
         var history = Notice("prior", 1200, -30);
-        var pending = Enumerable.Range(0, 241).Select(i => Notice("pending-" + i, 1, i)).ToArray();
+        var pending = Enumerable.Range(0, 500).Select(i => Notice("pending-" + i, 1, i)).ToArray();
         var completed = Notice("done", 5, 0);
         var foreign = Notice("foreign", 1, 15, group: "10003");
         var batches = AcademicCommunityReadBatch.Plan([foreign, completed, .. pending.Reverse(), history],
             Sent, new HashSet<string> { completed.Source.MessageId }).ToArray();
 
-        var local = batches.Where(batch => batch.Anchors[0].Source.GroupId == "10002").ToArray();
-        Assert.Equal(new[] { 240, 1 }, local.Select(batch => batch.Anchors.Count));
-        Assert.Equal(pending, local.SelectMany(batch => batch.Anchors));
-        Assert.Equal(new[] { history, completed, pending[^1] }, local[0].Transcript);
-        Assert.Equal(history, local[1].Transcript[0]);
-        Assert.All(local.SelectMany(batch => batch.Transcript), row => Assert.Equal("10002", row.Source.GroupId));
-        var split = local[0].Split()!.Value;
-        Assert.Equal(local[0].Anchors, split.First.Anchors.Concat(split.Second.Anchors));
+        var local = Assert.Single(batches, batch => batch.Anchors[0].Source.GroupId == "10002");
+        Assert.Equal(pending, local.Anchors);
+        Assert.Equal(new[] { history, completed }, local.Transcript);
+        var split = local.Split()!.Value;
+        Assert.Equal(local.Anchors, split.First.Anchors.Concat(split.Second.Anchors));
         Assert.Contains(split.First.Anchors[^1], split.Second.Transcript);
         Assert.Contains(split.Second.Anchors[0], split.First.Transcript);
-        Assert.Null(local[1].Split());
+        Assert.Null(Assert.Single(batches, batch => batch.Anchors[0].Source.GroupId == "10003").Split());
     }
 
     [Fact]

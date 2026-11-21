@@ -6,6 +6,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicNoticeExtractor
 {
+    // Applies to the separate recheck and resummary requests with per-notice context.
     public const int MaximumCommunityBatchSize = 240;
     public const int MaximumCommunityBatchCharacters = 128_000;
 
@@ -23,7 +24,7 @@ public sealed partial class AcademicNoticeExtractor
             var rows = notices.Concat(transcript).Where(item => !string.IsNullOrWhiteSpace(item.Text))
                 .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal)
                 .OrderBy(item => item.Source.SentAtUtc).ThenBy(item => item.Source.MessageId, StringComparer.Ordinal).ToArray();
-            if (notices.Count > MaximumCommunityBatchSize || rows.Any(item => !item.Source.IsCommunity ||
+            if (rows.Any(item => !item.Source.IsCommunity ||
                     item.Source.GroupId != groupId || item.Source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
                     item.Source.GroupName != notices[0].Source.GroupName))
                 throw new ArgumentException("Chronological reading requires a single authorized community group.", nameof(notices));
@@ -67,6 +68,8 @@ public sealed partial class AcademicNoticeExtractor
             token.ThrowIfCancellationRequested();
             if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
             if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
+            if (completion.FinishReason == "length")
+                throw new LocalAiException("output_limit", "模型输出超过限制，未保存本批结果。");
             Reply[]? reply;
             try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
             catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }

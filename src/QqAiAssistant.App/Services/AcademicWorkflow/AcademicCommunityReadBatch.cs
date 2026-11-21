@@ -40,9 +40,8 @@ internal sealed class AcademicCommunityReadBatch
                 var row = window.Rows[index];
                 var notice = row.Notice;
                 if (!IsPending(notice)) continue;
-                if (indexes.Count == AcademicNoticeExtractor.MaximumCommunityBatchSize ||
-                    indexes.Count > 0 && (characters + notice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters ||
-                        bytes + row.EstimatedWireBytes > EstimatedWireBudget))
+                if (indexes.Count > 0 && (characters + notice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters ||
+                    bytes + row.EstimatedWireBytes > EstimatedWireBudget))
                 {
                     yield return new(window, indexes.ToArray());
                     indexes.Clear();
