@@ -557,6 +557,10 @@ internal sealed class StartupWindow : Window
         }
         _promptPanel.Visibility = Visibility.Visible;
         _promptButtons.Visibility = Visibility.Visible;
+        // Keep the skip button's layout slot reserved (avoiding animation jumps) while hiding the duplicate entry control.
+        _skipButton.Visibility = Visibility.Hidden;
+        _elapsed.Stop();
+        _elapsedTimer.Stop();
         using var registration = cancellationToken.Register(() => prompt.TryCancel(cancellationToken));
         try { return await prompt.Completion; }
         finally
@@ -568,6 +572,12 @@ internal sealed class StartupWindow : Window
                 _promptButtons.Visibility = Visibility.Collapsed;
                 _promptButtons.Children.Clear();
                 _promptMessage.Text = "";
+                _skipButton.Visibility = Visibility.Visible;
+                if (!_closed)
+                {
+                    _elapsed.Start();
+                    _elapsedTimer.Start();
+                }
             }
         }
     }

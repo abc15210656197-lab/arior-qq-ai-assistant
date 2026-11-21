@@ -182,6 +182,7 @@ public sealed class StartupWindowLayoutTests
                 Layout(root, width, height);
                 Assert.Equal(originalAnimation, BoundsIn(animation, root));
                 Assert.Equal(originalSkip, BoundsIn(skip, root));
+                Assert.Equal(Visibility.Hidden, skip.Visibility);
                 var footer = Find(root, "StartupFooter");
                 Assert.Equal(1, footer.Opacity);
                 Assert.True(BoundsIn(footer, root).Top >= originalAnimation.Bottom);
@@ -209,6 +210,7 @@ public sealed class StartupWindowLayoutTests
                 Layout(root, width, height);
                 Assert.Equal(originalAnimation, BoundsIn(animation, root));
                 Assert.Equal(originalSkip, BoundsIn(skip, root));
+                Assert.Equal(Visibility.Visible, skip.Visibility);
             }
         }
         finally { window.Close(); }
