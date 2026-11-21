@@ -214,6 +214,7 @@ internal sealed partial class AcademicWorkflowController
                         var label = CommunityFailureLabel(reason);
                         failures[label] = failures.GetValueOrDefault(label) + 1;
                         failed++;
+                        if (IsCommunityOutageOrAuthFailure(error)) break;
                     }
                 }
                 ReportProgress();
@@ -390,5 +391,8 @@ internal sealed partial class AcademicWorkflowController
     private static bool IsCommunityBatchSizeError(Exception error) =>
         error is LocalAiException { Code: "input_too_large" or "output_limit" or "response_too_large" };
 
+    private static bool IsCommunityOutageOrAuthFailure(Exception error) =>
+        error is LocalAiException local && (IsModelOutage(local.Code) ||
+            local.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed");
 
 }
