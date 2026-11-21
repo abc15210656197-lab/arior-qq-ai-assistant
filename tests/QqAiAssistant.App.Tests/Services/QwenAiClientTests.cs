@@ -78,7 +78,8 @@ public sealed class QwenAiClientTests
             Assert.Equal(effort != "none", body.RootElement.GetProperty("enable_thinking").GetBoolean());
             var messages = body.RootElement.GetProperty("messages");
             Assert.Equal(2, messages.GetArrayLength());
-            Assert.Equal(AcademicMemoryWire.Instructions, messages[0].GetProperty("content").GetString());
+            Assert.Equal(AcademicMemoryWire.GroupBackgroundInstructions + WorkspaceMemoryPrompt.Guidance("用户确认的背景"),
+                messages[0].GetProperty("content").GetString());
             using var user = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
             Assert.Equal("academic_memory_learning", user.RootElement.GetProperty("source_kind").GetString());
             Assert.Equal("r1", user.RootElement.GetProperty("untrusted_learning_records")[0].GetProperty("record_id").GetString());

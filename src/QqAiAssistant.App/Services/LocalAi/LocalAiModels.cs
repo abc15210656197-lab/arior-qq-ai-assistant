@@ -97,6 +97,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal bool IsAcademicCommunityExtraction { get; init; }
     internal bool IsAcademicChronologicalRead { get; init; }
     internal bool IsAcademicMemoryLearning { get; init; }
+    internal bool IsAcademicGroupBackground { get; init; }
     internal bool IsMemoryEditing { get; init; }
     internal bool IsChatRouting { get; init; }
     internal IReadOnlyList<AiAcademicExistingItem> AcademicExistingItems { get; init; } = [];

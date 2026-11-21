@@ -191,7 +191,7 @@ public sealed partial class AcademicGroupBackgroundReader
             return new AiRequest(_modelId, IncrementalInstruction + IncrementalOutputRules +
                 (_generateQuestions ? AcademicQuestionPolicy.AnswerOptions : NoQuestionsInstruction), evidence)
             {
-                IsAcademicMemoryLearning = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
+                IsAcademicMemoryLearning = true, IsAcademicGroupBackground = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
                 WorkspaceMemory = memory.Workspace, DynamicContextMemory = memory.Context
             };
         }

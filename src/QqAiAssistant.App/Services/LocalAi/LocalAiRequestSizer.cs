@@ -128,7 +128,10 @@ public static class LocalAiRequestSizer
         if (request.IsChatRouting) return ChatQuestionRouting.Instructions + WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +
             (request.DynamicContextMemory is null ? "" : WorkspaceMemoryPrompt.DynamicInstructions);
         if (request.IsMemoryEditing) return MemoryEditService.Instructions;
-        if (request.IsAcademicMemoryLearning) return AcademicMemoryWire.Instructions;
+        if (request.IsAcademicMemoryLearning)
+            return (request.IsAcademicGroupBackground ? AcademicMemoryWire.GroupBackgroundInstructions : AcademicMemoryWire.Instructions) +
+                WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +
+                (request.DynamicContextMemory is null ? "" : WorkspaceMemoryPrompt.DynamicInstructions);
         if (request.IsAcademicExtraction)
             return AcademicExtractionPrompt.SystemInstructions;
         if (request.IsQuoteRepair) return FullReadPrompt.SystemInstructions(request);

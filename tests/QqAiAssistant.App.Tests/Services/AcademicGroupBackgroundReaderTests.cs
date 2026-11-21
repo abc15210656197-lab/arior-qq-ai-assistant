@@ -392,6 +392,22 @@ public sealed class AcademicGroupBackgroundReaderTests
         Assert.Empty(qwen.Requests);
     }
 
+    [Fact]
+    public async Task GroupBackgroundUsesCleanSystemInstructionsWithoutFeedbackRules()
+    {
+        var client = new Client(Valid);
+        var reader = new AcademicGroupBackgroundReader(client, "gpt-6.1-sol", "low");
+
+        await reader.ReadBatchAsync("g1", [Message("m1", "课程通知")], "姓名：测试同学");
+
+        var request = Assert.IsType<AiRequest>(client.Request);
+        Assert.True(request.IsAcademicGroupBackground);
+        var system = LocalAiRequestSizer.BuildMessages(request)[0].content;
+        Assert.DoesNotContain("新无关反馈", system, StringComparison.Ordinal);
+        Assert.DoesNotContain("comparison", system, StringComparison.Ordinal);
+        Assert.Contains("user_workspace_memory", system, StringComparison.Ordinal);
+    }
+
     private sealed class Client(string response) : ILocalAiClient
     {
         public string Response { get; set; } = response;

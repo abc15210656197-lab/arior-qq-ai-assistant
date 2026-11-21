@@ -125,7 +125,8 @@ internal static class AiRequestPolicy
             academicImages.Any(image => image is null || string.IsNullOrWhiteSpace(image.AcademicEvidenceAlias) ||
                 !ids.Contains(image.AcademicEvidenceAlias))))
             throw error("invalid_input");
-        if (request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
+        if (request.IsAcademicGroupBackground && !request.IsAcademicMemoryLearning ||
+            request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
             !request.IsAcademicChronologicalRead && evidence.Any(item => item.AcademicTranscriptOnly) ||
             (comparison.Length > 0 && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning)) ||
             (request.IsAcademicMemoryLearning ? !AcademicMemoryWire.IsValid(request, evidence, existing) :
@@ -150,6 +151,7 @@ internal static class AiRequestPolicy
             IsAcademicCommunityExtraction = request.IsAcademicCommunityExtraction,
             IsAcademicChronologicalRead = request.IsAcademicChronologicalRead,
             IsAcademicMemoryLearning = request.IsAcademicMemoryLearning,
+            IsAcademicGroupBackground = request.IsAcademicGroupBackground,
             IsMemoryEditing = request.IsMemoryEditing,
             IsChatRouting = request.IsChatRouting,
             AcademicExistingItems = Array.AsReadOnly(existing),
@@ -173,7 +175,7 @@ internal static class AiRequestPolicy
         request.AcademicImages is { Count: 0 } &&
         request.AcademicGroupName is null &&
         !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicCommunityExtraction &&
-        !request.IsAcademicChronologicalRead && !request.IsAcademicMemoryLearning && !request.IsMemoryEditing;
+        !request.IsAcademicChronologicalRead && !request.IsAcademicMemoryLearning && !request.IsAcademicGroupBackground && !request.IsMemoryEditing;
 
     internal static bool IsModelId(string? id) => !string.IsNullOrEmpty(id) && id.Length <= 128 &&
         id.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' or ':' or '/');

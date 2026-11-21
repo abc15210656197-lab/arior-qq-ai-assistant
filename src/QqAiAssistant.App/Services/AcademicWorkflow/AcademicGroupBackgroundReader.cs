@@ -35,7 +35,7 @@ public sealed partial class AcademicGroupBackgroundReader
         var isQwen = QwenAiDefaults.IsWorkspaceModel(modelId);
         _modelId = modelId;
         _reasoningEffort = ReasoningEffortPolicy.Resolve(isQwen, modelId, reasoningEffort);
-        _maximumInputBytes = isQwen ? QwenAiDefaults.InputByteBudget : LocalAiRequestSizer.MaximumInputUtf8Bytes;
+        _maximumInputBytes = isQwen ? QwenAiDefaults.InputByteBudgetFor(modelId) : LocalAiRequestSizer.MaximumInputUtf8Bytes;
         _asOfUtc = asOfUtc?.ToUniversalTime();
         _generateQuestions = generateQuestions;
     }
@@ -254,7 +254,7 @@ public sealed partial class AcademicGroupBackgroundReader
         var memory = CaptureMemoryInputs(profile);
         var request = new AiRequest(_modelId, instruction + OutputRules + (_generateQuestions ? AcademicQuestionPolicy.AnswerOptions : NoQuestionsInstruction), evidence)
         {
-            IsAcademicMemoryLearning = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
+            IsAcademicMemoryLearning = true, IsAcademicGroupBackground = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
             WorkspaceMemory = memory.Workspace, DynamicContextMemory = memory.Context
         };
         if (!Fits(request)) return await SplitSynthesisAsync(groupId, groupName, batches, profile, referenceTime, token, checkpoint, depth).ConfigureAwait(false);
@@ -364,7 +364,7 @@ public sealed partial class AcademicGroupBackgroundReader
         var request = new AiRequest(_modelId, Question + OutputRules + (_generateQuestions ? AcademicQuestionPolicy.AnswerOptions : NoQuestionsInstruction) +
             (preceding.Count == 0 ? "" : PrecedingContextInstruction), evidence)
         {
-            IsAcademicMemoryLearning = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
+            IsAcademicMemoryLearning = true, IsAcademicGroupBackground = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
             WorkspaceMemory = memory.Workspace, DynamicContextMemory = memory.Context
         };
         if (!Fits(request)) return await SplitAndRememberAsync().ConfigureAwait(false);
