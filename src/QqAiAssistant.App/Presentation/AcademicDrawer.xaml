@@ -907,9 +907,12 @@
                     </StackPanel>
                     <WrapPanel Grid.Column="2" VerticalAlignment="Top" HorizontalAlignment="Right" MaxWidth="188"
                                IsEnabled="{Binding CanResolve}">
-                      <Button Content="采用建议" Tag="Accept" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
-                      <Button Content="修改后采用" Click="EditProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
-                      <Button Content="舍弃建议" Tag="Reject" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
+                      <Button Content="采用" Tag="Accept" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"
+                              ToolTip="采用模型建议"/>
+                      <Button Content="修改" Click="EditProposal_OnClick" Style="{StaticResource ChecklistAction}"
+                              ToolTip="修改后采用"/>
+                      <Button Content="舍弃" Tag="Reject" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"
+                              ToolTip="舍弃这条建议"/>
                     </WrapPanel>
                     <Expander Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Header="对照原文" Margin="0,4,0,0"
                               FontSize="11" Foreground="{StaticResource AcademicGoldInk}">

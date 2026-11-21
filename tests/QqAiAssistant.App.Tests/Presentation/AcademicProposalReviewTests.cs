@@ -81,10 +81,10 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Click(Action(firstRow, "打开 QQ 原消息"));
                 Assert.Equal(first.Evidence.Source, openedSource);
                 Drain(drawer.SnapshotRefreshTask);
-                Click(Action(Row(first.Title), "采用建议"));
+                Click(Action(Row(first.Title), "采用"));
                 WaitForRows(2);
 
-                Click(Action(Row(edit.Title), "修改后采用"));
+                Click(Action(Row(edit.Title), "修改"));
                 Layout(drawer);
                 var title = Assert.IsType<TextBox>(drawer.FindName("TitleInput"));
                 Assert.Equal(edit.Title, title.Text);
@@ -99,7 +99,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Assert.IsType<TextBox>(drawer.FindName("LocationInput")).Text = "丁室";
                 Click(Assert.IsType<Button>(drawer.FindName("SaveItemButton")));
                 WaitForRows(1);
-                Click(Action(Row(decline.Title), "舍弃建议"));
+                Click(Action(Row(decline.Title), "舍弃"));
                 WaitForRows(0);
                 Assert.Equal(true, Assert.IsType<ToggleButton>(drawer.FindName("AllAgendaTab")).IsChecked);
 

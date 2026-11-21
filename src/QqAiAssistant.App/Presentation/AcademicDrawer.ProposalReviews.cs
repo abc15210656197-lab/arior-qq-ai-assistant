@@ -69,7 +69,7 @@ internal partial class AcademicDrawer
         }
         catch (ArgumentException)
         {
-            if (!_detached) SetActionError("请点「修改后采用」，核对标题、日期和起止时间后再保存。");
+            if (!_detached) SetActionError("请点「修改」，核对标题、日期和起止时间后再保存。");
             return false;
         }
         catch (Exception)
