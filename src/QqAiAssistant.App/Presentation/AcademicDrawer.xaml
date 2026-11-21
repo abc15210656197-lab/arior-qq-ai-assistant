@@ -673,6 +673,31 @@
                       <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Border Grid.ColumnSpan="4" Grid.RowSpan="2" Margin="-8,-4" CornerRadius="8"
+                            Background="{StaticResource AcademicGoldTint}" BorderBrush="{StaticResource AcademicGoldFrame}"
+                            BorderThickness="1" IsHitTestVisible="False">
+                      <Border.Style>
+                        <Style TargetType="Border">
+                          <Setter Property="Opacity" Value="0"/>
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding HighlightsRegistration}" Value="True">
+                              <DataTrigger.EnterActions>
+                                <BeginStoryboard Name="RegistrationHighlight">
+                                  <Storyboard>
+                                    <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="Opacity" FillBehavior="Stop">
+                                      <LinearDoubleKeyFrame KeyTime="0:0:0.14" Value="1"/>
+                                      <LinearDoubleKeyFrame KeyTime="0:0:0.38" Value="1"/>
+                                      <LinearDoubleKeyFrame KeyTime="0:0:0.86" Value="0"/>
+                                    </DoubleAnimationUsingKeyFrames>
+                                  </Storyboard>
+                                </BeginStoryboard>
+                              </DataTrigger.EnterActions>
+                              <DataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="RegistrationHighlight"/></DataTrigger.ExitActions>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Border.Style>
+                    </Border>
                     <StackPanel Margin="0,1,10,0">
                       <TextBlock Text="{Binding DateLabel}" ToolTip="{Binding PublicationSourceLabel}" TextWrapping="Wrap"
                                  Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"/>

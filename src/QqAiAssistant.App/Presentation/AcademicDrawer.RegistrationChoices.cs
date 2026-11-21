@@ -9,14 +9,21 @@ internal partial class AcademicDrawer
     private async Task RecordParticipationAsync(AcademicDrawerRow row, bool participate)
     {
         var origin = _page;
+        var revision = _navigationRevision;
         if (!await RunAsync(() => _source.SetParticipationAsync(row.PersistedItemId, participate),
                 "活动选择未能保存，请重试。") || !participate || _detached || _page != origin ||
-            row.Item.GetRegistrationSessions().Count == 0)
+            _navigationRevision != revision ||
+            _snapshot.Workflow?.Items.FirstOrDefault(item => item.Id == row.PersistedItemId)?.GetRegistrationSessions().Count is not > 0)
             return;
 
         SelectPage(DrawerPage.Held);
         var heldRow = _rows.OfType<AcademicDrawerRow>().FirstOrDefault(current => current.PersistedItemId == row.PersistedItemId);
-        if (heldRow is not null) ItemList.ScrollIntoView(heldRow);
+        if (heldRow is not { ShowsRegistrationChoices: true }) return;
+        ItemList.ScrollIntoView(heldRow);
+        if (!SystemParameters.ClientAreaAnimation) return;
+        heldRow.SetRegistrationHighlight(true);
+        await Task.Delay(1000);
+        heldRow.SetRegistrationHighlight(false);
     }
 
     private async void RegistrationSession_OnClick(object sender, RoutedEventArgs args)
@@ -44,6 +51,14 @@ internal partial class AcademicDrawer
 
     internal sealed partial class AcademicDrawerRow
     {
+        public bool HighlightsRegistration { get; private set; }
+
+        internal void SetRegistrationHighlight(bool highlight)
+        {
+            HighlightsRegistration = highlight;
+            PropertyChanged?.Invoke(this, new(nameof(HighlightsRegistration)));
+        }
+
         public bool ShowsRegistrationChoices => Folder == AcademicItemDisposition.Held &&
             Item.Participation == AcademicParticipationDecision.Participating && Item.GetRegistrationSessions().Count > 0;
         public bool ShowsRegistrationSummary => HasRegistration && !ShowsRegistrationChoices;
