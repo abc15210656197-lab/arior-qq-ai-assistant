@@ -378,7 +378,8 @@ public sealed class AcademicIterativeLookupTests
         {
             Assert.Contains("9. 信息是否拿全", question, StringComparison.Ordinal);
             Assert.Contains("window_minutes", question, StringComparison.Ordinal);
-            Assert.Contains("由你决定是否补查", question, StringComparison.Ordinal);
+            Assert.Contains("max_messages", question, StringComparison.Ordinal);
+            Assert.Contains("由你决定", question, StringComparison.Ordinal);
             Assert.Contains("qq_image_ocr", question, StringComparison.Ordinal);
         }
     }

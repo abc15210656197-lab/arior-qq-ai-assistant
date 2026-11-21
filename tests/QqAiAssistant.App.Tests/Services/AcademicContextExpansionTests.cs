@@ -192,19 +192,24 @@ public sealed class AcademicContextExpansionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RelatedBackgroundCannotServeAsADisplayTitleCitation(bool community)
+    public async Task ATitleCitingRelatedGroupBackgroundIsPreservedForReviewWithoutPromotingTheCitation(bool community)
     {
         var related = History() with { Source = History().Source with { GroupId = "other", GroupName = "相关群" } };
-        var notice = Notice(community) with { RelatedContext = [related] };
+        var notice = Notice(community) with { Text = Earlier, RelatedContext = [related] };
         const string unsupportedTitle = "外校联合品牌星空观测活动";
         var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
         {
-            title = "星空观测活动", display_title = unsupportedTitle, kind = "event", evidence = Original, change = "create",
-            display_title_sources = new[] { new { source = "m1", quote = Original }, new { source = "m2", quote = Earlier } }
+            title = "星空观测活动", display_title = unsupportedTitle, kind = "event", evidence = Earlier, change = "create",
+            date = "2026-11-14", date_quote = "11月14日", time = "19:00", time_quote = "19:00",
+            display_title_sources = new[] { new { source = "m1", quote = Earlier }, new { source = "m2", quote = Earlier } }
         } } } });
         var extractor = new AcademicNoticeExtractor(new Client([reply]));
         var result = community ? await extractor.ExtractCommunityAsync([notice]) : await extractor.ExtractAsync([notice]);
-        Assert.NotEqual(unsupportedTitle, Assert.Single(result["anchor"]).DisplayTitle);
+        var candidate = Assert.Single(result["anchor"]);
+        Assert.Equal(unsupportedTitle, candidate.DisplayTitle);
+        Assert.Null(candidate.SubjectEvidence);
+        Assert.True(candidate.NeedsReview);
+        Assert.Contains("标题引用", candidate.ReviewReason, StringComparison.Ordinal);
     }
 
     [Theory]
