@@ -1144,6 +1144,11 @@ internal partial class AcademicDrawer : UserControl
     }
 }
 
+/// <summary>
+/// Runs a read on the thread pool and resumes the awaiting method on the given dispatcher, whatever the
+/// caller's synchronization context. IAcademicDrawerSource.GetSnapshot waits on the workflow lock that background
+/// readers hold for seconds; on the STA thread that wait pumps only sent messages, so the window stops painting.
+/// </summary>
 internal sealed class OffDispatcherRead<T> : INotifyCompletion where T : class
 {
     private readonly Task<T> _read;
@@ -1158,11 +1163,6 @@ internal sealed class OffDispatcherRead<T> : INotifyCompletion where T : class
     }
 
     public OffDispatcherRead<T> GetAwaiter() => this;
-/// <summary>
-/// Runs a read on the thread pool and resumes the awaiting method on the given dispatcher, whatever the
-/// caller's synchronization context. IAcademicDrawerSource.GetSnapshot waits on the workflow lock that background
-/// readers hold for seconds; on the STA thread that wait pumps only sent messages, so the window stops painting.
-/// </summary>
 
     // Always continue through the dispatcher queue, even when the read finished at once.
     public bool IsCompleted => false;

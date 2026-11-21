@@ -220,8 +220,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        try
         StopUiStallMonitor();
+        try
         {
             if (_ownsRuntimeLease) { _runtimeLease?.ReleaseMutex(); _ownsRuntimeLease = false; }
         }
