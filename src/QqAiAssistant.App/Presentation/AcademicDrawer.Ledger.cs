@@ -178,6 +178,11 @@ internal partial class AcademicDrawer
         _ledgerRuns.Clear();
         foreach (var row in filtered) _ledgerRuns.Add(row);
 
+        var fragments = (_snapshot.OpenFragments ?? []).Select(fragment => new LedgerFragmentViewModel(fragment)).ToArray();
+        LedgerFragmentsCard.Visibility = Visible(fragments.Length > 0);
+        LedgerFragmentsHeader.Text = $"存疑碎片（{fragments.Length}）";
+        LedgerFragmentsList.ItemsSource = fragments;
+
         var reported = all.Where(run => run.TokenUsage is not null).ToArray();
         var total = reported.Aggregate((AcademicRunTokenUsage?)null, (sum, run) => AcademicRunTokenUsage.Sum(sum, run.TokenUsage));
         LedgerUsageTotalText.Visibility = Visible(total is not null);
@@ -207,6 +212,21 @@ internal partial class AcademicDrawer
     {
         if (sender is not Button { DataContext: LedgerRunViewModel { CanRetry: true } run }) return;
         await RunAsync(() => _source.RetryLedgerRunAsync(run.Id), "未能安排重新整理这一批，请重试。");
+    }
+
+    private async void CloseFragment_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: LedgerFragmentViewModel fragment }) return;
+        await RunAsync(() => _source.CloseFragmentAsync(fragment.Id), "未能清掉这条存疑碎片，请重试。");
+    }
+
+    internal sealed class LedgerFragmentViewModel(AcademicOpenFragment fragment)
+    {
+        public string Id { get; } = fragment.Id;
+        public string MetaLabel { get; } =
+            $"{fragment.Source.GroupName} · {fragment.Source.SentAtUtc.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}";
+        public string Quote { get; } = fragment.Quote;
+        public string Missing { get; } = fragment.Missing;
     }
 
     private async void ClearLedger_OnClick(object sender, RoutedEventArgs args)

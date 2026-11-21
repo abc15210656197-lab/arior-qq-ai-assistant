@@ -84,6 +84,8 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持重跑该批次。"));
     Task ClearProcessingLedgerAsync() =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持清空整理流水。"));
+    Task CloseFragmentAsync(string fragmentId) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持清掉存疑碎片。"));
 }
 
 internal sealed record AcademicReviewRuleLearningResetResult(int RemainingRules, int RemainingPendingRecords, int RemainingRecentRecords);
@@ -131,6 +133,8 @@ internal sealed record AcademicDrawerSnapshot(
     internal IReadOnlyList<AcademicGroupMemoryEntry> GroupMemoryEntries { get; init; } = [];
     internal IReadOnlyList<AcademicClarificationQuestion> Clarifications { get; init; } = [];
     internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger { get; init; } = [];
+    /// <summary>Open fragments of authorized groups, newest first.</summary>
+    internal IReadOnlyList<AcademicOpenFragment> OpenFragments { get; init; } = [];
     internal AcademicProcessingLiveState? ProcessingLiveState { get; init; }
     internal string? UnrelatedReason(AcademicItem item) => UnrelatedItems?.GetValueOrDefault(item.Id);
 }

@@ -248,6 +248,13 @@ internal static class AcademicExtractionWire
             .ToDictionary(row => row.MessageId, row => row.AcademicRepairFeedback!, StringComparer.Ordinal);
         if (repairs.Count != 0)
             body = string.Concat(body.AsSpan(0, body.Length - 1), ",\"repair_feedback\":", JsonSerializer.Serialize(repairs, options), "}");
+        // Fragments left on earlier messages of this group, for a new message to complete. Also appended last.
+        if (request.AcademicOpenFragments.Count != 0)
+            body = string.Concat(body.AsSpan(0, body.Length - 1), ",\"open_fragments\":", JsonSerializer.Serialize(
+                request.AcademicOpenFragments.Select(fragment => new
+                {
+                    id = fragment.Id, sent_at = fragment.SentAtLabel, quote = fragment.Quote, missing = fragment.Missing
+                }), options), "}");
         return WorkspaceMemoryPrompt.AddDynamic(WorkspaceMemoryPrompt.AddToUserObject(body,
             request.WorkspaceMemory, options, request.WorkspaceFeedback), request.DynamicContextMemory, options);
     }

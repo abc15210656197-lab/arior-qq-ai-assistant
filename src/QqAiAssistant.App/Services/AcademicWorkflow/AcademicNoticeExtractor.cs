@@ -258,6 +258,7 @@ public sealed partial class AcademicNoticeExtractor
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
         var question = recheckExisting ? Question + AcademicExtractionPrompt.RecheckExisting : Question;
         var academicImages = CollectAcademicImages(byId, contextByAnchor.Values.SelectMany(items => items));
+        var fragments = OpenFragmentAliases(byId.Values);
         var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
@@ -265,6 +266,8 @@ public sealed partial class AcademicNoticeExtractor
             AcademicGroupName = AcademicExtractionWire.CleanName(byId.Values.First().Source.GroupName, 256),
             AcademicExistingItems = existingItems,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byId.Values),
+            AcademicOpenFragments = fragments.Select(pair => new AiAcademicOpenFragment(pair.Key, SentAtLabel(pair.Value.Source),
+                pair.Value.Quote, pair.Value.Missing)).ToArray(),
             AcademicImages = academicImages,
             WorkspaceMemory = memory,
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
@@ -326,6 +329,7 @@ public sealed partial class AcademicNoticeExtractor
                 result[notice.Source.MessageId] = candidates;
                 if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
                 ReadLookup(result, row, notice);
+                ReadFragments(result, row, notice, candidates, fragments);
                 // D-107: hits on user manual reject rules must never spawn follow-up questions/clarifications.
                 if (!manuallyRejected)
                     result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
@@ -378,6 +382,53 @@ public sealed partial class AcademicNoticeExtractor
             // An unreadable repair reply or a model outage says nothing new about these notices: they stay failed
             // and are retried later, while the verified answers of the batch are kept.
             result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, ReplyUsage(error));
+        }
+    }
+
+    /// <summary>
+    /// The open fragments shown with this batch, newest first, under request-local aliases f1, f2… Fragments left on a
+    /// message that is itself in the batch are not shown: that message is being read again.
+    /// </summary>
+    private static IReadOnlyDictionary<string, AcademicOpenFragment> OpenFragmentAliases(IEnumerable<AcademicNotice> notices)
+    {
+        var batch = notices.ToArray();
+        var inBatch = batch.Select(notice => notice.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+        var group = batch.FirstOrDefault()?.Source.GroupId;
+        return batch.SelectMany(notice => notice.OpenFragments)
+            .Where(fragment => fragment.Source.GroupId == group && !inBatch.Contains(fragment.Source.MessageId))
+            .DistinctBy(fragment => fragment.Id, StringComparer.Ordinal)
+            .OrderByDescending(fragment => fragment.Source.SentAtUtc)
+            .Take(AiRequestPolicy.MaximumAcademicOpenFragments)
+            .Select((fragment, index) => (Alias: "f" + (index + 1).ToString(CultureInfo.InvariantCulture), fragment))
+            .ToDictionary(pair => pair.Alias, pair => pair.fragment, StringComparer.Ordinal);
+    }
+
+    private static string SentAtLabel(AcademicSource source)
+    {
+        var local = source.SentAtUtc.ToOffset(BeijingOffset);
+        var weekday = "日一二三四五六"[(int)local.DayOfWeek];
+        return FormattableString.Invariant($"{local:yyyy-MM-dd} 周{weekday} {local:HH:mm}");
+    }
+
+    /// <summary>
+    /// Reads the optional fragment and resolves_fragments of a row. Both are hints: one that does not hold up (a quote
+    /// not verbatim in the message, a fragment on a row with items, an unknown alias, a resolve without an item) is
+    /// dropped without affecting the row's verified answer.
+    /// </summary>
+    private static void ReadFragments(AcademicExtractionResult result, Reply row, AcademicNotice notice,
+        IReadOnlyList<AcademicCandidate> candidates, IReadOnlyDictionary<string, AcademicOpenFragment> fragments)
+    {
+        var id = notice.Source.MessageId;
+        if (row.Fragment is { } fragment && candidates.Count == 0 && row.Items.Length == 0 &&
+            IsText(fragment.Quote, AcademicWorkflowStore.MaximumFragmentQuoteLength, multiline: true) &&
+            notice.Text.Contains(fragment.Quote!, StringComparison.Ordinal) &&
+            IsText(fragment.Missing, AcademicWorkflowStore.MaximumFragmentMissingLength))
+            result.NewFragments[id] = (fragment.Quote!, fragment.Missing!.Trim());
+        if (row.ResolvesFragments is { Length: > 0 } aliases && candidates.Count > 0)
+        {
+            var resolved = aliases.Where(alias => alias is not null && fragments.ContainsKey(alias))
+                .Select(alias => fragments[alias!].Id).Distinct(StringComparer.Ordinal).ToArray();
+            if (resolved.Length > 0) result.ResolvedFragments[id] = resolved;
         }
     }
 
@@ -1799,6 +1850,15 @@ public sealed partial class AcademicNoticeExtractor
         public string[]? LookupTerms { get; init; }
         public JsonElement? Lookup { get; init; }
         public JsonElement? Questions { get; init; }
+        public FragmentReply? Fragment { get; init; }
+        public string?[]? ResolvesFragments { get; init; }
+    }
+
+    /// <summary>{"quote":"verbatim part of the message","missing":"what is still unknown"}; both optional on the wire.</summary>
+    private sealed class FragmentReply
+    {
+        public string? Quote { get; init; }
+        public string? Missing { get; init; }
     }
 
     /// <summary>{"complete":false,"missing":["date"],"direction":"earlier","terms":["…"]}; every member is optional.</summary>

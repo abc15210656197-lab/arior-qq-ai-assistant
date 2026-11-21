@@ -156,6 +156,7 @@ internal static class AiRequestPolicy
             IsChatRouting = request.IsChatRouting,
             AcademicExistingItems = Array.AsReadOnly(existing),
             AcademicSavedItemComparisons = Array.AsReadOnly(comparison),
+            AcademicOpenFragments = Array.AsReadOnly(CaptureOpenFragments(request, error)),
             AcademicImages = Array.AsReadOnly(academicImages),
             AcademicGroupName = request.AcademicGroupName,
             WorkspaceMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.Capture(request.WorkspaceMemory, error),
@@ -163,6 +164,23 @@ internal static class AiRequestPolicy
             DynamicContextMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.CaptureDynamic(request.DynamicContextMemory, error),
             ConversationTurns = conversationTurns, MaximumOutputTokens = request.MaximumOutputTokens, ReasoningEffort = request.ReasoningEffort
         };
+    }
+
+    internal const int MaximumAcademicOpenFragments = 12;
+
+    // Open fragments are local metadata of an official extraction: bounded, aliased, and never sent anywhere else.
+    private static AiAcademicOpenFragment[] CaptureOpenFragments(AiRequest request, Func<string, LocalAiException> error)
+    {
+        var fragments = request.AcademicOpenFragments?.ToArray() ?? throw error("invalid_input");
+        if (fragments.Length == 0) return [];
+        if (!request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || fragments.Length > MaximumAcademicOpenFragments ||
+            fragments.Any(fragment => fragment is null || string.IsNullOrWhiteSpace(fragment.Id) || fragment.Id.Length > 16 ||
+                string.IsNullOrWhiteSpace(fragment.SentAtLabel) || fragment.SentAtLabel.Length > 80 ||
+                string.IsNullOrWhiteSpace(fragment.Quote) || fragment.Quote.Length > 400 ||
+                string.IsNullOrWhiteSpace(fragment.Missing) || fragment.Missing.Length > 80) ||
+            fragments.Select(fragment => fragment.Id).Distinct(StringComparer.Ordinal).Count() != fragments.Length)
+            throw error("invalid_input");
+        return fragments;
     }
 
     internal static bool IsIsolatedPublicWebRequest(AiRequest request) =>

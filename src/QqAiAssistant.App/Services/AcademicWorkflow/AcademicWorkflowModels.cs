@@ -73,6 +73,8 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal string? LookupStatus { get; init; }
     /// <summary>Why the model's previous answer for this notice failed local verification; set only for a repair re-read.</summary>
     internal string? RepairFeedback { get; init; }
+    /// <summary>Open fragments of this notice's group, newest first, shown to the model so a new message can complete one.</summary>
+    internal IReadOnlyList<AcademicOpenFragment> OpenFragments { get; init; } = [];
     internal AcademicRecheckTarget? RecheckTarget { get; init; }
     internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
     internal bool IsReplyAncestorContext { get; init; }

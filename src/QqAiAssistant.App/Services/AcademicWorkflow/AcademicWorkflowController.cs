@@ -204,6 +204,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 GroupBackgroundActivity = _groupBackgroundActivity,
                 Clarifications = _store?.ReadClarifications(visibleBackgroundGroups) ?? [],
                 ProcessingLedger = _store?.ReadProcessingLedger(availableGroups) ?? [],
+                OpenFragments = _store?.ReadOpenFragments(null, DateTimeOffset.UtcNow, availableGroups) ?? [],
                 ProcessingLiveState = new AcademicProcessingLiveState(
                     IsActive: _busy || _communityRun is not null || _itemRecheckRun is not null,
                     ActiveGroupName: _busy ? _activeRunGroupName : _communityRun is not null ? "定时整理群聊" : _itemRecheckRun is not null ? "单条重核" : null,
@@ -833,6 +834,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token,
                     store, selected);
                 await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token);
+                // Fragments left on earlier messages of this group, so a new message can complete one.
+                var openFragments = store.ReadOpenFragments(batchGroupId, DateTimeOffset.UtcNow);
+                if (openFragments.Count > 0)
+                    for (var index = 0; index < notices.Count; index++)
+                        notices[index] = notices[index] with { OpenFragments = openFragments };
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
                     part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
@@ -901,6 +907,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     .Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
                 token, modelItems, notices.Where(notice => !failedNotices.ContainsKey(notice.Source.MessageId)).ToArray(),
                 extracted, batchStartedUtc, model.ModelId, ledgerNotices: notices);
+            SaveFragments(store, extracted, selected.Where(job => !job.IsPreview).Select(job => job.Source).ToArray(), token);
             return true;
         }
         finally
@@ -1127,6 +1134,33 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 results.Select(result => (result.Job.Source.GroupId, result.Job.Source.SentAtUtc)));
         SetNotice(null, true);
     }
+
+    /// <summary>
+    /// Keeps the fragments the model left on messages of this batch and closes those it completed. Fragments are a
+    /// convenience: a storage error here must not undo the batch that was already applied.
+    /// </summary>
+    private void SaveFragments(AcademicWorkflowStore store, IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted,
+        IReadOnlyList<AcademicSource> sources, CancellationToken token)
+    {
+        var left = AcademicExtractionResult.LeftFragments(extracted);
+        var completed = AcademicExtractionResult.CompletedFragments(extracted);
+        if (left.Count == 0 && completed.Count == 0) return;
+        var bySource = sources.ToDictionary(source => source.MessageId, StringComparer.Ordinal);
+        try
+        {
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(store, _store)) return;
+                store.CloseFragments(completed.Values.SelectMany(ids => ids));
+                store.RecordFragments(left.Where(pair => bySource.ContainsKey(pair.Key))
+                    .Select(pair => (bySource[pair.Key], pair.Value.Quote, pair.Value.Missing)).ToArray(), DateTimeOffset.UtcNow);
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException) { }
+    }
+
+    public Task CloseFragmentAsync(string fragmentId) => ChangeAsync(store => store.CloseFragments([fragmentId]));
 
     private void RecordBatchFailureSafe(AcademicWorkflowStore store, AcademicProcessingRunMode mode,
         DateTimeOffset startedAtUtc, string groupId, string groupName, string? modelId,

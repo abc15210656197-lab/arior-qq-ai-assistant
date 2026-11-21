@@ -53,6 +53,8 @@ internal sealed record AiAcademicMessageOrigin(string MessageId, string Role, st
 internal sealed record AiAcademicExistingItem(string NoticeMessageId, string TargetItem, string SourceMessageId,
     string Title, string Kind, string? Course, DateOnly? Date, TimeOnly? Time);
 
+/// <summary>An earlier message's verbatim fragment awaiting completion, under a request-local alias such as f1.</summary>
+internal sealed record AiAcademicOpenFragment(string Id, string SentAtLabel, string Quote, string Missing);
 
 /// <summary>Display metadata. Compact framing may encode fields already present in the source label; resources are never serialized.</summary>
 public sealed record AiSourceMetadata(string GroupDisplayName, string SenderDisplayName,
@@ -104,6 +106,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal bool IsChatRouting { get; init; }
     internal IReadOnlyList<AiAcademicExistingItem> AcademicExistingItems { get; init; } = [];
     internal IReadOnlyList<AcademicSavedItemComparison> AcademicSavedItemComparisons { get; init; } = [];
+    internal IReadOnlyList<AiAcademicOpenFragment> AcademicOpenFragments { get; init; } = [];
     internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> AcademicImages { get; init; } = [];
     /// <summary>Name of the one group an official extraction batch comes from. Community batches name the group per message.</summary>
     internal string? AcademicGroupName { get; init; }

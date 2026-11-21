@@ -30,6 +30,22 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     /// <summary>How many notices were sent back for one repair re-read, and how many of them it fixed.</summary>
     internal int RepairRequested { get; set; }
     internal int RepairFixed { get; set; }
+    /// <summary>Fragments the model left on background messages: verbatim quote and what is still missing.</summary>
+    internal Dictionary<string, (string Quote, string Missing)> NewFragments { get; } = new(StringComparer.Ordinal);
+    /// <summary>Stored fragment ids each message completed, by message id.</summary>
+    internal Dictionary<string, string[]> ResolvedFragments { get; } = new(StringComparer.Ordinal);
+
+    private static readonly IReadOnlyDictionary<string, (string Quote, string Missing)> NoNewFragments =
+        new Dictionary<string, (string Quote, string Missing)>();
+    private static readonly IReadOnlyDictionary<string, string[]> NoResolvedFragments = new Dictionary<string, string[]>();
+
+    internal static IReadOnlyDictionary<string, (string Quote, string Missing)> LeftFragments(
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.NewFragments : NoNewFragments;
+
+    internal static IReadOnlyDictionary<string, string[]> CompletedFragments(
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.ResolvedFragments : NoResolvedFragments;
 
     private static readonly IReadOnlyDictionary<string, DiagnosticFailure> NoFailures = new Dictionary<string, DiagnosticFailure>();
 
@@ -48,6 +64,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         Lookups.Remove(messageId);
         DecisionReasons.Remove(messageId);
         RejectedRuleIds.Remove(messageId);
+        NewFragments.Remove(messageId);
+        ResolvedFragments.Remove(messageId);
         Clarifications.RemoveAll(question => question.Source.MessageId == messageId);
         ClarificationResolutions.RemoveAll(resolution => resolution.Source.MessageId == messageId);
     }
@@ -82,6 +100,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
             CopyEntry(Lookups, repaired.Lookups, messageId);
             CopyEntry(DecisionReasons, repaired.DecisionReasons, messageId);
             CopyEntry(RejectedRuleIds, repaired.RejectedRuleIds, messageId);
+            CopyEntry(NewFragments, repaired.NewFragments, messageId);
+            CopyEntry(ResolvedFragments, repaired.ResolvedFragments, messageId);
             Clarifications.AddRange(repaired.Clarifications.Where(question => question.Source.MessageId == messageId));
             ClarificationResolutions.AddRange(repaired.ClarificationResolutions.Where(resolution => resolution.Source.MessageId == messageId));
         }
@@ -158,6 +178,10 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
                 else merged.RejectedRuleIds.Remove(messageId);
                 if (FailedNotices(source).TryGetValue(messageId, out var failure)) merged.Failures[messageId] = failure;
                 else merged.Failures.Remove(messageId);
+                if (LeftFragments(source).TryGetValue(messageId, out var fragment)) merged.NewFragments[messageId] = fragment;
+                else merged.NewFragments.Remove(messageId);
+                if (CompletedFragments(source).TryGetValue(messageId, out var completed)) merged.ResolvedFragments[messageId] = completed;
+                else merged.ResolvedFragments.Remove(messageId);
             }
         }
     }

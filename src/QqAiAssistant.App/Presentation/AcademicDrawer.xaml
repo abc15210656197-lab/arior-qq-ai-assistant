@@ -1244,6 +1244,34 @@
                     </StackPanel>
                   </DockPanel>
                 </Border>
+                <Border x:Name="LedgerFragmentsCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
+                        BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
+                  <Expander x:Name="LedgerFragmentsExpander" FontSize="12" Foreground="{StaticResource InkBrush}"
+                            AutomationProperties.Name="存疑碎片">
+                    <Expander.Header>
+                      <TextBlock x:Name="LedgerFragmentsHeader" Text="存疑碎片" FontWeight="SemiBold"
+                                 ToolTip="单看一条消息还不能成项、但像某项安排一半的原话。之后同群有新消息时会一起交给模型，拼上就合并成事项；14 天内没拼上会自动清掉。"/>
+                    </Expander.Header>
+                    <ItemsControl x:Name="LedgerFragmentsList" Margin="0,6,0,0">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <DockPanel Margin="0,0,0,7" LastChildFill="True">
+                            <Button DockPanel.Dock="Right" Content="清掉" Click="CloseFragment_OnClick" VerticalAlignment="Top"
+                                    Style="{StaticResource ChecklistAction}" Margin="8,0,0,0"
+                                    ToolTip="不再把这条碎片交给模型（原消息仍在本机归档里）"/>
+                            <StackPanel>
+                              <TextBlock Text="{Binding MetaLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
+                              <TextBlock Text="{Binding Quote}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"
+                                         Foreground="{StaticResource InkBrush}"/>
+                              <TextBlock Text="{Binding Missing, StringFormat=还缺：{0}}" FontSize="11" TextWrapping="Wrap"
+                                         Margin="0,2,0,0" Foreground="{StaticResource AcademicGoldInk}"/>
+                            </StackPanel>
+                          </DockPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </Expander>
+                </Border>
                 <TextBlock x:Name="LedgerUsageTotalText" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
                            TextWrapping="Wrap" Margin="2,0,0,8" Visibility="Collapsed" AutomationProperties.Name="整理流水 token 合计"/>
                 <TextBlock x:Name="LedgerEmptyText" Style="{StaticResource Caption}" TextWrapping="Wrap"
