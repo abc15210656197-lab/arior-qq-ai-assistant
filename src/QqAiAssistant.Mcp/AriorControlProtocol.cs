@@ -14,6 +14,7 @@ public static class AriorControlProtocol
 {
     public const int MaximumRequestBytes = 16 * 1024;
     public const int MaximumResponseBytes = 2 * 1024 * 1024;
+    public const string RecheckAcademicItem = "arior_recheck_academic_item";
     public const string ListReviewItems = "arior_list_review_items";
     public const string GetReviewItem = "arior_get_review_item";
     public const string SubmitReviewChoice = "arior_submit_review_choice";
@@ -55,6 +56,12 @@ public static class AriorControlProtocol
             if (properties.Length != 1 || properties[0].Name != "group_id" || properties[0].Value.ValueKind != JsonValueKind.String)
                 throw new ArgumentException("A single group_id is required.");
             ConversationRef.RequireQqId(properties[0].Value.GetString()!, "group_id");
+        }
+        else if (tool == RecheckAcademicItem)
+        {
+            if (properties.Length != 1 || properties[0].Name != "item_id" || properties[0].Value.ValueKind != JsonValueKind.String ||
+                properties[0].Value.GetString() is not { Length: 32 } id || id.AsSpan().ContainsAnyExcept("0123456789abcdef"))
+                throw new ArgumentException("A single saved academic item_id (32 lowercase hex characters) is required.");
         }
         else if (tool == "arior_retry_group_backfill")
         {

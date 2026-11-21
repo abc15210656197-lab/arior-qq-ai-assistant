@@ -16,14 +16,17 @@ public sealed class AriorControlTests
         var control = McpJsonRpcServer.CreateAriorControl((_, _, _) => throw new InvalidOperationException());
         var tools = Parse(await control.ProcessMessageAsync(Request("tools/list")))["result"]!["tools"]!.AsArray();
         Assert.Equal(AriorControlToolCatalog.Names, tools.Select(tool => tool!["name"]!.GetValue<string>()).ToArray());
-        Assert.Equal(new[] { true, true, true, false, false, false, false, true },
+        Assert.Equal(new[] { true, true, true, false, false, false, false, true, false },
             tools.Select(tool => tool!["annotations"]!["readOnlyHint"]!.GetValue<bool>()).ToArray());
         var reset = Assert.IsType<JsonObject>(Assert.Single(tools, tool => tool!["name"]!.GetValue<string>() == "arior_reset_review_rule_learning"));
         Assert.True(reset["annotations"]!["destructiveHint"]!.GetValue<bool>());
         Assert.False(reset["annotations"]!["idempotentHint"]!.GetValue<bool>());
-        Assert.Equal(new[] { true, true, true, false, true, false, false, true },
+        Assert.Equal(new[] { true, true, true, false, true, false, false, true, false },
             tools.Select(tool => tool!["annotations"]!["idempotentHint"]!.GetValue<bool>()).ToArray());
         Assert.All(tools, tool => Assert.False(tool!["inputSchema"]!["additionalProperties"]!.GetValue<bool>()));
+        var recheck = Assert.Single(tools, tool => tool!["name"]!.GetValue<string>() == AriorControlProtocol.RecheckAcademicItem)!;
+        Assert.Equal("item_id", Assert.Single(recheck["inputSchema"]!["required"]!.AsArray())!.GetValue<string>());
+        Assert.Equal("^[0-9a-f]{32}$", recheck["inputSchema"]!["properties"]!["item_id"]!["pattern"]!.GetValue<string>());
         var discovery = Parse(await control.ProcessMessageAsync(Request("server/discover")));
         Assert.Equal("arior_control", discovery["result"]!["_meta"]!["io.modelcontextprotocol/serverInfo"]!["name"]!.GetValue<string>());
         var archive = new McpJsonRpcServer(new McpTestData().Tools);
@@ -84,6 +87,12 @@ public sealed class AriorControlTests
     }
 
     [Theory]
+    [InlineData(AriorControlProtocol.RecheckAcademicItem, "{}")]
+    [InlineData(AriorControlProtocol.RecheckAcademicItem, "{\"item_id\":123}")]
+    [InlineData(AriorControlProtocol.RecheckAcademicItem, "{\"item_id\":[\"123\"]}")]
+    [InlineData(AriorControlProtocol.RecheckAcademicItem, "{\"item_id\":\"123\"}")]
+    [InlineData(AriorControlProtocol.RecheckAcademicItem, "{\"item_id\":\"ABCDEF0123456789ABCDEF0123456789\"}")]
+    [InlineData(AriorControlProtocol.RecheckAcademicItem, "{\"item_id\":\"0123456789abcdef0123456789abcdef\",\"force\":true}")]
     [InlineData("arior_status", "{\"extra\":true}")]
     [InlineData("arior_retry_failed_recent_week", "{\"group_id\":\"20001\"}")]
     [InlineData("arior_reset_review_rule_learning", "{\"account\":\"20001\"}")]
@@ -118,7 +127,26 @@ public sealed class AriorControlTests
         Assert.Equal("arior_control", initialization["result"]!["serverInfo"]!["name"]!.GetValue<string>());
         Assert.Null(await server.ProcessMessageAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
         var listing = Parse(await server.ProcessMessageAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"));
-        Assert.Equal(8, listing["result"]!["tools"]!.AsArray().Count);
+        Assert.Equal(AriorControlToolCatalog.Names.Count, listing["result"]!["tools"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task RecheckForwardsOneSavedItemAndReturnsItsReceipt()
+    {
+        const string id = "0123456789abcdef0123456789abcdef";
+        var calls = 0;
+        var server = McpJsonRpcServer.CreateAriorControl((tool, arguments, _) =>
+        {
+            Assert.Equal(AriorControlProtocol.RecheckAcademicItem, tool);
+            Assert.Equal(id, Assert.Single(arguments.EnumerateObject()).Value.GetString());
+            calls++;
+            return ValueTask.FromResult(AriorControlProtocol.Result(new JsonObject { ["accepted"] = true, ["command_id"] = "test-command" }));
+        });
+
+        var response = Parse(await server.ProcessMessageAsync(Call(AriorControlProtocol.RecheckAcademicItem, new { item_id = id })));
+        Assert.True(response["result"]!["structuredContent"]!["accepted"]!.GetValue<bool>());
+        Assert.Equal("test-command", response["result"]!["structuredContent"]!["command_id"]!.GetValue<string>());
+        Assert.Equal(1, calls);
     }
 
     [Fact]

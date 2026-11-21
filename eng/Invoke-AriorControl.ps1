@@ -1,17 +1,21 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('arior_status','arior_list_group_memories','arior_get_group_memory','arior_retry_failed_recent_week','arior_pause_memory','arior_reset_review_rule_learning','arior_retry_group_backfill')]
+    [ValidateSet('arior_status','arior_list_group_memories','arior_get_group_memory','arior_retry_failed_recent_week','arior_pause_memory','arior_reset_review_rule_learning','arior_retry_group_backfill','arior_recheck_academic_item')]
     [string]$Tool = 'arior_status',
     [string]$GroupId,
     [string]$StartUtc,
     [string]$EndUtc,
-    [switch]$ListTools
+    [switch]$ListTools,
+    [string]$ItemId
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $takesGroup = $Tool -in @('arior_get_group_memory', 'arior_retry_group_backfill')
 if ($takesGroup -and [string]::IsNullOrWhiteSpace($GroupId)) { throw 'GroupId is required.' }
 if (-not $takesGroup -and -not [string]::IsNullOrEmpty($GroupId)) { throw 'This tool does not accept GroupId.' }
+if ($Tool -eq 'arior_recheck_academic_item') {
+    if ($ItemId -cnotmatch '\A[0-9a-f]{32}\z') { throw 'A saved academic ItemId (32 lowercase hex characters) is required.' }
+} elseif ($PSBoundParameters.ContainsKey('ItemId')) { throw 'Only an academic recheck accepts ItemId.' }
 if ($Tool -eq 'arior_retry_group_backfill') {
     if ([string]::IsNullOrWhiteSpace($StartUtc) -or [string]::IsNullOrWhiteSpace($EndUtc)) { throw 'Exact StartUtc and EndUtc are required.' }
 } elseif ($StartUtc -or $EndUtc) { throw 'Only a backfill retry accepts StartUtc and EndUtc.' }
@@ -47,6 +51,7 @@ try {
     else {
         $arguments = @{}
         if ($takesGroup) { $arguments.group_id = $GroupId }
+        if ($Tool -eq 'arior_recheck_academic_item') { $arguments.item_id = $ItemId }
         if ($Tool -eq 'arior_retry_group_backfill') { $arguments.start_utc = $StartUtc; $arguments.end_utc = $EndUtc }
         $request = @{jsonrpc='2.0';id=2;method='tools/call';params=@{name=$Tool;arguments=$arguments}}
     }
