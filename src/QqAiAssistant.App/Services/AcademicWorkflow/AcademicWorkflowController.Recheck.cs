@@ -103,29 +103,22 @@ internal sealed partial class AcademicWorkflowController
                     model.ModelId, model.ReasoningEffort, recheckExisting: true)
                 : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
                     model.ModelId, model.ReasoningEffort, recheckExisting: true), token).ConfigureAwait(false);
-            var matches = MatchItemRecheckCandidates(batch, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
-            if (singleItemWhenIdle)
-            {
-                // Detect contested candidates across the original cohort before narrowing the write to one item.
-                var target = matches.Single(entry => entry.Target.Original.Id == itemId);
-                matches = [target];
-                batch = batch with { Targets = [target.Target] };
-            }
+            var (selectedBatch, match) = MatchSingleItemRecheck(batch, itemId, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
             lock (_gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (_disposed || !ReferenceEquals(store, _store) || account != _account ||
-                    store.ApplyItemRecheckBatch(batch, matches, LearningGroups(store), DateTimeOffset.UtcNow, notices, extracted,
+                    store.ApplyItemRecheckBatch(selectedBatch, [match], LearningGroups(store), DateTimeOffset.UtcNow, notices, extracted,
                         allowDismiss: !afterParticipation && !singleItemWhenIdle) is not { } result)
                     throw new InvalidOperationException("读取范围或事项已变化，核对结果未写入。");
                 _notice = result.Updated + result.Dismissed == 0
                     ? "这条通知未找到可唯一核实的新安排，原事项已保留。"
-                    : $"已核对此通知的 {batch.Targets.Count} 项安排。" +
+                    : "已核对所选事项。" +
                         (result.Updated > 0 ? $" 更新 {result.Updated} 项。" : "") +
                         (result.Dismissed > 0 ? $" {result.Dismissed} 项经核对属于背景信息，已从事项列表收起。" : "") +
                         (result.Conflicted > 0 ? $" {result.Conflicted} 项有冲突，已保留原安排并标为待核对。" : "") +
                         (result.Unmatched + result.Skipped > 0 ? " 无法唯一匹配或已被修改的事项保持原样。" : "");
-                SaveClarificationResults(store, extracted, result.Skipped < batch.Targets.Count ? [batch.Source] : []);
+                SaveClarificationResults(store, extracted, result.Skipped < selectedBatch.Targets.Count ? [batch.Source] : []);
                 SignalLearning();
                 return result;
             }
@@ -149,9 +142,18 @@ internal sealed partial class AcademicWorkflowController
         }
     }
 
+    internal static (AcademicItemRecheckBatch Batch, (AcademicResummaryTarget Target, AcademicCandidate? Candidate) Match)
+        MatchSingleItemRecheck(AcademicItemRecheckBatch batch, string itemId, IReadOnlyList<AcademicCandidate> candidates)
+    {
+        // Resolve contention across the entire source before writing only the item the caller selected.
+        var match = MatchItemRecheckCandidates(batch, candidates).Single(entry => entry.Target.Original.Id == itemId);
+        return (batch with { Targets = [match.Target] }, match);
+    }
+
     internal static IReadOnlyList<(AcademicResummaryTarget Target, AcademicCandidate? Candidate)> MatchItemRecheckCandidates(
         AcademicItemRecheckBatch batch, IReadOnlyList<AcademicCandidate> candidates)
     {
+        var hasSavedRegistration = batch.Targets.Any(target => target.Original.Value.Registration is not null);
         var matches = batch.Targets.Select(target => (Target: target, Candidate: Match(target))).ToArray();
         var contested = matches.Where(result => result.Candidate is not null).GroupBy(result => result.Candidate)
             .Where(group => group.Skip(1).Any()).Select(group => group.Key).ToHashSet();
@@ -161,7 +163,15 @@ internal sealed partial class AcademicWorkflowController
         AcademicCandidate? Match(AcademicResummaryTarget target)
         {
             var original = target.Original.Value;
-            var compatible = candidates.Where(candidate => candidate.Kind == original.Kind && candidate.Change == AcademicChange.Create).ToArray();
+            var sameKind = candidates.Where(candidate => candidate.Kind == original.Kind && candidate.Change == AcademicChange.Create);
+            if (original.Registration is { } registration)
+            {
+                // A source may describe both signing up and preparing. Saved captions and excerpts can describe either.
+                var sameActivity = sameKind.Where(candidate =>
+                    AcademicWorkflowStore.MatchesSavedRegistration(registration, candidate.Registration)).Take(2).ToArray();
+                return sameActivity is [var match] ? match : null;
+            }
+            var compatible = sameKind.Where(candidate => !hasSavedRegistration || candidate.Registration is null).ToArray();
             var strong = compatible.Where(candidate => candidate.Title == original.Title ||
                 candidate.Evidence.Length >= 12 && original.Evidence.Contains(candidate.Evidence, StringComparison.Ordinal) ||
                 original.Evidence.Length >= 12 && candidate.Evidence.Contains(original.Evidence, StringComparison.Ordinal)).ToArray();

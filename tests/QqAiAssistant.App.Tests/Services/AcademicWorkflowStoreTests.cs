@@ -632,6 +632,117 @@ public sealed class AcademicWorkflowStoreTests
         }
     }
 
+    [Fact]
+    public void RecheckCannotReplaceARegistrationWithPreparationFromTheSameNotice()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("campus-programme", Start.AddMinutes(1));
+        var registration = OptionalRegistration(source);
+        Process(store, source.MessageId, source.SentAtUtc, registration);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        var chosen = registration.Registration!.Session!;
+        store.SetRegistrationSession(id, chosen, true);
+        var before = Assert.Single(store.Snapshot().Items);
+        var preparation = Assignment("阅读实验安全手册") with
+        {
+            Evidence = "已报名参观的同学请先阅读实验安全手册。", Details = "入场前完成阅读。",
+            SubjectEvidence = new(source, "已报名参观的同学请先阅读实验安全手册。")
+        };
+
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        var result = store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), preparation)], groups, Start.AddMinutes(2));
+
+        Assert.Equal(0, result!.Updated);
+        var after = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(before.Value.DisplayTitle ?? before.Value.Title, after.Value.DisplayTitle ?? after.Value.Title);
+        Assert.Equal(before.Value.Evidence, after.Value.Evidence);
+        Assert.Equal(before.Value.Details, after.Value.Details);
+        Assert.Equal(before.Status, after.Status);
+        Assert.Equal(AcademicItemDisposition.Held, after.GetDisposition());
+        Assert.Equal(AcademicParticipationDecision.Participating, after.Participation);
+        Assert.True(after.IsRegistrationSessionSelected(Assert.Single(after.GetRegistrationSessions())));
+        Assert.Equal(chosen.Time, Assert.Single(after.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Time);
+    }
+
+    [Fact]
+    public void RecheckCanRepairAStalePreparationCaptionWithVerifiedRegistrationAndSessionDetails()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("archived-programme", Start.AddMinutes(1));
+        var registration = OptionalRegistration(source);
+        var archived = registration with { DisplayTitle = "阅读实验安全手册", Details = "入场前完成阅读。" };
+        Process(store, source.MessageId, source.SentAtUtc, archived);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, registration.Registration!.Session!, true);
+        var corrected = registration with
+        {
+            DisplayTitle = "报名实验室开放日", SubjectEvidence = new(source, registration.Evidence),
+            Registration = new(registration.Registration.ActivityTitle) { Sessions = WorkshopSessions(source) }
+        };
+
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        var result = store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), corrected)], groups, Start.AddMinutes(2));
+
+        Assert.Equal(1, result!.Updated);
+        var after = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(corrected.DisplayTitle, after.Value.DisplayTitle ?? after.Value.Title);
+        Assert.Equal(corrected.Evidence, after.Value.Evidence);
+        Assert.Null(after.Value.Details);
+        Assert.Equal(2, after.GetRegistrationSessions().Count);
+        Assert.Equal(AcademicItemDisposition.Held, after.GetDisposition());
+        var scheduled = Assert.Single(after.GetCalendarItems(), card => card.RegistrationItemId == id);
+        Assert.Equal(WorkshopSessions(source)[0].Title, scheduled.Value.Title);
+    }
+
+    [Fact]
+    public void RecheckUsesTheVerifiedRegistrationSubjectWhenNoSpecificCaptionIsSupplied()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("generic-registration-caption", Start.AddMinutes(1));
+        var registration = OptionalRegistration(source);
+        const string priorDetail = "预先阅读安全手册";
+        var sessions = WorkshopSessions(source);
+        var archived = registration with
+        {
+            Title = "报名参加", DisplayTitle = "提前完成预习", Evidence = $"入场前请{priorDetail}。",
+            Details = priorDetail, Registration = new(registration.Registration!.ActivityTitle) { Sessions = sessions }
+        };
+        Process(store, source.MessageId, source.SentAtUtc, archived);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, sessions[1], true);
+        var verified = archived with
+        {
+            DisplayTitle = null, Details = null, Evidence = registration.Evidence,
+            SubjectEvidence = new(source, registration.Evidence)
+        };
+
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        Assert.Equal(1, store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), verified)], groups, Start.AddMinutes(2))!.Updated);
+
+        var after = Assert.Single(fixture.Open().Snapshot().Items);
+        var caption = after.Value.DisplayTitle ?? after.Value.Title;
+        Assert.Contains(registration.Registration.ActivityTitle, caption);
+        Assert.Contains("报名", caption);
+        Assert.Null(after.Value.Details);
+        Assert.Equal(registration.Evidence, after.Value.Evidence);
+        Assert.Equal(AcademicParticipationDecision.Participating, after.Participation);
+        Assert.Equal(2, after.GetRegistrationSessions().Count);
+        Assert.False(after.IsRegistrationSessionSelected(sessions[0]));
+        Assert.True(after.IsRegistrationSessionSelected(sessions[1]));
+    }
+
     private static ImmutableArray<AcademicRegistrationSession> WorkshopSessions(AcademicSource source) =>
     [
         OptionalRegistration(source).Registration!.Session! with { Title = "观测站参观" },

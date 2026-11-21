@@ -48,6 +48,13 @@ public sealed partial class AcademicWorkflowStore
                 var index = Array.FindIndex(items, item => item.Id == target.Original.Id);
                 if (index < 0 || items[index] != target.Original || !CanRecheckItem(items[index]) || !items[index].Sources.Contains(batch.Source))
                 { skipped++; continue; }
+                // A notice can contain registration and a separate preparation task with the same quoted message.
+                // Neither a missing registration nor its sibling is a revision to the saved registration.
+                if (target.Original.Value.Registration is { } registration && !MatchesSavedRegistration(registration, candidate?.Registration))
+                {
+                    unmatched++;
+                    continue;
+                }
                 if (candidate is null)
                 {
                     // A recheck started because the user chose to take part only fills in details; it never hides that item.
@@ -113,6 +120,9 @@ public sealed partial class AcademicWorkflowStore
     private static bool CanRecheckItem(AcademicItem item) => IsResummaryItem(item) &&
         item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review && item.Timetable is null;
 
+    internal static bool MatchesSavedRegistration(AcademicRegistration original, AcademicRegistration? candidate) =>
+        candidate is not null && CompatibleRegistrationSubjects(original, candidate);
+
     internal static bool RecheckLocationsCompatible(string? first, string? second) =>
         string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second) ||
         first.Contains(second, StringComparison.Ordinal) || second.Contains(first, StringComparison.Ordinal);
@@ -149,6 +159,13 @@ public sealed partial class AcademicWorkflowStore
             (scheduleEvidence is null || !AcademicNoticeExtractor.IsGroundedScheduleWording(wording, scheduleEvidence.Quote)))
             evidence = original.Evidence;
         var title = candidate.DisplayTitle ?? (candidate.Title.Length <= 80 ? candidate.Title : original.DisplayTitle);
+        if (original.Registration is not null && candidate.Registration is { } matched && candidate.DisplayTitle is null &&
+            !Normalize(candidate.Title).Contains(Normalize(matched.ActivityTitle), StringComparison.Ordinal))
+        {
+            // Model replies may use a bare action caption. The saved activity identifies this item even if an older recheck mislabeled it.
+            var named = candidate.Kind == AcademicItemKind.Task ? $"{matched.ActivityTitle}报名" : matched.ActivityTitle;
+            title = named.Length <= 80 ? named : null;
+        }
         var merged = original with
         {
             DisplayTitle = title,
@@ -187,9 +204,11 @@ public sealed partial class AcademicWorkflowStore
     {
         if (string.IsNullOrWhiteSpace(original.Details)) return null;
         var details = original.Details;
-        return original.Evidence.Contains(details, StringComparison.Ordinal) ||
-            candidate.Evidence.Contains(details, StringComparison.Ordinal) ||
-            original.ScheduleEvidence?.Quote.Contains(details, StringComparison.Ordinal) == true ||
-            candidate.ScheduleEvidence?.Quote.Contains(details, StringComparison.Ordinal) == true ? details : null;
+        var currentlyGrounded = candidate.Evidence.Contains(details, StringComparison.Ordinal) ||
+            candidate.ScheduleEvidence?.Quote.Contains(details, StringComparison.Ordinal) == true;
+        // A previous registration recheck may have quoted another action from the same notice.
+        var previouslyGrounded = original.Registration is null && (original.Evidence.Contains(details, StringComparison.Ordinal) ||
+            original.ScheduleEvidence?.Quote.Contains(details, StringComparison.Ordinal) == true);
+        return currentlyGrounded || previouslyGrounded ? details : null;
     }
 }
