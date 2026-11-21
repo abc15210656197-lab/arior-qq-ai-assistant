@@ -62,7 +62,8 @@ internal partial class AcademicDrawer : UserControl
         ItemList.ItemsSource = _rows;
         ItemList.ItemTemplateSelector = new ConfirmationTemplateSelector(
             (DataTemplate)ItemList.Resources["ChecklistItemTemplate"],
-            (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"]);
+            (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"],
+            (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
         DrawerRoot.Children.Clear();
         Content = RightChecklistSurface;
@@ -219,7 +220,10 @@ internal partial class AcademicDrawer : UserControl
         var items = workflow?.Items ?? [];
         var (today, time) = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow);
         var counts = items.ToLookup(item => InboxFolder(snapshot, item));
-        var review = counts[AcademicItemDisposition.Pending].Count() +
+        var proposals = PendingProposalRows(items);
+        var ordinaryReviewedItems = proposals.Where(row => !row.Proposal.IsRegistrationSession)
+            .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
+        var review = counts[AcademicItemDisposition.Pending].Count(item => !ordinaryReviewedItems.Contains(item.Id)) + proposals.Length +
             VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending);
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
         var held = counts[AcademicItemDisposition.Held].Count(IsHeldFolderItem);
@@ -267,7 +271,7 @@ internal partial class AcademicDrawer : UserControl
         RefreshGroupBackgroundAvailability();
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
-        RefreshRows(items, today, time);
+        RefreshRows(items, today, time, proposals);
         QueueDialogBackdropRefresh();
     }
 
@@ -286,7 +290,7 @@ internal partial class AcademicDrawer : UserControl
         ImportButton.IsEnabled = !_busy && ready;
     }
 
-    private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time)
+    private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time, ProposalRow[]? proposals = null)
     {
         if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds)
         {
@@ -299,14 +303,18 @@ internal partial class AcademicDrawer : UserControl
             RefreshWeek(PlacedCalendarItems(_snapshot).ToArray(), today, time, HeldWeekRows(items));
             return;
         }
+        proposals ??= PendingProposalRows(items);
+        var replaced = proposals.Where(row => !row.Proposal.IsRegistrationSession).Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
         var rows = _page == DrawerPage.Agenda && _showProcessedClarifications
             ? _clarificationRows.Cast<object>().ToArray()
             : _page == DrawerPage.Agenda
-                ? BuildFolderRows(items, today, time).Cast<object>().Concat(_clarificationRows).ToArray()
+                ? proposals.Cast<object>().Concat(BuildFolderRows(items, today, time).Where(row => !replaced.Contains(row.PersistedItemId)))
+                    .Concat(_clarificationRows).ToArray()
                 : BuildFolderRows(items, today, time);
         ReconcileRows(_rows, rows,
-            row => row is AcademicDrawerRow item ? item.Item.Id : row,
-            (left, right) => left is AcademicDrawerRow a && right is AcademicDrawerRow b
+            row => row switch { AcademicDrawerRow item => item.Item.Id, ProposalRow proposal => proposal.Key, _ => row },
+            (left, right) => left is ProposalRow p && right is ProposalRow q ? p.Proposal == q.Proposal && p.Kind == q.Kind :
+                left is AcademicDrawerRow a && right is AcademicDrawerRow b
                 ? a.SameContent(b) : ReferenceEquals(left, right));
         ItemList.Visibility = Visible(rows.Length > 0);
         EmptyItems.Visibility = Visible(rows.Length == 0);
@@ -498,17 +506,20 @@ internal partial class AcademicDrawer : UserControl
             ShowEditor(row.Item, control);
     }
 
-    private void ShowEditor(AcademicItem? item, Control anchor)
+    private void ShowEditor(AcademicItem? item, Control anchor, ProposalRow? proposal = null)
     {
         if (_busy || _weekDetailsClosing || DrawerDialog.Visibility == Visibility.Visible) return;
         _editorAnchor = _weekDetailsOpen ? _weekDetailsAnchor : new(anchor);
         _editingItem = item;
-        var value = item?.Value;
-        EditHeading.Text = item is null ? "新增学业事项" : "编辑学业事项";
+        _editingProposal = proposal;
+        var value = proposal is null ? item?.Value : new AcademicCandidate(proposal.Title, proposal.Kind, proposal.EvidenceText,
+            Date: proposal.Proposal.Date, Time: proposal.Proposal.Time, EndTime: proposal.Proposal.EndTime, Location: proposal.Proposal.Location);
+        EditHeading.Text = proposal is not null ? "修改后采用" : item is null ? "新增学业事项" : "编辑学业事项";
         KindInput.SelectedIndex = (value?.Kind ?? (_showWeek ? AcademicItemKind.Event : AcademicItemKind.Task))
             == AcademicItemKind.Event ? 1 : 0;
-        KindInput.IsEnabled = value?.Registration is null;
-        TitleInput.Text = item is null ? "" : AcademicItemTitle.Display(item);
+        KindInput.IsEnabled = proposal is null && value?.Registration is null;
+        CourseInput.IsEnabled = DetailsInput.IsEnabled = proposal is null;
+        TitleInput.Text = proposal?.Title ?? (item is null ? "" : AcademicItemTitle.Display(item));
         var derivedCutoff = value?.DateRole == AcademicDateRole.ExamStartCutoff;
         DateInput.SelectedDate = derivedCutoff ? null : value?.Date;
         EditDateOptions.Text = value?.DateOptions is { } options ? $"原文日期 {FormatDateOptions(options)}。可填写已选日期。" : "";
@@ -547,9 +558,16 @@ internal partial class AcademicDrawer : UserControl
             EditError.Text = "填写时间时也需填写日期。结束时间应晚于开始时间。";
             return;
         }
-        var draft = new AcademicDrawerDraft(_editingItem?.Id, title, kind, NullIfBlank(CourseInput.Text), date, time,
+        var draft = new AcademicDrawerDraft(_editingProposal?.ItemId ?? _editingItem?.Id, title, kind, NullIfBlank(CourseInput.Text), date, time,
             NullIfBlank(LocationInput.Text), NullIfBlank(DetailsInput.Text), endTime);
         SaveItemButton.IsEnabled = false;
+        if (_editingProposal is { } proposal)
+        {
+            if (await ResolveProposalAsync(proposal, true, draft)) CloseEditorDialog();
+            else EditError.Text = ActionError.Text;
+            SaveItemButton.IsEnabled = true;
+            return;
+        }
         if (await RunAsync(() => _source.SaveAsync(draft), "事项未能保存，请重试。"))
         {
             CloseEditorDialog(() =>
@@ -638,6 +656,7 @@ internal partial class AcademicDrawer : UserControl
         SetBehindDialog(DrawerContent, false);
         SetBehindDialog(AcademicSidebarVisual, false);
         _editingItem = null;
+        _editingProposal = null;
         _editorAnchor = null;
         _weekDetailsAnchor = null;
         EndDialogMotion();
@@ -848,10 +867,10 @@ internal partial class AcademicDrawer : UserControl
     private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds }
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
-    private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification) : DataTemplateSelector
+    private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal) : DataTemplateSelector
     {
         public override DataTemplate SelectTemplate(object entry, DependencyObject container) =>
-            entry is ClarificationRow ? clarification : item;
+            entry switch { ProposalRow => proposal, ClarificationRow => clarification, _ => item };
     }
 
     internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
@@ -925,8 +944,9 @@ internal partial class AcademicDrawer : UserControl
         }
         private static bool SameMessage(AcademicSource left, AcademicSource right) =>
             left.GroupId == right.GroupId && left.MessageId == right.MessageId;
+        public string ScheduleEvidenceHeading => Item.Value.ScheduleEvidence?.IsUserCorrected == true ? "用户核定 · 原始来源" : "时间依据";
         public bool HasScheduleEvidence => Item.Value.ScheduleEvidence is { LinkedMaterial: null } schedule &&
-            (schedule.Quote != Item.Value.Evidence || !Item.Sources.Any(source => SameMessage(source, schedule.Source)));
+            (schedule.IsUserCorrected || schedule.Quote != Item.Value.Evidence || !Item.Sources.Any(source => SameMessage(source, schedule.Source)));
         public bool HasDistinctWeekScheduleSource => Item.Value.ScheduleEvidence is { Source: var schedule } &&
             !Item.Sources.Any(source => source.GroupId == schedule.GroupId && source.MessageId == schedule.MessageId);
         public AcademicDrawerEvidence? ScheduleEvidence => Item.Value.ScheduleEvidence is { } schedule
@@ -969,13 +989,13 @@ internal partial class AcademicDrawer : UserControl
         {
             var value = item.Value;
             if (value.ScheduleEvidence is { LinkedMaterial: { } linked } schedule)
-                yield return new(value.Kind == AcademicItemKind.Event ? "活动时间依据" :
+                yield return new(schedule.IsUserCorrected ? "用户核定 · 原始来源" : value.Kind == AcademicItemKind.Event ? "活动时间依据" :
                     value.Registration is not null ? "报名截止依据" : "时间依据", schedule.Quote, linked);
             if (value.Registration is not { } registration) yield break;
             var sessions = registration.GetSessions();
             foreach (var session in sessions.OrderBy(session => session.Date).ThenBy(session => session.Time))
                 if (session.Evidence is { LinkedMaterial: { } poster } evidence)
-                    yield return new(sessions.Count == 1 ? "活动时间依据" :
+                    yield return new(evidence.IsUserCorrected ? (session.Title ?? registration.ActivityTitle) + " · 用户核定 · 原始来源" : sessions.Count == 1 ? "活动时间依据" :
                         (session.Title ?? registration.ActivityTitle) + " · 时间依据", evidence.Quote, poster);
         }
         public bool HasMore => HasDetails || HasEvidence || HasScheduleEvidence || HasLinkedScheduleEvidence || HasHistory || CanDeleteUnrelated;

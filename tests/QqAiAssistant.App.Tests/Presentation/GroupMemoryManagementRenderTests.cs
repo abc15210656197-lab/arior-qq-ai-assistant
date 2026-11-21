@@ -92,6 +92,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             application.Resources = LoadApplicationResources();
             AssertRestoringReadItemsLeavesTheFolderInteractive();
             AssertPendingDispositionLeavesOtherRowsInteractive();
+            AssertActionsInPendingFolder();
             AssertMemoryEditPreviewBlursOnlyDuringGeneration();
             AssertReadingRulesEditorSavesCategoryAndGroup();
             AssertLearningReviewDialogFitsAndTracksPendingRules();

@@ -809,7 +809,7 @@
                           </ItemsControl>
                         </StackPanel>
                         <StackPanel Margin="0,6,0,0" Visibility="{Binding HasScheduleEvidence, Converter={StaticResource BooleanVisibility}}">
-                          <TextBlock Text="时间依据" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"
+                          <TextBlock Text="{Binding ScheduleEvidenceHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"
                                      Margin="0,0,0,3"/>
                           <TextBox Text="{Binding ScheduleEvidence.Quote, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                    FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"/>
@@ -854,6 +854,26 @@
                   </Grid>
                 </Border>
                 </StackPanel>
+              </DataTemplate>
+              <DataTemplate x:Key="ChecklistProposalTemplate">
+                <Border Style="{StaticResource AcademicPaperCard}" Margin="13,9,13,1">
+                  <StackPanel>
+                    <TextBlock Text="{Binding SourceLabel}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Title}" Margin="0,5,0,3" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding ScheduleLabel}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Reason}" Margin="0,5,0,0" Foreground="{StaticResource AcademicGoldInk}"
+                               FontSize="12" TextWrapping="Wrap"/>
+                    <Expander Header="对照原文" Margin="0,7,0,0">
+                      <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                               MaxHeight="165" VerticalScrollBarVisibility="Auto"/>
+                    </Expander>
+                    <WrapPanel Margin="0,8,0,0" IsEnabled="{Binding CanResolve}">
+                      <Button Content="采用建议" Tag="Accept" Click="ResolveProposal_OnClick" Style="{StaticResource AcademicAction}"/>
+                      <Button Content="修改后采用" Click="EditProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
+                      <Button Content="舍弃建议" Tag="Reject" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </Border>
               </DataTemplate>
               <DataTemplate x:Key="ChecklistClarificationTemplate">
                 <Border Style="{StaticResource AcademicPaperCard}" Margin="13,9,13,1">
@@ -1426,7 +1446,7 @@
                 <Border BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="2,0,0,0" Padding="11,0,0,0"
                         Margin="0,15,0,0" Visibility="{Binding HasScheduleEvidence, Converter={StaticResource BooleanVisibility}}">
                   <StackPanel>
-                    <TextBlock Text="时间依据" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
+                    <TextBlock Text="{Binding ScheduleEvidenceHeading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
                     <TextBlock Text="{Binding ScheduleEvidence.Quote}" TextWrapping="Wrap" LineHeight="20"/>
                     <ContentControl Visibility="{Binding HasDistinctWeekScheduleSource, Converter={StaticResource BooleanVisibility}}"
                                     HorizontalContentAlignment="Stretch">
