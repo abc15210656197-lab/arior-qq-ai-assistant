@@ -82,7 +82,10 @@ internal enum AcademicLookupRole { None, Earlier, Later, Search }
 
 internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKind Kind, string? Course, string? Audience,
     AcademicDateRole? DateRole, DateOnly? Date, TimeOnly? Time, TimeOnly? EndTime, string? Location, string? TimeWording,
-    string? ActivityTitle, AcademicSavedSessionComparison? Session, bool IsOfficial, bool IsCompleted);
+    string? ActivityTitle, AcademicSavedSessionComparison? Session, bool IsOfficial, bool IsCompleted)
+{
+    public string? ItemId { get; init; }
+}
 
 internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location);
 
@@ -125,6 +128,10 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     public string? ScheduleWording { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicScheduleEvidence? SubjectEvidence { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicScheduleEvidence? LocationEvidence { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? SameSavedItemId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicUnrepresentableRange? UnrepresentableRange { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -172,6 +179,8 @@ public sealed record AcademicRegistration(string ActivityTitle, AcademicRegistra
 public sealed record AcademicRegistrationSession(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location,
     string? ScheduleWording, AcademicScheduleEvidence Evidence)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicScheduleEvidence? LocationEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Title { get; init; }
 
@@ -332,7 +341,8 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
             if (!IsRegistrationSessionSelected(session)) continue;
             var sessionValue = new AcademicCandidate(session.Title ?? registration.ActivityTitle, AcademicItemKind.Event, Value.Evidence,
                 Date: session.Date, Time: session.Time, EndTime: session.EndTime, Location: session.Location, Audience: Value.Audience,
-                ScheduleEvidence: session.Evidence, DateRole: AcademicDateRole.Start) { ScheduleWording = session.ScheduleWording };
+                ScheduleEvidence: session.Evidence, DateRole: AcademicDateRole.Start)
+                { ScheduleWording = session.ScheduleWording, LocationEvidence = session.LocationEvidence };
             if (!sessionValue.HasSingleDayCalendarSchedule) continue;
             var childId = Id + "/registration-session";
             if (!ReferenceEquals(legacy, session))

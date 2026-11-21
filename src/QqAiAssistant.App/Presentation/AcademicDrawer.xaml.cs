@@ -969,12 +969,19 @@ internal partial class AcademicDrawer : UserControl
         private static bool SameMessage(AcademicSource left, AcademicSource right) =>
             left.GroupId == right.GroupId && left.MessageId == right.MessageId;
         public string ScheduleEvidenceHeading => Item.Value.ScheduleEvidence?.IsUserCorrected == true ? "用户核定 · 原始来源" : "时间依据";
-        public bool HasScheduleEvidence => Item.Value.ScheduleEvidence is { LinkedMaterial: null } schedule &&
-            (schedule.IsUserCorrected || schedule.Quote != Item.Value.Evidence || !Item.Sources.Any(source => SameMessage(source, schedule.Source)));
-        public bool HasDistinctWeekScheduleSource => Item.Value.ScheduleEvidence is { Source: var schedule } &&
-            !Item.Sources.Any(source => source.GroupId == schedule.GroupId && source.MessageId == schedule.MessageId);
-        public AcademicDrawerEvidence? ScheduleEvidence => Item.Value.ScheduleEvidence is { } schedule
-            ? new(schedule.Source, schedule.Quote) : null;
+        public bool HasScheduleEvidence => ScheduleEvidence is not null;
+        public AcademicDrawerEvidence? ScheduleEvidence
+        {
+            get
+            {
+                var value = Item.Value;
+                if (value.ScheduleEvidence is { } schedule)
+                    return schedule.LinkedMaterial is null ? new(schedule.Source, schedule.Quote) : null;
+                return !string.IsNullOrWhiteSpace(value.Evidence) && Item.Sources.FirstOrDefault() is { } source &&
+                    (value.Date is not null || value.DateOptions is not null || value.ScheduleWording is not null)
+                    ? new(source, value.Evidence) : null;
+            }
+        }
         public bool HasHistory => Item.PreviousValues is { Count: > 0 };
         public IReadOnlyList<AcademicDrawerHistory> History => Item.PreviousValues?.Reverse()
             .Select(revision => new AcademicDrawerHistory(revision)).ToArray() ?? [];
@@ -1014,19 +1021,28 @@ internal partial class AcademicDrawer : UserControl
             var value = item.Value;
             if (value.ScheduleEvidence is { LinkedMaterial: { } linked } schedule)
                 yield return new(schedule.IsUserCorrected ? "用户核定 · 原始来源" : value.Kind == AcademicItemKind.Event ? "活动时间依据" :
-                    value.Registration is not null ? "报名截止依据" : "时间依据", schedule.Quote, linked);
+                    value.Registration is not null ? "报名截止依据" : "时间依据", schedule.Quote, linked, schedule.Source);
+            if (value.LocationEvidence is { } location)
+                yield return new("地点依据", location.Quote, location.LinkedMaterial, location.Source);
             if (value.Registration is not { } registration) yield break;
-            var sessions = registration.GetSessions();
-            var linkedSessions = sessions.OrderBy(session => session.Date).ThenBy(session => session.Time)
-                .Where(session => session.Evidence.LinkedMaterial is not null)
-                .GroupBy(session => (session.Evidence.LinkedMaterial!.Url, session.Evidence.Quote, session.Evidence.IsUserCorrected));
-            foreach (var group in linkedSessions)
+            var sessions = registration.GetSessions().OrderBy(session => session.Date).ThenBy(session => session.Time).ToArray();
+            foreach (var group in sessions.GroupBy(session => session.Evidence))
             {
                 var names = string.Join("、", group.Select(session => session.Title ?? registration.ActivityTitle)
                     .Distinct(StringComparer.Ordinal));
-                var heading = group.Key.IsUserCorrected ? names + " · 用户核定 · 原始来源" :
-                    sessions.Count == 1 ? "活动时间依据" : names + " · 时间依据";
-                yield return new(heading, group.Key.Quote, group.First().Evidence.LinkedMaterial!);
+                var timing = group.Key;
+                var heading = timing.IsUserCorrected ? names + " · 用户核定 · 原始来源" :
+                    sessions.Length == 1 ? "活动时间依据" : names + " · 时间依据";
+                yield return new(heading, timing.Quote, timing.LinkedMaterial, timing.Source);
+            }
+            foreach (var group in sessions.Where(session => session.LocationEvidence is not null)
+                         .GroupBy(session => session.LocationEvidence!))
+            {
+                var names = string.Join("、", group.Select(session => session.Title ?? registration.ActivityTitle)
+                    .Distinct(StringComparer.Ordinal));
+                var locationEvidence = group.Key;
+                yield return new(sessions.Length == 1 ? "活动地点依据" : names + " · 地点依据",
+                    locationEvidence.Quote, locationEvidence.LinkedMaterial, locationEvidence.Source);
             }
         }
         public bool HasMore => HasDetails || HasEvidence || HasScheduleEvidence || HasLinkedScheduleEvidence || HasHistory || CanDeleteUnrelated;
@@ -1101,11 +1117,13 @@ internal partial class AcademicDrawer : UserControl
         }
     }
 
-    internal sealed record LinkedScheduleRow(string Heading, string Quote, AcademicLinkedScheduleMaterial Material)
+    internal sealed record LinkedScheduleRow(string Heading, string Quote, AcademicLinkedScheduleMaterial? Material, AcademicSource Source)
     {
-        public string LinkLabel => (Material.IsImage ? "查看海报" : "查看网页") + " · " + Material.Title;
-        public Uri? Uri => AnswerLinkPolicy.TryGetWebUri(Material.Url, out var uri) ? uri : null;
+        public string? LinkLabel => Material is { } material ? (material.IsImage ? "查看海报" : "查看网页") + " · " + material.Title : null;
+        public Uri? Uri => Material is { } material && AnswerLinkPolicy.TryGetWebUri(material.Url, out var uri) ? uri : null;
         public bool HasLink => Uri is not null;
+        public bool HasOriginal => !HasLink;
+        public AcademicDrawerEvidence Original => new(Source, Quote);
     }
 
     internal sealed record AcademicDrawerEvidence(AcademicSource Source, string? Quote = null)

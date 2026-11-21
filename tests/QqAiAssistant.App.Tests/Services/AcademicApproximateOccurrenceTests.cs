@@ -11,11 +11,11 @@ public sealed class AcademicApproximateOccurrenceTests
     private static readonly DateTimeOffset Sent = new(2026, 11, 20, 8, 39, 46, TimeSpan.Zero);
 
     [Theory]
-    [InlineData(true, "这周末", null)]
-    [InlineData(false, "下周", "下周六在操场集合。")]
-    [InlineData(true, "周末", "周末举行，地点另行通知。")]
+    [InlineData(true, "这周末", null, false)]
+    [InlineData(false, "下周", "下周六在操场集合。", true)]
+    [InlineData(true, "周末", "周末举行，地点另行通知。", false)]
     public async Task ConfirmedQuestionSuppliesABroadPeriodOnlyWhenTheModelDidNotWriteASummary(
-        bool chronological, string period, string? modelSummary)
+        bool chronological, string period, string? modelSummary, bool needsReview)
     {
         var candidate = await Extract($"请问我们{period}还有{Topic}吗？", "有的有的", chronological, modelSummary);
 
@@ -28,7 +28,7 @@ public sealed class AcademicApproximateOccurrenceTests
             Assert.Equal(modelSummary, candidate.Details);
             Assert.Contains(modelSummary, synopsis);
         }
-        Assert.True(candidate.NeedsReview);
+        Assert.Equal(needsReview, candidate.NeedsReview);
         Assert.Null(candidate.Date);
         Assert.Null(candidate.DateOptions);
         Assert.Null(candidate.Time);

@@ -128,6 +128,7 @@ public sealed partial class AcademicWorkflowStore
 
     internal static bool RecheckLocationsCompatible(string? first, string? second) =>
         string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second) ||
+        Normalize(first) == Normalize(second) ||
         first.Contains(second, StringComparison.Ordinal) || second.Contains(first, StringComparison.Ordinal);
 
     private static bool RecheckConflicts(AcademicCandidate original, AcademicCandidate candidate) =>
@@ -184,6 +185,9 @@ public sealed partial class AcademicWorkflowStore
             Time = time,
             EndTime = time is null ? null : original.EndTime ?? candidate.EndTime,
             Location = location,
+            LocationEvidence = location == original.Location
+                ? original.LocationEvidence ?? (location == candidate.Location ? candidate.LocationEvidence : null)
+                : candidate.LocationEvidence,
             Audience = original.Audience ?? candidate.Audience,
             DateRole = range is null ? candidate.DateRole ?? original.DateRole : null,
             ScheduleWording = wording,

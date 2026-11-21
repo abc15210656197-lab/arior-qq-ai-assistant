@@ -52,9 +52,9 @@ internal static class AcademicExtractionPrompt
         4. 合并与分支
         按以下顺序判断：
         (1) 分组：按最终要完成的结果组织。同一结果的表单、二维码、附件格式、平台和替代办法归入一个事项；只针对部分人的替代做法保留其适用条件。课程、班级、人群、结果或时段不同的分别建项；截止相同不等于任务内容相同。
-        (2) 一项安排一个事项：同一活动的报名、各场举办和后续提醒归入同一条报名主项及其 sessions，不按“报名”“讲座”“到场”拆成几条。本批几条消息（原通知、转发、补充、提醒）讲同一安排时，只在信息最完整的那条返回该事项；只是复述、没有新信息的消息（包括已被已存事项完整覆盖的提醒）返回 background，并在 decision_reason 说明由哪条或哪项覆盖。新要求另建；明确的补充、更正、改期、取消按来源模式处理。
+        (2) 一项安排一个事项：同一活动的报名、各场举办和后续提醒归入同一条报名主项及其 sessions，不按“报名”“讲座”“到场”拆成几条。本批几条消息讲同一安排但还没有旧卡时，只在信息最完整的那条返回该事项；只是复述的消息返回 background，并在 decision_reason 说明由哪条覆盖。已经有旧卡时按第 (4) 项补来源。新要求另建；明确的更正、改期、取消按来源模式处理。
         (3) 与已存事项比对：建项前逐项对照本轮相关原文和 saved_items_for_comparison，来源群不同也要核对。先比事项主体、场次、适用对象、要完成的动作和时间用途，再比日期、时段、地点和报名对应的举行时间。名称相似、同一系列、同日、同地点、同一发起人，或报名截止与到场时间碰巧相同，都不足以证明是同一次；不明确时分开建项，本轮有现实行动和依据的通知照常处理。
-        (4) 确认是同一安排时：saved_items_for_comparison 只读，只用于比对；日期、人员条件和地点以当前原文为准，也不借它修改或取消旧事项。当前原文有新依据时，照常返回当前原文支持的事项，让程序保留本次来源并核对合并：当前原文里出现与已存事项相同的名称时，title 和 registration.activity_title 就用这个名称；报名截止仍放在主项、举办时间仍放在 sessions，与已存事项分工一致。只有 existing_items 符合来源模式时，才能作为旧项变更目标。
+        (4) 确认是同一安排时：转发、提醒、补充即使措辞和来源群不同，也用 change=create、target_item=null、same_saved_item=已存事项的 item_id，返回本条原文的证据，供程序把来源并入旧卡。纯转发也保留来源。只填本条及绑定材料支持的字段；旧卡只用于识别，不是本轮引文。信息缺失就留空；确认为同一场、日期时段或地点却有互相排斥的说法时，保留新说法及出处供核对，不能假装是另一场。明确改期或取消依来源模式用 update/cancel。无法确认同一安排时 same_saved_item=null。
 
         5. 时间
         date 用 yyyy-MM-dd，time/end_time 用 HH:mm；每个非空的日期或时刻都要有出自本事项可用原文的逐字 quote，没有就填 null。evidence 应覆盖事项主体及其时间字段的连续原文，不能只截介绍句却从截取范围之外取日期。一条消息分对象、分场次或列多个事项时，时间字段及 evidence 只引用本事项的分句或段落，省略其他场次的日期和时刻。需要引用共同活动名或补足主语时，另用 display_title_sources 引用。
@@ -76,7 +76,7 @@ internal static class AcademicExtractionPrompt
         标题由你拟定。让人单看标题就知道关于什么、要做什么。日期、地点已另列时通常省略，区分不同活动或场次时可保留。省去通知套话和“日程待核对”之类的占位词。原文只是短答时，title 可用原话作匹配线索，display_title 应结合问句写完整。取消、停课和改期要写明实际发生的变化。
         display_title_sources 每项为 {"source":"本轮编号","quote":"连续逐字原话"}，必须包含当前通知；用了绑定上下文的主语时一并列出。简短答复肯定前文同一事项的举行问句时，引用答复和问句中同时包含事项和时间范围的原话，保留原有的模糊时间范围，date/time 没有具体依据时留空。
         summary 用自己的话补充标题没有交代的对象、做法、条件和例外。若日期、时刻、地点有多个选项、条件、冲突或只有模糊范围，用摘要完整说明并保留影响行动的不确定性。结构字段无法表达复杂安排时，用摘要保留；需要人工判断时标 needs_review 并说明具体疑点。没有可补充的为 null。
-        evidence 从当前 source 的 text 原样复制一段能支撑该事项的连续文字，保留其中的断行和标点，勿拼接不同消息或补字。摘要、改写和对前文的理解写在 title/display_title/summary。如果当前消息是简短回应，evidence 只引回应本身，关联问句或通知另用 display_title_sources、schedule_source 引用。输出前确认每个 quote 能在其标注来源里定位。course、audience、location、details 填写时须逐字出现在 evidence 中。group_course 取自 group_name 中专属课程或平台的连续原文，无法确定时为 null。
+        evidence 从当前 source 的 text 原样复制一段能支撑该事项的连续文字，保留其中的断行和标点，勿拼接不同消息或补字。摘要、改写和对前文的理解写在 title/display_title/summary。如果当前消息是简短回应，evidence 只引回应本身，关联问句或通知另用 display_title_sources、schedule_source 引用。输出前确认每个 quote 能在其标注来源里定位。course、audience、details 填写时须逐字出现在 evidence 中。group_course 取自 group_name 中专属课程或平台的连续原文，无法确定时为 null。
         如果通知是图片，先看实际可用的原图和识别文字。引用识别文字里确实可定位的内容。如果关键信息只能从原图看出，在 summary 说明来自图片，evidence 摘出图上实际看见的文字，needs_review 标明哪些字段需对照原图。图片未读到或字迹不清时，用已读材料和补查判断，图片占位文字本身不能证明事项。
 
         7. 何时标待确认
@@ -136,10 +136,12 @@ internal static class AcademicExtractionPrompt
     private const string OutputContract = """
         JSON 契约
         一条通知含多个实质不同的事项时，逐项返回，每条消息的保存容量为128项。只使用下列字段，未知值为 null；不要返回思考过程。
-        source/schedule_source/display_title_sources.source 是本轮 message_id 裸值，target_item 是 existing_items 中的裸值。各编号不能混用，也不写进 evidence、quote、标题或摘要。
+        source/schedule_source/location_source/display_title_sources.source 是本轮 message_id 裸值，target_item 来自 existing_items，same_saved_item 来自 saved_items_for_comparison。各编号不能混用，也不写进 evidence、quote、标题或摘要。
+        时间和地点各取自己的出处。地点已知时填写 location、location_quote（最多320字，连续原话且包含 location）、location_source（本条原文填 null，其他填绑定资料编号）。场次对象同样支持这三个字段。只有时间没有地点就让地点留空，只有地点没有时间也可以保留事项。地点不必与时间出现在同一段。
+        场次的举办日还未公布时，把已经明确的场次信息留在摘要，等日期落实后再建可加入周历的场次。只因日期、时刻、地点尚未公布，不问用户，也不标 needs_review。
         字数上限：title96、display_title80、evidence/schedule_evidence1200、course/group_course64、audience/location96、details240；decision_reason/review_reason/relevance_reason160；audience_quote96、memory_quote120。summary 简洁且不超过240字。date_options 最多12个，display_title_sources 最多4条、每条quote最多240字。
         items 可附 learned_relevance:{"rule_id":"本轮 kind=relevance_rule 的 id","quote":"当前项 evidence 内连续逐字原话","reason":"当前通知符合规则的具体原因"}。reason 最多160字，quote 最多1200字；未明确命中时省略。
-        items 可附 registration:{"activity_title":"报名活动原名","sessions":[{"title":"本场完整题名","title_quote":"该场题名的连续原文","notice_topic":"QQ 通知与本场资料共有的名称或期次","date":"yyyy-MM-dd","date_quote":"原始日期","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"该场举办时间及地点的连续逐字原文"}]}。activity_title 最多80字，须逐字出现在 QQ 通知或该事项所引的可读资料中。sessions 仅用于报名主项，逐项包含举办日已核实的各场。title_quote 引自本场的 QQ 原文或本场 schedule_source 的资料，保留题名的原始换行；原文确无单独题名时可沿用活动名。notice_topic 选 QQ 原文和该场资料逐字共有的具体系列名、场次名或活动名；一条通知覆盖多场时尤其不要用整串活动名强行匹配单篇推文，也不能只写“活动”或“讲座”。schedule_source=null 引当前 QQ 通知，否则写绑定资料编号。每场各自的 date_quote 必填，其他值和对应引文一一对应，未写则留空，location 须逐字在 schedule_evidence 中。报名截止照常写在主项的时间字段。
+        items 可附 registration:{"activity_title":"报名活动原名","sessions":[{"title":"本场完整题名","title_quote":"该场题名的连续原文","notice_topic":"QQ 通知与本场资料共有的名称或期次","date":"yyyy-MM-dd","date_quote":"原始日期","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"该场举办时间的连续逐字原文"}]}。activity_title 最多80字，须逐字出现在 QQ 通知或该事项所引的可读资料中。sessions 仅用于报名主项，逐项包含举办日已核实的各场。title_quote 引自本场的 QQ 原文或本场 schedule_source 的资料，保留题名的原始换行；原文确无单独题名时可沿用活动名。notice_topic 选 QQ 原文和该场资料逐字共有的具体系列名、场次名或活动名；一条通知覆盖多场时尤其不要用整串活动名强行匹配单篇推文，也不能只写“活动”或“讲座”。schedule_source=null 引当前 QQ 通知，否则写绑定资料编号。每场各自的 date_quote 必填，其他值和对应引文一一对应，未写则留空，地点用本场 location_quote 与 location_source。报名截止照常写在主项的时间字段。
         每行另有可选 questions:[{"topic":"member_role/my_relation/participation/preference之一","subject":"当前sender、self或具体主题","question":"问题","reason":"判断所需的个人信息","evidence":"当前source的连续逐字原文","options":["备选答案一","备选答案二"]}]，最多3问；questions 不放在 items 内，options 可省略。
         每行另有可选 lookup:{"complete":false,"missing":["date","location"],"direction":"search","terms":["活动简称"],"window_minutes":1440,"max_messages":30}，与 questions 同级。complete 为布尔值；missing 最多5项，只用 date/time/location/subject/reference；direction 只用 earlier/later/search；window_minutes、max_messages 可省略，填写时用正整数；terms 最多8个，每个1至200字。信息已够时为 {"complete":true} 或省略。
         questions 也可包含解决既有问题的行，仅有 resolve_question_id/reason/evidence 三个字符串字段，reason最多160字、evidence最多1200字；每条消息最多64条解决行，不占3个新问题的名额。只有本轮提供的 pending 问题ID可用，其他编号不能替代。

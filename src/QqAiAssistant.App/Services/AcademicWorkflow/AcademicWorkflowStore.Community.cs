@@ -106,7 +106,9 @@ public sealed partial class AcademicWorkflowStore
                     ValidateCandidate(candidate, requireEvidence: true);
                     if (CandidateScheduleEvidence(candidate).Any(schedule => !IsBoundCommunityScheduleEvidence(source, schedule,
                             learningNotices, throughUtc, allowOwnQuote: candidate.Registration?.GetSessions().Any(leg => leg.Evidence == schedule) == true ||
-                                candidate.ScheduleProposals?.Any(proposal => proposal.Evidence == schedule) == true)))
+                                candidate.ScheduleProposals?.Any(proposal => proposal.Evidence == schedule) == true ||
+                                candidate.ScheduleEvidence == schedule || candidate.LocationEvidence == schedule ||
+                                candidate.Registration?.GetSessions().Any(leg => leg.LocationEvidence == schedule) == true)))
                         throw new ArgumentException("Community schedule evidence must be bound to this notice within its authorized group and time.", nameof(results));
                     // Leads from other groups are shown as leads (marked as other-group sources), not as confirmations
                     // to perform; only a real doubt the model or a local rule raised puts one in review. A claim that
@@ -118,9 +120,15 @@ public sealed partial class AcademicWorkflowStore
                             ? subject with { Source = subject.Source with { IsCommunity = true } } : null,
                         ScheduleEvidence = candidate.ScheduleEvidence is { } evidence
                             ? evidence with { Source = evidence.Source with { IsCommunity = true } } : null,
+                        LocationEvidence = candidate.LocationEvidence is { } venue
+                            ? venue with { Source = venue.Source with { IsCommunity = true } } : null,
                         Registration = MarkCommunityRegistration(candidate.Registration),
                         ScheduleProposals = candidate.ScheduleProposals?.Select(proposal => proposal with
-                        { Evidence = proposal.Evidence with { Source = proposal.Evidence.Source with { IsCommunity = true } } }).ToImmutableArray()
+                        {
+                            Evidence = proposal.Evidence with { Source = proposal.Evidence.Source with { IsCommunity = true } },
+                            LocationEvidence = proposal.LocationEvidence is { } place
+                                ? place with { Source = place.Source with { IsCommunity = true } } : null
+                        }).ToImmutableArray()
                     };
                     if (pending.Change != AcademicChange.Create && !pending.NeedsReview)
                         pending = pending.RequireReview(CommunityChangeReviewReason);
@@ -169,9 +177,11 @@ public sealed partial class AcademicWorkflowStore
     private static bool IsOpenForCommunityCorroboration(AcademicItem item) => !item.IsManual && !item.IsCompleted &&
         item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review && item.Value.Change == AcademicChange.Create;
 
-    private static void IntegrateCommunity(List<AcademicItem> items, AcademicItem incoming)
+    private void IntegrateCommunity(List<AcademicItem> items, AcademicItem incoming)
     {
         if (WasRemovedFromUnrelated(items, incoming)) return;
+        if (TryMergeModelMatchedSource(items, incoming, incoming.Sources[0].SentAtUtc)) return;
+        incoming = incoming with { Value = incoming.Value with { SameSavedItemId = null } };
         if (items.Any(item => !item.RemovedFromUnrelated && item.Status == AcademicItemStatus.Dismissed &&
             SameCommunityOccurrence(item, incoming))) return;
         var official = items.Where(item => !IsCommunityOnly(item) && item.Sources.Any(source => !source.IsCommunity) &&
@@ -236,7 +246,7 @@ public sealed partial class AcademicWorkflowStore
 
     private static IReadOnlyList<AcademicSource> AddCommunityCitations(IReadOnlyList<AcademicSource> official,
         IReadOnlyList<AcademicSource> community) =>
-        official.Concat(community).DistinctBy(source => source.MessageId, StringComparer.Ordinal)
+        official.Concat(community).DistinctBy(source => (source.GroupId, source.MessageId))
             .Take(MaximumSourcesPerItem).ToArray();
 
     private static AcademicItem MergeCommunityRegistration(AcademicItem stored, AcademicItem incoming) => stored with

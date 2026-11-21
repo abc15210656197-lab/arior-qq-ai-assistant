@@ -11,7 +11,8 @@ public sealed partial class AcademicWorkflowStore
             (proposal.DateRole is not { } role || Enum.IsDefined(role)) &&
             (proposal.Location is null || ValidProposalText(proposal.Location, 200)) &&
             (proposal.UnparsedModelTiming is null || ValidProposalText(proposal.UnparsedModelTiming, 80)) &&
-            IsScheduleEvidenceValid(proposal.Evidence) && HasValidSourceMetadata(proposal.Evidence.Source));
+            IsScheduleEvidenceValid(proposal.Evidence) && HasValidSourceMetadata(proposal.Evidence.Source) &&
+            (proposal.LocationEvidence is not { } venue || IsScheduleEvidenceValid(venue) && HasValidSourceMetadata(venue.Source)));
 
     private static bool ValidProposalText(string? text, int maximum) =>
         !string.IsNullOrWhiteSpace(text) && text.Length <= maximum && !text.Any(char.IsControl);
@@ -50,7 +51,7 @@ public sealed partial class AcademicWorkflowStore
         return value with { Title = saved.Title, DisplayTitle = saved.DisplayTitle, SubjectEvidence = saved.SubjectEvidence,
             Date = saved.Date, Time = saved.Time, EndTime = saved.EndTime, Location = saved.Location,
             DateOptions = saved.DateOptions, DateRole = saved.DateRole, UnrepresentableRange = saved.UnrepresentableRange,
-            ScheduleWording = saved.ScheduleWording, ScheduleEvidence = saved.ScheduleEvidence };
+            ScheduleWording = saved.ScheduleWording, ScheduleEvidence = saved.ScheduleEvidence, LocationEvidence = saved.LocationEvidence };
 
         static bool SameSource(AcademicSource left, AcademicSource right) =>
             left.GroupId == right.GroupId && left.MessageId == right.MessageId;
@@ -66,7 +67,8 @@ public sealed partial class AcademicWorkflowStore
         if (PrimaryScheduleConflicts(original, incoming) && (incoming.Date is not null || incoming.Time is not null ||
                 !string.IsNullOrWhiteSpace(incoming.Location)) && !string.IsNullOrWhiteSpace(incoming.Evidence))
             added.Add(new(false, incoming.DisplayTitle ?? incoming.Title, incoming.Date, incoming.Time, incoming.EndTime,
-                incoming.Location, incoming.ScheduleEvidence ?? new(source, incoming.Evidence), reason) { DateRole = incoming.DateRole });
+                incoming.Location, incoming.ScheduleEvidence ?? incoming.LocationEvidence ?? new(source, incoming.Evidence), reason)
+                { DateRole = incoming.DateRole, LocationEvidence = incoming.LocationEvidence });
         if (original.Registration is { } prior && incoming.Registration is { } registration)
         {
             var old = prior.GetSessions();
@@ -77,7 +79,7 @@ public sealed partial class AcademicWorkflowStore
                 var session = next[index];
                 if (matches[index] is { } match && SessionSchedulesConflict(old[match], session))
                     added.Add(new(true, session.Title ?? registration.ActivityTitle, session.Date, session.Time, session.EndTime,
-                        session.Location, session.Evidence, reason));
+                        session.Location, session.Evidence, reason) { LocationEvidence = session.LocationEvidence });
             }
         }
         return added.Count == 0 ? incoming : incoming with
@@ -87,8 +89,11 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicCandidate ScopeScheduleProposals(AcademicCandidate value, IReadOnlySet<string> groups)
     {
         if (value.ScheduleProposals is not { IsDefaultOrEmpty: false } pending ||
-            pending.All(proposal => groups.Contains(proposal.Evidence.Source.GroupId))) return value;
-        var visible = pending.Where(proposal => groups.Contains(proposal.Evidence.Source.GroupId)).ToImmutableArray();
+            pending.All(Visible)) return value;
+        var visible = pending.Where(Visible).ToImmutableArray();
         return value with { ScheduleProposals = visible.IsEmpty ? null : visible };
+
+        bool Visible(AcademicScheduleProposal proposal) => groups.Contains(proposal.Evidence.Source.GroupId) &&
+            (proposal.LocationEvidence is not { } location || groups.Contains(location.Source.GroupId));
     }
 }

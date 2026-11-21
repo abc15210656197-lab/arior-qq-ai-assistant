@@ -13,6 +13,9 @@ public sealed record AcademicScheduleProposal(bool IsRegistrationSession, string
     public AcademicDateRole? DateRole { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicScheduleEvidence? LocationEvidence { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? UnparsedModelTiming { get; init; }
 
     [JsonIgnore]

@@ -86,7 +86,8 @@ public sealed partial class AcademicWorkflowStore
             .Take(MaximumSourcesPerItem).ToArray(),
         Value = MergeProposalReview(stored,
             string.IsNullOrWhiteSpace(stored.Value.Location) && !string.IsNullOrWhiteSpace(repeat.Value.Location)
-                ? stored.Value with { Location = repeat.Value.Location } : stored.Value, repeat.Value)
+                ? stored.Value with { Location = repeat.Value.Location, LocationEvidence = repeat.Value.LocationEvidence }
+                : stored.Value, repeat.Value)
     };
 
     private static bool TryMergeOfficialRepeat(List<AcademicItem> items, AcademicItem incoming, bool preview = false)

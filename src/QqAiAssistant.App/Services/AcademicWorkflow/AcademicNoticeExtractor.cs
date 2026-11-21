@@ -491,13 +491,17 @@ public sealed partial class AcademicNoticeExtractor
         }
         if (endTime <= time) endTime = null;
         var course = Ground(item.Course, quote, 64);
-        var location = Ground(item.Location, quote, 96) ?? Ground(item.Location, contextEvidence?.Quote ?? "", 96);
+        var locationEvidence = ReadLocationEvidence(item.Location, item.LocationQuote, item.LocationSource, notice, context, notice, quote);
+        if (locationEvidence is null && item.LocationQuote is null && item.LocationSource is null &&
+            Ground(item.Location, contextEvidence?.Quote ?? "", 96) is { } linkedLocation)
+            locationEvidence = contextEvidence! with { Quote = linkedLocation };
+        var location = locationEvidence is null ? null : AcademicQuoteGrounding.Find(locationEvidence.Quote, item.Location!.Trim(), 96);
         var audience = Ground(item.Audience, quote, 96);
         var originalDetails = Ground(item.Details, quote, 240);
         var details = IsText(item.Summary, 240, multiline: true) ? item.Summary.Trim() :
             IsText(item.Details, 240, multiline: true) ? item.Details.Trim() : null;
         if (details is null && titleGrounded && approximatePeriod is not null && date is null && options is null && unrepresentableRange is null)
-            details = $"{approximatePeriod}举行，具体日期和时刻待确认。";
+            details = $"{approximatePeriod}举行，具体日期和时刻未注明。";
         var addsGroundedSupplement = supplement && target is not null &&
             (date is not null && target.Item.Value.Date is null || time is not null && target.Item.Value.Time is null ||
                 location is not null && location != target.Item.Value.Location ||
@@ -519,8 +523,7 @@ public sealed partial class AcademicNoticeExtractor
             AcademicChange.Cancel => !Cancellation.IsMatch(quote) || CancellationReversed.IsMatch(source.Clause) ||
                 Reschedule.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause),
             _ => PriorSchedule.IsMatch(source.Clause) ||
-                Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause) ||
-                (date is null && options is null && (kind == AcademicItemKind.Event || DateClue.IsMatch(source.Clause) || DateToken.IsMatch(source.Clause)))
+                Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)
         };
         string? reviewRule = null;
         if (invalidScheduleReference)
@@ -566,7 +569,7 @@ public sealed partial class AcademicNoticeExtractor
         else if (change != AcademicChange.Cancel && date < localDate)
             reviewRule = "事项日期早于这条通知的发送日期，需要核对。";
         else if (item.EndTime is not null && endTime is null || time is null && (item.Time is not null ||
-            change != AcademicChange.Cancel && (TimeToken.IsMatch(newSchedule) ||
+            !item.TimeWasLeftBlank && change != AcademicChange.Cancel && (TimeToken.IsMatch(newSchedule) ||
                 date is not null && date == inferred.Date && inferred.HasTimeClue)))
             reviewRule = AcademicCandidate.UngroundedTimeReviewReason;
         else if (item.DisplayTitleSources is not null && titleCitations is null)
@@ -582,11 +585,16 @@ public sealed partial class AcademicNoticeExtractor
         var evidence = options?.Evidence ?? (inferred.UnrepresentableRange is not null || date == inferred.Date && (date is not null || wording is not null)
             ? inferred.Evidence : null) ?? quote;
         var displayTitle = modelDisplayTitle ?? item.Title;
+        var scheduleEvidence = contextEvidence ?? (time is not null && item.TimeQuote is not null
+            ? new AcademicScheduleEvidence(notice.Source, evidence) : null);
         var candidate = new AcademicCandidate(title, kind, evidence, IsText(item.Course, 64) ? item.Course.Trim() : null, date,
             time, location, item.NeedsReview, change, details, endTime, IsText(item.Audience, 96) ? item.Audience.Trim() : null,
-            contextEvidence, displayTitle == title ? null : displayTitle, target is not null && date is null ? null : role, options?.Dates)
+            scheduleEvidence, displayTitle == title ? null : displayTitle, target is not null && date is null ? null : role, options?.Dates)
         {
             SubjectEvidence = replySubject?.Evidence,
+            LocationEvidence = locationEvidence,
+            SameSavedItemId = change == AcademicChange.Create && item.SameSavedItem is { } savedId &&
+                notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId) ? savedId : null,
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             ScheduleWording = wording,
@@ -1685,6 +1693,7 @@ public sealed partial class AcademicNoticeExtractor
         public required string Evidence { get; init; }
         public required string Change { get; init; }
         public string? TargetItem { get; init; }
+        public string? SameSavedItem { get; init; }
         public bool NeedsReview { get; init; }
         public string? ReviewReason { get; init; }
         public string? Course { get; init; }
@@ -1696,6 +1705,8 @@ public sealed partial class AcademicNoticeExtractor
         public string? RelevanceReason { get; init; }
         public LearnedRelevanceReply? LearnedRelevance { get; init; }
         public string? Location { get; init; }
+        public string? LocationSource { get; init; }
+        public string? LocationQuote { get; init; }
         public string? Details { get; init; }
         public string? DateRole { get; init; }
         public DateOptionReply?[]? DateOptions { get; init; }

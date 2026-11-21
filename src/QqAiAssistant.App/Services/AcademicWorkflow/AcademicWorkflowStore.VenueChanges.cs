@@ -75,7 +75,8 @@ public sealed partial class AcademicWorkflowStore
 
         var corrected = previous.Value with
         {
-            Location = incoming.Value.Location, Evidence = incoming.Value.Evidence, MemoryRelevance = null
+            Location = incoming.Value.Location, LocationEvidence = incoming.Value.LocationEvidence,
+            Evidence = incoming.Value.Evidence, MemoryRelevance = null
         };
         items[items.IndexOf(previous)] = UpdateValue(previous, corrected, MergeSources(previous.Sources, incoming.Sources), now);
         return true;

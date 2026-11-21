@@ -44,7 +44,7 @@ public sealed partial class AcademicNoticeExtractor
 
         AcademicRegistrationSession? ReadSession(RegistrationSessionReply? proposed)
         {
-            if (proposed is null) return null;
+            if (proposed is null || proposed.Date is null && proposed.DateQuote is null) return null;
             var source = proposed.ScheduleSource is { } alias ? context?.GetValueOrDefault(alias) : notice;
             string? reason = null;
             if (source is null)
@@ -161,15 +161,18 @@ public sealed partial class AcademicNoticeExtractor
             reason = "关联资料给出了不同的场次时间。";
             return null;
         }
-        var location = ReadRegistrationQuote(quote, proposed.Location, 200);
-        if (proposed.Location is not null && location is null)
+        var locationEvidence = ReadLocationEvidence(proposed.Location, proposed.LocationQuote, proposed.LocationSource,
+            notice, context, source, quote);
+        var location = locationEvidence is null ? null : ReadRegistrationQuote(locationEvidence.Quote, proposed.Location, 96);
+        if (proposed.Location is not null && location is null && proposed.LocationQuote is null && proposed.LocationSource is null)
         {
             reason = "模型给出的地点无法在这场活动的时间依据中核实。";
             return null;
         }
         var wording = time is null && schedule.Wording is { } words && IsGroundedScheduleWording(words, quote) ? words : null;
         return new(date, time, endTime, location, wording,
-            new(source.Source, quote) { LinkedMaterial = source.LinkedMaterial }) { Title = sessionTitle };
+            new(source.Source, quote) { LinkedMaterial = source.LinkedMaterial })
+            { Title = sessionTitle, LocationEvidence = location is null ? null : locationEvidence };
     }
 
     private static string? ReadSessionTitle(RegistrationSessionReply proposed, string activity, AcademicNotice source,
@@ -310,5 +313,5 @@ public sealed partial class AcademicNoticeExtractor
 
     private sealed record RegistrationSessionReply(string? Date, string? DateQuote, string? Time, string? TimeQuote,
         string? EndTime, string? EndTimeQuote, string? Location, string? ScheduleSource, string? ScheduleEvidence,
-        string? Title, string? NoticeTopic, string? TitleQuote);
+        string? Title, string? NoticeTopic, string? TitleQuote, string? LocationSource, string? LocationQuote);
 }

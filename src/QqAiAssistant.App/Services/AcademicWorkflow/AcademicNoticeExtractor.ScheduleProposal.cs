@@ -45,7 +45,8 @@ public sealed partial class AcademicNoticeExtractor
         var time = ParseModelTime(item.Time, allowEndOfDay: candidate.Kind == AcademicItemKind.Task);
         var endTime = ParseModelTime(item.EndTime, allowEndOfDay: false);
         var role = ProposalDateRole(item.DateRole);
-        var location = IsText(item.Location, 200) ? item.Location : null;
+        var hasSeparateLocationCitation = item.LocationQuote is not null || item.LocationSource is not null;
+        var location = hasSeparateLocationCitation ? candidate.Location : IsText(item.Location, 200) ? item.Location : null;
         var mismatches = new List<string>();
         // A deadline at 24:00 and midnight on the following date denote exactly the same instant.
         var sameMidnight = candidate.Kind == AcademicItemKind.Task && candidate.Time == AcademicClockTime.EndOfDay &&
@@ -69,7 +70,8 @@ public sealed partial class AcademicNoticeExtractor
                 : new AcademicScheduleEvidence(notice.Source, item.Evidence!);
             var reason = reviewRule ?? $"请对照原文确认{string.Join("、", mismatches)}。";
             var title = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : item.Title;
-            proposals.Add(new(false, title, date, time, endTime, location, evidence, reason) { DateRole = role });
+            proposals.Add(new(false, title, date, time, endTime, location, evidence, reason)
+                { DateRole = role, LocationEvidence = candidate.LocationEvidence });
             candidate = candidate.RequireReview(reason);
         }
 

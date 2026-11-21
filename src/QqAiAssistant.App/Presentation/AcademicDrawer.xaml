@@ -852,6 +852,10 @@
                                       Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}">
                                 <TextBlock Text="{Binding LinkLabel}" TextWrapping="Wrap"/>
                               </Button>
+                              <ContentControl Visibility="{Binding HasOriginal, Converter={StaticResource BooleanVisibility}}">
+                                <Button Click="OpenEvidence_OnClick" DataContext="{Binding Original}" Content="{Binding Label}"
+                                        HorizontalAlignment="Left" Style="{StaticResource AcademicEvidenceAction}"/>
+                              </ContentControl>
                             </StackPanel>
                           </DataTemplate></ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -1494,13 +1498,10 @@
                   <StackPanel>
                     <TextBlock Text="{Binding ScheduleEvidenceHeading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
                     <TextBlock Text="{Binding ScheduleEvidence.Quote}" TextWrapping="Wrap" LineHeight="20"/>
-                    <ContentControl Visibility="{Binding HasDistinctWeekScheduleSource, Converter={StaticResource BooleanVisibility}}"
-                                    HorizontalContentAlignment="Stretch">
                       <Button Click="OpenEvidence_OnClick" DataContext="{Binding ScheduleEvidence}" Style="{StaticResource WeekDetailsSourceAction}"
                               ToolTip="打开时间依据的原消息" AutomationProperties.Name="{Binding Label, StringFormat=打开时间依据 {0}}">
                         <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
                       </Button>
-                    </ContentControl>
                   </StackPanel>
                 </Border>
                 <Border BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="2,0,0,0" Padding="11,0,0,0"
@@ -1514,6 +1515,12 @@
                                 Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}">
                           <TextBlock Text="{Binding LinkLabel}" TextWrapping="Wrap"/>
                         </Button>
+                        <ContentControl Visibility="{Binding HasOriginal, Converter={StaticResource BooleanVisibility}}"
+                                        HorizontalContentAlignment="Stretch">
+                          <Button Click="OpenEvidence_OnClick" DataContext="{Binding Original}" Style="{StaticResource WeekDetailsSourceAction}">
+                            <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
+                          </Button>
+                        </ContentControl>
                       </StackPanel>
                     </DataTemplate></ItemsControl.ItemTemplate>
                   </ItemsControl>

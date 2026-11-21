@@ -520,6 +520,7 @@ public sealed partial class AcademicWorkflowStore
                     DateRole = sameSchedule ? item.Value.DateRole : null,
                     ScheduleWording = sameSchedule ? item.Value.ScheduleWording : null,
                     ScheduleEvidence = sameSchedule ? item.Value.ScheduleEvidence : null,
+                    LocationEvidence = normalized.Location == item.Value.Location ? item.Value.LocationEvidence : null,
                     Registration = normalized.Kind == item.Value.Kind ? item.Value.Registration : null,
                     ScheduleProposals = normalized.Kind == item.Value.Kind ? item.Value.ScheduleProposals : null };
                 items[index] = UpdateValue(item, edited, item.Sources, DateTimeOffset.UtcNow) with
@@ -584,8 +585,11 @@ public sealed partial class AcademicWorkflowStore
     private void Integrate(List<AcademicItem> items, AcademicItem incoming, bool approved, DateTimeOffset now)
     {
         if (!approved && WasRemovedFromUnrelated(items, incoming)) return;
-        if (!approved && (TryApplyVenueCorrection(items, incoming, now) || TryAttachVenueReminder(items, incoming)))
+        if (!approved && (TryMergeModelMatchedSource(items, incoming, now) ||
+                TryApplyVenueCorrection(items, incoming, now) || TryAttachVenueReminder(items, incoming)))
             return;
+        if (incoming.Value.SameSavedItemId is not null)
+            incoming = incoming with { Value = incoming.Value with { SameSavedItemId = null } };
         var value = incoming.Value;
         if (value.Change == AcademicChange.Create)
         {
@@ -612,17 +616,9 @@ public sealed partial class AcademicWorkflowStore
                     };
                 return;
             }
-            var conflicts = items.Where(item => !IsCommunityOnly(item) && item.Status == AcademicItemStatus.Active &&
-                item.Value.Date == value.Date && SameSubject(item, incoming)).ToArray();
-            var createReviewRule = conflicts.Length > 0
-                ? "已有名称和日期相同、其他安排不同的事项，请核对是重复通知还是新安排。"
-                : value.Kind == AcademicItemKind.Event && value.Date is null && value.ReviewReason is null
-                    ? "尚未确认日程的具体日期。"
-                    : null;
-            if (!approved && (value.NeedsReview || createReviewRule is not null))
+            if (!approved && value.NeedsReview)
             {
-                if (createReviewRule is not null) incoming = incoming with { Value = value.RequireReview(createReviewRule) };
-                AddReview(items, incoming, conflicts.Length == 1 ? conflicts[0].Id : null);
+                AddReview(items, incoming, null);
                 return;
             }
             if (approved && incoming.TargetItemId is { } targetId &&
@@ -713,7 +709,8 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicCandidate MergeDuplicateRelevance(AcademicItem retained, AcademicCandidate incoming)
     {
         var existing = MergeProposalReview(retained, retained.Value, incoming);
-        existing = existing with { Registration = MergeRegistration(existing.Registration, incoming.Registration) };
+        existing = existing with { Registration = MergeRegistration(existing.Registration, incoming.Registration),
+            LocationEvidence = existing.LocationEvidence ?? (existing.Location == incoming.Location ? incoming.LocationEvidence : null) };
         if (incoming.MemoryRelevance is not { } hint) return existing;
         if (existing.Evidence == incoming.Evidence)
             return WithoutConflictingExclusion(existing with { MemoryRelevance = hint }, existing);
@@ -756,6 +753,8 @@ public sealed partial class AcademicWorkflowStore
         DateRole = change.UnrepresentableRange is null ? change.DateRole ?? previous.DateRole : null,
         DisplayTitle = change.DisplayTitle ?? previous.DisplayTitle,
         Location = change.Location ?? previous.Location,
+        LocationEvidence = change.Location is null ? previous.LocationEvidence : change.LocationEvidence,
+        ScheduleEvidence = HasNoTiming(change) ? previous.ScheduleEvidence : change.ScheduleEvidence,
         Details = change.Details ?? previous.Details,
         Audience = change.Audience ?? previous.Audience,
         Registration = MergeRegistration(previous.Registration, change.Registration, replaceMatchingSchedule: true),
@@ -782,7 +781,7 @@ public sealed partial class AcademicWorkflowStore
     };
 
     private static IReadOnlyList<AcademicSource> MergeSources(IReadOnlyList<AcademicSource> existing, IReadOnlyList<AcademicSource> incoming) =>
-        incoming.Concat(existing).DistinctBy(source => source.MessageId, StringComparer.Ordinal).Take(MaximumSourcesPerItem).ToArray();
+        incoming.Concat(existing).DistinctBy(source => (source.GroupId, source.MessageId)).Take(MaximumSourcesPerItem).ToArray();
 
     /// <summary>
     /// A separate activity item for a session that a saved registration already lists (the same activity on the same
@@ -973,6 +972,8 @@ public sealed partial class AcademicWorkflowStore
                 string.IsNullOrWhiteSpace(reviewReason) || reviewReason.Length > AcademicCandidate.MaximumReviewReasonLength ||
                 reviewReason.Any(char.IsControl) || !Enum.IsDefined(candidate.ReviewReasonOrigin!.Value)) ||
             candidate.Course is { Length: > 150 } || candidate.Location is { Length: > 200 } ||
+            candidate.LocationEvidence is { } venueEvidence && (candidate.Location is not { Length: > 0 } venue ||
+                !venueEvidence.Quote.Contains(venue, StringComparison.Ordinal) && !venueEvidence.IsUserCorrected) ||
             candidate.GroupCourse is { } groupCourse && (string.IsNullOrWhiteSpace(groupCourse) || groupCourse.Length > 64 ||
                 groupCourse.Any(char.IsControl)) ||
             candidate.Details is { Length: > 1600 } || candidate.Audience is { Length: > 300 } ||

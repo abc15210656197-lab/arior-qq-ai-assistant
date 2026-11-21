@@ -48,6 +48,7 @@ internal static class AcademicExtractionWire
         comparisons ??= request.AcademicSavedItemComparisons;
         if (comparisons.Count > MaximumSavedItemComparisons || comparisons.Any(item => item is null ||
             !IsLabel(item.Title, 96) || !Enum.IsDefined(item.Kind) ||
+            item.ItemId is { } id && !IsLabel(id, 160) ||
             item.DateRole is { } role && !Enum.IsDefined(role) ||
             item.Course is { } course && !IsLabel(course, 64) || item.Audience is { } audience && !IsLabel(audience, 96) ||
             item.Location is { } location && !IsLabel(location, 96) ||
@@ -343,6 +344,7 @@ internal static class AcademicExtractionWire
 
     private static IEnumerable<object> ComparisonRows(AiRequest request) => request.AcademicSavedItemComparisons.Select(item => new
     {
+        item_id = item.ItemId,
         title = item.Title,
         kind = item.Kind == AcademicItemKind.Task ? "task" : "event",
         course = item.Course,

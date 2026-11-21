@@ -22,7 +22,8 @@ public sealed partial class AcademicWorkflowStore
             var proposals = item.Value.ScheduleProposals ?? [];
             var proposal = proposals.FirstOrDefault(entry => entry.Id == proposalId);
             if (proposal is null || !Visible(proposal.Evidence.Source) ||
-                !item.Sources.Any(source => source.GroupId == proposal.Evidence.Source.GroupId))
+                !item.Sources.Any(source => source.GroupId == proposal.Evidence.Source.GroupId) ||
+                proposal.LocationEvidence is { } venue && !Visible(venue.Source))
                 throw new InvalidOperationException("找不到当前读取范围内的这条建议，请刷新后再操作。");
             if (!accept && correction is not null)
                 throw new ArgumentException("跳过建议时不能同时保存修改。", nameof(correction));
@@ -56,9 +57,13 @@ public sealed partial class AcademicWorkflowStore
                     chosen.Location is { } place && (place.Length > 200 || place.Any(char.IsControl)))
                     throw new ArgumentException("请核对建议的标题、日期、起止时间和地点。", nameof(correction));
                 var evidence = proposal.Evidence with { IsUserCorrected = true };
+                var locationEvidence = chosen.Location is null ? null :
+                    proposal.Location == chosen.Location ? (proposal.LocationEvidence ?? proposal.Evidence) with { IsUserCorrected = true } :
+                    value.Location == chosen.Location ? value.LocationEvidence : null;
                 if (proposal.IsRegistrationSession)
                 {
-                    var change = WithAcceptedSession(value, chosen, evidence);
+                    var change = WithAcceptedSession(value, chosen, evidence,
+                        proposal.Location == chosen.Location ? locationEvidence : null);
                     value = change.Value;
                     // This explicit decision amends the end of a slot the user already chose.
                     // A different start, venue or date is a new occurrence and receives no choice.
@@ -75,7 +80,8 @@ public sealed partial class AcademicWorkflowStore
                 {
                     var changesTiming = correction is not null || proposal.Date is not null || proposal.Time is not null ||
                         proposal.EndTime is not null || proposal.DateRole is { } role && role != value.DateRole;
-                    value = WithAcceptedMainSchedule(value, chosen, evidence, changesTiming, proposal.DateRole);
+                    value = WithAcceptedMainSchedule(value, chosen, evidence, changesTiming, proposal.DateRole) with
+                        { LocationEvidence = locationEvidence };
                     if (value.Change == AcademicChange.Create && !value.HasUnresolvedScheduleChange &&
                         value.ReviewReason != AcademicCandidate.CommunityReviewReason &&
                         value.ReviewReason == proposal.Reason && remaining.All(other => other.IsRegistrationSession))
@@ -126,14 +132,15 @@ public sealed partial class AcademicWorkflowStore
     }
 
     private static (AcademicCandidate Value, AcademicRegistrationSession? Previous, AcademicRegistrationSession Session)
-        WithAcceptedSession(AcademicCandidate value, AcademicScheduleCorrection chosen, AcademicScheduleEvidence evidence)
+        WithAcceptedSession(AcademicCandidate value, AcademicScheduleCorrection chosen, AcademicScheduleEvidence evidence,
+            AcademicScheduleEvidence? locationEvidence)
     {
         if (value.Registration is not { } registration || value.Kind != AcademicItemKind.Task)
             throw new InvalidOperationException("这条报名事项已变化，请刷新后再操作。");
         if (chosen.Date is not { } date)
             throw new ArgumentException("请为报名场次确认具体日期，再保存。", nameof(chosen));
         var accepted = new AcademicRegistrationSession(date, chosen.Time, chosen.EndTime, chosen.Location, null, evidence)
-            { Title = chosen.Title.Trim() };
+            { Title = chosen.Title.Trim(), LocationEvidence = locationEvidence };
         var sessions = registration.GetSessions().Select(prior =>
             prior.Title is null ? prior with { Title = registration.ActivityTitle } : prior).ToList();
         var index = sessions.FindIndex(known => known.TitleIdentity(registration.ActivityTitle) == accepted.TitleIdentity(registration.ActivityTitle)

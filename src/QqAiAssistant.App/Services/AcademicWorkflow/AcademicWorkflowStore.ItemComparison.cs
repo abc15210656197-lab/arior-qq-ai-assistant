@@ -26,12 +26,7 @@ public sealed partial class AcademicWorkflowStore
             AttachReplyWebExcerpts(notices, authorized);
             // A merged item's chosen title and time can derive from any contributing source. Require
             // the whole current derivation to be in scope rather than sending a hidden group's words.
-            pool = _state.Items.Where(item => !item.IsManual && item.Timetable is null &&
-                    item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review &&
-                    item.GetDisposition() is AcademicItemDisposition.Pending or AcademicItemDisposition.Held &&
-                    item.Value.Change == AcademicChange.Create && !item.RemovedFromUnrelated &&
-                    item.Sources.Count > 0 && item.Sources.All(source => authorized.Contains(source.GroupId)) &&
-                    CandidateScheduleEvidence(item.Value).All(evidence => authorized.Contains(evidence.Source.GroupId)))
+            pool = _state.Items.Where(item => IsSavedComparisonItem(item, authorized))
                 .Select(item => (Value: ComparisonValue(item), SearchTerms: ComparisonSearchTerms(item.Value),
                     SentAt: item.Sources.Max(source => source.SentAtUtc)))
                 .Where(row => row.Value is not null).Select(row => (row.Value!, row.SearchTerms, row.SentAt)).ToArray();
@@ -113,7 +108,7 @@ public sealed partial class AcademicWorkflowStore
             AcademicExtractionWire.CleanName(value.Audience, 96), value.DateRole, value.Date, value.Time, value.EndTime,
             AcademicExtractionWire.CleanName(value.Location, 96), AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
             AcademicExtractionWire.CleanName(registration?.ActivityTitle, 80), session,
-            item.Sources.Any(source => !source.IsCommunity), item.IsCompleted);
+            item.Sources.Any(source => !source.IsCommunity), item.IsCompleted) { ItemId = item.Id };
     }
 
     private static string[] ComparisonSearchTerms(AcademicCandidate value) =>

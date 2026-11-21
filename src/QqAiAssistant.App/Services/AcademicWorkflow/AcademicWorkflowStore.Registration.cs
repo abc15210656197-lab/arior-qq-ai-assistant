@@ -156,6 +156,9 @@ public sealed partial class AcademicWorkflowStore
             EndTime = endTime,
             ScheduleWording = wording,
             Location = location,
+            LocationEvidence = location == old.Location
+                ? old.LocationEvidence ?? (location == next.Location ? next.LocationEvidence : null)
+                : next.LocationEvidence,
             Evidence = hasNewTiming || improvedTitle ? next.Evidence : old.Evidence
         };
     }
@@ -275,16 +278,26 @@ public sealed partial class AcademicWorkflowStore
     {
         if (candidate.SubjectEvidence is { } subject) yield return subject;
         if (candidate.ScheduleEvidence is { } own) yield return own;
+        if (candidate.LocationEvidence is { } venue) yield return venue;
         foreach (var proposal in candidate.ScheduleProposals ?? [])
+        {
             yield return proposal.Evidence;
+            if (proposal.LocationEvidence is { } proposalVenue && proposalVenue != proposal.Evidence) yield return proposalVenue;
+        }
         foreach (var session in candidate.Registration?.GetSessions() ?? [])
+        {
             if (session?.Evidence is { } evidence) yield return evidence;
+            if (session?.LocationEvidence is { } sessionVenue && sessionVenue != session.Evidence) yield return sessionVenue;
+        }
     }
 
     private static AcademicRegistration? MarkCommunityRegistration(AcademicRegistration? registration)
     {
         static AcademicRegistrationSession CommunitySession(AcademicRegistrationSession session) => session with
-        { Evidence = session.Evidence with { Source = session.Evidence.Source with { IsCommunity = true } } };
+        {
+            Evidence = session.Evidence with { Source = session.Evidence.Source with { IsCommunity = true } },
+            LocationEvidence = session.LocationEvidence is { } venue ? venue with { Source = venue.Source with { IsCommunity = true } } : null
+        };
         return registration is null ? null : registration with
         {
             Session = registration.Session is { } legacy ? CommunitySession(legacy) : null,
@@ -295,21 +308,35 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicItem ScopeRegistrationEvidence(AcademicItem item, IReadOnlySet<string>? groups)
     {
         if (groups is null) return item;
-        var value = ScopeScheduleProposals(item.Value, groups);
+        var value = ScopeFieldEvidence(ScopeScheduleProposals(item.Value, groups));
         if (value != item.Value) item = item with { Value = value };
-        if (item.PreviousValues is { Count: > 0 } history && history.Any(revision =>
-                revision.Value.ScheduleProposals is { } proposals && proposals.Any(proposal => !groups.Contains(proposal.Evidence.Source.GroupId))))
+        if (item.PreviousValues is { Count: > 0 } history)
             item = item with { PreviousValues = history.Select(revision => revision with
-                { Value = ScopeScheduleProposals(revision.Value, groups) }).ToArray() };
+                { Value = ScopeFieldEvidence(ScopeScheduleProposals(revision.Value, groups)) }).ToArray() };
         if (item.Value.Registration is not { } registration) return item;
         var session = registration.Session is { } legacy && groups.Contains(legacy.Evidence.Source.GroupId) ? legacy : null;
         var canonical = registration.GetSessions();
-        if (session == registration.Session && canonical.All(leg => groups.Contains(leg.Evidence.Source.GroupId))) return item;
-        var visible = canonical.Where(leg => groups.Contains(leg.Evidence.Source.GroupId)).ToImmutableArray();
+        if (session == registration.Session && canonical.All(leg => groups.Contains(leg.Evidence.Source.GroupId) &&
+            (leg.LocationEvidence is not { } venue || groups.Contains(venue.Source.GroupId)))) return item;
+        var visible = canonical.Where(leg => groups.Contains(leg.Evidence.Source.GroupId)).Select(ScopeVenue).ToImmutableArray();
         return item with { Value = item.Value with { Registration = registration with
         {
-            Session = visible.IsDefaultOrEmpty ? null : session,
+            Session = session is null || visible.IsDefaultOrEmpty ? null : ScopeVenue(session),
             Sessions = registration.Sessions is not null && !visible.IsDefaultOrEmpty ? visible : null
         } } };
+
+        AcademicRegistrationSession ScopeVenue(AcademicRegistrationSession leg) =>
+            leg.LocationEvidence is { } venue && !groups.Contains(venue.Source.GroupId)
+                ? leg with { Location = null, LocationEvidence = null } : leg;
+
+        AcademicCandidate ScopeFieldEvidence(AcademicCandidate candidate)
+        {
+            if (candidate.ScheduleEvidence is { } timing && !groups.Contains(timing.Source.GroupId))
+                candidate = candidate with { Date = null, Time = null, EndTime = null, DateRole = null, DateOptions = null,
+                    ScheduleWording = null, UnrepresentableRange = null, ScheduleEvidence = null };
+            if (candidate.LocationEvidence is { } venue && !groups.Contains(venue.Source.GroupId))
+                candidate = candidate with { Location = null, LocationEvidence = null };
+            return candidate;
+        }
     }
 }
