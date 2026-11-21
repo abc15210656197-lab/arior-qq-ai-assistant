@@ -8,15 +8,15 @@ public sealed class AcademicItemTitleTests
     // The subject comes from the extraction: the course the notice names, or the one its group is
     // dedicated to (checked there against the group's name). Nothing here recognises particular courses.
     [Theory]
-    [InlineData("提交所有作业", "信物", "提交信物作业")]
-    [InlineData("请交全部的作业。", "信物", "提交信物作业")]
-    [InlineData("补交作业", "数据结构", "补交数据结构作业")]
-    [InlineData("完成课程作业", "大学英语", "完成大学英语作业")]
-    [InlineData("提交作业", "线代", "提交线代作业")]
-    public void Generic_homework_names_the_course_its_group_is_dedicated_to(string title, string groupCourse, string expected)
+    [InlineData("提交所有作业", "信物")]
+    [InlineData("请交全部的作业。", "信物")]
+    [InlineData("补交作业", "数据结构")]
+    [InlineData("完成课程作业", "大学英语")]
+    [InlineData("提交作业", "线代")]
+    public void Generic_homework_title_is_preserved_alongside_course_metadata(string title, string groupCourse)
     {
         var item = Item(title, groupCourse);
-        Assert.Equal(expected, AcademicItemTitle.Display(item));
+        Assert.Equal(title, AcademicItemTitle.Display(item));
         Assert.Equal(title, item.Value.Title);
         Assert.Equal("请于今晚提交所有作业。", item.Value.Evidence);
     }
@@ -45,8 +45,7 @@ public sealed class AcademicItemTitleTests
         Assert.Equal(title, AcademicItemTitle.Display(item with { IsManual = true }));
         Assert.Equal(title, AcademicItemTitle.Display(item with { Value = item.Value with { Course = "微积分" } }));
         Assert.Equal(title, AcademicItemTitle.Display(item with { Value = item.Value with { Kind = AcademicItemKind.Event } }));
-        // The notice and the group naming the same course in a longer and a shorter form do not conflict.
-        Assert.Equal("提交线性代数A作业", AcademicItemTitle.Display(item with
+        Assert.Equal(title, AcademicItemTitle.Display(item with
         {
             Value = item.Value with { Course = "线性代数A", GroupCourse = "线性代数" }
         }));
@@ -68,35 +67,49 @@ public sealed class AcademicItemTitleTests
     }
 
     [Theory]
-    [InlineData("第五章练习题", "悦读平台", "悦读平台第五章练习题")]
-    [InlineData("完成第5章练习题", "悦读平台", "完成悦读平台第5章练习题")]
-    [InlineData("悦读平台第五章练习题", "悦读平台", "悦读平台第五章练习题")]
-    [InlineData("第五章练习题", null, "第五章练习题")]
-    [InlineData("时间：11月13日", null, "待核对的学业事项")]
-    public void A_generic_display_title_gains_the_subject_without_changing_the_saved_title(string title, string? groupCourse,
-        string expected)
+    [InlineData("第五章练习题", "悦读平台")]
+    [InlineData("完成第5章练习题", "悦读平台")]
+    [InlineData("悦读平台第五章练习题", "悦读平台")]
+    [InlineData("第五章练习题", null)]
+    [InlineData("时间：11月13日", null)]
+    [InlineData("周四停课，周五运动会！", null)]
+    public void Model_display_title_is_used_as_written(string title, string? groupCourse)
     {
         var item = Item("原归档标题", groupCourse);
         item = item with { Value = item.Value with { DisplayTitle = title } };
-        Assert.Equal(expected, AcademicItemTitle.Display(item));
+        Assert.Equal(title, AcademicItemTitle.Display(item));
         Assert.Equal(title, item.Value.DisplayTitle);
     }
 
     [Fact]
-    public void Extracted_course_subject_qualifies_a_generic_exam_title()
+    public void Extracted_course_subject_does_not_rewrite_a_generic_exam_title()
     {
         var item = Item("第五章测验", null);
         item = item with { Value = item.Value with { Course = "微积分", Kind = AcademicItemKind.Event } };
-        Assert.Equal("微积分第五章测验", AcademicItemTitle.Display(item));
+        Assert.Equal("第五章测验", AcademicItemTitle.Display(item));
     }
 
     [Theory]
-    [InlineData("完成第五章练习题。\n只做奇数题。", null, "悦读平台第五章练习题：只做奇数题。")]
+    [InlineData("日程待核对", "周四全校体育课停课")]
+    [InlineData("事项待核对", "周五提交第二版！")]
+    [InlineData("待核对的学业事项", "报名截止：11月20日下午")]
+    [InlineData("  ", "周日全天停电检修")]
+    public void Legacy_generated_placeholder_uses_the_existing_title_without_reprocessing_it(string legacyDisplay, string original)
+    {
+        var item = Item(original, null);
+        item = item with { Value = item.Value with { DisplayTitle = legacyDisplay } };
+        Assert.Equal(original, AcademicItemTitle.Display(item));
+        Assert.Equal(legacyDisplay, item.Value.DisplayTitle);
+    }
+
+    [Theory]
+    [InlineData("完成第五章练习题。\n只做奇数题。", null, "悦读平台第五章练习题")]
     [InlineData("请完成第五章练习题。", "请完成悦读平台第五章练习题。", "请完成悦读平台第五章练习题。")]
     [InlineData("完成第五章练习题。", "悦读平台第五章练习题", "悦读平台第五章练习题")]
-    public void Primary_statement_combines_the_subject_and_requirements_once(string evidence, string? details, string expected)
+    public void Primary_statement_shows_the_saved_title_and_details_without_extracting_requirements(string evidence, string? details,
+        string expected)
     {
-        var item = Item("第五章练习题", "悦读平台");
+        var item = Item("悦读平台第五章练习题", "悦读平台");
         item = item with { Value = item.Value with { Evidence = evidence, Details = details } };
         Assert.Equal(expected, AcademicItemSynopsis.Display(item));
     }
@@ -105,6 +118,7 @@ public sealed class AcademicItemTitleTests
     [InlineData("听说和读写", "群友称听说和读写的考试相当于用同一张卷。", "群友称听说和读写的考试相当于用同一张卷。")]
     [InlineData("招新考核任务书", "电控、机械、视觉和硬件组各有任务书，请按意向组别查看。", "招新考核任务书：电控、机械、视觉和硬件组各有任务书，请按意向组别查看。")]
     [InlineData("日程待核对", "实验报告成绩预计下周公布。", "实验报告成绩预计下周公布。")]
+    [InlineData("比赛调期！", "原定周五，改到下周一。", "比赛调期！ 原定周五，改到下周一。")]
     public void Legacy_items_have_one_complete_statement_without_losing_the_subject(string title, string details, string expected)
     {
         var item = Item(title, null);
@@ -112,6 +126,16 @@ public sealed class AcademicItemTitleTests
         Assert.Equal(expected, AcademicItemSynopsis.Display(item));
         Assert.Equal(title, item.Value.Title);
         Assert.Equal(details, item.Value.Details);
+    }
+
+    [Fact]
+    public void Week_details_keep_model_selected_requirements_even_if_also_cited_in_the_source()
+    {
+        const string detail = "需要自带计算器。";
+        var item = Item("期末考试", null);
+        item = item with { Value = item.Value with { Evidence = "下周一开始考试。" + detail, Details = detail } };
+        Assert.Equal(detail, AcademicItemSynopsis.WeekDetails(item, item.Value.Details));
+        Assert.Null(AcademicItemSynopsis.WeekDetails(item, item.Value.Title));
     }
 
     private static AcademicItem Item(string title, string? groupCourse, string group = "学院通知群") => new("item",
