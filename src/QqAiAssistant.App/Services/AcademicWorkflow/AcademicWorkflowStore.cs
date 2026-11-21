@@ -202,9 +202,11 @@ public sealed partial class AcademicWorkflowStore
 
     public bool Enqueue(AcademicSource source) => EnqueueBatch([source]) > 0;
 
-    public int EnqueueBatch(IReadOnlyList<AcademicSource> sources, bool respectPreviewBoundary = false)
+    public int EnqueueBatch(IReadOnlyList<AcademicSource> sources, bool respectPreviewBoundary = false,
+        DateTimeOffset? receivedAtUtc = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
+        var arrivedAt = receivedAtUtc?.ToUniversalTime();
         lock (_sync)
         {
             if (!_state.Enabled || _state.EnabledAtUtc is not { } enabledAt) return 0;
@@ -216,7 +218,10 @@ public sealed partial class AcademicWorkflowStore
                 if (_pending.TryGetValue(source.MessageId, out var pending) &&
                     (!pending.IsPreview || respectPreviewBoundary)) continue;
                 var isPreview = respectPreviewBoundary && !_state.PreviewConfirmed && source.SentAtUtc < enabledAt;
-                jobs.TryAdd(source.MessageId, new(source, isPreview, 0, enabledAt, 0));
+                jobs.TryAdd(source.MessageId, new(source, isPreview, 0, enabledAt, 0)
+                {
+                    ReceivedAtUtc = isPreview ? null : arrivedAt
+                });
             }
             if (jobs.Count == 0) return 0;
             RequirePendingCapacity(jobs.Keys.Count(id => !_pending.ContainsKey(id)));
@@ -225,15 +230,74 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    public IReadOnlyList<AcademicJob> GetDueJobs(DateTimeOffset now, int maximum, IReadOnlySet<string>? availableGroupIds = null)
+    public IReadOnlyList<AcademicJob> GetDueJobs(DateTimeOffset now, int maximum, IReadOnlySet<string>? availableGroupIds = null) =>
+        GetDueJobsWithQuietWindow(now, maximum, availableGroupIds, TimeSpan.Zero, TimeSpan.Zero, bypassQuietWindow: true, out _, out _, out _);
+
+    internal IReadOnlyList<AcademicJob> GetDueJobsWithQuietWindow(DateTimeOffset now, int maximum,
+        IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, bool bypassQuietWindow,
+        out DateTimeOffset? nextWakeUtc, out int waitingCount) =>
+        GetDueJobsWithQuietWindow(now, maximum, availableGroupIds, quietWindow,
+            TimeSpan.FromMinutes(AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes),
+            bypassQuietWindow, out nextWakeUtc, out waitingCount, out _);
+
+    internal IReadOnlyList<AcademicJob> GetDueJobsWithQuietWindow(DateTimeOffset now, int maximum,
+        IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow, bool bypassQuietWindow,
+        out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximum, 1);
+        nextWakeUtc = null;
+        waitingCount = 0;
+        waitingGroups = [];
         lock (_sync)
         {
             if (!CanSendToCurrentRecipient) return [];
-            return _pending.Values.Where(job => !IsFailed(job) && job.RetryAtUtc <= now &&
+            var eligible = _pending.Values.Where(job => !IsFailed(job) && job.RetryAtUtc <= now &&
                     (availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId)))
                 .OrderBy(job => job.IsPreview).ThenBy(job => job.Source.SentAtUtc).ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
+                .ToArray();
+            if (quietWindow <= TimeSpan.Zero || bypassQuietWindow || eligible.Length == 0)
+                return eligible.Take(maximum).Select(job => job with { AuthorizationVersion = _state.AuthorizationVersion }).ToArray();
+
+            var effectiveMaxAge = maxAgeWindow > TimeSpan.Zero
+                ? maxAgeWindow
+                : TimeSpan.FromMinutes(AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes);
+            var ready = new List<AcademicJob>(Math.Min(eligible.Length, maximum));
+            var waiting = new List<AcademicQuietWaitingGroup>();
+            // Preview jobs and retries bypass the live per-group quiet window.
+            foreach (var job in eligible.Where(item => item.IsPreview || item.Attempts > 0))
+                ready.Add(job);
+
+            foreach (var group in eligible.Where(item => !item.IsPreview && item.Attempts == 0)
+                .GroupBy(item => item.Source.GroupId, StringComparer.Ordinal))
+            {
+                var list = group.ToArray();
+                // Measure wait from local arrival time when available (matching Summarizing D-127/D-129),
+                // so reconnect backlogs arriving over seconds still bundle cleanly instead of shattering one-by-one.
+                DateTimeOffset AnchorOf(AcademicJob job)
+                {
+                    var anchor = job.ReceivedAtUtc ?? job.Source.SentAtUtc;
+                    return anchor > now.AddMinutes(1) ? now : anchor;
+                }
+                var latestAnchor = list.Max(AnchorOf);
+                var oldestAnchor = list.Min(AnchorOf);
+                var quietReadyAt = latestAnchor + quietWindow;
+                var maxAgeReadyAt = oldestAnchor + effectiveMaxAge;
+                var readyAt = quietReadyAt <= maxAgeReadyAt ? quietReadyAt : maxAgeReadyAt;
+                if (list.Length >= maximum || now >= readyAt)
+                    ready.AddRange(list);
+                else
+                {
+                    waitingCount += list.Length;
+                    waiting.Add(new AcademicQuietWaitingGroup(group.Key, list[^1].Source.GroupName, list.Length, readyAt));
+                    if (nextWakeUtc is null || readyAt < nextWakeUtc) nextWakeUtc = readyAt;
+                }
+            }
+
+            if (waiting.Count > 0)
+                waitingGroups = waiting.OrderBy(item => item.ReadyAtUtc).ThenBy(item => item.GroupName, StringComparer.CurrentCulture).ToArray();
+
+            return ready.OrderBy(job => job.IsPreview).ThenBy(job => job.Source.SentAtUtc)
+                .ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
                 .Take(maximum).Select(job => job with { AuthorizationVersion = _state.AuthorizationVersion }).ToArray();
         }
     }

@@ -250,6 +250,58 @@ public sealed class LearningSettingsViewModelTests
         Assert.Equal(fullText, Assert.Single(vm.LearnedMemories).Summary);
     }
 
+    [Fact]
+    public async Task QuietWindowAndManualRejectRulesPersistThroughViewModel()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"arior-quiet-reject-{Guid.NewGuid():N}.db");
+        var key = RandomNumberGenerator.GetBytes(32);
+        const string account = "10002";
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(path, key);
+            archive.BindAccount(account);
+            var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+            typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+            await using var workflow = new AcademicWorkflowController(session, new NoAiClient(), _ => Task.CompletedTask);
+            workflow.SetContext(account, []);
+            using (var vm = Create())
+            {
+                vm.ConfigureAcademicFeedback(workflow);
+                vm.ApplyLearningSnapshot(Assert.IsType<AcademicLearningSnapshot>(workflow.ReadLearningSnapshot()));
+                Assert.Equal(3, vm.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(10, vm.OfficialGroupMaxAgeMinutes);
+                Assert.True(vm.IsOfficialQuietWindowEnabled);
+
+                vm.OfficialGroupQuietWindowMinutes = 5;
+                await vm.PendingLearningIntervalSave;
+                Assert.Equal(5, vm.OfficialGroupQuietWindowMinutes);
+
+                vm.OfficialGroupMaxAgeMinutes = 15;
+                await vm.PendingLearningIntervalSave;
+                Assert.Equal(15, vm.OfficialGroupMaxAgeMinutes);
+
+                vm.NewManualRejectRuleText = "· 拼多多助力链接不要\n- 早安晚安打卡不要";
+                Assert.True(vm.AddManualRejectRuleCommand!.CanExecute(null));
+                await vm.AddManualRejectRuleAsync();
+                Assert.Equal(2, vm.ManualRejectRules.Count);
+                Assert.Contains(vm.ManualRejectRules, r => r.Text == "拼多多助力链接不要");
+                Assert.Contains(vm.ManualRejectRules, r => r.Text == "早安晚安打卡不要");
+            }
+
+            var saved = new AcademicWorkflowStore(archive, account).ReadLearningSnapshot();
+            using var restarted = Create();
+            restarted.ApplyLearningSnapshot(saved);
+            Assert.Equal(5, restarted.OfficialGroupQuietWindowMinutes);
+            Assert.Equal(15, restarted.OfficialGroupMaxAgeMinutes);
+            Assert.Equal(2, restarted.ManualRejectRules.Count);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(path + suffix);
+        }
+    }
+
     private static AcademicLearningSnapshot Snapshot(string account) => new(new(),
         [new("memory", "校外展览", "仅供参考的校外展览转发可放入与我无关。", "relevance_rule",
             [new("record", "仅供参考")], ["group"],

@@ -34,6 +34,8 @@ public sealed partial class MainWindowViewModel
     private string _summaryModelId = LocalAiDefaults.PreferredModelId;
     private string _summaryReasoning = LocalAiDefaults.ReasoningEffort;
     private int _officialSummaryDelayMinutes;
+    private int _officialGroupQuietWindowMinutes = AcademicLearningSettings.DefaultOfficialGroupQuietWindowMinutes;
+    private int _officialGroupMaxAgeMinutes = AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes;
     private int _communitySummaryIntervalMinutes = 180;
     private int _learningIntervalMinutes;
     private string _newManualRejectRuleText = string.Empty;
@@ -87,6 +89,11 @@ public sealed partial class MainWindowViewModel
     public IReadOnlyList<AiReasoningOption> SummaryReasoningOptions => ReasoningEffortPolicy.GetOptions(false, _summaryModelId);
     public IReadOnlyList<LearningIntervalOption> OfficialSummaryIntervals { get; private set; } =
         [new(0, "新消息立即整理"), new(5, "5 分钟"), new(15, "15 分钟"), new(30, "30 分钟"), new(60, "1 小时")];
+    public IReadOnlyList<LearningIntervalOption> OfficialQuietWindowIntervals { get; private set; } =
+        [new(0, "关闭（不等待）"), new(1, "1 分钟"), new(2, "2 分钟"), new(3, "3 分钟"), new(5, "5 分钟"), new(10, "10 分钟"), new(15, "15 分钟")];
+    public IReadOnlyList<LearningIntervalOption> OfficialQuietMaxAgeIntervals { get; private set; } =
+        [new(5, "5 分钟"), new(10, "10 分钟"), new(15, "15 分钟"), new(20, "20 分钟"), new(30, "30 分钟")];
+    public bool IsOfficialQuietWindowEnabled => _officialGroupQuietWindowMinutes > 0;
     public IReadOnlyList<LearningIntervalOption> CommunitySummaryIntervals { get; private set; } =
         [new(30, "30 分钟"), new(60, "1 小时"), new(180, "3 小时"), new(360, "6 小时"), new(720, "12 小时"), new(1440, "每天")];
     public IReadOnlyList<LearningIntervalOption> LearningIntervals { get; private set; } =
@@ -193,6 +200,22 @@ public sealed partial class MainWindowViewModel
         get => _officialSummaryDelayMinutes;
         set => ChangeLearningInterval(ref _officialSummaryDelayMinutes, value, OfficialSummaryIntervals,
             AcademicLearningInterval.OfficialSummary, nameof(OfficialSummaryDelayMinutes));
+    }
+    public int OfficialGroupQuietWindowMinutes
+    {
+        get => _officialGroupQuietWindowMinutes;
+        set
+        {
+            ChangeLearningInterval(ref _officialGroupQuietWindowMinutes, value, OfficialQuietWindowIntervals,
+                AcademicLearningInterval.OfficialQuietWindow, nameof(OfficialGroupQuietWindowMinutes));
+            OnPropertyChanged(nameof(IsOfficialQuietWindowEnabled));
+        }
+    }
+    public int OfficialGroupMaxAgeMinutes
+    {
+        get => _officialGroupMaxAgeMinutes;
+        set => ChangeLearningInterval(ref _officialGroupMaxAgeMinutes, value, OfficialQuietMaxAgeIntervals,
+            AcademicLearningInterval.OfficialQuietMaxAge, nameof(OfficialGroupMaxAgeMinutes));
     }
     public int CommunitySummaryIntervalMinutes
     {
@@ -347,6 +370,8 @@ public sealed partial class MainWindowViewModel
         SummaryModelId = SummaryModelId,
         SummaryReasoningEffort = SummaryReasoning,
         OfficialSummaryDelayMinutes = OfficialSummaryDelayMinutes,
+        OfficialGroupQuietWindowMinutes = OfficialGroupQuietWindowMinutes,
+        OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes,
         CommunitySummaryIntervalMinutes = CommunitySummaryIntervalMinutes,
         LearningIntervalMinutes = LearningIntervalMinutes,
         AutoApplyLearnedRules = AutoApplyLearnedRules
@@ -419,6 +444,10 @@ public sealed partial class MainWindowViewModel
             // Adopt externally saved intervals only where this view has no pending edit.
             var intervalsChanged = UpdateInterval(ref _officialSummaryDelayMinutes, previous.OfficialSummaryDelayMinutes,
                 snapshot.Settings.OfficialSummaryDelayMinutes);
+            intervalsChanged |= UpdateInterval(ref _officialGroupQuietWindowMinutes, previous.OfficialGroupQuietWindowMinutes,
+                snapshot.Settings.OfficialGroupQuietWindowMinutes);
+            intervalsChanged |= UpdateInterval(ref _officialGroupMaxAgeMinutes, previous.OfficialGroupMaxAgeMinutes,
+                snapshot.Settings.OfficialGroupMaxAgeMinutes);
             intervalsChanged |= UpdateInterval(ref _communitySummaryIntervalMinutes, previous.CommunitySummaryIntervalMinutes,
                 snapshot.Settings.CommunitySummaryIntervalMinutes);
             intervalsChanged |= UpdateInterval(ref _learningIntervalMinutes, previous.LearningIntervalMinutes,
@@ -563,13 +592,15 @@ public sealed partial class MainWindowViewModel
         _summaryModelId = settings.SummaryModelId;
         _summaryReasoning = settings.SummaryReasoningEffort;
         _officialSummaryDelayMinutes = settings.OfficialSummaryDelayMinutes;
+        _officialGroupQuietWindowMinutes = settings.OfficialGroupQuietWindowMinutes;
+        _officialGroupMaxAgeMinutes = settings.OfficialGroupMaxAgeMinutes;
         _communitySummaryIntervalMinutes = settings.CommunitySummaryIntervalMinutes;
         _learningIntervalMinutes = settings.LearningIntervalMinutes;
         RestoreLearningIntervals();
         SetLearningModels(_learningModels.Select(model => model.Id));
         foreach (var name in new[] { nameof(LearningEnabled), nameof(LearnFromSummaries), nameof(LearnFromFeedback),
                      nameof(UseLearnedMemory), nameof(AutoApplyLearnedRules), nameof(LearningReasoningOptions), nameof(LearningReasoning),
-                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning) }) OnPropertyChanged(name);
+                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning), nameof(IsOfficialQuietWindowEnabled) }) OnPropertyChanged(name);
     }
 
     private void RestoreLearningIntervals()
@@ -579,10 +610,15 @@ public sealed partial class MainWindowViewModel
         try
         {
             OfficialSummaryIntervals = IncludeSavedInterval(OfficialSummaryIntervals, _officialSummaryDelayMinutes);
+            OfficialQuietWindowIntervals = IncludeSavedInterval(OfficialQuietWindowIntervals, _officialGroupQuietWindowMinutes);
+            OfficialQuietMaxAgeIntervals = IncludeSavedInterval(OfficialQuietMaxAgeIntervals, _officialGroupMaxAgeMinutes);
             CommunitySummaryIntervals = IncludeSavedInterval(CommunitySummaryIntervals, _communitySummaryIntervalMinutes);
             LearningIntervals = IncludeSavedInterval(LearningIntervals, _learningIntervalMinutes);
-            foreach (var name in new[] { nameof(OfficialSummaryIntervals), nameof(CommunitySummaryIntervals), nameof(LearningIntervals),
-                         nameof(OfficialSummaryDelayMinutes), nameof(CommunitySummaryIntervalMinutes), nameof(LearningIntervalMinutes) })
+            foreach (var name in new[] { nameof(OfficialSummaryIntervals), nameof(OfficialQuietWindowIntervals),
+                         nameof(OfficialQuietMaxAgeIntervals), nameof(CommunitySummaryIntervals), nameof(LearningIntervals),
+                         nameof(OfficialSummaryDelayMinutes), nameof(OfficialGroupQuietWindowMinutes),
+                         nameof(OfficialGroupMaxAgeMinutes), nameof(IsOfficialQuietWindowEnabled),
+                         nameof(CommunitySummaryIntervalMinutes), nameof(LearningIntervalMinutes) })
                 OnPropertyChanged(name);
         }
         finally { _restoringLearningIntervals = false; }

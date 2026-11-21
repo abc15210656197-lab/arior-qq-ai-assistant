@@ -96,7 +96,8 @@ public sealed class SettingsNavigationLayoutTests
         Assert.Equal("Collapsed", (string?)staging.Attribute("Visibility"));
         var shared = Assert.Single(staging.Elements(Presentation + "StackPanel"));
         Assert.Contains(shared.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "通知整理");
-        Assert.Contains(shared.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
+        Assert.DoesNotContain(shared.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
+        Assert.Contains(tab.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
         // Explanations are tooltips, not standing captions.
         Assert.Contains(shared.Descendants(Presentation + "TextBlock"), title => ((string?)title.Attribute("ToolTip"))?.StartsWith("所有规则组共用", StringComparison.Ordinal) == true);
         Assert.DoesNotContain(shared.Descendants(Presentation + "TextBlock"), text => (string?)text.Attribute("Text") == "所有规则组共用");

@@ -83,6 +83,43 @@ public sealed class AcademicSummarizingFeaturesTests
     }
 
     [Fact]
+    public void PerGroupQuietWindowDebouncesActiveGroupWithoutBlockingQuietGroups()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        Assert.Equal(AcademicLearningSettings.DefaultOfficialGroupQuietWindowMinutes,
+            store.ReadLearningSnapshot().Settings.OfficialGroupQuietWindowMinutes);
+
+        store.Enable(["group-a", "group-b"], BaseTime.AddHours(-1));
+        store.EnqueueBatch([
+            new AcademicSource("a1", "group-a", "群A", BaseTime),
+            new AcademicSource("a2", "group-a", "群A", BaseTime.AddMinutes(2)),
+            new AcademicSource("b1", "group-b", "群B", BaseTime)
+        ]);
+
+        // At t+4min: group-b has been quiet 4 min (>= 3 min) so it is ready;
+        // group-a's latest message was at t+2min (only 2 min quiet), so it waits until t+5min.
+        var at4 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(4), 12, null,
+            TimeSpan.FromMinutes(3), bypassQuietWindow: false, out var nextWake, out var waitingCount);
+        Assert.Equal(["b1"], at4.Select(j => j.Source.MessageId).ToArray());
+        Assert.Equal(2, waitingCount);
+        Assert.Equal(BaseTime.AddMinutes(5), nextWake);
+
+        // At t+5min: group-a becomes quiet for 3 minutes and both messages release together.
+        var at5 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(5), 12, null,
+            TimeSpan.FromMinutes(3), bypassQuietWindow: false, out nextWake, out waitingCount);
+        Assert.Equal(["a1", "b1", "a2"], at5.Select(j => j.Source.MessageId).ToArray());
+        Assert.Equal(0, waitingCount);
+        Assert.Null(nextWake);
+
+        // Manual refresh bypasses the quiet window immediately.
+        var forced = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(2.5), 12, null,
+            TimeSpan.FromMinutes(3), bypassQuietWindow: true, out nextWake, out waitingCount);
+        Assert.Equal(3, forced.Count);
+        Assert.Equal(0, waitingCount);
+    }
+
+    [Fact]
     public async Task NoticeDeadlineRedlineAndManualRejectClarificationSuppressionHold()
     {
         // 1. Notice with deadline violates Summarizing structural fence: date_role forced unspecified, 24:00 stripped, flagged for review.

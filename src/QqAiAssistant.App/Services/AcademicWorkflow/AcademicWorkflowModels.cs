@@ -405,7 +405,11 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
 // IsAdopted records an explicit acceptance made through the legacy review workflow.
 
 public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Attempts, DateTimeOffset RetryAtUtc,
-    long AuthorizationVersion);
+    long AuthorizationVersion)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ReceivedAtUtc { get; init; }
+}
 
 public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? EnabledAtUtc, IReadOnlyList<string> GroupIds,
     IReadOnlyList<AcademicItem> Items, int Pending, int PreviewPending, bool PreviewConfirmed, bool PreviewSeeded,

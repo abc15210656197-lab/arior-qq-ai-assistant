@@ -168,6 +168,8 @@ public sealed partial class AcademicWorkflowStore
             var state = _state.Learning ?? new();
             if (batch.AccountKey != _accountId || !CanSendToCurrentRecipient || !state.Settings.Enabled || state.Version != batch.Version ||
                 (state.Settings with { OfficialSummaryDelayMinutes = batch.Settings.OfficialSummaryDelayMinutes,
+                    OfficialGroupQuietWindowMinutes = batch.Settings.OfficialGroupQuietWindowMinutes,
+                    OfficialGroupMaxAgeMinutes = batch.Settings.OfficialGroupMaxAgeMinutes,
                     CommunitySummaryIntervalMinutes = batch.Settings.CommunitySummaryIntervalMinutes,
                     LearningIntervalMinutes = batch.Settings.LearningIntervalMinutes }) != batch.Settings ||
                 batch.AuthorizationVersion != _state.AuthorizationVersion ||
@@ -838,6 +840,8 @@ public sealed partial class AcademicWorkflowStore
         AiRequestPolicy.IsModelId(settings.ModelId) && ValidLearningEffort(settings.ReasoningEffort) &&
         AiRequestPolicy.IsModelId(settings.SummaryModelId) && ValidLearningEffort(settings.SummaryReasoningEffort) &&
         settings.OfficialSummaryDelayMinutes is >= 0 and <= 1440 &&
+        settings.OfficialGroupQuietWindowMinutes is >= 0 and <= AcademicLearningSettings.MaximumOfficialGroupQuietWindowMinutes &&
+        settings.OfficialGroupMaxAgeMinutes is >= AcademicLearningSettings.MinimumOfficialGroupMaxAgeMinutes and <= AcademicLearningSettings.MaximumOfficialGroupMaxAgeMinutes &&
         settings.CommunitySummaryIntervalMinutes is >= 15 and <= 1440 && settings.LearningIntervalMinutes is >= 0 and <= 1440;
     private static bool ValidLearningEffort(string? effort) => effort is "none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra";
     private static bool LearningText(string? value, int limit) => !string.IsNullOrWhiteSpace(value) && value.Length <= limit && !value.Contains('\0');

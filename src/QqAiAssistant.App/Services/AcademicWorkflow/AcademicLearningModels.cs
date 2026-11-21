@@ -2,7 +2,7 @@ using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
-internal enum AcademicLearningInterval { OfficialSummary, CommunitySummary, ReviewLearning }
+internal enum AcademicLearningInterval { OfficialSummary, CommunitySummary, ReviewLearning, OfficialQuietWindow, OfficialQuietMaxAge }
 
 internal sealed record AcademicManualRejectRule(string Id, string Text, DateTimeOffset CreatedAtUtc);
 
@@ -10,7 +10,15 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     bool LearnFromFeedback = true, bool UseLearnedMemory = true, string ModelId = "gpt-6-astra",
     string ReasoningEffort = "high")
 {
+    internal const int DefaultOfficialGroupQuietWindowMinutes = 3;
+    internal const int MaximumOfficialGroupQuietWindowMinutes = 60;
+    internal const int DefaultOfficialGroupMaxAgeMinutes = 10;
+    internal const int MinimumOfficialGroupMaxAgeMinutes = 1;
+    internal const int MaximumOfficialGroupMaxAgeMinutes = 60;
+
     public int OfficialSummaryDelayMinutes { get; init; }
+    public int OfficialGroupQuietWindowMinutes { get; init; } = DefaultOfficialGroupQuietWindowMinutes;
+    public int OfficialGroupMaxAgeMinutes { get; init; } = DefaultOfficialGroupMaxAgeMinutes;
     public int CommunitySummaryIntervalMinutes { get; init; } = 180;
     public int LearningIntervalMinutes { get; init; }
     public string SummaryModelId { get; init; } = LocalAiDefaults.PreferredModelId;
@@ -20,6 +28,8 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     internal AcademicLearningSettings WithInterval(AcademicLearningInterval interval, int minutes) => interval switch
     {
         AcademicLearningInterval.OfficialSummary => this with { OfficialSummaryDelayMinutes = minutes },
+        AcademicLearningInterval.OfficialQuietWindow => this with { OfficialGroupQuietWindowMinutes = minutes },
+        AcademicLearningInterval.OfficialQuietMaxAge => this with { OfficialGroupMaxAgeMinutes = minutes },
         AcademicLearningInterval.CommunitySummary => this with { CommunitySummaryIntervalMinutes = minutes },
         AcademicLearningInterval.ReviewLearning => this with { LearningIntervalMinutes = minutes },
         _ => throw new ArgumentOutOfRangeException(nameof(interval))
@@ -77,3 +87,10 @@ internal sealed record AcademicLearningSnapshot(AcademicLearningSettings Setting
     public IReadOnlyList<AcademicManualRejectRule> ManualRejectRules { get; init; } = [];
     public bool HasPendingStandaloneReplay { get; init; }
 }
+
+/// <summary>A group whose new official messages wait for the quiet window, and when its batch becomes ready.</summary>
+public sealed record AcademicQuietWaitingGroup(
+    string GroupId,
+    string GroupName,
+    int MessageCount,
+    DateTimeOffset ReadyAtUtc);
