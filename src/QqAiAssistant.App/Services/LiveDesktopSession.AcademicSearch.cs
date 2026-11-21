@@ -19,7 +19,7 @@ public sealed partial class LiveDesktopSession
     internal AcademicContextSearchResult SearchAcademicContext(string account, CanonicalMessage anchor,
         IReadOnlyList<AcademicDrawerGroup> allowedGroups, IReadOnlySet<string> communityGroupIds,
         IReadOnlyList<string> queryTerms, DateTimeOffset authorizedStart, DateTimeOffset authorizedEnd,
-        bool includeRelatedGroups, CancellationToken token)
+        bool includeRelatedGroups, CancellationToken token, IReadOnlySet<string>? excludedMessageIds = null)
     {
         ArgumentNullException.ThrowIfNull(anchor);
         ArgumentNullException.ThrowIfNull(allowedGroups);
@@ -62,6 +62,7 @@ public sealed partial class LiveDesktopSession
         var phaseBudget = AcademicSearchMaximumQueries / phases.Length;
         var hits = new List<AcademicContextSearchHit>();
         var seen = new HashSet<string>(StringComparer.Ordinal) { anchor.MessageId };
+        if (excludedMessageIds is not null) seen.UnionWith(excludedMessageIds);
         var characters = 0;
 
         foreach (var phase in phases)
@@ -83,7 +84,7 @@ public sealed partial class LiveDesktopSession
                     token.ThrowIfCancellationRequested();
                     if (!AccountMatches()) return new([], truncated);
                     phaseQueries++;
-                    var found = _archive.SearchCandidates(scope, term, AcademicSearchRowsPerQuery);
+                    var found = _archive.SearchCandidates(scope, term, AcademicSearchRowsPerQuery, seen);
                     token.ThrowIfCancellationRequested();
                     if (!AccountMatches()) return new([], truncated);
                     if (found.Count == AcademicSearchRowsPerQuery) truncated = true;

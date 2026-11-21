@@ -312,14 +312,19 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
     }
 
     public IReadOnlyList<CanonicalMessage> SearchCandidates(QueryScope scope, string query, int maximumResults)
+        => SearchCandidates(scope, query, maximumResults, null);
+
+    public IReadOnlyList<CanonicalMessage> SearchCandidates(QueryScope scope, string query, int maximumResults,
+        IReadOnlySet<string>? excludedMessageIds)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         if (query.Trim().Length > 200) throw new ArgumentException("Search query is too long.", nameof(query));
         if (maximumResults is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(maximumResults));
-        return ReadScoped(scope, query.Trim().ToUpperInvariant(), maximumResults);
+        return ReadScoped(scope, query.Trim().ToUpperInvariant(), maximumResults, excludedMessageIds);
     }
 
-    private IReadOnlyList<CanonicalMessage> ReadScoped(QueryScope scope, string? query, int? limit)
+    private IReadOnlyList<CanonicalMessage> ReadScoped(QueryScope scope, string? query, int? limit,
+        IReadOnlySet<string>? excludedMessageIds = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         lock (_sync)
@@ -332,6 +337,11 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
             parameters.Add(scope.StartUtcInclusive.UtcTicks);
             parameters.Add(scope.EndUtcExclusive.UtcTicks);
             if (query is not null) { sql += " AND instr(search_text,?)>0"; parameters.Add(query); }
+            if (excludedMessageIds is { Count: > 0 })
+            {
+                sql += $" AND id NOT IN ({string.Join(',', excludedMessageIds.Select(_ => '?'))})";
+                parameters.AddRange(excludedMessageIds);
+            }
             sql += " ORDER BY sent_ticks,id";
             if (limit.HasValue) { sql += " LIMIT ?"; parameters.Add(limit.Value); }
             return DecodeRows(_connection.Query(sql, parameters.ToArray()));

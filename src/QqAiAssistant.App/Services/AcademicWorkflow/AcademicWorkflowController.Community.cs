@@ -140,7 +140,7 @@ internal sealed partial class AcademicWorkflowController
                             {
                                 if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
                                 all.AddRange(sources);
-                            }), token, modelChoosesLookup: true).ConfigureAwait(false);
+                            }), token, includeRelatedGroups: false).ConfigureAwait(false);
                     for (var index = 0; index < preparedBatch.Count; index++)
                     {
                         var notice = preparedBatch[index];

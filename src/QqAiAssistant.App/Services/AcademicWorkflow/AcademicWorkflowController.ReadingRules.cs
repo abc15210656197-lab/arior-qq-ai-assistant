@@ -17,6 +17,15 @@ internal sealed partial class AcademicWorkflowController
             groups.Any(group => AcademicReadingRule.For(rules, group.GroupId, group.CategoryId).ReviewsAnswers);
     }
 
+    /// <summary>What summarizing may read for a notice of this source, from its rule group (its mode's defaults if none).</summary>
+    internal AcademicReadingOptions ReadingOptionsFor(AcademicSource source)
+    {
+        lock (_gate)
+            return _readingRulesByGroup.GetValueOrDefault(source.GroupId) is { Mode: not AcademicReadingMode.Excluded } rule
+                ? rule.Options
+                : AcademicReadingOptions.For(source.IsCommunity ? AcademicReadingMode.Community : AcademicReadingMode.Official);
+    }
+
     public Task SaveReadingRulesAsync(IReadOnlyList<AcademicReadingRule> rules, string? expectedContext = null)
     {
         var normalized = AcademicWorkflowStore.NormalizeReadingRules(rules);

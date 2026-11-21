@@ -5,7 +5,12 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 [Flags]
 internal enum AcademicInformationGap { None = 0, Subject = 1, Date = 2, Time = 4, Location = 8, Reference = 16 }
 
-internal sealed record AcademicContextExpansionRequest(AcademicInformationGap MissingFields, IReadOnlyList<string> QueryTerms)
+/// <summary>
+/// One lookup round for one notice: what is missing, the terms to search, where to look, which round this is and how
+/// many more context messages the notice may take.
+/// </summary>
+internal sealed record AcademicContextExpansionRequest(AcademicInformationGap MissingFields, IReadOnlyList<string> QueryTerms,
+    AcademicLookupDirection Direction = AcademicLookupDirection.Search, int Round = 1, int RemainingMessages = int.MaxValue, int? WindowMinutes = null)
 {
     internal bool ShouldExpand => MissingFields != AcademicInformationGap.None;
 }

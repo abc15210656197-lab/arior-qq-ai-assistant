@@ -79,10 +79,7 @@ public sealed partial class AcademicNoticeExtractor
                 if (row.Items is null || row.Items.Length > MaximumItemsPerMessage) throw Rejected(DiagnosticFailure.ExtractionItemCount);
                 if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
                     throw Rejected(DiagnosticFailure.ExtractionDisposition);
-                if (row.LookupTerms is { Length: > 0 } terms)
-                    result.LookupTerms[notice.Source.MessageId] = terms
-                        .Where(term => IsText(term, AcademicContextExpansionPolicy.MaximumQueryTermLength) && term.Length >= 2)
-                        .Select(term => term.Trim()).Distinct(StringComparer.Ordinal).Take(AcademicContextExpansionPolicy.MaximumQueryTerms).ToArray();
+                ReadLookup(result, row, notice);
 
                 var bindings = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
                 var candidates = new List<AcademicCandidate>(row.Items.Length);
@@ -186,16 +183,13 @@ public sealed partial class AcademicNoticeExtractor
             remainingCharacters -= AppendLinkedMaterialEvidence(notice, noticeId, context, evidence, materials,
                 ref remainingMaterials, groups[notice.Source.GroupId]);
             foreach (var original in nearby.Where(item => item.Source.MessageId != notice.Source.MessageId &&
-                !string.IsNullOrWhiteSpace(item.Text)).DistinctBy(item => item.Source.MessageId).Take(MaximumContextNotices))
+                !string.IsNullOrWhiteSpace(item.Text)).DistinctBy(item => item.Source.MessageId).Take(notice.LookupStatus is null ? MaximumContextNotices : AcademicReadingOptions.UnlimitedContextCap))
             {
                 if (original.Text.Length > remainingCharacters) continue;
                 var item = original with { Source = original.Source with { IsCommunity = true } };
                 var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
                 context.Add(alias, item);
-                var role = item.IsBackgroundOnlyContext ? "同群背景（仅供理解）" : item.IsExplicitReplyContext ? "引用回复" :
-                    item.IsHistoricalReferenceContext ? "历史安排（须核对本次沿用关系）" :
-                    item.IsExpandedContext ? "补查的同群历史（须核对事项和本次日期）" : "附近消息";
-                evidence.Add(BuildEvidence(alias, item, role) with
+                evidence.Add(BuildEvidence(alias, item, ContextRole(item)) with
                 {
                     AcademicCommunityGroup = groups[notice.Source.GroupId], AcademicContextFor = noticeId,
                     AcademicBackgroundOnly = item.IsBackgroundOnlyContext,
@@ -204,6 +198,7 @@ public sealed partial class AcademicNoticeExtractor
                 remainingCharacters -= item.Text.Length;
             }
             AppendRelatedContext(notice, noticeId, context, evidence, ref remainingCharacters, groups);
+            ReportLookupCoverage(notice, noticeId, context, evidence);
             if (context.Count > 0) contextByAnchor.Add(noticeId, context);
         }
 
@@ -244,6 +239,7 @@ public sealed partial class AcademicNoticeExtractor
                 .DistinctBy(item => (item.Title, item.Kind, item.Date, item.Time, item.Audience, item.Details, item.Registration?.ActivityTitle)));
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
+            ReadLookup(result, row, notice);
             result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }

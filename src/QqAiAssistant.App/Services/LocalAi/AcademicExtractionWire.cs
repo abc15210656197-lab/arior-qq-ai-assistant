@@ -220,6 +220,11 @@ internal static class AcademicExtractionWire
                 source_label = evidence.SourceLabel
             })
         }, options);
+        // Lookup outcomes are local metadata. Keep them outside source text, and keep the first pass unchanged.
+        var statuses = request.Evidence.Where(row => row.AcademicLookupStatus is not null && EvidenceKind(row) == "notice")
+            .ToDictionary(row => row.MessageId, row => row.AcademicLookupStatus!, StringComparer.Ordinal);
+        if (statuses.Count != 0)
+            body = string.Concat("{\"lookup_status\":", JsonSerializer.Serialize(statuses, options), ",", body.AsSpan(1));
         return WorkspaceMemoryPrompt.AddDynamic(WorkspaceMemoryPrompt.AddToUserObject(body,
             request.WorkspaceMemory, options, request.WorkspaceFeedback), request.DynamicContextMemory, options);
     }

@@ -172,6 +172,45 @@ internal static class AcademicNoticeContextSelector
         };
     }
 
+    /// <summary>The named course or event topics of a text, as the selector matches them.</summary>
+    internal static IReadOnlySet<string> Topics(string text) => NamedTopics(text);
+
+    private const string ExcerptGap = "\n……\n";
+    private const int ExcerptOpening = 400;
+    private const int MinimumExcerpt = 120;
+    private static readonly Regex Sentence = Pattern(@"[^。！？!?；;\r\n]+[。！？!?；;]?");
+    private static readonly Regex ScheduleSentence = Pattern(
+        @"[0-9０-９]{1,2}\s*月\s*[0-9０-９]{1,2}|[0-9０-９]{1,2}[/.\-][0-9０-９]{1,2}|[0-9０-９]{1,2}\s*[日号]|(?:周|星期)[一二三四五六日天]|" +
+        @"今天|今晚|明天|明晚|后天|[0-9０-９]{1,2}\s*(?:[:：][0-9０-９]{2}|点|时)|上午|下午|晚上|中午|截止|截至|最迟|之前|" +
+        @"地点|教室|会议室|报告厅|礼堂|楼|室|线上|腾讯会议|会议号|改为|改到|取消|延期|推迟");
+
+    /// <summary>
+    /// The text when it fits; otherwise its opening and then, in order, each whole sentence that states a date, time,
+    /// place, change or one of <paramref name="topics"/>, joined by an omission mark. Every kept part is verbatim, so a
+    /// quote from it is still a quote from the message. Null when not even a short excerpt fits.
+    /// </summary>
+    internal static string? Excerpt(string text, int maximum, IReadOnlySet<string>? topics = null)
+    {
+        if (text.Length <= maximum) return text;
+        if (maximum < MinimumExcerpt) return null;
+        var opening = Math.Min(ExcerptOpening, maximum / 3);
+        if (char.IsHighSurrogate(text[opening - 1])) opening--;
+        var builder = new System.Text.StringBuilder(text, 0, opening, maximum);
+        foreach (Match match in Sentence.Matches(text, opening))
+        {
+            var sentence = match.Value.Trim();
+            if (sentence.Length == 0 || !ScheduleSentence.IsMatch(sentence) &&
+                topics?.Any(topic => sentence.Contains(topic, StringComparison.OrdinalIgnoreCase)) != true) continue;
+            if (builder.Length + ExcerptGap.Length + sentence.Length > maximum)
+            {
+                if (maximum - builder.Length < ExcerptGap.Length + 24) break;
+                continue;
+            }
+            builder.Append(ExcerptGap).Append(sentence);
+        }
+        return builder.ToString();
+    }
+
     internal static string PlainText(CanonicalMessage? message)
     {
         if (message is null) return "";

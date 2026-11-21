@@ -53,7 +53,7 @@ public sealed class AcademicChronologicalExtractionTests
             {
                 Assert.Equal("线代考试成绩", Assert.Single(request.QueryTerms));
                 return Task.FromResult<AcademicNotice?>(notice with { Context = [previous] });
-            }, default, modelChoosesLookup: true);
+            }, default);
         Assert.Equal("线代考试成绩公布", Assert.Single(result[anchor.Source.MessageId]).DisplayTitle);
         Assert.Equal(2, calls);
     }

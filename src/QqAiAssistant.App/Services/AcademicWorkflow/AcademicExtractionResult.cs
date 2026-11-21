@@ -7,11 +7,12 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
 
     internal List<AcademicClarificationProposal> Clarifications { get; } = [];
     internal List<AcademicClarificationResolution> ClarificationResolutions { get; } = [];
-    internal Dictionary<string, string[]> LookupTerms { get; } = new(StringComparer.Ordinal);
+    /// <summary>The model's per-notice lookup request (the lookup object, or the older lookup_terms as a search).</summary>
+    internal Dictionary<string, AcademicLookupRequest> Lookups { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> BackgroundQuotes { get; } = new(StringComparer.Ordinal);
 
-    internal static string[] RequestedLookup(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
-        result is AcademicExtractionResult extraction ? extraction.LookupTerms.GetValueOrDefault(id) ?? [] : [];
+    internal static AcademicLookupRequest? RequestedLookup(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
+        result is AcademicExtractionResult extraction ? extraction.Lookups.GetValueOrDefault(id) : null;
 
     internal static string? BackgroundEvidence(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction && result.GetValueOrDefault(id) is { Count: 0 }
@@ -25,7 +26,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.ClarificationResolutions : [];
 
-    /// <summary>A re-read replaces both the candidates and questions for each returned message.</summary>
+    /// <summary>A re-read replaces the candidates, questions and lookup request for each returned message.</summary>
     internal static AcademicExtractionResult Merge(
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> first,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> second)
@@ -48,6 +49,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
                 merged[messageId] = candidates;
                 if (BackgroundEvidence(source, messageId) is { } quote) merged.BackgroundQuotes[messageId] = quote;
                 else merged.BackgroundQuotes.Remove(messageId);
+                if (RequestedLookup(source, messageId) is { } lookup) merged.Lookups[messageId] = lookup;
+                else merged.Lookups.Remove(messageId);
             }
         }
     }

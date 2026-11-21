@@ -45,6 +45,7 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     IReadOnlyList<AcademicItem>? ExistingItems = null, bool IsHistoricalReferenceContext = false,
     IReadOnlyList<AcademicNotice>? RelatedContext = null, bool IsExpandedContext = false)
 {
+    internal string? LookupStatus { get; init; }
     internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
     internal bool IsReplyAncestorContext { get; init; }
     internal IReadOnlyList<string> LinkedUrls { get; init; } = [];
@@ -53,7 +54,13 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal string? LinkedMaterialAnchorId { get; init; }
     internal bool LinkedMaterialUnread { get; init; }
     internal IReadOnlyList<AcademicSavedItemComparison> SavedItemsForComparison { get; init; } = [];
+    /// <summary>A long context message shortened to its opening and its schedule sentences.</summary>
+    internal bool IsExcerpt { get; init; }
+    /// <summary>How a lookup round found this context message; none for the initial window.</summary>
+    internal AcademicLookupRole LookupRole { get; init; }
 }
+
+internal enum AcademicLookupRole { None, Earlier, Later, Search }
 
 internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKind Kind, string? Course, string? Audience,
     AcademicDateRole? DateRole, DateOnly? Date, TimeOnly? Time, TimeOnly? EndTime, string? Location, string? TimeWording,

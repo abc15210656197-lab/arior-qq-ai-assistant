@@ -11,25 +11,26 @@ public sealed class AcademicContextExpansionTests
     private const string Original = "请参加星空观测活动。";
     private const string Earlier = "星空观测活动于11月14日19:00在东区举行。";
     private const string Initial = """[{"source":"m1","items":[{"title":"星空观测活动","kind":"event","evidence":"请参加星空观测活动。","change":"create"}]}]""";
+    private const string RequestSchedule = """[{"source":"m1","items":[{"title":"星空观测活动","kind":"event","evidence":"请参加星空观测活动。","change":"create"}],"lookup":{"complete":false,"missing":["date","time","location"],"direction":"search","terms":["星空观测活动"]}}]""";
     private const string Supplement = """[{"source":"m1","items":[{"title":"星空观测活动","kind":"event","evidence":"请参加星空观测活动。","change":"create","date":"2026-11-14","date_quote":"11月14日","time":"19:00","time_quote":"19:00","location":"东区","schedule_source":"m2","schedule_evidence":"星空观测活动于11月14日19:00在东区举行。"}]}]""";
 
     [Fact]
-    public async Task MissingFieldsWithoutAnExplicitHistoryPhraseTriggerOneSearchAndOneSupplement()
+    public async Task TheModelCanRequestAnArchiveSearchWithoutAHistoryReferenceInTheNotice()
     {
-        var client = new Client([Initial, Supplement]);
+        var client = new Client([RequestSchedule, Supplement]);
         var extractor = new AcademicNoticeExtractor(client);
         var notices = new List<AcademicNotice> { Notice() };
-        var searches = 0;
+        var searches = new List<AcademicContextExpansionRequest>();
         var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
             (notice, request, _) =>
             {
-                searches++;
-                Assert.True(request.ShouldExpand);
-                Assert.Contains(request.QueryTerms, term => term.Contains("星空", StringComparison.Ordinal));
+                searches.Add(request);
                 return Task.FromResult<AcademicNotice?>(notice with { Context = [History()] });
             }, default);
         var item = Assert.Single(results["anchor"]);
-        Assert.Equal(1, searches);
+        var request = Assert.Single(searches);
+        Assert.Equal(AcademicLookupDirection.Search, request.Direction);
+        Assert.Equal("星空观测活动", Assert.Single(request.QueryTerms));
         Assert.Equal(2, client.Requests.Count);
         Assert.Equal(new DateOnly(2026, 11, 14), item.Date);
         Assert.Equal(new TimeOnly(19, 0), item.Time);
@@ -42,14 +43,20 @@ public sealed class AcademicContextExpansionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task NoNewMaterialDoesNotCallTheModelAgain(bool duplicate)
+    public async Task MissingFieldsAloneDoNotTriggerAnUnrequestedSearch(bool hasInitialContext)
     {
         var client = new Client([Initial]);
         var extractor = new AcademicNoticeExtractor(client);
-        var original = duplicate ? Notice() with { Context = [History()] } : Notice();
+        var original = hasInitialContext ? Notice() with { Context = [History()] } : Notice();
         var notices = new List<AcademicNotice> { original };
+        var searches = 0;
         var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
-            (notice, _, _) => Task.FromResult<AcademicNotice?>(duplicate ? notice : null), default);
+            (notice, _, _) =>
+            {
+                searches++;
+                return Task.FromResult<AcademicNotice?>(notice);
+            }, default);
+        Assert.Equal(0, searches);
         Assert.Single(client.Requests);
         Assert.Single(results["anchor"]);
     }
@@ -59,37 +66,44 @@ public sealed class AcademicContextExpansionTests
     [InlineData(false)]
     public async Task SearchOrSupplementFailureKeepsTheFirstValidatedResult(bool failSearch)
     {
-        var client = new Client([Initial]);
+        var client = new Client([RequestSchedule]);
         var extractor = new AcademicNoticeExtractor(client);
         var notices = new List<AcademicNotice> { Notice() };
         var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
             (notice, _, _) => failSearch ? throw new IOException("synthetic retrieval failure") :
                 Task.FromResult<AcademicNotice?>(notice with { Context = [History()] }), default);
         Assert.Equal(failSearch ? 1 : 2, client.Requests.Count);
-        Assert.Equal("星空观测活动", Assert.Single(results["anchor"]).Title);
-        Assert.Null(Assert.Single(results["anchor"]).Date);
+        var retained = Assert.Single(results["anchor"]);
+        Assert.Equal("星空观测活动", retained.Title);
+        Assert.Null(retained.Date);
+        if (failSearch)
+        {
+            Assert.True(retained.NeedsReview);
+            Assert.False(string.IsNullOrWhiteSpace(retained.ReviewReason));
+        }
     }
 
     [Fact]
-    public async Task ConflictingSupplementCannotOverwriteAnAlreadyKnownDate()
+    public async Task ConflictingSupplementKeepsTheNewModelProposalForUserReview()
     {
-        var known = new AcademicCandidate("星空观测活动", AcademicItemKind.Event, Original, Date: new(2026, 11, 14))
-            .RequireReview("具体时间需要核对。");
+        var known = new AcademicCandidate("星空观测活动", AcademicItemKind.Event, Original, Date: new(2026, 11, 14));
         var notices = new List<AcademicNotice> { Notice() };
         var calls = 0;
+        var updated = known with { Date = new(2026, 11, 15), Time = new(19, 0) };
         var results = await AcademicContextExpansion.RunAsync(notices, _ =>
         {
             calls++;
-            IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> response =
-                new Dictionary<string, IReadOnlyList<AcademicCandidate>> { ["anchor"] = [calls == 1 ? known : known with
-                    { Date = new(2026, 11, 15), Time = new(19, 0) }] };
-            return Task.FromResult(response);
+            var response = new AcademicExtractionResult { ["anchor"] = [calls == 1 ? known : updated] };
+            if (calls == 1)
+                response.Lookups["anchor"] = new(false, AcademicInformationGap.Time, AcademicLookupDirection.Earlier, []);
+            return Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>(response);
         }, (notice, _, _) => Task.FromResult<AcademicNotice?>(notice with { Context = [History()] }), default);
         var item = Assert.Single(results["anchor"]);
         Assert.Equal(2, calls);
-        Assert.Equal(known.Date, item.Date);
+        Assert.Equal(updated.Date, item.Date);
+        Assert.Equal(updated.Time, item.Time);
         Assert.True(item.NeedsReview);
-        Assert.Contains("冲突", item.ReviewReason);
+        Assert.Contains("2026-11-14", item.ReviewReason, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -195,14 +209,17 @@ public sealed class AcademicContextExpansionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MemberQuestionSearchesArchiveBeforeAskingAndDropsResolvedQuestion(bool found)
+    public async Task MemberQuestionOnlySearchesWhenTheModelRequestsIt(bool requestsLookup)
     {
         var notice = Notice();
         var first = new AcademicExtractionResult { [notice.Source.MessageId] = [] };
         first.Clarifications.Add(new("member_role", "sender_1", "李同学", "李同学在群里是什么身份？",
             "需要判断这条通知的适用范围。", notice.Source, Original));
+        if (requestsLookup)
+            first.Lookups[notice.Source.MessageId] = new(false, AcademicInformationGap.Subject,
+                AcademicLookupDirection.Search, ["李同学"]);
         var calls = 0;
-        var searches = 0;
+        var searches = new List<AcademicContextExpansionRequest>();
         var result = await AcademicContextExpansion.RunAsync([notice], _ =>
         {
             calls++;
@@ -211,14 +228,14 @@ public sealed class AcademicContextExpansionTests
             return Task.FromResult(response);
         }, (current, request, _) =>
         {
-            searches++;
-            Assert.Contains("李同学", request.QueryTerms);
-            return Task.FromResult<AcademicNotice?>(found ? current with { Context = [History()] } : null);
+            searches.Add(request);
+            return Task.FromResult<AcademicNotice?>(current with { Context = [History()] });
         }, default);
-        Assert.Equal(1, searches);
-        Assert.Equal(found ? 2 : 1, calls);
+        if (requestsLookup) Assert.Equal("李同学", Assert.Single(Assert.Single(searches).QueryTerms));
+        else Assert.Empty(searches);
+        Assert.Equal(requestsLookup ? 2 : 1, calls);
         Assert.Empty(result[notice.Source.MessageId]);
-        Assert.Equal(found ? 0 : 1, AcademicExtractionResult.Questions(result).Count);
+        Assert.Equal(requestsLookup ? 0 : 1, AcademicExtractionResult.Questions(result).Count);
     }
 
     private static AcademicNotice Notice(bool community = false) =>

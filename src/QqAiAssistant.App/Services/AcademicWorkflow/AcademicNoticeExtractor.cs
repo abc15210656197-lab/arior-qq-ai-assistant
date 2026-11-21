@@ -203,15 +203,12 @@ public sealed partial class AcademicNoticeExtractor
             remainingCharacters -= AppendLinkedMaterialEvidence(notice, noticeId, context, evidence,
                 materials, ref remainingMaterials);
             foreach (var item in nearby.Where(item => item.Source.MessageId != notice.Source.MessageId &&
-                !string.IsNullOrWhiteSpace(item.Text)).DistinctBy(item => item.Source.MessageId).Take(MaximumContextNotices))
+                !string.IsNullOrWhiteSpace(item.Text)).DistinctBy(item => item.Source.MessageId).Take(notice.LookupStatus is null ? MaximumContextNotices : AcademicReadingOptions.UnlimitedContextCap))
             {
                 if (item.Text.Length > remainingCharacters) continue;
                 var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
                 context.Add(alias, item);
-                var role = item.IsBackgroundOnlyContext ? "同群背景（仅供理解）" :
-                    item.IsExplicitReplyContext ? "引用回复" :
-                    item.IsHistoricalReferenceContext ? "历史安排（须核对本次沿用关系）" :
-                    item.IsExpandedContext ? "补查的同群历史（须核对事项和本次日期）" : "附近消息";
+                var role = ContextRole(item);
                 if (notice.Source.PublisherKey is { Length: > 0 } publisher &&
                     publisher == item.Source.PublisherKey) role += " · 同一发布者";
                 evidence.Add(BuildEvidence(alias, item, role)
@@ -220,6 +217,7 @@ public sealed partial class AcademicNoticeExtractor
                 remainingCharacters -= item.Text.Length;
             }
             AppendRelatedContext(notice, noticeId, context, evidence, ref remainingCharacters);
+            ReportLookupCoverage(notice, noticeId, context, evidence);
             if (context.Count == 0) continue;
             contextByAnchor.Add(noticeId, context);
             var targets = AddExistingTargets(noticeId, notice, context, existingItems);
@@ -268,10 +266,67 @@ public sealed partial class AcademicNoticeExtractor
                     item.Audience, item.Details, item.Registration?.ActivityTitle)));
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
+            ReadLookup(result, row, notice);
             result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
         return result;
+    }
+
+    /// <summary>A lookup is an optional retrieval hint; an invalid hint cannot discard the extracted notice.</summary>
+    private static void ReadLookup(AcademicExtractionResult result, Reply row, AcademicNotice notice)
+    {
+        var id = notice.Source.MessageId;
+        if (row.Lookup is { ValueKind: not JsonValueKind.Null } value)
+        {
+            try
+            {
+                var lookup = value.Deserialize<LookupReply>(JsonOptions);
+                if (lookup is not null && AcademicLookupReply.Read(lookup.Complete, lookup.Missing, lookup.Direction, lookup.Terms,
+                    () => Rejected(DiagnosticFailure.ExtractionFieldValue), lookup.WindowMinutes) is { } request)
+                    result.Lookups[id] = request;
+            }
+            catch (Exception error) when (error is JsonException or InvalidDataException)
+            {
+                result.Lookups[id] = new(false, AcademicInformationGap.Reference, null, []);
+            }
+            return;
+        }
+        if (row.LookupTerms is not { Length: > 0 } terms) return;
+        var legacy = terms.Where(term => IsText(term, AcademicContextExpansionPolicy.MaximumQueryTermLength) && term.Trim().Length >= 2)
+            .Select(term => term.Trim()).Distinct(StringComparer.Ordinal).Take(AcademicContextExpansionPolicy.MaximumQueryTerms).ToArray();
+        if (legacy.Length > 0)
+            result.Lookups[id] = new(false, AcademicInformationGap.Reference, AcademicLookupDirection.Search, legacy);
+    }
+
+    private static void ReportLookupCoverage(AcademicNotice notice, string alias, Dictionary<string, AcademicNotice> context,
+        List<AiEvidence> evidence)
+    {
+        if (notice.LookupStatus is null) return;
+        var included = context.Values.Select(row => (row.Source.GroupId, row.Source.MessageId)).ToHashSet();
+        var excluded = (notice.Context ?? []).Concat(notice.RelatedContext ?? [])
+            .Where(row => row.Source.MessageId != notice.Source.MessageId && !string.IsNullOrWhiteSpace(row.Text))
+            .Select(row => (row.Source.GroupId, row.Source.MessageId)).Distinct().Count(key => !included.Contains(key));
+        if (excluded == 0) return;
+        var at = evidence.FindIndex(row => row.MessageId == alias);
+        evidence[at] = evidence[at] with { AcademicLookupStatus = notice.LookupStatus +
+            $"其中 {excluded} 条上下文未随本次请求发送。请仅引用实际收到的原文。" };
+    }
+
+    private static string ContextRole(AcademicNotice item)
+    {
+        var role = item.IsBackgroundOnlyContext ? "同群背景（仅供理解）" :
+            item.IsExplicitReplyContext ? "引用回复" :
+            item.LookupRole == AcademicLookupRole.Later ? "后续消息（发在本通知之后，须核对是否针对同一事项）" :
+            item.IsHistoricalReferenceContext ? "历史安排（须核对本次沿用关系）" :
+            item.IsExpandedContext ? "补查的同群历史（须核对事项和本次日期）" : "附近消息";
+        role += item.LookupRole switch
+        {
+            AcademicLookupRole.Earlier => " · 往前补查",
+            AcademicLookupRole.Search => " · 检索命中",
+            _ => ""
+        };
+        return item.IsExcerpt ? role + " · 原文过长，已节选" : role;
     }
 
     private static Dictionary<string, ExistingTarget> AddExistingTargets(string noticeId, AcademicNotice notice,
@@ -309,6 +364,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
             AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
+            AcademicLookupStatus = notice.LookupStatus,
             AcademicBackgroundGroupId = AcademicExtractionWire.BackgroundGroupId(notice.Source.GroupId),
             AcademicMessageOrigin = new(notice.Source.MessageId, role, sentAtLabel)
         };
@@ -1631,7 +1687,18 @@ public sealed partial class AcademicNoticeExtractor
         public string? ExcludeEvidence { get; init; }
         public required ReplyItem[] Items { get; init; }
         public string[]? LookupTerms { get; init; }
+        public JsonElement? Lookup { get; init; }
         public JsonElement? Questions { get; init; }
+    }
+
+    /// <summary>{"complete":false,"missing":["date"],"direction":"earlier","terms":["…"]}; every member is optional.</summary>
+    private sealed class LookupReply
+    {
+        public bool? Complete { get; init; }
+        public string?[]? Missing { get; init; }
+        public int? WindowMinutes { get; init; }
+        public string? Direction { get; init; }
+        public string?[]? Terms { get; init; }
     }
 
     private static bool ValidDisposition(Reply row) => row.Disposition switch

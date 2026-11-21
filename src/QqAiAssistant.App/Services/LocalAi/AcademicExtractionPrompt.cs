@@ -93,7 +93,15 @@ internal static class AcademicExtractionPrompt
 
         """;
 
-    private const string Workflow = WorkflowUnderstanding + AcademicQuestionPolicy.Principles + AcademicQuestionPolicy.AnswerOptions + WorkflowQuestions;
+    private const string WorkflowLookup = """
+        9. 信息是否拿全
+        读完一条消息及其材料后，判断是否已能确定事项主体、日期、时刻、地点，以及“和之前一样”“见上文”这类指代的对象。由你决定是否补查。希望查看更多材料时，在该消息的 lookup 中说明缺什么（missing 可选 date、time、location、subject、reference），并选择方向：earlier 往前读，later 往后读，可用正整数 window_minutes 指定自原通知起向该方向查多少分钟；search 用你选择的 terms 检索获准读取的历史。检索词可用简称或同义说法，命中后以实际原文为据。
+        程序会按规则组的授权范围取回原文。lookup_status 描述上轮实际查到的情况；没有命中时，你可以换词、换方向、放宽时间范围，也可以结束。使用新增原文前核对它对应的事项和场次。信息已够或须由本人决定时，写 {"complete":true} 或省略 lookup。来源仍有不同说法时保留原话，列明需要本人核实的差异。
+
+        """;
+
+    private const string Workflow = WorkflowUnderstanding + AcademicQuestionPolicy.Principles + AcademicQuestionPolicy.AnswerOptions +
+        WorkflowQuestions + WorkflowLookup;
 
     private const string OfficialMode = """
         本轮来源模式：通知与学业
@@ -120,7 +128,7 @@ internal static class AcademicExtractionPrompt
         自己结合前后聊天找问句、补充、转述、更正和取消。reply_to 标的是 QQ 已核实的引用回复，优先看。没有 reply_to 时根据整段谈话判断，只有语义明确对应时才关联，同一天或挨得近本身不证明关联。一条相关问句可以提供主语，按 display_title_sources 引用当前通知和对应原话。当前通知的原话留在 evidence。能核对时可以引用同群更早消息提供具体时间；如果时间出自较晚的待处理消息，优先用较晚消息作 source。互相冲突时保留疑点，不编造时刻。
         例如原问句是“线代考试什么时候出分？”，短答是“没有，下周出”，display_title 写“线代考试成绩公布”并引用两句，summary 可写“预计下周公布，具体日期未说明”，date 和 time 留空。
         确认是同一场次、同一受众且安排一致时，才合并反复提醒，优先选有最新完整安排的待处理通知。补充和改期应保留新增信息及其适用对象；普通群转述的变更不替换已保存的官方群事项。
-        通读本批后，如果有具体事项线索、很可能影响用户，且仍缺能辨认主题或决定行动的依据，在该 notice 的结果行加 lookup_terms，最多四个短检索词，各不超过 32 字，例如 ["英语口语角","固定时间"]。只检索确能补足疑点的主题；不为个人闲聊或明确无关分支补查。证据不足以建项时用 disposition=background、items=[]；已经能建项时按第 7 节判断 needs_review。无需补查可省略 lookup_terms。
+        通读本批后，如果有具体事项线索、很可能影响用户，且仍缺能辨认主题或决定行动的依据，按第 9 节在该 notice 的结果行加 lookup。只为确能补足疑点的主题补查；不为个人闲聊或明确无关分支补查。证据不足以建项时用 disposition=background、items=[]；已经能建项时按第 7 节判断 needs_review。无需补查可省略 lookup。
         所有 change=create，target_item=null。group_course 只取自顶层 group_name。
         """ + OutputContract;
 
@@ -132,6 +140,7 @@ internal static class AcademicExtractionPrompt
         items 可附 learned_relevance:{"rule_id":"本轮 kind=relevance_rule 的 id","quote":"当前项 evidence 内连续逐字原话","reason":"当前通知符合规则的具体原因"}。reason 最多160字，quote 最多1200字；未明确命中时省略。
         items 可附 registration:{"activity_title":"报名活动原名","sessions":[{"title":"本场完整题名","title_quote":"该场题名的连续原文","notice_topic":"QQ 通知与本场资料共有的名称或期次","date":"yyyy-MM-dd","date_quote":"原始日期","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"该场举办时间及地点的连续逐字原文"}]}。activity_title 最多80字，须逐字出现在 QQ 通知或该事项所引的可读资料中。sessions 仅用于报名主项，逐项包含举办日已核实的各场。title_quote 引自本场的 QQ 原文或本场 schedule_source 的资料，保留题名的原始换行；原文确无单独题名时可沿用活动名。notice_topic 选 QQ 原文和该场资料逐字共有的具体系列名、场次名或活动名；一条通知覆盖多场时尤其不要用整串活动名强行匹配单篇推文，也不能只写“活动”或“讲座”。schedule_source=null 引当前 QQ 通知，否则写绑定资料编号。每场各自的 date_quote 必填，其他值和对应引文一一对应，未写则留空，location 须逐字在 schedule_evidence 中。报名截止照常写在主项的时间字段。
         每行另有可选 questions:[{"topic":"member_role/my_relation/participation/preference之一","subject":"当前sender、self或具体主题","question":"问题","reason":"判断所需的个人信息","evidence":"当前source的连续逐字原文","options":["备选答案一","备选答案二"]}]，最多3问；questions 不放在 items 内，options 可省略。
+        每行另有可选 lookup:{"complete":false,"missing":["date","location"],"direction":"search","terms":["活动简称"]}，与 questions 同级，不放在 items 内。complete 为布尔值；missing 最多5项，只用 date/time/location/subject/reference；direction 只用 earlier/later/search；window_minutes 可省略；terms 最多4个，每个2至32字。信息已够时为 {"complete":true} 或省略。
         questions 也可包含解决既有问题的行，仅有 resolve_question_id/reason/evidence 三个字符串字段，reason最多160字、evidence最多1200字；每条消息最多64条解决行，不占3个新问题的名额。只有本轮提供的 pending 问题ID可用，其他编号不能替代。
         {"source":"m1","disposition":"actionable","decision_reason":"明确提出本次练习要求。","items":[{"title":"第五章练习题","display_title":"悦读平台第五章练习题","display_title_sources":[{"source":"m1","quote":"请完成悦读平台第五章练习题。"}],"kind":"task","summary":"按通知要求完成练习；保留明确适用条件。","evidence":"请完成悦读平台第五章练习题。","change":"create","target_item":null,"needs_review":false,"review_reason":null,"course":null,"group_course":null,"audience":null,"relevance":"uncertain","audience_quote":null,"memory_quote":null,"relevance_reason":null,"location":null,"details":null,"date_role":"unspecified","date_options":null,"date":null,"date_quote":null,"time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"schedule_source":null,"schedule_evidence":null}]}
         报名类一行的示意。合成原文：“合成讲座报名截止11月20日16:00。上午场11月22日9:00，下午场11月22日14:00。”发信年份为2026年。主项只写报名截止，两个可任选的场次各写一场：

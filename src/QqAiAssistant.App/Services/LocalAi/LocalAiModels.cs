@@ -20,6 +20,7 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AiLocalAttachmentSource? LocalAttachment { get; init; }
     internal string? AcademicContextFor { get; init; }
+    internal string? AcademicLookupStatus { get; init; }
     internal bool AcademicBackgroundOnly { get; init; }
     internal bool AcademicTranscriptOnly { get; init; }
     /// <summary>A proven reply edge links this context to AcademicContextFor; not inferred from proximity.</summary>

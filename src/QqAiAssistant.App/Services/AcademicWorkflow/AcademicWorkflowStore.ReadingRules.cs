@@ -22,7 +22,7 @@ public sealed partial class AcademicWorkflowStore
             throw new ArgumentException("读取规则组数据无效。", nameof(rules));
         var normalized = rules.Select(rule => CopyReadingRule(rule) with
         {
-            Name = rule.Name.Trim(), Instructions = rule.Instructions?.Trim() ?? ""
+            Name = rule.Name.Trim(), Instructions = rule.Instructions?.Trim() ?? "", Reading = NormalizeReadingOptions(rule)
         }).ToArray();
         if (!ValidReadingRules(normalized)) throw new ArgumentException("请检查规则名称、说明长度及会话归属。", nameof(rules));
         return normalized;
@@ -153,10 +153,20 @@ public sealed partial class AcademicWorkflowStore
             rule.Name.Length <= 48 && !rule.Name.Any(char.IsControl) && Enum.IsDefined(rule.Mode) &&
             rule.Instructions is { Length: <= 1000 } && !rule.Instructions.Any(ch => char.IsControl(ch) && ch is not ('\r' or '\n' or '\t')) &&
             rule.CategoryIds is { Length: <= MaximumAuthorizedGroups } && rule.CategoryIds.All(ValidIdentifier) &&
-            rule.GroupIds is { Length: <= MaximumAuthorizedGroups } && rule.GroupIds.All(ValidCommunityGroupId)) &&
+            rule.GroupIds is { Length: <= MaximumAuthorizedGroups } && rule.GroupIds.All(ValidCommunityGroupId) &&
+            (rule.Reading is null || rule.Reading.IsValid && rule.Mode != AcademicReadingMode.Excluded)) &&
         rules[^1].IsFallback && !rules.Take(rules.Length - 1).Any(rule => rule.IsFallback) &&
         Unique(rules.Select(rule => rule.Id)) && Unique(rules.SelectMany(rule => rule.CategoryIds)) &&
         Unique(rules.SelectMany(rule => rule.GroupIds));
+
+    // A rule that does not read keeps no options, and options equal to its mode's defaults are not stored, so they
+    // keep following the mode. Everything else is kept within range with each lookup limit at least the first window.
+    private static AcademicReadingOptions? NormalizeReadingOptions(AcademicReadingRule rule)
+    {
+        if (rule.Mode == AcademicReadingMode.Excluded || rule.Reading is null) return null;
+        var options = rule.Reading.Normalized();
+        return options == AcademicReadingOptions.For(rule.Mode) ? null : options;
+    }
 
     private static bool Unique(IEnumerable<string> ids) => ids.All(new HashSet<string>(StringComparer.Ordinal).Add);
 

@@ -148,12 +148,61 @@ public sealed class AcademicContextSearchTests
             Allowed, Community, [Keyword], Sent.AddDays(-60), Sent.AddDays(1), true, cancelled.Token));
     }
 
+    [Fact]
+    public void KeywordLookupFindsPreviouslyUnseenHitsBeyondItsFirstDatabasePage()
+    {
+        using var fixture = new Fixture();
+        var anchor = Message("anchor", "当前事项", Sent);
+        var matches = Enumerable.Range(1, 40)
+            .Select(i => Message($"match-{i}", Keyword, Sent.AddMinutes(-i))).ToArray();
+        var hidden = Message("hidden", Keyword, Sent.AddMinutes(-35), group: "10004");
+        fixture.Add([anchor, ..matches, hidden]);
+        // The archive applies its row limit in ascending send-time order.
+        var known = matches.Skip(8).Select(message => message.MessageId).ToHashSet(StringComparer.Ordinal);
+
+        var result = fixture.Session.SearchAcademicContext("10001", anchor, Allowed, Community, [Keyword],
+            Sent.AddDays(-2), Sent.AddDays(1), true, default, excludedMessageIds: known);
+
+        Assert.Equal(matches.Take(8).Select(message => message.MessageId), result.Hits.Select(hit => hit.Source.MessageId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DirectionalLookupPassesDenseReadHistoryAndResumesWithinATimestamp(bool later)
+    {
+        using var fixture = new Fixture();
+        var anchor = Message("anchor", "已经安排好了", Sent);
+        var at = later ? Sent.AddSeconds(1) : Sent.AddSeconds(-1);
+        var messages = Enumerable.Range(0, 156)
+            .Select(i => Message($"row-{i}", $"其他同学的第{i}条消息", at, sender: "10009"))
+            .OrderBy(message => message.MessageId, StringComparer.Ordinal).ToArray();
+        if (!later) Array.Reverse(messages);
+        var outside = Message("outside", "范围以外", later ? Sent.AddHours(2) : Sent.AddHours(-2));
+        var foreign = Message("other-group", "同一时刻的其他群消息", at, group: "10004");
+        fixture.Add([anchor, ..messages, outside, foreign]);
+        var known = messages.Take(145).Select(message => message.MessageId).ToHashSet(StringComparer.Ordinal);
+        var first = fixture.Session.ReadAcademicLookupWindow("10001", anchor, Sent.AddHours(-1), Sent.AddHours(1),
+            later, 5, default, excludedMessageIds: known);
+        Assert.Equal(messages.Skip(145).Take(5).Select(message => message.MessageId), first.Select(message => message.MessageId));
+
+        var next = fixture.Session.ReadAcademicLookupWindow("10001", anchor, Sent.AddHours(-1), Sent.AddHours(1),
+            later, 8, default, resumeAfter: first[^1]);
+        Assert.Equal(messages.Skip(150).Select(message => message.MessageId), next.Select(message => message.MessageId));
+        Assert.Empty(fixture.Session.ReadAcademicLookupWindow("10002", anchor, Sent.AddHours(-1), Sent.AddHours(1),
+            later, 5, default));
+        Assert.Empty(fixture.Session.ReadAcademicLookupWindow("10001", anchor, Sent.AddHours(-1), Sent.AddHours(1),
+            later, 5, default, resumeAfter: foreign));
+        Assert.Empty(fixture.Session.ReadAcademicLookupWindow("10001", anchor, Sent.AddHours(-1), Sent.AddHours(1),
+            later, 5, default, resumeAfter: outside));
+    }
+
     private static CanonicalMessage Message(string id, string text, DateTimeOffset at, string group = "10002",
-        string account = "10001", ConversationKind kind = ConversationKind.Group)
+        string account = "10001", ConversationKind kind = ConversationKind.Group, string sender = "10008")
     {
         var conversation = new ConversationRef(account, kind, group);
         return new(MessageIdentity.CreateStableNative(conversation.ScopeKey, "synthetic-search:" + id), conversation.ScopeKey,
-            "存档时的群名", "10008", "合成发言人", at, at, at, [new(0, MessageElementKind.Text, text)], conversation);
+            "存档时的群名", sender, "合成发言人", at, at, at, [new(0, MessageElementKind.Text, text)], conversation);
     }
 
     private static SourceMessageEnvelope Envelope(CanonicalMessage message)
