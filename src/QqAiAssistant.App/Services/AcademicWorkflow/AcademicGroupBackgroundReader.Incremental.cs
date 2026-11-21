@@ -239,9 +239,9 @@ public sealed partial class AcademicGroupBackgroundReader
             var newCitations = item.Citations!.Select(citation =>
             {
                 var source = sources[ValidateCitation(citation, sources.Length, number) - 1];
-                if (!source.Text.Contains(citation!.Quote!, StringComparison.Ordinal))
+                var quote = AcademicQuoteGrounding.Find(source.Text, citation!.Quote!, MaximumSummaryLength) ??
                     throw ValidationError("background_invalid_citation", "引用必须来自对应新增消息", number);
-                return new AcademicGroupBackgroundCitation(source.Source.MessageId, citation.Quote!, source.Source.SentAtUtc);
+                return new AcademicGroupBackgroundCitation(source.Source.MessageId, quote, source.Source.SentAtUtc);
             }).ToArray();
             var summary = MemoryDisplayText.Clean(item.Summary!).Trim();
             if (string.IsNullOrWhiteSpace(summary))

@@ -312,10 +312,10 @@ public sealed partial class AcademicGroupBackgroundReader
             foreach (var citation in item.Citations!)
             {
                 var index = ValidateCitation(citation, originals.Length, itemNumber);
-                if (!originals[index - 1].Citation.Quote.Contains(citation.Quote!, StringComparison.Ordinal))
-                    throw ValidationError("background_invalid_citation", "引用与对应记录原文不符", itemNumber);
                 var source = originals[index - 1].Citation;
-                citations.Add(source with { Quote = citation.Quote! });
+                var quote = AcademicQuoteGrounding.Find(source.Quote, citation.Quote!, MaximumSummaryLength) ??
+                    throw ValidationError("background_invalid_citation", "引用与对应记录原文不符", itemNumber);
+                citations.Add(source with { Quote = quote });
                 sourceIds.Add(source.MessageId);
             }
             // Topic remains part of the validated model contract, not a repetitive label
@@ -494,11 +494,11 @@ public sealed partial class AcademicGroupBackgroundReader
             foreach (var citation in item.Citations!)
             {
                 var index = ValidateCitation(citation, readable.Length, itemNumber);
-                if (!readable[index - 1].Text.Contains(citation.Quote!, StringComparison.Ordinal))
+                var source = readable[index - 1];
+                var quote = AcademicQuoteGrounding.Find(source.Text, citation.Quote!, MaximumSummaryLength) ??
                     throw ValidationError("background_invalid_citation", "引用与对应记录原文不符", itemNumber);
-                var source = readable[index - 1].Source;
-                citations.Add(new(source.MessageId, citation.Quote!, source.SentAtUtc));
-                sourceIds.Add(source.MessageId);
+                citations.Add(new(source.Source.MessageId, quote, source.Source.SentAtUtc));
+                sourceIds.Add(source.Source.MessageId);
             }
             summary.Add($"{item.Topic}（{(item.Kind == "tentative" ? "待核实" : "原文线索")}）：{item.Summary} " +
                 string.Join(" ", sourceIds.Distinct().Select(id => $"[message_id:{id}]")));

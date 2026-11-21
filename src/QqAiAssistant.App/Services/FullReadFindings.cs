@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services;
@@ -141,15 +142,15 @@ public static partial class FullReadFindings
             }
             else
             {
-                quote = ReadFindingText(sourceFields["quote"], multiline: true,
+                var proposedQuote = ReadFindingText(sourceFields["quote"], multiline: true,
                     FindingsFailure.EmptyQuote, findingIndex, sourceIndex);
-                if (!fragments.TryGetValue(messageId, out var parts) ||
-                    !parts.Any(part => part.Contains(quote, StringComparison.Ordinal)))
+                quote = fragments.TryGetValue(messageId, out var parts) ? FindOriginalQuote(parts, proposedQuote) : null;
+                if (quote is null)
                 {
-                    if (repairTargets is null || !fragments.ContainsKey(messageId))
+                    if (repairTargets is null || parts is null)
                         throw InvalidFindings(FindingsFailure.QuoteMismatch, findingIndex, sourceIndex);
                     repairTargets.Add(new(FormattableString.Invariant($"r{findingIndex}s{sourceIndex}"),
-                        findingIndex, sourceIndex, messageId, text, quote));
+                        findingIndex, sourceIndex, messageId, text, proposedQuote));
                     // Collect untrusted repair context only. An invalid quote is never returned
                     // as a validated source, and this mode never constructs accepted findings.
                     continue;
@@ -159,6 +160,22 @@ public static partial class FullReadFindings
             if (!sources.Contains(source)) sources.Add(source);
         }
         return sources;
+    }
+
+    private static string? FindOriginalQuote(string[] fragments, string quote)
+    {
+        if (fragments.Any(part => part.Contains(quote, StringComparison.Ordinal))) return quote;
+        string? original = null;
+        foreach (var fragment in fragments)
+        {
+            if (AcademicQuoteGrounding.Find(fragment, quote, LocalAiClient.MaximumEvidenceCharacters) is not { } match)
+                continue;
+            // A formatting-only match may recover a continuous span from one supplied fragment,
+            // but cannot bridge fragments or choose between distinct original renderings.
+            if (original is not null && original != match) return null;
+            original = match;
+        }
+        return original;
     }
 
     /// <summary>Malformed arrangements fail separately; callers may fall back to local grouping.</summary>
