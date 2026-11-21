@@ -294,8 +294,13 @@ public sealed partial class AcademicNoticeExtractor
             result.Lookups[id] = new(false, AcademicInformationGap.Reference, AcademicLookupDirection.Search, legacy);
     }
 
-    private static string AnchorRole(AcademicNotice notice, string role) => notice.IsImageText
-        ? role + "（这条消息只有图片，以下是本机识别的图片文字，可能有错字或缺漏）" : role;
+    private static string AnchorRole(AcademicNotice notice, string role)
+    {
+        if (!notice.IsImageText) return role;
+        return role + (notice.VisualImages.Count == 0
+            ? "（这条消息只有图片，以下仅为本机识别文字，可能有错字或缺漏）"
+            : "（这条消息只有图片，以下为识别文字或读取状态。若本轮另附对应原图，可据原图核对）");
+    }
 
     private static string ContextRole(AcademicNotice item)
     {
@@ -366,8 +371,28 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
-        if (!notice.Text.Contains(item.Evidence, StringComparison.Ordinal))
+        var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200);
+        if (!IsText(quote, 1200, multiline: true))
             return ReadProposalForUnmatchedSourceQuote(item, notice) ?? throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
+
+        string? linkedQuote = null;
+        if (item.ScheduleSource is { } scheduleAlias && context?.GetValueOrDefault(scheduleAlias) is { } scheduleNotice &&
+            scheduleNotice.Source.GroupId == notice.Source.GroupId && !scheduleNotice.IsBackgroundOnlyContext &&
+            !scheduleNotice.LinkedMaterialUnread && IsText(item.ScheduleEvidence, 1200, multiline: true))
+        {
+            linkedQuote = AcademicQuoteGrounding.Find(scheduleNotice.Text, item.ScheduleEvidence, 1200);
+            if (!IsText(linkedQuote, 1200, multiline: true)) linkedQuote = null;
+        }
+
+        var timingEvidence = linkedQuote ?? quote;
+        item = item with
+        {
+            Evidence = quote,
+            ScheduleEvidence = linkedQuote ?? item.ScheduleEvidence,
+            DateQuote = RestoreTimingQuote(item.DateQuote, timingEvidence, 24),
+            TimeQuote = RestoreTimingQuote(item.TimeQuote, timingEvidence, 18),
+            EndTimeQuote = RestoreTimingQuote(item.EndTimeQuote, timingEvidence, 18)
+        };
         var kind = item.Kind switch
         {
             "task" => AcademicItemKind.Task,
@@ -387,10 +412,9 @@ public sealed partial class AcademicNoticeExtractor
         if (item.TargetItem is not null &&
             (target is null || change == AcademicChange.Create || target.Item.Value.Kind != kind || target.Item.Value.Title != item.Title))
             throw Rejected(DiagnosticFailure.ExtractionTargetItem);
-        var quote = item.Evidence;
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         var source = FindQuoteContext(quote, notice.Text, 0);
-        var titleInNotice = quote.Contains(item.Title, StringComparison.Ordinal);
+        var titleInNotice = AcademicQuoteGrounding.Find(quote, item.Title, 96) is not null;
         var titleCitations = ReadDisplayTitleCitations(item, sourceAlias, notice, context);
         var modelDisplayTitle = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : null;
         var occurrenceSubject = modelDisplayTitle ?? item.Title;
@@ -625,6 +649,9 @@ public sealed partial class AcademicNoticeExtractor
         IsText(title, 80) && !MetadataTitle.IsMatch(title) && !DateToken.IsMatch(title) && !DateClue.IsMatch(title) &&
         !TimeToken.IsMatch(title) && !ContainsCitation(title) && title.IndexOfAny(ClauseBreaks) < 0;
 
+    private static string? RestoreTimingQuote(string? quote, string original, int maximumLength) =>
+        IsText(quote, maximumLength) ? AcademicQuoteGrounding.Find(original, quote, maximumLength) ?? quote : quote;
+
     private static HashSet<(string Source, string Quote)>? ReadDisplayTitleCitations(ReplyItem item, string sourceAlias, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context)
     {
@@ -632,10 +659,11 @@ public sealed partial class AcademicNoticeExtractor
         var sources = new HashSet<(string Source, string Quote)>();
         foreach (var citation in item.DisplayTitleSources)
         {
-            if (citation is null || citation.Source is null || !IsText(citation.Quote, 240, multiline: true) ||
-                !sources.Add((citation.Source, citation.Quote))) return null;
+            if (citation is null || citation.Source is null || !IsText(citation.Quote, 240, multiline: true)) return null;
             var original = citation.Source == sourceAlias ? notice : context?.GetValueOrDefault(citation.Source);
-            if (original is null || !original.Text.Contains(citation.Quote, StringComparison.Ordinal)) return null;
+            if (original is null || original.Source.GroupId != notice.Source.GroupId) return null;
+            var quote = AcademicQuoteGrounding.Find(original.Text, citation.Quote, 240);
+            if (!IsText(quote, 240, multiline: true) || !sources.Add((citation.Source, quote))) return null;
         }
         return sources.Any(source => source.Source == sourceAlias) ? sources : null;
     }
@@ -711,8 +739,8 @@ public sealed partial class AcademicNoticeExtractor
     {
         var preciseTokens = DateToken.Matches(summary).Concat(TimeToken.Matches(summary)).Select(match => match.Value);
         var broadTokens = BroadSchedulePeriod.Matches(DateToken.Replace(summary, "")).Select(match => match.Value);
-        return preciseTokens.Any(token => !original.Contains(token, StringComparison.Ordinal) &&
-                   context?.Contains(token, StringComparison.Ordinal) != true) ||
+        return preciseTokens.Any(token => AcademicQuoteGrounding.Find(original, token, 64) is null &&
+                   (context is null || AcademicQuoteGrounding.Find(context, token, 64) is null)) ||
             broadTokens.Any(token => !original.Contains(token, StringComparison.Ordinal) &&
                 context?.Contains(token, StringComparison.Ordinal) != true &&
                 approximatePeriod?.Contains(token, StringComparison.Ordinal) != true);
@@ -1641,7 +1669,7 @@ public sealed partial class AcademicNoticeExtractor
             result.BackgroundQuotes[notice.Source.MessageId] = row.ExcludeEvidence;
     }
 
-    private sealed class ReplyItem
+    private sealed record ReplyItem
     {
         private string? _date;
         private string? _time;
