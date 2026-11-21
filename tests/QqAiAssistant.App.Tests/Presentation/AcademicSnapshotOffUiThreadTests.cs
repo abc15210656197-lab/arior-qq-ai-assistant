@@ -1,0 +1,336 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Tests.Presentation;
+
+/// <summary>
+/// IAcademicDrawerSource.GetSnapshot runs inside the workflow controller's lock. Called on the UI thread it froze the
+/// window for seconds while a background reader held that lock. These checks stand a gate in for the lock.
+/// </summary>
+public sealed class AcademicSnapshotOffUiThreadTests
+{
+    [Fact]
+    public void Schedule_peek_reads_off_the_ui_thread_and_applies_only_the_latest_current_rows() => InSta(() =>
+    {
+        var uiThread = Environment.CurrentManagedThreadId;
+        var first = new GatedSource(Unconnected("合成"));
+        var second = new GatedSource(new AcademicDrawerSnapshot(new(true, DateTimeOffset.UnixEpoch, [], [TomorrowNotice()],
+            0, 0, true, true, null, 1), [], "合成", false));
+        IAcademicDrawerSource? current = null;
+        var applied = new List<MainWindow.AcademicSchedulePeekRow[]>();
+        var peek = new MainWindow.AcademicSchedulePeekRefresh(Dispatcher.CurrentDispatcher, () => current, () => true, applied.Add);
+
+        // Hidden peek, or a drawer covering it: nothing is read.
+        peek.Request();
+        Assert.Equal(0, first.Reads);
+
+        current = first;
+        peek.Request();
+        Drain(peek.Pending);
+        Assert.Equal(7, Assert.Single(applied).Length);
+
+        // A burst during a blocked read causes one more read and one apply; the dispatcher stays free meanwhile.
+        first.Close();
+        peek.Request();
+        PumpUntil(() => first.Reads == 2);
+        for (var index = 0; index < 10; index++) peek.Request();
+        AssertDispatcherResponds();
+        first.Open();
+        Drain(peek.Pending);
+        Assert.Equal(3, first.Reads);
+        Assert.Equal(2, applied.Count);
+
+        // The drawer opened during the read: its rows are not applied.
+        first.Close();
+        peek.Request();
+        PumpUntil(() => first.Reads == 4);
+        current = null;
+        first.Open();
+        Drain(peek.Pending);
+        Assert.Equal(2, applied.Count);
+
+        // Reconfigured during the read: the old source's rows are dropped, the new source's rows applied.
+        current = first;
+        first.Close();
+        peek.Request();
+        PumpUntil(() => first.Reads == 5);
+        current = second;
+        peek.Request();
+        first.Open();
+        Drain(peek.Pending);
+        Assert.Equal(1, second.Reads);
+        Assert.Equal(3, applied.Count);
+        Assert.Contains(applied[^1], row => row.ItemCountLabel == "1项");
+
+        // A failed read keeps the rows already shown and is observed off the dispatcher.
+        second.Fail = true;
+        peek.Request();
+        Drain(peek.Pending);
+        Assert.Equal(2, second.Reads);
+        Assert.Equal(3, applied.Count);
+        Assert.DoesNotContain(first.ReadThreads.Concat(second.ReadThreads), id => id == uiThread);
+    });
+
+    [Fact]
+    public void Memory_control_reads_snapshots_off_the_dispatcher_and_starts_the_command_on_it() => InSta(() =>
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var uiThread = Environment.CurrentManagedThreadId;
+        var source = new GatedSource(new AcademicDrawerSnapshot(new(true, DateTimeOffset.UnixEpoch, [], [], 0, 0, true, true, null, 1),
+            [], "合成", false) { IsBuildingGroupBackgrounds = true, AllVisibleGroups = [new("g1", "合成课程群")] });
+        var router = new MemoryControlRouter(source, "test");
+        source.Close();
+
+        // As MemoryControlService does: the router runs in a Background dispatcher operation.
+        var reply = dispatcher.InvokeAsync(() => router.HandleAsync(new JsonObject
+            { ["tool"] = "arior_pause_memory", ["arguments"] = new JsonObject() }), DispatcherPriority.Background).Task.Unwrap();
+        PumpUntil(() => source.Reads == 1);
+        AssertDispatcherResponds();
+        Assert.False(reply.IsCompleted);
+        Assert.Null(source.PauseThread);
+        source.Open();
+
+        var data = Settle(reply)["structuredContent"]!.AsObject();
+        Assert.True(data["accepted"]!.GetValue<bool>());
+        // The synthetic pause finished at once; the status read after the start already reports that.
+        Assert.Equal("completed", data["status"]!["last_control_command"]!["state"]!.GetValue<string>());
+        Assert.Equal(uiThread, source.PauseThread);
+        Assert.Equal(2, source.Reads);
+        Assert.DoesNotContain(source.ReadThreads, id => id == uiThread);
+    });
+
+    // Run from GroupMemoryManagementRenderTests, which owns the one WPF Application and its resources.
+    internal static void AssertMemoryViewReadsOffTheUiThreadAndOnlyWhileShown()
+    {
+        var uiThread = Environment.CurrentManagedThreadId;
+        var source = new GatedSource(Unconnected("合成状态"));
+        var view = new GroupMemoryManagementView { Visibility = Visibility.Collapsed };
+        var window = new Window
+        {
+            Content = new ContentControl { Content = view }, Width = 900, Height = 600,
+            WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false, Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            Assert.False(view.IsVisible);
+            view.Configure(source);
+            Drain(view.RefreshTask);
+            Assert.Equal(1, source.Reads);
+
+            // Hidden: changes only mark the page as behind.
+            for (var index = 0; index < 5; index++) source.RaiseChanged();
+            Flush();
+            Assert.Equal(1, source.Reads);
+
+            // Shown: exactly one read.
+            view.Visibility = Visibility.Visible;
+            Flush();
+            Assert.True(view.IsVisible);
+            Drain(view.RefreshTask);
+            Assert.Equal(2, source.Reads);
+
+            // A burst of ten changes while visible, the first read blocked on the lock: at most one more read.
+            source.Close();
+            source.RaiseChanged();
+            PumpUntil(() => source.Reads == 3);
+            AssertDispatcherResponds();
+            for (var index = 0; index < 9; index++) source.RaiseChanged();
+            Flush();
+            source.Open();
+            Drain(view.RefreshTask);
+            Assert.InRange(source.Reads, 3, 4);
+            Assert.DoesNotContain(source.ReadThreads, id => id == uiThread);
+
+            // Reconfigured while the old source's read is blocked: that result is never applied.
+            var stale = new GatedSource(Unconnected("旧账号状态"));
+            var fresh = new GatedSource(Unconnected("新账号状态"));
+            var status = Assert.IsType<TextBlock>(view.FindName("ReadStatus"));
+            var shown = new List<string>();
+            var text = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+            EventHandler record = (_, _) => shown.Add(status.Text);
+            text.AddValueChanged(status, record);
+            try
+            {
+                stale.Close();
+                view.Configure(stale);
+                PumpUntil(() => stale.Reads == 1);
+                view.Configure(fresh);
+                stale.Open();
+                Drain(view.RefreshTask);
+            }
+            finally { text.RemoveValueChanged(status, record); }
+            Assert.DoesNotContain("旧账号状态", shown);
+            Assert.Equal("新账号状态", status.Text);
+            Assert.Equal(1, fresh.Reads);
+            Assert.DoesNotContain(stale.ReadThreads.Concat(fresh.ReadThreads), id => id == uiThread);
+        }
+        finally
+        {
+            source.Open();
+            view.Detach();
+            window.Close();
+        }
+    }
+
+    // Run from GroupMemoryManagementRenderTests, which owns the one WPF Application and its resources.
+    internal static void AssertDrawerRefreshReadsOffTheUiThread() => AsInApplication(() =>
+    {
+        var uiThread = Environment.CurrentManagedThreadId;
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 0, 0, true, true, null, 1);
+        var source = new GatedSource(new AcademicDrawerSnapshot(workflow, [new("g1", "合成课程群")], "合成", false));
+        // The drawer's one-time constructor read stays synchronous; every refresh after it must not.
+        var drawer = new AcademicDrawer(source);
+        try
+        {
+            var heading = Assert.IsType<TextBlock>(drawer.FindName("ChecklistHeading"));
+            var constructorReads = source.Reads;
+            source.Snapshot = source.Snapshot with { Workflow = workflow with { PreviewConfirmed = false } };
+            source.Close();
+            drawer.SelectPendingImportPreview();
+            PumpUntil(() => source.Reads == constructorReads + 1);
+            AssertDispatcherResponds();
+            Assert.NotEqual("首次导入预览", heading.Text);
+            source.Open();
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Equal("首次导入预览", heading.Text);
+            Assert.DoesNotContain(source.ReadThreads.Skip(constructorReads), id => id == uiThread);
+        }
+        finally
+        {
+            source.Open();
+            drawer.Detach();
+        }
+    });
+
+    // The awaiting caller resumes through the dispatcher, as it does inside the application's dispatcher operations.
+    private static void AsInApplication(Action action)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try { action(); }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    private static AcademicDrawerSnapshot Unconnected(string status) =>
+        new(null, [], "合成", false) { GroupBackgroundStatus = status };
+
+    private static AcademicItem TomorrowNotice()
+    {
+        var tomorrow = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today.AddDays(1);
+        return new("synthetic-notice", new("合成讲座", AcademicItemKind.Event, "", Date: tomorrow, Time: new(8, 0), EndTime: new(9, 50)),
+            AcademicItemStatus.Active, [], IsAdopted: true);
+    }
+
+    // A higher-priority operation queued while a read is blocked runs at once: the UI thread is not waiting on the lock.
+    private static void AssertDispatcherResponds()
+    {
+        var elapsed = Stopwatch.StartNew();
+        var ran = false;
+        Dispatcher.CurrentDispatcher.Invoke(() => ran = true, DispatcherPriority.Normal);
+        Assert.True(ran);
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(2), $"The dispatcher took {elapsed.Elapsed} to respond.");
+    }
+
+    private static void Flush() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+
+    private static void PumpUntil(Func<bool> condition)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(5) };
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        timer.Tick += (_, _) => { if (condition() || DateTime.UtcNow >= deadline) frame.Continue = false; };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        Assert.True(condition(), "The synthetic condition was not reached.");
+    }
+
+    // Reads finish on the thread pool; the awaiting code resumes through this dispatcher, as in the application.
+    private static void Drain(Task task)
+    {
+        PumpUntil(() => task.IsCompleted);
+        Flush();
+    }
+
+    private static JsonObject Settle(Task<JsonObject> task)
+    {
+        Drain(task);
+        Assert.True(task.IsCompletedSuccessfully);
+        return task.Result;
+    }
+
+    private static void InSta(Action action)
+    {
+        ExceptionDispatchInfo? error = null;
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try { action(); }
+            catch (Exception failure) { error = ExceptionDispatchInfo.Capture(failure); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "The synthetic off-thread snapshot check timed out.");
+        error?.Throw();
+    }
+
+    private sealed class GatedSource(AcademicDrawerSnapshot snapshot) : IAcademicDrawerSource
+    {
+        private readonly ManualResetEventSlim _gate = new(initialState: true);
+        private readonly ConcurrentQueue<int> _readThreads = new();
+        private volatile AcademicDrawerSnapshot _snapshot = snapshot;
+        private volatile bool _fail;
+        private int _reads;
+
+        public event Action? Changed;
+        internal AcademicDrawerSnapshot Snapshot { get => _snapshot; set => _snapshot = value; }
+        internal bool Fail { get => _fail; set => _fail = value; }
+        internal int Reads => Volatile.Read(ref _reads);
+        internal IReadOnlyCollection<int> ReadThreads => _readThreads;
+        internal int? PauseThread { get; private set; }
+        internal void Close() => _gate.Reset();
+        internal void Open() => _gate.Set();
+        internal void RaiseChanged() => Changed?.Invoke();
+
+        public AcademicDrawerSnapshot GetSnapshot()
+        {
+            _readThreads.Enqueue(Environment.CurrentManagedThreadId);
+            Interlocked.Increment(ref _reads);
+            // Stands in for the workflow controller's lock while a background reader holds it.
+            if (!_gate.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The synthetic workflow lock was never released.");
+            if (_fail) throw new InvalidOperationException("Synthetic store failure.");
+            return _snapshot;
+        }
+
+        public Task PauseGroupBackgroundsAsync()
+        {
+            PauseThread = Environment.CurrentManagedThreadId;
+            return Task.CompletedTask;
+        }
+
+        public Task EnableAsync(IReadOnlyList<string> groupIds) => throw new NotSupportedException();
+        public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => throw new NotSupportedException();
+        public Task SetPausedAsync(bool paused) => throw new NotSupportedException();
+        public Task ImportPreviewAsync() => throw new NotSupportedException();
+        public Task RetryAsync() => throw new NotSupportedException();
+        public Task RefreshAsync() => throw new NotSupportedException();
+        public Task RecheckItemAsync(string itemId) => throw new NotSupportedException();
+        public Task SaveAsync(AcademicDrawerDraft draft) => throw new NotSupportedException();
+        public Task SetCompletedAsync(string itemId, bool completed) => throw new NotSupportedException();
+        public Task ResolveReviewAsync(string itemId, bool accept) => throw new NotSupportedException();
+        public Task OpenEvidenceAsync(AcademicSource evidence) => throw new NotSupportedException();
+        public Task<AcademicProfileDiscovery?> DiscoverProfileAsync() => throw new NotSupportedException();
+        public Task SaveProfileAsync(AcademicProfile profile) => throw new NotSupportedException();
+        public Task KeepItemAsync(string itemId) => throw new NotSupportedException();
+    }
+}

@@ -138,6 +138,7 @@ internal partial class AcademicDrawer : UserControl
         QueueSnapshotRefresh();
     }
 
+    /// <summary>The latest off-thread snapshot read; completes once it was applied, deferred or dropped.</summary>
     internal Task SnapshotRefreshTask => _snapshotRefreshTask;
 
     private Task<bool> ReadAfterFolderSaveAsync()
@@ -172,6 +173,7 @@ internal partial class AcademicDrawer : UserControl
                 var snapshot = await new OffDispatcherRead<AcademicDrawerSnapshot>(read, Dispatcher);
                 if (_detached) return;
                 if (revision < _requiredSnapshotRevision) continue;
+                // A failed read keeps the last usable snapshot. The next change or clock tick retries.
                 if (snapshot is null) return;
                 if (_dialogMoving)
                 {
@@ -198,11 +200,21 @@ internal partial class AcademicDrawer : UserControl
         }
     }
 
+    // GetSnapshot waits on the workflow lock that background readers hold for seconds. On the UI thread that wait
+    // froze the whole window, so a refresh shows the held snapshot at once and reads the fresh one off the thread.
+    // The revision bump inside QueueSnapshotRefresh discards any read that started before this request.
     private void Refresh()
     {
         if (_detached) return;
-        _snapshotRevision++;
-        ApplySnapshot(_source.GetSnapshot());
+        ApplySnapshot(_snapshot);
+        QueueSnapshotRefresh();
+    }
+
+    // Callers read _snapshot right after an action (profile form, restored item, placed week), so wait for the fresh one.
+    private Task RefreshAndWaitAsync()
+    {
+        Refresh();
+        return _snapshotRefreshTask;
     }
 
     private void ApplySnapshot(AcademicDrawerSnapshot snapshot)
@@ -409,12 +421,20 @@ internal partial class AcademicDrawer : UserControl
     private void WeeklyView_OnClick(object sender, RoutedEventArgs args) => SelectPage(DrawerPage.Agenda, showWeek: true);
     private void AcademicSettings_OnClick(object sender, RoutedEventArgs args) => AcademicSettingsRequested?.Invoke();
 
-    internal void SelectPendingImportPreview()
+    internal void SelectPendingImportPreview() => _ = SelectPendingImportPreviewAsync();
+
+    private async Task SelectPendingImportPreviewAsync()
     {
-        Refresh();
-        if (_snapshot.Workflow is { PreviewConfirmed: false } workflow &&
-            _snapshot.EligibleGroups.Any(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal)))
-            SelectPage(DrawerPage.Preview);
+        try
+        {
+            // The newly authorized groups are only in the fresh snapshot.
+            await RefreshAndWaitAsync();
+            if (_detached) return;
+            if (_snapshot.Workflow is { PreviewConfirmed: false } workflow &&
+                _snapshot.EligibleGroups.Any(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal)))
+                SelectPage(DrawerPage.Preview);
+        }
+        catch (Exception) { /* The drawer keeps its current page; the preview tab still offers the import. */ }
     }
 
     private async void TimetableVisibility_OnClick(object sender, RoutedEventArgs args)
@@ -623,10 +643,15 @@ internal partial class AcademicDrawer : UserControl
         if (_busy) return false;
         _busy = true;
         SetActionError(null);
-        Refresh();
-        try { await action(); return true; }
-        catch (Exception) { SetActionError(onError); return false; }
-        finally { _busy = false; Refresh(); }
+        // The busy state needs no fresh read: the read after the action replaces it.
+        ApplySnapshot(_snapshot);
+        bool succeeded;
+        try { await action(); succeeded = true; }
+        catch (Exception) { SetActionError(onError); succeeded = false; }
+        _busy = false;
+        // Controls come back at once with the held snapshot; the caller resumes after the fresh one is applied.
+        await RefreshAndWaitAsync();
+        return succeeded;
     }
 
     private void SetActionError(string? text)
@@ -1115,6 +1140,11 @@ internal sealed class OffDispatcherRead<T> : INotifyCompletion where T : class
     }
 
     public OffDispatcherRead<T> GetAwaiter() => this;
+/// <summary>
+/// Runs a read on the thread pool and resumes the awaiting method on the given dispatcher, whatever the
+/// caller's synchronization context. IAcademicDrawerSource.GetSnapshot waits on the workflow lock that background
+/// readers hold for seconds; on the STA thread that wait pumps only sent messages, so the window stops painting.
+/// </summary>
 
     // Always continue through the dispatcher queue, even when the read finished at once.
     public bool IsCompleted => false;

@@ -21,6 +21,11 @@ internal partial class GroupMemoryManagementView : UserControl
     private bool _saving;
     private bool _pausing;
     private int _refreshQueued;
+    private int _refreshRevision;
+    private bool _refreshReading;
+    private bool _refreshWhenShown;
+    private Task _refreshTask = Task.CompletedTask;
+    private static readonly AcademicDrawerSnapshot Unconnected = new(null, [], "", false);
     private GroupMemoryOutcomeRow[] _resultRows = [];
     private ActiveGroupRow[] _activeRows = [];
     internal event Action<string, string, Action<string>>? AiEditRequested;
@@ -36,18 +41,29 @@ internal partial class GroupMemoryManagementView : UserControl
         MemoryRoot.DataContext = _state;
         _state.PropertyChanged += State_OnPropertyChanged;
         _activityTimer.Tick += (_, _) => UpdateActivityTiming();
-        IsVisibleChanged += (_, _) => UpdateActivityTimer();
+        IsVisibleChanged += (_, _) =>
+        {
+            UpdateActivityTimer();
+            if (IsVisible && _refreshWhenShown) StartRefresh();
+        };
         RefreshAvailability();
     }
 
+    /// <summary>The latest off-thread snapshot read; completes once it was applied or dropped.</summary>
+    internal Task RefreshTask => _refreshTask;
+
     internal void Configure(IAcademicDrawerSource source, ClientPreferences? preferences = null)
     {
+        var replaced = _source is { } previous && !ReferenceEquals(previous, source);
         Detach();
         _source = source;
         _preferences = preferences;
         SelectParallelism(preferences?.GroupMemoryParallelism ?? ClientPreferences.DefaultGroupMemoryParallelism);
         source.Changed += QueueRefresh;
-        Refresh();
+        // Another account's groups must not stay on screen while the new snapshot is read.
+        if (replaced) ApplySnapshot(Unconnected);
+        RefreshAvailability();
+        StartRefresh();
     }
 
     internal void Detach()
@@ -56,6 +72,7 @@ internal partial class GroupMemoryManagementView : UserControl
         _source = null;
         _preferences = null;
         _snapshot = null;
+        _refreshWhenShown = false;
         _activityTimer.Stop();
     }
 
@@ -71,20 +88,65 @@ internal partial class GroupMemoryManagementView : UserControl
         }
     }
 
+    // Raised by background readers on any thread.
     private void QueueRefresh()
     {
         if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
         _ = Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref _refreshQueued, 0);
-            Refresh();
+            // A hidden page only notes that it is behind and reads once when it is shown again.
+            if (!IsVisible) _refreshWhenShown = _source is not null;
+            else StartRefresh();
         }, DispatcherPriority.Background);
     }
 
-    private void Refresh()
+    // GetSnapshot waits on the workflow lock that background readers hold for seconds. On the UI thread that wait
+    // froze the whole window, so the snapshot is read on the thread pool. One read runs at a time; requests made
+    // during it cause exactly one more read, and a result for an older request or another source is dropped.
+    private void StartRefresh()
     {
-        if (_source is not { } source) return;
-        _snapshot = source.GetSnapshot();
+        if (_source is null) return;
+        _refreshWhenShown = false;
+        _refreshRevision++;
+        if (_refreshReading) return;
+        _refreshTask = ReadSnapshotAsync();
+    }
+
+    // Callers read _snapshot right after an action (for example the saved revision), so wait for the fresh one.
+    private Task RefreshAndWaitAsync()
+    {
+        StartRefresh();
+        return _refreshTask;
+    }
+
+    private async Task ReadSnapshotAsync()
+    {
+        _refreshReading = true;
+        try
+        {
+            int revision;
+            do
+            {
+                revision = _refreshRevision;
+                if (_source is not { } source) return;
+                var snapshot = await new OffDispatcherRead<AcademicDrawerSnapshot>(source.GetSnapshot, Dispatcher);
+                if (revision != _refreshRevision) continue;
+                // Detached meanwhile: the result belongs to a source this view no longer shows.
+                if (!ReferenceEquals(source, _source)) return;
+                // A failed read keeps the last usable snapshot. The next change retries.
+                if (snapshot is null) return;
+                ApplySnapshot(snapshot);
+            }
+            while (revision != _refreshRevision);
+        }
+        catch (Exception) { /* Keep the last usable snapshot. The next change retries. */ }
+        finally { _refreshReading = false; }
+    }
+
+    private void ApplySnapshot(AcademicDrawerSnapshot snapshot)
+    {
+        _snapshot = snapshot;
         _state.ApplySnapshot(_snapshot);
         ReadStatus.Text = _snapshot.GroupBackgroundStatus ??
             (_snapshot.Workflow is null ? "连接 QQ 并打开本机归档后，即可整理逐群记忆。" :
@@ -258,7 +320,12 @@ internal partial class GroupMemoryManagementView : UserControl
         catch (OperationCanceledException) { /* Recorded batches remain resumable. */ }
         catch (InvalidOperationException error) { if (ReferenceEquals(source, _source)) ActionStatus.Text = error.Message; }
         catch (Exception) { if (ReferenceEquals(source, _source)) ActionStatus.Text = "本轮整理未完成，已有记忆和阅读进度已保留。"; }
-        finally { _starting = false; Refresh(); }
+        finally
+        {
+            _starting = false;
+            RefreshAvailability();
+            StartRefresh();
+        }
     }
 
     private async void Pause_OnClick(object sender, RoutedEventArgs args)
@@ -268,7 +335,12 @@ internal partial class GroupMemoryManagementView : UserControl
         RefreshAvailability();
         try { await source.PauseGroupBackgroundsAsync(); }
         catch (Exception) { ActionStatus.Text = "暂时未能暂停，请重试。"; }
-        finally { _pausing = false; Refresh(); }
+        finally
+        {
+            _pausing = false;
+            RefreshAvailability();
+            StartRefresh();
+        }
     }
 
     private async void SaveNote_OnClick(object sender, RoutedEventArgs args)
@@ -415,13 +487,16 @@ internal partial class GroupMemoryManagementView : UserControl
         if (_saving || _source is not { } source) return false;
         _saving = true;
         ActionStatus.Text = "";
+        bool succeeded;
         try
         {
             await action(source);
-            return ReferenceEquals(source, _source);
+            succeeded = true;
         }
-        catch (InvalidOperationException error) { if (ReferenceEquals(source, _source)) ActionStatus.Text = error.Message; return false; }
-        catch (Exception) { if (ReferenceEquals(source, _source)) ActionStatus.Text = failure; return false; }
-        finally { _saving = false; Refresh(); }
+        catch (InvalidOperationException error) { if (ReferenceEquals(source, _source)) ActionStatus.Text = error.Message; succeeded = false; }
+        catch (Exception) { if (ReferenceEquals(source, _source)) ActionStatus.Text = failure; succeeded = false; }
+        _saving = false;
+        await RefreshAndWaitAsync();
+        return succeeded && ReferenceEquals(source, _source);
     }
 }

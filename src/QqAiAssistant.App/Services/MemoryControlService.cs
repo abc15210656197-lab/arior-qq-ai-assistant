@@ -80,7 +80,8 @@ internal sealed class MemoryControlService : IAsyncDisposable
             var request = await AriorControlProtocol.ReadLineAsync(pipe,
                 AriorControlProtocol.MaximumRequestBytes, token).ConfigureAwait(false);
             if (request is null) return;
-            // One dispatcher operation captures the current account/scope and invokes the action.
+            // The router validates on the dispatcher, reads the current account/scope snapshot on the thread pool,
+            // then builds the reply and invokes any action back on the dispatcher.
             // No request stores a snapshot that could later expose a previous account or hidden group.
             result = await _dispatcher.InvokeAsync(() => _router.HandleAsync(request), DispatcherPriority.Background, token)
                 .Task.Unwrap().WaitAsync(token).ConfigureAwait(false);

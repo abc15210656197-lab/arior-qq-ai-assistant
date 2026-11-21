@@ -234,6 +234,10 @@ public sealed class MemoryControlServiceTests
         var reset = router.HandleAsync(Request("arior_reset_review_rule_learning"));
 
         Assert.False(reset.IsCompleted);
+        // The account check reads its snapshot on the thread pool; the command is registered right after that read.
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            while (Data(router.Handle(Request("arior_status")))["last_control_command"]?["state"]?.GetValue<string>() != "running")
+                await Task.Delay(10, timeout.Token);
         Assert.Equal("running", Data(router.Handle(Request("arior_status")))["last_control_command"]!["state"]!.GetValue<string>());
         AssertError(await router.HandleAsync(Request("arior_reset_review_rule_learning")), "reset_in_progress");
         Assert.Equal(1, source.RuleResets);

@@ -29,7 +29,22 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             if (AriorControlProtocol.IsLocalReviewOperation(tool)) return HandleStandaloneReviewAsync(source, tool, request);
             if (tool == "arior_reset_review_rule_learning") return ResetReviewRuleLearningAsync(request);
         }
-        return Task.FromResult(Handle(request));
+        return HandleSnapshotRequestAsync(request);
+    }
+
+    // The service runs requests on the UI dispatcher. GetSnapshot waits on the academic workflow lock, which
+    // background readers hold for seconds, so it is read on the thread pool; the reply is built and any action
+    // is started back on the dispatcher, as before.
+    private async Task<JsonObject> HandleSnapshotRequestAsync(JsonObject request)
+    {
+        try
+        {
+            if (ReadRequest(request) is not { } control) return InvalidRequest();
+            var payload = Payload(control.Tool, control.Arguments, await Task.Run(source.GetSnapshot));
+            if (payload.ReportStatusAfterStart) payload.Value["status"] = Status(await Task.Run(source.GetSnapshot));
+            return Complete(payload.Value);
+        }
+        catch (Exception error) { return Failure(error); }
     }
 
     private async Task<JsonObject> ResetReviewRuleLearningAsync(JsonObject request)
@@ -40,7 +55,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             if (request.Count != 2 || request["arguments"] is not JsonObject arguments)
                 return AriorControlProtocol.Error("invalid_request", "Only tool and arguments are accepted.");
             AriorControlProtocol.ValidateArguments("arior_reset_review_rule_learning", JsonSerializer.SerializeToElement(arguments));
-            if (source.GetSnapshot().Workflow is null)
+            if ((await Task.Run(source.GetSnapshot)).Workflow is null)
                 return AriorControlProtocol.Error("not_connected", "Connect the current account before resetting review-rule learning.");
             lock (_jobGate)
             {
@@ -96,43 +111,61 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         }
     }
 
+    /// <summary>The same request handling with synchronous snapshot reads, for callers already off the UI thread.</summary>
     internal JsonObject Handle(JsonObject request)
     {
         try
         {
-            if (request.Count != 2 || request["tool"] is not JsonValue toolValue ||
-                !toolValue.TryGetValue<string>(out var tool) || request["arguments"] is not JsonObject arguments)
-                return AriorControlProtocol.Error("invalid_request", "Only tool and arguments are accepted.");
-            AriorControlProtocol.ValidateArguments(tool, JsonSerializer.SerializeToElement(arguments));
-            var snapshot = source.GetSnapshot();
-            JsonObject payload = tool switch
-            {
-                "arior_status" => Status(snapshot),
-                "arior_list_group_memories" => ListGroups(snapshot),
-                "arior_get_group_memory" => Group(snapshot, arguments["group_id"]!.GetValue<string>()),
-                "arior_retry_failed_recent_week" => Start(snapshot, tool, source.RetryFailedGroupMemoriesRecentWeekAsync),
-                "arior_pause_memory" => Start(snapshot, tool, source.PauseGroupBackgroundsAsync),
-                "arior_retry_group_backfill" => StartGroupBackfill(snapshot, arguments),
-                "arior_list_backfill_issues" => ListBackfillIssues(snapshot),
-                AriorControlProtocol.RecheckAcademicItem => StartAcademicRecheck(snapshot, arguments["item_id"]!.GetValue<string>()),
-                _ => throw new ArgumentException("Unknown control tool.")
-            };
-            // A large result is explicitly rejected, never silently cut in the middle of confirmed memory.
-            var result = AriorControlProtocol.Result(payload);
-            try { AriorControlProtocol.ValidateResult(result); }
-            catch (InvalidDataException)
-            { return AriorControlProtocol.Error("response_too_large", "This saved memory exceeds the control response limit; inspect it in Arior."); }
-            return result;
+            if (ReadRequest(request) is not { } control) return InvalidRequest();
+            var payload = Payload(control.Tool, control.Arguments, source.GetSnapshot());
+            if (payload.ReportStatusAfterStart) payload.Value["status"] = Status(source.GetSnapshot());
+            return Complete(payload.Value);
         }
-        catch (ArgumentException)
-        { return AriorControlProtocol.Error("invalid_arguments", "Unknown tool or invalid arguments; use the advertised tool schema."); }
-        catch (GroupUnavailableException)
-        { return AriorControlProtocol.Error("group_unavailable", "The group is unavailable in the current account or is hidden."); }
-        catch (OperationCanceledException)
-        { return AriorControlProtocol.Error("operation_cancelled", "The operation was cancelled; query arior_status for the current state."); }
-        catch (Exception)
-        { return AriorControlProtocol.Error("operation_unavailable", "Arior could not complete this control request; query arior_status or inspect the application."); }
+        catch (Exception error) { return Failure(error); }
     }
+
+    // Shape and schema checks come first and read nothing, so an invalid request never touches account state.
+    private static (string Tool, JsonObject Arguments)? ReadRequest(JsonObject request)
+    {
+        if (request.Count != 2 || request["tool"] is not JsonValue toolValue ||
+            !toolValue.TryGetValue<string>(out var tool) || request["arguments"] is not JsonObject arguments)
+            return null;
+        AriorControlProtocol.ValidateArguments(tool, JsonSerializer.SerializeToElement(arguments));
+        return (tool, arguments);
+    }
+
+    private static JsonObject InvalidRequest() => AriorControlProtocol.Error("invalid_request", "Only tool and arguments are accepted.");
+
+    private ControlPayload Payload(string tool, JsonObject arguments, AcademicDrawerSnapshot snapshot) => tool switch
+    {
+        "arior_status" => new ControlPayload(Status(snapshot)),
+        "arior_list_group_memories" => new ControlPayload(ListGroups(snapshot)),
+        "arior_get_group_memory" => new ControlPayload(Group(snapshot, arguments["group_id"]!.GetValue<string>())),
+        "arior_retry_failed_recent_week" => Start(snapshot, tool, source.RetryFailedGroupMemoriesRecentWeekAsync),
+        "arior_pause_memory" => Start(snapshot, tool, source.PauseGroupBackgroundsAsync),
+        "arior_retry_group_backfill" => new ControlPayload(StartGroupBackfill(snapshot, arguments)),
+        "arior_list_backfill_issues" => new ControlPayload(ListBackfillIssues(snapshot)),
+        AriorControlProtocol.RecheckAcademicItem => new ControlPayload(StartAcademicRecheck(snapshot, arguments["item_id"]!.GetValue<string>())),
+        _ => throw new ArgumentException("Unknown control tool.")
+    };
+
+    // A large result is explicitly rejected, never silently cut in the middle of confirmed memory.
+    private static JsonObject Complete(JsonObject payload)
+    {
+        var result = AriorControlProtocol.Result(payload);
+        try { AriorControlProtocol.ValidateResult(result); }
+        catch (InvalidDataException)
+        { return AriorControlProtocol.Error("response_too_large", "This saved memory exceeds the control response limit; inspect it in Arior."); }
+        return result;
+    }
+
+    private static JsonObject Failure(Exception error) => error switch
+    {
+        ArgumentException => AriorControlProtocol.Error("invalid_arguments", "Unknown tool or invalid arguments; use the advertised tool schema."),
+        GroupUnavailableException => AriorControlProtocol.Error("group_unavailable", "The group is unavailable in the current account or is hidden."),
+        OperationCanceledException => AriorControlProtocol.Error("operation_cancelled", "The operation was cancelled; query arior_status for the current state."),
+        _ => AriorControlProtocol.Error("operation_unavailable", "Arior could not complete this control request; query arior_status or inspect the application.")
+    };
 
     // Exact unfinished request windows of visible groups, ready to pass to arior_retry_group_backfill. Metadata only.
     private JsonObject ListBackfillIssues(AcademicDrawerSnapshot snapshot)
@@ -215,13 +248,13 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         return new() { ["accepted"] = true, ["command_id"] = job.Id };
     }
 
-    private JsonObject Start(AcademicDrawerSnapshot before, string tool, Func<Task> action)
+    private ControlPayload Start(AcademicDrawerSnapshot before, string tool, Func<Task> action)
     {
         var retry = tool == "arior_retry_failed_recent_week";
         if (before.Workflow is null || (retry && before.IsBuildingGroupBackgrounds) ||
             (!retry && !before.IsBuildingGroupBackgrounds))
-            return new() { ["accepted"] = false, ["reason"] = before.Workflow is null ? "not_connected" :
-                retry ? "already_running" : "already_idle", ["status"] = Status(before) };
+            return new ControlPayload(new JsonObject { ["accepted"] = false, ["reason"] = before.Workflow is null ? "not_connected" :
+                retry ? "already_running" : "already_idle", ["status"] = Status(before) });
 
         var task = action();
         // Synchronous rejection is an error rather than an accepted job. A pending AI call is never awaited.
@@ -240,7 +273,8 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
                 if (_lastCommand?.Id == command.Id)
                     _lastCommand = command with { State = state, CompletedAtUtc = DateTimeOffset.UtcNow };
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        return new() { ["accepted"] = true, ["command_id"] = command.Id, ["status"] = Status(source.GetSnapshot()) };
+        // The caller adds "status" from a snapshot read after the start, off the UI thread when it can.
+        return new ControlPayload(new JsonObject { ["accepted"] = true, ["command_id"] = command.Id }, ReportStatusAfterStart: true);
     }
 
     private JsonObject Status(AcademicDrawerSnapshot snapshot)
@@ -429,6 +463,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         ["remaining_recent_records"] = result.RemainingRecentRecords
     };
 
+    private readonly record struct ControlPayload(JsonObject Value, bool ReportStatusAfterStart = false);
     private sealed record CommandState(string Id, string Tool, DateTimeOffset RequestedAtUtc, string State,
         DateTimeOffset? CompletedAtUtc, AcademicReviewRuleLearningResetResult? ResetVerification = null);
     private sealed record GroupBackfillCommand(string Id, ArchiveRequestedInterval Window, DateTimeOffset RequestedUtc,

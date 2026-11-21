@@ -26,6 +26,7 @@ public partial class MainWindow
         { Interval = TimeSpan.FromMinutes(1) };
     private AcademicSchedulePeekRow[] _academicSchedulePeekRows = [];
     private int _academicSchedulePeekRefreshQueued;
+    private AcademicSchedulePeekRefresh? _academicSchedulePeekRefresh;
     private bool _academicDrawerOpen;
     private int _academicDrawerTransition;
     private RectangleGeometry? _academicDrawerReveal;
@@ -42,6 +43,7 @@ public partial class MainWindow
     internal void ConfigureAcademicDrawer(IAcademicDrawerSource source, ClientPreferences? preferences = null, bool chatWindowOnly = false)
     {
         if (_academicDrawer is not null) _academicDrawer.Detach();
+        var replaced = _academicDrawerSource is { } previous && !ReferenceEquals(previous, source);
         if (_academicDrawerSource is not null) _academicDrawerSource.Changed -= QueueAcademicSchedulePeekRefresh;
         else
         {
@@ -80,6 +82,8 @@ public partial class MainWindow
         ConfigureAcademicSidebar(_academicDrawer.SidebarContent);
         UpdateAcademicDrawerWorkspaceClip(AcademicDrawerLayer.RenderSize);
         AcademicSchedulePeek.Visibility = Visibility.Visible;
+        // The rows are now read off the UI thread: never leave another account's items on screen meanwhile.
+        if (replaced) ApplyAcademicSchedulePeekRows([]);
         RefreshAcademicSchedulePeek();
     }
 
@@ -211,16 +215,69 @@ public partial class MainWindow
         }, DispatcherPriority.Background);
     }
 
-    private void RefreshAcademicSchedulePeek()
+    // The snapshot is read off the UI thread: GetSnapshot waits on the workflow lock, which froze the window here.
+    private void RefreshAcademicSchedulePeek() =>
+        (_academicSchedulePeekRefresh ??= new AcademicSchedulePeekRefresh(Dispatcher, CurrentAcademicSchedulePeekSource,
+            () => _academicDrawer?.ShowTimetable ?? true, ApplyAcademicSchedulePeekRows)).Request();
+
+    // Null while the peek is not on screen or the drawer covers it; the next show, close or change requests again.
+    private IAcademicDrawerSource? CurrentAcademicSchedulePeekSource() =>
+        _academicDrawerOpen || _academicDrawerReveal is not null || !AcademicSchedulePeek.IsVisible ? null : _academicDrawerSource;
+
+    private void ApplyAcademicSchedulePeekRows(AcademicSchedulePeekRow[] rows)
     {
-        if (_academicDrawerOpen || _academicDrawerReveal is not null ||
-            !AcademicSchedulePeek.IsVisible || _academicDrawerSource is not { } source) return;
-        var rows = BuildAcademicSchedulePeekRows(source.GetScheduleSnapshot(), DateTimeOffset.UtcNow, _academicDrawer?.ShowTimetable ?? true);
         if (_academicSchedulePeekRows.SequenceEqual(rows)) return;
         _academicSchedulePeekRows = rows;
         AcademicSchedulePeekRows.ItemsSource = rows;
         _academicDrawerPeekSnapshot = null;
         QueueAcademicDrawerWarmup();
+    }
+
+    /// <summary>
+    /// Reads the snapshot and builds the peek rows on the thread pool, then applies them on the UI thread only while
+    /// the peek still shows the same source and no newer request was made. One read runs at a time; requests made
+    /// during it cause exactly one more read.
+    /// </summary>
+    internal sealed class AcademicSchedulePeekRefresh(Dispatcher dispatcher, Func<IAcademicDrawerSource?> currentSource,
+        Func<bool> showTimetable, Action<AcademicSchedulePeekRow[]> apply)
+    {
+        private int _revision;
+        private bool _reading;
+
+        /// <summary>The latest read; completes once its rows were applied or dropped.</summary>
+        internal Task Pending { get; private set; } = Task.CompletedTask;
+
+        internal void Request()
+        {
+            if (currentSource() is null) return;
+            _revision++;
+            if (_reading) return;
+            Pending = ReadAsync();
+        }
+
+        private async Task ReadAsync()
+        {
+            _reading = true;
+            try
+            {
+                int revision;
+                do
+                {
+                    revision = _revision;
+                    if (currentSource() is not { } source) return;
+                    var timetable = showTimetable();
+                    var rows = await new OffDispatcherRead<AcademicSchedulePeekRow[]>(() =>
+                        BuildAcademicSchedulePeekRows(source.GetScheduleSnapshot(), DateTimeOffset.UtcNow, timetable), dispatcher);
+                    if (revision != _revision) continue;
+                    // Opened, hidden or reconfigured meanwhile, or the read failed: keep the rows already shown.
+                    if (rows is null || !ReferenceEquals(currentSource(), source)) return;
+                    apply(rows);
+                }
+                while (revision != _revision);
+            }
+            catch (Exception) { /* Keep the rows already shown. The next change or minute retries. */ }
+            finally { _reading = false; }
+        }
     }
 
     internal static AcademicSchedulePeekRow[] BuildAcademicSchedulePeekRows(AcademicDrawerSnapshot snapshot, DateTimeOffset instant,
