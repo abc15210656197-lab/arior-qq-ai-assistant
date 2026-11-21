@@ -1,0 +1,81 @@
+using System.Collections.Immutable;
+using System.Globalization;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+public sealed partial class AcademicNoticeExtractor
+{
+    private static AcademicCandidate? ReadProposalForUnmatchedSourceQuote(ReplyItem item, AcademicNotice notice)
+    {
+        if (item.Change != "create" || item.TargetItem is not null || item.Kind is not ("task" or "event") ||
+            item.DateRole is not (null or "unspecified" or "start" or "deadline") || string.IsNullOrWhiteSpace(notice.Text))
+            return null;
+        var date = DateOnly.TryParseExact(item.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var parsed) ? parsed : (DateOnly?)null;
+        var time = ParseModelTime(item.Time, item.Kind == "task");
+        var endTime = ParseModelTime(item.EndTime, false);
+        var location = IsText(item.Location, 200) ? item.Location : null;
+        if (date is null && time is null && endTime is null && location is null) return null;
+
+        // The model's quote was not in its anchor. Only text from that actual message can be shown as evidence.
+        var quote = notice.Text[..Math.Min(notice.Text.Length, 1200)].Trim();
+        if (!IsText(quote, 1200, multiline: true)) return null;
+        const string reason = "模型所引文字与这条通知不符，请对照实际原文确认。";
+        var proposal = new AcademicScheduleProposal(false, item.Title, date, time, endTime, location,
+            new(notice.Source, quote), reason) { DateRole = ProposalDateRole(item.DateRole) };
+        return new AcademicCandidate(EvidenceTitle(quote), item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
+            quote) { ScheduleProposals = [proposal] }.RequireReview(reason);
+    }
+
+    private static AcademicCandidate AttachModelScheduleProposals(ReplyItem item, AcademicCandidate candidate,
+        RegistrationReply? registration, AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context,
+        DateOnly localDate, bool titleGrounded, bool invalidScheduleReference, string? reviewRule)
+    {
+        var proposals = new List<AcademicScheduleProposal>();
+        var confirmedRegistration = ReadRegistration(registration, candidate, notice, context, localDate, proposals);
+        candidate = candidate with { Registration = confirmedRegistration };
+
+        var date = DateOnly.TryParseExact(item.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var parsedDate) ? parsedDate : (DateOnly?)null;
+        var time = ParseModelTime(item.Time, allowEndOfDay: candidate.Kind == AcademicItemKind.Task);
+        var endTime = ParseModelTime(item.EndTime, allowEndOfDay: false);
+        var role = ProposalDateRole(item.DateRole);
+        var location = IsText(item.Location, 200) ? item.Location : null;
+        var mismatches = new List<string>();
+        // A deadline at 24:00 and midnight on the following date denote exactly the same instant.
+        var sameMidnight = candidate.Kind == AcademicItemKind.Task && candidate.Time == AcademicClockTime.EndOfDay &&
+            candidate.Date is { } deadline && date is { } nextDay && nextDay.DayNumber == deadline.DayNumber + 1 &&
+            time == TimeOnly.MinValue;
+        if (!titleGrounded) mismatches.Add("名称");
+        if (!sameMidnight && date is not null && date != candidate.Date) mismatches.Add("日期");
+        if (!sameMidnight && time is not null && time != candidate.Time) mismatches.Add("开始时间");
+        if (endTime is not null && endTime != candidate.EndTime) mismatches.Add("结束时间");
+        if (location is not null && location != candidate.Location) mismatches.Add("地点");
+        if (role is not null && candidate.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
+            role != candidate.DateRole) mismatches.Add("开始或截止");
+
+        if (mismatches.Count > 0 || invalidScheduleReference && (date is not null || time is not null || location is not null))
+        {
+            var linked = FindScheduleContext(item, context);
+            var evidence = linked is not null && linked.Source.GroupId == notice.Source.GroupId &&
+                (linked.LinkedMaterial is null || linked.LinkedMaterialAnchorId == notice.Source.MessageId)
+                ? new AcademicScheduleEvidence(linked.Source, item.ScheduleEvidence!) { LinkedMaterial = linked.LinkedMaterial }
+                : new AcademicScheduleEvidence(notice.Source, item.Evidence!);
+            var reason = reviewRule ?? $"请对照原文确认{string.Join("、", mismatches)}。";
+            proposals.Add(new(false, item.Title!, date, time, endTime, location, evidence, reason) { DateRole = role });
+            candidate = candidate.RequireReview(reason);
+        }
+
+        return proposals.Count == 0 ? candidate : candidate with
+        {
+            ScheduleProposals = proposals.DistinctBy(proposal => proposal.Id).ToImmutableArray()
+        };
+    }
+
+    private static AcademicDateRole? ProposalDateRole(string? role) => role switch
+    {
+        "start" => AcademicDateRole.Start,
+        "deadline" => AcademicDateRole.Deadline,
+        _ => null
+    };
+}

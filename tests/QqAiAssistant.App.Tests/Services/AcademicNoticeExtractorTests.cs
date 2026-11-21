@@ -40,10 +40,9 @@ public sealed class AcademicNoticeExtractorTests
 
     [Theory]
     [InlineData("course", "线性代数")]
-    [InlineData("location", "教102")]
     [InlineData("audience", "全体同学")]
     [InlineData("details", "需要打印并签字")]
-    public async Task AFieldThatIsNotInTheQuoteIsLeftOutWithoutSendingTheItemToReview(string field, string value)
+    public async Task UngroundedNonScheduleMetadataIsLeftOutWithoutSendingTheItemToReview(string field, string value)
     {
         // The arrangement is not in doubt; only one attribute has no verbatim support. Asking the user
         // to confirm the whole item would teach them nothing.

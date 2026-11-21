@@ -326,7 +326,7 @@ public sealed partial class AcademicNoticeExtractor
         if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
         if (!notice.Text.Contains(item.Evidence, StringComparison.Ordinal))
-            throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
+            return ReadProposalForUnmatchedSourceQuote(item, notice) ?? throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
         var kind = item.Kind switch
         {
             "task" => AcademicItemKind.Task,
@@ -544,7 +544,7 @@ public sealed partial class AcademicNoticeExtractor
         };
         if (reviewRule is null || date is null && options is null && reviewRule == "未能从原文核实这项安排的日期。")
             candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
-        candidate = candidate with { Registration = ReadRegistration(registration, candidate, notice, context, localDate) };
+        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule);
         if (reviewRule is not null) return candidate.RequireReview(reviewRule);
         if (!item.NeedsReview) return candidate;
         var modelReason = item.ReviewReason?.Trim();

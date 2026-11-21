@@ -5,7 +5,7 @@ using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
 
-public sealed class AcademicRegistrationSessionExtractionTests
+public sealed partial class AcademicRegistrationSessionExtractionTests
 {
     private const string Series = "社区观察公开课";
     private const string NoticeText = Series + "开放报名，请在9月12日17:00前填写报名表。各讲安排见推文。";
@@ -153,6 +153,12 @@ public sealed class AcademicRegistrationSessionExtractionTests
     private static async Task<IReadOnlyList<AcademicRegistrationSession>> ExtractFromArticleAsync(string articleText,
         Proposal[] proposals)
     {
+        var candidate = await ExtractCandidateAsync(articleText, proposals);
+        return Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions();
+    }
+
+    private static async Task<AcademicCandidate> ExtractCandidateAsync(string articleText, params Proposal[] proposals)
+    {
         var source = new AcademicSource("notice", "group", "社区通知", new(2026, 9, 10, 1, 0, 0, TimeSpan.Zero));
         var article = new AcademicNotice(source, articleText) { LinkedMaterial = new(ArticleUrl, Series, false) };
         var notice = new AcademicNotice(source, NoticeText) { AttachedMaterials = [article] };
@@ -161,7 +167,7 @@ public sealed class AcademicRegistrationSessionExtractionTests
         Assert.Equal(AcademicDateRole.Deadline, candidate.DateRole);
         Assert.Equal(new DateOnly(2026, 9, 12), candidate.Date);
         Assert.Equal(new TimeOnly(17, 0), candidate.Time);
-        return Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions();
+        return candidate;
     }
 
     private sealed class ModelReply(Proposal[] proposals) : ILocalAiClient

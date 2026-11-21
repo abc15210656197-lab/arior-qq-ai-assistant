@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -25,7 +26,8 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static AcademicRegistration? ReadRegistration(RegistrationReply? reply, AcademicCandidate candidate,
-        AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay)
+        AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay,
+        List<AcademicScheduleProposal> review)
     {
         if (candidate.LearnedRelevance is not null || candidate.DateRole == AcademicDateRole.Start && candidate.Kind == AcademicItemKind.Task ||
             reply?.ActivityTitle is not { } activity) return null;
@@ -43,24 +45,59 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (proposed is null) return null;
             var source = proposed.ScheduleSource is { } alias ? context?.GetValueOrDefault(alias) : notice;
-            return source is null ? null : ReadRegistrationSession(proposed, activity, candidate.Date, notice, source, context,
-                sentDay, proposals);
+            if (source is null || source.IsBackgroundOnlyContext || source.IsHistoricalReferenceContext || source.LinkedMaterialUnread ||
+                source.Source.GroupId != notice.Source.GroupId || source.LinkedMaterial is not null && !IsBoundLinkedMaterial(notice, source))
+                return null;
+            if (source != notice && source.LinkedMaterial is null && (!IsText(proposed.NoticeTopic, 80) ||
+                !ContainsTopic(notice.Text, proposed.NoticeTopic) || !ContainsTopic(source.Text, proposed.NoticeTopic))) return null;
+            var verified = ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, out var reason);
+            if (verified is null && ReadRegistrationProposal(proposed, activity, source, reason) is { } suggestion &&
+                !review.Any(existing => existing.Id == suggestion.Id)) review.Add(suggestion);
+            return verified;
         }
     }
 
-    private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
-        DateOnly? deadlineDay, AcademicNotice notice, AcademicNotice source,
-        IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay, RegistrationSessionReply?[] siblings)
+    private static AcademicScheduleProposal? ReadRegistrationProposal(RegistrationSessionReply proposed, string activity,
+        AcademicNotice source, string reason)
     {
+        var title = UnwrapRegistrationHeading(proposed.Title ?? activity);
+        if (!IsText(title, 160) ||
+            !DateOnly.TryParseExact(proposed.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ||
+            proposed.Time is not null && ParseModelTime(proposed.Time, false) is null ||
+            proposed.EndTime is not null && ParseModelTime(proposed.EndTime, false) is null ||
+            proposed.Location is not null && !IsText(proposed.Location, 200)) return null;
+        var excerpt = proposed.ScheduleEvidence;
+        var exact = IsText(excerpt, 1200, multiline: true) && source.Text.Contains(excerpt, StringComparison.Ordinal);
+        if (!exact)
+        {
+            if (string.IsNullOrWhiteSpace(source.Text)) return null;
+            var anchor = new[] { proposed.TitleQuote, proposed.Title, proposed.DateQuote }.OfType<string>().FirstOrDefault(text =>
+                text.Length > 0 && source.Text.Contains(text, StringComparison.Ordinal));
+            var from = anchor is null ? 0 : source.Text.IndexOf(anchor, StringComparison.Ordinal);
+            excerpt = source.Text.Substring(from, Math.Min(1200, source.Text.Length - from));
+        }
+        return new(true, title, date, ParseModelTime(proposed.Time, false), ParseModelTime(proposed.EndTime, false),
+            proposed.Location, new(source.Source, excerpt!) { LinkedMaterial = source.LinkedMaterial },
+            exact ? reason : "模型所引文字与来源不符，请对照下面的来源原文确认。");
+    }
+
+    private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
+        AcademicNotice notice, AcademicNotice source,
+        IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay, RegistrationSessionReply?[] siblings,
+        out string reason)
+    {
+        reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
         if (!IsText(proposed.ScheduleEvidence, 1200, multiline: true) || !IsText(proposed.DateQuote, 24) ||
             proposed.Date is null || !source.Text.Contains(proposed.ScheduleEvidence, StringComparison.Ordinal) ||
-            !proposed.ScheduleEvidence.Contains(proposed.DateQuote, StringComparison.Ordinal) ||
-            source.IsBackgroundOnlyContext || source.IsHistoricalReferenceContext || source.LinkedMaterialUnread ||
-            source.Source.GroupId != notice.Source.GroupId) return null;
+            !proposed.ScheduleEvidence.Contains(proposed.DateQuote, StringComparison.Ordinal)) return null;
 
         var quote = proposed.ScheduleEvidence;
         var sessionTitle = ReadSessionTitle(proposed, activity, source, siblings);
-        if (sessionTitle is null) return null;
+        if (sessionTitle is null)
+        {
+            reason = "模型给出的题名无法与这段时间所在的小节对应。";
+            return null;
+        }
         var topic = IsText(proposed.NoticeTopic, 80) && ContainsTopic(notice.Text, proposed.NoticeTopic) &&
             (ContainsTopic(source.Text, proposed.NoticeTopic) || source.LinkedMaterial is { } linked && ContainsTopic(linked.Title, proposed.NoticeTopic))
             ? proposed.NoticeTopic : activity;
@@ -74,7 +111,7 @@ public sealed partial class AcademicNoticeExtractor
             proposed.Time is not null && proposed.EndTime is not null &&
             UseInferredTime(proposed.Time, proposed.TimeQuote, interval.Time, interval.TimeSource) is not null &&
             UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, interval.EndTime, interval.EndTimeSource) is not null);
-        if (UseInferredDate(proposed.Date, proposed.DateQuote, schedule) is not { } date || date < sentDay || date < deadlineDay ||
+        if (UseInferredDate(proposed.Date, proposed.DateQuote, schedule) is not { } date || date < sentDay ||
             schedule.UnrepresentableRange is not null ||
             ScheduleDateTokens(quote).Any(match => match.Value == proposed.DateQuote && IsTaskDeadline(quote, match)) ||
             IsDoubtfulScheduleQuote(quote, source.Text)) return null;
@@ -89,8 +126,17 @@ public sealed partial class AcademicNoticeExtractor
 
         var conflictTopic = sessionTitle == activity ? topic : sessionTitle;
         if (context?.Values.Any(other => other != source &&
-            ConflictingLinkedSession(notice, source, other, conflictTopic, date, time, endTime)) == true) return null;
+            ConflictingLinkedSession(notice, source, other, conflictTopic, date, time, endTime)) == true)
+        {
+            reason = "关联资料给出了不同的场次时间。";
+            return null;
+        }
         var location = Ground(proposed.Location, quote, 96);
+        if (proposed.Location is not null && location is null)
+        {
+            reason = "模型给出的地点无法在这场活动的时间依据中核实。";
+            return null;
+        }
         var wording = time is null && schedule.Wording is { } words && IsGroundedScheduleWording(words, quote) ? words : null;
         return new(date, time, endTime, location, wording,
             new(source.Source, quote) { LinkedMaterial = source.LinkedMaterial }) { Title = sessionTitle };
@@ -100,14 +146,12 @@ public sealed partial class AcademicNoticeExtractor
         RegistrationSessionReply?[] siblings)
     {
         var heading = proposed.TitleQuote ?? proposed.Title;
-        if (string.IsNullOrWhiteSpace(heading) || heading == activity) return activity;
+        if (string.IsNullOrWhiteSpace(heading)) return activity;
         if (!IsText(heading, 320, multiline: true)) return null;
-        var trimmed = heading.Trim();
-        var title = RegistrationHeadingBreak.Replace(trimmed, m =>
-            char.IsAsciiLetterOrDigit(trimmed[m.Index - 1]) && char.IsAsciiLetterOrDigit(trimmed[m.Index + m.Length]) ? " " : "");
+        var title = UnwrapRegistrationHeading(proposed.Title ?? heading);
         if (!IsText(title, 160) || GenericTitle.IsMatch(title) || ContainsCitation(title) ||
-            proposed.Title is not null && proposed.Title != activity && !CompactTopic(title).Contains(CompactTopic(proposed.Title), StringComparison.Ordinal))
-            return null;
+            !string.Equals(UnwrapRegistrationHeading(heading), title, StringComparison.Ordinal)) return null;
+        if (title == activity) return activity;
         // Identical schedule rows can occur under several headings. Locate the quoted row
         // inside its own section before accepting a title for that row.
         if (proposed.TitleQuote is null && !source.Text.Contains(heading, StringComparison.Ordinal) &&
@@ -115,16 +159,18 @@ public sealed partial class AcademicNoticeExtractor
         var headings = siblings.OfType<RegistrationSessionReply>().Where(s => s.ScheduleSource == proposed.ScheduleSource)
             .Select(s => s.TitleQuote ?? s.Title).OfType<string>().Where(h => h != heading && h != activity &&
                 IsText(h, 320, multiline: true)).Distinct(StringComparer.Ordinal).ToArray();
+        var standalone = LastSectionHeading(source.Text, heading, 0, source.Text.Length) >= 0;
         var quote = proposed.ScheduleEvidence!;
         for (var row = source.Text.IndexOf(quote, StringComparison.Ordinal); row >= 0;
             row = source.Text.IndexOf(quote, row + quote.Length, StringComparison.Ordinal))
         {
             var dateAt = row + quote.IndexOf(proposed.DateQuote!, StringComparison.Ordinal);
-            var prefix = source.Text.AsSpan(0, dateAt);
-            var at = prefix.LastIndexOf(heading.AsSpan(), StringComparison.Ordinal);
+            var at = standalone ? LastSectionHeading(source.Text, heading, 0, dateAt)
+                : source.Text.AsSpan(0, dateAt).LastIndexOf(heading.AsSpan(), StringComparison.Ordinal);
             if (at < 0 && !quote.Contains(heading, StringComparison.Ordinal)) continue;
-            if (at < 0) at = row + quote.IndexOf(heading, StringComparison.Ordinal);
-            if (headings.Any(other => HasSectionHeading(source.Text, other, at + heading.Length, row + quote.Length))) continue;
+            if (at < 0) at = standalone ? LastSectionHeading(source.Text, heading, row, row + quote.Length)
+                : row + quote.IndexOf(heading, StringComparison.Ordinal);
+            if (at < 0 || headings.Any(other => LastSectionHeading(source.Text, other, at + heading.Length, row + quote.Length) >= 0)) continue;
             return title;
         }
         return null;
@@ -133,8 +179,16 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex RegistrationHeadingBreak = Pattern(@"[^\S\r\n]*[\r\n]+\s*");
     private static readonly Regex RegistrationIntervalSeparator = Pattern(@"^[\s、,，;/；／|或和及与]+$");
 
-    private static bool HasSectionHeading(string source, string heading, int from, int end)
+    private static string UnwrapRegistrationHeading(string source)
     {
+        var trimmed = source.Trim();
+        return RegistrationHeadingBreak.Replace(trimmed, m =>
+            char.IsAsciiLetterOrDigit(trimmed[m.Index - 1]) && char.IsAsciiLetterOrDigit(trimmed[m.Index + m.Length]) ? " " : "");
+    }
+
+    private static int LastSectionHeading(string source, string heading, int from, int end)
+    {
+        var last = -1;
         while (from < end)
         {
             var at = source.IndexOf(heading, from, end - from, StringComparison.Ordinal);
@@ -144,9 +198,9 @@ public sealed partial class AcademicNoticeExtractor
             var lineEnd = source.IndexOf('\n', from);
             if (lineEnd < 0) lineEnd = source.Length;
             if (source.AsSpan(lineStart, at - lineStart).Trim().IsEmpty &&
-                source.AsSpan(from, lineEnd - from).Trim().IsEmpty) return true;
+                source.AsSpan(from, lineEnd - from).Trim().IsEmpty) last = at;
         }
-        return false;
+        return last;
     }
 
     private static ScheduleEvidence[]? ReadListedIntervals(RegistrationSessionReply proposed, string quote,

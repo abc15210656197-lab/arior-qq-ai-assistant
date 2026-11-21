@@ -63,13 +63,13 @@ internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? T
 
 public sealed record AcademicLinkedScheduleMaterial(string Url, string Title, bool IsImage);
 
-public sealed record AcademicScheduleEvidence(AcademicSource Source, string Quote)
+public sealed partial record AcademicScheduleEvidence(AcademicSource Source, string Quote)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicLinkedScheduleMaterial? LinkedMaterial { get; init; }
 }
 
-public sealed record AcademicCandidate(string Title, AcademicItemKind Kind, string Evidence, string? Course = null,
+public sealed partial record AcademicCandidate(string Title, AcademicItemKind Kind, string Evidence, string? Course = null,
     DateOnly? Date = null, TimeOnly? Time = null, string? Location = null, bool NeedsReview = false,
     AcademicChange Change = AcademicChange.Create, string? Details = null, TimeOnly? EndTime = null, string? Audience = null,
     AcademicScheduleEvidence? ScheduleEvidence = null, string? DisplayTitle = null,
@@ -86,7 +86,7 @@ public sealed record AcademicCandidate(string Title, AcademicItemKind Kind, stri
 
     internal bool HasSingleDayCalendarSchedule => Date is { } date && date != default && UnrepresentableRange is null &&
         !HasUnresolvedScheduleChange && DateOptions is null && DateRole != AcademicDateRole.PublishedDeadlinePending &&
-        !AcademicNoticeExtractor.HasProvisionalSchedule(this);
+        (ScheduleEvidence is { IsUserCorrected: true } || !AcademicNoticeExtractor.HasProvisionalSchedule(this));
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicMemoryRelevance? MemoryRelevance { get; init; }
@@ -178,7 +178,7 @@ public sealed record AcademicCalendarPlacement(DateOnly Date, TimeOnly? Time)
     public bool PreserveSourceTiming { get; init; }
 }
 
-public sealed record AcademicItem(string Id, AcademicCandidate Value, AcademicItemStatus Status,
+public sealed partial record AcademicItem(string Id, AcademicCandidate Value, AcademicItemStatus Status,
     IReadOnlyList<AcademicSource> Sources, bool IsCompleted = false, bool IsManual = false,
     string? TargetItemId = null, IReadOnlyList<AcademicRevision>? PreviousValues = null,
     AcademicCourseOrigin? Timetable = null, bool IsAdopted = false)
