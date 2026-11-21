@@ -270,25 +270,7 @@ public sealed partial class AcademicWorkflowStore
         source.SentAtUtc >= start && (source.SentAtUtc < trigger.SentAtUtc ||
             source.SentAtUtc == trigger.SentAtUtc && StringComparer.Ordinal.Compare(source.MessageId, trigger.MessageId) < 0));
 
-    internal AcademicItem? GetFollowUpTarget(AcademicJob trigger, AcademicSource earlier)
-    {
-        lock (_sync)
-        {
-            if (!IsCurrentJob(trigger) || earlier.GroupId != trigger.Source.GroupId || earlier.SentAtUtc >= trigger.Source.SentAtUtc)
-                return null;
-            var matching = _state.Items.Where(item => IsFollowUpTarget(item) && item.Sources.Any(source =>
-                !source.IsCommunity && source.GroupId == earlier.GroupId && source.MessageId == earlier.MessageId)).Take(2).ToArray();
-            return matching is [var target] ? target : null;
-        }
-    }
-
-    private static bool IsFollowUpTarget(AcademicItem item) => !item.IsManual && !item.IsCompleted &&
-        item.Status is AcademicItemStatus.Active or AcademicItemStatus.Preview or AcademicItemStatus.Review &&
-        item.Value.Change == AcademicChange.Create && item.Value.UnrepresentableRange is null &&
-        (item.Value.Date is null || item.Value.Time is null);
-
     public IReadOnlyList<AcademicSource> ApplyBatch(IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, DateTimeOffset now,
-        IReadOnlyList<(AcademicJob Trigger, AcademicItem Original, AcademicCandidate Value)>? followUps = null,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>>? modelContextItems = null,
         IReadOnlyList<AcademicNotice>? learningNotices = null)
     {
@@ -333,63 +315,6 @@ public sealed partial class AcademicWorkflowStore
                 acceptedSources.Add(job.Source);
             }
             if (handled.Count == 0) return [];
-            foreach (var (trigger, original, value) in followUps ?? [])
-            {
-                if (!handled.ContainsKey(trigger.Source.MessageId) || !IsCurrentJob(trigger)) continue;
-                // The controller withheld this message's own Create results in favour of the follow-up, and the
-                // message is marked processed below. A follow-up whose schedule conflicts with the original, or
-                // that the model itself flagged, is therefore kept for review rather than dropped. When the user
-                // edited the original, it already has the time, or another item holds it, skipping adds no duplicate.
-                if (!IsFollowUpTarget(original) ||
-                    value.Kind != original.Value.Kind || value.Change != AcademicChange.Create || value.NeedsReview ||
-                    value.ScheduleEvidence is not { } evidence || evidence.Source.GroupId != trigger.Source.GroupId ||
-                    evidence.Source.MessageId != trigger.Source.MessageId ||
-                    !original.Sources.Any(source => !source.IsCommunity && source.GroupId == trigger.Source.GroupId &&
-                        source.SentAtUtc < trigger.Source.SentAtUtc))
-                {
-                    if (value.NeedsReview && IsFollowUpTarget(original)) KeepUnmergedFollowUp(trigger, value);
-                    continue;
-                }
-                var index = items.FindIndex(item => item.Id == original.Id && item == original);
-                if (index < 0 || value.Date is null) continue;
-                if (original.Value.Date is { } oldDate && oldDate != value.Date ||
-                    original.Value.DateOptions is { } oldOptions && !oldOptions.Contains(value.Date.Value))
-                {
-                    KeepUnmergedFollowUp(trigger, value);
-                    continue;
-                }
-                var dated = original.Value with { Date = original.Value.Date ?? value.Date, Time = original.Value.Time ?? value.Time,
-                    EndTime = original.Value.EndTime ?? value.EndTime, ScheduleEvidence = evidence,
-                    // A concrete time replaces the earlier wording ("另行通知"); keeping both is invalid.
-                    ScheduleWording = (original.Value.Time ?? value.Time) is null ? original.Value.ScheduleWording : null,
-                    Details = value.Details ?? original.Value.Details, DateOptions = null,
-                    DateRole = value.DateRole ?? original.Value.DateRole,
-                    MemoryRelevance = value.MemoryRelevance is { } hint && AcademicNoticeRelevance.IsValidMemoryHint(original.Value, hint)
-                        ? hint : original.Value.MemoryRelevance };
-                if (dated.Date == original.Value.Date && dated.Time == original.Value.Time) continue;
-                // One follow-up that cannot be merged must not reject the whole batch.
-                try { ValidateCandidate(dated, requireEvidence: true); }
-                catch (ArgumentException) { KeepUnmergedFollowUp(trigger, value); continue; }
-                var updated = original with { Value = dated };
-                if (original.Status == AcademicItemStatus.Active && items.Any(item => item.Id != original.Id &&
-                    item.Status == AcademicItemStatus.Active && item.Value.Date == dated.Date && SameSubject(item, updated)))
-                    continue;
-                items[index] = UpdateValue(original, dated, original.Sources, now);
-            }
-
-            void KeepUnmergedFollowUp(AcademicJob trigger, AcademicCandidate value)
-            {
-                // Only Create results were withheld from the message; other changes were applied as usual.
-                if (value.Change != AcademicChange.Create) return;
-                var kept = (value with { TargetItemId = null })
-                    .RequireReview(value.ReviewReason ?? "这条后续消息补充的时间未能自动合并到原事项（例如日期与原事项不一致），请核对。");
-                // A value that is not a valid item on its own is not stored; the message text stays in the archive.
-                try { ValidateCandidate(kept, requireEvidence: true); }
-                catch (ArgumentException) { return; }
-                var review = new AcademicItem(NewId(), kept, AcademicItemStatus.Review, [trigger.Source]);
-                if (trigger.IsPreview) AddPreview(items, review);
-                else AddReview(items, review, null);
-            }
             var overflow = Math.Max(0, _processed.Count + handled.Count - MaximumProcessedJobs);
             var removed = _processed.OrderBy(pair => pair.Value).Take(overflow).Select(pair => pair.Key).ToArray();
             var learned = WithLearningSummaries(_state with { Items = items.ToArray() }, learningNotices,
@@ -442,8 +367,8 @@ public sealed partial class AcademicWorkflowStore
     {
         lock (_sync)
         {
+            if (_state.ScheduleRepairVersion >= CurrentScheduleRepairVersion) return null;
             var sameGroups = _state.ScheduleRepairGroups.SequenceEqual(groups, StringComparer.Ordinal);
-            if (_state.ScheduleRepairVersion >= CurrentScheduleRepairVersion && sameGroups) return null;
             var repairAllSourceSchedules = !sameGroups || _state.ScheduleRepairVersion < SourceScheduleRepairVersion;
             var legacyDismissed = LegacyDismissedItemIds();
             return _state.Items.Where(item => !item.RemovedFromUnrelated &&
@@ -468,8 +393,8 @@ public sealed partial class AcademicWorkflowStore
     {
         lock (_sync)
         {
+            if (_state.ScheduleRepairVersion >= CurrentScheduleRepairVersion) return false;
             var sameGroups = _state.ScheduleRepairGroups.SequenceEqual(groups, StringComparer.Ordinal);
-            if (_state.ScheduleRepairVersion >= CurrentScheduleRepairVersion && sameGroups) return false;
             // A concurrent edit or review takes precedence over the local repair.
             var changed = false;
             var items = _state.Items.ToList();

@@ -221,7 +221,6 @@ internal static class AcademicNoticeContextSelector
                 .Select(SourceTextEncoding.GetVisibleText));
     }
 
-    internal static bool IsStandaloneScheduleContinuation(string text) => IsContinuation(text, NamedTopics(text));
     internal static TimeSpan InitialLookback(string text) =>
         AcademicHistoricalReference.NeedsLookup(text) || IsShortAnswer(text, NamedTopics(text)) ? BackgroundWindow : NearbyWindow;
 

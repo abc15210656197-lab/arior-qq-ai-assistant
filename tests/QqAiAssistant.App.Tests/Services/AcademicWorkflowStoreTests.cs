@@ -1993,30 +1993,42 @@ public sealed class AcademicWorkflowStoreTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AReplyFillsAnExistingDeadlineUnlessTheUserEditedItAfterLookup(bool edited)
+    public void AModelUpdateRetainsItsSiblingAndRespectsAConcurrentUserEdit(bool edited)
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
         store.Enable([Group], Start);
-        var announcement = Source("announcement", Start.AddMinutes(1));
+        var publisher = new string('A', 64);
+        var announcement = Source("announcement", Start.AddMinutes(1)) with { PublisherKey = publisher };
         store.Enqueue(announcement);
         var assignment = Assignment("提交报告") with { Date = null, Time = null };
         store.Apply(Assert.Single(store.GetDueJobs(Start.AddMinutes(1), 1)), [assignment], Start.AddMinutes(1));
-        var reply = Source("reply", Start.AddMinutes(2));
+        var reply = Source("reply", Start.AddMinutes(2)) with { PublisherKey = publisher };
         store.Enqueue(reply);
         var job = Assert.Single(store.GetDueJobs(Start.AddMinutes(2), 1));
-        var target = Assert.IsType<AcademicItem>(store.GetFollowUpTarget(job, announcement));
+        var captured = store.GetModelContextItems(job, new HashSet<string> { announcement.MessageId }, 1);
+        var target = Assert.Single(captured);
         if (edited) store.SaveManual(target.Id, target.Value with { Title = "我编辑的报告" });
 
         var deadline = new DateOnly(2026, 11, 12);
-        var dated = assignment with { Date = deadline, Time = new(18, 0), ScheduleEvidence = new(reply, "截止周四18:00") };
-        store.ApplyBatch([(job, [])], Start.AddMinutes(2), [(job, target, dated)]);
+        var dated = assignment with { Date = deadline, Time = new(18, 0), ScheduleEvidence = new(reply, "截止周四18:00"),
+            Change = AcademicChange.Update, TargetItemId = target.Id };
+        var sibling = Assignment("领取实验资料");
+        store.ApplyBatch([(job, [dated, sibling])], reply.SentAtUtc,
+            modelContextItems: new Dictionary<string, IReadOnlyList<AcademicItem>> { [reply.MessageId] = captured });
 
-        var actual = Assert.Single(fixture.Open().Snapshot().Items);
-        Assert.Equal(target.Id, actual.Id);
+        var items = fixture.Open().Snapshot().Items;
+        var actual = Assert.Single(items, item => item.Id == target.Id);
         Assert.Equal(edited ? "我编辑的报告" : assignment.Title, actual.Value.Title);
         Assert.Equal(edited ? (DateOnly?)null : deadline, actual.Value.Date);
         Assert.Equal(edited ? null : dated.ScheduleEvidence, actual.Value.ScheduleEvidence);
+        Assert.Single(items, item => item.Value.Title == sibling.Title);
+        if (edited)
+        {
+            var pending = Assert.Single(items, item => item.Status == AcademicItemStatus.Review);
+            Assert.Equal(deadline, pending.Value.Date);
+            Assert.Equal(dated.ScheduleEvidence, pending.Value.ScheduleEvidence);
+        }
     }
 
     [Fact]
@@ -2085,6 +2097,25 @@ public sealed class AcademicWorkflowStoreTests
         Assert.False(store.ApplyScheduleRepairs([Group], []));
         Assert.Null(fixture.Open().GetScheduleRepairItems([Group]));
         Assert.Equal("手动保留", Assert.Single(store.Snapshot().Items).Value.Title);
+    }
+
+    [Fact]
+    public void AnAuthorizationChangeDoesNotRerunCompletedScheduleMigration()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        Assert.False(store.ApplyScheduleRepairs([Group], []));
+        store.Enable([Group, OtherGroup], Start);
+        const string evidence = "夜间观测时间为11月13日23:30至次日00:30。";
+        var candidate = new AcademicCandidate("夜间观测", AcademicItemKind.Event, evidence,
+            Date: new(2026, 11, 13), Time: new(23, 30));
+        Process(store, "new-observation", Start.AddMinutes(1), candidate, OtherGroup);
+        var saved = Assert.Single(store.Snapshot().Items);
+        Assert.Null(store.GetScheduleRepairItems([Group, OtherGroup]));
+        Assert.False(store.ApplyScheduleRepairs([Group, OtherGroup],
+            [(saved, candidate with { Date = null, Time = null })]));
+        Assert.Equal(candidate, Assert.Single(fixture.Open().Snapshot().Items).Value);
     }
 
     [Fact]

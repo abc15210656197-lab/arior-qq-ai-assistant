@@ -632,12 +632,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         lock (_gate)
         {
             if (_groupBackgroundRun is not null || _itemRecheckRun is not null || _store is not { } current || _account is not { } currentAccount ||
-                current.Snapshot(includeTimetableItems: false) is not { EnabledAtUtc: not null } state)
+                current.Snapshot(includeTimetableItems: false) is not { Enabled: true, EnabledAtUtc: not null, RequiresProviderAuthorization: false } state)
                 return false;
             store = current;
             account = currentAccount;
             snapshot = state;
-            selectedProvider = state.Enabled && !state.RequiresProviderAuthorization ? CaptureProviderOverride() : null;
+            selectedProvider = CaptureProviderOverride();
             var authorized = state.GroupIds.ToHashSet(StringComparer.Ordinal);
             allowed = _groups.Where(group => authorized.Contains(group.Id))
                 .ToDictionary(group => group.Id, group => group.Name, StringComparer.Ordinal);
@@ -665,7 +665,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 }
                 if (changed) Changed?.Invoke();
             }
-            if (!snapshot.Enabled || snapshot.RequiresProviderAuthorization) return false;
             if (allowed.Count > 0 && !memory.Unavailable)
                 lock (_gate)
                 {
@@ -768,8 +767,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 characters += text.Length;
             }
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
-            IReadOnlyList<(AcademicJob Trigger, AcademicItem Original, AcademicCandidate Value)> followUps;
-            var followUpQuestions = new List<AcademicClarificationProposal>();
             SetBusy(true);
             try
             {
@@ -783,8 +780,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model)
                         : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
                             model.ModelId, model.ReasoningEffort), token);
-                followUps = await ExtractLateFollowUpsAsync(store, notices, anchors, selected, token, memory.Text, null,
-                    dynamicMemory, model, followUpQuestions);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
@@ -826,13 +821,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             finally { SetBusy(false); }
             lock (_gate) _modelOutageStreak = 0;
-            var folded = followUps.Select(repair => repair.Trigger.Source.MessageId).ToHashSet(StringComparer.Ordinal);
             var modelItems = notices.Where(notice => notice.ExistingItems is { Count: > 0 }).ToDictionary(
                 notice => notice.Source.MessageId, notice => notice.ExistingItems!, StringComparer.Ordinal);
-            Apply(store, selected.Select(job => (job, folded.Contains(job.Source.MessageId)
-                ? (IReadOnlyList<AcademicCandidate>)extracted[job.Source.MessageId]
-                    .Where(candidate => candidate.Change != AcademicChange.Create).ToArray()
-                : extracted[job.Source.MessageId])).ToArray(), token, followUps, modelItems, notices, extracted, followUpQuestions);
+            Apply(store, selected.Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
+                token, modelItems, notices, extracted);
             return true;
         }
         finally
@@ -917,50 +909,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
         return (selected.Values.OrderBy(notice => notice.Source.SentAtUtc)
             .ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal).ToArray(), prior);
-    }
-
-    private async Task<IReadOnlyList<(AcademicJob Trigger, AcademicItem Original, AcademicCandidate Value)>>
-        ExtractLateFollowUpsAsync(AcademicWorkflowStore store, IReadOnlyList<AcademicNotice> notices,
-            IReadOnlyList<CanonicalMessage?> anchors, IReadOnlyList<AcademicJob> jobs, CancellationToken token,
-            string? workspaceMemory, string? workspaceFeedback, string? dynamicContextMemory,
-            AcademicSummaryModel model, List<AcademicClarificationProposal>? questions = null)
-    {
-        var repairs = new List<(AcademicJob, AcademicItem, AcademicCandidate)>();
-        for (var index = 0; index < notices.Count; index++)
-        {
-            token.ThrowIfCancellationRequested();
-            var notice = notices[index];
-            if (anchors[index] is not { } anchor || notice.Context is null ||
-                !AcademicNoticeContextSelector.IsStandaloneScheduleContinuation(notice.Text)) continue;
-            var replied = LiveDesktopSession.AcademicReplyIds(anchor).ToHashSet(StringComparer.Ordinal);
-            var targets = notice.Context.Where(item => item.IsExplicitReplyContext && replied.Contains(item.Source.MessageId) &&
-                item.Source.SentAtUtc <= notice.Source.SentAtUtc).ToArray();
-            if (targets is not [var earlier]) continue;
-            var trigger = jobs[index];
-            var original = store.GetFollowUpTarget(trigger, earlier.Source);
-            if (original is null) continue;
-            var recheck = earlier with
-            {
-                IsExplicitReplyContext = false,
-                Context = [notice with { Context = null, IsExplicitReplyContext = true }]
-            };
-            var checkedItems = await model.Extractor.ExtractAsync([recheck], token, workspaceMemory, workspaceFeedback, dynamicContextMemory,
-                model.ModelId, model.ReasoningEffort);
-            var matching = checkedItems[earlier.Source.MessageId].Where(candidate =>
-                candidate.Change == AcademicChange.Create && !candidate.NeedsReview && candidate.Kind == original.Value.Kind &&
-                candidate.Title == original.Value.Title &&
-                candidate.ScheduleEvidence?.Source.MessageId == trigger.Source.MessageId &&
-                candidate.Date is not null &&
-                (original.Value.Date is null || candidate.Date == original.Value.Date) &&
-                (original.Value.Date is null || original.Value.Time is null && candidate.Time is not null))
-                .ToArray();
-            if (matching is [var grounded])
-            {
-                repairs.Add((trigger, original, grounded));
-                questions?.AddRange(AcademicExtractionResult.Questions(checkedItems));
-            }
-        }
-        return repairs;
     }
 
     private async Task<bool> PrepareModelAsync(AcademicSummaryModel model, CancellationToken token)
@@ -1049,21 +997,18 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private void Apply(AcademicWorkflowStore store,
         IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, CancellationToken token,
-        IReadOnlyList<(AcademicJob Trigger, AcademicItem Original, AcademicCandidate Value)>? followUps = null,
-        IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>>? modelItems = null,
-        IReadOnlyList<AcademicNotice>? learningNotices = null,
-        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>? extractionResult = null,
-        IReadOnlyList<AcademicClarificationProposal>? followUpQuestions = null)
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>> modelItems,
+        IReadOnlyList<AcademicNotice> learningNotices,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extractionResult)
     {
         string? summarizedAccount;
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
             summarizedAccount = ReferenceEquals(store, _store) ? _account : null;
-            var acceptedSources = store.ApplyBatch(results, DateTimeOffset.UtcNow, followUps, modelItems, learningNotices);
-            if (extractionResult is not null) SaveClarificationResults(store, extractionResult, acceptedSources);
-            if (followUpQuestions is { Count: > 0 } && ReferenceEquals(store, _store) && !_disposed)
-                store.SaveClarificationProposals(followUpQuestions, LearningGroups(store), DateTimeOffset.UtcNow);
+            var acceptedSources = store.ApplyBatch(results, DateTimeOffset.UtcNow,
+                modelContextItems: modelItems, learningNotices: learningNotices);
+            SaveClarificationResults(store, extractionResult, acceptedSources);
             SignalLearning();
         }
         // These notices have now been read by the model (or settled as outside the scope).
