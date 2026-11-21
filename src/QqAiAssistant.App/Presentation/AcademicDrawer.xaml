@@ -1314,23 +1314,22 @@
                 <TextBlock Text="标题" Style="{StaticResource AcademicFieldLabel}"/>
                 <TextBox x:Name="TitleInput" MaxLength="180" AutomationProperties.Name="事项标题"/>
                 <TextBlock Text="类型" Style="{StaticResource AcademicFieldLabel}"/>
-                <ComboBox x:Name="KindInput" AutomationProperties.Name="事项类型">
+                <ComboBox x:Name="KindInput" SelectionChanged="KindInput_OnSelectionChanged" AutomationProperties.Name="事项类型">
                   <ComboBoxItem Content="待办"/>
                   <ComboBoxItem Content="日程"/>
                 </ComboBox>
                 <UniformGrid Columns="3">
                   <StackPanel Margin="0,0,5,0">
                     <TextBlock Text="日期（可留空）" Style="{StaticResource AcademicFieldLabel}"/>
-                    <TextBox x:Name="DateInput" MaxLength="10" ToolTip="格式：年-月-日，例如 2026-12-05" AutomationProperties.Name="事项日期"/>
+                    <p:AcademicWheelPicker x:Name="DateInput" IsDate="True" AutomationProperties.Name="事项日期"/>
                   </StackPanel>
                   <StackPanel Margin="5,0,5,0">
                     <TextBlock Text="时间（可留空）" Style="{StaticResource AcademicFieldLabel}"/>
-                    <TextBox x:Name="TimeInput" MaxLength="5" ToolTip="24 小时制，例如 14:30。待办可用 24:00 表示当天截止。新建日程只填日期时，显示在全天区。"
-                             AutomationProperties.Name="事项开始或截止时间"/>
+                    <p:AcademicWheelPicker x:Name="TimeInput" AutomationProperties.Name="事项开始或截止时间"/>
                   </StackPanel>
                   <StackPanel Margin="5,0,0,0">
                     <TextBlock Text="结束时间（可留空）" Style="{StaticResource AcademicFieldLabel}"/>
-                    <TextBox x:Name="EndTimeInput" MaxLength="5" ToolTip="日程或办理时段的结束时间，例如 16:30" AutomationProperties.Name="事项结束时间"/>
+                    <p:AcademicWheelPicker x:Name="EndTimeInput" AutomationProperties.Name="事项结束时间"/>
                   </StackPanel>
                 </UniformGrid>
                 <TextBlock x:Name="EditDateOptions" Visibility="Collapsed" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>

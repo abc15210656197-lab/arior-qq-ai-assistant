@@ -26,7 +26,7 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class MemoryRenderingResourcesCollection { }
 
 [Collection("Memory rendering resources")]
-public sealed class GroupMemoryManagementRenderTests
+public sealed partial class GroupMemoryManagementRenderTests
 {
     private const string GroupName = "A 合成课程群";
     private static readonly string Summary = "## 群聊用途\n\n" + string.Join("\n\n", Enumerable.Range(1, 10).Select(index =>
@@ -263,6 +263,7 @@ public sealed class GroupMemoryManagementRenderTests
             AssertTimetableVisibilityDoesNotDimSidebarOrReloadWorkflow();
             AssertOpeningWeekDetailsKeepsCalendarInPlaceAndExposesReadAndReturn();
             AssertNewAcademicItemEditorUsesCenteredCardAndClearsBlurOnDismissal();
+            AssertAcademicWheelEditorRoundTrip();
             AssertProfileSelectedWhileHiddenSurvivesFirstShow();
         }
         finally

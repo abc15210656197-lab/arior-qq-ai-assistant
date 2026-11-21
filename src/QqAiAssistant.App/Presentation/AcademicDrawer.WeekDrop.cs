@@ -161,8 +161,8 @@ internal partial class AcademicDrawer
         var today = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today;
         var suggested = row.Item.Value.Date ?? (_weekLayout is { } week && !week.Days.Any(column => column.Date == today)
             ? week.Days[0].Date : today);
-        var day = new DatePicker { SelectedDate = suggested.ToDateTime(TimeOnly.MinValue) };
-        var time = new TextBox { Text = FormatInputTime(row.Item.Value.Time), MaxLength = 5 };
+        var day = new AcademicWheelPicker { IsDate = true, SelectedDate = suggested };
+        var time = new AcademicWheelPicker { AllowEndOfDay = true, SelectedTime = row.Item.Value.Time };
         AutomationProperties.SetName(day, "排入周历的日期");
         AutomationProperties.SetName(time, "排入周历的时间");
         var error = new TextBlock { Foreground = Brushes.Maroon, TextWrapping = TextWrapping.Wrap };
@@ -175,7 +175,7 @@ internal partial class AcademicDrawer
         content.Children.Add(new TextBlock { Text = row.Title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         content.Children.Add(new TextBlock { Text = "日期", Margin = new Thickness(0, 8, 0, 4) });
         content.Children.Add(day);
-        content.Children.Add(new TextBlock { Text = "时间（HH:mm，留空为全天）", Margin = new Thickness(0, 8, 0, 4) });
+        content.Children.Add(new TextBlock { Text = "时间（留空为全天）", Margin = new Thickness(0, 8, 0, 4) });
         content.Children.Add(time);
         content.Children.Add(error);
         content.Children.Add(actions);
@@ -187,11 +187,9 @@ internal partial class AcademicDrawer
         TimeOnly? chosenTime = null;
         save.Click += (_, _) =>
         {
-            // The picker's own value, not its text: the text follows the system culture, so parsing it with another
-            // culture rejects or swaps day-first dates.
-            if (day.SelectedDate is not { } selected || !TryReadTime(time.Text, out chosenTime, allowEndOfDay: true))
-            { error.Text = "请选择有效日期并填写时间，例如 14:30。"; return; }
-            chosenDate = DateOnly.FromDateTime(selected);
+            if (day.SelectedDate is not { } selected) { error.Text = "请选择排入周历的日期。"; return; }
+            chosenDate = selected;
+            chosenTime = time.SelectedTime;
             motion.Dismiss(() => dialog.DialogResult = true);
         };
         if (dialog.ShowDialog() == true) await PlaceHeldWeekItemAsync(row.Item.Id, chosenDate, chosenTime);

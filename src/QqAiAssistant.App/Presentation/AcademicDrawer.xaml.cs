@@ -510,11 +510,11 @@ internal partial class AcademicDrawer : UserControl
         KindInput.IsEnabled = value?.Registration is null;
         TitleInput.Text = item is null ? "" : AcademicItemTitle.Display(item);
         var derivedCutoff = value?.DateRole == AcademicDateRole.ExamStartCutoff;
-        DateInput.Text = derivedCutoff ? "" : value?.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+        DateInput.SelectedDate = derivedCutoff ? null : value?.Date;
         EditDateOptions.Text = value?.DateOptions is { } options ? $"原文日期 {FormatDateOptions(options)}。可填写已选日期。" : "";
         EditDateOptions.Visibility = Visible(EditDateOptions.Text.Length > 0);
-        TimeInput.Text = derivedCutoff ? "" : FormatInputTime(value?.Time);
-        EndTimeInput.Text = FormatInputTime(value?.EndTime);
+        TimeInput.SelectedTime = derivedCutoff ? null : value?.Time;
+        EndTimeInput.SelectedTime = value?.EndTime;
         CourseInput.Text = value?.Course ?? "";
         LocationInput.Text = value?.Location ?? "";
         DetailsInput.Text = value?.Details ?? "";
@@ -522,27 +522,23 @@ internal partial class AcademicDrawer : UserControl
         ShowDialog(EditForm, TitleInput);
     }
 
+    private void KindInput_OnSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (TimeInput is not null) TimeInput.AllowEndOfDay = KindInput.SelectedIndex == 0;
+    }
+
     private async void SaveItem_OnClick(object sender, RoutedEventArgs args)
     {
         if (_busy) return;
         var title = TitleInput.Text.Trim();
         if (title.Length == 0) { EditError.Text = "请输入事项标题。"; return; }
-        DateOnly? date = null;
-        if (!string.IsNullOrWhiteSpace(DateInput.Text))
-        {
-            if (!DateOnly.TryParseExact(DateInput.Text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                    DateTimeStyles.None, out var parsedDate))
-            {
-                EditError.Text = "请输入 YYYY-MM-DD 格式的日期，例如 2026-12-05。";
-                return;
-            }
-            date = parsedDate;
-        }
+        var date = DateInput.SelectedDate;
         var kind = KindInput.SelectedIndex == 1 ? AcademicItemKind.Event : AcademicItemKind.Task;
-        if (!TryReadTime(TimeInput.Text, out var time, allowEndOfDay: kind == AcademicItemKind.Task) ||
-            !TryReadTime(EndTimeInput.Text, out var endTime))
+        var time = TimeInput.SelectedTime;
+        var endTime = EndTimeInput.SelectedTime;
+        if (time == AcademicClockTime.EndOfDay && kind != AcademicItemKind.Task)
         {
-            EditError.Text = "请输入 24 小时制的时间，例如 14:30。";
+            EditError.Text = "日程的开始时间不能是 24:00，请选择实际开始时刻。";
             return;
         }
         if (date is null && (time is not null || endTime is not null) ||
@@ -832,22 +828,6 @@ internal partial class AcademicDrawer : UserControl
     }
 
     private static string FormatInputTime(TimeOnly? time) => AcademicClockTime.Format(time) ?? "";
-
-    private static bool TryReadTime(string text, out TimeOnly? time, bool allowEndOfDay = false)
-    {
-        time = null;
-        if (string.IsNullOrWhiteSpace(text)) return true;
-        var trimmed = text.Trim();
-        if (allowEndOfDay && trimmed == AcademicClockTime.EndOfDayText)
-        {
-            time = AcademicClockTime.EndOfDay;
-            return true;
-        }
-        if (!TimeOnly.TryParseExact(trimmed, ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var value)) return false;
-        time = value;
-        return true;
-    }
 
     private static string? NullIfBlank(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
