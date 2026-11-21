@@ -8,9 +8,12 @@ internal sealed partial class AcademicWorkflowController
 
     public Task RecheckItemAsync(string itemId) => RecheckItemAsync(itemId, afterParticipation: false);
 
+    public Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) =>
+        RecheckItemAsync(itemId, afterParticipation: false, singleItemWhenIdle: true);
+
     /// <param name="afterParticipation">Started by "I will take part": re-reads the notice and its linked pages for the
     /// registration deadline and sessions, and never hides the item the user just chose.</param>
-    internal async Task RecheckItemAsync(string itemId, bool afterParticipation)
+    internal async Task<AcademicItemRecheckResult> RecheckItemAsync(string itemId, bool afterParticipation, bool singleItemWhenIdle = false)
     {
         AcademicWorkflowStore store;
         AcademicItemRecheckBatch batch;
@@ -21,6 +24,9 @@ internal sealed partial class AcademicWorkflowController
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (singleItemWhenIdle && (_running is not null || _communityRun is not null || _learningRun is not null ||
+                _groupBackgroundRun is not null || _itemRecheckRun is not null || _busy || _refreshRequested || _communityRefreshRequested))
+                throw new AcademicRecheckBusyException();
             if (_itemRecheckRun is not null) throw new InvalidOperationException("正在核对另一条通知，请稍候。");
             if (_store is not { } current || _account is not { } active ||
                 current.GetItemRecheckBatch(itemId, LearningGroups(current), DateTimeOffset.UtcNow) is not { } selected)
@@ -30,14 +36,17 @@ internal sealed partial class AcademicWorkflowController
             selectedProvider = CaptureProviderOverride();
             batch = selected;
             enabledAt = current.Snapshot(false).EnabledAtUtc!.Value;
-            _running?.Cancel();
-            // Stopping those runs for one recheck must not also lift their back-off after model failures.
-            var (communityRetry, communityFailures) = (_communityRetryAfter, _communityFailures);
-            var (learningRetry, learningFailures) = (_learningRetryAfter, _learningFailures);
-            ResetCommunityRun();
-            ResetLearningRun();
-            (_communityRetryAfter, _communityFailures) = (communityRetry, communityFailures);
-            (_learningRetryAfter, _learningFailures) = (learningRetry, learningFailures);
+            if (!singleItemWhenIdle)
+            {
+                _running?.Cancel();
+                // Stopping those runs for one recheck must not also lift their back-off after model failures.
+                var (communityRetry, communityFailures) = (_communityRetryAfter, _communityFailures);
+                var (learningRetry, learningFailures) = (_learningRetryAfter, _learningFailures);
+                ResetCommunityRun();
+                ResetLearningRun();
+                (_communityRetryAfter, _communityFailures) = (communityRetry, communityFailures);
+                (_learningRetryAfter, _learningFailures) = (learningRetry, learningFailures);
+            }
             operation = _itemRecheckRun = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _notice = afterParticipation ? "已记下你的选择，正在读取通知和附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
         }
@@ -94,12 +103,19 @@ internal sealed partial class AcademicWorkflowController
                 : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
                     model.ModelId, model.ReasoningEffort, recheckExisting: true), token).ConfigureAwait(false);
             var matches = MatchItemRecheckCandidates(batch, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
+            if (singleItemWhenIdle)
+            {
+                // Detect contested candidates across the original cohort before narrowing the write to one item.
+                var target = matches.Single(entry => entry.Target.Original.Id == itemId);
+                matches = [target];
+                batch = batch with { Targets = [target.Target] };
+            }
             lock (_gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (_disposed || !ReferenceEquals(store, _store) || account != _account ||
                     store.ApplyItemRecheckBatch(batch, matches, LearningGroups(store), DateTimeOffset.UtcNow, notices, extracted,
-                        allowDismiss: !afterParticipation) is not { } result)
+                        allowDismiss: !afterParticipation && !singleItemWhenIdle) is not { } result)
                     throw new InvalidOperationException("读取范围或事项已变化，核对结果未写入。");
                 _notice = result.Updated + result.Dismissed == 0
                     ? "这条通知未找到可唯一核实的新安排，原事项已保留。"
@@ -110,6 +126,7 @@ internal sealed partial class AcademicWorkflowController
                         (result.Unmatched + result.Skipped > 0 ? " 无法唯一匹配或已被修改的事项保持原样。" : "");
                 SaveClarificationResults(store, extracted, result.Skipped < batch.Targets.Count ? [batch.Source] : []);
                 SignalLearning();
+                return result;
             }
         }
         catch
@@ -159,3 +176,5 @@ internal sealed partial class AcademicWorkflowController
         }
     }
 }
+
+internal sealed class AcademicRecheckBusyException : InvalidOperationException { }

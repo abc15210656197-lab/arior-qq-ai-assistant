@@ -24,6 +24,8 @@ internal interface IAcademicDrawerSource
     Task RetryAsync();
     Task RefreshAsync();
     Task RecheckItemAsync(string itemId);
+    Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) =>
+        Task.FromException<AcademicItemRecheckResult>(new NotSupportedException("此数据源不支持后台核对事项。"));
     Task SaveAsync(AcademicDrawerDraft draft);
     Task SetCompletedAsync(string itemId, bool completed);
     Task ResolveReviewAsync(string itemId, bool accept);

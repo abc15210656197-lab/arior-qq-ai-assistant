@@ -378,6 +378,50 @@ public sealed class MemoryControlServiceTests
             "invalid_arguments");
     }
 
+    [Fact]
+    public async Task Single_item_recheck_requires_authorized_visible_source_and_reports_verified_result_without_moving_it()
+    {
+        const string id = "01abcdef01abcdef01abcdef01abcdef";
+        var card = new AcademicItem(id, new("活动报名", AcademicItemKind.Task, "合成依据"),
+            AcademicItemStatus.Review, [new("a", "1001", "测试学业群", Time)])
+            { Disposition = AcademicItemDisposition.Read, Participation = AcademicParticipationDecision.Participating };
+        var workflow = Snapshot().Workflow! with { Enabled = true, GroupIds = ["1001"], Items = [card] };
+        var finished = new TaskCompletionSource<AcademicItemRecheckResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new SyntheticSource
+        {
+            Snapshot = Snapshot() with { Workflow = workflow },
+            Recheck = itemId => { started.SetResult(itemId); return finished.Task; }
+        };
+        var router = new MemoryControlRouter(source, "test");
+        JsonObject Submit() => Data(router.Handle(new JsonObject { ["tool"] = "arior_recheck_academic_item",
+            ["arguments"] = new JsonObject { ["item_id"] = id } }));
+        source.Snapshot = source.Snapshot with { Workflow = workflow with { GroupIds = [] } };
+        Assert.Equal("item_unavailable", Submit()["reason"]!.GetValue<string>());
+        source.Snapshot = source.Snapshot with { Workflow = workflow, IsRefreshing = true };
+        Assert.Equal("busy", Submit()["reason"]!.GetValue<string>());
+        source.Snapshot = source.Snapshot with { IsRefreshing = false };
+        var first = Submit();
+        Assert.True(first["accepted"]!.GetValue<bool>());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.Equal(id, await started.Task.WaitAsync(timeout.Token));
+        Assert.Equal("busy", Submit()["reason"]!.GetValue<string>());
+        finished.SetResult(new(1, 0, 0, 0));
+        JsonNode? receipt;
+        do
+        {
+            await Task.Delay(10, timeout.Token);
+            receipt = Data(router.Handle(Request("arior_status")))["last_academic_recheck"];
+        } while (receipt!["state"]!.GetValue<string>() == "running");
+        Assert.Equal("completed", receipt["state"]!.GetValue<string>());
+        Assert.Equal(first["command_id"]!.GetValue<string>(), receipt["command_id"]!.GetValue<string>());
+        Assert.Equal(1, receipt["updated"]!.GetValue<int>());
+        Assert.DoesNotContain("活动报名", receipt.ToJsonString());
+        source.Snapshot = source.Snapshot with { AllVisibleGroups = [] };
+        Assert.Null(Data(router.Handle(Request("arior_status")))["last_academic_recheck"]);
+        Assert.Equal("item_unavailable", Submit()["reason"]!.GetValue<string>());
+    }
+
     private static JsonObject Request(string tool, string? group = null) => new()
     {
         ["tool"] = tool, ["arguments"] = group is null ? new JsonObject() : new JsonObject { ["group_id"] = group }
@@ -430,6 +474,7 @@ public sealed class MemoryControlServiceTests
         internal int Pauses { get; private set; }
         internal int RuleResets { get; private set; }
         internal Task RetryTask { get; init; } = Task.CompletedTask;
+        internal Func<string, Task<AcademicItemRecheckResult>>? Recheck { get; init; }
         internal Task PauseTask { get; init; } = Task.CompletedTask;
         internal Task<AcademicReviewRuleLearningResetResult> RuleResetTask { get; init; } =
             Task.FromResult(new AcademicReviewRuleLearningResetResult(0, 0, 0));
@@ -447,6 +492,7 @@ public sealed class MemoryControlServiceTests
         public Task RetryAsync() => throw new NotSupportedException();
         public Task RefreshAsync() => throw new NotSupportedException();
         public Task RecheckItemAsync(string itemId) => throw new NotSupportedException();
+        public Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) => Recheck!(itemId);
         public Task SaveAsync(AcademicDrawerDraft draft) => throw new NotSupportedException();
         public Task SetCompletedAsync(string itemId, bool completed) => throw new NotSupportedException();
         public Task ResolveReviewAsync(string itemId, bool accept) => throw new NotSupportedException();

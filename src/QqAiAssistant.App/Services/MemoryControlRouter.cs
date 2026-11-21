@@ -19,6 +19,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
     private readonly Lock _jobGate = new();
     private CommandState? _lastCommand;
     private GroupBackfillCommand? _groupBackfillCommand;
+    private AcademicRecheckCommand? _academicRecheck;
     private bool _resettingRules;
 
     internal Task<JsonObject> HandleAsync(JsonObject request)
@@ -113,6 +114,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
                 "arior_pause_memory" => Start(snapshot, tool, source.PauseGroupBackgroundsAsync),
                 "arior_retry_group_backfill" => StartGroupBackfill(snapshot, arguments),
                 "arior_list_backfill_issues" => ListBackfillIssues(snapshot),
+                AriorControlProtocol.RecheckAcademicItem => StartAcademicRecheck(snapshot, arguments["item_id"]!.GetValue<string>()),
                 _ => throw new ArgumentException("Unknown control tool.")
             };
             // A large result is explicitly rejected, never silently cut in the middle of confirmed memory.
@@ -180,6 +182,39 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         }
     }
 
+    private static bool IsVisibleAcademicItem(AcademicDrawerSnapshot snapshot, string id) =>
+        snapshot.Workflow is { } workflow && workflow.Items.Any(item => item.Id == id && item.Sources.Any(source =>
+            snapshot.AllVisibleGroups.Any(group => group.Id == source.GroupId) &&
+            (source.IsCommunity ? workflow.CommunityGroupIds : workflow.GroupIds).Contains(source.GroupId)));
+
+    private JsonObject StartAcademicRecheck(AcademicDrawerSnapshot snapshot, string itemId)
+    {
+        if (snapshot.Workflow is not { Enabled: true, RequiresProviderAuthorization: false } || !IsVisibleAcademicItem(snapshot, itemId))
+            return new() { ["accepted"] = false, ["reason"] = "item_unavailable" };
+        if (snapshot.IsRefreshing || snapshot.IsBuildingGroupBackgrounds)
+            return new() { ["accepted"] = false, ["reason"] = "busy" };
+        AcademicRecheckCommand job;
+        lock (_jobGate)
+        {
+            if (_academicRecheck is { State: "running" }) return new() { ["accepted"] = false, ["reason"] = "busy" };
+            job = _academicRecheck = new(Guid.NewGuid().ToString("N"), itemId, "running");
+        }
+        _ = Task.Run(async () =>
+        {
+            AcademicRecheckCommand completed;
+            try
+            {
+                var result = await source.RecheckSingleItemWhenIdleAsync(itemId).ConfigureAwait(false);
+                completed = job with { State = "completed", Result = result };
+            }
+            catch (AcademicRecheckBusyException) { completed = job with { State = "busy" }; }
+            catch (OperationCanceledException) { completed = job with { State = "cancelled" }; }
+            catch (Exception) { completed = job with { State = "failed" }; }
+            lock (_jobGate) _academicRecheck = completed;
+        });
+        return new() { ["accepted"] = true, ["command_id"] = job.Id };
+    }
+
     private JsonObject Start(AcademicDrawerSnapshot before, string tool, Func<Task> action)
     {
         var retry = tool == "arior_retry_failed_recent_week";
@@ -215,7 +250,8 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         var outcomes = snapshot.GroupBackgroundOutcomes.Where(item => visible.Contains(item.GroupId)).ToArray();
         CommandState? command;
         GroupBackfillCommand? backfill;
-        lock (_jobGate) { command = _lastCommand; backfill = _groupBackfillCommand; }
+        AcademicRecheckCommand? recheck;
+        lock (_jobGate) { command = _lastCommand; backfill = _groupBackfillCommand; recheck = _academicRecheck; }
         return new()
         {
             ["application"] = "Arior", ["version"] = version, ["process_id"] = Environment.ProcessId,
@@ -233,6 +269,12 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             ["pending_questions"] = snapshot.Clarifications.Count(item => visible.Contains(item.Source.GroupId) &&
                 item.Status == AcademicClarificationStatus.Pending),
             ["activity"] = Activity(snapshot.GroupBackgroundActivity, visible),
+            ["last_academic_recheck"] = recheck is not null && IsVisibleAcademicItem(snapshot, recheck.ItemId) ? new JsonObject
+            {
+                ["command_id"] = recheck.Id, ["item_id"] = recheck.ItemId, ["state"] = recheck.State,
+                ["updated"] = recheck.Result?.Updated, ["unmatched"] = recheck.Result?.Unmatched,
+                ["conflicted"] = recheck.Result?.Conflicted, ["skipped"] = recheck.Result?.Skipped
+            } : null,
             ["last_group_backfill"] = backfill is not null && visible.Contains(backfill.Window.ScopeKey) ? new JsonObject
             {
                 ["command_id"] = backfill.Id, ["group_id"] = backfill.Window.ScopeKey,
@@ -391,5 +433,6 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         DateTimeOffset? CompletedAtUtc, AcademicReviewRuleLearningResetResult? ResetVerification = null);
     private sealed record GroupBackfillCommand(string Id, ArchiveRequestedInterval Window, DateTimeOffset RequestedUtc,
         DateTimeOffset? CompletedUtc = null, GroupBackfillControlResult? Result = null);
+    private sealed record AcademicRecheckCommand(string Id, string ItemId, string State, AcademicItemRecheckResult? Result = null);
     private sealed class GroupUnavailableException : Exception { }
 }
