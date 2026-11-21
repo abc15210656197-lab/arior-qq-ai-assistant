@@ -493,12 +493,8 @@ public sealed class RangeTimeline : Grid
         var point = e.GetPosition(this);
         var fine = !IsOverviewOnly && Math.Abs(point.Y - DetailRailY) <= 14;
         if (!fine && Math.Abs(point.Y - OverviewRailY) > 14) return;
-        var startX = fine ? DetailX(_range.StartUtcInclusive) : OverviewX(_range.StartUtcInclusive);
-        var endX = fine ? DetailX(_range.EndUtcExclusive) : OverviewX(_range.EndUtcExclusive);
+        // Clicking the middle of the rail must not jump a handle; range changes happen only by dragging the end thumbs.
         Focus();
-        BeginInteraction(fine, Math.Abs(point.X - endX) < Math.Abs(point.X - startX));
-        CaptureMouse();
-        MoveInteraction(point.X);
         e.Handled = true;
     }
     protected override void OnMouseMove(MouseEventArgs e)
