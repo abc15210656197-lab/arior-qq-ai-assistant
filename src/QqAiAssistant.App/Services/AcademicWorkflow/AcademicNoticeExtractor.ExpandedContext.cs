@@ -95,18 +95,19 @@ public sealed partial class AcademicNoticeExtractor
         if (linked.IsBackgroundOnlyContext || linked.Source.GroupId != notice.Source.GroupId ||
             linked.Source.SentAtUtc >= notice.Source.SentAtUtc || title.Length < 4 ||
             GenericTitle.IsMatch(title) || ProceduralTitle.IsMatch(title) ||
-            !notice.Text.Contains(title, StringComparison.Ordinal) ||
-            !AcademicHistoricalReference.IsPrimarySubject(linked.Text, title) ||
             PriorSchedule.IsMatch(quote) || Reschedule.IsMatch(quote) || Cancellation.IsMatch(quote)) return default;
+        if (AcademicQuoteGrounding.Find(notice.Text, title, 96) is null ||
+            AcademicQuoteGrounding.Find(linked.Text, title, 96) is not { } linkedTitle ||
+            !AcademicHistoricalReference.IsPrimarySubject(linked.Text, linkedTitle)) return default;
         var sourceDay = DateOnly.FromDateTime(linked.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         var currentDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
-        var schedule = ReadSchedule(title, linked.Text, kind, AcademicChange.Create, sourceDay);
+        var schedule = ReadSchedule(linkedTitle, linked.Text, kind, AcademicChange.Create, sourceDay);
         // An explicit future date must agree with this occurrence; no recurrence is inferred.
         if (schedule.Date is not { } date || date < currentDay || currentDate is { } current && current != date ||
             schedule.DateSource is not { } dateSource || !quote.Contains(dateSource, StringComparison.Ordinal) ||
             schedule.TimeSource is { } clock && !quote.Contains(clock, StringComparison.Ordinal)) return default;
-        if (currentLocation is not null && (!quote.Contains(currentLocation, StringComparison.Ordinal) ||
-            !(schedule.Evidence ?? quote).Contains(currentLocation, StringComparison.Ordinal))) return default;
+        if (currentLocation is not null && (AcademicQuoteGrounding.Find(quote, currentLocation, 96) is null ||
+            AcademicQuoteGrounding.Find(schedule.Evidence ?? quote, currentLocation, 96) is null)) return default;
         return schedule;
     }
 }

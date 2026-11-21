@@ -4,6 +4,9 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 internal static class AcademicQuoteGrounding
 {
+    internal static bool IsEquivalent(string left, string right) =>
+        left == right || Normalize(left) == Normalize(right);
+
     // Return a span of the original text, never the normalized rendering. If the fallback
     // cannot locate exactly one span in this source, the citation remains unverified.
     internal static string? Find(string original, string quote, int maximumLength)
@@ -39,9 +42,13 @@ internal static class AcademicQuoteGrounding
             var offset = index;
             if (char.IsWhiteSpace(character))
             {
-                while (index + 1 < text.Length && char.IsWhiteSpace(text[index + 1])) index++;
-                if (offset == 0 || index == text.Length - 1 || IsHan(text[offset - 1]) && IsHan(text[index + 1])) continue;
-                character = ' ';
+                var lineBreaks = CountLineBreak(text, index);
+                while (index + 1 < text.Length && char.IsWhiteSpace(text[index + 1]))
+                    lineBreaks += CountLineBreak(text, ++index);
+                if (offset == 0 || index == text.Length - 1) continue;
+                if (lineBreaks < 2 && IsHan(text[offset - 1]) && IsHan(text[index + 1])) continue;
+                // Keep a boundary between paragraphs. One CRLF is just one wrap.
+                character = lineBreaks >= 2 ? '\n' : ' ';
             }
             result.Append(character switch
             {
@@ -52,6 +59,14 @@ internal static class AcademicQuoteGrounding
         }
         return result.ToString();
     }
+
+    private static int CountLineBreak(string text, int index) => text[index] switch
+    {
+        '\r' or '\u2028' => 1,
+        '\n' when index == 0 || text[index - 1] != '\r' => 1,
+        '\u2029' => 2,
+        _ => 0
+    };
 
     private static bool SplitsWord(string text, int boundary) => boundary > 0 && boundary < text.Length &&
         IsWordCharacter(text[boundary - 1]) && IsWordCharacter(text[boundary]);

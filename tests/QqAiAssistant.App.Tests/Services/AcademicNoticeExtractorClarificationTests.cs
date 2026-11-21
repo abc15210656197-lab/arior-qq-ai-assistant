@@ -74,6 +74,26 @@ public sealed class AcademicNoticeExtractorClarificationTests
     }
 
     [Fact]
+    public void AClarificationKeepsTheOriginalFormattingAndRejectsChangedContent()
+    {
+        const string sourceText = "活动报名：周五开放。";
+        var notice = Notice("notice", "g1", false) with { Text = sourceText };
+        using var answer = JsonDocument.Parse("""
+            [
+              {"topic":"preference","subject":"活动报名","question":"你想参加吗？","reason":"需要确认参与意向。","evidence":"活动报名:周五开放。"},
+              {"resolve_question_id":"q1","reason":"原文注明了开放时间。","evidence":"活动报名:周五开放。"},
+              {"resolve_question_id":"q2","reason":"原文注明了开放时间。","evidence":"活动报名:周六开放。"}
+            ]
+            """);
+        var memory = Registry("q1", "g1") + "\n" + Registry("q2", "g1");
+
+        Assert.Equal(sourceText, Assert.Single(AcademicNoticeExtractor.ReadClarifications(answer.RootElement, notice)).Quote);
+        var resolution = Assert.Single(AcademicNoticeExtractor.ReadClarificationResolutions(answer.RootElement, notice, memory));
+        Assert.Equal(sourceText, resolution.Quote);
+        Assert.Equal("q1", resolution.QuestionId);
+    }
+
+    [Fact]
     public void RereadReplacesResolutionsOnlyForCoveredMessagesEvenWhenNewQuestionsAreEmpty()
     {
         var first = new AcademicExtractionResult { ["rechecked"] = [], ["untouched"] = [] };

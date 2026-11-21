@@ -26,11 +26,13 @@ public sealed partial class AcademicNoticeExtractor
             var subject = item.GetProperty("subject").GetString();
             var question = item.GetProperty("question").GetString();
             var reason = item.GetProperty("reason").GetString();
-            var quote = item.GetProperty("evidence").GetString();
+            var quotedText = item.GetProperty("evidence").GetString();
             if (topic is not ("member_role" or "my_relation" or "participation" or "preference") ||
                 !IsText(subject, 80) || !IsText(question, 200) || !IsText(reason, 160) ||
-                !IsText(quote, 1200, multiline: true) || !notice.Text.Contains(quote, StringComparison.Ordinal) ||
+                !IsText(quotedText, 1200, multiline: true) ||
                 ContainsCitation(question) || ContainsCitation(reason) || ContainsCitation(subject)) continue;
+            var quote = AcademicQuoteGrounding.Find(notice.Text, quotedText, 1200);
+            if (!IsText(quote, 1200, multiline: true)) continue;
 
             string subjectKey;
             if (topic == "member_role")
@@ -95,9 +97,11 @@ public sealed partial class AcademicNoticeExtractor
                     property.Value.ValueKind != JsonValueKind.String)) continue;
             var id = item.GetProperty("resolve_question_id").GetString();
             var reason = item.GetProperty("reason").GetString();
-            var quote = item.GetProperty("evidence").GetString();
+            var quotedText = item.GetProperty("evidence").GetString();
             if (id is null || !sent.Contains(id) || !IsText(reason, 160) || ContainsCitation(reason) ||
-                !IsText(quote, 1200, multiline: true) || !notice.Text.Contains(quote, StringComparison.Ordinal) || !seen.Add(id)) continue;
+                !IsText(quotedText, 1200, multiline: true)) continue;
+            var quote = AcademicQuoteGrounding.Find(notice.Text, quotedText, 1200);
+            if (!IsText(quote, 1200, multiline: true) || !seen.Add(id)) continue;
             yield return new(id, reason.Trim(), notice.Source, quote);
             if (seen.Count == 64) yield break;
         }

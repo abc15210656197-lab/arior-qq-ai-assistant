@@ -822,14 +822,16 @@ public sealed partial class AcademicNoticeExtractor
         var samePublisher = notice.Source.PublisherKey is { Length: > 0 } publisher && publisher == linked.Source.PublisherKey;
         var separation = linked.Source.SentAtUtc - notice.Source.SentAtUtc;
         var closeContinuation = separation >= TimeSpan.Zero && separation <= TimeSpan.FromMinutes(2);
+        var linkedTopic = linked.Source.GroupId == notice.Source.GroupId
+            ? AcademicQuoteGrounding.Find(quote, title, 96) ?? title : title;
         var named = title.Length >= 4 && !GenericTitle.IsMatch(title) && !ProceduralTitle.IsMatch(title) &&
-            ContainsTopic(quote, title);
+            ContainsTopic(quote, linkedTopic);
         var bare = IsTimingPhrase(linked.Text);
         if (!linked.IsExplicitReplyContext && (!samePublisher || separation.Duration() > TimeSpan.FromMinutes(15) ||
             !named && !closeContinuation) || !named && !bare)
             return default;
 
-        var topicQuote = named ? title : quote;
+        var topicQuote = named ? linkedTopic : quote;
         var topic = FindQuoteContext(topicQuote, linked.Text, 0);
         var clause = topic.Clause;
         if (SeparateItem.IsMatch(clause) || PriorSchedule.IsMatch(clause) || Reschedule.IsMatch(clause) || Cancellation.IsMatch(clause))
@@ -837,7 +839,7 @@ public sealed partial class AcademicNoticeExtractor
         var localDate = DateOnly.FromDateTime(linked.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         var schedule = ReadSchedule(topicQuote, linked.Text, kind, AcademicChange.Create, localDate);
         if (schedule.Date is not null)
-            return !named || HasConnectedTopicTiming(schedule.Evidence ?? title, title, schedule) ? schedule : default;
+            return !named || HasConnectedTopicTiming(schedule.Evidence ?? topicQuote, topicQuote, schedule) ? schedule : default;
         if (existingDate is null) return default;
 
         var timing = named ? IncludeLabeledScheduleLines(topic, linked.Text).Clause : quote;
@@ -846,7 +848,7 @@ public sealed partial class AcademicNoticeExtractor
             !DeadlinePrefix.IsMatch(timing.AsSpan(0, clock[0].Index)) && !DeadlineSuffix.IsMatch(timing.AsSpan(clock[0].Index + clock[0].Length)))
             return default;
         schedule = new(existingDate, null, ParseTime(clock[0].Value), clock[0].Value, null, null, timing.Trim(), true);
-        return !named || HasConnectedTopicTiming(timing, title, schedule) ? schedule : default;
+        return !named || HasConnectedTopicTiming(timing, topicQuote, schedule) ? schedule : default;
     }
 
     private static bool HasConnectedTopicTiming(string evidence, string title, ScheduleEvidence schedule)

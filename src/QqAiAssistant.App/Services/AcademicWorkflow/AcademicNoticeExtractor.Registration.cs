@@ -80,17 +80,18 @@ public sealed partial class AcademicNoticeExtractor
         var time = ParseModelTime(proposed.Time, false);
         var end = ParseModelTime(proposed.EndTime, false);
         var location = IsText(proposed.Location, 200) ? proposed.Location : null;
-        var excerpt = proposed.ScheduleEvidence;
-        var exact = IsText(excerpt, 1200, multiline: true) && source.Text.Contains(excerpt, StringComparison.Ordinal);
-        if (!exact)
+        var excerpt = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 1200, multiline: true);
+        var reviewReason = reason;
+        if (excerpt is null)
         {
             if (string.IsNullOrWhiteSpace(source.Text)) return null;
-            var anchor = new[] { proposed.TitleQuote, proposed.Title, proposed.DateQuote }.OfType<string>().FirstOrDefault(text =>
-                text.Length > 0 && source.Text.Contains(text, StringComparison.Ordinal));
+            var anchor = ReadRegistrationQuote(source.Text, proposed.TitleQuote, 320, multiline: true) ??
+                ReadRegistrationQuote(source.Text, proposed.Title, 160, multiline: true) ??
+                ReadRegistrationQuote(source.Text, proposed.DateQuote, 24);
             var from = anchor is null ? 0 : source.Text.IndexOf(anchor, StringComparison.Ordinal);
             excerpt = source.Text.Substring(from, Math.Min(1200, source.Text.Length - from));
+            reviewReason += "模型所引文字无法核对。";
         }
-        var reviewReason = exact ? reason : reason + "模型所引文字无法核对。";
         if (date is null) reviewReason += "采用前请补充具体日期。";
         var unparsed = new[]
         {
@@ -101,7 +102,7 @@ public sealed partial class AcademicNoticeExtractor
         var unparsedTiming = unparsed.Length == 0 ? null : string.Join("、", unparsed);
         if (unparsedTiming is not null) reviewReason += $"模型填写的是「{unparsedTiming}」。";
         return new(true, title, date, time, end, location,
-            new(source.Source, excerpt!) { LinkedMaterial = source.LinkedMaterial }, reviewReason)
+            new(source.Source, excerpt) { LinkedMaterial = source.LinkedMaterial }, reviewReason)
             { UnparsedModelTiming = unparsedTiming };
     }
 
@@ -111,11 +112,17 @@ public sealed partial class AcademicNoticeExtractor
         out string reason)
     {
         reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
-        if (!IsText(proposed.ScheduleEvidence, 1200, multiline: true) || !IsText(proposed.DateQuote, 24) ||
-            proposed.Date is null || !source.Text.Contains(proposed.ScheduleEvidence, StringComparison.Ordinal) ||
-            !proposed.ScheduleEvidence.Contains(proposed.DateQuote, StringComparison.Ordinal)) return null;
+        var quote = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 1200, multiline: true);
+        if (proposed.Date is null || quote is null || ReadRegistrationQuote(quote, proposed.DateQuote, 24) is not { } dateQuote)
+            return null;
 
-        var quote = proposed.ScheduleEvidence;
+        proposed = proposed with
+        {
+            ScheduleEvidence = quote,
+            DateQuote = dateQuote,
+            TimeQuote = ReadRegistrationQuote(quote, proposed.TimeQuote, 24),
+            EndTimeQuote = ReadRegistrationQuote(quote, proposed.EndTimeQuote, 24)
+        };
         var sessionTitle = ReadSessionTitle(proposed, activity, source, siblings);
         if (sessionTitle is null)
         {
@@ -140,10 +147,9 @@ public sealed partial class AcademicNoticeExtractor
             ScheduleDateTokens(quote).Any(match => match.Value == proposed.DateQuote && IsTaskDeadline(quote, match)) ||
             IsDoubtfulScheduleQuote(quote, source.Text)) return null;
 
-        var time = IsText(proposed.TimeQuote, 24) && proposed.Time is not null && quote.Contains(proposed.TimeQuote, StringComparison.Ordinal)
+        var time = proposed.TimeQuote is not null && proposed.Time is not null
             ? UseInferredTime(proposed.Time, proposed.TimeQuote, schedule.Time, schedule.TimeSource) : null;
-        var endTime = time is not null && IsText(proposed.EndTimeQuote, 24) && proposed.EndTime is not null &&
-            quote.Contains(proposed.EndTimeQuote, StringComparison.Ordinal)
+        var endTime = time is not null && proposed.EndTimeQuote is not null && proposed.EndTime is not null
             ? UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, schedule.EndTime, schedule.EndTimeSource) : null;
         if (time == AcademicClockTime.EndOfDay || time is null && (schedule.HasTimeClue || proposed.Time is not null) ||
             proposed.EndTime is not null && (endTime is null || endTime <= time)) return null;
@@ -155,7 +161,7 @@ public sealed partial class AcademicNoticeExtractor
             reason = "关联资料给出了不同的场次时间。";
             return null;
         }
-        var location = Ground(proposed.Location, quote, 200);
+        var location = ReadRegistrationQuote(quote, proposed.Location, 200);
         if (proposed.Location is not null && location is null)
         {
             reason = "模型给出的地点无法在这场活动的时间依据中核实。";
@@ -169,20 +175,22 @@ public sealed partial class AcademicNoticeExtractor
     private static string? ReadSessionTitle(RegistrationSessionReply proposed, string activity, AcademicNotice source,
         RegistrationSessionReply?[] siblings)
     {
-        var heading = proposed.TitleQuote ?? proposed.Title;
-        if (string.IsNullOrWhiteSpace(heading)) return activity;
-        if (!IsText(heading, 320, multiline: true)) return null;
-        var title = UnwrapRegistrationHeading(proposed.Title ?? heading);
+        var modelHeading = proposed.TitleQuote ?? proposed.Title;
+        if (string.IsNullOrWhiteSpace(modelHeading)) return activity;
+        if (!IsText(modelHeading, 320, multiline: true)) return null;
+        var title = UnwrapRegistrationHeading(proposed.Title ?? modelHeading);
         if (!IsText(title, 160) || GenericTitle.IsMatch(title) || ContainsCitation(title) ||
-            !string.Equals(UnwrapRegistrationHeading(heading), title, StringComparison.Ordinal)) return null;
-        if (title == activity) return activity;
+            !AcademicQuoteGrounding.IsEquivalent(UnwrapRegistrationHeading(modelHeading), title)) return null;
+        if (AcademicQuoteGrounding.IsEquivalent(title, activity)) return title;
         // Identical schedule rows can occur under several headings. Locate the quoted row
         // inside its own section before accepting a title for that row.
-        if (proposed.TitleQuote is null && !source.Text.Contains(heading, StringComparison.Ordinal) &&
-            source.LinkedMaterial is { } material && ContainsTopic(material.Title, heading)) return title;
+        var heading = ReadRegistrationQuote(source.Text, modelHeading, 320, multiline: true);
+        if (heading is null)
+            return proposed.TitleQuote is null && source.LinkedMaterial is { } material && ContainsTopic(material.Title, modelHeading)
+                ? title : null;
         var headings = siblings.OfType<RegistrationSessionReply>().Where(s => s.ScheduleSource == proposed.ScheduleSource)
-            .Select(s => s.TitleQuote ?? s.Title).OfType<string>().Where(h => h != heading && h != activity &&
-                IsText(h, 320, multiline: true)).Distinct(StringComparer.Ordinal).ToArray();
+            .Select(s => ReadRegistrationQuote(source.Text, s.TitleQuote ?? s.Title, 320, multiline: true)).OfType<string>()
+            .Where(h => h != heading && !AcademicQuoteGrounding.IsEquivalent(h, activity)).Distinct(StringComparer.Ordinal).ToArray();
         var standalone = LastSectionHeading(source.Text, heading, 0, source.Text.Length) >= 0;
         var quote = proposed.ScheduleEvidence!;
         for (var row = source.Text.IndexOf(quote, StringComparison.Ordinal); row >= 0;
@@ -198,6 +206,12 @@ public sealed partial class AcademicNoticeExtractor
             return title;
         }
         return null;
+    }
+
+    private static string? ReadRegistrationQuote(string original, string? quote, int maximumLength, bool multiline = false)
+    {
+        var grounded = IsText(quote, maximumLength, multiline) ? AcademicQuoteGrounding.Find(original, quote, maximumLength) : null;
+        return IsText(grounded, maximumLength, multiline) ? grounded : null;
     }
 
     private static readonly Regex RegistrationHeadingBreak = Pattern(@"[^\S\r\n]*[\r\n]+\s*");
