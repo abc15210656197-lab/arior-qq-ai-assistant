@@ -17,6 +17,8 @@ public sealed record PendingLearningProposalRow(string Id, string? AccountKey, s
     public bool HasEvidence => Evidence.Length > 0;
 }
 
+public sealed record ManualRejectRuleRow(string Id, string? AccountKey, string Text, string CreatedLabel, AsyncRelayCommand RemoveCommand);
+
 public sealed partial class MainWindowViewModel
 {
     private AcademicLearningSettings? _learningSettingsSnapshot;
@@ -34,6 +36,8 @@ public sealed partial class MainWindowViewModel
     private int _officialSummaryDelayMinutes;
     private int _communitySummaryIntervalMinutes = 180;
     private int _learningIntervalMinutes;
+    private string _newManualRejectRuleText = string.Empty;
+    private string _manualRejectRuleStatus = string.Empty;
     private string _learningStatus = "登录后可查看规则。";
     private string _learningSaveStatus = string.Empty;
     private string _learningReviewStatus = string.Empty;
@@ -56,6 +60,19 @@ public sealed partial class MainWindowViewModel
     public bool CanEditLearning => !_disposed && !_learningBusy && _learningSettingsSnapshot is not null;
     public ObservableCollection<LearnedMemoryRow> LearnedMemories { get; } = [];
     public ObservableCollection<PendingLearningProposalRow> PendingLearningProposals { get; } = [];
+    public ObservableCollection<ManualRejectRuleRow> ManualRejectRules { get; } = [];
+    public bool HasManualRejectRules => ManualRejectRules.Count > 0;
+    public string NewManualRejectRuleText
+    {
+        get => _newManualRejectRuleText;
+        set
+        {
+            if (SetProperty(ref _newManualRejectRuleText, value ?? string.Empty))
+                AddManualRejectRuleCommand?.NotifyCanExecuteChanged();
+        }
+    }
+    public string ManualRejectRuleStatus { get => _manualRejectRuleStatus; private set => SetProperty(ref _manualRejectRuleStatus, value); }
+    public AsyncRelayCommand? AddManualRejectRuleCommand { get; private set; }
     public MainWindowViewModel LearningReviewOwner => _learningReviewOwner ?? this;
     public bool HasPendingLearningProposals => PendingLearningProposals.Count > 0;
     public string PendingLearningProposalCountLabel => $"{PendingLearningProposals.Count:N0} 条规则待确认";
@@ -260,8 +277,10 @@ public sealed partial class MainWindowViewModel
         SaveLearningSettingsCommand = new AsyncRelayCommand(SaveLearningSettingsAsync, () => CanEditLearning && _learningSettingsDirty);
         ClearLearnedMemoryCommand = new AsyncRelayCommand(ClearLearnedMemoryAsync, () => CanEditLearning);
         LearnNowCommand = new AsyncRelayCommand(LearnNowAsync, () => CanEditLearning && !_learningSettingsDirty && _learningSettingsSnapshot is { Enabled: true });
+        AddManualRejectRuleCommand = new AsyncRelayCommand(AddManualRejectRuleAsync,
+            () => CanEditLearning && !string.IsNullOrWhiteSpace(_newManualRejectRuleText));
         foreach (var name in new[] { nameof(RefreshLearningCommand), nameof(SaveLearningSettingsCommand),
-                     nameof(ClearLearnedMemoryCommand), nameof(LearnNowCommand) }) OnPropertyChanged(name);
+                     nameof(ClearLearnedMemoryCommand), nameof(LearnNowCommand), nameof(AddManualRejectRuleCommand) }) OnPropertyChanged(name);
     }
 
     private void SubscribeLearningChanges(AcademicWorkflowController workflow)
@@ -376,6 +395,8 @@ public sealed partial class MainWindowViewModel
             ApplyLearningSettings(new());
             if (LearnedMemories.Count > 0) LearnedMemories.Clear();
             UpdatePendingLearningProposals([]);
+            RefreshManualRejectRuleRows([]);
+            ManualRejectRuleStatus = string.Empty;
             LearnedMemoryCount = "尚无已学规则";
             LearningStatus = "登录后可查看规则。";
             NotifyLearningCommands();
@@ -409,6 +430,7 @@ public sealed partial class MainWindowViewModel
         }
         RefreshLearnedMemoryRows(snapshot);
         RefreshPendingLearningProposals(snapshot);
+        RefreshManualRejectRuleRows(snapshot.ManualRejectRules);
         LearnedMemoryCount = snapshot.Memories.Count == 0 ? "尚无已学规则" : $"已学规则 · {snapshot.Memories.Count:N0} 条";
         LearningStatus = snapshot.Status ?? (snapshot.Pending > 0 ? $"已记录 {snapshot.Pending:N0} 条，等待提炼" :
             snapshot.LastLearnedAtUtc is { } learned ? $"上次归纳 {learned.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}" : "等待待确认事项的处理记录");
@@ -666,6 +688,90 @@ public sealed partial class MainWindowViewModel
         NotifyLearningCommands();
     }
 
+    private void RefreshManualRejectRuleRows(IReadOnlyList<AcademicManualRejectRule> rules)
+    {
+        var existing = ManualRejectRules.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        var accountKey = _learningAccountKey;
+        var next = rules.Select(rule =>
+        {
+            var created = rule.CreatedAtUtc.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
+            if (existing.TryGetValue(rule.Id, out var current) && current.AccountKey == accountKey && current.Text == rule.Text)
+                return current;
+            var id = rule.Id;
+            return new ManualRejectRuleRow(id, accountKey, rule.Text, created,
+                new AsyncRelayCommand(() => RemoveManualRejectRuleAsync(id, accountKey), () => CanEditLearning));
+        }).ToArray();
+        SyncLearningRows(ManualRejectRules, next);
+        OnPropertyChanged(nameof(HasManualRejectRules));
+    }
+
+    internal async Task AddManualRejectRuleAsync()
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning || _learningAccountKey is not { } accountKey) return;
+        var lines = (_newManualRejectRuleText ?? string.Empty)
+            .Replace("\r\n", "\n")
+            .Replace('\r', '\n')
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim().TrimStart('·', '•', '-', '*').Trim())
+            .Where(line => line.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (lines.Length == 0) return;
+        SetLearningBusy(true);
+        ManualRejectRuleStatus = "正在保存手动拒收规则…";
+        var addedCount = 0;
+        string? firstError = null;
+        try
+        {
+            foreach (var line in lines)
+            {
+                try
+                {
+                    await workflow.AddManualRejectRuleAsync(line, accountKey);
+                    addedCount++;
+                }
+                catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+                {
+                    firstError ??= error.Message;
+                }
+            }
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            if (addedCount > 0) NewManualRejectRuleText = string.Empty;
+            ManualRejectRuleStatus = addedCount switch
+            {
+                > 1 => $"已添加 {addedCount} 条规则，将对后续整理立即生效。" + (firstError is null ? "" : $"（部分跳过：{firstError}）"),
+                1 => "已添加，将对后续整理立即生效。" + (firstError is null ? "" : $"（另有规则跳过：{firstError}）"),
+                _ => firstError ?? "未能添加规则，请检查输入。"
+            };
+            await RefreshLearningAsync();
+        }
+        catch (Exception error)
+        {
+            if (IsCurrentLearningScope(workflow, accountKey))
+                ManualRejectRuleStatus = error is ArgumentException or InvalidOperationException ? error.Message : "未能添加这条规则，请重试。";
+        }
+        finally { SetLearningBusy(false); }
+    }
+
+    private async Task RemoveManualRejectRuleAsync(string id, string? accountKey)
+    {
+        if (_academicFeedback is not { } workflow || !CanEditLearning || accountKey is null ||
+            !IsCurrentLearningScope(workflow, accountKey)) return;
+        SetLearningBusy(true);
+        try
+        {
+            await workflow.RemoveManualRejectRuleAsync(id, accountKey);
+            if (!IsCurrentLearningScope(workflow, accountKey)) return;
+            ManualRejectRuleStatus = "已移除这条手动拒收规则。";
+            await RefreshLearningAsync();
+        }
+        catch (Exception)
+        {
+            if (IsCurrentLearningScope(workflow, accountKey)) ManualRejectRuleStatus = "未能移除这条规则，请重试。";
+        }
+        finally { SetLearningBusy(false); }
+    }
+
     private void NotifyLearningCommands()
     {
         OnPropertyChanged(nameof(CanEditLearning));
@@ -673,7 +779,9 @@ public sealed partial class MainWindowViewModel
         RefreshLearningCommand?.NotifyCanExecuteChanged();
         ClearLearnedMemoryCommand?.NotifyCanExecuteChanged();
         LearnNowCommand?.NotifyCanExecuteChanged();
+        AddManualRejectRuleCommand?.NotifyCanExecuteChanged();
         foreach (var memory in LearnedMemories) memory.ForgetCommand.NotifyCanExecuteChanged();
+        foreach (var rule in ManualRejectRules) rule.RemoveCommand.NotifyCanExecuteChanged();
         foreach (var proposal in PendingLearningProposals)
         {
             proposal.ApproveCommand.NotifyCanExecuteChanged();

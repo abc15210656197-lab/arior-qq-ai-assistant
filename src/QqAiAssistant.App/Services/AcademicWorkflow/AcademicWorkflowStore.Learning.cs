@@ -93,6 +93,7 @@ public sealed partial class AcademicWorkflowStore
                 {
                     AccountKey = _accountId,
                     PendingProposals = pending.Select(CopyMemory).ToArray(),
+                    ManualRejectRules = (learning.ManualRejectRules ?? []).ToArray(),
                     HasPendingStandaloneReplay = HasCurrentStandaloneJointReplay(learning, authorized) ||
                         AcademicStandaloneReview.IsRelearnPreset(learning.Settings) &&
                         learning.StandaloneReplay is { } replay && replay.RecordIds.Any(id => !done.Contains(id) &&
@@ -376,8 +377,51 @@ public sealed partial class AcademicWorkflowStore
             var items = _state.Items.Select(item => item.StandaloneReview is null ? item : item with { StandaloneReview = null }).ToArray();
             Persist(_state with { Items = items, Feedback = null, Learning = new() { Settings = state.Settings, Version = state.Version + 1,
                 Records = summaries, ProcessedIds = summaries.Select(record => record.Id).ToArray(),
+                ManualRejectRules = state.ManualRejectRules,
                 Status = "已清空旧规则和处理记录，之后从新的处理操作开始学习。" } });
         }
+    }
+
+    internal const int MaximumManualRejectRules = 64;
+    internal const int MaximumManualRejectRuleLength = 200;
+
+    internal AcademicManualRejectRule AddManualRejectRule(string text, DateTimeOffset now)
+    {
+        var cleaned = (text ?? string.Empty).Trim();
+        if (cleaned.Length == 0 || cleaned.Length > MaximumManualRejectRuleLength || cleaned.Contains('\0'))
+            throw new ArgumentException($"手动拒收规则不能为空，且不超过 {MaximumManualRejectRuleLength} 字。", nameof(text));
+        if (now == default) throw new ArgumentOutOfRangeException(nameof(now));
+        lock (_sync)
+        {
+            var state = _state.Learning ?? new();
+            var existing = state.ManualRejectRules ?? [];
+            if (existing.Any(rule => string.Equals(rule.Text.Trim(), cleaned, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("已经存在相同的手动拒收规则。");
+            if (existing.Length >= MaximumManualRejectRules)
+                throw new InvalidOperationException($"手动拒收规则最多保留 {MaximumManualRejectRules} 条，请先删除旧规则。");
+            var added = new AcademicManualRejectRule("mr-" + NewId()[..12], cleaned, now.ToUniversalTime());
+            Persist(_state with { Learning = state with { ManualRejectRules = [added, .. existing] } });
+            return added;
+        }
+    }
+
+    internal bool RemoveManualRejectRule(string id)
+    {
+        if (!ValidIdentifier(id)) return false;
+        lock (_sync)
+        {
+            var state = _state.Learning ?? new();
+            var existing = state.ManualRejectRules ?? [];
+            var next = existing.Where(rule => rule.Id != id).ToArray();
+            if (next.Length == existing.Length) return false;
+            Persist(_state with { Learning = state with { ManualRejectRules = next } });
+            return true;
+        }
+    }
+
+    internal IReadOnlyList<AcademicManualRejectRule> ReadManualRejectRules()
+    {
+        lock (_sync) return (_state.Learning?.ManualRejectRules ?? []).ToArray();
     }
 
     private void ClearGeneratedLearningForGroupReset()
@@ -451,14 +495,33 @@ public sealed partial class AcademicWorkflowStore
         var present = notices.Select(notice => notice.Source.GroupId).ToHashSet(StringComparer.Ordinal);
         var names = notices.GroupBy(notice => notice.Source.GroupId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First().Source.GroupName, StringComparer.Ordinal);
+        var manualReject = BuildManualRejectRulesPrompt();
         var background = BuildGroupBackgroundPrompt(authorizedGroups, present, currentGroupNames: names);
         var clarifications = BuildClarificationPrompt(authorizedGroups, present);
         var remaining = Math.Min(MaximumDynamicMemoryPromptBytes,
-            LocalAi.WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes - Encoding.UTF8.GetByteCount(background ?? "") -
+            LocalAi.WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes - Encoding.UTF8.GetByteCount(manualReject ?? "") -
+            Encoding.UTF8.GetByteCount(background ?? "") -
             Encoding.UTF8.GetByteCount(clarifications ?? "") - Encoding.UTF8.GetByteCount(userReadingRules ?? "") - 128);
         var learned = BuildRelevanceRulesPrompt(authorizedGroups, present, remaining);
-        var parts = new[] { userReadingRules, clarifications, background, learned }.Where(part => !string.IsNullOrWhiteSpace(part)).ToArray();
+        var parts = new[] { manualReject, userReadingRules, clarifications, background, learned }.Where(part => !string.IsNullOrWhiteSpace(part)).ToArray();
         return parts.Length == 0 ? null : string.Join("\n", parts);
+    }
+
+    private string? BuildManualRejectRulesPrompt()
+    {
+        AcademicManualRejectRule[] rules;
+        lock (_sync) rules = _state.Learning?.ManualRejectRules ?? [];
+        if (rules.Length == 0) return null;
+        var result = new StringBuilder(
+            "【用户手动拒收规则——最高优先，来自用户本人设置】\n" +
+            "以下 manual_reject_rule 是用户亲手写下的「不要」，属于可信用户规则，优先于其余任何「倾向建 / 宁误录入」取向：\n" +
+            "- 明确命中以下任一规则描述的消息：一律判为 disposition=background、items=[]、questions=[]（不建任务、不建日程、不建通知，也不新增提问/待确认），并在 decision_reason 说明命中哪条规则、在 rejected_rule_id 填入对应规则的 id。\n" +
+            "- 只拒用户点名提及的类型，绝不外推：例如用户说「别记拼多多链接」绝不等于拒绝一切链接；未被点名的消息一律照常判断。\n");
+        foreach (var rule in rules)
+        {
+            result.AppendLine(JsonSerializer.Serialize(new { kind = "manual_reject_rule", id = rule.Id, text = rule.Text }, JsonOptions));
+        }
+        return result.ToString().TrimEnd();
     }
 
     internal string? BuildDynamicMemoryPrompt(QueryScope scope, string question, IReadOnlySet<string>? autoUnrelatedIds = null)
@@ -814,7 +877,14 @@ public sealed partial class AcademicWorkflowStore
         state.PendingProposals.Select(entry => entry.Id).Distinct(StringComparer.Ordinal).Count() == state.PendingProposals.Length &&
         state.RejectedProposalKeys is { Length: <= MaximumLearnedEntries } && state.RejectedProposalKeys.All(key =>
             key is { Length: 64 } && key.All(character => char.IsAsciiHexDigitUpper(character))) &&
-        ValidStandaloneReplay(state.StandaloneReplay, joint: false) && ValidStandaloneReplay(state.StandaloneJointReplay, joint: true);
+        ValidStandaloneReplay(state.StandaloneReplay, joint: false) && ValidStandaloneReplay(state.StandaloneJointReplay, joint: true) &&
+        ValidManualRejectRules(state.ManualRejectRules);
+
+    private static bool ValidManualRejectRules(AcademicManualRejectRule[]? rules) => rules is null ||
+        rules.Length <= MaximumManualRejectRules &&
+        rules.All(rule => rule is not null && ValidIdentifier(rule.Id) && LearningText(rule.Text, MaximumManualRejectRuleLength) &&
+            rule.CreatedAtUtc != default) &&
+        rules.Select(rule => rule.Id).Distinct(StringComparer.Ordinal).Count() == rules.Length;
 
     private static bool ValidStandaloneReplay(AcademicStandaloneReplay? replay, bool joint) => replay is null ||
         replay.Context is { Length: 64 } && !replay.Context.AsSpan().ContainsAnyExcept("0123456789abcdef") &&
@@ -840,6 +910,8 @@ public sealed partial class AcademicWorkflowStore
         public AcademicLearnedMemory[] Memories { get; init; } = [];
         public AcademicLearnedMemory[] History { get; init; } = [];
         public AcademicLearnedMemory[] PendingProposals { get; init; } = [];
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public AcademicManualRejectRule[]? ManualRejectRules { get; init; }
         public string[] RejectedProposalKeys { get; init; } = [];
         public AcademicStandaloneReplay? StandaloneReplay { get; init; }
         public AcademicStandaloneReplay? StandaloneJointReplay { get; init; }

@@ -88,6 +88,28 @@ internal sealed partial class AcademicWorkflowController
         return saved!;
     }
 
+    internal async Task<AcademicManualRejectRule> AddManualRejectRuleAsync(string text, string expectedAccount)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedAccount);
+        AcademicManualRejectRule? added = null;
+        await ChangeLearningAsync(store =>
+        {
+            CheckLearningAccount(expectedAccount);
+            added = store.AddManualRejectRule(text, DateTimeOffset.UtcNow);
+        }).ConfigureAwait(false);
+        return added!;
+    }
+
+    internal async Task RemoveManualRejectRuleAsync(string id, string expectedAccount)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedAccount);
+        await ChangeLearningAsync(store =>
+        {
+            CheckLearningAccount(expectedAccount);
+            store.RemoveManualRejectRule(id);
+        }).ConfigureAwait(false);
+    }
+
     internal async Task<AcademicLearningSettings> SaveLearningAutoApplyAsync(bool autoApply, string expectedAccount)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedAccount);

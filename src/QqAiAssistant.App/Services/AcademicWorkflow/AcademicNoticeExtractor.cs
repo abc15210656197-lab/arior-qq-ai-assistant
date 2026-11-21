@@ -256,6 +256,12 @@ public sealed partial class AcademicNoticeExtractor
                 throw Rejected(DiagnosticFailure.ExtractionItemCount);
             if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
                 throw Rejected(DiagnosticFailure.ExtractionDisposition);
+            var manuallyRejected = false;
+            if (IsText(row.RejectedRuleId, 160))
+            {
+                result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                manuallyRejected = row.Disposition == "background";
+            }
             var context = contextByAnchor.GetValueOrDefault(row.Source);
             var targets = targetsByAnchor.GetValueOrDefault(row.Source);
             var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint,
@@ -265,7 +271,9 @@ public sealed partial class AcademicNoticeExtractor
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
             ReadLookup(result, row, notice);
-            result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+            // D-107: hits on user manual reject rules must never spawn follow-up questions/clarifications.
+            if (!manuallyRejected)
+                result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
         return result;
@@ -1662,6 +1670,7 @@ public sealed partial class AcademicNoticeExtractor
         public required string Source { get; init; }
         public string? Disposition { get; init; }
         public string? DecisionReason { get; init; }
+        public string? RejectedRuleId { get; init; }
         public string? ExcludeEvidence { get; init; }
         public required ReplyItem[] Items { get; init; }
         public string[]? LookupTerms { get; init; }

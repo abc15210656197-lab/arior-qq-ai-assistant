@@ -87,6 +87,12 @@ public sealed partial class AcademicNoticeExtractor
                     throw Rejected(DiagnosticFailure.ExtractionItemCount);
                 if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
                     throw Rejected(DiagnosticFailure.ExtractionDisposition);
+                var manuallyRejected = false;
+                if (IsText(row.RejectedRuleId, 160))
+                {
+                    result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                    manuallyRejected = row.Disposition == "background";
+                }
                 ReadLookup(result, row, notice);
 
                 var bindings = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
@@ -108,7 +114,8 @@ public sealed partial class AcademicNoticeExtractor
                 var distinct = RemoveRedundantRegistrationItems(candidates.Distinct());
                 result[notice.Source.MessageId] = distinct;
                 if (bindings.Count > 0) attachEvidence(notice.Source.MessageId, bindings.Values.ToArray());
-                result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
+                if (!manuallyRejected)
+                    result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
             return result;
@@ -242,6 +249,12 @@ public sealed partial class AcademicNoticeExtractor
                 throw Rejected(DiagnosticFailure.ExtractionItemCount);
             if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
                 throw Rejected(DiagnosticFailure.ExtractionDisposition);
+            var manuallyRejected = false;
+            if (IsText(row.RejectedRuleId, 160))
+            {
+                result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                manuallyRejected = row.Disposition == "background";
+            }
             var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
                     memory, memoryFingerprint, row.Source, relevanceRules))
                 .OfType<AcademicCandidate>()
@@ -249,7 +262,8 @@ public sealed partial class AcademicNoticeExtractor
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
             ReadLookup(result, row, notice);
-            result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+            if (!manuallyRejected)
+                result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
         return result;

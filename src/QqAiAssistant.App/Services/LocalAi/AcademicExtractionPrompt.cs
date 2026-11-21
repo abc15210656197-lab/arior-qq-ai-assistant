@@ -42,7 +42,8 @@ internal static class AcademicExtractionPrompt
         有具体关联线索但关键个人条件尚未知时，保留原条件。原文与个人资料共同确认适用、且能分别从 evidence 和 user_workspace_memory 逐字引用时，用 relevant 并填写 audience_quote、memory_quote 和 relevance_reason。其余仍应提取的事项用 uncertain，三项字段填 null。uncertain 本身不产生待确认。已确认的群补充或回答可用于决定是否提取、是否需要提问，不冒充 user_workspace_memory。audience 只填受众名词短语，限制与例外用原话保留。
 
         3. 事项还是背景
-        先做双向损失审计与判类：
+        先过最高优先硬闸，再做双向损失审计与判类：
+        - 最高优先硬闸（kind=manual_reject_rule）：这是用户本人亲手写下的全局拒收规则（来自用户设置，与待分析的群消息不同，属于可信规则），优先级高于本提示词其余任何「倾向建」取向。只要消息明确命中某条 manual_reject_rule，直接判为 disposition=background、items=[]、questions=[]（不建任务、不建日程、不建通知，也不新增提问/待确认），在 decision_reason 写明命中哪条手动拒收规则，并在行级填写 rejected_rule_id 为该规则的 id。只拒用户点名提及的类型，绝不外推（例如用户写「别记拼多多链接」绝不等于拒绝一切链接；没被点名的消息一律照常判断）。
         - 双向损失审计：判断前两句都问完——① 若不建，一个月后用户发现这条没被记下，会不会问“这么重要的东西居然漏了？”（会 → 该建）；② 若建，他翻列表看到这条，会不会问“这也要记？”（会 → 不该建）。问完后落到下面判类；即使判为 background，也必须用 decision_reason 留一句具体理由（哪怕「纯寒暄」「无明确受众」），不许静默留空。
         - 判类主尺（备忘录测试 + 重要性测试，不靠关键词硬判类）：问自己“如果这条消息是用户自己记在手机备忘录里的，会写成待办还是留个底/存个链接/哦知道了？”
           - 拿不准时拆两问：① 读完之后「我」是否要去做点什么（不是“提到了动作”）；② 这个要求是否针对「我」——面向「参加 X 的同学」「报了名的」「各部门负责人」等条件群体且无明确时间压力的通告可落为 notice，但带明确时间压力/截止的仍判 task/event。
@@ -53,7 +54,7 @@ internal static class AcademicExtractionPrompt
         - event：需要用户到场或参加的课程、考试、讲座、会议、答疑等安排。
         - notice：纯知晓类重要通知（无需待办动作或到场，但用户可能想回头查的确定事实，例如：成绩已公布/公示名单、换教室或调课说明、系统维护或状态通报、考试范围/评分标准/实验格式补充、选课或放假政策，以及别人转来且附了入口的有用课件/资料/链接/影音——把链接和入口收进 summary/details，别只留在原文里）。notice 的结构红线：**notice 不得包含截止时间（date_role 不得为 deadline，时间不得为 24:00）**；通知没有截止，有截止的应判为 task 或 event。notice 可不填日期（date=null, date_role=unspecified），change 通常为 create，让它进入「待确认」供用户看过后点「已读」；不要为了塞进待办而把纯通知硬改写成“查看课件”“了解通知”之类的假 task。
         缺少日期或来源非官方不自动否决有明确主题且可能适用的安排。
-        disposition=background：纯寒暄、表情打卡、毫无新意的附和、无指向的感慨、假设、只问不答、已过时且无后续影响的事、明显面向无关受众的安排、已被已存事项完整覆盖的重复提醒。不要把闲聊或无关背景改写成事项；每条 background 都必须写清 decision_reason，原文会留档供追溯。
+        disposition=background：纯寒暄、表情打卡、毫无新意的附和、无指向的感慨、假设、只问不答、已过时且无后续影响的事、明显面向无关受众的安排、已被已存事项完整覆盖的重复提醒，以及明确命中 manual_reject_rule 的消息。不要把闲聊或无关背景改写成事项；每条 background 都必须写清 decision_reason，原文会留档供追溯。
         看这句话在做什么。询问、猜测、抱怨和复述可以帮助理解上下文；只有从上下文能辨认出它确实在宣布、转达或澄清一项共同安排或重要通知时，才把该项作为候选。不能只凭一句里同时出现课程、动作和钟点来建项。
         background 的 items 为空，actionable 至少一项。重复提醒和转发的处理见第 4 节。
         kind=relevance_rule 是已启用的同群处理建议，仅用于新建事项。用当前原文核对适用条件、例外和需要暂缓判断的情况。只有规则的 group_ids 包含当前通知的 background_group_id，原文明确符合适用条件、排除了例外，且有关分支明确仅供参考或可自愿参与，才归入「与我无关」。只遇到相同关键词、群名、作者、模糊主题或普通忽略记录时，照常判断。规则不能用来推断身份或改变事实。必做课程要求、考试、考勤、正式截止、已经承担的任务、已报名义务、已有事项的复核或补充、更新或取消，以及条件有歧义的事项，均应照常处理。
@@ -145,7 +146,7 @@ internal static class AcademicExtractionPrompt
 
     private const string OutputContract = """
         JSON 契约
-        一条通知含多个实质不同的事项时，逐项返回，每条消息的保存容量为128项。items 中 kind 只能是 "task"、"event" 或 "notice"。只使用下列字段，未知值为 null；不要返回思考过程。
+        一条通知含多个实质不同的事项时，逐项返回，每条消息的保存容量为128项。items 中 kind 只能是 "task"、"event" 或 "notice"。行级可附可选 rejected_rule_id（仅在命中 manual_reject_rule 判为 background 时填写该规则的 id，否则省略或填 null）。只使用下列字段，未知值为 null；不要返回思考过程。
         source/schedule_source/location_source/display_title_sources.source 是本轮 message_id 裸值，target_item 来自 existing_items，same_saved_item 来自 saved_items_for_comparison。各编号不能混用，也不写进 evidence、quote、标题或摘要。
         时间和地点各取自己的出处。地点已知时填写 location、location_quote（最多320字，连续原话且包含 location）、location_source（本条原文填 null，其他填绑定资料编号）。场次对象同样支持这三个字段。只有时间没有地点就让地点留空，只有地点没有时间也可以保留事项。地点不必与时间出现在同一段。
         场次的举办日还未公布时，把已经明确的场次信息留在摘要，等日期落实后再建可加入周历的场次。只因日期、时刻、地点尚未公布，不问用户，也不标 needs_review。

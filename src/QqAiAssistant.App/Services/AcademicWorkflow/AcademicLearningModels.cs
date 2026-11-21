@@ -4,6 +4,8 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 internal enum AcademicLearningInterval { OfficialSummary, CommunitySummary, ReviewLearning }
 
+internal sealed record AcademicManualRejectRule(string Id, string Text, DateTimeOffset CreatedAtUtc);
+
 internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnFromSummaries = true,
     bool LearnFromFeedback = true, bool UseLearnedMemory = true, string ModelId = "gpt-6-astra",
     string ReasoningEffort = "high")
@@ -72,5 +74,6 @@ internal sealed record AcademicLearningSnapshot(AcademicLearningSettings Setting
 {
     public string? AccountKey { get; init; }
     public IReadOnlyList<AcademicLearnedMemory> PendingProposals { get; init; } = [];
+    public IReadOnlyList<AcademicManualRejectRule> ManualRejectRules { get; init; } = [];
     public bool HasPendingStandaloneReplay { get; init; }
 }
