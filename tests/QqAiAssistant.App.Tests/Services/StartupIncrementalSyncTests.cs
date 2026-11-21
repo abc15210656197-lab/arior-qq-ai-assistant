@@ -566,6 +566,48 @@ public sealed class StartupIncrementalSyncTests
         coordinator.Cancel();
     }
 
+    [Fact]
+    public async Task SingleTimeoutRetriesOnceAndSucceeds()
+    {
+        var group = Group("12345", "10001", Now.AddHours(-2));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [group], Now);
+        var attempts = 0;
+        var coordinator = Coordinator(ledger, refresh: (window, _) => Task.FromResult(++attempts == 1
+            ? new ArchiveRangeReadiness(false, [new(window.ScopeKey, HistoryFailureCode.SourceTimeout)])
+            : ArchiveRangeReadiness.Ready));
+        coordinator.ObserveStatus(Status(ReceptionHealthState.Receiving));
+
+        var result = await coordinator.SyncAsync(null, default);
+
+        Assert.Equal(2, attempts);
+        Assert.True(result.RequestsFinished);
+        Assert.Empty(result.TimedOutConversations);
+        Assert.Empty(result.Issues);
+        coordinator.Cancel();
+    }
+
+    [Fact]
+    public async Task RepeatedSingleTimeoutSkipsConversationWithoutHoldingStartup()
+    {
+        var group = Group("12345", "10001", Now.AddHours(-2));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [group], Now);
+        var attempts = 0;
+        var coordinator = Coordinator(ledger, refresh: (window, _) =>
+        {
+            attempts++;
+            return Task.FromResult(new ArchiveRangeReadiness(false, [new(window.ScopeKey, HistoryFailureCode.SourceTimeout)]));
+        });
+        coordinator.ObserveStatus(Status(ReceptionHealthState.Receiving));
+
+        var result = await coordinator.SyncAsync(null, default);
+
+        Assert.Equal(2, attempts);
+        Assert.True(result.RequestsFinished);
+        Assert.Equal(group.GroupId, Assert.Single(result.TimedOutConversations).ScopeKey);
+        Assert.Contains("重试一次后仍超时", result.DisplayText, StringComparison.Ordinal);
+        coordinator.Cancel();
+    }
+
     private static StartupIncrementalSyncLedger Ledger() => StartupIncrementalSyncLedger.Capture("12345",
         [Group("12345", "10001", Now.AddHours(-1))], Now);
     private static StartupIncrementalSyncCoordinator Coordinator(StartupIncrementalSyncLedger? ledger = null,

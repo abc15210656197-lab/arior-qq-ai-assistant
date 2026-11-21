@@ -222,25 +222,27 @@ public partial class App
                 // Source request completion never certifies QQ retained every
                 // historical message. Preserve limitations in the workspace.
                 if (sync.LimitedNewConversations > 0 || sync.Warnings.Count > 0 || sync.RejectedEmptyConversations.Count > 0 ||
-                    sync.AnchorUnavailableConversations.Count > 0 || sync.DeferredConversations.Count > 0)
-                    viewModel.ReportStartupSyncLimitations(sync.DisplayText);
+                    sync.AnchorUnavailableConversations.Count > 0 || sync.DeferredConversations.Count > 0 ||
+                    sync.TimedOutConversations.Count > 0)
+                    viewModel.ReportStartupSyncLimitations(sync.DisplayText + StartupSyncIssueSummary(viewModel, sync.TimedOutConversations, "已跳过超时"));
                 loading.SetStage(sync.DisplayText);
                 return true;
             }
-            loading.SetStage(sync.DisplayText);
+            loading.SetStage(sync.TimedOut ? "启动核对等待超时" : "启动新消息核对尚未完成");
+            var issueSummary = StartupSyncIssueSummary(viewModel, sync.Issues, "未完成");
             var action = await PromptForegroundAsync(loading, new StartupPromptOptions(
-                sync.DisplayText + StartupSyncIssueSummary(viewModel, sync) +
-                "\n部分区段尚未核对完。可以重试，或进入工作台并保持实时收件。",
+                (issueSummary.Length > 0 ? issueSummary.TrimStart('\n') + "\n" : string.Empty) +
+                "部分区段尚未核对完。可以重试，或进入工作台并保持实时收件。\n" + sync.DisplayText,
                 ArchiveEntryLabel: "进入并继续收件"), token);
             if (action is null)
             {
-                viewModel.ReportStartupSyncLimitations(sync.DisplayText + StartupSyncIssueSummary(viewModel, sync));
+                viewModel.ReportStartupSyncLimitations(sync.DisplayText + issueSummary);
                 return viewModel.ReceptionHealth.State == ReceptionHealthState.Receiving;
             }
             if (action == StartupPromptChoice.Retry) continue;
             if (action == StartupPromptChoice.Offline)
             {
-                if (viewModel.ContinueStartupWithLiveReception(sync.DisplayText + StartupSyncIssueSummary(viewModel, sync))) return true;
+                if (viewModel.ContinueStartupWithLiveReception(sync.DisplayText + issueSummary)) return true;
                 // The channel is not receiving right now (e.g. reconnecting). Never turn a
                 // "continue receiving" choice silently into offline entry that also ends QQ.
                 var next = await PromptForegroundAsync(loading, new StartupPromptOptions(
@@ -257,14 +259,15 @@ public partial class App
         }
     }
 
-    private static string StartupSyncIssueSummary(MainWindowViewModel viewModel, StartupIncrementalSyncResult result)
+    private static string StartupSyncIssueSummary(MainWindowViewModel viewModel,
+        IReadOnlyList<ArchiveSyncIssue> issues, string label)
     {
-        if (result.Issues.Count == 0) return string.Empty;
-        var names = result.Issues.Select(issue => viewModel.Groups.FirstOrDefault(group => group.GroupId == issue.ScopeKey)?.DisplayName)
+        if (issues.Count == 0) return string.Empty;
+        var names = issues.Select(issue => viewModel.Groups.FirstOrDefault(group => group.GroupId == issue.ScopeKey)?.DisplayName)
             .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.Ordinal).Take(6)
             .Select(name => StartupPromptOptions.ToDisplayText(name, 48)).ToArray();
-        return $"\n未完成 {result.Issues.Count} 个会话" + (names.Length == 0 ? "。" :
-            "：" + string.Join("、", names) + (result.Issues.Count > names.Length ? " 等。" : "。"));
+        return $"\n{label} {issues.Count} 个会话" + (names.Length == 0 ? "。" :
+            "：" + string.Join("、", names) + (issues.Count > names.Length ? " 等。" : "。"));
     }
 
     private async Task EnterStartupOfflineAsync(MainWindowViewModel viewModel, CancellationToken token)

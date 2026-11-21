@@ -50,10 +50,14 @@ public sealed record StartupIncrementalSyncResult(bool RequestsFinished, bool Ti
     public IReadOnlyList<ArchiveSyncIssue> AnchorUnavailableConversations { get; init; } = [];
     /// <summary>Deferred to keep QQ request volume low; resumes on a later run, not holding startup.</summary>
     public IReadOnlyList<ArchiveSyncIssue> DeferredConversations { get; init; } = [];
+    /// <summary>Timed out even after one startup retry; skipped so startup can enter and surfaced in workspace.</summary>
+    public IReadOnlyList<ArchiveSyncIssue> TimedOutConversations { get; init; } = [];
     public string DisplayText => new StartupIncrementalSyncProgress(RequestsFinished
         ? StartupIncrementalSyncPhase.Completed : TimedOut ? StartupIncrementalSyncPhase.TimedOut : StartupIncrementalSyncPhase.Failed,
         TotalConversations, CompletedConversations, ProcessedMessages, Pages).DisplayText +
         (LimitedNewConversations == 0 ? "" : $" {LimitedNewConversations} 个新会话仅核对最近 24 小时，更早历史未补查。") +
+        (TimedOutConversations.Count == 0 ? "" :
+            $" {TimedOutConversations.Count} 个会话重试一次后仍超时，已跳过以便先进入，可在工作台补查。") +
         (RejectedEmptyConversations.Count == 0 ? "" :
             $" {RejectedEmptyConversations.Count} 个本地尚无消息的会话被 QQ 拒绝读取最新记录，保持未核对，可在工作台重试。") +
         (AnchorUnavailableConversations.Count == 0 ? "" :
@@ -331,6 +335,22 @@ internal sealed class StartupIncrementalSyncCoordinator
                     catch (OperationCanceledException) { throw; }
                     catch (Exception exception)
                     { result = new(false, [new(window.ScopeKey, HistoryFailureClassifier.Classify(exception))]); }
+                    // A single transient QQ timeout retries once; if it still times out, startup skips it and notifies in workspace.
+                    if (!result.RequestsFinished && result.Issues.Count > 0 &&
+                        result.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.SourceTimeout) &&
+                        !linked.Token.IsCancellationRequested && _isCurrent())
+                    {
+                        bool canRetry;
+                        lock (_state) canRetry = _health == ReceptionHealthState.Receiving;
+                        if (canRetry)
+                        {
+                            RenewProgressBudget();
+                            try { result = await _refresh(window, linked.Token).ConfigureAwait(false); }
+                            catch (OperationCanceledException) { throw; }
+                            catch (Exception exception)
+                            { result = new(false, [new(window.ScopeKey, HistoryFailureClassifier.Classify(exception))]); }
+                        }
+                    }
                     linked.Token.ThrowIfCancellationRequested();
                     RenewProgressBudget(); // Advancing through a typed conversation result is real orchestration progress.
                     if (!_isCurrent()) return Result(issues, false, HistoryFailureCode.StateInvalid, processed, pages);
@@ -428,14 +448,24 @@ internal sealed class StartupIncrementalSyncCoordinator
             .Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
         var deferred = pending.Where(issue => deferredKeys.Contains(issue.ScopeKey)).ToArray();
         pending.RemoveAll(issue => deferredKeys.Contains(issue.ScopeKey));
-        return new(windows.Count == _ledger.Count && completed + rejected.Length + noAnchor.Length + deferred.Length == _ledger.Count && !timedOut && fallback == HistoryFailureCode.None,
+        // A conversation that still only timed out after its one startup retry is skipped so startup can enter,
+        // stays non-green, and is surfaced in the workspace for manual backfill.
+        var timedOutKeys = windows.Where(item => !item.Completed && !rejectedEmpty.Contains(item.ScopeKey) &&
+                !anchorless.Contains(item.ScopeKey) && !deferredKeys.Contains(item.ScopeKey) &&
+                issues.Any(issue => issue.ScopeKey == item.ScopeKey) &&
+                issues.Where(issue => issue.ScopeKey == item.ScopeKey).All(issue => issue.ErrorCode == HistoryFailureCode.SourceTimeout))
+            .Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
+        var timedOutList = pending.Where(issue => timedOutKeys.Contains(issue.ScopeKey)).ToArray();
+        pending.RemoveAll(issue => timedOutKeys.Contains(issue.ScopeKey));
+        return new(windows.Count == _ledger.Count && completed + rejected.Length + noAnchor.Length + deferred.Length + timedOutList.Length == _ledger.Count && !timedOut && fallback == HistoryFailureCode.None,
             timedOut, _ledger.Count, completed, processed, pages, windows.Count(item => item.IsLimitedNewConversation),
             pending.AsReadOnly(), _ledger.Warnings)
         {
             CapturedEndUtc = windows.FirstOrDefault()?.EndUtc, HasPotentialRealtimeGap = _hasPotentialRealtimeGap,
             RejectedEmptyConversations = Array.AsReadOnly(rejected),
             AnchorUnavailableConversations = Array.AsReadOnly(noAnchor),
-            DeferredConversations = Array.AsReadOnly(deferred)
+            DeferredConversations = Array.AsReadOnly(deferred),
+            TimedOutConversations = Array.AsReadOnly(timedOutList)
         };
     }
 }
