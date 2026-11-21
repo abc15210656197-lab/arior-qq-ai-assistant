@@ -72,14 +72,38 @@ public sealed partial class AcademicWorkflowStore
             var item = next.Items[index];
             if (item.ConfirmedRegistrationSessionIds is not { IsDefaultOrEmpty: false } confirmed ||
                 index < _state.Items.Length && ReferenceEquals(item, _state.Items[index])) continue;
-            var current = item.Participation == AcademicParticipationDecision.Participating
-                ? item.GetRegistrationSessions().Select(item.RegistrationSessionId).Where(confirmed.Contains).Distinct().ToImmutableArray()
-                : [];
-            if (current.Length == confirmed.Length) continue;
+            var previous = index < _state.Items.Length && _state.Items[index].Id == item.Id
+                ? _state.Items[index] : _state.Items.FirstOrDefault(prior => prior.Id == item.Id);
+            var current = ReconcileSessionSelections(previous, item, confirmed);
+            if (current.SequenceEqual(confirmed)) continue;
             updated ??= next.Items.ToArray();
             updated[index] = item with { ConfirmedRegistrationSessionIds = current.IsEmpty ? null : current };
         }
         return updated is null ? next : next with { Items = updated };
+    }
+
+    private static ImmutableArray<string> ReconcileSessionSelections(AcademicItem? previous, AcademicItem item,
+        ImmutableArray<string> confirmed)
+    {
+        if (item.Participation != AcademicParticipationDecision.Participating) return [];
+        var sessions = item.GetRegistrationSessions();
+        var valid = sessions.Select(item.RegistrationSessionId).ToHashSet(StringComparer.Ordinal);
+        if (confirmed.All(valid.Contains)) return confirmed;
+        var selected = confirmed.Where(valid.Contains).ToHashSet(StringComparer.Ordinal);
+        if (previous?.Value.Registration is { } oldRegistration && item.Value.Registration is { } registration)
+        {
+            var old = previous.GetRegistrationSessions();
+            foreach (var prior in old.Where(session => previous.IsRegistrationSessionSelected(session) &&
+                         confirmed.Contains(previous.RegistrationSessionId(session)) && !valid.Contains(previous.RegistrationSessionId(session))))
+            {
+                // A corrected caption can keep a choice only if the same source identifies the exact same slot both ways.
+                var replacements = sessions.Where(session => IsSessionTitleCorrection(prior, session, oldRegistration, registration)).Take(2).ToArray();
+                if (replacements is [var replacement] &&
+                    old.Count(session => IsSessionTitleCorrection(session, replacement, oldRegistration, registration)) == 1)
+                    selected.Add(item.RegistrationSessionId(replacement));
+            }
+        }
+        return sessions.Select(item.RegistrationSessionId).Where(selected.Contains).Distinct().ToImmutableArray();
     }
 
     private static AcademicRegistration? MergeRegistration(AcademicRegistration? existing, AcademicRegistration? incoming,
@@ -96,8 +120,8 @@ public sealed partial class AcademicWorkflowStore
         {
             if (matches[index] is { } match)
                 merged[match] = replaceMatchingSchedule && SessionSchedulesConflict(prior[match], next[index])
-                    ? next[index] : MergeRegistrationSession(prior[match], next[index]);
-            else if (merged.Count < AcademicRegistration.MaximumSessions)
+                    ? next[index] : MergeRegistrationSession(prior[match], next[index], existing, incoming);
+            else
                 merged.Add(next[index]);
         }
         if (merged.SequenceEqual(prior)) return existing;
@@ -110,7 +134,8 @@ public sealed partial class AcademicWorkflowStore
             };
     }
 
-    private static AcademicRegistrationSession MergeRegistrationSession(AcademicRegistrationSession old, AcademicRegistrationSession next)
+    private static AcademicRegistrationSession MergeRegistrationSession(AcademicRegistrationSession old, AcademicRegistrationSession next,
+        AcademicRegistration previous, AcademicRegistration incoming)
     {
         if (SessionSchedulesConflict(old, next)) return old;
         var time = old.Time ?? next.Time;
@@ -123,19 +148,49 @@ public sealed partial class AcademicWorkflowStore
         if (old.Evidence.Source.GroupId != next.Evidence.Source.GroupId)
             return hasNewTiming && time == next.Time && endTime == next.EndTime && wording == next.ScheduleWording &&
                 location == next.Location ? next : old;
+        var improvedTitle = IsSessionTitleCorrection(old, next, previous, incoming);
         return old with
         {
-            Title = old.Title ?? next.Title,
+            Title = improvedTitle ? next.Title : old.Title ?? next.Title,
             Time = time,
             EndTime = endTime,
             ScheduleWording = wording,
             Location = location,
-            Evidence = hasNewTiming ? next.Evidence : old.Evidence
+            Evidence = hasNewTiming || improvedTitle ? next.Evidence : old.Evidence
         };
     }
 
-    private static bool CompatibleRegistrationSubjects(AcademicRegistration? left, AcademicRegistration? right) =>
-        left is null || right is null || Normalize(left.ActivityTitle) == Normalize(right.ActivityTitle);
+    private static bool CompatibleRegistrationSubjects(AcademicRegistration? left, AcademicRegistration? right)
+    {
+        if (left is null || right is null) return true;
+        var a = Normalize(left.ActivityTitle);
+        var b = Normalize(right.ActivityTitle);
+        if (a == b) return true;
+        return (a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal)) &&
+            left.GetSessions().Any(old => right.GetSessions().Any(next => SameVerifiedSlot(old, next)));
+    }
+
+    private static bool SameVerifiedSlot(AcademicRegistrationSession old, AcademicRegistrationSession next)
+    {
+        if (old.Date != next.Date || old.Time is null || old.Time != next.Time || old.EndTime != next.EndTime ||
+            string.IsNullOrWhiteSpace(old.Location) || Normalize(old.Location) != Normalize(next.Location)) return false;
+        var a = old.Evidence;
+        var b = next.Evidence;
+        if (a.Source.GroupId != b.Source.GroupId) return false;
+        if (a.LinkedMaterial is { } first && b.LinkedMaterial is { } second)
+            return first.Origin == second.Origin && first.Url == second.Url;
+        return a.Source.MessageId == b.Source.MessageId;
+    }
+
+    private static bool IsSessionTitleCorrection(AcademicRegistrationSession old, AcademicRegistrationSession next,
+        AcademicRegistration previous, AcademicRegistration candidate)
+    {
+        if (next.Title is null || !SameVerifiedSlot(old, next)) return false;
+        var a = old.TitleIdentity(previous.ActivityTitle);
+        var b = next.TitleIdentity(candidate.ActivityTitle);
+        return a != b && b != Normalize(candidate.ActivityTitle) &&
+            (a == Normalize(previous.ActivityTitle) || a.Length >= 4 && b.Contains(a, StringComparison.Ordinal));
+    }
 
     private static bool RegistrationSchedulesConflict(AcademicRegistration? previous, AcademicRegistration? candidate)
     {
@@ -158,6 +213,14 @@ public sealed partial class AcademicWorkflowStore
         if (previous.Sessions is null && candidate.Sessions is null && old.Count == 1 && next.Count == 1) return [0];
         var matches = new int?[next.Count];
         var used = new HashSet<int>();
+        var previousSubject = Normalize(previous.ActivityTitle);
+        var candidateSubject = Normalize(candidate.ActivityTitle);
+        bool SameRenamedSlot(AcademicRegistrationSession before, AcademicRegistrationSession after) =>
+            IsSessionTitleCorrection(before, after, previous, candidate) || IsSessionTitleCorrection(after, before, candidate, previous) ||
+            before.TitleIdentity(previous.ActivityTitle) == previousSubject && after.TitleIdentity(candidate.ActivityTitle) == candidateSubject &&
+            SameVerifiedSlot(before, after);
+        var renameTargets = old.Select(prior => Enumerable.Range(0, next.Count)
+            .Where(index => SameRenamedSlot(prior, next[index])).Take(2).ToArray()).ToArray();
         for (var index = 0; index < next.Count; index++)
         {
             var session = next[index];
@@ -168,7 +231,9 @@ public sealed partial class AcademicWorkflowStore
             var exact = labels.Where(prior => old[prior].MatchesLegacyOccurrence(session)).Take(2).ToArray();
             var legacy = Enumerable.Range(0, old.Count).Where(prior => (old[prior].Title is null || session.Title is null) &&
                 old[prior].MatchesLegacyOccurrence(session) && next.Count(old[prior].MatchesLegacyOccurrence) == 1).Take(2).ToArray();
-            var found = exact is [var certain] ? certain : labels is [var named] &&
+            var corrected = Enumerable.Range(0, old.Count)
+                .Where(prior => renameTargets[prior] is [var only] && only == index).Take(2).ToArray();
+            var found = exact is [var certain] ? certain : corrected is [var upgraded] ? upgraded : labels is [var named] &&
                 next.Count(other => other.TitleIdentity(candidate.ActivityTitle) == title) == 1 ? named :
                 legacy is [var occurrence] ? occurrence : -1;
             if (found >= 0 && used.Add(found)) matches[index] = found;
@@ -182,7 +247,7 @@ public sealed partial class AcademicWorkflowStore
         if (value.Registration is not { } registration) return true;
         if (string.IsNullOrWhiteSpace(registration.ActivityTitle) || registration.ActivityTitle.Length > 160 ||
             registration.ActivityTitle.Any(char.IsControl)) return false;
-        if (registration.Sessions is { } sessions && (sessions.IsDefaultOrEmpty || sessions.Length > AcademicRegistration.MaximumSessions ||
+        if (registration.Sessions is { } sessions && (sessions.IsDefaultOrEmpty ||
             sessions.Any(session => session is null || string.IsNullOrWhiteSpace(session.Title)) ||
             sessions.Select(session => (Title: session.TitleIdentity(registration.ActivityTitle), session.Date, session.Time,
                 Location: Normalize(session.Location))).Distinct().Count() != sessions.Length)) return false;

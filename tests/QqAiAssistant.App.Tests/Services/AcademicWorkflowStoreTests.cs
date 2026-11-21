@@ -527,6 +527,111 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Equal(sessions[0].Date, Assert.Single(item.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Date);
     }
 
+    [Theory]
+    [InlineData("实验室开放日")]
+    [InlineData("潮汐观测")]
+    public void RecheckCompletesSessionTitleAndPreservesOnlyTheChosenOccurrence(string oldTitle)
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("field-lab-programme", Start.AddMinutes(1));
+        var programme = OptionalRegistration(source);
+        var proof = new AcademicScheduleEvidence(source,
+            "潮汐观测：从取样到绘图。11月14日在工程实验中心开两场，09:00至10:30、14:30至16:00，任选一场。")
+        {
+            LinkedMaterial = new("https://example.org/lab/programme", "实验室开放日场次安排", true)
+        };
+        var prior = WorkshopSessions(source)[0] with { Title = oldTitle, Evidence = proof };
+        var full = prior with { Title = "潮汐观测：从取样到绘图" };
+        var morning = full with { Time = new(9, 0), EndTime = new(10, 30) };
+        var sibling = WorkshopSessions(source)[1];
+        var initial = programme with { Registration = new("实验室开放日") { Sessions = [prior, sibling] } };
+        Process(store, source.MessageId, source.SentAtUtc, initial);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, prior, true);
+
+        var rechecked = initial with { Registration = new("实验室开放日") { Sessions = [morning, sibling, full] } };
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        Assert.Equal(1, store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), rechecked)], groups, Start.AddMinutes(2))!.Updated);
+
+        var item = Assert.Single(fixture.Open().Snapshot().Items);
+        var sessions = item.GetRegistrationSessions();
+        Assert.Equal(3, sessions.Count);
+        Assert.Equal(2, sessions.Count(session => session.Title == full.Title));
+        Assert.True(item.IsRegistrationSessionSelected(full));
+        Assert.False(item.IsRegistrationSessionSelected(morning));
+        Assert.False(item.IsRegistrationSessionSelected(sibling));
+        var calendar = Assert.Single(item.GetCalendarItems(), card => card.RegistrationItemId == id);
+        Assert.Equal(full.Title, calendar.Value.Title);
+        Assert.Equal(full.Time, calendar.Value.Time);
+    }
+
+    [Fact]
+    public void RecheckRecognizesTheSameSlotWhenBothCaptionsAreDifferentFormsOfTheParentTitle()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("returning-lab-programme", Start.AddMinutes(1));
+        var sessions = WorkshopSessions(source);
+        var prior = sessions[0] with { Title = "实验室开放日" };
+        var initial = OptionalRegistration(source) with { Registration = new(prior.Title!) { Sessions = [prior] } };
+        Process(store, source.MessageId, source.SentAtUtc, initial);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, prior, true);
+
+        var reworded = prior with { Title = "第六届实验室开放日" };
+        var rechecked = initial with { Registration = new(reworded.Title!) { Sessions = [reworded, sessions[1]] } };
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        Assert.Equal(0, store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), rechecked)], groups, Start.AddMinutes(2))!.Conflicted);
+
+        var item = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(2, item.GetRegistrationSessions().Count);
+        Assert.Contains(item.GetRegistrationSessions(), session => session.Title == sessions[1].Title);
+        Assert.False(item.IsRegistrationSessionSelected(sessions[1]));
+        var chosen = Assert.Single(item.GetCalendarItems(), card => card.RegistrationItemId == id);
+        Assert.Equal(prior.Date, chosen.Value.Date);
+        Assert.Equal(prior.Time, chosen.Value.Time);
+        Assert.Equal(prior.Location, chosen.Value.Location);
+    }
+
+    [Theory]
+    [InlineData("植物标本制作")]
+    [InlineData("实验室开放日")]
+    public void RecheckDoesNotTransferASelectionToAnUnrelatedOrAmbiguousTitle(string oldTitle)
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("parallel-lab-stations", Start.AddMinutes(1));
+        var prior = WorkshopSessions(source)[0] with { Title = oldTitle };
+        var initial = OptionalRegistration(source) with { Registration = new("实验室开放日") { Sessions = [prior] } };
+        Process(store, source.MessageId, source.SentAtUtc, initial);
+        var id = Assert.Single(store.Snapshot().Items).Id;
+        store.SetParticipation(id, participate: true);
+        store.SetRegistrationSession(id, prior, true);
+
+        var geology = prior with { Title = "矿物鉴定" };
+        var optics = prior with { Title = "光谱演示" };
+        var rechecked = initial with { Registration = new("实验室开放日") { Sessions = [geology, optics] } };
+        IReadOnlySet<string> groups = new HashSet<string> { Group };
+        var batch = store.GetItemRecheckBatch(id, groups, Start.AddMinutes(2))!;
+        Assert.Equal(1, store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), rechecked)], groups, Start.AddMinutes(2))!.Updated);
+
+        var item = Assert.Single(fixture.Open().Snapshot().Items);
+        foreach (var session in new[] { geology, optics })
+        {
+            Assert.Contains(item.GetRegistrationSessions(), actual => actual.Title == session.Title);
+            Assert.False(item.IsRegistrationSessionSelected(session));
+            Assert.DoesNotContain(item.GetCalendarItems(), card => card.Value.Title == session.Title);
+        }
+    }
+
     private static ImmutableArray<AcademicRegistrationSession> WorkshopSessions(AcademicSource source) =>
     [
         OptionalRegistration(source).Registration!.Session! with { Title = "观测站参观" },
