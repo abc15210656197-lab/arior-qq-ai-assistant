@@ -1086,6 +1086,8 @@ public sealed partial class AcademicWorkflowStore
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public AcademicReadingRule[]? ReadingRules { get; init; }
         public DateTimeOffset? CommunityThroughUtc { get; init; }
+        public DateTimeOffset? CommunityLastStartedUtc { get; init; }
+        public long CommunityLastStartedAuthorization { get; init; }
         public long CommunityAuthorizationVersion { get; init; }
         public int CommunityCoverageVersion { get; init; }
         public AcademicItem[] Items { get; init; } = [];

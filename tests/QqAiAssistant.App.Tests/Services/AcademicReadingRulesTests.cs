@@ -43,6 +43,36 @@ public sealed class AcademicReadingRulesTests
     }
 
     [Fact]
+    public void InterruptedCommunityRunKeepsTheSixHourCadenceAndReadsAllUnfinishedMessagesAtTheNextRun()
+    {
+        using var fixture = new ArchiveFixture();
+        var store = fixture.Open();
+        store.Enable(["official"], Now);
+        store.SetCommunityScope(["community"], Now);
+        store.SaveLearningInterval(AcademicLearningInterval.CommunitySummary, 360);
+        var first = store.ReadCommunitySchedule(Now);
+        var cursor = Assert.IsType<DateTimeOffset>(first.Cursor);
+        Assert.Equal(Now.AddDays(-7), cursor);
+        Assert.Null(first.LastStarted);
+        Assert.True(store.TryMarkCommunityStarted(store.Snapshot(false).CommunityAuthorizationVersion, cursor, Now));
+
+        store = fixture.Open();
+        var persisted = store.ReadCommunitySchedule(Now.AddMinutes(15));
+        Assert.Equal(360, persisted.IntervalMinutes);
+        Assert.Equal(Now, persisted.LastStarted);
+        Assert.Equal(cursor, persisted.Cursor);
+        Assert.Null(AcademicWorkflowController.CommunityReadStart(cursor, Now.AddHours(6).AddSeconds(-1),
+            persisted.IntervalMinutes, persisted.LastStarted));
+        Assert.Equal(cursor, AcademicWorkflowController.CommunityReadStart(cursor, Now.AddHours(6),
+            persisted.IntervalMinutes, persisted.LastStarted));
+        Assert.Equal(cursor, AcademicWorkflowController.CommunityReadStart(cursor, Now.AddMinutes(20), 0, persisted.LastStarted));
+        store.SaveLearningInterval(AcademicLearningInterval.CommunitySummary, 60);
+        var shortened = store.ReadCommunitySchedule(Now.AddHours(1));
+        Assert.Equal(cursor, AcademicWorkflowController.CommunityReadStart(cursor, Now.AddHours(1),
+            shortened.IntervalMinutes, shortened.LastStarted));
+    }
+
+    [Fact]
     public void ExistingConsentsSurviveMigrationAndSaveOnlyNarrowsThem()
     {
         using var fixture = new ArchiveFixture();

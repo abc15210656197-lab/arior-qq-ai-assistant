@@ -31,6 +31,28 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    internal (DateTimeOffset? Cursor, DateTimeOffset? LastStarted, int IntervalMinutes) ReadCommunitySchedule(DateTimeOffset now)
+    {
+        lock (_sync)
+        {
+            var cursor = PrepareCommunityCursor(now);
+            var lastStarted = _state.CommunityLastStartedAuthorization == _state.CommunityAuthorizationVersion
+                ? _state.CommunityLastStartedUtc : null;
+            return (cursor, lastStarted, (_state.Learning?.Settings ?? new()).CommunitySummaryIntervalMinutes);
+        }
+    }
+
+    internal bool TryMarkCommunityStarted(long authorization, DateTimeOffset cursor, DateTimeOffset now)
+    {
+        lock (_sync)
+        {
+            if (!CanSendToCurrentRecipient || _state.CommunityAuthorizationVersion != authorization ||
+                _state.CommunityThroughUtc != cursor || now <= cursor) return false;
+            Persist(_state with { CommunityLastStartedUtc = now.ToUniversalTime(), CommunityLastStartedAuthorization = authorization });
+            return true;
+        }
+    }
+
     internal DateTimeOffset? PrepareCommunityCursor(DateTimeOffset now)
     {
         lock (_sync)

@@ -59,6 +59,7 @@ internal sealed partial class AcademicWorkflowController
     private async Task ProcessCommunityAsync(CancellationToken stop)
     {
         CancellationTokenSource? operation = null;
+        DateTimeOffset? nextScheduledStart = null;
         try
         {
             AcademicWorkflowStore store;
@@ -74,10 +75,11 @@ internal sealed partial class AcademicWorkflowController
             lock (_gate)
             {
                 if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
-                    _store is not { } current || _account is not { } active ||
-                    current.PrepareCommunityCursor(end) is not { } cursor ||
-                    CommunityReadStart(cursor, end, _communityRefreshRequested ? 0 :
-                        current.ReadLearningSnapshot().Settings.CommunitySummaryIntervalMinutes) is not { } dueStart || end <= cursor) return;
+                    _store is not { } current || _account is not { } active) return;
+                var schedule = current.ReadCommunitySchedule(end);
+                if (schedule.Cursor is not { } cursor || end <= cursor ||
+                    CommunityReadStart(cursor, end, _communityRefreshRequested ? 0 : schedule.IntervalMinutes,
+                        schedule.LastStarted) is not { } dueStart) return;
                 var snapshot = current.Snapshot(includeTimetableItems: false);
                 authorizedGroups = snapshot.CommunityGroupIds.ToHashSet(StringComparer.Ordinal);
                 groups = _communityGroups.Where(group => authorizedGroups.Contains(group.Id)).ToArray();
@@ -93,6 +95,8 @@ internal sealed partial class AcademicWorkflowController
                 authorizedFrom = snapshot.EnabledAtUtc!.Value.AddDays(-7);
                 contextStart = CommunityTranscriptStart(start, end, authorizedFrom);
                 authorizationVersion = snapshot.CommunityAuthorizationVersion;
+                if (!current.TryMarkCommunityStarted(authorizationVersion, cursor, end)) return;
+                nextScheduledStart = end.AddMinutes(schedule.IntervalMinutes);
                 if (_communitySucceededStart != start || _communitySucceededAuthorization != authorizationVersion)
                 {
                     _communitySucceededIds.Clear();
@@ -192,8 +196,7 @@ internal sealed partial class AcademicWorkflowController
                 // An over-long message can never fit a batch, so retrying cannot help: it is reported, not retried forever.
                 if (skippedGroups > 0 || failed > 0)
                 {
-                    var pause = CommunityRetryPause(++_communityFailures);
-                    _communityRetryAfter = DateTimeOffset.UtcNow + pause;
+                    var pause = DelayCommunityRetry(nextScheduledStart);
                     _communityStatus = CommunityProgressText("仍有消息待定时整理", notices.Length, totalBatches,
                         succeeded, failed, skippedGroups) +
                         (oversized > 0 ? $" · {oversized:N0} 条消息过长，已保留" : "") +
@@ -240,8 +243,7 @@ internal sealed partial class AcademicWorkflowController
                 {
                     var reason = CommunityFailureReason(error);
                     DiagnosticEvents.Record(DiagnosticOperation.AcademicCommunityExtraction, DiagnosticOutcome.Failed, reason);
-                    var pause = CommunityRetryPause(++_communityFailures);
-                    _communityRetryAfter = DateTimeOffset.UtcNow + pause;
+                    var pause = DelayCommunityRetry(nextScheduledStart);
                     _communityStatus = $"定时整理暂未完成，{PauseText(pause)}后自动继续。\n原因 · {CommunityFailureLabel(reason)}";
                 }
             }
@@ -261,8 +263,22 @@ internal sealed partial class AcademicWorkflowController
         }
     }
 
-    internal static DateTimeOffset? CommunityReadStart(DateTimeOffset cursor, DateTimeOffset now, int intervalMinutes = 180) =>
-        now - cursor >= TimeSpan.FromMinutes(intervalMinutes) ? cursor : null;
+    internal static DateTimeOffset? CommunityReadStart(DateTimeOffset cursor, DateTimeOffset now, int intervalMinutes = 180,
+        DateTimeOffset? lastStarted = null)
+    {
+        // The read cursor tracks coverage even when a run fails. Its age must not trigger a new model run early.
+        var previous = lastStarted is { } started && started > cursor ? started : cursor;
+        return now - previous >= TimeSpan.FromMinutes(intervalMinutes) ? cursor : null;
+    }
+
+    private TimeSpan DelayCommunityRetry(DateTimeOffset? nextScheduledStart)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var backoff = CommunityRetryPause(++_communityFailures);
+        // The persisted start is checked against the current setting on each tick, including after edits.
+        _communityRetryAfter = now + backoff;
+        return nextScheduledStart is { } next && next - now > backoff ? next - now : backoff;
+    }
 
     internal static DateTimeOffset CommunityTranscriptStart(DateTimeOffset cursor, DateTimeOffset end, DateTimeOffset authorizedFrom)
     {
