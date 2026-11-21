@@ -206,7 +206,23 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         if (enforceInputBudget && inputBytes > budget) throw Error("input_too_large");
         var maximumOutputTokens = Math.Min(wire.MaximumOutputTokens ?? QwenAiDefaults.MaximumOutputTokens,
             QwenAiDefaults.MaximumOutputTokens);
-        var body = new Dictionary<string, object?> { ["model"] = wire.ModelId, ["messages"] = messages };
+        object wireMessages = wire.AcademicImages is { Count: > 0 }
+            ? messages.Select((msg, idx) => idx < messages.Count - 1
+                ? (object)msg
+                : new
+                {
+                    msg.role,
+                    content = new object[]
+                    {
+                        new { type = "text", text = msg.content }
+                    }.Concat(wire.AcademicImages.Select(img => (object)new
+                    {
+                        type = "image_url",
+                        image_url = new { url = $"data:{img.MimeType};base64,{Convert.ToBase64String(img.EncodedBytes.Span)}" }
+                    })).ToArray()
+                }).ToArray()
+            : messages;
+        var body = new Dictionary<string, object?> { ["model"] = wire.ModelId, ["messages"] = wireMessages };
         if (QwenAiDefaults.IsApprovedModel(wire.ModelId))
         {
             // Bailian qwen3.8: one explicit thinking budget, never paired with reasoning_effort.

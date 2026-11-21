@@ -196,6 +196,7 @@ internal sealed partial class AcademicWorkflowController
         var stop = _lifetime.Token;
         try
         {
+            await _backgroundWorkersReady.Task.WaitAsync(stop).ConfigureAwait(false);
             while (!stop.IsCancellationRequested)
             {
                 bool more;

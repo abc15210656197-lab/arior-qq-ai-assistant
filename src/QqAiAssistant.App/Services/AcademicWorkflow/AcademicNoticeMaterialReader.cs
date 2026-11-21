@@ -102,6 +102,8 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     private static (AcademicSource Source, string Url)[] MaterialLinks(AcademicNotice notice,
         IReadOnlyList<AcademicNotice>? transcript)
     {
+        // The rule group's 网页链接 option: when off, no page of this notice is requested at all.
+        if (!notice.ReadsWebLinks) return [];
         var context = (notice.Context ?? []).Where(row => (!row.IsBackgroundOnlyContext || IsBoundReplyWebSource(notice, row)) &&
             row.Source.GroupId == notice.Source.GroupId && row.LinkedMaterialAnchorId == notice.Source.MessageId);
         if (transcript is not null) context = context.Concat(RelatedSources(notice, transcript));

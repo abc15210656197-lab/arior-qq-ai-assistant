@@ -38,7 +38,8 @@ internal sealed partial class AcademicWorkflowController
             if (message is null || string.IsNullOrWhiteSpace(text)) continue;
             notices.Add(new(source, text, message.SenderDisplayName)
             {
-                LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message)
+                LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
+                ReadsWebLinks = ReadingOptionsFor(source).ReadWebLinks
             });
             anchors.Add(message);
             characters += text.Length;

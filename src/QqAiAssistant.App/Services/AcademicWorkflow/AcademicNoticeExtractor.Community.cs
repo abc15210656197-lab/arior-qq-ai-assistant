@@ -34,7 +34,7 @@ public sealed partial class AcademicNoticeExtractor
             var byAlias = rows.ToDictionary(item => aliases[item.Source.MessageId], StringComparer.Ordinal);
             var result = new AcademicExtractionResult();
             foreach (var notice in notices) result.Add(notice.Source.MessageId, []);
-            var evidence = rows.Select(item => BuildEvidence(aliases[item.Source.MessageId], item, "同群原文") with
+            var evidence = rows.Select(item => BuildEvidence(aliases[item.Source.MessageId], item, AnchorRole(item, "同群原文")) with
             {
                 AcademicCommunityGroup = group,
                 AcademicTranscriptOnly = !result.ContainsKey(item.Source.MessageId),
@@ -42,8 +42,8 @@ public sealed partial class AcademicNoticeExtractor
             }).ToList();
             foreach (var notice in notices.Where(item => item.LookupStatus is not null))
                 if (aliases.TryGetValue(notice.Source.MessageId, out var alias)) ReportLookupCoverage(notice, alias, evidence, sharedTranscript: true);
-            var materials = await ReadLinkedMaterialsAsync(rows.Where(item => result.ContainsKey(item.Source.MessageId)), token, rows)
-                .ConfigureAwait(false);
+            var pending = rows.Where(item => result.ContainsKey(item.Source.MessageId)).ToArray();
+            var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(pending, token, rows).ConfigureAwait(false), pending);
             var materialBudget = MaximumLinkedMaterialCharacters;
             var materialContext = new Dictionary<string, Dictionary<string, AcademicNotice>>(StringComparer.Ordinal);
             foreach (var (id, notice) in byAlias)
@@ -55,12 +55,14 @@ public sealed partial class AcademicNoticeExtractor
             var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
             var fingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
             var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+            var academicImages = CollectAcademicImages(byAlias, materialContext.Values.SelectMany(items => items));
             var request = new AiRequest(modelId, AcademicExtractionPrompt.CommunityChronologicalQuestion, evidence)
             {
                 IsAcademicExtraction = true,
                 IsAcademicCommunityExtraction = true,
                 IsAcademicChronologicalRead = true,
                 AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(notices),
+                AcademicImages = academicImages,
                 WorkspaceMemory = memory,
                 DynamicContextMemory = dynamicContextMemory,
                 ReasoningEffort = reasoningEffort,
@@ -175,11 +177,11 @@ public sealed partial class AcademicNoticeExtractor
             }
             var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
             byAlias.Add(alias, notice);
-            evidence.Add(BuildEvidence(alias, notice, "普通群消息") with { AcademicCommunityGroup = group });
+            evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "普通群消息")) with { AcademicCommunityGroup = group });
         }
         if (evidence.Count == 0) return result;
         var remainingCharacters = MaximumCommunityBatchCharacters - notices.Sum(notice => (long)notice.Text.Length);
-        var materials = await ReadLinkedMaterialsAsync(byAlias.Values, token).ConfigureAwait(false);
+        var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byAlias.Values, token).ConfigureAwait(false), byAlias.Values);
         var remainingMaterials = (int)Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
         foreach (var (noticeId, notice) in byAlias)
         {
@@ -211,11 +213,13 @@ public sealed partial class AcademicNoticeExtractor
         var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
         var question = recheckExisting ? CommunityQuestion + AcademicExtractionPrompt.RecheckExisting : CommunityQuestion;
+        var academicImages = CollectAcademicImages(byAlias, contextByAnchor.Values.SelectMany(items => items));
         var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
             IsAcademicCommunityExtraction = true,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byAlias.Values),
+            AcademicImages = academicImages,
             WorkspaceMemory = memory,
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
             DynamicContextMemory = dynamicContextMemory,

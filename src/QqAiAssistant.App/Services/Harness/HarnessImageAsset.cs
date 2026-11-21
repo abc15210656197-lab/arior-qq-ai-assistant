@@ -24,6 +24,9 @@ public sealed class HarnessImageAsset : IDisposable
     public string Sha256 { get; }
     public long InputTokenUpperBound { get; }
     public string Notice { get; }
+    internal string? AcademicEvidenceAlias { get; init; }
+    internal HarnessImageAsset WithAcademicAlias(string alias) =>
+        new(Id, SourceEvidenceId, MimeType, _encoded, InputTokenUpperBound, Notice) { AcademicEvidenceAlias = alias };
     public void Dispose() => CryptographicOperations.ZeroMemory(_encoded);
     public override string ToString() => "Explicitly selected visual asset";
 }

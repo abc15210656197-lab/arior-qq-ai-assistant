@@ -65,7 +65,7 @@ internal static class AcademicExtractionWire
                 !item.AcademicBackgroundOnly || item.AcademicContextFor is null) ||
             item.AcademicLinkedMaterial is { } material && (item.AcademicContextFor is null ||
                 item.AcademicBackgroundOnly || item.AcademicExplicitReplyContext || item.AcademicRelatedGroupName is not null ||
-                !IsLabel(material.Title, 240) || !PublicWebService.TryNormalizeUrl(material.Url, out _)) ||
+                !IsLabel(material.Title, 240) || !IsMaterialAddress(material)) ||
             item.AcademicLinkedMaterial is null && item.AcademicLinkedMaterialUnread)) return false;
         if (request.IsAcademicCommunityExtraction)
             return existing.Count == 0 && request.AcademicGroupName is null && IsValidCommunity(evidence) &&
@@ -133,6 +133,15 @@ internal static class AcademicExtractionWire
         }
         return notices.Count > 0;
     }
+
+    // Web material carries its public page or image address; a QQ image or file read on this PC only its opaque key.
+    private static bool IsMaterialAddress(AcademicLinkedScheduleMaterial material) => material.Origin switch
+    {
+        AcademicMaterialOrigin.Web => PublicWebService.TryNormalizeUrl(material.Url, out _),
+        AcademicMaterialOrigin.QqImage => material.IsImage && AcademicLinkedScheduleMaterial.IsQqMediaKey(material.Url),
+        AcademicMaterialOrigin.QqFile => !material.IsImage && AcademicLinkedScheduleMaterial.IsQqMediaKey(material.Url),
+        _ => false
+    };
 
     private static bool IsLabel(string? value, int maximumLength) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= maximumLength && !value.Any(char.IsControl);
@@ -397,11 +406,13 @@ internal static class AcademicExtractionWire
     private static string EvidenceKind(AiEvidence evidence) => evidence.AcademicLinkedMaterial is not null ? "linked_material" :
         evidence.AcademicContextFor is not null ? "context" : evidence.AcademicTranscriptOnly ? "transcript" : "notice";
 
-    private static string? MaterialType(AiEvidence evidence) => evidence.AcademicLinkedMaterial?.IsImage switch
+    private static string? MaterialType(AiEvidence evidence) => evidence.AcademicLinkedMaterial switch
     {
-        true => "web_image_ocr",
-        false => "web_page",
-        null => null
+        null => null,
+        { Origin: AcademicMaterialOrigin.QqImage } => "qq_image_ocr",
+        { Origin: AcademicMaterialOrigin.QqFile } => "qq_file_text",
+        { IsImage: true } => "web_image_ocr",
+        _ => "web_page"
     };
 
     private static bool? MaterialWasRead(AiEvidence evidence) =>

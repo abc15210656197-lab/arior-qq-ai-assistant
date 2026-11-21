@@ -186,11 +186,12 @@ public sealed partial class AcademicNoticeExtractor
             if (string.IsNullOrWhiteSpace(notice.Text)) continue;
             var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
             byId.Add(alias, notice);
-            evidence.Add(BuildEvidence(alias, notice, "待提取原文"));
+            evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "待提取原文")));
         }
         if (evidence.Count == 0) return result;
         var remainingCharacters = MaximumBatchCharacters - anchorCharacters;
-        var materials = await ReadLinkedMaterialsAsync(byId.Values, cancellationToken).ConfigureAwait(false);
+        var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byId.Values, cancellationToken).ConfigureAwait(false),
+            byId.Values);
         var remainingMaterials = (int)Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
         foreach (var (noticeId, notice) in byId)
         {
@@ -224,6 +225,7 @@ public sealed partial class AcademicNoticeExtractor
         var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
         var question = recheckExisting ? Question + AcademicExtractionPrompt.RecheckExisting : Question;
+        var academicImages = CollectAcademicImages(byId, contextByAnchor.Values.SelectMany(items => items));
         var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
@@ -231,6 +233,7 @@ public sealed partial class AcademicNoticeExtractor
             AcademicGroupName = AcademicExtractionWire.CleanName(byId.Values.First().Source.GroupName, 256),
             AcademicExistingItems = existingItems,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byId.Values),
+            AcademicImages = academicImages,
             WorkspaceMemory = memory,
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
             DynamicContextMemory = dynamicContextMemory,

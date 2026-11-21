@@ -180,8 +180,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private HarnessImageAsset[] ImagesFor(AiRequest request)
     {
+        if (request.IsAcademicExtraction) return request.AcademicImages?.ToArray() ?? [];
         if (_images.Count == 0 || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
-            request.IsTextOnlyVerification || request.IsChatRouting || request.IsAcademicExtraction ||
+            request.IsTextOnlyVerification || request.IsChatRouting ||
             request.IsAcademicMemoryLearning || request.IsMemoryEditing) return [];
         var evidenceIds = request.Evidence.Where(item => item is not null)
             .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
@@ -273,7 +274,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             prompt.AppendLine("本轮随消息直接提供以下图像，按顺序对应列出的来源编号。不调用媒体工具。仅这些编号的实际画面可用于分析和支持 quote:null；其余图片和 PDF 页面仍未提供。");
             for (var index = 0; index < images.Count; index++)
                 prompt.Append("第 ").Append(index + 1).Append(" 张图像 · 原文编号 ")
-                    .AppendLine(citations!.WireSourceId(images[index].SourceEvidenceId));
+                    .AppendLine(citations is not null
+                        ? citations.WireSourceId(images[index].SourceEvidenceId)
+                        : images[index].AcademicEvidenceAlias ?? images[index].SourceEvidenceId);
         }
         foreach (var history in messages.Skip(1).SkipLast(1)) prompt.AppendLine(history.content);
         prompt.AppendLine("本轮问题和授权材料：").Append(messages[^1].content);

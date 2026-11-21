@@ -178,6 +178,7 @@ public partial class App : Application
             window.ReleaseWorkspaceEntrance();
             // Closed numeric evidence of UI-thread stalls once the workspace is interactive (never in the preview).
             _uiStallMonitor ??= UiStallMonitor.Start(Dispatcher, ReadUiStallContext);
+            _academicWorkflow?.StartBackgroundWorkers();
             if (loading.AnimationFailure is not null)
                 viewModel.ReportStartupAnimationFailure(loading.AnimationFailure);
             QueueRequestedMemoryInitialization(window, viewModel);
@@ -239,7 +240,6 @@ public partial class App : Application
         e.Handled = true;
     }
 
-    private Task DisposeSessionsAsync() => _sessionDisposalTask ??= DisposeSessionsCoreAsync();
     /// <summary>
     /// Context bits of <see cref="UiStallMonitor"/>, read on the UI thread at each dispatcher operation start:
     /// settings visible on the primary window (1), history backfill starting or reading (4), an AI question running (8).
@@ -265,11 +265,12 @@ public partial class App : Application
         _uiStallMonitor = null;
     }
 
+    private Task DisposeSessionsAsync() => _sessionDisposalTask ??= DisposeSessionsCoreAsync();
 
     private async Task DisposeSessionsCoreAsync()
     {
-        _chatWindowConfiguration = null;
         StopUiStallMonitor();
+        _chatWindowConfiguration = null;
         var cleanupFailed = false;
         try { await DisposeMemoryControlAsync(); }
         catch { cleanupFailed = true; }
@@ -438,7 +439,8 @@ public partial class App : Application
             groupMemoryParallelism: () => clientPreferences.GroupMemoryParallelism,
             // With the API connection, background work uses the model last chosen for it, at the service default.
             captureProviderOverride: () => AcademicGroupBackgroundModelSelection.Capture(true,
-                ApiConnection.Current?.Model, effort: null, academicCodex, academicQwen));
+                ApiConnection.Current?.Model, effort: null, academicCodex, academicQwen),
+            deferBackgroundWorkers: true);
         _academicWorkflow.SelectProviderRecipient(clientPreferences.GlobalAiProvider == MainWindowViewModel.QwenProvider,
             authorizeExistingScope: clientPreferences.GlobalAiProvider == MainWindowViewModel.QwenProvider);
         viewModel.ConfigureMemoryDocument(memoryDocument, _academicWorkflow.NotifyWorkspaceMemoryChanged);

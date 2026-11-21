@@ -4,13 +4,29 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicNoticeExtractor
 {
-    private const int MaximumLinkedMaterialCharacters = 32_000;
+    private const int MaximumLinkedMaterialCharacters = MaximumBatchCharacters;
 
     private Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>> ReadLinkedMaterialsAsync(
         IEnumerable<AcademicNotice> notices, CancellationToken token, IReadOnlyList<AcademicNotice>? transcript = null) =>
         _materials?.ReadBatchAsync(notices, token, transcript) ??
         Task.FromResult<IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>>(
             new Dictionary<string, IReadOnlyList<AcademicNotice>>());
+
+    // QQ images and files already read on this PC join the web material of the same notice, after it.
+    private static IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>> WithAttachedMaterials(
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>> web, IEnumerable<AcademicNotice> notices)
+    {
+        Dictionary<string, IReadOnlyList<AcademicNotice>>? merged = null;
+        foreach (var notice in notices)
+        {
+            var attached = notice.AttachedMaterials.Where(item => item.LinkedMaterial is not null).ToArray();
+            if (attached.Length == 0) continue;
+            merged ??= new(web, StringComparer.Ordinal);
+            var id = notice.Source.MessageId;
+            merged[id] = (merged.GetValueOrDefault(id) ?? []).Concat(attached).ToArray();
+        }
+        return merged ?? web;
+    }
 
     private static int AppendLinkedMaterialEvidence(AcademicNotice notice, string anchor,
         Dictionary<string, AcademicNotice> context, List<AiEvidence> evidence,
@@ -30,7 +46,14 @@ public sealed partial class AcademicNoticeExtractor
                 item with { Text = "本次未能纳入这份通知资料。", LinkedMaterialUnread = true };
             var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
             context.Add(alias, content);
-            var role = material.IsImage ? "网页图片识别文字" : "网页正文";
+            var role = material.Origin switch
+            {
+                AcademicMaterialOrigin.QqImage => content.VisualImages.Count > 0
+                    ? "群聊原图（已完整提交图像及识别文字）"
+                    : "群聊图片识别文字（本机识别，可能有错字或缺漏）",
+                AcademicMaterialOrigin.QqFile => "群文件完整正文",
+                _ => material.IsImage ? "网页图片识别文字" : "网页正文"
+            };
             if (content.Source != notice.Source) role += " · 来自关联的群聊消息";
             if (content.IsExcerpt && material.Origin == AcademicMaterialOrigin.Web) role += " · 此前读取的网页原文节选";
             evidence.Add(BuildEvidence(alias, content, role) with
@@ -84,6 +107,22 @@ public sealed partial class AcademicNoticeExtractor
             if (found.Date != chosen.Date || found.Time != chosen.Time || found.EndTime != chosen.EndTime) return true;
         }
         return false;
+    }
+
+    private static IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> CollectAcademicImages(
+        IReadOnlyDictionary<string, AcademicNotice> anchorsByAlias,
+        IEnumerable<KeyValuePair<string, AcademicNotice>> contextByAlias)
+    {
+        var images = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
+        foreach (var (alias, notice) in anchorsByAlias)
+            foreach (var image in notice.VisualImages)
+                if (images.Count < AcademicNoticeMediaReader.MaximumReadsPerBatch)
+                    images.Add(image.WithAcademicAlias(alias));
+        foreach (var (alias, item) in contextByAlias)
+            foreach (var image in item.VisualImages)
+                if (images.Count < AcademicNoticeMediaReader.MaximumReadsPerBatch)
+                    images.Add(image.WithAcademicAlias(alias));
+        return images;
     }
 
     private static bool IsBoundLinkedMaterial(AcademicNotice notice, AcademicNotice linked) => linked.Source == notice.Source ||

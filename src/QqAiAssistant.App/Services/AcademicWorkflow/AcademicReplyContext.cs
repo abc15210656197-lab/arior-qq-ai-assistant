@@ -9,7 +9,7 @@ internal static class AcademicReplyContext
 {
     internal static IReadOnlyList<AcademicNotice> Select(CanonicalMessage anchor, string groupName,
         IReadOnlyList<CanonicalMessage> candidates, QueryScope scope, IMessageQueryStore store,
-        int availableCharacters, Action check)
+        int availableCharacters, Action check, AcademicContextWindow? window = null)
     {
         check();
         if (!scope.AllowContext || !scope.Contains(anchor.GroupId, anchor.ServerTimestampUtc)) return [];
@@ -50,6 +50,6 @@ internal static class AcademicReplyContext
         }
         check();
         return AcademicNoticeContextSelector.Select(anchor, groupName, messages.Values.ToArray(),
-            availableCharacters, replies);
+            availableCharacters, replies, window);
     }
 }

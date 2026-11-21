@@ -26,6 +26,14 @@ internal sealed partial class AcademicWorkflowController
                 : AcademicReadingOptions.For(source.IsCommunity ? AcademicReadingMode.Community : AcademicReadingMode.Official);
     }
 
+    /// <summary>Whether image-only messages of an immediately read group are queued: its rule group reads images.</summary>
+    private bool ReadsImages(string groupId)
+    {
+        lock (_gate)
+            return !_disposed && _groups.Any(group => group.Id == groupId) &&
+                _readingRulesByGroup.GetValueOrDefault(groupId) is { Mode: AcademicReadingMode.Official } rule && rule.Options.ReadImages;
+    }
+
     public Task SaveReadingRulesAsync(IReadOnlyList<AcademicReadingRule> rules, string? expectedContext = null)
     {
         var normalized = AcademicWorkflowStore.NormalizeReadingRules(rules);

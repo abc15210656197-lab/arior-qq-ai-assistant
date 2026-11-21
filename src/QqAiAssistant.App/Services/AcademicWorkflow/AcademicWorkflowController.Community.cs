@@ -50,6 +50,7 @@ internal sealed partial class AcademicWorkflowController
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
         try
         {
+            await _backgroundWorkersReady.Task.WaitAsync(stop).ConfigureAwait(false);
             do { await ProcessCommunityAsync(stop); }
             while (await timer.WaitForNextTickAsync(stop));
         }
@@ -119,7 +120,8 @@ internal sealed partial class AcademicWorkflowController
             lock (_gate) succeededIds = new(_communitySucceededIds, StringComparer.Ordinal);
             var remainingNotices = notices.Where(notice => !succeededIds.Contains(notice.Source.MessageId)).ToArray();
             var oversized = remainingNotices.Count(notice => notice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters);
-            var pendingBatches = new Stack<AcademicCommunityReadBatch>(AcademicCommunityReadBatch.Plan(messages, start, succeededIds).Reverse());
+            var pendingBatches = new Stack<AcademicCommunityReadBatch>(AcademicCommunityReadBatch.Plan(messages, start, succeededIds,
+                groupId => ReadingOptionsFor(new(string.Empty, groupId, string.Empty, default, IsCommunity: true)).CommunityOverlapMessages).Reverse());
             var totalBatches = pendingBatches.Count;
             int succeeded = 0, failed = 0;
             var failures = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -130,10 +132,15 @@ internal sealed partial class AcademicWorkflowController
                 var batch = reading.Anchors;
                 token.ThrowIfCancellationRequested();
                 var batchStarted = Stopwatch.GetTimestamp();
+                var preparedBatch = batch.ToList();
                 try
                 {
                     var dynamicMemory = BuildNoticeMemory(store, batch);
-                    var preparedBatch = batch.ToList();
+                    // The rule group decides whether linked pages, images and files of these messages are read.
+                    for (var index = 0; index < preparedBatch.Count; index++)
+                        preparedBatch[index] = preparedBatch[index] with
+                            { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
+                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token).ConfigureAwait(false);
                     var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
                     var originalTranscript = reading.Transcript.Concat(batch).ToArray();
                     var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,

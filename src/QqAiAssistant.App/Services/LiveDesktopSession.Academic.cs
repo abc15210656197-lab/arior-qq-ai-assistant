@@ -23,8 +23,7 @@ public sealed partial class LiveDesktopSession
         HashSet<string> eligible = account is null ? [] : messages.Where(envelope =>
                 envelope.Message.Conversation?.Kind != ConversationKind.Private &&
                 !envelope.Message.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) &&
-                envelope.Message.Elements.Any(element => element.Kind is (MessageElementKind.Text or MessageElementKind.Link) &&
-                    !string.IsNullOrWhiteSpace(element.Text)) &&
+                IsAcademicCandidate(envelope.Message) &&
                 CanTrackAcademicHistoryMessage?.Invoke(account, envelope.Message.GroupId,
                     envelope.Message.ServerTimestampUtc) == true)
             .Select(envelope => envelope.Message.MessageId).ToHashSet(StringComparer.Ordinal);
@@ -40,15 +39,25 @@ public sealed partial class LiveDesktopSession
         var message = envelope.Message;
         var track = message.Conversation?.Kind != ConversationKind.Private &&
             !message.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) &&
-            CanTrackAcademicMessage?.Invoke(accountId, message.GroupId) == true &&
-            message.Elements.Any(element => element.Kind is (MessageElementKind.Text or MessageElementKind.Link) &&
-                !string.IsNullOrWhiteSpace(element.Text));
+            CanTrackAcademicMessage?.Invoke(accountId, message.GroupId) == true && IsAcademicCandidate(message);
         var result = track ? _archive.IngestAcademicRealtime(envelope) : _archive.Ingest([envelope]);
         if (message.Elements.Any(element => element.Kind is MessageElementKind.Image or MessageElementKind.File))
             WakeQqAttachmentDownloads();
         if (track && result.NewMessages > 0) AcademicMessageArchived?.Invoke();
         return result;
     }
+
+    /// <summary>
+    /// Whether a group's image-only messages are queued for summarizing (its rule group reads images). Without it,
+    /// or when it says no, a message needs text of its own, as before.
+    /// </summary>
+    internal Func<string, bool>? ReadsAcademicImages { get; set; }
+
+    private bool IsAcademicCandidate(CanonicalMessage message) =>
+        message.Elements.Any(element => element.Kind is (MessageElementKind.Text or MessageElementKind.Link) &&
+            !string.IsNullOrWhiteSpace(element.Text)) ||
+        message.Elements.Any(element => element.Kind == MessageElementKind.Image) &&
+            ReadsAcademicImages?.Invoke(message.GroupId) == true;
 
     internal AcademicWorkflowStore OpenAcademicWorkflow(string accountId) => new(_archive, accountId);
 
@@ -104,7 +113,7 @@ public sealed partial class LiveDesktopSession
     }
 
     internal IReadOnlyList<CanonicalMessage> ReadAcademicContextCandidates(string accountId, CanonicalMessage anchor,
-        DateTimeOffset start, DateTimeOffset end, CancellationToken token)
+        DateTimeOffset start, DateTimeOffset end, CancellationToken token, AcademicContextWindow? window = null)
     {
         if (!string.Equals(_archive.BoundAccountId, accountId, StringComparison.Ordinal) ||
             anchor.Conversation is { } conversation &&
@@ -115,11 +124,12 @@ public sealed partial class LiveDesktopSession
         var anchorText = AcademicNoticeContextSelector.PlainText(anchor);
         // Native reply handles can resolve against the authorized local neighbors even
         // when no canonical reply ID is available to fetch directly.
+        var limits = window ?? AcademicContextWindow.Default;
         var lookback = anchor.Elements.Any(element => element.Kind == MessageElementKind.ReplyReference)
-            ? AcademicNoticeContextSelector.BackgroundWindow
-            : AcademicNoticeContextSelector.InitialLookback(anchorText);
+            ? (limits.Before > AcademicNoticeContextSelector.BackgroundWindow ? limits.Before : AcademicNoticeContextSelector.BackgroundWindow)
+            : AcademicNoticeContextSelector.InitialLookback(anchorText, limits);
         var nearbyStart = anchor.ServerTimestampUtc - lookback;
-        var nearbyEnd = anchor.ServerTimestampUtc + AcademicNoticeContextSelector.NearbyWindow;
+        var nearbyEnd = anchor.ServerTimestampUtc + limits.After;
         var local = new QueryScope([anchor.GroupId], nearbyStart < start ? start : nearbyStart,
             nearbyEnd > end ? end : nearbyEnd, allowContext: true);
         var result = _archive.ReadAcademicNeighbors(accountId, local, anchor, 32, token).ToList();
@@ -165,10 +175,10 @@ public sealed partial class LiveDesktopSession
 
     internal IReadOnlyList<AcademicNotice> SelectAcademicContext(string accountId, CanonicalMessage anchor,
         string groupName, IReadOnlyList<CanonicalMessage> candidates, DateTimeOffset start, DateTimeOffset end,
-        int availableCharacters, CancellationToken token)
+        int availableCharacters, CancellationToken token, AcademicContextWindow? window = null)
     {
         var scope = new QueryScope([anchor.GroupId], start, end, allowContext: true);
-        return AcademicReplyContext.Select(anchor, groupName, candidates, scope, _archive, availableCharacters, Check);
+        return AcademicReplyContext.Select(anchor, groupName, candidates, scope, _archive, availableCharacters, Check, window);
 
         void Check()
         {

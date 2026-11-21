@@ -120,6 +120,11 @@ internal static class AiRequestPolicy
         }
         var existing = request.AcademicExistingItems?.ToArray() ?? throw error("invalid_input");
         var comparison = request.AcademicSavedItemComparisons?.ToArray() ?? throw error("invalid_input");
+        var academicImages = request.AcademicImages?.ToArray() ?? throw error("invalid_input");
+        if (academicImages.Length > 0 && (!request.IsAcademicExtraction || academicImages.Length > 24 ||
+            academicImages.Any(image => image is null || string.IsNullOrWhiteSpace(image.AcademicEvidenceAlias) ||
+                !ids.Contains(image.AcademicEvidenceAlias))))
+            throw error("invalid_input");
         if (request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
             !request.IsAcademicChronologicalRead && evidence.Any(item => item.AcademicTranscriptOnly) ||
             (comparison.Length > 0 && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning)) ||
@@ -149,6 +154,7 @@ internal static class AiRequestPolicy
             IsChatRouting = request.IsChatRouting,
             AcademicExistingItems = Array.AsReadOnly(existing),
             AcademicSavedItemComparisons = Array.AsReadOnly(comparison),
+            AcademicImages = Array.AsReadOnly(academicImages),
             AcademicGroupName = request.AcademicGroupName,
             WorkspaceMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.Capture(request.WorkspaceMemory, error),
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(request.WorkspaceFeedback, error),
@@ -164,6 +170,7 @@ internal static class AiRequestPolicy
         request.FullReadResponse == FullReadResponseKind.None &&
         request.QuoteRepairTargets is { Count: 0 } && request.ReviewFindings is { Count: 0 } &&
         request.AcademicExistingItems is { Count: 0 } && request.AcademicSavedItemComparisons is { Count: 0 } &&
+        request.AcademicImages is { Count: 0 } &&
         request.AcademicGroupName is null &&
         !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicCommunityExtraction &&
         !request.IsAcademicChronologicalRead && !request.IsAcademicMemoryLearning && !request.IsMemoryEditing;

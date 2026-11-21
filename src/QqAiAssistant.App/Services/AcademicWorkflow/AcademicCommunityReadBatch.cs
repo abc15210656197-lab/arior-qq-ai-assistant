@@ -11,24 +11,27 @@ internal sealed class AcademicCommunityReadBatch
     private const int MessageFramingBytes = 400;
     private readonly GroupWindow _window;
     private readonly int[] _anchorIndexes;
+    private readonly int _overlapLimit;
 
-    private AcademicCommunityReadBatch(GroupWindow window, int[] anchorIndexes)
+    private AcademicCommunityReadBatch(GroupWindow window, int[] anchorIndexes, int overlapLimit = AcademicReadingOptions.Unlimited)
     {
         _window = window;
         _anchorIndexes = anchorIndexes;
+        _overlapLimit = overlapLimit < 0 ? 0 : overlapLimit;
         Anchors = anchorIndexes.Select(index => window.Rows[index].Notice).ToArray();
-        Transcript = SelectTranscript();
+        Transcript = SelectTranscript(_overlapLimit);
     }
 
     internal IReadOnlyList<AcademicNotice> Anchors { get; }
     internal IReadOnlyList<AcademicNotice> Transcript { get; }
 
     internal static IEnumerable<AcademicCommunityReadBatch> Plan(IReadOnlyList<AcademicNotice> messages,
-        DateTimeOffset pendingFromUtc, IReadOnlySet<string> alreadyProcessed)
+        DateTimeOffset pendingFromUtc, IReadOnlySet<string> alreadyProcessed, Func<string, int>? overlapLimitForGroup = null)
     {
         foreach (var group in messages.GroupBy(message => message.Source.GroupId, StringComparer.Ordinal))
         {
             if (!group.Any(IsPending)) continue;
+            var overlapLimit = overlapLimitForGroup?.Invoke(group.Key) ?? AcademicReadingOptions.Unlimited;
             var window = new GroupWindow(group.OrderBy(message => message.Source.SentAtUtc)
                 .ThenBy(message => message.Source.MessageId, StringComparer.Ordinal)
                 .DistinctBy(message => message.Source.MessageId, StringComparer.Ordinal).Select(Measure).ToArray());
@@ -43,7 +46,7 @@ internal sealed class AcademicCommunityReadBatch
                 if (indexes.Count > 0 && (characters + notice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters ||
                     bytes + row.EstimatedWireBytes > EstimatedWireBudget))
                 {
-                    yield return new(window, indexes.ToArray());
+                    yield return new(window, indexes.ToArray(), overlapLimit);
                     indexes.Clear();
                     characters = bytes = 0;
                 }
@@ -51,7 +54,7 @@ internal sealed class AcademicCommunityReadBatch
                 characters += notice.Text.Length;
                 bytes += row.EstimatedWireBytes;
             }
-            if (indexes.Count > 0) yield return new(window, indexes.ToArray());
+            if (indexes.Count > 0) yield return new(window, indexes.ToArray(), overlapLimit);
         }
 
         bool IsPending(AcademicNotice notice) => notice.Source.SentAtUtc >= pendingFromUtc &&
@@ -63,11 +66,12 @@ internal sealed class AcademicCommunityReadBatch
     {
         if (_anchorIndexes.Length < 2) return null;
         var middle = _anchorIndexes.Length / 2;
-        return (new(_window, _anchorIndexes[..middle]), new(_window, _anchorIndexes[middle..]));
+        return (new(_window, _anchorIndexes[..middle], _overlapLimit), new(_window, _anchorIndexes[middle..], _overlapLimit));
     }
 
-    private IReadOnlyList<AcademicNotice> SelectTranscript()
+    private IReadOnlyList<AcademicNotice> SelectTranscript(int overlapLimit)
     {
+        if (overlapLimit <= 0) return [];
         var included = _anchorIndexes.ToHashSet();
         var transcript = new List<int>();
         var charactersLeft = MaximumCombinedCharacters - Anchors.Sum(notice => notice.Text.Length);
@@ -78,13 +82,13 @@ internal sealed class AcademicCommunityReadBatch
 
         for (var index = _anchorIndexes[0]; index <= _anchorIndexes[^1]; index++) TryAdd(index);
 
-        // When the whole group window fits, these passes include every row. For dense groups, extend on both
+        // When the whole group window fits, these passes include every row up to overlapLimit. For dense groups, extend on both
         // sides of the batch in chronological distance, with no filtering by the words used in a message.
         var left = _anchorIndexes[0] - 1;
         var right = _anchorIndexes[^1] + 1;
         var earliestAnchor = _window.Rows[_anchorIndexes[0]].Notice.Source.SentAtUtc;
         var latestAnchor = _window.Rows[_anchorIndexes[^1]].Notice.Source.SentAtUtc;
-        while ((left >= 0 || right < _window.Rows.Length) && bytesLeft > MessageFramingBytes && charactersLeft > 0)
+        while ((left >= 0 || right < _window.Rows.Length) && transcript.Count < overlapLimit && bytesLeft > MessageFramingBytes && charactersLeft > 0)
         {
             if (right == _window.Rows.Length || left >= 0 &&
                 earliestAnchor - _window.Rows[left].Notice.Source.SentAtUtc <=
@@ -99,6 +103,7 @@ internal sealed class AcademicCommunityReadBatch
 
         void TryAdd(int index)
         {
+            if (transcript.Count >= overlapLimit) return;
             var row = _window.Rows[index];
             if (row.Notice.Text.Length > charactersLeft || row.EstimatedWireBytes > bytesLeft || !included.Add(index)) return;
             charactersLeft -= row.Notice.Text.Length;

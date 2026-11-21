@@ -95,12 +95,13 @@ public sealed partial class LiveDesktopSession
                     ? SelectAcademicContext(account, message, group.Name,
                         ReadAcademicContextCandidates(account, message, selectedContextStart!.Value, toUtc, token),
                         selectedContextStart.Value, toUtc, 8_000, token) : [];
-                results.Add(new(ToAcademicSource(row, group.Name) with { IsCommunity = true }, original,
-                    message.SenderDisplayName, Context: context.Count == 0 ? null : context)
+                var source = ToAcademicSource(row, group.Name) with { IsCommunity = true };
+                results.Add(new(source, original, message.SenderDisplayName, Context: context.Count == 0 ? null : context)
                 {
                     ArchiveReplyIds = replies?.GetValueOrDefault(message.MessageId) ?? [],
                     LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
-                    IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message)
+                    IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message),
+                    MediaReferences = AcademicNoticeContextSelector.MediaOf(message, source)
                 });
             }
         }

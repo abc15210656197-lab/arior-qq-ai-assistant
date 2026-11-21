@@ -271,8 +271,9 @@ public sealed partial class AcademicWorkflowStore
     private static bool IsScheduleEvidenceValid(AcademicScheduleEvidence? evidence) =>
         evidence is { Source: not null } && !string.IsNullOrWhiteSpace(evidence.Quote) && evidence.Quote.Length <= 1600 &&
         (evidence.LinkedMaterial is not { } material || material is { Url.Length: <= 4096, Title.Length: <= 240 } &&
-            Uri.TryCreate(material.Url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" &&
-            uri.UserInfo.Length == 0);
+            (material.Origin == AcademicMaterialOrigin.Web
+                ? Uri.TryCreate(material.Url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" && uri.UserInfo.Length == 0
+                : Enum.IsDefined(material.Origin) && AcademicLinkedScheduleMaterial.IsQqMediaKey(material.Url)));
 
     private static IEnumerable<AcademicScheduleEvidence> CandidateScheduleEvidence(AcademicCandidate candidate)
     {

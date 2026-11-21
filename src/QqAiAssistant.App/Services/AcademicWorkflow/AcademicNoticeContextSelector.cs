@@ -32,10 +32,11 @@ internal static class AcademicNoticeContextSelector
 
     internal static IReadOnlyList<AcademicNotice> Select(CanonicalMessage anchor, string groupName,
         IReadOnlyList<CanonicalMessage> neighbors, int availableCharacters,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? resolvedReplies = null)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? resolvedReplies = null, AcademicContextWindow? window = null)
     {
         if (availableCharacters <= 0 || anchor.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
             anchor.Conversation?.Kind == ConversationKind.Private) return [];
+        var limits = window ?? AcademicContextWindow.Default;
         var anchorText = PlainText(anchor);
         if (string.IsNullOrWhiteSpace(anchorText)) return [];
         var anchorTopics = NamedTopics(anchorText);
@@ -73,12 +74,16 @@ internal static class AcademicNoticeContextSelector
         var hasLinkedContext = false;
         foreach (var item in ranked)
         {
-            if (result.Count == MaximumPerNotice || availableCharacters == 0) break;
-            if (item.Notice.Text.Length > Math.Min(MaximumContextCharacters, availableCharacters)) continue;
+            if (result.Count >= limits.MaxMessages || availableCharacters == 0) break;
             if (item.Rank >= ContextRank.PossibleQuestion && (hasLinkedContext || backgroundCount == MaximumBackgroundPerNotice))
+                continue;
+            // A long message is shortened to its opening and its schedule sentences instead of being left out.
+            if (Excerpt(item.Notice.Text, Math.Min(MaximumContextCharacters, availableCharacters), anchorTopics) is not { } text)
                 continue;
             result.Add(item.Notice with
             {
+                Text = text,
+                IsExcerpt = text.Length != item.Notice.Text.Length,
                 ArchiveReplyIds = ReplyIds(item.Message).ToArray(),
                 IsReplyAncestorContext = item.Rank == ContextRank.ReplyAncestor,
                 LinkedMaterialAnchorId = materialCarriers.Contains(item.Message.MessageId) || replyIds.Contains(item.Message.MessageId) ||
@@ -90,7 +95,7 @@ internal static class AcademicNoticeContextSelector
                     anchor.ServerTimestampUtc - item.Message.ServerTimestampUtc <= AcademicHistoricalReference.MaximumLookback &&
                     AcademicHistoricalReference.IsArrangement(item.Notice.Text)
             });
-            availableCharacters -= item.Notice.Text.Length;
+            availableCharacters -= text.Length;
             if (item.Rank >= ContextRank.PossibleQuestion) backgroundCount++;
             else if (item.Rank is ContextRank.ExplicitReply or ContextRank.Linked or ContextRank.LinkedMaterial) hasLinkedContext = true;
         }
@@ -113,7 +118,7 @@ internal static class AcademicNoticeContextSelector
             if (item.Message.MessageId == referenceQuestion?.MessageId) return ContextRank.ReferenceQuestion;
             if (refersToHistory && separation < TimeSpan.Zero && distance <= AcademicHistoricalReference.MaximumLookback &&
                 AcademicHistoricalReference.IsRelevant(item.Text, referenceText)) return ContextRank.HistoricalReference;
-            if (distance <= NearbyWindow && item.Message.SenderId == anchor.SenderId)
+            if (distance <= (separation < TimeSpan.Zero ? limits.Before : limits.After) && item.Message.SenderId == anchor.SenderId)
             {
                 var topics = NamedTopics(item.Text);
                 if (anchorTopics.Overlaps(topics)) return ContextRank.Linked;
@@ -132,7 +137,7 @@ internal static class AcademicNoticeContextSelector
                 StringComparer.Ordinal.Compare(item.Message.MessageId, anchor.MessageId) < 0;
             if (!precedes || distance > BackgroundWindow) return ContextRank.Excluded;
             if (isShortReply && AcademicHistoricalReference.LooksLikeQuestion(item.Text)) return ContextRank.PossibleQuestion;
-            return allowBackground && distance <= NearbyWindow ? ContextRank.Background : ContextRank.Excluded;
+            return allowBackground && distance <= limits.Before ? ContextRank.Background : ContextRank.Excluded;
         }
     }
 
@@ -168,8 +173,48 @@ internal static class AcademicNoticeContextSelector
         {
             ArchiveReplyIds = LiveDesktopSession.AcademicReplyIds(message).ToArray(),
             LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
-            IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message)
+            IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message),
+            MediaReferences = MediaOf(message, source)
         };
+    }
+
+    /// <summary>The QQ images and files of one message, in element order.</summary>
+    internal static IReadOnlyList<AcademicMediaReference> MediaOf(CanonicalMessage? message, AcademicSource source) =>
+        message is null ? [] : message.Elements.Where(element => element.Kind is MessageElementKind.Image or MessageElementKind.File)
+            .Select(element => element.Kind == MessageElementKind.Image
+                ? new AcademicMediaReference(source, element.Position, AcademicMediaKind.Image)
+                : new AcademicMediaReference(source, element.Position, AcademicMediaKind.File, FileName(element),
+                    long.TryParse(element.Attributes.GetValueOrDefault("size"), System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out var size) ? size : null))
+            .ToArray();
+
+    private static string? FileName(MessageElement element) =>
+        element.Text.StartsWith("[文件 ", StringComparison.Ordinal) && element.Text.EndsWith(']') && element.Text.Length > 5
+            ? element.Text[4..^1] : null;
+
+    /// <summary>
+    /// Image- or file-only messages bound to the anchor: an explicit reply either way, or the same sender within the
+    /// initial window. They have no text to select, so only their media can be read.
+    /// </summary>
+    internal static IReadOnlyList<CanonicalMessage> MediaCarriers(CanonicalMessage anchor, IReadOnlyList<CanonicalMessage> neighbors,
+        AcademicContextWindow? window = null, int maximum = 4)
+    {
+        var limits = window ?? AcademicContextWindow.Default;
+        var replies = LiveDesktopSession.AcademicReplyIds(anchor).ToHashSet(StringComparer.Ordinal);
+        return neighbors.Where(message => IsSameGroup(anchor, message) && string.IsNullOrWhiteSpace(PlainText(message)) &&
+                message.Elements.Any(element => element.Kind is MessageElementKind.Image or MessageElementKind.File))
+            .Where(message =>
+            {
+                if (replies.Contains(message.MessageId) ||
+                    LiveDesktopSession.AcademicReplyIds(message).Contains(anchor.MessageId, StringComparer.Ordinal)) return true;
+                var separation = message.ServerTimestampUtc - anchor.ServerTimestampUtc;
+                return message.SenderId == anchor.SenderId &&
+                    separation.Duration() <= (separation < TimeSpan.Zero ? limits.Before : limits.After);
+            })
+            .DistinctBy(message => message.MessageId, StringComparer.Ordinal)
+            .OrderBy(message => (message.ServerTimestampUtc - anchor.ServerTimestampUtc).Duration())
+            .ThenBy(message => message.MessageId, StringComparer.Ordinal)
+            .Take(Math.Max(0, maximum)).ToArray();
     }
 
     /// <summary>The named course or event topics of a text, as the selector matches them.</summary>
@@ -221,8 +266,12 @@ internal static class AcademicNoticeContextSelector
                 .Select(SourceTextEncoding.GetVisibleText));
     }
 
-    internal static TimeSpan InitialLookback(string text) =>
-        AcademicHistoricalReference.NeedsLookup(text) || IsShortAnswer(text, NamedTopics(text)) ? BackgroundWindow : NearbyWindow;
+    internal static TimeSpan InitialLookback(string text, AcademicContextWindow? window = null)
+    {
+        var before = (window ?? AcademicContextWindow.Default).Before;
+        return AcademicHistoricalReference.NeedsLookup(text) || IsShortAnswer(text, NamedTopics(text))
+            ? (BackgroundWindow > before ? BackgroundWindow : before) : before;
+    }
 
     private static bool IsSameGroup(CanonicalMessage anchor, CanonicalMessage message) =>
         message.MessageId != anchor.MessageId && message.GroupId == anchor.GroupId &&

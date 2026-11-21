@@ -20,6 +20,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private readonly Lock _gate = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly TaskCompletionSource _backgroundWorkersReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _worker;
     private volatile AcademicWorkflowStore? _store;
     private string? _account;
@@ -48,7 +49,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         Func<string?>? readWorkspaceMemory = null,
         Func<AcademicGroupBackgroundModelSelection>? captureBackgroundModel = null,
         Func<int>? groupMemoryParallelism = null,
-        Func<AcademicGroupBackgroundModelSelection?>? captureProviderOverride = null)
+        Func<AcademicGroupBackgroundModelSelection?>? captureProviderOverride = null,
+        bool deferBackgroundWorkers = false)
     {
         _session = session;
         _client = client;
@@ -61,11 +63,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _groupMemoryParallelism = groupMemoryParallelism ?? (() => ClientPreferences.DefaultGroupMemoryParallelism);
         _session.CanTrackAcademicMessage = CanTrackMessage;
         _session.CanTrackAcademicHistoryMessage = CanTrackHistoryMessage;
+        _session.ReadsAcademicImages = ReadsImages;
         _session.AcademicMessageArchived += OnMessageArchived;
+        if (!deferBackgroundWorkers) _backgroundWorkersReady.TrySetResult();
         _worker = Task.Run(WorkAsync);
         _communityWorker = Task.Run(WorkCommunityAsync);
         _learningWorker = Task.Run(WorkLearningAsync);
     }
+
+    public void StartBackgroundWorkers() => _backgroundWorkersReady.TrySetResult();
 
     public event Action? Changed;
 
@@ -507,6 +513,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var stop = _lifetime.Token;
         try
         {
+            await _backgroundWorkersReady.Task.WaitAsync(stop).ConfigureAwait(false);
             while (!stop.IsCancellationRequested)
             {
                 bool more;
@@ -760,9 +767,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 if (selected.Count != 0 && text.Length + characters > maximumAnchorCharacters) break;
                 selected.Add(job);
                 anchors.Add(message);
+                var reading = ReadingOptionsFor(job.Source);
                 notices.Add(new(job.Source, text, message?.SenderDisplayName)
                 {
-                    LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message)
+                    LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
+                    ReadsWebLinks = reading.ReadWebLinks,
+                    MediaReferences = AcademicNoticeContextSelector.MediaOf(message, job.Source)
                 });
                 characters += text.Length;
             }
@@ -774,6 +784,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 AttachContext(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
                     AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token,
                     store, selected);
+                await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token);
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
                     part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
@@ -849,7 +860,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (anchors[index] is not { } anchor || string.IsNullOrWhiteSpace(notices[index].Text)) continue;
             var end = preview[index] ? enabledAtUtc : now;
             if (anchor.ServerTimestampUtc < start || anchor.ServerTimestampUtc >= end) continue;
-            var candidates = _session.ReadAcademicContextCandidates(account, anchor, start, end, token);
+            var reading = ReadingOptionsFor(notices[index].Source);
+            var window = reading.Window;
+            var candidates = _session.ReadAcademicContextCandidates(account, anchor, start, end, token, window);
             // A backlog batch can already contain an exact reply outside the
             // short neighbor window. Its canonical reference still binds it.
             var repliesInBatch = anchors.OfType<CanonicalMessage>().Where(message =>
@@ -858,12 +871,22 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             candidates = candidates.Concat(repliesInBatch).ToArray();
             var share = budget / (notices.Count - index);
             var context = _session.SelectAcademicContext(account, anchor, notices[index].Source.GroupName,
-                candidates, start, end, share, token);
+                candidates, start, end, share, token, window);
             if (store is not null && jobs is not null && !preview[index])
             {
-                var (combined, prior) = AttachExistingItems(account, start, store, jobs[index], context, share, token);
+                var (combined, prior) = AttachExistingItems(account, start, store, jobs[index], context, share, token, window.MaxMessages);
                 context = combined;
                 if (prior.Count != 0) notices[index] = notices[index] with { ExistingItems = prior };
+            }
+            // Image- or file-only neighbors bound to the notice have no text to select; their media may still be read.
+            if (reading.ReadImages || reading.ReadFiles)
+            {
+                var carriers = AcademicNoticeContextSelector.MediaCarriers(anchor, candidates, window)
+                    .Where(message => message.ServerTimestampUtc >= start && message.ServerTimestampUtc < end)
+                    .SelectMany(message => AcademicNoticeContextSelector.MediaOf(message, LiveDesktopSession.ToAcademicSource(
+                        new(message.MessageId, message.GroupId, message.ServerTimestampUtc, message.SenderId),
+                        notices[index].Source.GroupName)));
+                notices[index] = notices[index] with { MediaReferences = notices[index].MediaReferences.Concat(carriers).ToArray() };
             }
             if (context.Count == 0) continue;
             notices[index] = notices[index] with { Context = context };
@@ -873,7 +896,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private (IReadOnlyList<AcademicNotice> Context, IReadOnlyList<AcademicItem> Items) AttachExistingItems(
         string account, DateTimeOffset start, AcademicWorkflowStore store, AcademicJob job,
-        IReadOnlyList<AcademicNotice> context, int budget, CancellationToken token)
+        IReadOnlyList<AcademicNotice> context, int budget, CancellationToken token,
+        int maximum = AcademicNoticeContextSelector.MaximumPerNotice)
     {
         var byId = context.ToDictionary(notice => notice.Source.MessageId, StringComparer.Ordinal);
         var matched = store.GetModelContextItems(job, byId.Keys.ToHashSet(StringComparer.Ordinal), maximum: 6);
@@ -891,7 +915,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (source is null) continue;
             if (!selected.ContainsKey(source.MessageId))
             {
-                if (selected.Count >= AcademicNoticeContextSelector.MaximumPerNotice || remaining <= 0) continue;
+                if (selected.Count >= maximum || remaining <= 0) continue;
                 var earlier = byId.TryGetValue(source.MessageId, out var nearby) ? null : _session.ReadAcademicSource(account, source);
                 var text = nearby?.Text ?? AcademicNoticeContextSelector.PlainText(earlier);
                 if (string.IsNullOrWhiteSpace(text) || text.Length > remaining) continue;
@@ -903,7 +927,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
         foreach (var notice in context)
         {
-            if (selected.Count >= AcademicNoticeContextSelector.MaximumPerNotice || remaining <= 0) break;
+            if (selected.Count >= maximum || remaining <= 0) break;
             if (notice.Text.Length <= remaining && selected.TryAdd(notice.Source.MessageId, notice))
                 remaining -= notice.Text.Length;
         }
@@ -1043,6 +1067,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             _session.AcademicMessageArchived -= OnMessageArchived;
             _session.CanTrackAcademicMessage = null;
             _session.CanTrackAcademicHistoryMessage = null;
+            _session.ReadsAcademicImages = null;
             _lifetime.Cancel();
         }
         await Task.WhenAll(_worker, _communityWorker, _learningWorker);

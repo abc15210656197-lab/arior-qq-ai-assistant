@@ -72,6 +72,16 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal string? LinkedMaterialAnchorId { get; init; }
     internal bool LinkedMaterialUnread { get; init; }
     internal IReadOnlyList<AcademicSavedItemComparison> SavedItemsForComparison { get; init; } = [];
+    /// <summary>Whether web pages linked from this notice are read (its rule group's 网页链接 option).</summary>
+    internal bool ReadsWebLinks { get; init; } = true;
+    /// <summary>QQ images and files in this message (and, for an anchor, in its bound neighbors) that may be read.</summary>
+    internal IReadOnlyList<AcademicMediaReference> MediaReferences { get; init; } = [];
+    /// <summary>Locally recognized text of QQ images and files, bound to this notice like linked web material.</summary>
+    internal IReadOnlyList<AcademicNotice> AttachedMaterials { get; init; } = [];
+    /// <summary>The message has no text of its own; <see cref="Text"/> is the local OCR of its image(s).</summary>
+    internal bool IsImageText { get; init; }
+    /// <summary>Visual image assets (QQ images or rendered PDF pages) sent alongside this notice or material.</summary>
+    internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> VisualImages { get; init; } = [];
     /// <summary>A long context message shortened to its opening and its schedule sentences.</summary>
     internal bool IsExcerpt { get; init; }
     /// <summary>How a lookup round found this context message; none for the initial window.</summary>
@@ -79,6 +89,14 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
 }
 
 internal enum AcademicLookupRole { None, Earlier, Later, Search }
+
+internal enum AcademicMediaKind { Image, File }
+
+/// <summary>One image or file element of an authorized QQ message. The message is re-read and checked before use.</summary>
+internal sealed record AcademicMediaReference(AcademicSource Source, int Position, AcademicMediaKind Kind,
+    string? FileName = null, long? Size = null);
+
+public enum AcademicMaterialOrigin { Web, QqImage, QqFile }
 
 internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKind Kind, string? Course, string? Audience,
     AcademicDateRole? DateRole, DateOnly? Date, TimeOnly? Time, TimeOnly? EndTime, string? Location, string? TimeWording,
@@ -89,7 +107,22 @@ internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKin
 
 internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location);
 
-public sealed record AcademicLinkedScheduleMaterial(string Url, string Title, bool IsImage);
+public sealed record AcademicLinkedScheduleMaterial(string Url, string Title, bool IsImage)
+{
+    internal const string QqMediaScheme = "qq-media:";
+
+    /// <summary>Web material (the default and every value saved before QQ media) or a QQ image or file read on this PC.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public AcademicMaterialOrigin Origin { get; init; }
+
+    /// <summary>A stable, opaque key for one QQ media element: it names no file, path or download address.</summary>
+    internal static string QqMediaKey(AcademicSource source, int position) => QqMediaScheme + Convert.ToHexStringLower(
+        SHA256.HashData(Encoding.UTF8.GetBytes(source.GroupId + "\0" + source.MessageId + "\0" + position.ToString(
+            System.Globalization.CultureInfo.InvariantCulture))))[..32];
+
+    internal static bool IsQqMediaKey(string? value) => value is { Length: 41 } &&
+        value.StartsWith(QqMediaScheme, StringComparison.Ordinal) && !value.AsSpan(QqMediaScheme.Length).ContainsAnyExcept("0123456789abcdef");
+}
 
 public sealed partial record AcademicScheduleEvidence(AcademicSource Source, string Quote)
 {
