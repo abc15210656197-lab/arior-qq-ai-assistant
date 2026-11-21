@@ -683,8 +683,11 @@ public sealed partial class GroupMemoryManagementRenderTests
                     text.Visibility == Visibility.Visible && text.Text.Contains(body, StringComparison.Ordinal));
                 if (width == 1100) CaptureWhenRequested(drawer, "academic-week-details-synthetic.png");
                 var actions = Descendants(details).OfType<Button>().ToArray();
-                Assert.Contains(actions, action => Equals(action.Content, "移回待确认") && action.Visibility == Visibility.Visible);
-                var read = Assert.Single(actions, action => Equals(action.Content, "已读") && action.Visibility == Visibility.Visible);
+                var returnToReview = Assert.Single(actions, action => Equals(action.Content, "移回待确认") && action.Visibility == Visibility.Visible);
+                var read = Assert.Single(actions, action => Equals(action.Content, "移至已读") && action.Visibility == Visibility.Visible);
+                var edit = Assert.Single(actions, action => Equals(action.Content, "编辑") && action.Visibility == Visibility.Visible);
+                Assert.Same(edit.Style, read.Style);
+                Assert.Same(edit.Style, returnToReview.Style);
                 var openSource = Assert.Single(actions, action => action.DataContext is AcademicDrawer.AcademicDrawerEvidence);
                 openSource.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Assert.Equal(evidence, source.LastOpenedEvidence);

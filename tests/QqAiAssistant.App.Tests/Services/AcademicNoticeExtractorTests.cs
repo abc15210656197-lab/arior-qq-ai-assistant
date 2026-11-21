@@ -442,6 +442,34 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Fact]
+    public async Task RegistrationKeepsTheDeadlineInCutoffToWordingSeparateFromTheEvent()
+    {
+        const string eventQuote = "11月18日（周三）上午9:00在报告厅举行校史讲座。";
+        const string deadlineQuote = "欢迎有兴趣的同学报名参加！报名截止到11月16日（下周一）中午12:00！";
+        var result = await ExtractOne(eventQuote + deadlineQuote, JsonSerializer.Serialize(new
+        {
+            title = "报名参加", kind = "task", evidence = deadlineQuote, change = "create",
+            date_role = "deadline", date = "2026-11-16", date_quote = "11月16日",
+            time = "12:00", time_quote = "中午12:00",
+            registration = new
+            {
+                activity_title = "校史讲座",
+                sessions = new[] { new { title = "校史讲座", date = "2026-11-18", date_quote = "11月18日",
+                    time = "09:00", time_quote = "上午9:00", location = "报告厅", schedule_evidence = eventQuote } }
+            }
+        }));
+
+        Assert.Equal(new DateOnly(2026, 11, 16), result.Date);
+        Assert.Equal(new TimeOnly(12, 0), result.Time);
+        Assert.Equal(AcademicDateRole.Deadline, result.DateRole);
+        Assert.False(result.NeedsReview);
+        var session = Assert.Single(result.Registration!.GetSessions());
+        Assert.Equal(new DateOnly(2026, 11, 18), session.Date);
+        Assert.Equal(new TimeOnly(9, 0), session.Time);
+        Assert.Equal("报告厅", session.Location);
+    }
+
+    [Fact]
     public async Task WrappedEndOfDayTokensCanGroundAListedTaskWithAnOverlongQuote()
     {
         const string original = "请在【11.22 （周日）24:00前】填写【报名资料，并打包视频材料】上传；另外请选择本人报名。";

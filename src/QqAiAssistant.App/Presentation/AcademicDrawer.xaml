@@ -1412,6 +1412,8 @@
                   <Style x:Key="WeekDetailsAction" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
                     <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
                     <Setter Property="Background" Value="{StaticResource AcademicPaperCardFill}"/>
+                    <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
+                    <Setter Property="Margin" Value="0,0,7,5"/>
                   </Style>
                   <Style x:Key="WeekDetailsPrimaryAction" TargetType="Button" BasedOn="{StaticResource WeekDetailsAction}">
                     <Setter Property="Background" Value="{StaticResource AcademicGoldTint}"/>
@@ -1507,27 +1509,35 @@
                             <Condition Binding="{Binding CanMarkRead}" Value="False"/>
                             <Condition Binding="{Binding CanEdit}" Value="False"/>
                             <Condition Binding="{Binding CanRecheck}" Value="False"/>
+                            <Condition Binding="{Binding CanComplete}" Value="False"/>
+                            <Condition Binding="{Binding CanReturnPending}" Value="False"/>
                           </MultiDataTrigger.Conditions>
                           <Setter Property="Visibility" Value="Collapsed"/>
                         </MultiDataTrigger>
                       </Style.Triggers>
                     </Style>
                   </Border.Style>
+                  <StackPanel>
                   <WrapPanel>
                     <Button Content="{Binding CompletionAction}" Click="CompleteItem_OnClick" Style="{StaticResource WeekDetailsPrimaryAction}"
+                            ToolTip="切换这条待办的完成状态"
                             Visibility="{Binding CanComplete, Converter={StaticResource BooleanVisibility}}"/>
                     <Button Content="编辑" Click="EditItem_OnClick" Style="{StaticResource WeekDetailsAction}"
                             Visibility="{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"/>
-                    <Button Content="在挂起中查看" Click="CalendarItem_OnClick" Style="{StaticResource ChecklistAction}" Margin="0,0,7,4"
+                    <Button Content="在挂起中查看" Click="CalendarItem_OnClick" Style="{StaticResource WeekDetailsAction}"
                             Visibility="{Binding OpensInTimeline, Converter={StaticResource BooleanVisibility}}"/>
+                  </WrapPanel>
+                  <WrapPanel>
                     <Button Content="重新核对" Click="RecheckItem_OnClick" Style="{StaticResource WeekDetailsAction}"
-                            ToolTip="回查原文，确认这项安排是否应保留"
+                            ToolTip="让 AI 重新阅读这条通知，核对安排和原文"
                             Visibility="{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}"/>
-                    <Button Content="已读" Tag="Read" Click="ItemDisposition_OnClick" Style="{StaticResource WeekDetailsAction}"
+                    <Button Content="移至已读" Tag="Read" Click="ItemDisposition_OnClick" Style="{StaticResource WeekDetailsAction}"
+                            ToolTip="归档到已读，移出当前挂起和周历"
                             Visibility="{Binding CanMarkRead, Converter={StaticResource BooleanVisibility}}"/>
                     <Button Content="移回待确认" Tag="Pending" Click="ItemDisposition_OnClick" Style="{StaticResource WeekDetailsAction}"
                             Visibility="{Binding CanReturnPending, Converter={StaticResource BooleanVisibility}}"/>
                   </WrapPanel>
+                  </StackPanel>
                 </Border>
               </StackPanel>
           </ScrollViewer>

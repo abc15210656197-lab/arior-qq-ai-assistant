@@ -82,7 +82,10 @@ public sealed partial class AcademicWorkflowStore
                     : SupplementRecheckedItem(target.Original, candidate);
                 value = MergeProposalReview(target.Original, RetainUserSchedule(target.Original, value, batch.Source), proposed);
                 ValidateCandidate(value, requireEvidence: true);
-                var status = conflict && !alreadyReviewed || value.NeedsReview ? AcademicItemStatus.Review : target.Original.Status;
+                var status = conflict && !alreadyReviewed || value.NeedsReview
+                    ? AcademicItemStatus.Review
+                    : !conflict && CompletesMissingRegistrationDeadline(target.Original, candidate)
+                        ? AcademicItemStatus.Active : target.Original.Status;
                 if (conflict && !alreadyReviewed) conflicted++;
                 if (value == items[index].Value && status == items[index].Status) continue;
                 items[index] = items[index] with
@@ -187,7 +190,8 @@ public sealed partial class AcademicWorkflowStore
             UnrepresentableRange = range,
             ScheduleEvidence = scheduleEvidence,
             Registration = MergeRegistration(original.Registration, candidate.Registration),
-            NeedsReview = candidate.NeedsReview || item.Status == AcademicItemStatus.Review,
+            NeedsReview = candidate.NeedsReview || item.Status == AcademicItemStatus.Review &&
+                !CompletesMissingRegistrationDeadline(item, candidate),
             ReviewReason = candidate.ReviewReason,
             ReviewReasonOrigin = candidate.ReviewReasonOrigin,
             MemoryRelevance = null
@@ -199,6 +203,12 @@ public sealed partial class AcademicWorkflowStore
             LearnedRelevance = AcademicNoticeRelevance.CarryLearnedHint(merged, original.LearnedRelevance)
         };
     }
+
+    private static bool CompletesMissingRegistrationDeadline(AcademicItem item, AcademicCandidate candidate) =>
+        item.Value is { Registration: not null, Date: null, ReviewReasonOrigin: AcademicReviewReasonOrigin.Rule,
+            ReviewReason: AcademicNoticeExtractor.UngroundedDateReviewReason } &&
+        item.PendingScheduleProposals.Count == 0 &&
+        candidate is { Registration: not null, Date: not null, Time: not null, DateRole: AcademicDateRole.Deadline };
 
     private static string? GroundedRecheckDetails(AcademicCandidate original, AcademicCandidate candidate)
     {
