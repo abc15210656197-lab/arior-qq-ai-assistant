@@ -70,23 +70,26 @@ public sealed partial class AcademicNoticeExtractor
             };
             var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
-            if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
             if (completion.FinishReason == "length")
                 throw new LocalAiException("output_limit", "模型输出超过限制，未保存本批结果。");
+            if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
+            if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
+            result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
             Reply[]? reply;
             try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
-            catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }
-            if (reply is null || reply.Length > notices.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount);
+            catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
+            if (reply is null || reply.Length > notices.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in reply)
             {
                 if (row?.Source is null || !seen.Add(row.Source) || !byAlias.TryGetValue(row.Source, out var notice) ||
-                    !result.ContainsKey(notice.Source.MessageId)) throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
+                    !result.ContainsKey(notice.Source.MessageId)) throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
                 if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
-                    throw Rejected(DiagnosticFailure.ExtractionItemCount);
+                    throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
                 if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                    throw Rejected(DiagnosticFailure.ExtractionDisposition);
+                    throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+                if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                    result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
                 var manuallyRejected = false;
                 if (IsText(row.RejectedRuleId, 160))
                 {
@@ -100,7 +103,7 @@ public sealed partial class AcademicNoticeExtractor
                 foreach (var item in row.Items)
                 {
                     if (item is null || item.Change != "create" || item.TargetItem is not null)
-                        throw Rejected(DiagnosticFailure.ExtractionCommunityShape);
+                        throw Rejected(DiagnosticFailure.ExtractionCommunityShape, completion.Answer);
                     var context = BindTranscriptEvidence(item, notice, byAlias);
                     if (materialContext.TryGetValue(row.Source, out var linked))
                         foreach (var (alias, material) in linked) context.Add(alias, material);
@@ -234,21 +237,24 @@ public sealed partial class AcademicNoticeExtractor
             MaximumOutputTokens = 8192
         }, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
-        if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
+        if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
+        if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 
+        result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
         Reply[]? reply;
         try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
-        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }
-        if (reply is null || reply.Length > byAlias.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount);
+        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
+        if (reply is null || reply.Length > byAlias.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
         foreach (var row in reply)
         {
             if (row?.Source is null || !byAlias.Remove(row.Source, out var notice))
-                throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
+                throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
             if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
-                throw Rejected(DiagnosticFailure.ExtractionItemCount);
+                throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
             if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                throw Rejected(DiagnosticFailure.ExtractionDisposition);
+                throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+            if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
             var manuallyRejected = false;
             if (IsText(row.RejectedRuleId, 160))
             {

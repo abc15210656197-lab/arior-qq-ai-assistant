@@ -60,6 +60,7 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Equal(AcademicItemKind.Notice, candidate.Kind);
         Assert.False(candidate.NeedsReview);
         Assert.Null(candidate.Date);
+        Assert.Equal("课程成绩已公布，属于值得知晓的重要纯通知。", AcademicExtractionResult.DecisionReason(extracted, source.MessageId));
         Assert.Equal("知晓通知", AcademicDrawer.ScheduleTimeLabel(candidate));
 
         using var fixture = new TestArchive();
@@ -120,6 +121,80 @@ public sealed class AcademicSummarizingFeaturesTests
     }
 
     [Fact]
+    public async Task ManualRejectRulesPersistInjectIntoPromptAndRecordInLedger()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["20001"], BaseTime.AddHours(-1));
+
+        var rule = store.AddManualRejectRule("拼多多砍一刀助力链接不要", BaseTime);
+        Assert.Throws<InvalidOperationException>(() => store.AddManualRejectRule("拼多多砍一刀助力链接不要", BaseTime));
+
+        // Clearing auto-learned memories must preserve explicit manual reject rules.
+        store.ClearLearnedMemory();
+        var reopened = fixture.Open();
+        var savedRule = Assert.Single(reopened.ReadManualRejectRules());
+        Assert.Equal(rule.Id, savedRule.Id);
+
+        var source = new AcademicSource("spam-1", "20001", "班级大群", BaseTime);
+        var notice = new AcademicNotice(source, "帮我拼多多砍一刀还差0.01元", "某同学");
+        var dynamicPrompt = reopened.BuildDynamicMemoryPrompt(new HashSet<string> { "20001" }, [notice]);
+        Assert.NotNull(dynamicPrompt);
+        Assert.Contains("manual_reject_rule", dynamicPrompt);
+        Assert.Contains(rule.Id, dynamicPrompt);
+        Assert.Contains("拼多多砍一刀助力链接不要", dynamicPrompt);
+
+        var reply = $$"""
+            [{
+              "source": "m1",
+              "disposition": "background",
+              "decision_reason": "命中手动拒收规则：拼多多砍一刀助力链接不要",
+              "rejected_rule_id": "{{rule.Id}}",
+              "items": []
+            }]
+            """;
+        var extractor = new AcademicNoticeExtractor(new StubAiClient(reply));
+        var extracted = await extractor.ExtractAsync([notice]);
+        Assert.Empty(extracted[source.MessageId]);
+        Assert.Equal(rule.Id, AcademicExtractionResult.RejectedRuleId(extracted, source.MessageId));
+
+        var run = AcademicProcessingLedgerBuilder.BuildSucceeded(
+            AcademicProcessingRunMode.Official, BaseTime, BaseTime.AddSeconds(2),
+            source.GroupId, source.GroupName, "gpt-6.1-terra", [notice], extracted,
+            new Dictionary<string, string> { [rule.Id] = rule.Text });
+        reopened.RecordProcessingRun(run);
+
+        var ledgerRun = Assert.Single(fixture.Open().ReadProcessingLedger());
+        Assert.Equal(1, ledgerRun.SkippedCount);
+        var entry = Assert.Single(ledgerRun.Entries);
+        Assert.Equal(AcademicProcessingEntryOutcome.RejectedByRule, entry.Outcome);
+        Assert.Equal(rule.Id, entry.RejectedRuleId);
+
+        Assert.True(reopened.RemoveManualRejectRule(rule.Id));
+        Assert.Empty(fixture.Open().ReadManualRejectRules());
+    }
+
+    [Fact]
+    public void LedgerRetryReenqueuesProcessedOfficialMessages()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["group-1"], BaseTime.AddHours(-1));
+        var source = new AcademicSource("msg-retry-1", "group-1", "通知群", BaseTime);
+        store.Enqueue(source);
+        var job = Assert.Single(store.GetDueJobs(BaseTime, 4));
+        store.Apply(job, [], BaseTime);
+        Assert.Empty(store.GetDueJobs(BaseTime.AddMinutes(1), 4));
+
+        var queued = store.ReenqueueOfficialMessagesForRetry("group-1", "通知群",
+            [(source.MessageId, source.SentAtUtc)], BaseTime.AddMinutes(2));
+        Assert.Equal(1, queued);
+        var due = Assert.Single(store.GetDueJobs(BaseTime.AddMinutes(2), 4));
+        Assert.Equal(source.MessageId, due.Source.MessageId);
+        Assert.Equal(0, due.Attempts);
+    }
+
+    [Fact]
     public async Task NoticeDeadlineRedlineAndManualRejectClarificationSuppressionHold()
     {
         // 1. Notice with deadline violates Summarizing structural fence: date_role forced unspecified, 24:00 stripped, flagged for review.
@@ -170,6 +245,7 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Null(candidate.Time);
         Assert.True(candidate.NeedsReview);
         Assert.Contains("截止时间", candidate.ReviewReason);
+        Assert.NotNull(AcademicExtractionResult.RawOutput(extracted));
 
         // 2. Store-level structural fence refuses saving Notice with DateRole.Deadline directly.
         using var fixture = new TestArchive();
@@ -204,6 +280,62 @@ public sealed class AcademicSummarizingFeaturesTests
         var rejectedExtracted = await new AcademicNoticeExtractor(new StubAiClient(rejectWithQuestionReply)).ExtractAsync([notice]);
         Assert.Empty(rejectedExtracted[source.MessageId]);
         Assert.Empty(AcademicExtractionResult.Questions(rejectedExtracted));
+    }
+
+    [Fact]
+    public async Task QuietWindowArrivalAnchorMaxAgeGateAndRawOutputOnFailureWorkAsDesigned()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["20001"], BaseTime.AddHours(-2));
+
+        // Reconnect backlog: messages sent 20 minutes ago but arrived locally at BaseTime (10s apart).
+        // Quiet gate must measure local arrival (ReceivedAtUtc), not stale SentAtUtc.
+        var arrivedAt = BaseTime;
+        store.EnqueueBatch([
+            new AcademicSource("old-1", "20001", "通知群", BaseTime.AddMinutes(-20)),
+            new AcademicSource("old-2", "20001", "通知群", BaseTime.AddMinutes(-19))
+        ], receivedAtUtc: arrivedAt);
+
+        var at1Min = store.GetDueJobsWithQuietWindow(arrivedAt.AddMinutes(1), 12, null,
+            TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(10), bypassQuietWindow: false,
+            out var nextWake, out var waitingCount, out var waitingGroups);
+        Assert.Empty(at1Min);
+        Assert.Equal(2, waitingCount);
+        Assert.Equal(arrivedAt.AddMinutes(3), nextWake);
+        var waitingGroup = Assert.Single(waitingGroups);
+        Assert.Equal("通知群", waitingGroup.GroupName);
+        Assert.Equal(2, waitingGroup.MessageCount);
+
+        // Busy group keeps receiving messages every 2 min -> quiet gate keeps resetting,
+        // but maxAgeWindow (5 min) forces sealing cleanly!
+        store.EnqueueBatch([new AcademicSource("old-3", "20001", "通知群", BaseTime.AddMinutes(-18))],
+            receivedAtUtc: arrivedAt.AddMinutes(2));
+        store.EnqueueBatch([new AcademicSource("old-4", "20001", "通知群", BaseTime.AddMinutes(-17))],
+            receivedAtUtc: arrivedAt.AddMinutes(4));
+
+        var at5Min = store.GetDueJobsWithQuietWindow(arrivedAt.AddMinutes(5), 12, null,
+            TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5), bypassQuietWindow: false,
+            out nextWake, out waitingCount, out waitingGroups);
+        Assert.Equal(4, at5Min.Count);
+        Assert.Equal(0, waitingCount);
+        Assert.Empty(waitingGroups);
+
+        // Rejected model reply captures literal raw output for ledger inspection (and truncates >4000 chars explicitly).
+        var badJson = "not-valid-json-output-from-model";
+        var notice = new AcademicNotice(new AcademicSource("bad-1", "20001", "通知群", BaseTime), "测试原文");
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new AcademicNoticeExtractor(new StubAiClient(badJson)).ExtractAsync([notice]));
+        Assert.Equal(badJson, AcademicNoticeExtractor.RawRejectedOutput(error));
+        var failedRun = AcademicProcessingLedgerBuilder.BuildFailed(AcademicProcessingRunMode.Official,
+            BaseTime, BaseTime.AddSeconds(3), "20001", "通知群", "gpt-6.1-terra", [notice], error);
+        Assert.Equal(AcademicProcessingRunStatus.Rejected, failedRun.Status);
+        Assert.Equal(badJson, failedRun.RawModelOutput);
+
+        var longRaw = new string('x', 4500);
+        var truncated = AcademicProcessingLedgerBuilder.TruncateRawOutput(longRaw);
+        Assert.NotNull(truncated);
+        Assert.Contains("原文共 4500 字，此处截断", truncated);
     }
 
     private sealed class StubAiClient(string answer) : ILocalAiClient

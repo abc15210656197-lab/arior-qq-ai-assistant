@@ -1,0 +1,121 @@
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+public sealed partial class AcademicWorkflowStore
+{
+    internal void RecordProcessingRun(AcademicProcessingRunRecord run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        if (!ValidProcessingRun(run))
+            throw new ArgumentException("Invalid academic processing ledger record.", nameof(run));
+        lock (_sync)
+        {
+            var existing = _state.ProcessingLedger ?? [];
+            var next = new[] { CopyProcessingRun(run) }
+                .Concat(existing.Where(entry => entry.Id != run.Id))
+                .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
+                .ToArray();
+            var candidateState = _state with { ProcessingLedger = next };
+            // Ledger history is diagnostic; trim oldest runs if needed so it never crowds out academic items.
+            var limit = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.MaximumAcademicWorkflowBytes - 16 * 1024;
+            while (next.Length > 1 && System.Text.Encoding.UTF8.GetByteCount(
+                System.Text.Json.JsonSerializer.Serialize(candidateState, JsonOptions)) > limit)
+            {
+                next = next[..^1];
+                candidateState = _state with { ProcessingLedger = next };
+            }
+            Persist(candidateState);
+        }
+    }
+
+    internal IReadOnlyList<AcademicProcessingRunRecord> ReadProcessingLedger(IReadOnlySet<string>? availableGroupIds = null)
+    {
+        lock (_sync)
+        {
+            var runs = _state.ProcessingLedger ?? [];
+            return runs.Where(run => run.Mode == AcademicProcessingRunMode.ChatImport ||
+                    availableGroupIds is null || availableGroupIds.Contains(run.GroupId))
+                .Select(CopyProcessingRun)
+                .ToArray();
+        }
+    }
+
+    internal AcademicProcessingRunRecord? FindProcessingRun(string runId)
+    {
+        if (!ValidIdentifier(runId)) return null;
+        lock (_sync)
+        {
+            var found = (_state.ProcessingLedger ?? []).FirstOrDefault(run => run.Id == runId);
+            return found is null ? null : CopyProcessingRun(found);
+        }
+    }
+
+    internal void ClearProcessingLedger()
+    {
+        lock (_sync)
+        {
+            if (_state.ProcessingLedger is not { Length: > 0 }) return;
+            Persist(_state with { ProcessingLedger = null });
+        }
+    }
+
+    /// <summary>
+    /// Re-enqueues specific messages from an authorized official group so the user can re-run a batch directly from the ledger.
+    /// </summary>
+    internal int ReenqueueOfficialMessagesForRetry(string groupId, string groupName,
+        IReadOnlyList<(string MessageId, DateTimeOffset SentAtUtc)> messages, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (!ValidGroupId(groupId) || string.IsNullOrWhiteSpace(groupName) || now == default)
+            throw new ArgumentException("Invalid official retry target.");
+        lock (_sync)
+        {
+            if (!CanSendToCurrentRecipient || !IsAuthorized(groupId))
+                throw new InvalidOperationException("该群当前未在已授权的立即读取范围内，无法直接重跑。");
+            var jobs = new List<AcademicJob>();
+            foreach (var (messageId, sentAtUtc) in messages.DistinctBy(m => m.MessageId, StringComparer.Ordinal))
+            {
+                if (!ValidIdentifier(messageId) || sentAtUtc == default) continue;
+                var source = new AcademicSource(messageId, groupId, groupName, sentAtUtc.ToUniversalTime());
+                jobs.Add(new AcademicJob(source, IsPreview: false, Attempts: 0, RetryAtUtc: now.ToUniversalTime(), AuthorizationVersion: 0));
+            }
+            if (jobs.Count == 0) return 0;
+            var newlyPending = jobs.Count(job => !_pending.ContainsKey(job.Source.MessageId));
+            RequirePendingCapacity(newlyPending);
+            Persist(_state, jobs, NoHandledJobs, []);
+            return jobs.Count;
+        }
+    }
+
+    private static AcademicProcessingRunRecord CopyProcessingRun(AcademicProcessingRunRecord run) => run with
+    {
+        Entries = run.Entries.Select(entry => entry with { ItemTitles = entry.ItemTitles.ToArray() }).ToArray()
+    };
+
+    private static bool ValidProcessingLedger(AcademicProcessingRunRecord[]? runs) => runs is null ||
+        runs.Length <= AcademicProcessingLedgerBuilder.MaximumRuns &&
+        runs.All(ValidProcessingRun) &&
+        runs.Select(run => run.Id).Distinct(StringComparer.Ordinal).Count() == runs.Length;
+
+    private static bool ValidProcessingRun(AcademicProcessingRunRecord? run) => run is not null &&
+        ValidIdentifier(run.Id) &&
+        run.StartedAtUtc != default && run.FinishedAtUtc != default &&
+        Enum.IsDefined(run.Mode) && Enum.IsDefined(run.Status) &&
+        !string.IsNullOrWhiteSpace(run.GroupId) && run.GroupId.Length <= 160 && !run.GroupId.Any(char.IsControl) &&
+        !string.IsNullOrWhiteSpace(run.GroupName) && run.GroupName.Length <= 256 && !run.GroupName.Any(char.IsControl) &&
+        (run.ModelId is null || run.ModelId.Length <= 128 && !run.ModelId.Any(char.IsControl)) &&
+        run.MessageCount is >= 0 and <= 1000 &&
+        run.CreatedCount >= 0 && run.UpdatedCount >= 0 && run.NoticeCount >= 0 && run.SkippedCount >= 0 &&
+        (run.ErrorSummary is null || run.ErrorSummary.Length <= 400 && !run.ErrorSummary.Contains('\0')) &&
+        (run.RawModelOutput is null || run.RawModelOutput.Length <= AcademicProcessingLedgerBuilder.MaximumRawOutputLength + 80 && !run.RawModelOutput.Contains('\0')) &&
+        (run.ContextSummary is null || run.ContextSummary.Length <= AcademicProcessingLedgerBuilder.MaximumContextSummaryLength + 80 && !run.ContextSummary.Contains('\0')) &&
+        run.LookupRounds is >= 0 and <= 32 &&
+        run.Entries is { Length: <= AcademicProcessingLedgerBuilder.MaximumEntriesPerRun } &&
+        run.Entries.All(entry => entry is not null &&
+            !string.IsNullOrWhiteSpace(entry.MessageId) && entry.MessageId.Length <= 160 && !entry.MessageId.Any(char.IsControl) &&
+            Enum.IsDefined(entry.Outcome) &&
+            entry.TextPreview is not null && entry.TextPreview.Length <= AcademicProcessingLedgerBuilder.MaximumPreviewLength + 80 && !entry.TextPreview.Contains('\0') &&
+            (entry.SenderName is null || entry.SenderName.Length <= 128 && !entry.SenderName.Contains('\0')) &&
+            (entry.DecisionReason is null || entry.DecisionReason.Length <= 320 && !entry.DecisionReason.Contains('\0')) &&
+            (entry.RejectedRuleId is null || entry.RejectedRuleId.Length <= 160 && !entry.RejectedRuleId.Any(char.IsControl)) &&
+            entry.ItemTitles is { Length: <= 12 } && entry.ItemTitles.All(t => t is not null && t.Length <= 200));
+}

@@ -132,6 +132,7 @@ internal sealed partial class AcademicWorkflowController
                 var batch = reading.Anchors;
                 token.ThrowIfCancellationRequested();
                 var batchStarted = Stopwatch.GetTimestamp();
+                var batchStartedUtc = DateTimeOffset.UtcNow;
                 var preparedBatch = batch.ToList();
                 try
                 {
@@ -169,12 +170,34 @@ internal sealed partial class AcademicWorkflowController
                         foreach (var notice in batch) _communitySucceededIds.Add(notice.Source.MessageId);
                         SaveClarificationResults(store, candidates,
                             batch.Select(notice => notice.Source).ToArray());
+                        if (preparedBatch.Count > 0)
+                        {
+                            var firstSource = preparedBatch[0].Source;
+                            var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
+                            var ledgerRun = AcademicProcessingLedgerBuilder.BuildSucceeded(
+                                AcademicProcessingRunMode.Community,
+                                batchStartedUtc,
+                                DateTimeOffset.UtcNow,
+                                firstSource.GroupId,
+                                firstSource.GroupName,
+                                model.ModelId,
+                                preparedBatch,
+                                candidates,
+                                ruleTexts);
+                            try { store.RecordProcessingRun(ledgerRun); } catch { }
+                        }
                         SignalLearning();
                     }
                     succeeded++;
                 }
                 catch (Exception error) when (!token.IsCancellationRequested && error is LocalAiException or System.IO.InvalidDataException)
                 {
+                    if (preparedBatch.Count > 0)
+                    {
+                        var firstSource = preparedBatch[0].Source;
+                        RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc,
+                            firstSource.GroupId, firstSource.GroupName, model.ModelId, preparedBatch, error);
+                    }
                     var rejected = AcademicNoticeExtractor.RejectionReason(error);
                     var reason = CommunityFailureReason(error);
                     if (rejected is null)
@@ -366,5 +389,6 @@ internal sealed partial class AcademicWorkflowController
 
     private static bool IsCommunityBatchSizeError(Exception error) =>
         error is LocalAiException { Code: "input_too_large" or "output_limit" or "response_too_large" };
+
 
 }

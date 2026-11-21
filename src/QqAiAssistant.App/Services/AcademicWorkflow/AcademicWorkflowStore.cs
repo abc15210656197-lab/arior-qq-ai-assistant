@@ -977,7 +977,8 @@ public sealed partial class AcademicWorkflowStore
             !ValidCommunityScope(state) || !ValidFeedback(state.Feedback) || !ValidLearning(state.Learning) ||
             state.Enabled && (state.EnabledAtUtc is null || state.GroupIds.Length + state.CommunityGroupIds.Length == 0) ||
             state.PreviewConfirmed && !state.PreviewSeeded || !ValidResummary(state.Resummary) || !ValidArchiveRefresh(state.ArchiveRefresh) ||
-            !ValidArchiveReconciliation(state.ArchiveReconciliation) || !ValidReadingRules(state.ReadingRules))
+            !ValidArchiveReconciliation(state.ArchiveReconciliation) || !ValidReadingRules(state.ReadingRules) ||
+            !ValidProcessingLedger(state.ProcessingLedger))
             throw new InvalidDataException("Invalid academic workflow state.");
         return state with { Items = RestoreLegacyAdoptions(state), Timetables = ReadTimetables(state.Timetables) };
     }
@@ -1087,5 +1088,7 @@ public sealed partial class AcademicWorkflowStore
         public AcademicLearningState? Learning { get; init; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public AcademicFeedbackEntry[]? Feedback { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public AcademicProcessingRunRecord[]? ProcessingLedger { get; init; }
     }
 }

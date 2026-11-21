@@ -41,6 +41,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private int _quietWindowWaitingCount;
     private int _quietWindowMinutes;
     private IReadOnlyList<AcademicQuietWaitingGroup> _quietWaitingGroups = [];
+    private string? _activeRunGroupName;
+    private string? _activeRunStage;
+    private DateTimeOffset? _activeRunStartedUtc;
     // An unexpected failure leaves the same notices due. If it happens after the model has
     // already replied (for example a refused archive write), retrying every cycle would resend
     // them to the model without end, so consecutive failures hold the worker for a growing pause.
@@ -200,6 +203,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 GroupBackgroundStatus = _groupBackgroundStatus,
                 GroupBackgroundActivity = _groupBackgroundActivity,
                 Clarifications = _store?.ReadClarifications(visibleBackgroundGroups) ?? [],
+                ProcessingLedger = _store?.ReadProcessingLedger(availableGroups) ?? [],
+                ProcessingLiveState = new AcademicProcessingLiveState(
+                    IsActive: _busy || _communityRun is not null || _itemRecheckRun is not null,
+                    ActiveGroupName: _busy ? _activeRunGroupName : _communityRun is not null ? "定时整理群聊" : _itemRecheckRun is not null ? "单条重核" : null,
+                    ActiveStage: _busy ? _activeRunStage ?? "正在整理学业通知…" : _communityRun is not null ? _communityStatus ?? "正在逐群通读…" : _itemRecheckRun is not null ? "正在回查同群原文…" : null,
+                    ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : null,
+                    PendingCount: workflow?.Pending ?? 0,
+                    QuietWaitingGroups: _quietWaitingGroups),
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
             };
             if (!includeGroupMemories || _store is null) return snapshot;
@@ -811,7 +822,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 characters += text.Length;
             }
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
-            SetBusy(true);
+            var batchStartedUtc = DateTimeOffset.UtcNow;
+            var batchGroupId = first.Source.GroupId;
+            var batchGroupName = first.Source.GroupName;
+            SetBusy(true, batchGroupName, $"正在整理 {notices.Count} 条通知…", batchStartedUtc);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -830,6 +844,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
             {
                 _modelPrepared = false;
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error);
                 // Without a pause the worker would resend the same batch on every wake-up until the sign-in is fixed.
                 lock (_gate) _retryAfterUtc = DateTimeOffset.UtcNow + ModelOutagePause(++_modelOutageStreak);
                 SetNotice($"{model.ProviderLabel} 暂无法使用 {model.ModelId}。待处理通知已保存在本机。", true);
@@ -841,6 +856,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 // at 10/20/40 s would mark every pending notice as failed within a minute of a quota running out.
                 // Keep their attempts and pause the whole worker instead, growing while the outage lasts.
                 _modelPrepared = false;
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error);
                 TimeSpan pause;
                 lock (_gate)
                 {
@@ -853,6 +869,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             catch (Exception error)
             {
                 if (error is LocalAiException) _modelPrepared = false;
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error);
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
@@ -869,7 +886,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var modelItems = notices.Where(notice => notice.ExistingItems is { Count: > 0 }).ToDictionary(
                 notice => notice.Source.MessageId, notice => notice.ExistingItems!, StringComparer.Ordinal);
             Apply(store, selected.Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
-                token, modelItems, notices, extracted);
+                token, modelItems, notices, extracted, batchStartedUtc, model.ModelId);
             return true;
         }
         finally
@@ -1057,16 +1074,34 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, CancellationToken token,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>> modelItems,
         IReadOnlyList<AcademicNotice> learningNotices,
-        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extractionResult)
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extractionResult,
+        DateTimeOffset batchStartedUtc = default, string? modelId = null)
     {
         string? summarizedAccount;
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
             summarizedAccount = ReferenceEquals(store, _store) ? _account : null;
-            var acceptedSources = store.ApplyBatch(results, DateTimeOffset.UtcNow,
+            var now = DateTimeOffset.UtcNow;
+            var acceptedSources = store.ApplyBatch(results, now,
                 modelContextItems: modelItems, learningNotices: learningNotices);
             SaveClarificationResults(store, extractionResult, acceptedSources);
+            if (learningNotices.Count > 0)
+            {
+                var first = learningNotices[0].Source;
+                var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
+                var run = AcademicProcessingLedgerBuilder.BuildSucceeded(
+                    AcademicProcessingRunMode.Official,
+                    batchStartedUtc == default ? now : batchStartedUtc,
+                    now,
+                    first.GroupId,
+                    first.GroupName,
+                    modelId,
+                    learningNotices,
+                    extractionResult,
+                    ruleTexts);
+                try { store.RecordProcessingRun(run); } catch { /* Ledger must never fail extraction commit. */ }
+            }
             SignalLearning();
         }
         // These notices have now been read by the model (or settled as outside the scope).
@@ -1075,6 +1110,54 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 results.Select(result => (result.Job.Source.GroupId, result.Job.Source.SentAtUtc)));
         SetNotice(null, true);
     }
+
+    private void RecordBatchFailureSafe(AcademicWorkflowStore store, AcademicProcessingRunMode mode,
+        DateTimeOffset startedAtUtc, string groupId, string groupName, string? modelId,
+        IReadOnlyList<AcademicNotice> notices, Exception error)
+    {
+        if (notices.Count == 0) return;
+        try
+        {
+            var run = AcademicProcessingLedgerBuilder.BuildFailed(mode, startedAtUtc, DateTimeOffset.UtcNow,
+                groupId, groupName, modelId, notices, error);
+            lock (_gate)
+            {
+                if (ReferenceEquals(store, _store)) store.RecordProcessingRun(run);
+            }
+        }
+        catch { /* Best-effort diagnostic ledger. */ }
+    }
+
+    public Task ClearProcessingLedgerAsync() => ChangeAsync(store => store.ClearProcessingLedger());
+
+    public Task RetryLedgerRunAsync(string runId) => ChangeAsync(store =>
+    {
+        var run = store.FindProcessingRun(runId)
+            ?? throw new InvalidOperationException("这条整理流水已不存在，请刷新。");
+        if (run.Entries.Length == 0)
+            throw new InvalidOperationException("这条流水没有可重试的原消息。");
+        if (run.Mode == AcademicProcessingRunMode.Official)
+        {
+            var messages = run.Entries.Select(e => (e.MessageId, e.SentAtUtc)).ToArray();
+            var queued = store.ReenqueueOfficialMessagesForRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow);
+            if (queued == 0) throw new InvalidOperationException("没有可重新整理的原消息。");
+            _officialNextSummaryUtc = default;
+            _quietWindowWakeUtc = null;
+            _refreshRequested = true;
+            _refreshRequestVersion++;
+            ClearFailureHold();
+            return;
+        }
+        if (run.Mode == AcademicProcessingRunMode.Community)
+        {
+            _communityRetryAfter = default;
+            _communityFailures = 0;
+            _communityRefreshRequested = true;
+            foreach (var entry in run.Entries) _communitySucceededIds.Remove(entry.MessageId);
+            return;
+        }
+        throw new InvalidOperationException("仅支持重新整理 QQ 群批次（立即读取或定时整理）。");
+    }, completionNotice: () => "已安排重新整理该批次消息。");
 
     private void SetNotice(string? notice, bool refresh = false)
     {
@@ -1086,9 +1169,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         Changed?.Invoke();
     }
 
-    private void SetBusy(bool value)
+    private void SetBusy(bool value, string? groupName = null, string? stage = null, DateTimeOffset? startedAtUtc = null)
     {
-        lock (_gate) _busy = value;
+        lock (_gate)
+        {
+            _busy = value;
+            _activeRunGroupName = value ? groupName : null;
+            _activeRunStage = value ? stage : null;
+            _activeRunStartedUtc = value ? startedAtUtc : null;
+        }
         Changed?.Invoke();
     }
 

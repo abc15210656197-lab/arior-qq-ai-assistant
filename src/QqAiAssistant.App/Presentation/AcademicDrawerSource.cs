@@ -80,6 +80,10 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持保存补充回答。"));
     Task DismissClarificationAsync(string id) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持暂不回答。"));
+    Task RetryLedgerRunAsync(string runId) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持重跑该批次。"));
+    Task ClearProcessingLedgerAsync() =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持清空整理流水。"));
 }
 
 internal sealed record AcademicReviewRuleLearningResetResult(int RemainingRules, int RemainingPendingRecords, int RemainingRecentRecords);
@@ -126,6 +130,8 @@ internal sealed record AcademicDrawerSnapshot(
         new Dictionary<string, AcademicGroupMemoryRevision>(StringComparer.Ordinal);
     internal IReadOnlyList<AcademicGroupMemoryEntry> GroupMemoryEntries { get; init; } = [];
     internal IReadOnlyList<AcademicClarificationQuestion> Clarifications { get; init; } = [];
+    internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger { get; init; } = [];
+    internal AcademicProcessingLiveState? ProcessingLiveState { get; init; }
     internal string? UnrelatedReason(AcademicItem item) => UnrelatedItems?.GetValueOrDefault(item.Id);
 }
 

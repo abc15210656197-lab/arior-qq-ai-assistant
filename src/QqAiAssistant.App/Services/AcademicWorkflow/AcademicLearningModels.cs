@@ -87,10 +87,3 @@ internal sealed record AcademicLearningSnapshot(AcademicLearningSettings Setting
     public IReadOnlyList<AcademicManualRejectRule> ManualRejectRules { get; init; } = [];
     public bool HasPendingStandaloneReplay { get; init; }
 }
-
-/// <summary>A group whose new official messages wait for the quiet window, and when its batch becomes ready.</summary>
-public sealed record AcademicQuietWaitingGroup(
-    string GroupId,
-    string GroupName,
-    int MessageCount,
-    DateTimeOffset ReadyAtUtc);

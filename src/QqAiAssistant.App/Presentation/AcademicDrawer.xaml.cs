@@ -65,6 +65,7 @@ internal partial class AcademicDrawer : UserControl
             (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
+        LedgerList.ItemsSource = _ledgerRuns;
         DrawerRoot.Children.Clear();
         Content = RightChecklistSurface;
         _clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(1) };
@@ -87,6 +88,7 @@ internal partial class AcademicDrawer : UserControl
             {
                 _navigationRevision++;
                 _clock.Stop();
+                StopLedgerTick();
                 HideDialog();
             }
         };
@@ -117,6 +119,7 @@ internal partial class AcademicDrawer : UserControl
         _folderSaveSnapshot = null;
         HideDialog();
         _clock.Stop();
+        StopLedgerTick();
         _source.Changed -= OnSourceChanged;
     }
 
@@ -257,6 +260,9 @@ internal partial class AcademicDrawer : UserControl
         SetFolderTab(UnrelatedTab, UnrelatedBadge, UnrelatedCount, "与我无关", unrelated, _page == DrawerPage.Unrelated);
         SetFolderTab(HeldTab, HeldBadge, HeldCount, "挂起", held, _page == DrawerPage.Held);
         SetFolderTab(ReadTab, ReadBadge, ReadCount, "已读", read, _page == DrawerPage.Read);
+        var ledgerTotal = _snapshot.ProcessingLedger?.Count ?? 0;
+        var ledgerFailed = _snapshot.ProcessingLedger?.Count(r => r.Status != AcademicProcessingRunStatus.Succeeded) ?? 0;
+        SetFolderTab(LedgerTab, LedgerBadge, LedgerCount, "整理流水", ledgerFailed > 0 ? ledgerFailed : ledgerTotal, _page == DrawerPage.Ledger);
         AgendaViewSwitch.Visibility = Visible(agenda || _page is DrawerPage.Held or DrawerPage.Unrelated or DrawerPage.Read);
         TimelineViewButton.IsChecked = agenda && !calendar;
         WeeklyViewButton.IsChecked = calendar;
@@ -265,11 +271,13 @@ internal partial class AcademicDrawer : UserControl
         ClarificationHistoryButton.IsChecked = _showProcessedClarifications;
         var profile = _page == DrawerPage.Profile;
         var groupBackgrounds = _page == DrawerPage.GroupBackgrounds;
-        TimelineDateHeading.Visibility = Visible(!calendar && !profile && !groupBackgrounds);
+        var ledger = _page == DrawerPage.Ledger;
+        TimelineDateHeading.Visibility = Visible(!calendar && !profile && !groupBackgrounds && !ledger);
         ChecklistHeading.Text = _page switch
         {
             DrawerPage.Profile => "学业档案",
             DrawerPage.GroupBackgrounds => "群聊背景",
+            DrawerPage.Ledger => ledgerFailed > 0 ? $"整理流水 · {ledgerTotal} 批（{ledgerFailed} 批失败）" : $"整理流水 · {ledgerTotal} 批",
             DrawerPage.Unrelated => $"与我无关 · {unrelated} 项",
             DrawerPage.Held => $"挂起 · {held} 项",
             DrawerPage.Read => $"已读 · {read} 项",
@@ -279,8 +287,10 @@ internal partial class AcademicDrawer : UserControl
         WeekNavigation.Visibility = WeekCalendar.Visibility = Visible(calendar);
         ProfilePage.Visibility = Visible(profile);
         GroupBackgroundPage.Visibility = Visible(groupBackgrounds);
+        LedgerPage.Visibility = Visible(ledger);
         RefreshProfileAvailability();
         RefreshGroupBackgroundAvailability();
+        RefreshLedgerView();
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals);
@@ -304,7 +314,7 @@ internal partial class AcademicDrawer : UserControl
 
     private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time, ProposalRow[]? proposals = null)
     {
-        if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds)
+        if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger)
         {
             ItemList.Visibility = EmptyItems.Visibility = Visibility.Collapsed;
             return;
@@ -897,7 +907,7 @@ internal partial class AcademicDrawer : UserControl
         return label + " · " + item.Value.ReviewReason;
     }
 
-    private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds }
+    private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger }
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
     private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal) : DataTemplateSelector

@@ -10,7 +10,10 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     /// <summary>The model's per-notice lookup request (the lookup object, or the older lookup_terms as a search).</summary>
     internal Dictionary<string, AcademicLookupRequest> Lookups { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> BackgroundQuotes { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, string> DecisionReasons { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> RejectedRuleIds { get; } = new(StringComparer.Ordinal);
+    internal string? RawModelOutput { get; set; }
+    internal int LookupRounds { get; set; }
 
     internal static AcademicLookupRequest? RequestedLookup(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction ? extraction.Lookups.GetValueOrDefault(id) : null;
@@ -19,8 +22,17 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         result is AcademicExtractionResult extraction && result.GetValueOrDefault(id) is { Count: 0 }
             ? extraction.BackgroundQuotes.GetValueOrDefault(id) : null;
 
+    internal static string? DecisionReason(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
+        result is AcademicExtractionResult extraction ? extraction.DecisionReasons.GetValueOrDefault(id) : null;
+
     internal static string? RejectedRuleId(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction ? extraction.RejectedRuleIds.GetValueOrDefault(id) : null;
+
+    internal static string? RawOutput(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.RawModelOutput : null;
+
+    internal static int TotalLookupRounds(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.LookupRounds : 0;
 
     internal static IReadOnlyList<AcademicClarificationProposal> Questions(
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
@@ -35,7 +47,11 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> first,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> second)
     {
-        var merged = new AcademicExtractionResult();
+        var merged = new AcademicExtractionResult
+        {
+            RawModelOutput = RawOutput(second) ?? RawOutput(first),
+            LookupRounds = TotalLookupRounds(first) + Math.Max(1, TotalLookupRounds(second))
+        };
         Copy(first);
         Copy(second);
         merged.Clarifications.AddRange(Questions(first).Where(question =>
@@ -55,6 +71,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
                 else merged.BackgroundQuotes.Remove(messageId);
                 if (RequestedLookup(source, messageId) is { } lookup) merged.Lookups[messageId] = lookup;
                 else merged.Lookups.Remove(messageId);
+                if (DecisionReason(source, messageId) is { } reason) merged.DecisionReasons[messageId] = reason;
+                else merged.DecisionReasons.Remove(messageId);
                 if (RejectedRuleId(source, messageId) is { } ruleId) merged.RejectedRuleIds[messageId] = ruleId;
                 else merged.RejectedRuleIds.Remove(messageId);
             }

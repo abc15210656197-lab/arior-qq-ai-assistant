@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -158,7 +159,11 @@ public sealed partial class AcademicNoticeExtractor
     public static DiagnosticFailure? RejectionReason(Exception error) =>
         error is InvalidDataException && error.Data[RejectionKey] is DiagnosticFailure reason ? reason : null;
 
+    internal static string? RawRejectedOutput(Exception error) =>
+        error is not null && RejectedRawOutputs.TryGetValue(error, out var raw) ? raw : null;
+
     private const string RejectionKey = "AcademicExtractionRejection";
+    private static readonly ConditionalWeakTable<Exception, string> RejectedRawOutputs = new();
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractBatchAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken, string? workspaceMemory,
@@ -241,21 +246,24 @@ public sealed partial class AcademicNoticeExtractor
             MaximumOutputTokens = 16384
         }, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
-        if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected);
+        if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
+        if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 
+        result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
         Reply[]? reply;
         try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
-        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson); }
-        if (reply is null || reply.Length != byId.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount);
+        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
+        if (reply is null || reply.Length != byId.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
         foreach (var row in reply)
         {
             if (row?.Source is null || !byId.Remove(row.Source, out var notice))
-                throw Rejected(DiagnosticFailure.ExtractionUnknownSource);
+                throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
             if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
-                throw Rejected(DiagnosticFailure.ExtractionItemCount);
+                throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
             if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                throw Rejected(DiagnosticFailure.ExtractionDisposition);
+                throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+            if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
             var manuallyRejected = false;
             if (IsText(row.RejectedRuleId, 160))
             {
@@ -1659,9 +1667,15 @@ public sealed partial class AcademicNoticeExtractor
         new(pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
 
     // InvalidDataException is sealed, and callers already retry on it, so the rule travels in Data
-    // instead of in a new exception type.
-    private static InvalidDataException Rejected(DiagnosticFailure reason) =>
-        new("Academic notice extraction response could not be verified.") { Data = { [RejectionKey] = reason } };
+    // instead of in a new exception type. Any bounded raw output stays in a side table so Exception.Data
+    // carries only the diagnostic failure code.
+    private static InvalidDataException Rejected(DiagnosticFailure reason, string? rawOutput = null)
+    {
+        var error = new InvalidDataException("Academic notice extraction response could not be verified.") { Data = { [RejectionKey] = reason } };
+        if (AcademicProcessingLedgerBuilder.TruncateRawOutput(rawOutput) is { } bounded)
+            RejectedRawOutputs.Add(error, bounded);
+        return error;
+    }
 
     private static LocalAiException InvalidMemory() => new("workspace_memory_unreadable", "无法读取学业整理的记忆文档。");
 

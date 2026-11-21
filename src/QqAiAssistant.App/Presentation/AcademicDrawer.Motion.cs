@@ -413,6 +413,7 @@ internal partial class AcademicDrawer
         {
             DrawerPage.Profile => ProfilePage,
             DrawerPage.GroupBackgrounds => GroupBackgroundPage,
+            DrawerPage.Ledger => LedgerPage,
             _ when view.Item2 => WeekCalendar,
             _ => ItemList.Visibility == Visibility.Visible ? ItemList : EmptyItems
         };

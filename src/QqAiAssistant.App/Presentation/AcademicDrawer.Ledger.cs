@@ -1,0 +1,355 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Presentation;
+
+internal partial class AcademicDrawer
+{
+    private enum LedgerFilter { All, Failed, Extracted, Skipped }
+
+    private LedgerFilter _ledgerFilter = LedgerFilter.All;
+    private readonly ObservableCollection<LedgerRunViewModel> _ledgerRuns = [];
+    private DispatcherTimer? _ledgerTick;
+    private string? _heroRetryRunId;
+
+    private void LedgerTab_OnClick(object sender, RoutedEventArgs args) => SelectPage(DrawerPage.Ledger);
+
+    private void LedgerFilterAll_OnClick(object sender, RoutedEventArgs args) => SetLedgerFilter(LedgerFilter.All);
+    private void LedgerFilterFailed_OnClick(object sender, RoutedEventArgs args) => SetLedgerFilter(LedgerFilter.Failed);
+    private void LedgerFilterExtracted_OnClick(object sender, RoutedEventArgs args) => SetLedgerFilter(LedgerFilter.Extracted);
+    private void LedgerFilterSkipped_OnClick(object sender, RoutedEventArgs args) => SetLedgerFilter(LedgerFilter.Skipped);
+
+    private void SetLedgerFilter(LedgerFilter filter)
+    {
+        if (_ledgerFilter == filter) return;
+        _ledgerFilter = filter;
+        RefreshLedgerView();
+    }
+
+    private void StopLedgerTick()
+    {
+        _ledgerTick?.Stop();
+    }
+
+    private void UpdateLedgerTick(bool active)
+    {
+        if (_detached || !IsVisible || _page != DrawerPage.Ledger || !active)
+        {
+            _ledgerTick?.Stop();
+            return;
+        }
+        if (_ledgerTick is null)
+        {
+            _ledgerTick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+            _ledgerTick.Tick += (_, _) =>
+            {
+                if (_detached || !IsVisible || _page != DrawerPage.Ledger)
+                {
+                    _ledgerTick?.Stop();
+                    return;
+                }
+                RefreshLedgerHeroCard();
+            };
+        }
+        if (!_ledgerTick.IsEnabled) _ledgerTick.Start();
+    }
+
+    private void RefreshLedgerHeroCard()
+    {
+        if (LedgerHeroCard is null) return;
+        var now = DateTimeOffset.UtcNow;
+        var live = _snapshot.ProcessingLiveState;
+        var runs = _snapshot.ProcessingLedger ?? [];
+        var latest = runs.Count > 0 ? runs[0] : null;
+        _heroRetryRunId = null;
+
+        if (live is { IsActive: true })
+        {
+            var elapsed = live.ActiveStartedAtUtc is { } started
+                ? Math.Max(0, (int)Math.Floor((now - started).TotalSeconds))
+                : 0;
+            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0xD9, 0x77, 0x06));
+            LedgerHeroTitle.Text = "整理中";
+            LedgerHeroMeta.Text = string.Join(" · ", new[]
+            {
+                live.ActiveGroupName,
+                live.ActiveStartedAtUtc is not null ? $"已跑 {elapsed}s" : null,
+                live.PendingCount > 0 ? $"待处理 {live.PendingCount} 条" : null
+            }.Where(part => !string.IsNullOrWhiteSpace(part)));
+            LedgerHeroSubtitle.Text = live.ActiveStage ?? "正在交给模型分析并核对原文…";
+            LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
+            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            UpdateLedgerTick(active: true);
+            return;
+        }
+
+        if (live is { QuietWaitingGroups.Count: > 0 })
+        {
+            var totalWaiting = live.QuietWaitingGroups.Sum(group => group.MessageCount);
+            var parts = live.QuietWaitingGroups.Take(3).Select(group =>
+            {
+                var remaining = group.ReadyAtUtc - now;
+                var countdown = remaining <= TimeSpan.Zero
+                    ? "即将打包"
+                    : remaining.TotalMinutes >= 1
+                        ? $"约 {(int)remaining.TotalMinutes} 分 {remaining.Seconds:D2} 秒后打包"
+                        : $"约 {Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds))} 秒后打包";
+                return $"{group.GroupName} {group.MessageCount} 条（{countdown}）";
+            }).ToArray();
+            var more = live.QuietWaitingGroups.Count > 3 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "";
+            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x6B, 0x4E, 0x71));
+            LedgerHeroTitle.Text = "静默打包等待中";
+            LedgerHeroMeta.Text = $"缓冲 {totalWaiting} 条新消息";
+            LedgerHeroSubtitle.Text = string.Join("；", parts) + more;
+            LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
+            LedgerHeroFlushButton.Visibility = Visibility.Visible;
+            LedgerHeroFlushButton.IsEnabled = !_busy;
+            LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            UpdateLedgerTick(active: true);
+            return;
+        }
+
+        UpdateLedgerTick(active: false);
+
+        if (latest is null)
+        {
+            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E));
+            LedgerHeroTitle.Text = "空闲";
+            LedgerHeroMeta.Text = "";
+            LedgerHeroSubtitle.Text = "等待第一批学业消息（开启自动整理，或在对话框点「整理为事项」后即可留痕）。";
+            LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
+            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var latestTime = latest.FinishedAtUtc.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
+        if (latest.Status != AcademicProcessingRunStatus.Succeeded)
+        {
+            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C));
+            LedgerHeroTitle.Text = "空闲 · 最近一批未处理";
+            LedgerHeroMeta.Text = $"{latest.GroupName} · {latestTime}";
+            LedgerHeroSubtitle.Text = string.IsNullOrWhiteSpace(latest.ErrorSummary)
+                ? "最近一批处理失败，原文已保留，可点右侧重新整理。"
+                : latest.ErrorSummary;
+            LedgerHeroSubtitle.Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x1B, 0x1B));
+            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            var canRetry = latest.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && latest.Entries.Length > 0;
+            _heroRetryRunId = canRetry ? latest.Id : null;
+            LedgerHeroRetryButton.Visibility = Visible(canRetry);
+            LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
+            return;
+        }
+
+        LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x32));
+        LedgerHeroTitle.Text = "空闲";
+        LedgerHeroMeta.Text = $"{latest.GroupName} · {latestTime}";
+        LedgerHeroSubtitle.Text = $"最近一批已消化 · {BuildRunSummary(latest)}";
+        LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
+        LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+        LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+    }
+
+    private void RefreshLedgerView()
+    {
+        if (LedgerList is null) return;
+        LedgerFilterAllButton.IsChecked = _ledgerFilter == LedgerFilter.All;
+        LedgerFilterFailedButton.IsChecked = _ledgerFilter == LedgerFilter.Failed;
+        LedgerFilterExtractedButton.IsChecked = _ledgerFilter == LedgerFilter.Extracted;
+        LedgerFilterSkippedButton.IsChecked = _ledgerFilter == LedgerFilter.Skipped;
+
+        RefreshLedgerHeroCard();
+
+        var all = _snapshot.ProcessingLedger ?? [];
+        var filtered = all.Where(run => _ledgerFilter switch
+        {
+            LedgerFilter.Failed => run.Status != AcademicProcessingRunStatus.Succeeded,
+            LedgerFilter.Extracted => run.CreatedCount + run.UpdatedCount + run.NoticeCount > 0,
+            LedgerFilter.Skipped => run.SkippedCount > 0,
+            _ => true
+        }).Select(run => new LedgerRunViewModel(run)).ToArray();
+
+        _ledgerRuns.Clear();
+        foreach (var row in filtered) _ledgerRuns.Add(row);
+
+
+        LedgerEmptyText.Visibility = Visible(filtered.Length == 0);
+        LedgerEmptyText.Text = all.Count == 0
+            ? "还没有整理流水记录。开启自动整理或手动整理后，每次批次都会在这里完整留痕。"
+            : "当前筛选条件下没有对应的整理批次。";
+        ClearLedgerButton.IsEnabled = !_busy && all.Count > 0;
+    }
+
+    private async void LedgerHeroFlush_OnClick(object sender, RoutedEventArgs args)
+    {
+        await RunAsync(_source.RefreshAsync, "未能立即封批整理，请重试。");
+    }
+
+    private async void LedgerHeroRetry_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (string.IsNullOrWhiteSpace(_heroRetryRunId)) return;
+        var id = _heroRetryRunId;
+        await RunAsync(() => _source.RetryLedgerRunAsync(id), "未能安排重新整理这一批，请重试。");
+    }
+
+    private async void RetryLedgerRun_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: LedgerRunViewModel { CanRetry: true } run }) return;
+        await RunAsync(() => _source.RetryLedgerRunAsync(run.Id), "未能安排重新整理这一批，请重试。");
+    }
+
+    private async void ClearLedger_OnClick(object sender, RoutedEventArgs args)
+    {
+        await RunAsync(() => _source.ClearProcessingLedgerAsync(), "未能清空整理流水，请重试。");
+    }
+
+    private async void OpenLedgerEntryEvidence_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: LedgerEntryViewModel { CanOpenSource: true } entry }) return;
+        var source = new AcademicSource(entry.MessageId, entry.GroupId, entry.GroupName, entry.SentAtUtc,
+            IsCommunity: entry.IsCommunity);
+        await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开这条 QQ 原消息。");
+    }
+
+    private static string BuildRunSummary(AcademicProcessingRunRecord run)
+    {
+        var parts = new List<string> { $"读 {run.MessageCount} 条" };
+        if (run.CreatedCount > 0) parts.Add($"建 {run.CreatedCount} 项");
+        if (run.UpdatedCount > 0) parts.Add($"更新 {run.UpdatedCount} 项");
+        if (run.NoticeCount > 0) parts.Add($"通知 {run.NoticeCount} 条");
+        if (run.SkippedCount > 0) parts.Add($"跳过 {run.SkippedCount} 条");
+        var duration = run.FinishedAtUtc - run.StartedAtUtc;
+        if (duration.TotalSeconds >= 0.2) parts.Add($"耗时 {duration.TotalSeconds:F1}s");
+        if (run.LookupRounds > 0) parts.Add($"补查 {run.LookupRounds} 轮");
+        return string.Join(" · ", parts);
+    }
+
+    internal sealed class LedgerRunViewModel
+    {
+        private static readonly TimeSpan Beijing = TimeSpan.FromHours(8);
+
+        internal LedgerRunViewModel(AcademicProcessingRunRecord run)
+        {
+            Id = run.Id;
+            GroupName = run.GroupName;
+            TimeLabel = run.FinishedAtUtc.ToOffset(Beijing).ToString("MM-dd HH:mm");
+            ModeLabel = run.Mode switch
+            {
+                AcademicProcessingRunMode.Official => "立即读取",
+                AcademicProcessingRunMode.Community => "定时整理",
+                AcademicProcessingRunMode.Recheck => "单条重核",
+                AcademicProcessingRunMode.ChatImport => "对话录入",
+                _ => "整理"
+            };
+            StatusLabel = run.Status switch
+            {
+                AcademicProcessingRunStatus.Succeeded => "已消化",
+                AcademicProcessingRunStatus.Rejected => "未通过核验",
+                _ => "未处理"
+            };
+            IsFailed = run.Status != AcademicProcessingRunStatus.Succeeded;
+            ModelLabel = string.IsNullOrWhiteSpace(run.ModelId) ? "" : run.ModelId;
+            HasModel = ModelLabel.Length > 0;
+            ErrorSummary = run.ErrorSummary ?? "";
+            HasError = ErrorSummary.Length > 0;
+            CanRetry = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && run.Entries.Length > 0;
+            SummaryLabel = BuildRunSummary(run);
+
+            RawModelOutput = run.RawModelOutput ?? "";
+            HasRawModelOutput = RawModelOutput.Length > 0;
+            RawModelOutputHeader = HasRawModelOutput
+                ? $"查看模型提交的原始输出（{RawModelOutput.Split('\n').Length} 行）"
+                : "";
+
+            ContextSummary = run.ContextSummary ?? "";
+            HasContextSummary = ContextSummary.Length > 0;
+
+            var isCommunity = run.Mode == AcademicProcessingRunMode.Community;
+            var canOpenSource = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community or AcademicProcessingRunMode.Recheck;
+            Entries = run.Entries.Select(entry => new LedgerEntryViewModel(entry, run.GroupId, run.GroupName, isCommunity, canOpenSource)).ToArray();
+        }
+
+        public string Id { get; }
+        public string GroupName { get; }
+        public string TimeLabel { get; }
+        public string ModeLabel { get; }
+        public string StatusLabel { get; }
+        public bool IsFailed { get; }
+        public string ModelLabel { get; }
+        public bool HasModel { get; }
+        public string SummaryLabel { get; }
+        public string ErrorSummary { get; }
+        public bool HasError { get; }
+        public bool CanRetry { get; }
+        public string RawModelOutput { get; }
+        public bool HasRawModelOutput { get; }
+        public string RawModelOutputHeader { get; }
+        public string ContextSummary { get; }
+        public bool HasContextSummary { get; }
+        public LedgerEntryViewModel[] Entries { get; }
+    }
+
+    internal sealed class LedgerEntryViewModel
+    {
+        private static readonly TimeSpan Beijing = TimeSpan.FromHours(8);
+
+        internal LedgerEntryViewModel(AcademicProcessingRunEntry entry, string groupId, string groupName, bool isCommunity, bool canOpenSource)
+        {
+            MessageId = entry.MessageId;
+            GroupId = groupId;
+            GroupName = groupName;
+            SentAtUtc = entry.SentAtUtc;
+            IsCommunity = isCommunity;
+            CanOpenSource = canOpenSource && entry.SentAtUtc != default;
+            SentLabel = entry.SentAtUtc == default ? "" : entry.SentAtUtc.ToOffset(Beijing).ToString("MM-dd HH:mm");
+            SenderLabel = string.IsNullOrWhiteSpace(entry.SenderName) ? SentLabel : $"{entry.SenderName} · {SentLabel}";
+            TextPreview = string.IsNullOrWhiteSpace(entry.TextPreview) ? "（无正文，含图片或附件）" : entry.TextPreview;
+            OutcomeLabel = entry.Outcome switch
+            {
+                AcademicProcessingEntryOutcome.Created => "新建事项",
+                AcademicProcessingEntryOutcome.Updated => "更新事项",
+                AcademicProcessingEntryOutcome.Cancelled => "取消事项",
+                AcademicProcessingEntryOutcome.Notice => "纯知晓通知",
+                AcademicProcessingEntryOutcome.Unrelated => "归入无关",
+                AcademicProcessingEntryOutcome.RejectedByRule => "手动拒收",
+                AcademicProcessingEntryOutcome.Failed => "未处理",
+                _ => "背景跳过"
+            };
+            IsFailed = entry.Outcome == AcademicProcessingEntryOutcome.Failed;
+            IsRejectedByRule = entry.Outcome == AcademicProcessingEntryOutcome.RejectedByRule;
+            DecisionReason = entry.DecisionReason ?? "";
+            HasDecisionReason = DecisionReason.Length > 0;
+            ItemsLabel = entry.ItemTitles.Length == 0 ? "" : "产出：" + string.Join("、", entry.ItemTitles);
+            HasItems = ItemsLabel.Length > 0;
+            var meta = new List<string>();
+            if (entry.ContextCount > 0) meta.Add($"上下文 {entry.ContextCount} 条");
+            if (entry.MediaCount > 0) meta.Add($"图/文材料 {entry.MediaCount} 份");
+            MetaLabel = string.Join(" · ", meta);
+            HasMeta = MetaLabel.Length > 0;
+        }
+
+        public string MessageId { get; }
+        public string GroupId { get; }
+        public string GroupName { get; }
+        public DateTimeOffset SentAtUtc { get; }
+        public bool IsCommunity { get; }
+        public bool CanOpenSource { get; }
+        public string SentLabel { get; }
+        public string SenderLabel { get; }
+        public string TextPreview { get; }
+        public string OutcomeLabel { get; }
+        public bool IsFailed { get; }
+        public bool IsRejectedByRule { get; }
+        public string DecisionReason { get; }
+        public bool HasDecisionReason { get; }
+        public string ItemsLabel { get; }
+        public bool HasItems { get; }
+        public string MetaLabel { get; }
+        public bool HasMeta { get; }
+    }
+}
