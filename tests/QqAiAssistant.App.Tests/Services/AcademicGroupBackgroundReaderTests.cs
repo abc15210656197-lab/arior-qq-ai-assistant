@@ -294,6 +294,30 @@ public sealed class AcademicGroupBackgroundReaderTests
     }
 
     [Fact]
+    public async Task IncrementalMergeAppliesAnExplicitReplacementWithTheSameWording()
+    {
+        const string existing = "星系观测报告周五截止。 （待核实） [message_id:old-date]";
+        const string update = """
+            [{"topic":"事项判断","summary":"星系观测报告周五截止。","kind":"context",
+              "citations":[{"record_id":"r1","quote":"确认报告周五截止"}],"replaces":"p1"},
+             {"topic":"事项判断","summary":"星系观测报告周五截止。","kind":"context",
+              "citations":[{"record_id":"r1","quote":"确认报告周五截止"}],"replaces":null}]
+            """;
+        var previous = new AcademicGroupBackground("g1", "课程群", existing, [],
+            [new("old-date", "听说报告周五截止", Sent)], 30, 30, Sent, Sent, Sent, true);
+        var batch = new AcademicGroupBackgroundBatch("报告日期确认", [],
+            [new("new-date", "确认报告周五截止", Sent.AddDays(1))], 1);
+        var reader = new AcademicGroupBackgroundReader(new Client(update), "gpt-6.1-sol", "low");
+
+        var result = await reader.SynthesizeIncrementalAsync("g1", "课程群", previous, [batch], null);
+
+        Assert.Contains("星系观测报告周五截止。 [message_id:new-date]", result.Summary);
+        Assert.Equal(1, result.Summary.Split("星系观测报告周五截止", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("待核实", result.Summary);
+        Assert.Equal("new-date", Assert.Single(result.Citations).MessageId);
+    }
+
+    [Fact]
     public async Task IncrementalMergeWithNoNewFindingsReusesSavedMemoryWithoutRequest()
     {
         var previous = new AcademicGroupBackground("g1", "课程群", "已经生成的背景", [],

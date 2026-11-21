@@ -247,7 +247,8 @@ public sealed partial class AcademicGroupBackgroundReader
             if (string.IsNullOrWhiteSpace(summary))
                 throw ValidationError("background_invalid_fields", "新增记忆段落不能为空", number);
             var normalized = ComparisonText(summary);
-            if (normalizedPrevious.Contains(normalized) || !added.Add(normalized)) continue;
+            var repeatsNewWording = !added.Add(normalized);
+            if (existingIndex < 0 && (normalizedPrevious.Contains(normalized) || repeatsNewWording)) continue;
             changed = true;
             citations.AddRange(newCitations);
             var paragraph = summary + (item.Kind == "tentative" ? "（待核实）" : "") + " " +
