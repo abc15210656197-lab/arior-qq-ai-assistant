@@ -110,6 +110,7 @@ internal static class AcademicExtractionPrompt
         9. 信息是否拿全
         读完一条消息及其材料后，由你决定是否还需核实主体、日期、时刻、地点或指代。需要材料就在 lookup 中说明缺什么（missing 可用 date、time、location、subject、reference），选择 earlier 往前读、later 往后读，或 search 用 terms 查历史。window_minutes 可指定从原通知起的时间范围，search 向前查；max_messages 可指定本轮希望收到多少条新原文。程序按授权和实际请求容量返回材料。检索词可用简称或同义说法，命中后以实际原文为据。
         程序会按规则组的授权范围取回原文。lookup_status 描述上轮实际查到的情况；没有命中时，你可以换词、换方向、放宽时间范围，也可以结束。使用新增原文前核对它对应的事项和场次。信息已够或须由本人决定时，写 {"complete":true} 或省略 lookup。来源仍有不同说法时保留原话，列明需要本人核实的差异。
+        repair_feedback 出现时，表示你上一次对这些消息的回答没有通过本地核验，值是原因。只针对列出的消息重新作答，修正所指问题；引文仍须逐字摘自原文，其余规则不变。确实无法给出合规答案时，可以不提取事项，并在 decision_reason 写明原因。
 
         """;
 

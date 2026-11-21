@@ -68,6 +68,14 @@ public sealed record AcademicProcessingRunRecord(
     public string? ContextSummary { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int LookupRounds { get; init; }
+    /// <summary>Provider-reported tokens of every model reply in the run, rejected ones included; null when none reported.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicRunTokenUsage? TokenUsage { get; init; }
+    /// <summary>Notices sent back once because their answers failed local verification, and how many that fixed.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int RepairRequested { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int RepairFixed { get; init; }
 }
 
 internal static class AcademicProcessingLedgerBuilder
@@ -105,7 +113,14 @@ internal static class AcademicProcessingLedgerBuilder
             var mediaCount = (notice.VisualImages?.Count ?? 0) + (notice.AttachedMaterials?.Count ?? 0);
 
             AcademicProcessingEntryOutcome outcome;
-            if (candidates.Count == 0)
+            if (AcademicExtractionResult.FailedNotices(extracted).TryGetValue(id, out var failure))
+            {
+                // Held back: its answer failed verification even after the repair re-read, so it was requeued.
+                outcome = AcademicProcessingEntryOutcome.Failed;
+                reason = $"这条未通过本地核验（{DescribeNoticeFailure(failure)}），修复后仍不合规，已放回待处理队列重试。";
+                titles = [];
+            }
+            else if (candidates.Count == 0)
             {
                 skipped++;
                 if (rejectedRuleId is not null)
@@ -182,9 +197,26 @@ internal static class AcademicProcessingLedgerBuilder
             entries.ToArray())
         {
             RawModelOutput = TruncateRawOutput(AcademicExtractionResult.RawOutput(extracted)),
-            LookupRounds = AcademicExtractionResult.TotalLookupRounds(extracted)
+            LookupRounds = AcademicExtractionResult.TotalLookupRounds(extracted),
+            TokenUsage = AcademicExtractionResult.Usage(extracted),
+            RepairRequested = Math.Min(AcademicExtractionResult.Repairs(extracted).Requested, MaximumEntriesPerRun * 4),
+            RepairFixed = Math.Min(AcademicExtractionResult.Repairs(extracted).Fixed, MaximumEntriesPerRun * 4)
         };
     }
+
+    /// <summary>A short name for the rule a single notice's answer broke; never the reply itself.</summary>
+    internal static string DescribeNoticeFailure(DiagnosticFailure rule) => rule switch
+    {
+        DiagnosticFailure.ExtractionQuoteNotFound => "引文对不上原文",
+        DiagnosticFailure.ExtractionRowCount => "模型漏答了这条",
+        DiagnosticFailure.ExtractionUnknownSource => "回答编号不符或重复",
+        DiagnosticFailure.ExtractionItemText => "事项文字不合规",
+        DiagnosticFailure.ExtractionFieldValue => "字段取值不合规",
+        DiagnosticFailure.ExtractionTargetItem => "引用的已保存事项不存在",
+        DiagnosticFailure.ExtractionItemCount => "事项数缺失或超限",
+        DiagnosticFailure.ExtractionDisposition => "分类与事项不一致",
+        _ => rule.ToString()
+    };
 
     internal static AcademicProcessingRunRecord BuildFailed(
         AcademicProcessingRunMode mode,
@@ -228,7 +260,8 @@ internal static class AcademicProcessingLedgerBuilder
             summary,
             entries)
         {
-            RawModelOutput = TruncateRawOutput(rawOutput)
+            RawModelOutput = TruncateRawOutput(rawOutput),
+            TokenUsage = AcademicNoticeExtractor.ReplyUsage(error)
         };
     }
 

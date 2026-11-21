@@ -168,7 +168,8 @@ internal partial class AcademicDrawer
         var all = _snapshot.ProcessingLedger ?? [];
         var filtered = all.Where(run => _ledgerFilter switch
         {
-            LedgerFilter.Failed => run.Status != AcademicProcessingRunStatus.Succeeded,
+            LedgerFilter.Failed => run.Status != AcademicProcessingRunStatus.Succeeded ||
+                run.Entries.Any(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed),
             LedgerFilter.Extracted => run.CreatedCount + run.UpdatedCount + run.NoticeCount > 0,
             LedgerFilter.Skipped => run.SkippedCount > 0,
             _ => true
@@ -177,6 +178,11 @@ internal partial class AcademicDrawer
         _ledgerRuns.Clear();
         foreach (var row in filtered) _ledgerRuns.Add(row);
 
+        var reported = all.Where(run => run.TokenUsage is not null).ToArray();
+        var total = reported.Aggregate((AcademicRunTokenUsage?)null, (sum, run) => AcademicRunTokenUsage.Sum(sum, run.TokenUsage));
+        LedgerUsageTotalText.Visibility = Visible(total is not null);
+        LedgerUsageTotalText.Text = total is null ? "" :
+            $"已保存的 {all.Count} 批合计（{reported.Length} 批有用量记录）：{total.Describe()}";
 
         LedgerEmptyText.Visibility = Visible(filtered.Length == 0);
         LedgerEmptyText.Text = all.Count == 0
@@ -226,6 +232,10 @@ internal partial class AcademicDrawer
         var duration = run.FinishedAtUtc - run.StartedAtUtc;
         if (duration.TotalSeconds >= 0.2) parts.Add($"耗时 {duration.TotalSeconds:F1}s");
         if (run.LookupRounds > 0) parts.Add($"补查 {run.LookupRounds} 轮");
+        if (run.RepairRequested > 0) parts.Add($"修复轮修正 {run.RepairFixed}/{run.RepairRequested} 条");
+        var heldBack = run.Status == AcademicProcessingRunStatus.Succeeded
+            ? run.Entries.Count(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed) : 0;
+        if (heldBack > 0) parts.Add($"退回重试 {heldBack} 条");
         return string.Join(" · ", parts);
     }
 
@@ -259,6 +269,7 @@ internal partial class AcademicDrawer
             HasError = ErrorSummary.Length > 0;
             CanRetry = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && run.Entries.Length > 0;
             SummaryLabel = BuildRunSummary(run);
+            UsageLabel = run.TokenUsage is { } usage ? "用量：" + usage.Describe() : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
 
             RawModelOutput = run.RawModelOutput ?? "";
             HasRawModelOutput = RawModelOutput.Length > 0;
@@ -283,6 +294,7 @@ internal partial class AcademicDrawer
         public string ModelLabel { get; }
         public bool HasModel { get; }
         public string SummaryLabel { get; }
+        public string UsageLabel { get; }
         public string ErrorSummary { get; }
         public bool HasError { get; }
         public bool CanRetry { get; }

@@ -109,6 +109,9 @@ public sealed partial class AcademicWorkflowStore
         (run.RawModelOutput is null || run.RawModelOutput.Length <= AcademicProcessingLedgerBuilder.MaximumRawOutputLength + 80 && !run.RawModelOutput.Contains('\0')) &&
         (run.ContextSummary is null || run.ContextSummary.Length <= AcademicProcessingLedgerBuilder.MaximumContextSummaryLength + 80 && !run.ContextSummary.Contains('\0')) &&
         run.LookupRounds is >= 0 and <= 32 &&
+        (run.TokenUsage is null || run.TokenUsage.IsValid) &&
+        run.RepairRequested is >= 0 and <= AcademicProcessingLedgerBuilder.MaximumEntriesPerRun * 4 &&
+        run.RepairFixed >= 0 && run.RepairFixed <= run.RepairRequested &&
         run.Entries is { Length: <= AcademicProcessingLedgerBuilder.MaximumEntriesPerRun } &&
         run.Entries.All(entry => entry is not null &&
             !string.IsNullOrWhiteSpace(entry.MessageId) && entry.MessageId.Length <= 160 && !entry.MessageId.Any(char.IsControl) &&

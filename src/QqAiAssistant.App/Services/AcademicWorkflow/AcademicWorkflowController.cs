@@ -838,7 +838,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
                         ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model)
                         : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                            model.ModelId, model.ReasoningEffort), token);
+                            model.ModelId, model.ReasoningEffort, acceptPartialResults: true), token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
@@ -885,8 +885,22 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             lock (_gate) _modelOutageStreak = 0;
             var modelItems = notices.Where(notice => notice.ExistingItems is { Count: > 0 }).ToDictionary(
                 notice => notice.Source.MessageId, notice => notice.ExistingItems!, StringComparer.Ordinal);
-            Apply(store, selected.Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
-                token, modelItems, notices, extracted, batchStartedUtc, model.ModelId);
+            // Notices whose answers failed verification even after the repair re-read were not read: they go back to
+            // the queue like a failed batch, while the verified answers of the rest are applied.
+            var failedNotices = AcademicExtractionResult.FailedNotices(extracted);
+            if (failedNotices.Count > 0)
+            {
+                lock (_gate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    foreach (var job in selected.Where(job => failedNotices.ContainsKey(job.Source.MessageId)))
+                        store.Retry(job, DateTimeOffset.UtcNow);
+                }
+            }
+            Apply(store, selected.Where(job => !failedNotices.ContainsKey(job.Source.MessageId))
+                    .Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
+                token, modelItems, notices.Where(notice => !failedNotices.ContainsKey(notice.Source.MessageId)).ToArray(),
+                extracted, batchStartedUtc, model.ModelId, ledgerNotices: notices);
             return true;
         }
         finally
@@ -1075,8 +1089,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>> modelItems,
         IReadOnlyList<AcademicNotice> learningNotices,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extractionResult,
-        DateTimeOffset batchStartedUtc = default, string? modelId = null)
+        DateTimeOffset batchStartedUtc = default, string? modelId = null,
+        IReadOnlyList<AcademicNotice>? ledgerNotices = null)
     {
+        // The ledger lists every notice of the batch, including those held back for retry.
+        ledgerNotices ??= learningNotices;
         string? summarizedAccount;
         lock (_gate)
         {
@@ -1086,9 +1103,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var acceptedSources = store.ApplyBatch(results, now,
                 modelContextItems: modelItems, learningNotices: learningNotices);
             SaveClarificationResults(store, extractionResult, acceptedSources);
-            if (learningNotices.Count > 0)
+            if (ledgerNotices.Count > 0)
             {
-                var first = learningNotices[0].Source;
+                var first = ledgerNotices[0].Source;
                 var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
                 var run = AcademicProcessingLedgerBuilder.BuildSucceeded(
                     AcademicProcessingRunMode.Official,
@@ -1097,7 +1114,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     first.GroupId,
                     first.GroupName,
                     modelId,
-                    learningNotices,
+                    ledgerNotices,
                     extractionResult,
                     ruleTexts);
                 try { store.RecordProcessingRun(run); } catch { /* Ledger must never fail extraction commit. */ }

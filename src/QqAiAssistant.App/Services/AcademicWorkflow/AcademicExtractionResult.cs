@@ -1,3 +1,5 @@
+using QqAiAssistant.Platform.Windows.Storage;
+
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 /// <summary>Retains optional personal-context questions without changing the existing extraction API.</summary>
@@ -14,6 +16,82 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal Dictionary<string, string> RejectedRuleIds { get; } = new(StringComparer.Ordinal);
     internal string? RawModelOutput { get; set; }
     internal int LookupRounds { get; set; }
+    /// <summary>Provider-reported tokens of every reply merged into this result, including rejected ones.</summary>
+    internal AcademicRunTokenUsage? TokenUsage { get; set; }
+
+    internal static AcademicRunTokenUsage? Usage(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.TokenUsage : null;
+
+    /// <summary>
+    /// Notices whose answer failed local verification even after the repair re-read, with the rule that rejected it.
+    /// Their candidate list is empty only as a placeholder: they were not read and must be retried, never applied.
+    /// </summary>
+    internal Dictionary<string, DiagnosticFailure> Failures { get; } = new(StringComparer.Ordinal);
+    /// <summary>How many notices were sent back for one repair re-read, and how many of them it fixed.</summary>
+    internal int RepairRequested { get; set; }
+    internal int RepairFixed { get; set; }
+
+    private static readonly IReadOnlyDictionary<string, DiagnosticFailure> NoFailures = new Dictionary<string, DiagnosticFailure>();
+
+    internal static IReadOnlyDictionary<string, DiagnosticFailure> FailedNotices(
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.Failures : NoFailures;
+
+    internal static (int Requested, int Fixed) Repairs(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? (extraction.RepairRequested, extraction.RepairFixed) : (0, 0);
+
+    /// <summary>Drops everything a rejected answer recorded for one notice, leaving it unanswered.</summary>
+    internal void Forget(string messageId)
+    {
+        this[messageId] = [];
+        BackgroundQuotes.Remove(messageId);
+        Lookups.Remove(messageId);
+        DecisionReasons.Remove(messageId);
+        RejectedRuleIds.Remove(messageId);
+        Clarifications.RemoveAll(question => question.Source.MessageId == messageId);
+        ClarificationResolutions.RemoveAll(resolution => resolution.Source.MessageId == messageId);
+    }
+
+    /// <summary>Removes a notice from this result entirely, as if it had not been sent in this read.</summary>
+    internal void Withdraw(string messageId)
+    {
+        Forget(messageId);
+        Remove(messageId);
+        Failures.Remove(messageId);
+    }
+
+    /// <summary>
+    /// Takes the repair re-read's answer for each failed notice it answered and verified. A notice it failed again
+    /// keeps its failure; the repair's tokens are added either way.
+    /// </summary>
+    internal void ApplyRepair(AcademicExtractionResult repaired)
+    {
+        TokenUsage = AcademicRunTokenUsage.Sum(TokenUsage, repaired.TokenUsage);
+        foreach (var messageId in Failures.Keys.ToArray())
+        {
+            if (!repaired.ContainsKey(messageId)) continue;
+            if (repaired.Failures.TryGetValue(messageId, out var rule))
+            {
+                Failures[messageId] = rule;
+                continue;
+            }
+            Failures.Remove(messageId);
+            RepairFixed++;
+            this[messageId] = repaired[messageId];
+            CopyEntry(BackgroundQuotes, repaired.BackgroundQuotes, messageId);
+            CopyEntry(Lookups, repaired.Lookups, messageId);
+            CopyEntry(DecisionReasons, repaired.DecisionReasons, messageId);
+            CopyEntry(RejectedRuleIds, repaired.RejectedRuleIds, messageId);
+            Clarifications.AddRange(repaired.Clarifications.Where(question => question.Source.MessageId == messageId));
+            ClarificationResolutions.AddRange(repaired.ClarificationResolutions.Where(resolution => resolution.Source.MessageId == messageId));
+        }
+
+        static void CopyEntry<T>(Dictionary<string, T> target, Dictionary<string, T> source, string key)
+        {
+            if (source.TryGetValue(key, out var value)) target[key] = value;
+            else target.Remove(key);
+        }
+    }
 
     internal static AcademicLookupRequest? RequestedLookup(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction ? extraction.Lookups.GetValueOrDefault(id) : null;
@@ -50,7 +128,10 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         var merged = new AcademicExtractionResult
         {
             RawModelOutput = RawOutput(second) ?? RawOutput(first),
-            LookupRounds = TotalLookupRounds(first) + Math.Max(1, TotalLookupRounds(second))
+            LookupRounds = TotalLookupRounds(first) + Math.Max(1, TotalLookupRounds(second)),
+            TokenUsage = AcademicRunTokenUsage.Sum(Usage(first), Usage(second)),
+            RepairRequested = Repairs(first).Requested + Repairs(second).Requested,
+            RepairFixed = Repairs(first).Fixed + Repairs(second).Fixed
         };
         Copy(first);
         Copy(second);
@@ -75,6 +156,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
                 else merged.DecisionReasons.Remove(messageId);
                 if (RejectedRuleId(source, messageId) is { } ruleId) merged.RejectedRuleIds[messageId] = ruleId;
                 else merged.RejectedRuleIds.Remove(messageId);
+                if (FailedNotices(source).TryGetValue(messageId, out var failure)) merged.Failures[messageId] = failure;
+                else merged.Failures.Remove(messageId);
             }
         }
     }

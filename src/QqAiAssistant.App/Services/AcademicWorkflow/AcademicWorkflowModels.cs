@@ -71,6 +71,8 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     IReadOnlyList<AcademicNotice>? RelatedContext = null, bool IsExpandedContext = false)
 {
     internal string? LookupStatus { get; init; }
+    /// <summary>Why the model's previous answer for this notice failed local verification; set only for a repair re-read.</summary>
+    internal string? RepairFeedback { get; init; }
     internal AcademicRecheckTarget? RecheckTarget { get; init; }
     internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
     internal bool IsReplyAncestorContext { get; init; }

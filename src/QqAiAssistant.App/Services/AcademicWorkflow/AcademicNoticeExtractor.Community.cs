@@ -70,8 +70,9 @@ public sealed partial class AcademicNoticeExtractor
             };
             var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+            result.TokenUsage = BeginVerifyingReply(completion);
             if (completion.FinishReason == "length")
-                throw new LocalAiException("output_limit", "模型输出超过限制，未保存本批结果。");
+                throw WithReplyUsage(new LocalAiException("output_limit", "模型输出超过限制，未保存本批结果。"));
             if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
             if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
             result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
@@ -237,6 +238,7 @@ public sealed partial class AcademicNoticeExtractor
             MaximumOutputTokens = 8192
         }, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        result.TokenUsage = BeginVerifyingReply(completion);
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
         if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 

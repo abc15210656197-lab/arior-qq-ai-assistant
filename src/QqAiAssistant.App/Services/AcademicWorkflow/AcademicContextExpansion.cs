@@ -68,12 +68,18 @@ internal static class AcademicContextExpansion
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> next;
             try { next = await extract(supplemental).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }
-            catch (Exception)
+            catch (Exception error)
             {
+                // A rejected re-read still cost tokens; keep them in the run's total.
+                accepted.TokenUsage = AcademicRunTokenUsage.Sum(accepted.TokenUsage, AcademicNoticeExtractor.ReplyUsage(error));
                 foreach (var notice in supplemental) MarkUnfinished(notice.Source.MessageId, "补查后重新提炼未完成，保留前次结果待核对。");
                 break;
             }
             token.ThrowIfCancellationRequested();
+            // A re-read answer that failed verification even after its repair must not replace the earlier answer.
+            var rejectedRereads = AcademicExtractionResult.FailedNotices(next).Keys.ToArray();
+            if (next is AcademicExtractionResult rereads)
+                foreach (var id in rejectedRereads) rereads.Withdraw(id);
             var merged = AcademicExtractionResult.Merge(accepted, next);
             foreach (var notice in supplemental)
             {
@@ -84,6 +90,7 @@ internal static class AcademicContextExpansion
                 if (index >= 0) notices[index] = notice;
             }
             accepted = merged;
+            foreach (var id in rejectedRereads) MarkUnfinished(id, "补查后重新提炼未通过核验，保留前次结果待核对。");
             active = supplemental.Where(n => next.ContainsKey(n.Source.MessageId)).ToArray();
         }
         return accepted;

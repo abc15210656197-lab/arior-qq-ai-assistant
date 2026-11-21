@@ -127,13 +127,15 @@ public sealed partial class AcademicNoticeExtractor
     public Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken = default, string? workspaceMemory = null,
         string? workspaceFeedback = null, string? dynamicContextMemory = null,
-        string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false) =>
+        string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false,
+        bool acceptPartialResults = false) =>
         RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, () => ExtractBatchAsync(notices, cancellationToken,
-            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting));
+            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
+            acceptPartial: acceptPartialResults));
 
-    // One diagnostic event per model reply: accepted, or the local rule that rejected it, with the
-    // number of notices sent. A rejected reply discards the whole batch, so these counts show which
-    // rule costs most. Blank notices are never sent; a batch of only those makes no call and no event.
+    // One diagnostic event per extraction: accepted, or the local rule that rejected it, with the number of
+    // notices sent. A notice whose answer still fails after the repair re-read counts once under its rule, so
+    // these counts show which rule costs most. Blank notices are never sent; a batch of only those makes no call.
     private static async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> RecordOutcomeAsync(
         DiagnosticOperation operation, IReadOnlyList<AcademicNotice>? notices,
         Func<Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>> extract)
@@ -142,7 +144,10 @@ public sealed partial class AcademicNoticeExtractor
         try
         {
             var result = await extract().ConfigureAwait(false);
-            if (sent > 0) DiagnosticEvents.Record(operation, DiagnosticOutcome.Succeeded, count: sent);
+            var failures = AcademicExtractionResult.FailedNotices(result);
+            if (sent > failures.Count) DiagnosticEvents.Record(operation, DiagnosticOutcome.Succeeded, count: sent - failures.Count);
+            foreach (var rule in failures.Values.GroupBy(rule => rule))
+                DiagnosticEvents.Record(operation, DiagnosticOutcome.Failed, rule.Key, count: rule.Count());
             return result;
         }
         catch (InvalidDataException rejected) when (RejectionReason(rejected) is { } reason)
@@ -162,12 +167,34 @@ public sealed partial class AcademicNoticeExtractor
     internal static string? RawRejectedOutput(Exception error) =>
         error is not null && RejectedRawOutputs.TryGetValue(error, out var raw) ? raw : null;
 
+    /// <summary>
+    /// Provider-reported tokens of the model reply an extraction failure came from, so a rejected or truncated reply
+    /// still counts what it cost. Null when the failure happened before any reply or the provider reported no usage.
+    /// </summary>
+    internal static AcademicRunTokenUsage? ReplyUsage(Exception error) =>
+        error is not null && ReplyUsages.TryGetValue(error, out var usage) ? usage : null;
+
     private const string RejectionKey = "AcademicExtractionRejection";
     private static readonly ConditionalWeakTable<Exception, string> RejectedRawOutputs = new();
+    private static readonly ConditionalWeakTable<Exception, AcademicRunTokenUsage> ReplyUsages = new();
+    // The usage of the reply this async flow is verifying. It is set right after each completion so that a rule
+    // rejecting the reply, however deep in validation, can record the cost. An async method's change to an
+    // AsyncLocal is undone when it returns, so the value never leaks into the caller or a later batch.
+    private static readonly AsyncLocal<AcademicRunTokenUsage?> VerifyingReplyUsage = new();
+
+    private static AcademicRunTokenUsage? BeginVerifyingReply(AiCompletion completion) =>
+        VerifyingReplyUsage.Value = AcademicRunTokenUsage.From(completion.Usage);
+
+    private static TException WithReplyUsage<TException>(TException error) where TException : Exception
+    {
+        if (VerifyingReplyUsage.Value is { } usage) ReplyUsages.AddOrUpdate(error, usage);
+        return error;
+    }
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractBatchAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken, string? workspaceMemory,
-        string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting)
+        string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting,
+        bool repairRound = false, bool acceptPartial = false)
     {
         ArgumentNullException.ThrowIfNull(notices);
         cancellationToken.ThrowIfCancellationRequested();
@@ -246,6 +273,7 @@ public sealed partial class AcademicNoticeExtractor
             MaximumOutputTokens = 16384
         }, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        result.TokenUsage = BeginVerifyingReply(completion);
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
         if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 
@@ -253,39 +281,119 @@ public sealed partial class AcademicNoticeExtractor
         Reply[]? reply;
         try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
         catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
-        if (reply is null || reply.Length != byId.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
+        if (reply is null) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
+        // Each notice's answer is verified on its own. A rule that rejects one answer drops only that notice; it is
+        // sent back once with the reason, and the verified answers of the other notices stand.
+        var unanswered = new Dictionary<string, AcademicNotice>(byId, StringComparer.Ordinal);
+        var rejectedRows = new List<(AcademicNotice Notice, DiagnosticFailure Rule)>();
+        var unknownRows = 0;
         foreach (var row in reply)
         {
-            if (row?.Source is null || !byId.Remove(row.Source, out var notice))
-                throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
-            if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
-                throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
-            if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
-            if (!string.IsNullOrWhiteSpace(row.DecisionReason))
-                result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
-            var manuallyRejected = false;
-            if (IsText(row.RejectedRuleId, 160))
+            if (row?.Source is null || !byId.TryGetValue(row.Source, out var notice))
             {
-                result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
-                manuallyRejected = row.Disposition == "background";
+                // An answer under an identifier that was never sent cannot be bound to any notice.
+                unknownRows++;
+                continue;
             }
-            var context = contextByAnchor.GetValueOrDefault(row.Source);
-            var targets = targetsByAnchor.GetValueOrDefault(row.Source);
-            var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint,
-                    row.Source, relevanceRules))
-                .OfType<AcademicCandidate>()
-                .Distinct());
-            result[notice.Source.MessageId] = candidates;
-            if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
-            ReadLookup(result, row, notice);
-            // D-107: hits on user manual reject rules must never spawn follow-up questions/clarifications.
-            if (!manuallyRejected)
-                result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
-            result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
+            if (!unanswered.Remove(row.Source))
+            {
+                // A second answer for the same notice: neither can be trusted.
+                result.Forget(notice.Source.MessageId);
+                rejectedRows.RemoveAll(rejected => rejected.Notice.Source == notice.Source);
+                rejectedRows.Add((notice, DiagnosticFailure.ExtractionUnknownSource));
+                continue;
+            }
+            try
+            {
+                if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
+                    throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
+                if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                    throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+                if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                    result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+                var manuallyRejected = false;
+                if (IsText(row.RejectedRuleId, 160))
+                {
+                    result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                    manuallyRejected = row.Disposition == "background";
+                }
+                var context = contextByAnchor.GetValueOrDefault(row.Source);
+                var targets = targetsByAnchor.GetValueOrDefault(row.Source);
+                var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint,
+                        row.Source, relevanceRules))
+                    .OfType<AcademicCandidate>()
+                    .Distinct());
+                result[notice.Source.MessageId] = candidates;
+                if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
+                ReadLookup(result, row, notice);
+                // D-107: hits on user manual reject rules must never spawn follow-up questions/clarifications.
+                if (!manuallyRejected)
+                    result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+                result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
+            }
+            catch (InvalidDataException error) when (RejectionReason(error) is { } rule)
+            {
+                result.Forget(notice.Source.MessageId);
+                rejectedRows.Add((notice, rule));
+            }
         }
-        return result;
+        foreach (var notice in unanswered.Values)
+            rejectedRows.Add((notice, unknownRows > 0 ? DiagnosticFailure.ExtractionUnknownSource : DiagnosticFailure.ExtractionRowCount));
+        if (rejectedRows.Count == 0) return result;
+
+        foreach (var (notice, rule) in rejectedRows) result.Failures[notice.Source.MessageId] = rule;
+        if (!repairRound)
+        {
+            result.RepairRequested = rejectedRows.Count;
+            await RepairAsync(result, rejectedRows.Select(rejected => rejected.Notice).ToArray(), cancellationToken,
+                workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting).ConfigureAwait(false);
+        }
+        if (result.Failures.Count == 0 || acceptPartial) return result;
+        // The caller cannot hold back single notices, so the batch fails as a whole as before.
+        var failure = Rejected(rejectedRows.Select(rejected => result.Failures.GetValueOrDefault(rejected.Notice.Source.MessageId))
+            .First(rule => rule != DiagnosticFailure.None), completion.Answer);
+        if (result.TokenUsage is { } total) ReplyUsages.AddOrUpdate(failure, total);
+        throw failure;
     }
+
+    /// <summary>
+    /// Sends the notices whose answers failed local verification back once, each with the rule its answer broke.
+    /// Answers the re-read gets verified replace the failures; a re-read that fails as a whole leaves them failed.
+    /// </summary>
+    private async Task RepairAsync(AcademicExtractionResult result, IReadOnlyList<AcademicNotice> failed,
+        CancellationToken cancellationToken, string? workspaceMemory, string? workspaceFeedback, string? dynamicContextMemory,
+        string? modelId, string? reasoningEffort, bool recheckExisting)
+    {
+        var retry = failed.Select(notice => notice with { RepairFeedback = RepairFeedbackFor(result.Failures[notice.Source.MessageId]) })
+            .ToArray();
+        try
+        {
+            var repaired = (AcademicExtractionResult)await ExtractBatchAsync(retry, cancellationToken, workspaceMemory, workspaceFeedback,
+                dynamicContextMemory, modelId, reasoningEffort, recheckExisting, repairRound: true, acceptPartial: true).ConfigureAwait(false);
+            result.ApplyRepair(repaired);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is InvalidDataException or LocalAiException)
+        {
+            // An unreadable repair reply or a model outage says nothing new about these notices: they stay failed
+            // and are retried later, while the verified answers of the batch are kept.
+            result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, ReplyUsage(error));
+        }
+    }
+
+    /// <summary>The reason given to the model with a repair re-read. Names the rule only, never quotes its reply.</summary>
+    internal static string RepairFeedbackFor(DiagnosticFailure rule) => rule switch
+    {
+        DiagnosticFailure.ExtractionQuoteNotFound => "引文无法在原文中逐字找到。evidence 和各引文字段必须逐字复制原文片段，不得改写或拼接。",
+        DiagnosticFailure.ExtractionItemText => "事项标题或文字字段为空、过长，或不是从原文得来的说法。",
+        DiagnosticFailure.ExtractionFieldValue => "有字段的取值不在允许范围内，例如 kind、change、date_role，或日期、时刻的格式。",
+        DiagnosticFailure.ExtractionTargetItem => "target_item 指向的已保存事项不存在，或不属于这条消息。",
+        DiagnosticFailure.ExtractionItemCount => "items 缺失，或事项数超过上限。",
+        DiagnosticFailure.ExtractionDisposition => "disposition 与 items 不一致，或 decision_reason 过长。",
+        DiagnosticFailure.ExtractionUnknownSource => "上次没有收到这条消息可用的回答：回答使用了不存在的消息编号，或同一条消息回答了两次。source 必须使用这里给出的编号，每条一行。",
+        DiagnosticFailure.ExtractionRowCount => "上次的回答漏掉了这条消息。每条待提取消息都要恰好一行回答。",
+        _ => $"回答未通过本地核验（{rule}）。"
+    };
 
     /// <summary>A lookup is an optional retrieval hint; an invalid hint cannot discard the extracted notice.</summary>
     private static void ReadLookup(AcademicExtractionResult result, Reply row, AcademicNotice notice)
@@ -378,6 +486,7 @@ public sealed partial class AcademicNoticeExtractor
             // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
             AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
             AcademicLookupStatus = notice.LookupStatus,
+            AcademicRepairFeedback = notice.RepairFeedback,
             AcademicRecheckTarget = notice.RecheckTarget,
             AcademicBackgroundGroupId = AcademicExtractionWire.BackgroundGroupId(notice.Source.GroupId),
             AcademicMessageOrigin = new(notice.Source.MessageId, role, sentAtLabel)
@@ -1674,7 +1783,7 @@ public sealed partial class AcademicNoticeExtractor
         var error = new InvalidDataException("Academic notice extraction response could not be verified.") { Data = { [RejectionKey] = reason } };
         if (AcademicProcessingLedgerBuilder.TruncateRawOutput(rawOutput) is { } bounded)
             RejectedRawOutputs.Add(error, bounded);
-        return error;
+        return WithReplyUsage(error);
     }
 
     private static LocalAiException InvalidMemory() => new("workspace_memory_unreadable", "无法读取学业整理的记忆文档。");

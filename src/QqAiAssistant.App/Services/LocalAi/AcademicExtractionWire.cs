@@ -243,6 +243,11 @@ internal static class AcademicExtractionWire
             .ToDictionary(row => row.MessageId, row => row.AcademicLookupStatus!, StringComparer.Ordinal);
         if (statuses.Count != 0)
             body = string.Concat("{\"lookup_status\":", JsonSerializer.Serialize(statuses, options), ",", body.AsSpan(1));
+        // Repair feedback is local metadata too. It goes last so the long fixed prefix of the request stays the same.
+        var repairs = request.Evidence.Where(row => row.AcademicRepairFeedback is not null && EvidenceKind(row) == "notice")
+            .ToDictionary(row => row.MessageId, row => row.AcademicRepairFeedback!, StringComparer.Ordinal);
+        if (repairs.Count != 0)
+            body = string.Concat(body.AsSpan(0, body.Length - 1), ",\"repair_feedback\":", JsonSerializer.Serialize(repairs, options), "}");
         return WorkspaceMemoryPrompt.AddDynamic(WorkspaceMemoryPrompt.AddToUserObject(body,
             request.WorkspaceMemory, options, request.WorkspaceFeedback), request.DynamicContextMemory, options);
     }

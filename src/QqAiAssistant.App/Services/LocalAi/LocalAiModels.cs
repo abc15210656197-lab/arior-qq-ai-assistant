@@ -21,6 +21,8 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     public AiLocalAttachmentSource? LocalAttachment { get; init; }
     internal string? AcademicContextFor { get; init; }
     internal string? AcademicLookupStatus { get; init; }
+    /// <summary>Local verification feedback for a repair re-read; metadata, never source text.</summary>
+    internal string? AcademicRepairFeedback { get; init; }
     internal AcademicRecheckTarget? AcademicRecheckTarget { get; init; }
     internal bool AcademicBackgroundOnly { get; init; }
     internal bool AcademicTranscriptOnly { get; init; }
