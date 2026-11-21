@@ -1,0 +1,15 @@
+using QqAiAssistant.App.Presentation;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+internal sealed partial class AcademicWorkflowController
+{
+    public Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null) =>
+        ChangeAsync(store =>
+        {
+            var groups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+            var revision = correction is null ? null :
+                new AcademicScheduleCorrection(correction.Title, correction.Date, correction.Time, correction.EndTime, correction.Location);
+            store.ResolveScheduleProposal(itemId, proposalId, accept, groups, revision);
+        });
+}

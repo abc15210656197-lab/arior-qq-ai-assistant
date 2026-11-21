@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
@@ -81,7 +83,8 @@ public sealed partial class AcademicWorkflowStore
                 {
                     ValidateCandidate(candidate, requireEvidence: true);
                     if (CandidateScheduleEvidence(candidate).Any(schedule => !IsBoundCommunityScheduleEvidence(source, schedule,
-                            learningNotices, throughUtc, allowOwnQuote: candidate.Registration?.GetSessions().Any(leg => leg.Evidence == schedule) == true)))
+                            learningNotices, throughUtc, allowOwnQuote: candidate.Registration?.GetSessions().Any(leg => leg.Evidence == schedule) == true ||
+                                candidate.ScheduleProposals?.Any(proposal => proposal.Evidence == schedule) == true)))
                         throw new ArgumentException("Community schedule evidence must be bound to this notice within its authorized group and time.", nameof(results));
                     // Leads from other groups are shown as leads (marked as other-group sources), not as confirmations
                     // to perform; only a real doubt the model or a local rule raised puts one in review. A claim that
@@ -93,7 +96,9 @@ public sealed partial class AcademicWorkflowStore
                             ? subject with { Source = subject.Source with { IsCommunity = true } } : null,
                         ScheduleEvidence = candidate.ScheduleEvidence is { } evidence
                             ? evidence with { Source = evidence.Source with { IsCommunity = true } } : null,
-                        Registration = MarkCommunityRegistration(candidate.Registration)
+                        Registration = MarkCommunityRegistration(candidate.Registration),
+                        ScheduleProposals = candidate.ScheduleProposals?.Select(proposal => proposal with
+                        { Evidence = proposal.Evidence with { Source = proposal.Evidence.Source with { IsCommunity = true } } }).ToImmutableArray()
                     };
                     if (pending.Change != AcademicChange.Create && !pending.NeedsReview)
                         pending = pending.RequireReview(CommunityChangeReviewReason);
@@ -151,7 +156,8 @@ public sealed partial class AcademicWorkflowStore
             IsOpenForCommunityCorroboration(item) && SameCommunityOccurrence(item, incoming)).Take(2).ToArray();
         if (official is [var match])
         {
-            items[items.IndexOf(match)] = match with { Sources = AddCommunityCitations(match.Sources, incoming.Sources) };
+            items[items.IndexOf(match)] = match with { Sources = AddCommunityCitations(match.Sources, incoming.Sources),
+                Value = MergeProposalReview(match, match.Value, incoming.Value) };
             return;
         }
 
@@ -196,10 +202,12 @@ public sealed partial class AcademicWorkflowStore
             ReadReturnDisposition = match.ReadReturnDisposition,
             Participation = match.Participation,
             ConfirmedRegistrationSessionIds = match.ConfirmedRegistrationSessionIds,
+            ReviewedScheduleProposalIds = match.ReviewedScheduleProposalIds,
+            UserConfirmedScheduleSource = match.UserConfirmedScheduleSource,
             StandaloneReview = match.StandaloneReview,
             IsAdopted = match.IsAdopted,
-            Value = incoming.Value with { LearnedRelevance = null,
-                Registration = MergeRegistration(match.Value.Registration, incoming.Value.Registration) },
+            Value = MergeProposalReview(match, incoming.Value with { LearnedRelevance = null,
+                Registration = MergeRegistration(match.Value.Registration, incoming.Value.Registration) }, incoming.Value),
             Sources = AddCommunityCitations(incoming.Sources, match.Sources)
         };
     }
@@ -212,7 +220,8 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicItem MergeCommunityRegistration(AcademicItem stored, AcademicItem incoming) => stored with
     {
         Sources = AddCommunityCitations(stored.Sources, incoming.Sources),
-        Value = stored.Value with { Registration = MergeRegistration(stored.Value.Registration, incoming.Value.Registration) }
+        Value = MergeProposalReview(stored, stored.Value with
+            { Registration = MergeRegistration(stored.Value.Registration, incoming.Value.Registration) }, incoming.Value)
     };
 
     private static bool SameCommunityOccurrence(AcademicItem left, AcademicItem right)

@@ -83,6 +83,11 @@ internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDispo
 
     public Task RestoreReadItemAsync(string itemId) => ChangeAsync(store => store.RestoreReadItem(itemId));
 
+    public Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null) =>
+        ChangeAsync(store => store.ResolveScheduleProposal(itemId, proposalId, accept, _groupIds,
+            correction is null ? null : new AcademicScheduleCorrection(correction.Title, correction.Date,
+                correction.Time, correction.EndTime, correction.Location)));
+
     public Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
         store.PlaceHeldItem(itemId, date, time));
 

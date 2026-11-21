@@ -595,7 +595,8 @@ public sealed partial class AcademicWorkflowStore
                     DateRole = sameSchedule ? item.Value.DateRole : null,
                     ScheduleWording = sameSchedule ? item.Value.ScheduleWording : null,
                     ScheduleEvidence = sameSchedule ? item.Value.ScheduleEvidence : null,
-                    Registration = normalized.Kind == item.Value.Kind ? item.Value.Registration : null };
+                    Registration = normalized.Kind == item.Value.Kind ? item.Value.Registration : null,
+                    ScheduleProposals = normalized.Kind == item.Value.Kind ? item.Value.ScheduleProposals : null };
                 items[index] = UpdateValue(item, edited, item.Sources, DateTimeOffset.UtcNow) with
                 {
                     IsManual = true,
@@ -647,10 +648,10 @@ public sealed partial class AcademicWorkflowStore
         items[index] = existing with
         {
             Value = existing.Value.NeedsReview && !incoming.Value.NeedsReview
-                ? WithoutConflictingExclusion(incoming.Value with
+                ? MergeProposalReview(existing, WithoutConflictingExclusion(incoming.Value with
                 {
                     LearnedRelevance = AcademicNoticeRelevance.CarryLearnedHint(incoming.Value, existing.Value.LearnedRelevance)
-                }, existing.Value) : MergeDuplicateRelevance(existing.Value, incoming.Value),
+                }, existing.Value), incoming.Value) : MergeDuplicateRelevance(existing, incoming.Value),
             Sources = MergeSources(existing.Sources, incoming.Sources)
         };
     }
@@ -679,7 +680,8 @@ public sealed partial class AcademicWorkflowStore
                 if (existing.Status is AcademicItemStatus.Active or AcademicItemStatus.Review)
                     items[exact] = existing with
                     {
-                        Value = existing.IsManual ? existing.Value : MergeDuplicateRelevance(existing.Value, incoming.Value),
+                        Value = existing.IsManual ? MergeProposalReview(existing, existing.Value, incoming.Value) :
+                            MergeDuplicateRelevance(existing, incoming.Value),
                         Sources = MergeSources(existing.Sources, incoming.Sources),
                         IsAdopted = existing.IsAdopted || approved
                     };
@@ -702,7 +704,8 @@ public sealed partial class AcademicWorkflowStore
                 items.FindIndex(item => !IsCommunityOnly(item) && item.Id == targetId && item.Status == AcademicItemStatus.Active) is var index && index >= 0)
             {
                 var existing = items[index];
-                items[index] = UpdateValue(existing, ApplyUpdate(existing.Value, value), MergeSources(existing.Sources, incoming.Sources), now) with
+                items[index] = UpdateValue(existing, MergeProposalReview(existing, ApplyUpdate(existing.Value, value), value),
+                    MergeSources(existing.Sources, incoming.Sources), now) with
                     { IsAdopted = true };
                 return;
             }
@@ -748,6 +751,11 @@ public sealed partial class AcademicWorkflowStore
             : ApplyUpdate(target.Value, value);
         if (target.Status == AcademicItemStatus.Review && value.Change != AcademicChange.Cancel)
             updatedValue = updatedValue.RequireReview("这条消息补充了原事项的信息，原事项仍需确认后采用。");
+        if (value.Change != AcademicChange.Cancel)
+        {
+            if (incoming.Sources.FirstOrDefault() is { } source) updatedValue = RetainUserSchedule(target, updatedValue, source);
+            updatedValue = MergeProposalReview(target, updatedValue, value);
+        }
         items[items.IndexOf(target)] = UpdateValue(target, updatedValue, MergeSources(target.Sources, incoming.Sources), now) with
         {
             Status = value.Change == AcademicChange.Cancel ? AcademicItemStatus.Cancelled : target.Status,
@@ -769,7 +777,7 @@ public sealed partial class AcademicWorkflowStore
             return;
         }
         var existing = items[index];
-        var merged = MergeDuplicateRelevance(existing.Value, incoming.Value);
+        var merged = MergeDuplicateRelevance(existing, incoming.Value);
         if (merged.ReviewReason is null && merged.Evidence == incoming.Value.Evidence)
             merged = merged with { NeedsReview = true, ReviewReason = incoming.Value.ReviewReason,
                 ReviewReasonOrigin = incoming.Value.ReviewReasonOrigin };
@@ -777,8 +785,9 @@ public sealed partial class AcademicWorkflowStore
             Sources = MergeSources(existing.Sources, incoming.Sources) };
     }
 
-    private static AcademicCandidate MergeDuplicateRelevance(AcademicCandidate existing, AcademicCandidate incoming)
+    private static AcademicCandidate MergeDuplicateRelevance(AcademicItem retained, AcademicCandidate incoming)
     {
+        var existing = MergeProposalReview(retained, retained.Value, incoming);
         existing = existing with { Registration = MergeRegistration(existing.Registration, incoming.Registration) };
         if (incoming.MemoryRelevance is not { } hint) return existing;
         if (existing.Evidence == incoming.Evidence)
@@ -975,6 +984,7 @@ public sealed partial class AcademicWorkflowStore
             state.ScheduleRepairGroups.Length > MaximumAuthorizedGroups ||
             state.ScheduleRepairGroups.Any(group => !ValidGroupId(group)) ||
             state.Items.Length > MaximumItems || state.Items.Any(item => !ValidItemDisposition(item) || !ValidRegistration(item.Value) ||
+                !ValidStoredProposalReview(item) ||
                 !ValidStandaloneReview(item.StandaloneReview)) ||
             !ValidCommunityScope(state) || !ValidFeedback(state.Feedback) || !ValidLearning(state.Learning) ||
             state.Enabled && (state.EnabledAtUtc is null || state.GroupIds.Length + state.CommunityGroupIds.Length == 0) ||
@@ -993,16 +1003,21 @@ public sealed partial class AcademicWorkflowStore
     private static void ValidateSource(AcademicSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (!ValidIdentifier(source.MessageId) || !ValidGroupId(source.GroupId) || source.SentAtUtc == default ||
-            string.IsNullOrWhiteSpace(source.GroupName) || source.GroupName.Length > 256 || source.GroupName.Any(char.IsControl) ||
-            source.PublisherKey is { } key && (key.Length != 64 ||
-                !key.All(character => char.IsAsciiHexDigit(character) && !char.IsAsciiLetterLower(character))))
+        if (!HasValidSourceMetadata(source))
             throw new ArgumentException("Invalid academic source metadata.", nameof(source));
     }
+
+    private static bool HasValidSourceMetadata(AcademicSource source) =>
+        ValidIdentifier(source.MessageId) && ValidGroupId(source.GroupId) && source.SentAtUtc != default &&
+        !string.IsNullOrWhiteSpace(source.GroupName) && source.GroupName.Length <= 256 && !source.GroupName.Any(char.IsControl) &&
+        (source.PublisherKey is not { } key || key.Length == 64 &&
+            key.All(character => char.IsAsciiHexDigit(character) && !char.IsAsciiLetterLower(character)));
 
     private static void ValidateCandidate(AcademicCandidate candidate, bool requireEvidence)
     {
         ArgumentNullException.ThrowIfNull(candidate);
+        if (!ValidScheduleProposals(candidate))
+            throw new ArgumentException("Invalid academic schedule proposal.", nameof(candidate));
         foreach (var schedule in CandidateScheduleEvidence(candidate))
         {
             ValidateSource(schedule.Source);

@@ -275,6 +275,8 @@ public sealed partial class AcademicWorkflowStore
     {
         if (candidate.SubjectEvidence is { } subject) yield return subject;
         if (candidate.ScheduleEvidence is { } own) yield return own;
+        foreach (var proposal in candidate.ScheduleProposals ?? [])
+            yield return proposal.Evidence;
         foreach (var session in candidate.Registration?.GetSessions() ?? [])
             if (session?.Evidence is { } evidence) yield return evidence;
     }
@@ -292,7 +294,14 @@ public sealed partial class AcademicWorkflowStore
 
     private static AcademicItem ScopeRegistrationEvidence(AcademicItem item, IReadOnlySet<string>? groups)
     {
-        if (groups is null || item.Value.Registration is not { } registration) return item;
+        if (groups is null) return item;
+        var value = ScopeScheduleProposals(item.Value, groups);
+        if (value != item.Value) item = item with { Value = value };
+        if (item.PreviousValues is { Count: > 0 } history && history.Any(revision =>
+                revision.Value.ScheduleProposals is { } proposals && proposals.Any(proposal => !groups.Contains(proposal.Evidence.Source.GroupId))))
+            item = item with { PreviousValues = history.Select(revision => revision with
+                { Value = ScopeScheduleProposals(revision.Value, groups) }).ToArray() };
+        if (item.Value.Registration is not { } registration) return item;
         var session = registration.Session is { } legacy && groups.Contains(legacy.Evidence.Source.GroupId) ? legacy : null;
         var canonical = registration.GetSessions();
         if (session == registration.Session && canonical.All(leg => groups.Contains(leg.Evidence.Source.GroupId))) return item;

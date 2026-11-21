@@ -30,6 +30,8 @@ internal interface IAcademicDrawerSource
     Task SaveAsync(AcademicDrawerDraft draft);
     Task SetCompletedAsync(string itemId, bool completed);
     Task ResolveReviewAsync(string itemId, bool accept);
+    Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持处理待核实建议。"));
     Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持移动事项。"));
     Task SetParticipationAsync(string itemId, bool participate) =>

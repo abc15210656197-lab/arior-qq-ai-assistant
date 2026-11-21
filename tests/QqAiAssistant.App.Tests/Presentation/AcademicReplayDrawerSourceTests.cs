@@ -8,6 +8,40 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed class AcademicReplayDrawerSourceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReopenedReplayUsesSavedSourceRolesBeforeApplyingAProposal(bool capturedBothRoles)
+    {
+        var directory = Path.Combine(FixedRuntimeLayout.ProductionRoot, "Temp", "AcademicReplay", Guid.NewGuid().ToString("N"));
+        var official = new AcademicSource("announcement", "12003", "通知", DateTimeOffset.UnixEpoch);
+        var community = official with { MessageId = "discussion", IsCommunity = true };
+        var suggestion = new AcademicScheduleProposal(false, "晚间交流", new DateOnly(2026, 11, 16), new TimeOnly(19, 0),
+            null, null, new AcademicScheduleEvidence(community, "交流安排在周一晚上"), "尚需确认时间");
+        var candidate = new AcademicCandidate("晚间交流", AcademicItemKind.Event, "交流安排在周一晚上")
+            { ScheduleProposals = [suggestion] };
+        var item = new AcademicItem("replay-event", candidate, AcademicItemStatus.Review,
+            capturedBothRoles ? [official, community] : [official]);
+        try
+        {
+            using (AcademicReplayDrawerSource.Open(directory, [item], [])) { }
+            // The import now has the opposite role set. Only the original saved capture can confer access.
+            var changed = item with { Sources = capturedBothRoles ? [official] : [official, community] };
+            using var source = AcademicReplayDrawerSource.Open(directory, [changed], []);
+            if (capturedBothRoles)
+            {
+                await source.ResolveScheduleProposalAsync(item.Id, suggestion.Id, accept: false);
+                Assert.Contains(suggestion.Id, Assert.Single(source.GetSnapshot().Workflow!.Items).ReviewedScheduleProposalIds!.Value);
+            }
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(() => source.ResolveScheduleProposalAsync(item.Id, suggestion.Id, accept: false));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task ReplayUsesSavedFolderDecisionsAndProjectsVerifiedCalendarCardsAfterReopening()
     {

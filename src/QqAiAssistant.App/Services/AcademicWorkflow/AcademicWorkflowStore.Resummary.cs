@@ -103,6 +103,8 @@ public sealed partial class AcademicWorkflowStore
                         if (CandidateScheduleEvidence(candidate).Any(schedule => schedule.Source.GroupId != target.Source.GroupId))
                             throw new ArgumentException("A refreshed schedule cannot use evidence from another group.", nameof(results));
                         var value = MergeResummary(items[index], candidate);
+                        var proposed = IncludeConflictingSchedules(items[index].Value, candidate, target.Source);
+                        value = MergeProposalReview(items[index], RetainUserSchedule(items[index], value, target.Source), proposed);
                         ValidateCandidate(value, requireEvidence: true);
                         if (value != items[index].Value)
                         {
@@ -144,7 +146,8 @@ public sealed partial class AcademicWorkflowStore
             // Older explicitly accepted official items share the Active status of automatic items.
             !explicitlyRechecked && !target.Source.IsCommunity && target.Original.Status == AcademicItemStatus.Active ||
             target.Original.IsAdopted || target.Original.Timetable is not null || target.Original.TargetItemId is not null ||
-            target.Original.PreviousValues is { Count: > 0 } ||
+            target.Original.PreviousValues is { Count: > 0 } || target.Original.ReviewedScheduleProposalIds is { IsDefaultOrEmpty: false } ||
+            target.Original.Value.ScheduleProposals is { IsDefaultOrEmpty: false } ||
             target.Original.Value.SubjectEvidence is not null ||
             target.Original.Value.ScheduleEvidence is { } schedule &&
                 (schedule.Source.GroupId != target.Source.GroupId || schedule.Source.MessageId != target.Source.MessageId) ||

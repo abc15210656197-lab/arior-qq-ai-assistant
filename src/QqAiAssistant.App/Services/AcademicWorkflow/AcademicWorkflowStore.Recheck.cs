@@ -65,12 +65,18 @@ public sealed partial class AcademicWorkflowStore
                     throw new ArgumentException("A recheck cannot borrow schedule evidence from another group.", nameof(results));
                 ValidateCandidate(candidate, requireEvidence: true);
                 var conflict = RecheckConflicts(target.Original.Value, candidate);
-                var value = conflict
+                var proposed = conflict ? IncludeConflictingSchedules(target.Original.Value, candidate, batch.Source) : candidate;
+                var alreadyReviewed = conflict && !ReferenceEquals(candidate, proposed) &&
+                    proposed.ScheduleProposals is { IsDefaultOrEmpty: false } suggestions &&
+                    target.Original.ReviewedScheduleProposalIds is { IsDefaultOrEmpty: false } reviewed &&
+                    suggestions.All(suggestion => reviewed.Contains(suggestion.Id));
+                var value = alreadyReviewed ? target.Original.Value : conflict
                     ? target.Original.Value.RequireReview("新核对结果与已保存的日期、时刻或地点不一致；已保留原安排，请核对后编辑。")
                     : SupplementRecheckedItem(target.Original, candidate);
+                value = MergeProposalReview(target.Original, RetainUserSchedule(target.Original, value, batch.Source), proposed);
                 ValidateCandidate(value, requireEvidence: true);
-                var status = conflict || value.NeedsReview ? AcademicItemStatus.Review : target.Original.Status;
-                if (conflict) conflicted++;
+                var status = conflict && !alreadyReviewed || value.NeedsReview ? AcademicItemStatus.Review : target.Original.Status;
+                if (conflict && !alreadyReviewed) conflicted++;
                 if (value == items[index].Value && status == items[index].Status) continue;
                 items[index] = items[index] with
                 {
@@ -100,8 +106,9 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    private bool IsRecheckSourceAuthorized(AcademicSource source) => source.IsCommunity
-        ? _state.CommunityGroupIds.Contains(source.GroupId, StringComparer.Ordinal) : IsAuthorized(source.GroupId);
+    private bool IsRecheckSourceAuthorized(AcademicSource source) =>
+        _replaySourceRoles?.Contains((source.GroupId, source.IsCommunity)) ?? (source.IsCommunity
+            ? _state.CommunityGroupIds.Contains(source.GroupId, StringComparer.Ordinal) : IsAuthorized(source.GroupId));
 
     private static bool CanRecheckItem(AcademicItem item) => IsResummaryItem(item) &&
         item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review && item.Timetable is null;
@@ -112,7 +119,9 @@ public sealed partial class AcademicWorkflowStore
 
     private static bool RecheckConflicts(AcademicCandidate original, AcademicCandidate candidate) =>
         !CompatibleRegistrationSubjects(original.Registration, candidate.Registration) ||
-        RegistrationSchedulesConflict(original.Registration, candidate.Registration) ||
+        RegistrationSchedulesConflict(original.Registration, candidate.Registration) || PrimaryScheduleConflicts(original, candidate);
+
+    private static bool PrimaryScheduleConflicts(AcademicCandidate original, AcademicCandidate candidate) =>
         original.Date is { } date && candidate.Date is { } nextDate && date != nextDate ||
         original.Time is { } time && candidate.Time is { } nextTime && time != nextTime ||
         original.EndTime is { } end && candidate.EndTime is { } nextEnd && end != nextEnd ||

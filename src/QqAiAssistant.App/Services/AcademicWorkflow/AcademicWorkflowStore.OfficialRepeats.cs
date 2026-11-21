@@ -84,8 +84,9 @@ public sealed partial class AcademicWorkflowStore
         // Leave the retained quotation tied to its original source and keep the repost citations alongside it.
         Sources = stored.Sources.Concat(repeat.Sources).DistinctBy(source => (source.GroupId, source.MessageId))
             .Take(MaximumSourcesPerItem).ToArray(),
-        Value = string.IsNullOrWhiteSpace(stored.Value.Location) && !string.IsNullOrWhiteSpace(repeat.Value.Location)
-            ? stored.Value with { Location = repeat.Value.Location } : stored.Value
+        Value = MergeProposalReview(stored,
+            string.IsNullOrWhiteSpace(stored.Value.Location) && !string.IsNullOrWhiteSpace(repeat.Value.Location)
+                ? stored.Value with { Location = repeat.Value.Location } : stored.Value, repeat.Value)
     };
 
     private static bool TryMergeOfficialRepeat(List<AcademicItem> items, AcademicItem incoming, bool preview = false)
@@ -115,7 +116,8 @@ public sealed partial class AcademicWorkflowStore
             if (item is not { Status: AcademicItemStatus.Active or AcademicItemStatus.Review, Disposition: null,
                     IsCompleted: false, IsAdopted: false, MarkedUnrelated: false, RemovedFromUnrelated: false,
                     CalendarPlacement: null, TargetItemId: null, Participation: null, StandaloneReview: null } ||
-                item.PreviousValues is { Count: > 0 } || protectedIds.Contains(item.Id) ||
+                item.PreviousValues is { Count: > 0 } || item.ReviewedScheduleProposalIds is { IsDefaultOrEmpty: false } ||
+                protectedIds.Contains(item.Id) ||
                 OfficialOccurrenceOf(item) is not { } occurrence ||
                 !item.Sources.Any(source => !source.IsCommunity && groups.Contains(source.GroupId))) continue;
 
