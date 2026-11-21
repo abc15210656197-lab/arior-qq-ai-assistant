@@ -145,7 +145,7 @@ public sealed class AcademicContextExpansionTests
         Assert.Null(candidate.Time);
         Assert.Null(candidate.ScheduleEvidence);
         Assert.True(candidate.NeedsReview);
-        var proposal = Assert.Single(candidate.ScheduleProposals);
+        var proposal = Assert.Single(candidate.ScheduleProposals!.Value);
         Assert.Equal(new DateOnly(2026, 11, 14), proposal.Date);
         Assert.Equal(new TimeOnly(19, 0), proposal.Time);
         Assert.Equal(notice.Source, proposal.Evidence.Source);
