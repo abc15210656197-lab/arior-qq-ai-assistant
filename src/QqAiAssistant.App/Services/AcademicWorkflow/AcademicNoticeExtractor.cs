@@ -22,7 +22,7 @@ public sealed partial class AcademicNoticeExtractor
         _client = client;
         _materials = materials;
     }
-    public const int MaximumBatchSize = 12;
+    public const int MaximumBatchSize = 20;
     public const int MaximumBatchCharacters = 128_000;
     public const int MaximumContextNotices = 24;
     private const int MaximumDateOptions = 12;
@@ -235,7 +235,7 @@ public sealed partial class AcademicNoticeExtractor
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
             DynamicContextMemory = dynamicContextMemory,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
-            MaximumOutputTokens = 8192
+            MaximumOutputTokens = 16384
         }, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete);
