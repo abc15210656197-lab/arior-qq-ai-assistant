@@ -8,6 +8,9 @@ internal sealed record AcademicReadingRule(string Id, string Name, AcademicReadi
     string[] CategoryIds, string[] GroupIds, bool IsFallback = false, bool? ReviewAnswers = null,
     AcademicReadingOptions? Reading = null)
 {
+    /// <summary>Id of the built-in rule that holds the chats the user stopped summarizing (dragged to the trash in 群组规则).</summary>
+    internal const string ExclusionListId = "excluded";
+
     /// <summary>Whether a question including this group's chats gets the review pass by default; unset follows the mode.</summary>
     internal bool ReviewsAnswers => ReviewAnswers ?? Mode == AcademicReadingMode.Official;
 
@@ -15,6 +18,12 @@ internal sealed record AcademicReadingRule(string Id, string Name, AcademicReadi
     /// A stored value outside its range (never written by this version) is read clamped rather than rejected.
     internal AcademicReadingOptions Options => Reading is null ? AcademicReadingOptions.For(Mode) :
         Reading.IsValid ? Reading : Reading.Normalized();
+
+    /// <summary>The built-in 不再总结 rule: never shown as a rule card, never the fallback, and its chats are not read.</summary>
+    internal bool IsExclusionList => Id == ExclusionListId && !IsFallback;
+
+    internal static AcademicReadingRule ExclusionList(string[] groupIds) =>
+        new(ExclusionListId, "不再总结", AcademicReadingMode.Excluded, "", [], groupIds);
 
     internal static AcademicReadingRule[] Defaults() =>
     [

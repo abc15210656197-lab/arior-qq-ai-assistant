@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.ViewModels;
 
@@ -18,7 +21,9 @@ public partial class AcademicReadingRulesView : UserControl
         new(AcademicReadingMode.Community, "定时整理", "按定时整理频率读取，单独来源会标为未获官方确认。"),
         new(AcademicReadingMode.Excluded, "跳过", "这个规则组的群聊不参与通知整理。")
     ];
+    // The rule cards. The built-in 不再总结 list is kept apart in _exclusions: it is never a card or a move target.
     private readonly ObservableCollection<RuleDraft> _drafts = [];
+    private RuleDraft? _exclusions;
     private IReadOnlyList<AcademicReadingRule> _saved = [];
     private ReadingSource[] _sources = [];
     private (ReadingSource Member, FrameworkElement Element, Point Start)? _dragCandidate;
@@ -28,11 +33,15 @@ public partial class AcademicReadingRulesView : UserControl
     private IReadOnlyDictionary<string, AcademicReadingRuleScope> _scopes = new Dictionary<string, AcademicReadingRuleScope>();
     private SourceCategory[] _categories = [];
     private bool _saving;
+    private TrashAdorner? _trashAdorner;
+    private bool _trashHot;
+    private int _trashGeneration;
 
     public AcademicReadingRulesView()
     {
         InitializeComponent();
         RuleMode.ItemsSource = Modes;
+        LookupLimitCaption.Text = LookupCaption(null);
         NoReadingSources.Visibility = Visibility.Visible;
         UpdateActions();
     }
@@ -42,6 +51,22 @@ public partial class AcademicReadingRulesView : UserControl
     internal bool HasUnsavedChanges => !SameRules(_saved, CurrentRules());
     internal AcademicReadingMode? EditingMode => _editingRule?.Mode;
     internal event Action? EditingModeChanged;
+    /// <summary>The rules 保存规则组 would save now: the cards in order, then 不再总结 when it holds chats, then the fallback.</summary>
+    internal IReadOnlyList<AcademicReadingRule> DraftRules => CurrentRules();
+    internal IReadOnlyList<string> RuleCardIds => _drafts.Select(draft => draft.Id).ToArray();
+
+    /// <summary>What dropping a chat on the trash does: it leaves every rule card and is no longer read.</summary>
+    internal bool ExcludeGroup(string groupId) =>
+        _sources.FirstOrDefault(source => !source.IsCategory && source.Id == groupId) is { } member && Exclude(member);
+
+    /// <summary>The context menu of a chat row on a rule card; empty when no card lists the chat.</summary>
+    internal IReadOnlyList<MenuItem> EntryMenuItems(string groupId)
+    {
+        foreach (var draft in _drafts)
+            if (draft.Entries.FirstOrDefault(entry => entry is { CanMoveSource: true, IsCategory: false } && entry.Source.Id == groupId) is { } entry)
+                return EntryMenu(draft, entry.Source);
+        return [];
+    }
 
     public UIElement? AutomationSettings
     {
@@ -59,6 +84,7 @@ public partial class AcademicReadingRulesView : UserControl
                 .Select(assignment => new ReadingSource(assignment.Conversation.GroupId,
                     assignment.Conversation.NameAndRemark, category.Id, category.Name)))).ToArray();
         _scopes = snapshot?.ReadingScopesByRule ?? new Dictionary<string, AcademicReadingRuleScope>();
+        LookupLimitCaption.Text = LookupCaption(snapshot?.Workflow?.EnabledAtUtc);
         if (!_sources.SequenceEqual(sources))
         {
             _sources = sources;
@@ -72,6 +98,7 @@ public partial class AcademicReadingRulesView : UserControl
             NoReadingSources.Visibility = _categories.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             SourceCountLabel.Text = _categories.Length == 0 ? "" : $"{_categories.Length:N0} 个分类 · {_categories.Sum(card => card.Chats.Count):N0} 个群";
             foreach (var draft in _drafts) draft.RefreshMembers(_sources);
+            _exclusions?.RefreshMembers(_sources);
         }
         var context = snapshot?.ReadingRulesContext;
         if (context == _context)
@@ -85,13 +112,26 @@ public partial class AcademicReadingRulesView : UserControl
         if (!_saving) RuleStatus.Text = string.Empty;
     }
 
+    // Lookups never reach before the authorized reading start (7 days before reading was first enabled).
+    internal static string LookupCaption(DateTimeOffset? enabledAtUtc) =>
+        (enabledAtUtc is { } enabled
+            ? $"往前补查最早只到 {enabled.AddDays(-7).ToLocalTime():yyyy年M月d日 HH:mm}，受读取授权限制，设置更长也不会更早。"
+            : "往前补查最早只到读取授权开始前 7 天，设置更长也不会更早。") +
+        "补查轮数越多，模型调用越多。";
+
     private void ResetDrafts(string? selection)
     {
         var expanded = _drafts.Where(draft => draft.IsExpanded).Select(draft => draft.Id).ToHashSet(StringComparer.Ordinal);
         _drafts.Clear();
+        _exclusions = null;
         foreach (var rule in _saved)
         {
             var draft = NewDraft(rule);
+            if (rule.IsExclusionList)
+            {
+                _exclusions = draft;
+                continue;
+            }
             draft.IsExpanded = expanded.Contains(rule.Id);
             _drafts.Add(draft);
         }
@@ -114,30 +154,40 @@ public partial class AcademicReadingRulesView : UserControl
         {
             rule.CanEdit = enabled;
             rule.CanAuthorize = enabled && !dirty && rule.NeedsAuthorization && AuthorizeRequested is not null;
-            var destinations = rule.SelectedEntry is { CanMoveSource: true } entry
-                ? listedRules.Where(target => (entry.IsCategory || target != rule) && CanAdd(target, entry.Source)).ToArray() : [];
-            if (!rule.Destinations.SequenceEqual(destinations))
-            {
-                var previouslySelected = rule.SelectedDestination;
-                rule.Destinations = destinations;
-                rule.SelectedDestination = destinations.FirstOrDefault(destination => destination == previouslySelected) ?? destinations.FirstOrDefault();
-            }
         }
         foreach (var category in _categories)
             category.UpdateDestinations(enabled, listedRules.Where(target => CanAdd(target, category.SelectedSource)).ToArray());
-        var cells = listedRules.Select(rule => new RuleCell(rule)).Append(new(null, enabled && _drafts.Count < RuleLimit)).ToArray();
+        var cells = listedRules.Select(rule => new RuleCell(rule)).Append(new(null, enabled && CanAddRule)).ToArray();
         if (RuleCards.ItemsSource is not RuleCell[] previous || !previous.SequenceEqual(cells)) RuleCards.ItemsSource = cells;
         SaveRulesButton.IsEnabled = enabled && dirty && _drafts.All(rule => !string.IsNullOrWhiteSpace(rule.Name));
         ResetRulesButton.IsEnabled = enabled && dirty;
         RuleEditor.IsEnabled = enabled;
     }
 
-    private AcademicReadingRule[] CurrentRules() => _drafts.Select(rule => rule.ToRule()).ToArray();
+    // 不再总结 goes just before the fallback, which must stay last; an empty list is not saved at all.
+    private AcademicReadingRule[] CurrentRules()
+    {
+        var rules = _drafts.Select(rule => rule.ToRule()).ToList();
+        if (_exclusions is { Members.Count: > 0 } exclusions) rules.Insert(Math.Max(0, rules.Count - 1), exclusions.ToRule());
+        return rules.ToArray();
+    }
+
+    // One slot of the rule limit is kept for 不再总结, so a chat can always be dragged to the trash.
+    private bool CanAddRule => _drafts.Count < RuleLimit - 1;
 
     private RuleDraft NewDraft(AcademicReadingRule rule) => new(rule, _sources, DraftsChanged, () => EditingModeChanged?.Invoke());
 
-    private static bool SameRules(IReadOnlyList<AcademicReadingRule> first, IReadOnlyList<AcademicReadingRule> second) =>
-        first.Count == second.Count && first.Zip(second, AcademicReadingRule.Same).All(equal => equal);
+    // The cards compare in order. 不再总结 compares wherever it was stored, and an empty one is the same as none.
+    private static bool SameRules(IReadOnlyList<AcademicReadingRule> first, IReadOnlyList<AcademicReadingRule> second)
+    {
+        var left = Comparable(first);
+        var right = Comparable(second);
+        return left.Length == right.Length && left.Zip(right, AcademicReadingRule.Same).All(equal => equal);
+
+        static AcademicReadingRule[] Comparable(IReadOnlyList<AcademicReadingRule> rules) => rules
+            .Where(rule => !rule.IsExclusionList || rule.GroupIds.Length + rule.CategoryIds.Length > 0)
+            .OrderBy(rule => rule.IsExclusionList).ToArray();
+    }
 
     private void RefreshSourceList()
     {
@@ -203,7 +253,7 @@ public partial class AcademicReadingRulesView : UserControl
 
     private void AddRule_OnClick(object sender, RoutedEventArgs args)
     {
-        if (_context is null || _saving || _drafts.Count >= RuleLimit) return;
+        if (_context is null || _saving || !CanAddRule) return;
         var draft = NewDraft(new(Guid.NewGuid().ToString("N"), "新规则组", AcademicReadingMode.Community, "", [], []));
         draft.IsExpanded = true;
         var fallback = _drafts.FirstOrDefault(rule => !rule.CanDelete);
@@ -310,8 +360,109 @@ public partial class AcademicReadingRulesView : UserControl
         _dragCandidate = null;
         _dragging = candidate.Member;
         args.Handled = true;
+        // Only a chat dragged out of a rule card can go to the trash; category rows and the grouping cards cannot.
+        var trash = candidate.Element is ListBox { DataContext: RuleDraft } && CanExclude(candidate.Member);
+        if (trash) ShowTrash();
         try { DragDrop.DoDragDrop(candidate.Element, new DataObject(DragFormat, true), DragDropEffects.Move); }
-        finally { _dragging = null; }
+        finally
+        {
+            _dragging = null;
+            // DoDragDrop returns on drop, cancel (Esc) and release outside the window alike.
+            if (trash) HideTrash();
+        }
+    }
+
+    private void Trash_OnDragOver(object sender, DragEventArgs args)
+    {
+        var allowed = TrashMember(args.Data) is not null;
+        args.Effects = allowed ? DragDropEffects.Move : DragDropEffects.None;
+        SetTrashHot(allowed);
+        args.Handled = true;
+    }
+
+    private void Trash_OnDragLeave(object sender, DragEventArgs args) => SetTrashHot(false);
+
+    private void Trash_OnDrop(object sender, DragEventArgs args)
+    {
+        SetTrashHot(false);
+        args.Effects = TrashMember(args.Data) is { } member && Exclude(member) ? DragDropEffects.Move : DragDropEffects.None;
+        args.Handled = true;
+    }
+
+    private ReadingSource? TrashMember(IDataObject data) =>
+        _dragging is { } member && data.GetDataPresent(DragFormat, autoConvert: false) && CanExclude(member) ? member : null;
+
+    private void ShowTrash()
+    {
+        _trashGeneration++;
+        SetTrashHot(false, force: true);
+        MountTrash();
+        TrashOverlay.Visibility = Visibility.Visible;
+        Animate(TrashOverlay, OpacityProperty, 1, 150);
+    }
+
+    private void HideTrash()
+    {
+        var generation = ++_trashGeneration;
+        SetTrashHot(false);
+        Animate(TrashOverlay, OpacityProperty, 0, 150, () =>
+        {
+            if (generation != _trashGeneration) return; // A new drag started while this one faded out.
+            TrashOverlay.Visibility = Visibility.Collapsed;
+            UnmountTrash();
+        });
+    }
+
+    private void SetTrashHot(bool hot, bool force = false)
+    {
+        if (_trashHot == hot && !force) return;
+        _trashHot = hot;
+        TrashLabel.Text = hot ? "松开即不再总结" : "拖到这里，不再总结";
+        Animate(TrashScale, ScaleTransform.ScaleXProperty, hot ? 1.15 : 1, 120);
+        Animate(TrashScale, ScaleTransform.ScaleYProperty, hot ? 1.15 : 1, 120);
+        Animate(TrashGlow, OpacityProperty, hot ? 1 : .7, 120);
+        Animate(TrashBloom, OpacityProperty, hot ? .6 : .3, 120);
+    }
+
+    // Without client-area animation every change is immediate.
+    private static void Animate<T>(T target, DependencyProperty property, double to, int milliseconds, Action? completed = null)
+        where T : DependencyObject, IAnimatable
+    {
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            target.BeginAnimation(property, null);
+            target.SetValue(property, to);
+            completed?.Invoke();
+            return;
+        }
+        var animation = new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(milliseconds)))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        if (completed is not null) animation.Completed += (_, _) => completed();
+        target.BeginAnimation(property, animation);
+    }
+
+    // The trash sits on the bottom edge of the visible page: the overlay moves into the adorner layer above the
+    // page's scroll viewer for the drag, so later sections cannot cover it. Without one it stays at this view's bottom.
+    private void MountTrash()
+    {
+        if (_trashAdorner is not null) return;
+        DependencyObject? parent = VisualTreeHelper.GetParent(this);
+        while (parent is not null and not ScrollViewer) parent = VisualTreeHelper.GetParent(parent);
+        if (parent is not ScrollViewer scroll || System.Windows.Documents.AdornerLayer.GetAdornerLayer(scroll) is not { } layer) return;
+        TrashHost.Child = null;
+        _trashAdorner = new TrashAdorner(scroll, TrashOverlay);
+        layer.Add(_trashAdorner);
+    }
+
+    private void UnmountTrash()
+    {
+        if (_trashAdorner is not { } adorner) return;
+        _trashAdorner = null;
+        System.Windows.Documents.AdornerLayer.GetAdornerLayer(adorner.AdornedElement)?.Remove(adorner);
+        adorner.Release();
+        TrashHost.Child = TrashOverlay;
     }
 
     private void Rule_OnDragOver(object sender, DragEventArgs args)
@@ -389,22 +540,83 @@ public partial class AcademicReadingRulesView : UserControl
         return rule.Id != (assigned?.Id ?? _drafts.Last().Id);
     }
 
+    // Also takes the chat off 不再总结: dropping an excluded chat on a card makes it read under that rule again.
     private void AssignMember(RuleDraft rule, ReadingSource source)
     {
         if (!CanAdd(rule, source)) return;
         foreach (var draft in _drafts) draft.Remove(source);
+        _exclusions?.Remove(source);
         rule.Members.Add(source);
         rule.IsExpanded = true;
         DraftsChanged();
     }
 
+    // Single chats only. Adding 不再总结 as a new rule must still fit the store's rule limit.
+    private bool CanExclude(ReadingSource member) => !_saving && _context is not null && !member.IsCategory &&
+        _sources.Contains(member) && _exclusions?.Contains(member) != true && (_exclusions is { Members.Count: > 0 } exclusions
+            ? exclusions.CountOf(isCategory: false) < MemberLimit : CurrentRules().Length < RuleLimit);
+
+    private bool Exclude(ReadingSource member)
+    {
+        if (!CanExclude(member)) return false;
+        _exclusions ??= NewDraft(AcademicReadingRule.ExclusionList([]));
+        foreach (var draft in _drafts) draft.Remove(member);
+        _exclusions.Members.Add(member);
+        DraftsChanged();
+        RuleStatus.Text = $"「{member.Label}」将不再总结；保存后生效，可从下方会话卡片拖回。";
+        return true;
+    }
+
+    private void RuleEntries_OnContextMenuOpening(object sender, ContextMenuEventArgs args)
+    {
+        if (sender is not ListBox { DataContext: RuleDraft rule, ContextMenu: { } menu } list) return;
+        // Right-click names the row under the pointer; Menu / Shift+F10 opens on the focused row.
+        var entry = args.OriginalSource is DependencyObject element &&
+            ItemsControl.ContainerFromElement(list, element) is ListBoxItem { DataContext: ReadingEntry hit } ? hit : rule.SelectedEntry;
+        var items = entry is { CanMoveSource: true, IsCategory: false } ? EntryMenu(rule, entry.Source) : [];
+        menu.Items.Clear();
+        if (items.Length == 0)
+        {
+            args.Handled = true;
+            return;
+        }
+        rule.SelectedEntry = entry;
+        foreach (var item in items)
+        {
+            if (item.Tag is ExcludeMenuTag && menu.Items.Count > 0) menu.Items.Add(new Separator());
+            menu.Items.Add(item);
+        }
+    }
+
+    // "移到“规则”" for every other card that can take the chat, then 不再总结.
+    private MenuItem[] EntryMenu(RuleDraft current, ReadingSource source)
+    {
+        if (_saving || _context is null || source.IsCategory || !_sources.Contains(source)) return [];
+        var items = _drafts.Where(target => target != current && CanAdd(target, source))
+            .Select(target => MenuEntry($"移到“{target.DisplayName}”", () => AssignMember(target, source))).ToList();
+        if (CanExclude(source))
+        {
+            var exclude = MenuEntry("不再总结", () => Exclude(source));
+            exclude.Tag = ExcludeMenuTag;
+            items.Add(exclude);
+        }
+        return items.ToArray();
+    }
+
+    private const string ExcludeMenuTag = "exclude";
+
+    private static MenuItem MenuEntry(string label, Action action)
+    {
+        // A TextBlock header keeps an underscore in a rule name from turning into an access key.
+        var item = new MenuItem { Header = new TextBlock { Text = label }, Command = new RelayCommand(action) };
+        AutomationProperties.SetName(item, label);
+        return item;
+    }
+
     private void MoveSource_OnClick(object sender, RoutedEventArgs args)
     {
-        if (sender is FrameworkElement { DataContext: RuleDraft { CanMove: true } current } &&
-            current.SelectedDestination is { } destination && current.SelectedEntry is { } entry)
-            AssignMember(destination, entry.Source);
-        else if (sender is FrameworkElement { DataContext: SourceCategory { CanMove: true } category } &&
-                 category.SelectedDestination is { } rule)
+        if (sender is FrameworkElement { DataContext: SourceCategory { CanMove: true } category } &&
+            category.SelectedDestination is { } rule)
             AssignMember(rule, category.SelectedSource);
     }
 
@@ -416,6 +628,38 @@ public partial class AcademicReadingRulesView : UserControl
     }
 
     private sealed record ReadingModeChoice(AcademicReadingMode Mode, string Label, string Description);
+
+    /// <summary>One value of a reading option picker.</summary>
+    internal sealed record OptionChoice(int Value, string Label)
+    {
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<int[], OptionChoice[]> Shared = new();
+
+        // The presets plus any saved value they lack, so a stored choice always shows. Drafts whose values are all
+        // presets share one list, so switching the edited rule never swaps the pickers' items.
+        internal static OptionChoice[] With(int[] presets, int current, int? other, Func<int, string> label)
+        {
+            var values = new List<int>(presets) { current };
+            if (other is { } second) values.Add(second);
+            if (values.All(value => Array.IndexOf(presets, value) >= 0))
+                return Shared.GetValue(presets, key => key.Select(item => new OptionChoice(item, label(item))).ToArray());
+            return values.Distinct().Order().Select(item => new OptionChoice(item, label(item))).ToArray();
+        }
+
+        internal static string Duration(int minutes) => minutes switch
+        {
+            0 => "0 分钟",
+            _ when minutes % 1440 == 0 => $"{minutes / 1440} 天",
+            _ when minutes % 60 == 0 => $"{minutes / 60} 小时",
+            _ => $"{minutes} 分钟"
+        };
+
+        internal static string Count(int messages) =>
+            messages == AcademicReadingOptions.Unlimited ? "不限" : $"{messages} 条";
+        internal static string OverlapCount(int messages) =>
+            messages == 0 ? "不重复纳入" : messages == AcademicReadingOptions.Unlimited ? "不限" : $"{messages} 条";
+        internal static string Rounds(int rounds) =>
+            rounds == 0 ? "不补查" : rounds == AcademicReadingOptions.Unlimited ? "不限" : $"{rounds} 轮";
+    }
     private sealed record RuleCell(RuleDraft? Rule, bool CanAdd = false)
     {
         public bool IsNew => Rule is null;
@@ -486,8 +730,6 @@ public partial class AcademicReadingRulesView : UserControl
         private bool _canAuthorize;
         private ReadingEntry[] _entries = [];
         private ReadingEntry? _selectedEntry;
-        private RuleDraft[] _destinations = [];
-        private RuleDraft? _selectedDestination;
 
         internal RuleDraft(AcademicReadingRule rule, ReadingSource[] sources, Action changed, Action modeChanged)
         {
@@ -498,8 +740,125 @@ public partial class AcademicReadingRulesView : UserControl
             _mode = rule.Mode;
             _instructions = rule.Instructions;
             _reviewAnswers = rule.ReviewsAnswers;
+            // Unset options follow the mode until one is edited here.
+            _customReading = rule.Reading is not null;
+            _reading = rule.Options;
+            WindowChoices = OptionChoice.With(WindowPresets, _reading.MinutesBefore, _reading.MinutesAfter, OptionChoice.Duration);
+            MessageChoices = OptionChoice.With(MessagePresets, _reading.MaxMessages, null, OptionChoice.Count);
+            LookupBeforeChoices = OptionChoice.With(LookupBeforePresets, _reading.MaxMinutesBefore, null, OptionChoice.Duration);
+            LookupAfterChoices = OptionChoice.With(LookupAfterPresets, _reading.MaxMinutesAfter, null, OptionChoice.Duration);
+            TotalMessageChoices = OptionChoice.With(TotalMessagePresets, _reading.MaxTotalMessages, null, OptionChoice.Count);
+            RoundChoices = OptionChoice.With(RoundPresets, _reading.LookupRounds, null, OptionChoice.Rounds);
+            CommunityOverlapChoices = OptionChoice.With(CommunityOverlapPresets, _reading.CommunityOverlapMessages, null, OptionChoice.OverlapCount);
             foreach (var id in rule.CategoryIds) Members.Add(Describe(sources, id, isCategory: true));
             foreach (var id in rule.GroupIds) Members.Add(Describe(sources, id, isCategory: false));
+        }
+
+        private static readonly int[] WindowPresets = [0, 5, 10, 15, 30, 60, 120, 360, 720, 1440];
+        private static readonly int[] MessagePresets = [2, 4, 6, 8, 12, 16, 24, AcademicReadingOptions.Unlimited];
+        private static readonly int[] LookupBeforePresets = [15, 60, 360, 720, 1440, 3 * 1440, 7 * 1440, 14 * 1440, 30 * 1440];
+        private static readonly int[] LookupAfterPresets = [0, 15, 60, 360, 720, 1440, 2 * 1440, 3 * 1440, 7 * 1440];
+        private static readonly int[] TotalMessagePresets = [4, 8, 12, 16, 20, 24, AcademicReadingOptions.Unlimited];
+        private static readonly int[] RoundPresets = [0, 1, 2, 3, AcademicReadingOptions.Unlimited];
+        private static readonly int[] CommunityOverlapPresets = [0, 10, 20, 30, 50, 100, AcademicReadingOptions.Unlimited];
+        private AcademicReadingOptions _reading;
+        private bool _customReading;
+
+        public IReadOnlyList<OptionChoice> WindowChoices { get; }
+        public IReadOnlyList<OptionChoice> MessageChoices { get; }
+        public IReadOnlyList<OptionChoice> LookupBeforeChoices { get; }
+        public IReadOnlyList<OptionChoice> LookupAfterChoices { get; }
+        public IReadOnlyList<OptionChoice> TotalMessageChoices { get; }
+        public IReadOnlyList<OptionChoice> RoundChoices { get; }
+        public IReadOnlyList<OptionChoice> CommunityOverlapChoices { get; }
+
+        public bool ReadWebLinks { get => _reading.ReadWebLinks; set => SetReading(_reading with { ReadWebLinks = value }); }
+        public bool ReadImages { get => _reading.ReadImages; set => SetReading(_reading with { ReadImages = value }); }
+        public bool ReadFiles { get => _reading.ReadFiles; set => SetReading(_reading with { ReadFiles = value }); }
+
+        // Each lookup limit stays at least the default window: raising the window raises its limit, and the reverse.
+        public int MinutesBefore
+        {
+            get => _reading.MinutesBefore;
+            set => SetReading(_reading with
+            {
+                MinutesBefore = value,
+                MaxMinutesBefore = Math.Max(_reading.MaxMinutesBefore, AtLeast(LookupBeforeChoices, value))
+            });
+        }
+        public int MinutesAfter
+        {
+            get => _reading.MinutesAfter;
+            set => SetReading(_reading with
+            {
+                MinutesAfter = value,
+                MaxMinutesAfter = Math.Max(_reading.MaxMinutesAfter, AtLeast(LookupAfterChoices, value))
+            });
+        }
+        public int MaxMessages
+        {
+            get => _reading.MaxMessages;
+            set => SetReading(_reading with
+            {
+                MaxMessages = value,
+                MaxTotalMessages = Math.Max(_reading.MaxTotalMessages, AtLeast(TotalMessageChoices, value))
+            });
+        }
+        public int MaxMinutesBefore
+        {
+            get => _reading.MaxMinutesBefore;
+            set => SetReading(_reading with
+            {
+                MaxMinutesBefore = value,
+                MinutesBefore = Math.Min(_reading.MinutesBefore, AtMost(WindowChoices, value))
+            });
+        }
+        public int MaxMinutesAfter
+        {
+            get => _reading.MaxMinutesAfter;
+            set => SetReading(_reading with
+            {
+                MaxMinutesAfter = value,
+                MinutesAfter = Math.Min(_reading.MinutesAfter, AtMost(WindowChoices, value))
+            });
+        }
+        public int MaxTotalMessages
+        {
+            get => _reading.MaxTotalMessages;
+            set => SetReading(_reading with
+            {
+                MaxTotalMessages = value,
+                MaxMessages = Math.Min(_reading.MaxMessages, AtMost(MessageChoices, value))
+            });
+        }
+        public int LookupRounds { get => _reading.LookupRounds; set => SetReading(_reading with { LookupRounds = value }); }
+        public int CommunityOverlapMessages
+        {
+            get => _reading.CommunityOverlapMessages;
+            set => SetReading(_reading with { CommunityOverlapMessages = value });
+        }
+
+        private static int AtLeast(IReadOnlyList<OptionChoice> choices, int value) =>
+            choices.Select(choice => choice.Value).Where(choice => choice >= value).DefaultIfEmpty(value).Min();
+
+        private static int AtMost(IReadOnlyList<OptionChoice> choices, int value) =>
+            choices.Select(choice => choice.Value).Where(choice => choice <= value).DefaultIfEmpty(value).Max();
+
+        private void SetReading(AcademicReadingOptions value)
+        {
+            if (value == _reading) return;
+            _reading = value;
+            _customReading = true;
+            RaiseReadingChanged();
+            _changed();
+        }
+
+        private void RaiseReadingChanged()
+        {
+            foreach (var name in new[] { nameof(ReadWebLinks), nameof(ReadImages), nameof(ReadFiles), nameof(MinutesBefore),
+                         nameof(MinutesAfter), nameof(MaxMessages), nameof(MaxMinutesBefore), nameof(MaxMinutesAfter),
+                         nameof(MaxTotalMessages), nameof(LookupRounds), nameof(CommunityOverlapMessages) })
+                OnPropertyChanged(name);
         }
 
         public string Id => _rule.Id;
@@ -522,6 +881,13 @@ public partial class AcademicReadingRulesView : UserControl
                 OnPropertyChanged(nameof(Subtitle));
                 OnPropertyChanged(nameof(ModeDescription));
                 OnPropertyChanged(nameof(ReadsMessages));
+                OnPropertyChanged(nameof(UsesOfficialContextWindow));
+                OnPropertyChanged(nameof(UsesCommunityOverlapWindow));
+                if (!_customReading)
+                {
+                    _reading = AcademicReadingOptions.For(value);
+                    RaiseReadingChanged();
+                }
                 _changed();
                 _modeChanged();
             }
@@ -541,39 +907,20 @@ public partial class AcademicReadingRulesView : UserControl
         public string Subtitle => $"{Modes.First(mode => mode.Mode == Mode).Label} · {_groupCount:N0} 个群";
         public string ModeDescription => Modes.First(mode => mode.Mode == Mode).Description;
         public bool ReadsMessages => Mode != AcademicReadingMode.Excluded;
+        public bool UsesOfficialContextWindow => Mode == AcademicReadingMode.Official;
+        public bool UsesCommunityOverlapWindow => Mode == AcademicReadingMode.Community;
         public bool CanDelete => !_rule.IsFallback;
         public string MembersLabel => CanDelete ? "明确指定的群聊与分类" : "还适用于没有匹配其他规则的群聊";
         public ObservableCollection<ReadingSource> Members { get; } = [];
         public IReadOnlyList<ReadingEntry> Entries => _entries;
         public bool HasEntries => _entries.Length > 0;
         public bool IsExpanded { get => _isExpanded; set => SetProperty(ref _isExpanded, value); }
-        public bool CanEdit
-        {
-            get => _canEdit;
-            set { if (SetProperty(ref _canEdit, value)) OnPropertyChanged(nameof(CanMove)); }
-        }
+        public bool CanEdit { get => _canEdit; set => SetProperty(ref _canEdit, value); }
         public string ScopeStatus => _scopeStatus;
         public IReadOnlyList<string> EligibleGroupIds { get; private set; } = [];
         public bool NeedsAuthorization => EligibleGroupIds.Count > 0;
         public bool CanAuthorize { get => _canAuthorize; set => SetProperty(ref _canAuthorize, value); }
-        public ReadingEntry? SelectedEntry
-        {
-            get => _selectedEntry;
-            set
-            {
-                if (!SetProperty(ref _selectedEntry, value)) return;
-                OnPropertyChanged(nameof(HasSelection));
-                OnPropertyChanged(nameof(CanMove));
-            }
-        }
-        public bool HasSelection => SelectedEntry is { CanMoveSource: true };
-        public bool CanMove => CanEdit && HasSelection && SelectedDestination is not null;
-        public RuleDraft[] Destinations { get => _destinations; set => SetProperty(ref _destinations, value); }
-        public RuleDraft? SelectedDestination
-        {
-            get => _selectedDestination;
-            set { if (SetProperty(ref _selectedDestination, value)) OnPropertyChanged(nameof(CanMove)); }
-        }
+        public ReadingEntry? SelectedEntry { get => _selectedEntry; set => SetProperty(ref _selectedEntry, value); }
 
         internal void SetEntries(List<ReadingEntry> entries, int groupCount, IReadOnlyList<string> eligibleGroupIds, string status)
         {
@@ -613,6 +960,7 @@ public partial class AcademicReadingRulesView : UserControl
         internal AcademicReadingRule ToRule() => _rule with
         {
             Name = Name.Trim(), Mode = Mode, Instructions = Instructions.Trim(), ReviewAnswers = ReviewAnswers,
+            Reading = _customReading && Mode != AcademicReadingMode.Excluded ? _reading : null,
             CategoryIds = Members.Where(item => item.IsCategory).Select(item => item.Id).ToArray(),
             GroupIds = Members.Where(item => !item.IsCategory).Select(item => item.Id).ToArray()
         };
@@ -622,6 +970,44 @@ public partial class AcademicReadingRulesView : UserControl
         private static ReadingSource Describe(ReadingSource[] sources, string id, bool isCategory) =>
             sources.FirstOrDefault(member => member.IsCategory == isCategory && member.Id == id) ??
             new(id, isCategory ? "已移除的分类" : "当前不可用的群聊", id, null, isCategory);
+    }
+
+    /// <summary>Hosts the trash overlay on the bottom edge of the page's scroll viewer, above every later section.</summary>
+    private sealed class TrashAdorner : System.Windows.Documents.Adorner
+    {
+        private readonly FrameworkElement _overlay;
+
+        internal TrashAdorner(ScrollViewer page, FrameworkElement overlay) : base(page)
+        {
+            _overlay = overlay;
+            AddVisualChild(overlay);
+        }
+
+        internal void Release() => RemoveVisualChild(_overlay);
+
+        protected override int VisualChildrenCount => 1;
+
+        protected override Visual GetVisualChild(int index) =>
+            index == 0 ? _overlay : throw new ArgumentOutOfRangeException(nameof(index));
+
+        protected override Size MeasureOverride(Size constraint)
+        {
+            var size = AdornedElement.RenderSize;
+            _overlay.Measure(new Size(OverlayWidth(size), double.PositiveInfinity));
+            return size;
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            var size = AdornedElement.RenderSize;
+            var height = Math.Min(size.Height, _overlay.DesiredSize.Height);
+            _overlay.Arrange(new Rect(0, size.Height - height, OverlayWidth(size), height));
+            return finalSize;
+        }
+
+        // Leave the vertical scroll bar uncovered.
+        private double OverlayWidth(Size size) =>
+            AdornedElement is ScrollViewer { ViewportWidth: > 0 } page ? Math.Min(size.Width, page.ViewportWidth) : size.Width;
     }
 }
 
@@ -671,5 +1057,25 @@ public sealed class RuleCardPanel : Panel
             }
         }
         return finalSize;
+    }
+}
+
+/// <summary>Hosts an overlay at the bottom edge of its parent without contributing to desired size.</summary>
+public sealed class OverlayDecorator : Decorator
+{
+    protected override Size MeasureOverride(Size constraint)
+    {
+        Child?.Measure(new Size(constraint.Width, double.PositiveInfinity));
+        return default;
+    }
+
+    protected override Size ArrangeOverride(Size arrangeSize)
+    {
+        if (Child is { } child)
+        {
+            var height = Math.Min(arrangeSize.Height, child.DesiredSize.Height);
+            child.Arrange(new Rect(0, arrangeSize.Height - height, arrangeSize.Width, height));
+        }
+        return arrangeSize;
     }
 }

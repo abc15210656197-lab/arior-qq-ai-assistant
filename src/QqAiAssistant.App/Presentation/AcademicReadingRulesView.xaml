@@ -91,13 +91,13 @@
                      ScrollViewer.VerticalScrollBarVisibility="Visible" VirtualizingPanel.ScrollUnit="Pixel"
                      PreviewMouseLeftButtonDown="Source_OnMouseDown" PreviewMouseMove="Source_OnMouseMove"
                      SelectionChanged="Source_OnSelectionChanged" Visibility="{Binding HasEntries, Converter={StaticResource BooleanVisibility}}"
-                     AutomationProperties.Name="{Binding DisplayName, StringFormat={}{0}的群聊}"/>
-            <WrapPanel Margin="0,5,0,0" Visibility="{Binding HasSelection, Converter={StaticResource BooleanVisibility}}">
-              <ComboBox x:Name="DestinationPicker" ItemsSource="{Binding Destinations}" SelectedItem="{Binding SelectedDestination, Mode=TwoWay}"
-                        DisplayMemberPath="DisplayName" MinWidth="120" MaxWidth="190" AutomationProperties.Name="目标规则组"/>
-              <Button x:Name="MoveEntryButton" Content="移动" Click="MoveSource_OnClick" Style="{StaticResource RuleSmallAction}"
-                      IsEnabled="{Binding CanMove}" Margin="6,0,0,0" AutomationProperties.Name="把所选群聊或分类移到目标规则组"/>
-            </WrapPanel>
+                     ContextMenuOpening="RuleEntries_OnContextMenuOpening"
+                     AutomationProperties.Name="{Binding DisplayName, StringFormat={}{0}的群聊}">
+              <!-- The keyboard and no-drag path: right-click or Menu / Shift+F10 on a chat. Items are built when it opens. -->
+              <ListBox.ContextMenu>
+                <ContextMenu AutomationProperties.Name="群聊操作"/>
+              </ListBox.ContextMenu>
+            </ListBox>
             <StackPanel Margin="0,6,0,0" Visibility="{Binding NeedsAuthorization, Converter={StaticResource BooleanVisibility}}">
               <Button x:Name="AuthorizeRuleButton" Content="授权此规则组" Click="AuthorizeRule_OnClick"
                       ToolTip="授权后，当前模型服务可读取本组标记为「待授权」的群聊原文、发送时间、同群上下文和记忆，用于整理通知。"
@@ -120,6 +120,7 @@
       </Button>
     </DataTemplate>
   </UserControl.Resources>
+  <Grid>
   <StackPanel>
     <StackPanel x:Name="RuleBoard">
       <Grid x:Name="RuleCardsRegion">
@@ -249,8 +250,96 @@
                      VerticalScrollBarVisibility="Auto" IsEnabled="{Binding ReadsMessages}"/>
           </DockPanel>
         </Grid>
-        <ContentControl x:Name="AutomationSettingsHost" HorizontalContentAlignment="Stretch" Focusable="False"
-                        Margin="0,16,0,0" Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}"/>
+        <!-- 通知整理 card with 读取内容与上下文设置 as its submenu. Hidden for a rule that is skipped. -->
+        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="14,12" Margin="0,16,0,0"
+                Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
+          <StackPanel>
+            <ContentControl x:Name="AutomationSettingsHost" HorizontalContentAlignment="Stretch" Focusable="False"/>
+            <Expander x:Name="RuleReadingOptionsSubmenu" Header="读取内容与上下文窗口" IsExpanded="True" Margin="0,12,0,0">
+              <Grid x:Name="RuleReadingOptions" Margin="0,10,0,0" Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" MinWidth="200"/><ColumnDefinition Width="20"/><ColumnDefinition Width="1.4*"/>
+                </Grid.ColumnDefinitions>
+                <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10,12,12" SnapsToDevicePixels="True">
+                  <StackPanel>
+                    <TextBlock Text="整理时读取" FontWeight="SemiBold"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="将通知关联的网页、原图和群文件完整提交给所选模型参与整理。" TextWrapping="Wrap" Margin="0,3,0,4"/>
+                    <CheckBox x:Name="RuleReadWebLinks" Content="网页链接" IsChecked="{Binding ReadWebLinks, Mode=TwoWay}" Margin="0,6,0,0"
+                              ToolTip="读取通知里公开网页的正文和网页图片并提交给模型"/>
+                    <CheckBox x:Name="RuleReadImages" Content="图片" IsChecked="{Binding ReadImages, Mode=TwoWay}" Margin="0,8,0,0"
+                              ToolTip="将通知及其关联消息中的 QQ 原图完整提交给模型查看（每条通知最多 4 张）"/>
+                    <CheckBox x:Name="RuleReadFiles" Content="群文件" IsChecked="{Binding ReadFiles, Mode=TwoWay}" Margin="0,8,0,0"
+                              ToolTip="完整解析并提交 PDF、Word、PPT、Excel 和文本群文件的内容（单个文件不超过 20 MB，每条通知最多 2 个）"/>
+                  </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10,12,12" SnapsToDevicePixels="True">
+                  <StackPanel>
+                    <StackPanel x:Name="RuleOfficialContextWindow"
+                                Visibility="{Binding UsesOfficialContextWindow, Converter={StaticResource BooleanVisibility}}">
+                      <TextBlock Text="上下文窗口" FontWeight="SemiBold"/>
+                      <TextBlock Style="{StaticResource Caption}" Text="默认窗口" Margin="0,6,0,4"/>
+                      <WrapPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                          <Label Content="之前" Target="{Binding ElementName=RuleMinutesBefore}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleMinutesBefore" ItemsSource="{Binding WindowChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding MinutesBefore, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="默认窗口之前"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                          <Label Content="之后" Target="{Binding ElementName=RuleMinutesAfter}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleMinutesAfter" ItemsSource="{Binding WindowChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding MinutesAfter, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="默认窗口之后"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="80">
+                          <Label Content="最多" Target="{Binding ElementName=RuleMaxMessages}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleMaxMessages" ItemsSource="{Binding MessageChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding MaxMessages, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="默认窗口最多消息数"/>
+                        </StackPanel>
+                      </WrapPanel>
+                      <TextBlock Style="{StaticResource Caption}" Text="补查上限" Margin="0,6,0,4"/>
+                      <WrapPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                          <Label Content="往前最多" Target="{Binding ElementName=RuleMaxMinutesBefore}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleMaxMinutesBefore" ItemsSource="{Binding LookupBeforeChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding MaxMinutesBefore, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查往前最多"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                          <Label Content="往后最多" Target="{Binding ElementName=RuleMaxMinutesAfter}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleMaxMinutesAfter" ItemsSource="{Binding LookupAfterChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding MaxMinutesAfter, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查往后最多"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="80">
+                          <Label Content="最多纳入" Target="{Binding ElementName=RuleMaxTotalMessages}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleMaxTotalMessages" ItemsSource="{Binding TotalMessageChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding MaxTotalMessages, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查最多纳入消息数"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,10,6" MinWidth="80">
+                          <Label Content="补查轮数" Target="{Binding ElementName=RuleLookupRounds}" Style="{StaticResource RuleFieldLabel}"/>
+                          <ComboBox x:Name="RuleLookupRounds" ItemsSource="{Binding RoundChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                    SelectedValue="{Binding LookupRounds, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查轮数"/>
+                        </StackPanel>
+                      </WrapPanel>
+                      <TextBlock x:Name="LookupLimitCaption" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <StackPanel x:Name="RuleCommunityContextWindow"
+                                Visibility="{Binding UsesCommunityOverlapWindow, Converter={StaticResource BooleanVisibility}}">
+                      <TextBlock Text="跨周期衔接上下文" FontWeight="SemiBold"/>
+                      <TextBlock Style="{StaticResource Caption}" Text="定时整理直接按时间顺序整段通读；为避免切分边界前后的消息落下，可选择每次重复纳入上一轮末尾的已读消息量。" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                      <StackPanel HorizontalAlignment="Left" MinWidth="120" Margin="0,0,0,6">
+                        <Label Content="每次重复纳入的消息量" Target="{Binding ElementName=RuleCommunityOverlapMessages}" Style="{StaticResource RuleFieldLabel}"/>
+                        <ComboBox x:Name="RuleCommunityOverlapMessages" ItemsSource="{Binding CommunityOverlapChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                                  SelectedValue="{Binding CommunityOverlapMessages, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="每次重复纳入的消息量"/>
+                      </StackPanel>
+                      <TextBlock Style="{StaticResource Caption}" Text="系统会在提示词中注明这些重复纳入的消息此前已整理过，仅供理解前后语境与指代，避免重复提炼事项。" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </Grid>
+            </Expander>
+          </StackPanel>
+        </Border>
       </StackPanel>
     </Border>
     <WrapPanel Margin="0,10,0,0">
@@ -267,4 +356,42 @@
       </TextBlock.Style>
     </TextBlock>
   </StackPanel>
+  <!-- Shown only while a chat is dragged out of a rule card. The overlay moves to the page's adorner layer for the
+       drag so it sits on the bottom edge of the visible page; it never takes part in this view's layout. -->
+  <p:OverlayDecorator x:Name="TrashHost">
+    <Grid x:Name="TrashOverlay" Visibility="Collapsed" Opacity="0" Height="132" ClipToBounds="True" SnapsToDevicePixels="True">
+      <Border x:Name="TrashGlow" IsHitTestVisible="False" Opacity="0.7">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#00D32F2F" Offset="0"/>
+            <GradientStop Color="#33D32F2F" Offset="0.62"/>
+            <GradientStop Color="#66D32F2F" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+      </Border>
+      <Ellipse x:Name="TrashBloom" IsHitTestVisible="False" Fill="#D32F2F" Opacity="0.3" Height="110"
+               VerticalAlignment="Bottom" Margin="48,0,48,-64">
+        <Ellipse.Effect>
+          <BlurEffect Radius="44"/>
+        </Ellipse.Effect>
+      </Ellipse>
+      <Border x:Name="TrashDropZone" Background="Transparent" AllowDrop="True" Height="100" VerticalAlignment="Bottom"
+              DragEnter="Trash_OnDragOver" DragOver="Trash_OnDragOver" DragLeave="Trash_OnDragLeave" Drop="Trash_OnDrop"
+              AutomationProperties.Name="拖到这里，不再总结">
+        <Border x:Name="TrashPill" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+                CornerRadius="22" Padding="16,9" Background="#F7FFFFFF" BorderBrush="#66D32F2F" BorderThickness="1">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock x:Name="TrashIcon" FontFamily="Segoe Fluent Icons" Text="&#xE74D;" FontSize="18" Foreground="#C62828"
+                       VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+              <TextBlock.RenderTransform>
+                <ScaleTransform x:Name="TrashScale" ScaleX="1" ScaleY="1"/>
+              </TextBlock.RenderTransform>
+            </TextBlock>
+            <TextBlock x:Name="TrashLabel" Text="拖到这里，不再总结" Foreground="#B71C1C" Margin="8,0,0,0" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Border>
+      </Border>
+    </Grid>
+  </p:OverlayDecorator>
+  </Grid>
 </UserControl>

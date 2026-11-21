@@ -95,6 +95,8 @@ public sealed partial class GroupMemoryManagementRenderTests
             AssertActionsInPendingFolder();
             AssertMemoryEditPreviewBlursOnlyDuringGeneration();
             AssertReadingRulesEditorSavesCategoryAndGroup();
+            AcademicReadingRulesDragTests.AssertTrashAndContextMenuReplaceTheMovePicker();
+            AcademicReadingRulesOptionsTests.AssertReadingOptionsAreDraftsAndHiddenWhenSkipped();
             AssertLearningReviewDialogFitsAndTracksPendingRules();
             AssertClarificationFiltersStayAnchoredAcrossDifferentListHeights();
             AssertParticipationInChecklist(AcademicItemDisposition.Pending);
@@ -103,6 +105,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             view = new GroupMemoryManagementView();
             var source = new SyntheticSource();
             view.Configure(source);
+            Drain(view.RefreshTask);
             view.SelectGroup("synthetic-0");
             var frame = new ContentControl
             {
@@ -213,7 +216,11 @@ public sealed partial class GroupMemoryManagementRenderTests
             details.ScrollToBottom();
             Layout(frame);
             var option = Assert.Single(Descendants(details).OfType<Button>(), button => Equals(button.Content, "未报名"));
-            option.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, option));
+            AsInApplication(() =>
+            {
+                option.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, option));
+                Drain(view.RefreshTask);
+            });
             Assert.Equal("未报名", source.SavedAnswer);
             Assert.False(Assert.IsType<Button>(view.FindName("ContinueAllButton")).IsEnabled);
             Layout(frame);
@@ -254,10 +261,12 @@ public sealed partial class GroupMemoryManagementRenderTests
             CaptureWhenRequested(frame);
             source.ActiveGroupCount = 1;
             view.Configure(source);
+            Drain(view.RefreshTask);
             Layout(frame);
             Assert.Single(markers.Items);
             source.ActiveGroupCount = 0;
             view.Configure(source);
+            Drain(view.RefreshTask);
             Layout(frame);
             Assert.Empty(markers.Items);
             Assert.DoesNotContain("整理中", Assert.IsType<TextBlock>(view.FindName("RunHeadline")).Text);
@@ -266,6 +275,9 @@ public sealed partial class GroupMemoryManagementRenderTests
             AssertNewAcademicItemEditorUsesCenteredCardAndClearsBlurOnDismissal();
             AssertAcademicWheelEditorRoundTrip();
             AssertProfileSelectedWhileHiddenSurvivesFirstShow();
+            // These need the view and drawer resources, which only this test's Application provides.
+            AcademicSnapshotOffUiThreadTests.AssertMemoryViewReadsOffTheUiThreadAndOnlyWhileShown();
+            AcademicSnapshotOffUiThreadTests.AssertDrawerRefreshReadsOffTheUiThread();
         }
         finally
         {
@@ -359,7 +371,7 @@ public sealed partial class GroupMemoryManagementRenderTests
         var back = Assert.IsType<Button>(view.FindName("BackToRulesButton"));
         back.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, back));
         Assert.Null(modeEvents.Last());
-        Move("其他群聊", "合成兴趣社团", 1);
+        Move("课程通知");
         // The old read-only shelf is hidden: the grouping cards in 群组规则 are the drag sources now.
         Assert.Equal(Visibility.Collapsed, Assert.IsType<Border>(view.FindName("ReadingSourceBoard")).Visibility);
         var clubs = AcademicReadingRulesView.ExternalCategoryToken("clubs");
@@ -393,7 +405,7 @@ public sealed partial class GroupMemoryManagementRenderTests
         Assert.DoesNotContain(Descendants(board).OfType<TextBlock>(), text => text.Text == "合成隐藏群");
         CaptureWhenRequested(view, "academic-reading-rules-synthetic.png");
         Assert.True(view.AddExternal(clubs, "其他群聊")); // The same category moved on to the fallback rule.
-        Move("课程通知", "合成兴趣社团", 1);
+        Move("其他群聊");
         save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, save));
         Assert.Equal("synthetic-group", Assert.Single(saved!.Single(item => item.IsFallback).GroupIds));
         Assert.Equal("clubs", Assert.Single(saved!.Single(item => item.IsFallback).CategoryIds));
@@ -401,21 +413,9 @@ public sealed partial class GroupMemoryManagementRenderTests
         Expander Rule(string title) => Assert.Single(Descendants(board).OfType<Expander>(),
             expander => expander.Name == "RuleDisclosure" && AutomationProperties.GetName(expander) == title);
 
-        void Move(string from, string title, int destinationIndex)
-        {
-            Layout(view, 600, 620);
-            var rule = Rule(from);
-            rule.IsExpanded = true;
-            Layout(view, 600, 620);
-            var list = Assert.Single(Descendants(rule).OfType<ListBox>(), control => control.Name == "RuleSourceList");
-            list.SelectedItem = Assert.Single(list.Items.Cast<object>(), item => (string?)item.GetType().GetProperty("Label")?.GetValue(item) == title);
-            Layout(view, 600, 620);
-            var destination = Assert.Single(Descendants(rule).OfType<ComboBox>(), control => control.Name == "DestinationPicker");
-            destination.SelectedIndex = destinationIndex;
-            var move = Assert.Single(Descendants(rule).OfType<Button>(), control => control.Name == "MoveEntryButton");
-            Assert.True(move.IsEnabled);
-            move.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, move));
-        }
+        // The chat row's context menu (right-click, Menu or Shift+F10) replaced the destination picker and 移动 button.
+        void Move(string destination) => Assert.IsType<RelayCommand>(Assert.Single(view.EntryMenuItems("synthetic-group"),
+            item => AutomationProperties.GetName(item) == $"移到“{destination}”").Command).Execute(null);
     }
 
     private static void AssertLearningReviewDialogFitsAndTracksPendingRules()
@@ -608,7 +608,11 @@ public sealed partial class GroupMemoryManagementRenderTests
 
             add.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             title.Text = "合成新增事项";
-            save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            AsInApplication(() =>
+            {
+                save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Drain(drawer.SnapshotRefreshTask);
+            });
             Assert.Equal("合成新增事项", source.LastSavedDraft?.Title);
             Assert.Equal(Visibility.Collapsed, modal.Visibility);
             Assert.Null(backdrop.Effect);
@@ -813,7 +817,11 @@ public sealed partial class GroupMemoryManagementRenderTests
                 details.IsExpanded = true;
                 Layout(drawer, 850, 620);
                 var recheck = Assert.Single(Descendants(details).OfType<Button>(), button => Equals(button.Content, "重新核对"));
-                recheck.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, recheck));
+                AsInApplication(() =>
+                {
+                    recheck.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, recheck));
+                    Drain(drawer.SnapshotRefreshTask);
+                });
                 Layout(drawer, 850, 620);
                 row = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(Assert.Single(rows.Items));
                 Assert.Equal((item.Id, AcademicItemDisposition.Held), (row.Item.Id, row.Folder));
@@ -844,7 +852,11 @@ public sealed partial class GroupMemoryManagementRenderTests
             Assert.Equal(expectedProofs.Select(proof => proof.Quote), links.Select(link => link.Quote));
             Assert.Equal(expectedProofs.Select(proof => proof.LinkedMaterial!.Url), links.Select(link => link.Uri?.AbsoluteUri));
             var button = Assert.Single(Descendants(rows).OfType<Button>(), item => Equals(item.Content, "我要报名"));
-            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+            AsInApplication(() =>
+            {
+                button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+                Drain(drawer.SnapshotRefreshTask);
+            });
             Layout(drawer, 850, 620);
             Assert.Equal((item.Id, true), provider.LastParticipation);
             row = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(Assert.Single(rows.Items));
@@ -1227,6 +1239,31 @@ public sealed partial class GroupMemoryManagementRenderTests
         using var output = new FileStream(Path.Combine(folder, name), FileMode.Create, FileAccess.Write);
         encoder.Save(output);
         Assert.True(output.Length > 1000);
+    }
+
+    // Runs a click as the application does, inside the dispatcher's synchronization context, so what the handler
+    // awaits after the off-thread snapshot read resumes on this thread and can be drained.
+    private static void AsInApplication(Action action)
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try { action(); }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    // Snapshot reads finish on the thread pool and are applied through this dispatcher.
+    private static void Drain(Task task)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(5) };
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        timer.Tick += (_, _) => { if (task.IsCompleted || DateTime.UtcNow >= deadline) frame.Continue = false; };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        Assert.True(task.IsCompleted, "The synthetic snapshot read did not settle.");
+        // Also run what awaited the read, such as the rest of a click handler.
+        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
     }
 
     private static void InSta(Action action)
