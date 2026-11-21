@@ -40,10 +40,10 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static void AppendRelatedContext(AcademicNotice notice, string noticeId,
-        Dictionary<string, AcademicNotice> context, List<AiEvidence> evidence, ref long remainingCharacters,
+        List<AiEvidence> evidence, ref long remainingCharacters,
         Dictionary<string, AiAcademicCommunityGroup>? groups = null)
     {
-        foreach (var original in (notice.RelatedContext ?? []).DistinctBy(item => item.Source.MessageId).Take(8))
+        foreach (var original in (notice.RelatedContext ?? []).DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal))
         {
             var name = AcademicExtractionWire.CleanName(original.Source.GroupName, 256);
             if (original.Source.GroupId == notice.Source.GroupId || original.Source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
@@ -60,13 +60,33 @@ public sealed partial class AcademicNoticeExtractor
                 group = new(AcademicExtractionWire.GroupId(groups.Count + 1), name);
                 groups.Add(item.Source.GroupId, group);
             }
-            evidence.Add(BuildEvidence(alias, item, "其他已授权群背景（仅供理解，不得借作当前日期时刻）") with
+            var role = "其他已授权群背景（仅供理解，不得借作当前日期时刻）" + (item.IsExcerpt ? " · 原文过长，已节选" : "");
+            evidence.Add(BuildEvidence(alias, item, role) with
             {
                 AcademicContextFor = noticeId, AcademicBackgroundOnly = true,
                 AcademicRelatedGroupName = name, AcademicCommunityGroup = group
             });
             remainingCharacters -= item.Text.Length;
         }
+    }
+
+    private static void ReportLookupCoverage(AcademicNotice notice, string alias, List<AiEvidence> evidence,
+        bool sharedTranscript = false)
+    {
+        if (notice.LookupStatus is null) return;
+        var requestedContext = (notice.Context ?? []).Concat(notice.RelatedContext ?? [])
+            .Where(row => row.Source.MessageId != notice.Source.MessageId && !string.IsNullOrWhiteSpace(row.Text))
+            .DistinctBy(row => row.Source.MessageId, StringComparer.Ordinal).ToArray();
+        if (requestedContext.Length == 0) return;
+        var included = evidence.Where(row => row.AcademicLinkedMaterial is null &&
+                (sharedTranscript || row.AcademicContextFor == alias))
+            .Select(row => row.AcademicMessageOrigin?.MessageId).ToHashSet(StringComparer.Ordinal);
+        var delivered = requestedContext.Count(row => included.Contains(row.Source.MessageId));
+        var excerpted = requestedContext.Count(row => row.IsExcerpt && included.Contains(row.Source.MessageId));
+        var coverage = $" 本次请求实际随附 {delivered}/{requestedContext.Length} 条已取得的上下文。";
+        if (excerpted > 0) coverage += $"其中 {excerpted} 条为节选。";
+        var at = evidence.FindIndex(row => row.MessageId == alias);
+        evidence[at] = evidence[at] with { AcademicLookupStatus = notice.LookupStatus + coverage };
     }
 
     private static ScheduleEvidence ReadExpandedSameGroupSchedule(AcademicNotice notice, AcademicNotice linked, string title,

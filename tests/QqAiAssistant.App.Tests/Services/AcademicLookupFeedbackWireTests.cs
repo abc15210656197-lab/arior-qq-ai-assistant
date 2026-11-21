@@ -36,6 +36,42 @@ public sealed class AcademicLookupFeedbackWireTests
         Assert.DoesNotContain(status, row.GetRawText());
     }
 
+    [Theory]
+    [InlineData("official")]
+    [InlineData("community")]
+    [InlineData("chronological")]
+    public async Task LookupFeedbackCountsActualWireRowsBeyondTheOldEightMessageLimit(string mode)
+    {
+        var chronological = mode == "chronological";
+        var community = mode != "official";
+        var notices = Enumerable.Range(1, 10).Select(index => new AcademicNotice(
+            new($"lookup-{index}", chronological ? "group" : "related", chronological ? "合成群" : "已授权相关群",
+                DateTimeOffset.UnixEpoch.AddMinutes(index), IsCommunity: community), $"补查原文 {index}")
+            { IsExcerpt = index == 1 }).ToArray();
+        var notice = new AcademicNotice(new("message", "group", "合成群", DateTimeOffset.UnixEpoch,
+            IsCommunity: community), "原始通知", Context: chronological ? notices : null,
+            RelatedContext: chronological ? null : notices) { LookupStatus = "查得十条记录。" };
+        var client = new CapturingClient();
+        var extractor = new AcademicNoticeExtractor(client);
+        // The chronological builder deliberately receives a transcript with one omitted row, as can happen at the input boundary.
+        await (mode switch
+        {
+            "official" => extractor.ExtractAsync([notice]),
+            "community" => extractor.ExtractCommunityAsync([notice]),
+            _ => extractor.ExtractCommunityChronologicalAsync([notice], notices[..^1], default, null, null,
+                LocalAiDefaults.PreferredModelId, LocalAiDefaults.ReasoningEffort, (_, _) => { })
+        });
+        var request = Assert.IsType<AiRequest>(client.Request);
+        var delivered = chronological ? 9 : 10;
+        Assert.Equal(delivered + 1, request.Evidence.Count);
+        Assert.All(request.Evidence.Skip(1), row => Assert.Equal(!chronological, row.AcademicBackgroundOnly));
+        using var wire = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(request));
+        var feedback = wire.RootElement.GetProperty("lookup_status").GetProperty("m1").GetString();
+        Assert.Contains($"实际随附 {delivered}/10 条", feedback, StringComparison.Ordinal);
+        Assert.Contains("其中 1 条为节选", feedback, StringComparison.Ordinal);
+        Assert.Equal("原始通知", request.Evidence[0].Text);
+    }
+
     private sealed class CapturingClient : ILocalAiClient
     {
         internal AiRequest? Request { get; private set; }

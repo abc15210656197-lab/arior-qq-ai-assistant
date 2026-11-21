@@ -217,8 +217,8 @@ public sealed partial class AcademicNoticeExtractor
                         AcademicExplicitReplyContext = item.IsExplicitReplyContext });
                 remainingCharacters -= item.Text.Length;
             }
-            AppendRelatedContext(notice, noticeId, context, evidence, ref remainingCharacters);
-            ReportLookupCoverage(notice, noticeId, context, evidence);
+            AppendRelatedContext(notice, noticeId, evidence, ref remainingCharacters);
+            ReportLookupCoverage(notice, noticeId, evidence);
             if (context.Count == 0) continue;
             contextByAnchor.Add(noticeId, context);
             var targets = AddExistingTargets(noticeId, notice, context, existingItems);
@@ -284,7 +284,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 var lookup = value.Deserialize<LookupReply>(JsonOptions);
                 if (lookup is not null && AcademicLookupReply.Read(lookup.Complete, lookup.Missing, lookup.Direction, lookup.Terms,
-                    () => Rejected(DiagnosticFailure.ExtractionFieldValue), lookup.WindowMinutes) is { } request)
+                    () => Rejected(DiagnosticFailure.ExtractionFieldValue), lookup.WindowMinutes, lookup.MaxMessages) is { } request)
                     result.Lookups[id] = request;
             }
             catch (Exception error) when (error is JsonException or InvalidDataException)
@@ -300,19 +300,8 @@ public sealed partial class AcademicNoticeExtractor
             result.Lookups[id] = new(false, AcademicInformationGap.Reference, AcademicLookupDirection.Search, legacy);
     }
 
-    private static void ReportLookupCoverage(AcademicNotice notice, string alias, Dictionary<string, AcademicNotice> context,
-        List<AiEvidence> evidence)
-    {
-        if (notice.LookupStatus is null) return;
-        var included = context.Values.Select(row => (row.Source.GroupId, row.Source.MessageId)).ToHashSet();
-        var excluded = (notice.Context ?? []).Concat(notice.RelatedContext ?? [])
-            .Where(row => row.Source.MessageId != notice.Source.MessageId && !string.IsNullOrWhiteSpace(row.Text))
-            .Select(row => (row.Source.GroupId, row.Source.MessageId)).Distinct().Count(key => !included.Contains(key));
-        if (excluded == 0) return;
-        var at = evidence.FindIndex(row => row.MessageId == alias);
-        evidence[at] = evidence[at] with { AcademicLookupStatus = notice.LookupStatus +
-            $"其中 {excluded} 条上下文未随本次请求发送。请仅引用实际收到的原文。" };
-    }
+    private static string AnchorRole(AcademicNotice notice, string role) => notice.IsImageText
+        ? role + "（这条消息只有图片，以下是本机识别的图片文字，可能有错字或缺漏）" : role;
 
     private static string ContextRole(AcademicNotice item)
     {
@@ -1699,6 +1688,7 @@ public sealed partial class AcademicNoticeExtractor
         public bool? Complete { get; init; }
         public string?[]? Missing { get; init; }
         public int? WindowMinutes { get; init; }
+        public int? MaxMessages { get; init; }
         public string? Direction { get; init; }
         public string?[]? Terms { get; init; }
     }

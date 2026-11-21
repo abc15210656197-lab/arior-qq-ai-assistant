@@ -9,8 +9,6 @@ internal sealed partial class AcademicWorkflowController
     private const string LookupProgressWithRelated = "信息还不完整，正在补查同群历史及已授权相关群…";
     private const string LookupProgressSameGroup = "正在补查这个群的更早消息…";
     private const string LookupProgressLater = "正在查看这条通知之后的补充或更正…";
-    // Maximum new archive messages delivered for one notice in a round.
-    private const int LookupWindowRows = 128;
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractWithContextExpansionAsync(
         string account, AcademicWorkflowStore store, List<AcademicNotice> notices,
@@ -78,7 +76,7 @@ internal sealed partial class AcademicWorkflowController
         if (notice.Source.SentAtUtc < start)
             throw new OperationCanceledException("The academic notice is outside the current authorization.", token);
         var options = ReadingOptionsFor(notice.Source);
-        var allowance = Math.Min(request.RemainingMessages, LookupWindowRows);
+        var allowance = request.RemainingMessages;
         if (allowance <= 0) return null;
         // The authorized start is a floor no rule group setting can lower.
         var earliest = options.EarliestLookup(notice.Source.SentAtUtc, start);
@@ -110,10 +108,14 @@ internal sealed partial class AcademicWorkflowController
                 return null;
             }
             if (request.Direction != AcademicLookupDirection.Search)
-                return WindowAdditions(account, anchor, notice, request, interval, allowance, existing, token);
+            {
+                var window = WindowAdditions(account, anchor, notice, request, interval, allowance, existing, token);
+                if (window.Length == allowance) coverage += "已取到本轮允许的条数，所选时段可能还有新消息。";
+                return window;
+            }
             var matches = SearchAdditions(account, anchor, notice, request, groups, community, interval.Start, now,
-                includeRelatedGroups, existing, token, out var truncated);
-            if (truncated) coverage += "检索结果已截断，尚未覆盖所有匹配记录。";
+                includeRelatedGroups, allowance, existing, token, out var truncated);
+            if (truncated) coverage += "受本轮条数或材料大小限制，可能还有未取回的匹配记录。";
             return matches;
         }, token).ConfigureAwait(false);
         lock (_gate)
@@ -136,37 +138,35 @@ internal sealed partial class AcademicWorkflowController
         var related = (notice.RelatedContext ?? [])
             .Concat(fresh.Where(item => item.Source.GroupId != notice.Source.GroupId).Select(item => item with
                 { IsBackgroundOnlyContext = true, IsHistoricalReferenceContext = false, IsExpandedContext = false }))
-            .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal).Take(8).ToArray();
+            .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal).ToArray();
         return notice with { Context = context, RelatedContext = related, LookupStatus = coverage };
     }
 
     // A keyword search of the authorized history before the notice, no earlier than the rule group's lookup limit.
     private AcademicNotice[]? SearchAdditions(string account, CanonicalMessage anchor, AcademicNotice notice,
         AcademicContextExpansionRequest request, AcademicDrawerGroup[] groups, HashSet<string> community,
-        DateTimeOffset earliest, DateTimeOffset now, bool includeRelatedGroups, IReadOnlySet<string> existing, CancellationToken token,
+        DateTimeOffset earliest, DateTimeOffset now, bool includeRelatedGroups, int allowance, IReadOnlySet<string> existing, CancellationToken token,
         out bool truncated)
     {
         truncated = false;
         if (request.QueryTerms.Count == 0 || earliest >= now) return null;
         var found = _session.SearchAcademicContext(account, anchor, groups, community, request.QueryTerms, earliest, now,
-            includeRelatedGroups, token, existing);
+            includeRelatedGroups, token, existing, maximumHits: allowance);
         truncated = found.Truncated;
         if (found.Truncated)
             SetNotice("补查已达到本轮检索上限，未找到的信息仍保留待核对；这不表示历史中没有相关通知。", true);
-        var topics = LookupTopics(notice, request);
-        return found.Hits.Select(hit => new AcademicNotice(hit.Source,
-                AcademicNoticeContextSelector.Excerpt(AcademicNoticeContextSelector.PlainText(hit.Message), 2_000, topics) ?? "",
+        return found.Hits.Select(hit => new AcademicNotice(hit.Source, AcademicNoticeContextSelector.PlainText(hit.Message),
                 hit.Message.SenderDisplayName, IsHistoricalReferenceContext:
                     hit.Source.GroupId == notice.Source.GroupId && AcademicHistoricalReference.NeedsLookup(notice.Text),
                 IsExpandedContext: hit.Source.GroupId == notice.Source.GroupId)
             {
                 LookupRole = AcademicLookupRole.Search,
-                IsExcerpt = AcademicNoticeContextSelector.PlainText(hit.Message).Length > 2_000
+                ArchiveReplyIds = LiveDesktopSession.AcademicReplyIds(hit.Message).ToArray()
             }).ToArray();
     }
 
     // Read the next messages in the chosen direction. A different sender or vocabulary does not make a reply irrelevant.
-    private AcademicNotice[]? WindowAdditions(string account, CanonicalMessage anchor, AcademicNotice notice,
+    private AcademicNotice[] WindowAdditions(string account, CanonicalMessage anchor, AcademicNotice notice,
         AcademicContextExpansionRequest request, (DateTimeOffset Start, DateTimeOffset End) bounds,
         int allowance, IReadOnlySet<string> existing, CancellationToken token)
     {
@@ -178,25 +178,19 @@ internal sealed partial class AcademicWorkflowController
         var cursor = previous is null ? null : _session.ReadAcademicSource(account, previous.Source);
         var rows = _session.ReadAcademicLookupWindow(account, anchor, bounds.Start, bounds.End, later, allowance, token,
             cursor, existing);
-        var topics = LookupTopics(notice, request);
         return rows.Select(message => (Message: message, Text: AcademicNoticeContextSelector.PlainText(message)))
             .Select(row =>
             {
                 var source = LiveDesktopSession.ToAcademicSource(new(row.Message.MessageId, row.Message.GroupId,
                     row.Message.ServerTimestampUtc, row.Message.SenderId), notice.Source.GroupName) with { IsCommunity = notice.Source.IsCommunity };
-                var text = AcademicNoticeContextSelector.Excerpt(row.Text, 2_000, topics) ?? "";
-                return new AcademicNotice(source, text, row.Message.SenderDisplayName,
+                return new AcademicNotice(source, row.Text, row.Message.SenderDisplayName,
                     IsHistoricalReferenceContext: !later && AcademicHistoricalReference.NeedsLookup(notice.Text),
                     IsExpandedContext: !later)
                 {
                     LookupRole = role,
-                    IsExcerpt = text.Length != row.Text.Length,
                     ArchiveReplyIds = LiveDesktopSession.AcademicReplyIds(row.Message).ToArray()
                 };
             }).ToArray();
     }
 
-    private static HashSet<string> LookupTopics(AcademicNotice notice, AcademicContextExpansionRequest request) =>
-        AcademicNoticeContextSelector.Topics(notice.Text).Concat(request.QueryTerms)
-            .Where(term => term.Length >= 2).ToHashSet(StringComparer.OrdinalIgnoreCase);
 }

@@ -40,6 +40,8 @@ public sealed partial class AcademicNoticeExtractor
                 AcademicTranscriptOnly = !result.ContainsKey(item.Source.MessageId),
                 ReplyToMessageIds = item.ArchiveReplyIds.Where(aliases.ContainsKey).Select(id => aliases[id]).ToArray()
             }).ToList();
+            foreach (var notice in notices.Where(item => item.LookupStatus is not null))
+                if (aliases.TryGetValue(notice.Source.MessageId, out var alias)) ReportLookupCoverage(notice, alias, evidence, sharedTranscript: true);
             var materials = await ReadLinkedMaterialsAsync(rows.Where(item => result.ContainsKey(item.Source.MessageId)), token, rows)
                 .ConfigureAwait(false);
             var materialBudget = MaximumLinkedMaterialCharacters;
@@ -200,8 +202,8 @@ public sealed partial class AcademicNoticeExtractor
                 });
                 remainingCharacters -= item.Text.Length;
             }
-            AppendRelatedContext(notice, noticeId, context, evidence, ref remainingCharacters, groups);
-            ReportLookupCoverage(notice, noticeId, context, evidence);
+            AppendRelatedContext(notice, noticeId, evidence, ref remainingCharacters, groups);
+            ReportLookupCoverage(notice, noticeId, evidence);
             if (context.Count > 0) contextByAnchor.Add(noticeId, context);
         }
 

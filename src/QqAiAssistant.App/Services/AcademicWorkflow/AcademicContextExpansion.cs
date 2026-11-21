@@ -42,17 +42,17 @@ internal static class AcademicContextExpansion
                 {
                     try
                     {
+                        var allowance = Math.Min(remaining, request.MaxMessages ?? remaining);
                         expanded = await expand(notice with { LookupStatus = null }, new(request.Missing, request.Terms, direction.Value, round,
-                            remaining, request.WindowMinutes), token).ConfigureAwait(false) ?? notice with { LookupStatus = null };
+                            allowance, request.WindowMinutes), token).ConfigureAwait(false) ?? notice with { LookupStatus = null };
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception)
                     {
-                        MarkUnfinished(id, "本次未能读取补查材料，模型提出的信息缺口仍待核对。");
-                        continue;
+                        expanded = notice with { LookupStatus = "本轮未能读取归档，无法判断是否存在匹配材料。" };
                     }
                     var fresh = NewEvidence(notice, expanded);
-                    feedback = fresh == 0 ? "本轮在允许的范围内没有找到新的材料。" : $"本轮补充了 {fresh} 条材料。";
+                    feedback = fresh == 0 ? "本轮未取回新的材料。" : $"本轮查得 {fresh} 条新的材料。";
                     if (expanded.LookupStatus is { } coverage) feedback += coverage;
                     if (counters is not null) counters.MessagesAdded += fresh;
                 }

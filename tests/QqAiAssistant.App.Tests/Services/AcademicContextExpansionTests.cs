@@ -72,7 +72,7 @@ public sealed class AcademicContextExpansionTests
         var results = await AcademicContextExpansion.RunAsync(notices, part => extractor.ExtractAsync(part),
             (notice, _, _) => failSearch ? throw new IOException("synthetic retrieval failure") :
                 Task.FromResult<AcademicNotice?>(notice with { Context = [History()] }), default);
-        Assert.Equal(failSearch ? 1 : 2, client.Requests.Count);
+        Assert.Equal(2, client.Requests.Count);
         var retained = Assert.Single(results["anchor"]);
         Assert.Equal("星空观测活动", retained.Title);
         Assert.Null(retained.Date);
@@ -80,6 +80,7 @@ public sealed class AcademicContextExpansionTests
         {
             Assert.True(retained.NeedsReview);
             Assert.False(string.IsNullOrWhiteSpace(retained.ReviewReason));
+            Assert.Contains("本轮未能读取归档", client.Requests[1].Evidence[0].AcademicLookupStatus, StringComparison.Ordinal);
         }
     }
 

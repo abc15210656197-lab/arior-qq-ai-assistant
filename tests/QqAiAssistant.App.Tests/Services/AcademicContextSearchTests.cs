@@ -99,39 +99,46 @@ public sealed class AcademicContextSearchTests
     }
 
     [Fact]
-    public void ResultCountAndCharacterBudgetsReportTruncation()
+    public void ModelSelectedResultCountAndRequestCharacterBudgetsReportTruncation()
     {
         using var fixture = new Fixture();
         var anchor = Message("anchor", "当前通知", Sent);
-        fixture.Add(Enumerable.Range(0, 20).Select(index => Message("hit-" + index, Keyword,
+        fixture.Add(Enumerable.Range(0, 42).Select(index => Message("hit-" + index, Keyword,
             Sent.AddMinutes(-index - 1))).ToArray());
-        var result = fixture.Search(anchor);
-        Assert.Equal(16, result.Hits.Count);
+        var result = fixture.Session.SearchAcademicContext("10001", anchor, Allowed, Community, [Keyword],
+            Sent.AddDays(-2), Sent.AddDays(1), false, default, maximumHits: 39);
+        Assert.Equal(39, result.Hits.Count);
+        Assert.Equal(39, result.Hits.Select(hit => hit.Source.MessageId).Distinct(StringComparer.Ordinal).Count());
         Assert.True(result.Truncated);
 
         using var largeFixture = new Fixture();
-        largeFixture.Add(Message("too-large", Keyword + new string('字', 16_000), Sent.AddMinutes(-1)),
-            Message("usable", Keyword, Sent.AddMinutes(-2)));
+        largeFixture.Add(Message("first", Keyword + new string('字', 60_000), Sent.AddMinutes(-1)),
+            Message("second", Keyword + new string('字', 60_000), Sent.AddMinutes(-2)),
+            Message("third", Keyword + new string('字', 60_000), Sent.AddMinutes(-3)),
+            Message("usable", Keyword, Sent.AddMinutes(-4)));
         var bounded = largeFixture.Search(anchor);
-        Assert.Single(bounded.Hits);
+        Assert.Equal(3, bounded.Hits.Count);
         Assert.True(bounded.Truncated);
-        Assert.InRange(bounded.Hits.Sum(hit => AcademicNoticeContextSelector.PlainText(hit.Message).Length), 1, 16_000);
+        Assert.InRange(bounded.Hits.Sum(hit => AcademicNoticeContextSelector.PlainText(hit.Message).Length), 120_000,
+            AcademicNoticeExtractor.MaximumBatchCharacters);
     }
 
     [Fact]
-    public void FourTermLimitAndSharedQueryBudgetDoNotPretendTheSearchWasExhaustive()
+    public void TheLaterTermsReachEarlierAndRelatedHistoryWhenTheRequestHasCapacity()
     {
         using var fixture = new Fixture();
         var anchor = Message("anchor", "当前通知", Sent);
-        fixture.Add(Message("fifth", "第五检索词", Sent.AddHours(-1)));
+        var fifth = Message("fifth", "第五检索词", Sent.AddDays(-8));
+        var sixth = Message("sixth", "第六检索词", Sent.AddDays(-30), group: "10003");
+        fixture.Add(fifth, sixth);
         var result = fixture.Search(anchor, terms: ["第一检索词", "第二检索词", "第三检索词", "第四检索词", "第五检索词"]);
-        Assert.Empty(result.Hits);
-        Assert.True(result.Truncated);
+        Assert.Equal(fifth.MessageId, Assert.Single(result.Hits).Message.MessageId);
+        Assert.False(result.Truncated);
 
         var shared = fixture.Search(anchor, includeRelated: true,
-            terms: ["第一检索词", "第二检索词", "第三检索词", "第四检索词"]);
-        Assert.Empty(shared.Hits);
-        Assert.True(shared.Truncated);
+            terms: ["第一检索词", "第二检索词", "第三检索词", "第四检索词", "第五检索词", "第六检索词"]);
+        Assert.Equal(new[] { fifth.MessageId, sixth.MessageId }, shared.Hits.Select(hit => hit.Message.MessageId));
+        Assert.False(shared.Truncated);
     }
 
     [Fact]

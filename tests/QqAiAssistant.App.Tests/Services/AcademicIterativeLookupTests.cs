@@ -155,6 +155,23 @@ public sealed class AcademicIterativeLookupTests
         Assert.False(string.IsNullOrWhiteSpace(pending.ReviewReason));
     }
 
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(100, 12)]
+    public async Task TheModelChoosesTheMessagesPerRoundWithinItsRemainingAllowance(int requested, int expected)
+    {
+        var notice = Notice();
+        AcademicContextExpansionRequest? observed = null;
+        await AcademicContextExpansion.RunAsync([notice], part =>
+            Reply(part[0], part[0].LookupStatus is null ? Earlier with { MaxMessages = requested } : AcademicLookupRequest.Done,
+                Undated), (current, request, _) =>
+            {
+                observed = request;
+                return Task.FromResult<AcademicNotice?>(current);
+            }, default, limits: _ => new(2, 12));
+        Assert.Equal(expected, Assert.IsType<AcademicContextExpansionRequest>(observed).RemainingMessages);
+    }
+
     [Fact]
     public void RequestedWindowsRespectTheStartOfConsentTheRuleAndTheCurrentTime()
     {
@@ -276,7 +293,7 @@ public sealed class AcademicIterativeLookupTests
     {
         var reply = """
             [{"source":"m1","disposition":"background","items":[],
-              "lookup":{"complete":false,"missing":["date","location"],"direction":"earlier","window_minutes":360,"terms":["星空观测活动","火星基地"," 星空 "]}}]
+              "lookup":{"complete":false,"missing":["date","location"],"direction":"earlier","window_minutes":360,"max_messages":6,"terms":["星空观测活动","火星基地"," 星空 ","四","第五个检索词"]}}]
             """;
         var result = await new AcademicNoticeExtractor(new Stub(reply)).ExtractAsync([Notice()]);
         var lookup = AcademicExtractionResult.RequestedLookup(result, "anchor");
@@ -285,7 +302,8 @@ public sealed class AcademicIterativeLookupTests
         Assert.Equal(AcademicInformationGap.Date | AcademicInformationGap.Location, lookup.Missing);
         Assert.Equal(AcademicLookupDirection.Earlier, lookup.Direction);
         Assert.Equal(360, lookup.WindowMinutes);
-        Assert.Equal(["星空观测活动", "火星基地", "星空"], lookup.Terms);
+        Assert.Equal(6, lookup.MaxMessages);
+        Assert.Equal(["星空观测活动", "火星基地", "星空", "四", "第五个检索词"], lookup.Terms);
         Assert.Empty(result["anchor"]);
 
         var complete = await new AcademicNoticeExtractor(new Stub(

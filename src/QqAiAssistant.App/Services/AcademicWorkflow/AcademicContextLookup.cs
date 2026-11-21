@@ -8,7 +8,7 @@ internal enum AcademicLookupDirection { Earlier, Later, Search }
 /// gap and where to look; it never supplies a value. Search terms are only retrieval hints.
 /// </summary>
 internal sealed record AcademicLookupRequest(bool Complete, AcademicInformationGap Missing,
-    AcademicLookupDirection? Direction, IReadOnlyList<string> Terms, int? WindowMinutes = null)
+    AcademicLookupDirection? Direction, IReadOnlyList<string> Terms, int? WindowMinutes = null, int? MaxMessages = null)
 {
     internal static readonly AcademicLookupRequest Done = new(true, AcademicInformationGap.None, null, []);
 }
@@ -71,19 +71,19 @@ internal sealed class AcademicLookupCounters
 /// <summary>Reads and checks the optional per-row lookup object of an extraction reply.</summary>
 internal static class AcademicLookupReply
 {
-    internal const int MaximumTerms = AcademicContextExpansionPolicy.MaximumQueryTerms;
-    internal const int MaximumTermLength = AcademicContextExpansionPolicy.MaximumQueryTermLength;
+    internal const int MaximumTerms = 8;
+    internal const int MaximumTermLength = 200;
 
     /// <summary>
     /// The model's request, or null when it made none. Unknown field values make the whole reply invalid, as for any other field.
     /// </summary>
     internal static AcademicLookupRequest? Read(bool? complete, IReadOnlyList<string?>? missing, string? direction,
-        IReadOnlyList<string?>? terms, Func<Exception> invalid, int? windowMinutes = null)
+        IReadOnlyList<string?>? terms, Func<Exception> invalid, int? windowMinutes = null, int? maxMessages = null)
     {
         if (complete == true) return AcademicLookupRequest.Done;
-        if (complete is null && missing is null && direction is null && terms is null && windowMinutes is null) return null;
-        if (windowMinutes is <= 0) throw invalid();
-        if (missing is { Count: > 5 } || terms is { Count: > 8 }) throw invalid();
+        if (complete is null && missing is null && direction is null && terms is null && windowMinutes is null && maxMessages is null) return null;
+        if (windowMinutes is <= 0 || maxMessages is <= 0) throw invalid();
+        if (missing is { Count: > 5 } || terms is { Count: > MaximumTerms }) throw invalid();
         var gaps = AcademicInformationGap.None;
         foreach (var field in missing ?? [])
             gaps |= field switch
@@ -105,11 +105,12 @@ internal static class AcademicLookupReply
         };
 
         var queries = (terms ?? []).OfType<string>().Select(term => term.Trim())
-            .Where(term => term.Length is >= 2 and <= MaximumTermLength && !term.Any(char.IsControl))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(MaximumTerms).ToArray();
+            .Where(term => term.Length is >= 1 and <= MaximumTermLength && !term.Any(char.IsControl))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (gaps == AcademicInformationGap.None && where is null && queries.Length == 0)
             return complete == false ? new(false, AcademicInformationGap.Reference, null, []) : null;
-        return new(false, gaps == AcademicInformationGap.None ? AcademicInformationGap.Reference : gaps, where, queries, windowMinutes);
+        return new(false, gaps == AcademicInformationGap.None ? AcademicInformationGap.Reference : gaps, where, queries,
+            windowMinutes, maxMessages);
     }
 
 }
