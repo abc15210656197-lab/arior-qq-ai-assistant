@@ -127,7 +127,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         LearningChanged?.Invoke();
     }
 
-    public AcademicDrawerSnapshot GetSnapshot()
+    public AcademicDrawerSnapshot GetSnapshot() => ReadSnapshot(includeGroupMemories: true);
+
+    public AcademicDrawerSnapshot GetScheduleSnapshot() => ReadSnapshot(includeGroupMemories: false);
+
+    private AcademicDrawerSnapshot ReadSnapshot(bool includeGroupMemories)
     {
         lock (_gate)
         {
@@ -163,7 +167,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (_workspaceMemory.Unavailable && workflow is { Enabled: true, RequiresProviderAuthorization: false })
                 status = "暂时无法读取记忆文档，待整理通知已保留。请检查文档格式和权限，恢复后会继续整理。";
             var visibleBackgroundGroups = VisibleBackgroundGroups();
-            return new(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
+            var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
                     workflow.GroupIds.Count + workflow.CommunityGroupIds.Count > 0, workflow?.PreviewFailures ?? 0, scopeChanged,
                 _resummaryBlocked)
@@ -180,19 +184,23 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     !workflow.CommunityGroupIds.ToHashSet(StringComparer.Ordinal).SetEquals(_communityGroups.Select(group => group.Id)),
                 CommunityStatusText = _communityStatus,
                 AllVisibleGroups = _backgroundGroups,
-                GroupBackgrounds = _store?.ReadGroupBackgrounds(visibleBackgroundGroups) ?? [],
-                GroupBackgroundNotes = _store?.ReadGroupBackgroundNotes(visibleBackgroundGroups) ?? new Dictionary<string, string>(),
-                GroupMemoryRevisions = _store?.ReadGroupMemoryRevisions(visibleBackgroundGroups) ?? new Dictionary<string, AcademicGroupMemoryRevision>(),
-                GroupMemoryEntries = _store?.ReadGroupMemoryEntries(visibleBackgroundGroups) ?? [],
-                RecentGroupContexts = _store?.ReadGroupRecentContexts(VisibleBackgroundGroups()) ?? [],
                 IsBuildingGroupBackgrounds = _groupBackgroundRun is not null,
                 GroupBackgroundStatus = _groupBackgroundStatus,
                 GroupBackgroundActivity = _groupBackgroundActivity,
-                GroupBackgroundOutcomes = _store?.ReadGroupBackgroundOutcomes(visibleBackgroundGroups)
-                    .Select(outcome => _groupBackgroundFailures.TryGetValue(outcome.GroupId, out var failure)
-                        ? outcome with { Failure = failure } : outcome).ToArray() ?? [],
-                Clarifications = _store?.ReadClarifications(VisibleBackgroundGroups()) ?? [],
+                Clarifications = _store?.ReadClarifications(visibleBackgroundGroups) ?? [],
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
+            };
+            if (!includeGroupMemories || _store is null) return snapshot;
+            return snapshot with
+            {
+                GroupBackgrounds = _store.ReadGroupBackgrounds(visibleBackgroundGroups),
+                GroupBackgroundNotes = _store.ReadGroupBackgroundNotes(visibleBackgroundGroups),
+                GroupMemoryRevisions = _store.ReadGroupMemoryRevisions(visibleBackgroundGroups),
+                GroupMemoryEntries = _store.ReadGroupMemoryEntries(visibleBackgroundGroups),
+                RecentGroupContexts = _store.ReadGroupRecentContexts(visibleBackgroundGroups),
+                GroupBackgroundOutcomes = _store.ReadGroupBackgroundOutcomes(visibleBackgroundGroups)
+                    .Select(outcome => _groupBackgroundFailures.TryGetValue(outcome.GroupId, out var failure)
+                        ? outcome with { Failure = failure } : outcome).ToArray()
             };
         }
     }
@@ -258,14 +266,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     public Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition) => ChangeAsync(store =>
     {
         var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
-        var workflow = store.Snapshot(availableGroupIds: availableGroups);
-        var item = workflow.Items.FirstOrDefault(row => row.Id == itemId && row.Timetable is null)
-            ?? throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+        var item = store.ReadVisibleDispositionItem(itemId, availableGroups);
         string? unrelatedReason = null;
         if (item.GetDisposition() != item.GetDisposition(autoUnrelated: true))
         {
             try
             {
+                // Automatic routing may depend on corroborating items. An explicit folder already determines the origin.
+                var workflow = store.Snapshot(availableGroupIds: availableGroups);
                 var profile = PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text);
                 unrelatedReason = ClassifyVisibleItems(store, workflow, profile, availableGroups, itemId).GetValueOrDefault(itemId);
             }
@@ -281,14 +289,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task RestoreReadItemAsync(string itemId) => ChangeAsync(store =>
     {
-        var snapshot = GetSnapshot();
-        RequireVisibleDispositionItem(snapshot, itemId);
-        var workflow = snapshot.Workflow!;
-        var item = workflow.Items.First(entry => entry.Id == itemId);
+        var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        var item = store.ReadVisibleDispositionItem(itemId, availableGroups);
         AcademicCandidate? recovered = null;
         if (_account is { } account && item is { Disposition: null, Status: AcademicItemStatus.Dismissed,
             Value: { Change: AcademicChange.Create, Date: null, DateOptions: null, UnrepresentableRange: null } })
         {
+            var workflow = store.Snapshot(includeTimetableItems: false, availableGroupIds: availableGroups);
             var allowed = _groups.Where(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal))
                 .ToDictionary(group => group.Id, group => group.Name, StringComparer.Ordinal);
             recovered = RecoverStoredSchedule(account, allowed, item, _lifetime.Token);

@@ -25,6 +25,28 @@ public sealed class EncryptedMessageArchiveTests
     private const string Group = "synthetic-course-group";
 
     [Fact]
+    public void AcademicStateAndJobsCompareAndCommitTogether()
+    {
+        const string account = "10001";
+        using var directory = new ArchiveTestDirectory();
+        using var archive = directory.Open();
+        archive.BindAccount(account);
+        var job = new ArchiveAcademicWorkflowJob("first", Start.UtcTicks, null);
+        archive.WriteAcademicWorkflowState(account, null, "A", [job], []);
+
+        Assert.Throws<InvalidOperationException>(() => archive.WriteAcademicWorkflowState(account, null, "B", [], ["first"]));
+        Assert.Throws<InvalidOperationException>(() => archive.WriteAcademicWorkflowState(account, "a", "B", [], ["first"]));
+        var unchanged = archive.ReadAcademicWorkflowState(account);
+        Assert.Equal("A", unchanged.State);
+        Assert.Equal(job, Assert.Single(unchanged.Jobs));
+
+        archive.WriteAcademicWorkflowState(account, "A", "A", [], ["first"]);
+        var saved = archive.ReadAcademicWorkflowState(account);
+        Assert.Equal("A", saved.State);
+        Assert.Empty(saved.Jobs);
+    }
+
+    [Fact]
     public void FullScopeReadReturnsAllMoreThanThousandRowsWithExactScopeBoundaries()
     {
         using var directory = new ArchiveTestDirectory();

@@ -215,7 +215,7 @@ public partial class MainWindow
     {
         if (_academicDrawerOpen || _academicDrawerReveal is not null ||
             !AcademicSchedulePeek.IsVisible || _academicDrawerSource is not { } source) return;
-        var rows = BuildAcademicSchedulePeekRows(source.GetSnapshot(), DateTimeOffset.UtcNow, _academicDrawer?.ShowTimetable ?? true);
+        var rows = BuildAcademicSchedulePeekRows(source.GetScheduleSnapshot(), DateTimeOffset.UtcNow, _academicDrawer?.ShowTimetable ?? true);
         if (_academicSchedulePeekRows.SequenceEqual(rows)) return;
         _academicSchedulePeekRows = rows;
         AcademicSchedulePeekRows.ItemsSource = rows;

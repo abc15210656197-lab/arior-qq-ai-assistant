@@ -34,6 +34,8 @@ public sealed partial class EncryptedMessageArchive
     {
         accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
         ArgumentException.ThrowIfNullOrEmpty(payload);
+        if (payload.Contains('\0') || previous?.Contains('\0') == true)
+            throw new ArgumentException("Invalid academic workflow state text.");
         var bytes = Encoding.UTF8.GetByteCount(payload);
         if (bytes > MaximumAcademicWorkflowBytes)
             throw new ArgumentException("Academic workflow state exceeds its storage limit.", nameof(payload));
@@ -60,7 +62,15 @@ public sealed partial class EncryptedMessageArchive
                 _connection.Execute("BEGIN IMMEDIATE");
                 try
                 {
-                    if (!string.Equals(ReadAcademicWorkflowStateCore(accountId), previous, StringComparison.Ordinal))
+                    var stateKey = AcademicWorkflowKey(accountId);
+                    if (previous is null)
+                        _connection.Execute("INSERT INTO app_state(name,payload) VALUES(?,?) ON CONFLICT(name) DO NOTHING",
+                            stateKey, payload);
+                    else
+                        _connection.Execute("UPDATE app_state SET payload=? WHERE name=? AND payload=? COLLATE BINARY",
+                            payload, stateKey, previous);
+                    // The state and its jobs must either both advance from the expected version or both remain untouched.
+                    if (_connection.Changes != 1)
                         throw new InvalidOperationException("Academic workflow state changed. Reload it before writing.");
                     if (previous is null)
                         _connection.Execute("CREATE TABLE IF NOT EXISTS academic_workflow_jobs(account_id TEXT NOT NULL,message_id TEXT NOT NULL,sent_ticks INTEGER NOT NULL,pending_payload TEXT,PRIMARY KEY(account_id,message_id))");
@@ -69,8 +79,6 @@ public sealed partial class EncryptedMessageArchive
                     foreach (var job in upserts)
                         _connection.Execute("INSERT INTO academic_workflow_jobs VALUES(?,?,?,?) ON CONFLICT(account_id,message_id) DO UPDATE SET sent_ticks=excluded.sent_ticks,pending_payload=excluded.pending_payload",
                             accountId, job.MessageId, job.SentUtcTicks, job.PendingPayload);
-                    _connection.Execute("INSERT INTO app_state VALUES(?,?) ON CONFLICT(name) DO UPDATE SET payload=excluded.payload",
-                        AcademicWorkflowKey(accountId), payload);
                     _connection.Execute("COMMIT");
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }

@@ -7,6 +7,7 @@ internal interface IAcademicDrawerSource
 {
     event Action? Changed;
     AcademicDrawerSnapshot GetSnapshot();
+    AcademicDrawerSnapshot GetScheduleSnapshot() => GetSnapshot();
     AcademicStandaloneReviewSnapshot? ReadStandaloneReview() => null;
     Task<AcademicStandaloneReviewLabel?> SubmitStandaloneReviewChoiceAsync(string context, string itemId,
         string revision, AcademicStandaloneReviewDecision decision, string? reason) =>

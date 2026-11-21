@@ -2,6 +2,18 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
 {
+    internal AcademicItem ReadVisibleDispositionItem(string itemId, IReadOnlySet<string> visibleGroups)
+    {
+        lock (_sync)
+        {
+            var item = Array.Find(_state.Items, candidate => candidate.Id == itemId);
+            if (item is null || item.RemovedFromUnrelated || item.Timetable is not null ||
+                !item.IsManual && !item.Sources.Any(source => visibleGroups.Contains(source.GroupId)))
+                throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+            return CopyItem(ScopeRegistrationEvidence(item, visibleGroups));
+        }
+    }
+
     internal void SetItemDisposition(string itemId, AcademicItemDisposition disposition, string? unrelatedReason = null)
     {
         if (!Enum.IsDefined(disposition)) throw new ArgumentOutOfRangeException(nameof(disposition));

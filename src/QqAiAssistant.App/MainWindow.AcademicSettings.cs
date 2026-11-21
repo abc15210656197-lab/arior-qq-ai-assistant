@@ -81,7 +81,7 @@ public partial class MainWindow
             {
                 revision = _academicSettingsRevision;
                 var source = _academicDrawerSource;
-                var snapshot = source is null ? null : await Task.Run(source.GetSnapshot);
+                var snapshot = source is null ? null : await Task.Run(source.GetScheduleSnapshot);
                 if (_closed || !AcademicSettingsScroll.IsVisible) return;
                 if (revision == _academicSettingsRevision && ReferenceEquals(source, _academicDrawerSource))
                     ApplyAcademicSettings(snapshot);
@@ -171,7 +171,7 @@ public partial class MainWindow
         SetAcademicSettingsError(null);
         try
         {
-            var snapshot = await Task.Run(source.GetSnapshot);
+            var snapshot = await Task.Run(source.GetScheduleSnapshot);
             if (!_closed && AcademicSettingsScroll.IsVisible && ReferenceEquals(source, _academicDrawerSource))
                 await action(source, snapshot);
         }
