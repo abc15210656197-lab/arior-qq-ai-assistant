@@ -1,0 +1,197 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed class AcademicRegistrationSessionExtractionTests
+{
+    private const string Series = "社区观察公开课";
+    private const string NoticeText = Series + "开放报名，请在9月12日17:00前填写报名表。各讲安排见推文。";
+    private const string FirstLine = "“听见城市”：沿着清晨街巷、午后市集与夜间车站的声音轨迹";
+    private const string Subtitle = "认识季节变化中的生物群落，学习以便携收音设备建立开放的声景档案，并把日常观察写成可由不同社区共同维护的聆听地图";
+    private const string FirstTitle = FirstLine + Subtitle;
+    private const string PrintedTitle = FirstLine + "\n" + Subtitle;
+    private const string FirstSchedule = "时间：9月15日09:10–10:05、14:20–15:15（内容相同，任选一场）\n地点：西园楼206";
+    private const string SecondTitle = "石上留下的线索";
+    private const string SecondSchedule = "时间：9月16日16:10–17:30\n地点：东岭楼308";
+    private const string Article = Series + "\n\n" + PrintedTitle + "\n讲者：杨林\n" + FirstSchedule +
+        "\n\n" + SecondTitle + "\n讲者：于沙\n" + SecondSchedule;
+
+    [Fact]
+    public async Task TwoIntervalsPrintedOnOneLineKeepTheirCompleteSharedTitleAndVenue()
+    {
+        var sessions = await ExtractAsync(
+            FirstSession("09:10", "10:05"), FirstSession("14:20", "15:15"), SecondSession());
+
+        Assert.Equal(3, sessions.Count);
+        Assert.Contains(sessions, IsFirstAt(9, 10, 10, 5));
+        Assert.Contains(sessions, IsFirstAt(14, 20, 15, 15));
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+    }
+
+    [Fact]
+    public async Task OneProposedIntervalDoesNotSilentlyAddAnotherPrintedOption()
+    {
+        var sessions = await ExtractAsync(FirstSession("09:10", "10:05"), SecondSession());
+
+        Assert.Equal(2, sessions.Count);
+        Assert.Contains(sessions, IsFirstAt(9, 10, 10, 5));
+        Assert.DoesNotContain(sessions, IsFirstAt(14, 20, 15, 15));
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+    }
+
+    [Fact]
+    public async Task MentionOfAnotherHeadingInTheIntroductionDoesNotStartANewSection()
+    {
+        var article = Article.Replace("讲者：杨林\n",
+            "讲者：杨林\n上课前可以参阅《" + SecondTitle + "》的阅读材料，两门课均向社区开放。\n",
+            StringComparison.Ordinal);
+        var sessions = await ExtractFromArticleAsync(article,
+            [FirstSession("09:10", "10:05"), FirstSession("14:20", "15:15"), SecondSession()]);
+
+        Assert.Equal(3, sessions.Count);
+        Assert.Contains(sessions, IsFirstAt(9, 10, 10, 5));
+        Assert.Contains(sessions, IsFirstAt(14, 20, 15, 15));
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+    }
+
+    [Fact]
+    public async Task LegacyReplyWithoutTitleQuoteKeepsTheTwoExplicitIntervalsAndTheFullPrintedTitle()
+    {
+        var article = Article.Replace(PrintedTitle, FirstTitle, StringComparison.Ordinal);
+        var sessions = await ExtractFromArticleAsync(article,
+        [
+            FirstSession("09:10", "10:05") with { TitleQuote = null },
+            FirstSession("14:20", "15:15") with { TitleQuote = null },
+            SecondSession() with { TitleQuote = null }
+        ]);
+
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+        Assert.Contains(sessions, IsFirstAt(9, 10, 10, 5));
+        Assert.Contains(sessions, IsFirstAt(14, 20, 15, 15));
+    }
+
+    [Fact]
+    public async Task CannotJoinAStartWithTheEndOfTheOtherInterval()
+    {
+        var sessions = await ExtractAsync(FirstSession("09:10", "15:15"),
+            FirstSession("14:20", "15:15"), SecondSession());
+
+        Assert.DoesNotContain(sessions, session => session.Time == new TimeOnly(9, 10) &&
+            session.EndTime == new TimeOnly(15, 15));
+        Assert.Contains(sessions, IsFirstAt(14, 20, 15, 15));
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+    }
+
+    [Fact]
+    public async Task NeighboringHeadingCannotNameThePreviousSectionsSchedule()
+    {
+        var sessions = await ExtractAsync(FirstSession("09:10", "10:05") with
+        {
+            Title = SecondTitle, TitleQuote = SecondTitle
+        }, SecondSession());
+
+        Assert.DoesNotContain(sessions, session => session.Title == SecondTitle && session.Date.Day == 15);
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+    }
+
+    [Fact]
+    public async Task NeighboringVenueCannotBecomeTheLocationOfTheFirstSession()
+    {
+        var sessions = await ExtractAsync(FirstSession("09:10", "10:05") with { Location = "东岭楼308" },
+            SecondSession());
+
+        Assert.DoesNotContain(sessions, session => session.Date.Day == 15 && session.Location == "东岭楼308");
+        Assert.Contains(sessions, IsVerifiedSecondSession);
+    }
+
+    [Fact]
+    public async Task EveryGroundedOptionOfALargeSignupReachesTheChooser()
+    {
+        var proposals = Enumerable.Range(1, 13).Select(number =>
+        {
+            var title = $"城市测绘实践第{number}组";
+            var room = $"南苑{200 + number}室";
+            var evidence = $"时间：9月16日09:00–10:00\n地点：{room}";
+            return new Proposal(title, title, "2026-09-16", "9月16日", "09:00", "10:00", room, evidence);
+        }).ToArray();
+        var article = Series + "\n\n" + string.Join("\n\n", proposals.Select(p => p.Title + "\n" + p.Evidence));
+
+        var sessions = await ExtractFromArticleAsync(article, proposals);
+
+        Assert.Equal(proposals.Length, sessions.Count);
+        Assert.All(proposals, option => Assert.Contains(sessions,
+            session => session.Title == option.Title && session.Location == option.Location));
+    }
+
+    private static Predicate<AcademicRegistrationSession> IsFirstAt(int hour, int minute, int endHour, int endMinute) =>
+        session => session.Title == FirstTitle && session.Date == new DateOnly(2026, 9, 15) &&
+            session.Time == new TimeOnly(hour, minute) && session.EndTime == new TimeOnly(endHour, endMinute) &&
+            session.Location == "西园楼206" && session.Evidence.LinkedMaterial?.Url == ArticleUrl;
+
+    private static bool IsVerifiedSecondSession(AcademicRegistrationSession session) =>
+        session.Title == SecondTitle && session.Date == new DateOnly(2026, 9, 16) &&
+        session.Time == new TimeOnly(16, 10) && session.EndTime == new TimeOnly(17, 30) &&
+        session.Location == "东岭楼308";
+
+    private const string ArticleUrl = "https://example.org/field-observations";
+
+    private sealed record Proposal(string Title, string? TitleQuote, string Date, string DateQuote, string Time,
+        string EndTime, string Location, string Evidence);
+
+    private static Proposal FirstSession(string from, string to) =>
+        new(FirstTitle, PrintedTitle, "2026-09-15", "9月15日", from, to, "西园楼206", FirstSchedule);
+
+    private static Proposal SecondSession() =>
+        new(SecondTitle, SecondTitle, "2026-09-16", "9月16日", "16:10", "17:30", "东岭楼308", SecondSchedule);
+
+    private static Task<IReadOnlyList<AcademicRegistrationSession>> ExtractAsync(params Proposal[] proposals) =>
+        ExtractFromArticleAsync(Article, proposals);
+
+    private static async Task<IReadOnlyList<AcademicRegistrationSession>> ExtractFromArticleAsync(string articleText,
+        Proposal[] proposals)
+    {
+        var source = new AcademicSource("notice", "group", "社区通知", new(2026, 9, 10, 1, 0, 0, TimeSpan.Zero));
+        var article = new AcademicNotice(source, articleText) { LinkedMaterial = new(ArticleUrl, Series, false) };
+        var notice = new AcademicNotice(source, NoticeText) { AttachedMaterials = [article] };
+        var result = await new AcademicNoticeExtractor(new ModelReply(proposals)).ExtractAsync([notice]);
+        var candidate = Assert.Single(result[source.MessageId]);
+        Assert.Equal(AcademicDateRole.Deadline, candidate.DateRole);
+        Assert.Equal(new DateOnly(2026, 9, 12), candidate.Date);
+        Assert.Equal(new TimeOnly(17, 0), candidate.Time);
+        return Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions();
+    }
+
+    private sealed class ModelReply(Proposal[] proposals) : ILocalAiClient
+    {
+        private static readonly JsonSerializerOptions ReplyOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            CodexCliAiClient.Prepare(request);
+            var anchor = Assert.Single(request.Evidence, source => source.AcademicLinkedMaterial is null);
+            var article = Assert.Single(request.Evidence, source => source.AcademicLinkedMaterial is not null);
+            Assert.Equal(anchor.MessageId, article.AcademicContextFor);
+            var sessions = proposals.Select(p => new
+            {
+                title = p.Title, title_quote = p.TitleQuote, notice_topic = Series,
+                date = p.Date, date_quote = p.DateQuote, time = p.Time, time_quote = p.Time,
+                end_time = p.EndTime, end_time_quote = p.EndTime, location = p.Location,
+                schedule_source = article.MessageId, schedule_evidence = p.Evidence
+            });
+            var item = new
+            {
+                title = Series, kind = "task", change = "create", evidence = NoticeText,
+                date_role = "deadline", date = "2026-09-12", date_quote = "9月12日", time = "17:00", time_quote = "17:00",
+                registration = new { activity_title = Series, sessions }
+            };
+            var reply = JsonSerializer.Serialize(new[] { new { source = anchor.MessageId, items = new[] { item } } }, ReplyOptions);
+            return Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
+        }
+    }
+}

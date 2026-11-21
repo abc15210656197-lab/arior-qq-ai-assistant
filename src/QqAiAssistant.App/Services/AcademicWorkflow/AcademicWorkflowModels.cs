@@ -134,8 +134,6 @@ public sealed record AcademicUnrepresentableRange(DateTimeOffset? EndsAtUtc);
 
 public sealed record AcademicRegistration(string ActivityTitle, AcademicRegistrationSession? Session = null)
 {
-    internal const int MaximumSessions = 12;
-
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<AcademicRegistrationSession>? Sessions { get; init; }
 
