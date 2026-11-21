@@ -139,16 +139,16 @@ public sealed class AcademicContextExpansionTests
         var client = new Client([Supplement]);
         var extractor = new AcademicNoticeExtractor(client);
         var notice = Notice(community) with { RelatedContext = [related] };
-        if (community)
-            await Assert.ThrowsAsync<InvalidDataException>(() => extractor.ExtractCommunityAsync([notice]));
-        else
-        {
-            var candidate = Assert.Single((await extractor.ExtractAsync([notice]))["anchor"]);
-            Assert.Null(candidate.Date);
-            Assert.Null(candidate.Time);
-            Assert.Null(candidate.ScheduleEvidence);
-            Assert.True(candidate.NeedsReview);
-        }
+        var result = community ? await extractor.ExtractCommunityAsync([notice]) : await extractor.ExtractAsync([notice]);
+        var candidate = Assert.Single(result["anchor"]);
+        Assert.Null(candidate.Date);
+        Assert.Null(candidate.Time);
+        Assert.Null(candidate.ScheduleEvidence);
+        Assert.True(candidate.NeedsReview);
+        var proposal = Assert.Single(candidate.ScheduleProposals);
+        Assert.Equal(new DateOnly(2026, 11, 14), proposal.Date);
+        Assert.Equal(new TimeOnly(19, 0), proposal.Time);
+        Assert.Equal(notice.Source, proposal.Evidence.Source);
     }
 
     [Fact]
