@@ -397,7 +397,7 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Contains(details.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "CompleteItem_OnClick");
         var detailsFolderActions = details.Descendants(Ui + "Button")
             .Where(button => (string?)button.Attribute("Click") == "ItemDisposition_OnClick");
-        Assert.Equal(new (string?, string?)[] { ("Read", "已读"), ("Pending", "移回待确认") },
+        Assert.Equal(new (string?, string?)[] { ("Read", "移至已读"), ("Pending", "移回待确认") },
             detailsFolderActions.Select(button => ((string?)button.Attribute("Tag"), (string?)button.Attribute("Content"))));
         var timeline = Assert.Single(layout.Descendants(Ui + "ListBox"), element =>
             (string?)element.Attribute(Xaml + "Name") == "ItemList");

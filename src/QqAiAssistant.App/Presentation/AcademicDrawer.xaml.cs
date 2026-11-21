@@ -1017,11 +1017,9 @@ internal partial class AcademicDrawer : UserControl
             get
             {
                 var value = Item.Value;
-                if (value.ScheduleEvidence is { } schedule)
-                    return schedule.LinkedMaterial is null ? new(schedule.Source, schedule.Quote) : null;
-                return !string.IsNullOrWhiteSpace(value.Evidence) && Item.Sources.FirstOrDefault() is { } source &&
-                    (value.Date is not null || value.DateOptions is not null || value.ScheduleWording is not null)
-                    ? new(source, value.Evidence) : null;
+                // Without separate schedule evidence the time comes from the item's own evidence, which the
+                // evidence section already shows; repeating it as 时间依据 would print the same quote twice.
+                return value.ScheduleEvidence is { LinkedMaterial: null } schedule ? new(schedule.Source, schedule.Quote) : null;
             }
         }
         public bool HasHistory => Item.PreviousValues is { Count: > 0 };
