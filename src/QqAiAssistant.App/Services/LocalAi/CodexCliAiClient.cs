@@ -76,10 +76,22 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         return new(captured, _materials);
     }
 
+    private static readonly IReadOnlySet<string> EmptySourceIds = new HashSet<string>(StringComparer.Ordinal);
+
     internal IReadOnlySet<string> ReadVisualSourceIds
     {
-        get { lock (_deliveredVisualIds) return _deliveredVisualIds.ToHashSet(StringComparer.Ordinal); }
+        get
+        {
+            HashSet<string> ids;
+            lock (_deliveredVisualIds) ids = _deliveredVisualIds.ToHashSet(StringComparer.Ordinal);
+            if (_materials is { } materials) ids.UnionWith(materials.ReadVisualSourceIds);
+            return ids;
+        }
     }
+
+    internal IReadOnlySet<string> ReadFileSourceIds => _materials?.ReadFileSourceIds ?? EmptySourceIds;
+
+    internal HarnessMediaOffer MaterialMediaOffer => _materials?.MediaOffer ?? default;
 
     public async Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
@@ -129,9 +141,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     {
         cancellationToken.ThrowIfCancellationRequested();
         var images = ImagesFor(request);
-        var turn = Prepare(request, images);
         var materials = MaterialsFor(request);
-        if (materials is not null) turn = turn with { Prompt = turn.Prompt + MaterialToolNotice };
+        var turn = Prepare(request, images, hasMaterialTools: materials is not null);
         if (InputSize(turn, images) > LocalAiRequestSizer.MaximumInputUtf8Bytes) throw Error("input_too_large");
         var work = EnsureEmptyWorkDirectory();
         using var executable = await FindVerifiedExecutableAsync(work, cancellationToken).ConfigureAwait(false);
@@ -154,7 +165,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     public long GetInputUtf8ByteUpperBound(AiRequest request)
     {
         var images = ImagesFor(request);
-        return InputSize(Prepare(request, images), images);
+        return InputSize(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), images);
     }
 
     public long GetInputUtf8ByteLimit(AiRequest request) => LocalAiRequestSizer.MaximumInputUtf8Bytes;
@@ -170,7 +181,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     /// <summary>Visual bytes one CLI request carries; a batch with more is reported as too large and split.</summary>
     internal const long MaximumRequestImageBytes = HarnessQuestionImageMaterials.MaximumBytes;
 
-    private const string MaterialToolNotice = "\n\n所选会话中设为「按需读取」的 QQ 图片和文件没有附在这里。问题涉及图片画面或文件内容时，用 qqai 工具先列出再读取需要的几项；未读取的图片和文件不可当作已看过。";
+    private const string MaterialToolNotice = "所选会话中设为「按需读取」的 QQ 图片和文件没有附在这里。问题涉及图片画面或文件内容时，用 qqai 工具先列出再读取需要的几项；未读取的图片和文件不可当作已看过。";
 
     // Material tools serve the same requests that carry attached images: reading the original messages of a question.
     private CodexCliMaterialTools? MaterialsFor(AiRequest request) =>
@@ -241,7 +252,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         return arguments.ToArray();
     }
 
-    internal static PreparedTurn Prepare(AiRequest request, IReadOnlyList<HarnessImageAsset>? images = null)
+    internal static PreparedTurn Prepare(AiRequest request, IReadOnlyList<HarnessImageAsset>? images = null,
+        bool hasMaterialTools = false)
     {
         var validated = AiRequestPolicy.ValidateAndCapture(request, id => SupportedModelIds.Contains(id, StringComparer.Ordinal), Error);
         string effort;
@@ -268,10 +280,15 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var messages = LocalAiRequestSizer.BuildMessages(fitted, citations is null ? null : CitationAliasTransport.InstructionsFor(fitted));
         var prompt = new StringBuilder();
         prompt.AppendLine(messages[0].content);
-        prompt.AppendLine("仅提交最终回答，遵循本轮 question 指定的输出格式。不要调用工具，也不要读取当前工作目录。");
+        prompt.AppendLine(hasMaterialTools
+            ? "仅提交最终回答，遵循本轮 question 指定的输出格式。只可在问题需要时调用本轮提供的 qqai 只读材料工具，不要调用其他工具，也不要读取当前工作目录。"
+            : "仅提交最终回答，遵循本轮 question 指定的输出格式。不要调用工具，也不要读取当前工作目录。");
+        if (hasMaterialTools) prompt.AppendLine(MaterialToolNotice);
         if (images is { Count: > 0 })
         {
-            prompt.AppendLine("本轮随消息直接提供以下图像，按顺序对应列出的来源编号。不调用媒体工具。仅这些编号的实际画面可用于分析和支持 quote:null；其余图片和 PDF 页面仍未提供。");
+            prompt.AppendLine(hasMaterialTools
+                ? "本轮随消息直接提供以下图像，按顺序对应列出的来源编号。仅这些直接提供的编号或通过 qqai 工具实际读取返回的编号可用于分析和支持 quote:null；其余图片和 PDF 页面仍未提供。"
+                : "本轮随消息直接提供以下图像，按顺序对应列出的来源编号。不调用媒体工具。仅这些编号的实际画面可用于分析和支持 quote:null；其余图片和 PDF 页面仍未提供。");
             for (var index = 0; index < images.Count; index++)
                 prompt.Append("第 ").Append(index + 1).Append(" 张图像 · 原文编号 ")
                     .AppendLine(citations is not null

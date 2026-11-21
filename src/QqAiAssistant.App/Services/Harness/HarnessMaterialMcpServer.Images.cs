@@ -104,7 +104,9 @@ public sealed partial class HarnessMaterialMcpServer
                 if (Text(tool?["name"]) is ListToolName or ReadToolName) tools.Remove(tool);
             foreach (var tool in tools)
                 if (tool?["description"] is JsonValue description && description.TryGetValue<string>(out var text))
-                    tool["description"] = text.Replace("成功后父进程在下一次模型请求注入真实画面", "成功后画面在本工具结果中返回", StringComparison.Ordinal);
+                    tool["description"] = text
+                        .Replace("成功后父进程在下一次模型请求注入真实画面", "成功后画面在本工具结果中返回", StringComparison.Ordinal)
+                        .Replace("成功后父进程在下一次模型输入注入该页像素", "成功后该页画面在本工具结果中返回", StringComparison.Ordinal);
         }
         // Every material tool only reads; mark it so clients that gate other tools on approval can call it.
         foreach (var tool in tools) if (tool is JsonObject definition) definition["annotations"] = new JsonObject { ["readOnlyHint"] = true };

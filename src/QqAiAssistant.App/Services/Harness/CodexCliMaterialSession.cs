@@ -14,12 +14,14 @@ public sealed class CodexCliMaterialSession : IDisposable
     private bool _disposed;
 
     private CodexCliMaterialSession(HarnessMaterialMcpServer server, HarnessMaterialSetHandle handle,
-        HarnessQuestionImageMaterials images, string token)
+        HarnessQuestionImageMaterials images, HarnessFileMaterialSource? files, HarnessMediaOffer mediaOffer, string token)
     {
         _server = server;
         _handle = handle;
         _images = images;
-        Tools = new CodexCliMaterialTools(handle.Url, token);
+        Tools = new CodexCliMaterialTools(handle.Url, token, mediaOffer,
+            () => _images.Status.DeliveredSourceIds,
+            files is null ? null : () => files.ReturnedSourceMessageIds);
     }
 
     public CodexCliMaterialTools Tools { get; }
@@ -39,7 +41,11 @@ public sealed class CodexCliMaterialSession : IDisposable
             var imageView = new HarnessImageMaterialView(owner, id => id);
             var fileView = files is null ? null : new HarnessFileMaterialView(files, id => id, files.SupportsPageImages ? imageView : null);
             var handle = server.RegisterInlineImageSet(generation, images is null ? null : imageView, fileView);
-            return new CodexCliMaterialSession(server, handle, owner, token);
+            var offer = new HarnessMediaOffer(
+                Images: images is { Items.Count: > 0 },
+                Files: files is { Items.Count: > 0 },
+                PageImages: files is { Items.Count: > 0, SupportsPageImages: true });
+            return new CodexCliMaterialSession(server, handle, owner, files, offer, token);
         }
         catch
         {

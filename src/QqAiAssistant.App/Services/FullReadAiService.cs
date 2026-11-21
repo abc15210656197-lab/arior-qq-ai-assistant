@@ -149,7 +149,8 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
     }
 
     /// <summary>The QQ images/files this question's harness actually offers; prompts must state exactly this.</summary>
-    private HarnessMediaOffer Media => _client is IHarnessQuestionSession question ? question.MediaOffer : default;
+    private HarnessMediaOffer Media => _client is IHarnessQuestionSession question ? question.MediaOffer :
+        _client is CodexCliAiClient directCodex ? directCodex.MaterialMediaOffer : default;
 
     private long InputByteUpperBound(AiRequest request) => _client is ILocalAiRequestInputSizer provider
         ? provider.GetInputUtf8ByteUpperBound(request)
@@ -162,7 +163,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         int count, string? reasoningEffort) =>
         LocalAiRequestSizer.FitConversationTurns(new AiRequest(model,
             FullReadPrompt.ExtractionQuestion(plan.Background, plan.Question, index + 1, count, Media,
-                directMaterial: _client is CodexCliAiClient), evidence)
+                directMaterial: _client is CodexCliAiClient && !Media.Any), evidence)
             { ConversationTurns = plan.ConversationTurns, ReasoningEffort = reasoningEffort, WorkspaceMemory = plan.WorkspaceMemory,
                 DynamicContextMemory = plan.DynamicContextMemory,
                 FullReadResponse = FullReadResponseKind.Findings }, _planner.InputByteBudget);
@@ -385,7 +386,10 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 readMedia.UnionWith(visualQuestion.ReadFileSourceIds.Where(plan.Sources.ContainsKey));
             }
             else if (_client is CodexCliAiClient directCodex)
+            {
                 readMedia.UnionWith(directCodex.ReadVisualSourceIds.Where(plan.Sources.ContainsKey));
+                readMedia.UnionWith(directCodex.ReadFileSourceIds.Where(plan.Sources.ContainsKey));
+            }
             return readMedia;
         }
 

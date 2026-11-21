@@ -293,4 +293,19 @@ public sealed class CodexCliAiClientTests
         Assert.True(CodexCliAiClient.HasChatGptLoginMarker("", "Logged in using ChatGPT\r\n"));
         Assert.False(CodexCliAiClient.HasChatGptLoginMarker("", "Logged in using an API key"));
     }
+
+    [Fact]
+    public void MaterialToolsPromptDoesNotContradictAndPlacesNoticeBeforeEvidence()
+    {
+        var request = new AiRequest(CodexCliAiClient.ModelId, "图里写了什么",
+            [new AiEvidence("m1", "[图片]")]);
+        var turn = CodexCliAiClient.Prepare(request, hasMaterialTools: true);
+
+        Assert.DoesNotContain("不要调用工具，也不要读取当前工作目录", turn.Prompt, StringComparison.Ordinal);
+        Assert.Contains("qqai", turn.Prompt, StringComparison.Ordinal);
+        var noticeIndex = turn.Prompt.IndexOf("按需读取", StringComparison.Ordinal);
+        var evidenceIndex = turn.Prompt.IndexOf("本轮问题和授权材料：", StringComparison.Ordinal);
+        Assert.True(noticeIndex >= 0 && evidenceIndex > noticeIndex,
+            "Material tool instructions must appear in the trusted header before untrusted evidence.");
+    }
 }
