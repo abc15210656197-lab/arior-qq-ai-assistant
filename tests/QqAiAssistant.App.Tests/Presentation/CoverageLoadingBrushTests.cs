@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
@@ -10,7 +11,7 @@ using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App.Tests.Presentation;
 
-/// <summary>Synthetic brushes and bars only; no storage or network. Windows are shown off screen.</summary>
+/// <summary>Synthetic brushes and bars only; no storage or network. Content is hosted in a hidden off-screen HwndSource.</summary>
 [Collection(WpfLayoutCollection.Name)]
 public sealed class CoverageLoadingBrushTests
 {
@@ -97,13 +98,10 @@ public sealed class CoverageLoadingBrushTests
     public void ALegendAloneDoesNotKeepTheSweepRunning() => InSta(() =>
     {
         CoverageTimelinePalette.UseLoadingShimmer(animate: true);
-        var window = OffScreen(new CoverageLegend());
-        try
-        {
-            ShowAndWait(window);
-            Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
-        }
-        finally { window.Close(); }
+        using var host = new OffScreenHost(new CoverageLegend());
+        Drain();
+        Assert.True(host.Root.IsVisible);
+        Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
     });
 
     [Fact]
@@ -113,12 +111,12 @@ public sealed class CoverageLoadingBrushTests
         var bar = new CoverageBar { Width = 300, Segments = Bar(CoverageTimelineState.Loading) };
         // The settings host is hidden, not collapsed, when settings close: its bars stay in the tree.
         var page = new Grid { Children = { bar } };
-        var window = OffScreen(new StackPanel { Children = { page } });
+        Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
+        var host = new OffScreenHost(new StackPanel { Children = { page } });
         try
         {
-            Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
-            ShowAndWait(window);
-            Assert.True(bar.ShowsLoading, $"Bar not reported as showing loading: IsVisible={bar.IsVisible} page={page.IsVisible} window={window.IsVisible} segs={bar.Segments?.Count} state={bar.Segments?[0].State}");
+            Drain();
+            Assert.True(bar.ShowsLoading, $"Bar not reported as showing loading: IsVisible={bar.IsVisible} page={page.IsVisible} root={host.Root.IsVisible} segs={bar.Segments?.Count} state={bar.Segments?[0].State}");
             Assert.True(CoverageTimelinePalette.IsLoadingShimmerRunning);
 
             page.Visibility = Visibility.Hidden;
@@ -141,7 +139,7 @@ public sealed class CoverageLoadingBrushTests
             Drain();
             Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
         }
-        finally { window.Close(); }
+        finally { host.Dispose(); }
         Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
     });
 
@@ -156,54 +154,58 @@ public sealed class CoverageLoadingBrushTests
             Width = 900, DataContext = new TimeRangeViewModel(Start.AddDays(-30), Start.AddDays(30), Start, Start.AddDays(2), TimeZoneInfo.Utc),
             SegmentsSource = segments
         };
-        var window = OffScreen(timeline);
-        try
-        {
-            ShowAndWait(window);
-            Assert.True(timeline.ShowsLoading, $"Timeline not reported as showing loading: IsVisible={timeline.IsVisible} window={window.IsVisible} actualWidth={timeline.ActualWidth:F0}");
-            Assert.True(CoverageTimelinePalette.IsLoadingShimmerRunning);
+        using var host = new OffScreenHost(timeline);
+        Drain();
+        Assert.True(timeline.ShowsLoading, $"Timeline not reported as showing loading: IsVisible={timeline.IsVisible} root={host.Root.IsVisible} actualWidth={timeline.ActualWidth:F0}");
+        Assert.True(CoverageTimelinePalette.IsLoadingShimmerRunning);
 
-            timeline.Visibility = Visibility.Hidden;
-            Drain();
-            Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
-            timeline.Visibility = Visibility.Visible;
-            Drain();
-            Assert.True(CoverageTimelinePalette.IsLoadingShimmerRunning);
+        timeline.Visibility = Visibility.Hidden;
+        Drain();
+        Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
+        timeline.Visibility = Visibility.Visible;
+        Drain();
+        Assert.True(CoverageTimelinePalette.IsLoadingShimmerRunning);
 
-            for (var index = 0; index < segments.Count; index++)
-                segments[index] = segments[index] with { State = CoverageTimelineState.Archived };
-            Drain();
-            Assert.False(timeline.ShowsLoading);
-            Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
-        }
-        finally { window.Close(); }
+        for (var index = 0; index < segments.Count; index++)
+            segments[index] = segments[index] with { State = CoverageTimelineState.Archived };
+        Drain();
+        Assert.False(timeline.ShowsLoading);
+        Assert.False(CoverageTimelinePalette.IsLoadingShimmerRunning);
     });
 
     private static IReadOnlyList<CoverageBarSegment> Bar(CoverageTimelineState state) =>
         [new(Start, Start.AddHours(2), state, "合成会话", ["10001"], "合成")];
 
-    private static Window OffScreen(UIElement content) => new()
-    {
-        Content = content, Width = 1000, Height = 300,
-        WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false,
-        Left = -10000, Top = -10000
-    };
-
-    // Layout, render and visibility updates after Show can trail by a dispatcher pass on a busy machine: wait until idle.
+    // Layout, Loaded and visibility updates arrive in dispatcher passes: wait until idle.
     private static void Drain() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
 
-    // In full-suite runs the off-screen window has been seen to report IsVisible=False right after Show(). Wait for the
-    // window itself (up to 3 s) so the assertions test the shimmer, not how quickly the desktop shows a window.
-    private static void ShowAndWait(Window window)
+    /// <summary>
+    /// Hosts content in a hidden HwndSource. The root of a presentation source is visible when its own Visibility is
+    /// Visible and it is connected to the source, so these checks do not depend on the desktop actually showing a
+    /// top-level window: in full-suite runs an off-screen Window sometimes never became visible at all.
+    /// </summary>
+    private sealed class OffScreenHost : IDisposable
     {
-        window.Show();
-        for (var attempt = 0; attempt < 100 && !window.IsVisible; attempt++)
+        private const int PopupStyle = unchecked((int)0x80000000); // WS_POPUP, without WS_VISIBLE
+        private readonly HwndSource _source;
+
+        internal OffScreenHost(UIElement content)
         {
-            Drain();
-            Thread.Sleep(30);
+            _source = new HwndSource(new HwndSourceParameters("CoverageLoadingBrushTests", 1000, 300)
+            {
+                PositionX = -10000, PositionY = -10000, WindowStyle = PopupStyle
+            });
+            Root = new Border { Width = 1000, Height = 300, Child = content };
+            _source.RootVisual = Root;
         }
-        Drain();
-        Assert.True(window.IsVisible, "The off-screen test window did not become visible within 3 s; the shimmer checks could not run.");
+
+        internal FrameworkElement Root { get; }
+
+        public void Dispose()
+        {
+            _source.RootVisual = null;
+            _source.Dispose();
+        }
     }
 
     private static void InSta(Action action)
