@@ -996,8 +996,14 @@
         <ContentControl x:Name="TimelineHost" DataContext="{Binding TimeRange}" Loaded="Timeline_OnLoaded" Height="184" HorizontalContentAlignment="Stretch" Panel.ZIndex="2"/>
         <Border x:Name="QuestionComposerEditor" BorderThickness="0" CornerRadius="18" Margin="14,27,14,26" Padding="12,12,12,12" Background="#FCFAFC" Panel.ZIndex="1">
           <Border.Resources>
+            <Style x:Key="ComposerMenuFocus" TargetType="Control">
+              <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
+                <Border Margin="1" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource AccentBrush}"
+                        SnapsToDevicePixels="True" IsHitTestVisible="False"/>
+              </ControlTemplate></Setter.Value></Setter>
+            </Style>
             <Style x:Key="ComposerMenuToggle" TargetType="ToggleButton">
-              <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+              <Setter Property="FocusVisualStyle" Value="{StaticResource ComposerMenuFocus}"/>
               <Setter Property="Foreground" Value="{StaticResource InkBrush}"/><Setter Property="Background" Value="Transparent"/>
               <Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="8,5"/><Setter Property="Cursor" Value="Hand"/>
               <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">

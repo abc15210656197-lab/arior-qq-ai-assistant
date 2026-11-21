@@ -469,6 +469,46 @@ public sealed class TimelineComposerPresentationTests
         root.Arrange(new Rect(0, 0, width, 184));
         root.UpdateLayout();
     }
+
+    [Fact]
+    public void AnswerGrowthKeepsTheSubmittedQuestionAndManualReadingPosition()
+    {
+        InSta(() =>
+        {
+            var content = new Border { Height = 900 };
+            var scroll = new ScrollViewer { Content = content, CanContentScroll = false };
+            Layout(scroll, 500);
+            MainWindow.RevealLatestQuestion(scroll);
+            Layout(scroll, 500);
+            var submittedAt = scroll.VerticalOffset;
+            Assert.True(submittedAt > 0);
+            Assert.Equal(scroll.ScrollableHeight, submittedAt);
+            content.Height += 600;
+            Layout(scroll, 500);
+            Assert.Equal(submittedAt, scroll.VerticalOffset);
+            scroll.ScrollToVerticalOffset(90);
+            Layout(scroll, 500);
+            scroll.Content = new Border { Height = 2200 };
+            Layout(scroll, 500);
+            Assert.Equal(90d, scroll.VerticalOffset);
+        });
+    }
+
+    [Fact]
+    public void ComposerPlusKeyboardFocusUsesARoundedRing()
+    {
+        var layout = ReadLayout();
+        var plus = NamedMarkup(layout, "ComposerPlusToggle");
+        Assert.Equal("{StaticResource ComposerMenuToggle}", (string?)plus.Attribute("Style"));
+        var styles = layout.Descendants(Ui + "Style");
+        var toggle = styles.Single(style => (string?)style.Attribute(Xaml + "Key") == "ComposerMenuToggle");
+        var focus = toggle.Elements(Ui + "Setter").Single(node => (string?)node.Attribute("Property") == "FocusVisualStyle");
+        Assert.Equal("{StaticResource ComposerMenuFocus}", (string?)focus.Attribute("Value"));
+        var border = styles.Single(style => (string?)style.Attribute(Xaml + "Key") == "ComposerMenuFocus")
+            .Descendants(Ui + "Border").Single();
+        Assert.Equal("1", (string?)border.Attribute("BorderThickness"));
+        Assert.Equal("16", (string?)border.Attribute("CornerRadius"));
+    }
     private static void InSta(Action action)
     {
         ExceptionDispatchInfo? failure = null;

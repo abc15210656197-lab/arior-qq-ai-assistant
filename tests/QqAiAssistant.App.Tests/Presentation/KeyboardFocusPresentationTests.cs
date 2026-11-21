@@ -8,15 +8,16 @@ public sealed class KeyboardFocusPresentationTests
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     [Fact]
-    public void Shared_keyboard_focus_marks_only_the_bottom_edge_and_text_input_does_not_force_a_click_outline()
+    public void Shared_keyboard_focus_uses_a_rounded_ring_and_text_input_does_not_force_a_click_outline()
     {
         var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "App.styles.xaml"));
         var focus = document.Descendants(Ui + "Style")
             .Single(style => (string?)style.Attribute(Xaml + "Key") == "KeyboardFocusOutline");
-        var line = Assert.Single(focus.Descendants(Ui + "Border"));
-        Assert.Equal("0,0,0,1", (string?)line.Attribute("BorderThickness"));
-        Assert.Equal("{DynamicResource AcademicGoldFrame}", (string?)line.Attribute("BorderBrush"));
-        Assert.Equal("False", (string?)line.Attribute("IsHitTestVisible"));
+        var ring = Assert.Single(focus.Descendants(Ui + "Border"));
+        Assert.Equal("1", (string?)ring.Attribute("BorderThickness"));
+        Assert.Equal("7", (string?)ring.Attribute("CornerRadius"));
+        Assert.Equal("{DynamicResource AccentBrush}", (string?)ring.Attribute("BorderBrush"));
+        Assert.Equal("False", (string?)ring.Attribute("IsHitTestVisible"));
 
         var fallback = Assert.Single(document.Descendants(Ui + "Style"), style =>
             (string?)style.Attribute(Xaml + "Key") == "{x:Static SystemParameters.FocusVisualStyleKey}");

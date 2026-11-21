@@ -1,4 +1,3 @@
-using System.Collections.Specialized;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
@@ -9,7 +8,7 @@ using QqAiAssistant.Search.Query;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
 
-/// <summary>Synthetic workspace interactions: manual consent, sync banners, search and chat scrolling.</summary>
+/// <summary>Synthetic workspace interactions: manual consent, sync banners and search.</summary>
 public sealed class WorkspaceInteractionTests
 {
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
@@ -183,17 +182,6 @@ public sealed class WorkspaceInteractionTests
         await test.ViewModel.SearchTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Single(test.ViewModel.Results);
         Assert.Contains("找到 1 条", test.ViewModel.StatusMessage, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void OnlyAppendedOrReplacedChatTurnsFollowTheConversationToTheEnd()
-    {
-        var turn = new object();
-        Assert.True(MainWindow.FollowsChatChange(new(NotifyCollectionChangedAction.Add, turn, 4), 5));
-        Assert.True(MainWindow.FollowsChatChange(new(NotifyCollectionChangedAction.Replace, turn, new object(), 2), 5));
-        // Older history inserted above the reader keeps the reading position.
-        Assert.False(MainWindow.FollowsChatChange(new(NotifyCollectionChangedAction.Add, turn, 0), 5));
-        Assert.False(MainWindow.FollowsChatChange(new(NotifyCollectionChangedAction.Reset), 0));
     }
 
     private static async Task RunAsync(MainWindowViewModel viewModel, AsyncRelayCommand command)

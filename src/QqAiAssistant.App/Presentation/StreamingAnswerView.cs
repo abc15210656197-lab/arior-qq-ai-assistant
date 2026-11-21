@@ -10,7 +10,6 @@ public sealed class StreamingAnswerView : ContentControl
 
     private bool _rendering;
     private long _revision;
-    public event EventHandler? PreviewUpdated;
 
     public StreamingAnswerView()
     {
@@ -63,7 +62,6 @@ public sealed class StreamingAnswerView : ContentControl
                 if (document is null) return;
                 if (Content is AnswerView answer) answer.UpdateStreamingDocument(document);
                 else Content = new AnswerView(document, streaming: true);
-                PreviewUpdated?.Invoke(this, EventArgs.Empty);
             });
         }
     }

@@ -1,4 +1,3 @@
-using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
@@ -15,7 +14,6 @@ public partial class MainWindow : Window
 {
     private MainWindowViewModel? _chatViewModel;
     private DispatcherOperation? _pendingConversationScroll;
-    private bool _lastAiBusy;
     private string _lastPendingQuestion = string.Empty;
     private bool _closed;
     private readonly DispatcherTimer _statusTimer;
@@ -227,7 +225,6 @@ public partial class MainWindow : Window
         if (_chatViewModel is not null)
         {
             _chatViewModel.IsInboxForeground = false;
-            _chatViewModel.ChatTurns.CollectionChanged -= OnChatTurnsChanged;
             _chatViewModel.PropertyChanged -= OnChatViewModelPropertyChanged;
             _chatViewModel.NewChatStarting -= OnNewChatStarting;
         }
@@ -235,33 +232,11 @@ public partial class MainWindow : Window
         RefreshWorkspaceNoticeCountdown();
         UpdateInboxForeground();
         UpdateSettingsSidebar(animate: false);
-        _lastAiBusy = viewModel?.IsAiBusy ?? false;
         _lastPendingQuestion = viewModel?.AiPendingQuestion ?? string.Empty;
         if (viewModel is null || _closed) return;
-        viewModel.ChatTurns.CollectionChanged += OnChatTurnsChanged;
         viewModel.PropertyChanged += OnChatViewModelPropertyChanged;
         viewModel.NewChatStarting += OnNewChatStarting;
     }
-
-    private void OnChatTurnsChanged(object? sender, NotifyCollectionChangedEventArgs eventArgs)
-    {
-        var viewModel = _chatViewModel;
-        if (viewModel is null || !ReferenceEquals(sender, viewModel.ChatTurns) ||
-            !FollowsChatChange(eventArgs, viewModel.ChatTurns.Count)) return;
-        ForActiveChat(viewModel, () => ScheduleConversationScroll(viewModel));
-    }
-
-    /// <summary>
-    /// A new or replaced turn scrolls to the end. Older history inserted at the top while the
-    /// reader is up there must keep the reading position instead.
-    /// </summary>
-    internal static bool FollowsChatChange(NotifyCollectionChangedEventArgs change, int count) => change.Action switch
-    {
-        NotifyCollectionChangedAction.Replace => true,
-        NotifyCollectionChangedAction.Add => change.NewStartingIndex < 0 ||
-            change.NewStartingIndex + (change.NewItems?.Count ?? 1) >= count,
-        _ => false,
-    };
 
     private void OnChatViewModelPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
@@ -300,24 +275,21 @@ public partial class MainWindow : Window
             return;
         }
         if (sender is not MainWindowViewModel viewModel ||
-            eventArgs.PropertyName is not (nameof(MainWindowViewModel.AiPendingQuestion) or nameof(MainWindowViewModel.IsAiBusy))) return;
+            eventArgs.PropertyName != nameof(MainWindowViewModel.AiPendingQuestion)) return;
         ForActiveChat(viewModel, () =>
         {
-            if (!string.IsNullOrEmpty(viewModel.AiPendingQuestion))
+            var submitted = _lastPendingQuestion.Length == 0 && viewModel.AiPendingQuestion.Length > 0;
+            _lastPendingQuestion = viewModel.AiPendingQuestion;
+            if (submitted)
             {
-                if (eventArgs.PropertyName == nameof(MainWindowViewModel.AiPendingQuestion) &&
-                    _lastPendingQuestion.Length == 0 && !viewModel.HasChatTurns)
+                if (!viewModel.HasChatTurns)
                 {
                     CancelNewChatTransition();
                     PlayFirstQuestionAcademicPeekExit();
                 }
                 PlayFirstQuestionLandmarkExit();
+                ScheduleConversationScroll(viewModel);
             }
-            var changed = _lastAiBusy != viewModel.IsAiBusy ||
-                !string.Equals(_lastPendingQuestion, viewModel.AiPendingQuestion, StringComparison.Ordinal);
-            _lastAiBusy = viewModel.IsAiBusy;
-            _lastPendingQuestion = viewModel.AiPendingQuestion;
-            if (changed) ScheduleConversationScroll(viewModel);
         });
     }
 
@@ -326,11 +298,6 @@ public partial class MainWindow : Window
         if (sender is not ContentControl host || host.Content is StreamingAnswerView) return;
         var preview = new StreamingAnswerView();
         preview.SetBinding(StreamingAnswerView.MarkdownProperty, nameof(MainWindowViewModel.AiStreamingText));
-        preview.PreviewUpdated += (_, _) =>
-        {
-            if (_chatViewModel is { } viewModel && ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset < 70)
-                ScheduleConversationScroll(viewModel);
-        };
         host.Content = preview;
     }
 
@@ -347,15 +314,19 @@ public partial class MainWindow : Window
 
     private void ScheduleConversationScroll(MainWindowViewModel viewModel)
     {
-        // Coalesce actual new messages/state transitions after bindings and layout.
-        // No ScrollChanged handler is attached: reading older messages never forces a jump.
         _pendingConversationScroll?.Abort();
         _pendingConversationScroll = Dispatcher.InvokeAsync(() =>
         {
             _pendingConversationScroll = null;
             if (!_closed && IsLoaded && ReferenceEquals(_chatViewModel, viewModel))
-                ConversationScroll.ScrollToEnd();
+                RevealLatestQuestion(ConversationScroll);
         }, DispatcherPriority.Loaded);
+    }
+
+    internal static void RevealLatestQuestion(ScrollViewer viewer)
+    {
+        // A finite offset keeps the reader here as the answer below grows.
+        viewer.ScrollToVerticalOffset(viewer.ScrollableHeight);
     }
 
     private void OnChatWindowClosed(object? sender, EventArgs eventArgs)
