@@ -9,7 +9,9 @@ namespace QqAiAssistant.Platform.Windows.Storage;
 
 public enum DiagnosticOperation { None, Startup, ConnectQq, AutoReceive, RefreshMessages, Backfill,
     PauseBackfill, AskAi, ConnectModel, OpenInbox, OpenChat, OpenHistory, NewChat, RestoreHistory, SaveHistory, UiFailure,
-    HistorySourceRead, HistoryCursorRecovery, AcademicExtraction, AcademicCommunityExtraction }
+    HistorySourceRead, HistoryCursorRecovery, AcademicExtraction, AcademicCommunityExtraction,
+    // One UI-thread dispatcher operation that ran too long. Count = context bits, Pages = DispatcherPriority value.
+    UiStall }
 public enum DiagnosticOutcome { Started, Succeeded, Failed, Cancelled, Changed, FinishedAttempt }
 public enum DiagnosticFailure { None, Cancelled, SourceUnavailable, StorageDenied, Authentication, InvalidData, Unexpected,
     CursorMissing, CursorRepeated, Incomplete, SourceTimeout, SourceTransport, SourceHttpRejected, SourceApiRejected,

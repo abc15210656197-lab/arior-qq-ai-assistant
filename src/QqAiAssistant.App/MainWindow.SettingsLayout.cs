@@ -57,6 +57,8 @@ public partial class MainWindow
         var open = !history && _chatViewModel?.IsSettingsVisible == true;
         var wasOpen = _settingsSidebarOpen;
         _settingsSidebarOpen = open;
+        // Closed numeric context for a UI stall right after leaving settings (no content is recorded).
+        if (wasOpen && !open) QqAiAssistant.App.Services.UiStallMonitor.NoteSettingsClosed();
 
         try
         {

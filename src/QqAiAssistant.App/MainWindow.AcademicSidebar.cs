@@ -77,6 +77,12 @@ public partial class MainWindow
         private const double Feather = 0.38;
         private const double Start = -Feather;
         private const double End = 2 + Feather;
+        // Both masks map brush y to element y as (y + travel) * height (Absolute mapping; the group translates first,
+        // then scales). With u = y / height in [0, 1]:
+        //   outgoing alpha = clamp((u - travel) / Feather, 0, 1): opaque at Start, fully transparent once travel >= 1;
+        //   incoming alpha = clamp((travel - 1 - u) / Feather, 0, 1): fully transparent while travel <= 1, opaque at End.
+        // At Midpoint = (Start + End) / 2 = 1 neither surface shows; only the fixed rail behind them does.
+        internal const double Midpoint = (Start + End) / 2;
         // Extra time after the planned duration before the sweep settles without its clock.
         internal static readonly TimeSpan SettleMargin = TimeSpan.FromMilliseconds(400);
         private readonly FrameworkElement _outgoing;
@@ -95,10 +101,17 @@ public partial class MainWindow
             outgoing.OpacityMask = CreateMask(0, Colors.Transparent, Colors.Black, transform);
             incoming.OpacityMask = CreateMask(-1 - Feather, Colors.Black, Colors.Transparent, transform);
             // Keep both sides arranged for the whole sweep. The fixed purple rail shows through the masks.
+            // The initial travel (Start) is never rendered: both callers call AnimateTo in the same operation.
             incoming.Visibility = Visibility.Visible;
         }
 
         internal void SetHeight(double height) => _height.ScaleY = Math.Max(1, height);
+
+        /// <summary>The current travel, animated or not.</summary>
+        internal double Travel => _travel.Y;
+
+        /// <summary>Duration of the latest motion started by <see cref="AnimateTo"/>; zero when it finished at once.</summary>
+        internal TimeSpan PlannedDuration { get; private set; }
 
         /// <summary>
         /// Moves the sweep toward <paramref name="target"/> and calls <paramref name="finish"/> exactly once when it
@@ -108,19 +121,25 @@ public partial class MainWindow
         {
             var motion = ++_motion;
             StopSettleTimer();
-            var from = _travel.Y;
-            var to = ReferenceEquals(target, _incoming) ? End : Start;
+            var towardIncoming = ReferenceEquals(target, _incoming);
+            // The right side switches at once, so the surface that is not the target must already be hidden in the
+            // next rendered frame: start no earlier than the midpoint (see the mask math above). A fresh sweep only
+            // reveals the new surface top-down; a reversal reveals the other surface bottom-up.
+            var from = towardIncoming ? Math.Max(_travel.Y, Midpoint) : Math.Min(_travel.Y, Midpoint);
+            var to = towardIncoming ? End : Start;
             var distance = Math.Abs(to - from) / (End - Start);
             _travel.BeginAnimation(TranslateTransform.YProperty, null);
             _travel.Y = from;
             if (distance < 0.001)
             {
+                PlannedDuration = TimeSpan.Zero;
                 _motion++;
                 finish();
                 return;
             }
 
             var duration = TimeSpan.FromMilliseconds(Math.Max(85, 720 * distance));
+            PlannedDuration = duration;
             var animation = new DoubleAnimation(from, to, duration)
             {
                 AccelerationRatio = 0.18,

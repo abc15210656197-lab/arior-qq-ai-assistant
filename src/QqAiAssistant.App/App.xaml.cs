@@ -26,6 +26,7 @@ public partial class App : Application
     private HarnessProviderGateway? _harnessGateway;
     private HarnessMaterialMcpServer? _harnessMaterials;
     private LocalDiagnosticLog? _diagnostics;
+    private UiStallMonitor? _uiStallMonitor;
     private readonly SemaphoreSlim _qqLoginOperation = new(1, 1);
     private CancellationTokenSource? _silentLogin;
     private CancellationTokenSource? _startupServicesCancellation;
@@ -175,6 +176,8 @@ public partial class App : Application
             window.Activate();
             loading.Close();
             window.ReleaseWorkspaceEntrance();
+            // Closed numeric evidence of UI-thread stalls once the workspace is interactive (never in the preview).
+            _uiStallMonitor ??= UiStallMonitor.Start(Dispatcher, ReadUiStallContext);
             if (loading.AnimationFailure is not null)
                 viewModel.ReportStartupAnimationFailure(loading.AnimationFailure);
             QueueRequestedMemoryInitialization(window, viewModel);
@@ -218,6 +221,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         try
+        StopUiStallMonitor();
         {
             if (_ownsRuntimeLease) { _runtimeLease?.ReleaseMutex(); _ownsRuntimeLease = false; }
         }
@@ -236,10 +240,36 @@ public partial class App : Application
     }
 
     private Task DisposeSessionsAsync() => _sessionDisposalTask ??= DisposeSessionsCoreAsync();
+    /// <summary>
+    /// Context bits of <see cref="UiStallMonitor"/>, read on the UI thread at each dispatcher operation start:
+    /// settings visible on the primary window (1), history backfill starting or reading (4), an AI question running (8).
+    /// </summary>
+    private int ReadUiStallContext()
+    {
+        var bits = 0;
+        if (_chatHostWindow?.DataContext is MainWindowViewModel { IsSettingsVisible: true }) bits |= UiStallMonitor.SettingsVisible;
+        if (_primaryChatViewModel?.HistoryProgress is { Phase: DesktopHistoryPhase.Starting or DesktopHistoryPhase.Reading })
+            bits |= UiStallMonitor.HistoryBackfill;
+        foreach (var owner in Volatile.Read(ref _chatQuestionOwners))
+        {
+            if (!owner.HasActiveQuestion) continue;
+            bits |= UiStallMonitor.AiQuestion;
+            break;
+        }
+        return bits;
+    }
+
+    private void StopUiStallMonitor()
+    {
+        _uiStallMonitor?.Stop();
+        _uiStallMonitor = null;
+    }
+
 
     private async Task DisposeSessionsCoreAsync()
     {
         _chatWindowConfiguration = null;
+        StopUiStallMonitor();
         var cleanupFailed = false;
         try { await DisposeMemoryControlAsync(); }
         catch { cleanupFailed = true; }
