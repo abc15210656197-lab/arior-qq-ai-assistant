@@ -878,6 +878,25 @@ public sealed class GroupMemoryManagementRenderTests
             Disposition = AcademicItemDisposition.Read,
             CalendarPlacement = index is 0 or 2 ? placement : null
         }).ToArray();
+        // Two formerly held registrations have identical date-free notices and offered sessions.
+        // Only one has individual selections; the earliest offered day is deliberately unselected.
+        var sessionDay = placement.Date.AddDays(14);
+        var evidence = new AcademicScheduleEvidence(items[3].Sources[0], "可选场次的日期、时间和地点");
+        var unselected = new AcademicRegistrationSession(sessionDay.AddDays(-7), new(9, 0), new(10, 0), "甲", null, evidence);
+        var morning = new AcademicRegistrationSession(sessionDay, new(10, 0), new(11, 0), "乙", null, evidence);
+        var afternoon = new AcademicRegistrationSession(sessionDay, new(14, 0), new(15, 0), "丙", null, evidence);
+        var registration = new AcademicRegistration("自选活动") { Sessions = [afternoon, unselected, morning] };
+        foreach (var index in new[] { 3, 4 })
+        {
+            var signUp = items[index] with
+            {
+                Value = items[index].Value with { Registration = registration },
+                ReadReturnDisposition = AcademicItemDisposition.Held,
+                Participation = AcademicParticipationDecision.Participating
+            };
+            items[index] = signUp with { ConfirmedRegistrationSessionIds = index == 3 ? [] :
+                [signUp.RegistrationSessionId(morning), signUp.RegistrationSessionId(afternoon)] };
+        }
         var workflow = new AcademicWorkflowSnapshot(true, now, [], items, 0, 0, true, true, null, 1);
         var firstWrite = new TaskCompletionSource();
         var retryWrite = new TaskCompletionSource();
@@ -977,6 +996,24 @@ public sealed class GroupMemoryManagementRenderTests
                     Assert.Equal(placement.Date, item.Value.Date);
                     Assert.Equal(placement.Time, item.Value.Time);
                 });
+
+                Click(read);
+                Settle();
+                Click(Restore("read-3"));
+                Settle();
+                Assert.True(read.IsChecked);
+                Assert.Equal(Visibility.Collapsed, week.Visibility);
+                Assert.DoesNotContain(AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()), item => item.RegistrationItemId == "read-3");
+
+                Click(Restore("read-4"));
+                Settle();
+                Assert.True(week.Visibility == Visibility.Visible, "Restoring selected sessions without a deadline did not open their week.");
+                var restoredWeek = Assert.IsType<AcademicDrawer.AcademicDrawerWeek>(week.DataContext);
+                var day = Assert.Single(restoredWeek.Days, day => day.Date == sessionDay);
+                Assert.Equal(new TimeOnly?[] { morning.Time, afternoon.Time }, day.Items
+                    .Where(row => row.Item.RegistrationItemId == "read-4").Select(row => row.Item.Value.Time));
+                Assert.DoesNotContain(AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()), item =>
+                    item.RegistrationItemId == "read-4" && item.Value.Date == unselected.Date);
             });
         }
         finally
@@ -1277,7 +1314,8 @@ public sealed class GroupMemoryManagementRenderTests
             await BeforeRestore(itemId);
             if (workflow is not null)
                 workflow = workflow with { Items = workflow.Items.Select(item => item.Id == itemId
-                    ? item with { Disposition = item.CalendarPlacement is null ? AcademicItemDisposition.Pending : AcademicItemDisposition.Held }
+                    ? item with { Disposition = item.ReadReturnDisposition ??
+                        (item.CalendarPlacement is null ? AcademicItemDisposition.Pending : AcademicItemDisposition.Held) }
                     : item).ToArray() };
         }
 

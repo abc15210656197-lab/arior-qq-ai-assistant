@@ -184,8 +184,8 @@ internal partial class AcademicDrawer
             _page != DrawerPage.Read || _navigationRevision != revision) return;
         var saved = _snapshot.Workflow?.Items.FirstOrDefault(item => item.Id == id);
         if (saved is null || InboxFolder(_snapshot, saved) != AcademicItemDisposition.Held) return;
-        var restored = saved.GetCalendarItem();
-        if (restored?.Value.Date is not { } date || !CanProjectInCalendar(restored)) return;
+        var restored = saved.GetCalendarItems().FirstOrDefault(item => item.Value.Date.HasValue && CanProjectInCalendar(item));
+        if (restored?.Value.Date is not { } date) return;
         _weekStart = StartOfWeek(date);
         SelectPage(DrawerPage.Agenda, showWeek: true);
     }
