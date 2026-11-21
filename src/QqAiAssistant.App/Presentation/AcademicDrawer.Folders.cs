@@ -10,6 +10,9 @@ namespace QqAiAssistant.App.Presentation;
 internal partial class AcademicDrawer
 {
     private readonly HashSet<string> _savingDispositions = new(StringComparer.Ordinal);
+    // A write has removed these rows from their original folder. Keep cached page navigation
+    // from bringing them back while the first post-write snapshot is being read.
+    private readonly Dictionary<string, AcademicItemDisposition> _committedFolderDepartures = new(StringComparer.Ordinal);
 
     internal sealed partial class AcademicDrawerRow : INotifyPropertyChanged
     {
@@ -96,6 +99,7 @@ internal partial class AcademicDrawer
             _ => AcademicItemDisposition.Pending
         };
         var selected = items.Where(item => InboxFolder(_snapshot, item) == folder &&
+            (!_committedFolderDepartures.TryGetValue(item.Id, out var departed) || departed != folder) &&
             (folder != AcademicItemDisposition.Held || IsHeldFolderItem(item)));
         return InAgendaOrder(selected).Select(item =>
         {
@@ -127,28 +131,40 @@ internal partial class AcademicDrawer
 
     private async void ItemDisposition_OnClick(object sender, RoutedEventArgs args)
     {
-        if (_busy || _detached || sender is not Button { DataContext: AcademicDrawerRow row, Tag: string tag } ||
-            !Enum.TryParse<AcademicItemDisposition>(tag, out var target) || !_savingDispositions.Add(row.Item.Id)) return;
+        if (sender is Button { DataContext: AcademicDrawerRow row, Tag: string tag } &&
+            Enum.TryParse<AcademicItemDisposition>(tag, out var target))
+            await SaveFolderRowAsync(row, () => _source.SetItemDispositionAsync(row.PersistedItemId, target), "事项未能移动，请重试。");
+    }
+
+    private async Task<bool> SaveFolderRowAsync(AcademicDrawerRow row, Func<Task> save, string failureMessage)
+    {
+        var id = row.PersistedItemId;
+        if (_busy || _detached || !_savingDispositions.Add(id)) return false;
         row.SetSavingDisposition(true);
         SetActionError(null);
         try
         {
-            await _source.SetItemDispositionAsync(row.Item.Id, target);
-            if (_detached) return;
-            QueueSnapshotRefresh();
-            await SnapshotRefreshTask;
+            await save();
+            if (_detached) return false;
+            _committedFolderDepartures[id] = row.Folder;
+            var current = _rows.OfType<AcademicDrawerRow>().FirstOrDefault(item => item.PersistedItemId == id && item.Folder == row.Folder);
+            if (current is not null) _rows.Remove(current);
+            var refreshed = await ReadAfterFolderSaveAsync();
+            if (!refreshed && !_detached) SetActionError("事项已保存，列表暂时无法刷新。");
+            return refreshed;
         }
         catch (Exception)
         {
-            if (!_detached) SetActionError("事项未能移动，请重试。");
+            if (!_detached) SetActionError(failureMessage);
+            return false;
         }
         finally
         {
-            _savingDispositions.Remove(row.Item.Id);
+            _savingDispositions.Remove(id);
             row.SetSavingDisposition(false);
             // A refresh during the save can replace the row while reusing its list container.
             foreach (var current in _rows.OfType<AcademicDrawerRow>())
-                if (current.Item.Id == row.Item.Id) current.SetSavingDisposition(false);
+                if (current.PersistedItemId == id) current.SetSavingDisposition(false);
         }
     }
 
@@ -161,9 +177,14 @@ internal partial class AcademicDrawer
 
     private async void RestoreReadItem_OnClick(object sender, RoutedEventArgs args)
     {
-        if (sender is not Button { DataContext: AcademicDrawerRow { CanRestoreRead: true } row } ||
-            !await RunAsync(() => _source.RestoreReadItemAsync(row.Item.Id), "事项未能还原，请重试。") || _page != DrawerPage.Read) return;
-        var restored = PlacedCalendarItems(_snapshot).FirstOrDefault(item => item.Id == row.Item.Id);
+        if (sender is not Button { DataContext: AcademicDrawerRow { CanRestoreRead: true } row }) return;
+        var revision = _navigationRevision;
+        var id = row.PersistedItemId;
+        if (!await SaveFolderRowAsync(row, () => _source.RestoreReadItemAsync(id), "事项未能还原，请重试。") ||
+            _page != DrawerPage.Read || _navigationRevision != revision) return;
+        var saved = _snapshot.Workflow?.Items.FirstOrDefault(item => item.Id == id);
+        if (saved is null || InboxFolder(_snapshot, saved) != AcademicItemDisposition.Held) return;
+        var restored = saved.GetCalendarItem();
         if (restored?.Value.Date is not { } date || !CanProjectInCalendar(restored)) return;
         _weekStart = StartOfWeek(date);
         SelectPage(DrawerPage.Agenda, showWeek: true);

@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -89,6 +90,7 @@ public sealed class GroupMemoryManagementRenderTests
         try
         {
             application.Resources = LoadApplicationResources();
+            AssertRestoringReadItemsLeavesTheFolderInteractive();
             AssertPendingDispositionLeavesOtherRowsInteractive();
             AssertMemoryEditPreviewBlursOnlyDuringGeneration();
             AssertReadingRulesEditorSavesCategoryAndGroup();
@@ -865,6 +867,126 @@ public sealed class GroupMemoryManagementRenderTests
         finally { drawer.Detach(); }
     }
 
+    private static void AssertRestoringReadItemsLeavesTheFolderInteractive()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var placement = new AcademicCalendarPlacement(DateOnly.FromDateTime(now.UtcDateTime).AddDays(14), new(10, 0));
+        var items = Enumerable.Range(0, 308).Select(index => new AcademicItem("read-" + index,
+            new("合成活动 " + index, AcademicItemKind.Task, "合成通知"), AcademicItemStatus.Review,
+            [new("source-" + index, "synthetic-0", GroupName, now.AddMinutes(-index))])
+        {
+            Disposition = AcademicItemDisposition.Read,
+            CalendarPlacement = index is 0 or 2 ? placement : null
+        }).ToArray();
+        var workflow = new AcademicWorkflowSnapshot(true, now, [], items, 0, 0, true, true, null, 1);
+        var firstWrite = new TaskCompletionSource();
+        var retryWrite = new TaskCompletionSource();
+        var submissions = new List<string>();
+        var provider = new SyntheticSource(workflow, [])
+        {
+            BeforeRestore = id =>
+            {
+                submissions.Add(id);
+                return id != "read-0" ? Task.CompletedTask :
+                    submissions.Count == 1 ? firstWrite.Task : retryWrite.Task;
+            }
+        };
+        var drawer = new AcademicDrawer(provider);
+        try
+        {
+            AsInApplication(() =>
+            {
+                var read = Assert.IsType<ToggleButton>(drawer.FindName("ReadTab"));
+                var held = Assert.IsType<ToggleButton>(drawer.FindName("HeldTab"));
+                var rows = Assert.IsType<ListBox>(drawer.FindName("ItemList"));
+                var week = Assert.IsType<ScrollViewer>(drawer.FindName("WeekCalendar"));
+                static void Click(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+                Button Restore(string id) => Assert.Single(Descendants(rows).OfType<Button>(), button =>
+                    Equals(button.Content, "还原") && button.DataContext is AcademicDrawer.AcademicDrawerRow row && row.Item.Id == id);
+                void Settle()
+                {
+                    Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                    Drain(drawer.SnapshotRefreshTask);
+                    Layout(drawer, 1000, 700);
+                }
+
+                Click(read);
+                Settle();
+                Assert.Equal(308, rows.Items.Count);
+                var first = Restore("read-0");
+                Click(first);
+                Click(first);
+                Assert.Equal(new[] { "read-0" }, submissions);
+                var second = Restore("read-1");
+                Assert.True(second.IsEnabled, "Restoring one of 308 read items disabled another item's restore button.");
+                Click(second);
+                Settle();
+                Assert.Equal(new[] { "read-0", "read-1" }, submissions);
+                Assert.Equal(307, rows.Items.Count);
+                Assert.False(Restore("read-0").IsEnabled);
+
+                firstWrite.SetException(new InvalidOperationException("模拟保存失败"));
+                Settle();
+                Assert.True(Restore("read-0").IsEnabled);
+                Click(Restore("read-0"));
+                Click(held);
+                Click(read);
+                retryWrite.SetResult();
+                Settle();
+                Assert.True(read.IsChecked);
+                Assert.Equal(Visibility.Collapsed, week.Visibility);
+                Assert.Equal(306, rows.Items.Count);
+
+                // A connected but hidden HWND receives the same source-change notifications as the visible drawer.
+                using var host = new HwndSource(new HwndSourceParameters("Read folder", 1000, 700)
+                {
+                    PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
+                });
+                host.RootVisual = drawer;
+                Settle();
+                Assert.True(drawer.IsVisible);
+                var dispatcher = drawer.Dispatcher;
+                var secondSnapshotStarted = new TaskCompletionSource();
+                var releaseSnapshot = new TaskCompletionSource();
+                var reads = 0;
+                provider.DuringSnapshotRead = () =>
+                {
+                    provider.NotifyChanged();
+                    dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                    if (Interlocked.Increment(ref reads) != 2) return;
+                    secondSnapshotStarted.TrySetResult();
+                    releaseSnapshot.Task.Wait(TimeSpan.FromSeconds(10));
+                };
+                try
+                {
+                    Click(Restore("read-2"));
+                    Drain(secondSnapshotStarted.Task);
+                    Assert.Equal(Visibility.Visible, week.Visibility);
+                }
+                finally
+                {
+                    provider.DuringSnapshotRead = null;
+                    releaseSnapshot.TrySetResult();
+                    Settle();
+                }
+                Assert.Equal(new[] { "read-0", "read-1", "read-0", "read-2" }, submissions);
+                var placed = AcademicDrawer.PlacedCalendarItems(provider.GetSnapshot()).OrderBy(item => item.Id).ToArray();
+                Assert.Equal(new[] { "read-0", "read-2" }, placed.Select(item => item.Id));
+                Assert.All(placed, item =>
+                {
+                    Assert.Equal(placement.Date, item.Value.Date);
+                    Assert.Equal(placement.Time, item.Value.Time);
+                });
+            });
+        }
+        finally
+        {
+            firstWrite.TrySetResult();
+            retryWrite.TrySetResult();
+            drawer.Detach();
+        }
+    }
+
     private static void AssertPendingDispositionLeavesOtherRowsInteractive()
     {
         var now = DateTimeOffset.UtcNow;
@@ -1085,13 +1207,17 @@ public sealed class GroupMemoryManagementRenderTests
         public AcademicDrawerDraft? LastSavedDraft { get; private set; }
         public (string ItemId, AcademicItemDisposition Disposition) LastDisposition { get; private set; }
         public Func<string, Task>? BeforeDisposition { get; init; }
+        public Func<string, Task>? BeforeRestore { get; init; }
         public (string ItemId, bool Participates) LastParticipation { get; private set; }
         public AcademicRegistration? RecheckedRegistration { get; init; }
         public int ActiveGroupCount { get; set; } = 3;
         public int SnapshotReads { get; private set; }
-        public event Action? Changed { add { } remove { } }
+        public event Action? Changed;
+        public Action? DuringSnapshotRead { get; set; }
+        public void NotifyChanged() => Changed?.Invoke();
         public AcademicDrawerSnapshot GetSnapshot()
         {
+            DuringSnapshotRead?.Invoke();
             SnapshotReads++;
             var time = new DateTimeOffset(2026, 11, 13, 0, 0, 0, TimeSpan.Zero);
             return new(workflow, [], "合成展示", false)
@@ -1145,6 +1271,16 @@ public sealed class GroupMemoryManagementRenderTests
         }
         public Task SetCompletedAsync(string itemId, bool completed) => Task.CompletedTask;
         public Task ResolveReviewAsync(string itemId, bool accept) => Task.CompletedTask;
+        public async Task RestoreReadItemAsync(string itemId)
+        {
+            if (BeforeRestore is null) return;
+            await BeforeRestore(itemId);
+            if (workflow is not null)
+                workflow = workflow with { Items = workflow.Items.Select(item => item.Id == itemId
+                    ? item with { Disposition = item.CalendarPlacement is null ? AcademicItemDisposition.Pending : AcademicItemDisposition.Held }
+                    : item).ToArray() };
+        }
+
         public async Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition)
         {
             LastDisposition = (itemId, disposition);

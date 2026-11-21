@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -29,6 +30,7 @@ internal partial class AcademicDrawer : UserControl
     private AcademicDrawerWeek? _weekLayout;
     private WeakReference<Control>? _weekDetailsAnchor;
     private DrawerPage _page;
+    private long _navigationRevision;
     private bool _showWeek;
     private DateOnly? _weekStart;
     private string? _calendarItemToExpand;
@@ -37,7 +39,10 @@ internal partial class AcademicDrawer : UserControl
     private bool _detached;
     private int _refreshQueued;
     private int _snapshotRevision;
+    private int _requiredSnapshotRevision;
+    private TaskCompletionSource<bool>? _folderSaveSnapshot;
     private bool _snapshotReadPending;
+    private Task _snapshotRefreshTask = Task.CompletedTask;
     private static readonly Regex RoutineClassTitle = new(
         @"^(?:按课表(?:正常)?上课|照常上课|正常上课|常规上课|上课|日常授课|常规课|(?:[^，。；、：\r\n]{1,24})?(?:照常|正常|常规)上课)[。！! ]*$",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -50,7 +55,7 @@ internal partial class AcademicDrawer : UserControl
         _source = source;
         _preferences = chatWindowOnly ? null : preferences;
         _showTimetable = preferences?.ShowTimetable ?? true;
-        _snapshot = source.GetSnapshot();
+        _snapshot = source.GetScheduleSnapshot();
         InitializeComponent();
         if (chatWindowOnly) AcademicSettingsButton.Visibility = Visibility.Collapsed;
         WeekCalendar.SizeChanged += WeekCalendar_OnSizeChanged;
@@ -66,7 +71,7 @@ internal partial class AcademicDrawer : UserControl
         {
             _clock.Stop();
             if (!_dialogMoving) ApplySnapshot(_snapshot);
-            QueueSnapshotRefresh();
+            QueueSnapshotRefresh(backgroundUpdate: true);
             RestartClock();
         };
         IsVisibleChanged += (_, _) =>
@@ -79,6 +84,7 @@ internal partial class AcademicDrawer : UserControl
             }
             else
             {
+                _navigationRevision++;
                 _clock.Stop();
                 HideDialog();
             }
@@ -106,6 +112,8 @@ internal partial class AcademicDrawer : UserControl
     internal void Detach()
     {
         _detached = true;
+        _folderSaveSnapshot?.TrySetResult(false);
+        _folderSaveSnapshot = null;
         HideDialog();
         _clock.Stop();
         _source.Changed -= OnSourceChanged;
@@ -117,7 +125,7 @@ internal partial class AcademicDrawer : UserControl
         _ = Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref _refreshQueued, 0);
-            if (!_detached && IsVisible) QueueSnapshotRefresh();
+            if (!_detached && IsVisible) QueueSnapshotRefresh(backgroundUpdate: true);
         }, DispatcherPriority.Background);
     }
 
@@ -129,12 +137,24 @@ internal partial class AcademicDrawer : UserControl
         QueueSnapshotRefresh();
     }
 
-    private void QueueSnapshotRefresh()
+    internal Task SnapshotRefreshTask => _snapshotRefreshTask;
+
+    private Task<bool> ReadAfterFolderSaveAsync()
+    {
+        var completion = _folderSaveSnapshot ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+        QueueSnapshotRefresh();
+        return completion.Task;
+    }
+
+    private void QueueSnapshotRefresh(bool backgroundUpdate = false)
     {
         if (_detached) return;
         _snapshotRevision++;
+        // A completed write requires a read started after the commit. Routine progress
+        // notifications request a follow-up, but must not starve the current result.
+        if (!backgroundUpdate) _requiredSnapshotRevision = _snapshotRevision;
         if (_snapshotReadPending) return;
-        _ = ReadSnapshotAsync();
+        _snapshotRefreshTask = ReadSnapshotAsync();
     }
 
     private async Task ReadSnapshotAsync()
@@ -146,21 +166,35 @@ internal partial class AcademicDrawer : UserControl
             do
             {
                 revision = _snapshotRevision;
-                var snapshot = await Task.Run(_source.GetSnapshot);
+                Func<AcademicDrawerSnapshot> read = _page == DrawerPage.GroupBackgrounds
+                    ? _source.GetSnapshot : _source.GetScheduleSnapshot;
+                var snapshot = await new OffDispatcherRead<AcademicDrawerSnapshot>(read, Dispatcher);
                 if (_detached) return;
-                if (revision != _snapshotRevision) continue;
+                if (revision < _requiredSnapshotRevision) continue;
+                if (snapshot is null) return;
                 if (_dialogMoving)
                 {
                     // Applied after the dialog motion settles; rebuilding the page now would cost frames.
                     _snapshotDeferred = true;
                     return;
                 }
+                _committedFolderDepartures.Clear();
                 ApplySnapshot(snapshot);
+                _folderSaveSnapshot?.TrySetResult(true);
+                _folderSaveSnapshot = null;
             }
             while (revision != _snapshotRevision);
         }
         catch (Exception) { /* Keep the last usable snapshot. The next change or clock tick retries. */ }
-        finally { _snapshotReadPending = false; }
+        finally
+        {
+            _snapshotReadPending = false;
+            if (!_snapshotDeferred)
+            {
+                _folderSaveSnapshot?.TrySetResult(false);
+                _folderSaveSnapshot = null;
+            }
+        }
     }
 
     private void Refresh()
@@ -349,6 +383,7 @@ internal partial class AcademicDrawer : UserControl
     {
         // External navigation can select a page before the drawer first becomes visible.
         // Preserve that explicit destination instead of applying the default agenda on show.
+        _navigationRevision++;
         _viewInitialized = true;
         _page = page;
         _showWeek = showWeek;
@@ -356,6 +391,7 @@ internal partial class AcademicDrawer : UserControl
         _calendarItemToExpand = expandItemId;
         SetActionError(null);
         ApplySnapshot(_snapshot);
+        if (page == DrawerPage.GroupBackgrounds) QueueSnapshotRefresh();
         RevealSelectedPage();
     }
 
@@ -1057,4 +1093,37 @@ internal partial class AcademicDrawer : UserControl
         public string PreviousArrangement => string.Join(" · ", new[] { Revision.Value.Title, FormatDay(Revision.Value.Date),
             FormatInputTime(Revision.Value.Time), Revision.Value.Location }.Where(part => !string.IsNullOrWhiteSpace(part)));
     }
+}
+
+internal sealed class OffDispatcherRead<T> : INotifyCompletion where T : class
+{
+    private readonly Task<T> _read;
+    private readonly Dispatcher _dispatcher;
+    private readonly DispatcherPriority _priority;
+
+    internal OffDispatcherRead(Func<T> read, Dispatcher dispatcher, DispatcherPriority priority = DispatcherPriority.Background)
+    {
+        _dispatcher = dispatcher;
+        _priority = priority;
+        _read = Task.Run(read);
+    }
+
+    public OffDispatcherRead<T> GetAwaiter() => this;
+
+    // Always continue through the dispatcher queue, even when the read finished at once.
+    public bool IsCompleted => false;
+
+    public void OnCompleted(Action continuation) =>
+        _ = _read.ContinueWith(read => Resume(continuation), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    /// <summary>The value read, or null after a failed read; callers keep what they last applied.</summary>
+    public T? GetResult()
+    {
+        if (_read.IsCompletedSuccessfully) return _read.Result;
+        _ = _read.Exception; // Observed here, so a failed read never surfaces as an unobserved task exception.
+        return null;
+    }
+
+    private void Resume(Action continuation) => _ = _dispatcher.InvokeAsync(continuation, _priority);
 }
