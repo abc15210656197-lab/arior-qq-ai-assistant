@@ -227,8 +227,8 @@
             <Label Content="读取方式" Target="{Binding ElementName=RuleMode}" Style="{StaticResource RuleFieldLabel}" Margin="0,10,0,0"/>
             <ComboBox x:Name="RuleMode" DisplayMemberPath="Label" SelectedValuePath="Mode" SelectedValue="{Binding Mode, Mode=TwoWay}"
                       MinHeight="32" ToolTip="{Binding ModeDescription}"/>
-            <CheckBox x:Name="RuleReviewAnswers" Content="提问时复核回答" IsChecked="{Binding ReviewAnswers, Mode=TwoWay}" Margin="0,14,0,0"
-                      ToolTip="提问涉及本组群聊时，每段多一次模型请求，用原文核对初稿"/>
+            <CheckBox x:Name="RuleReviewAnswers" Content="聊天提问时复核回答" IsChecked="{Binding ReviewAnswers, Mode=TwoWay}" Margin="0,14,0,0"
+                      ToolTip="仅影响对话框普通提问：涉及本组群聊时，每段多一次模型请求，用原文核对初稿；不影响下方学业通知整理的复核设置"/>
             <Label Content="{Binding MembersLabel}" Style="{StaticResource RuleFieldLabel}" Margin="0,14,0,0"/>
             <ItemsControl ItemsSource="{Binding Members}">
               <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -272,6 +272,16 @@
                               ToolTip="将通知及其关联消息中的 QQ 原图完整提交给模型查看（每条通知最多 4 张）"/>
                     <CheckBox x:Name="RuleReadFiles" Content="群文件" IsChecked="{Binding ReadFiles, Mode=TwoWay}" Margin="0,8,0,0"
                               ToolTip="完整解析并提交 PDF、Word、PPT、Excel 和文本群文件的内容（单个文件不超过 20 MB，每条通知最多 2 个）"/>
+                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
+                      <StackPanel>
+                        <TextBlock Text="整理时复核" FontWeight="SemiBold"/>
+                        <TextBlock Style="{StaticResource Caption}" Text="控制学业通知整理是否启用本地程序核对与独立 AI 复核（官方通知默认双开，其他群聊默认双关）。" TextWrapping="Wrap" Margin="0,3,0,4"/>
+                        <CheckBox x:Name="RuleVerifyWithProgram" Content="程序复核" IsChecked="{Binding VerifyWithProgram, Mode=TwoWay}" Margin="0,6,0,0"
+                                  ToolTip="用本机规则核对引文、日期、时刻与标题；关闭后直接采信模型整理结果，不因措辞差异拦截。"/>
+                        <CheckBox x:Name="RuleVerifyWithAi" Content="AI 复核" IsChecked="{Binding VerifyWithAi, Mode=TwoWay}" Margin="0,8,0,0"
+                                  ToolTip="程序复核未确认或有疑点时，另起一次独立模型调用核对原文；仅开此项时由独立模型核对带日期事项。"/>
+                      </StackPanel>
+                    </Border>
                   </StackPanel>
                 </Border>
                 <Border Grid.Column="2" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"

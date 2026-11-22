@@ -26,6 +26,19 @@ internal sealed partial class AcademicWorkflowController
                 : AcademicReadingOptions.For(source.IsCommunity ? AcademicReadingMode.Community : AcademicReadingMode.Official);
     }
 
+    /// <summary>Whether notice extraction runs local program verification and/or separate AI review for this source.</summary>
+    internal (bool VerifyWithProgram, bool VerifyWithAi) VerificationOptionsFor(AcademicSource source)
+    {
+        lock (_gate)
+        {
+            if (_readingRulesByGroup.GetValueOrDefault(source.GroupId) is { Mode: not AcademicReadingMode.Excluded } rule)
+                return (rule.VerifiesExtractionWithProgram, rule.VerifiesExtractionWithAi);
+            var fallback = source.IsCommunity ? AcademicReadingMode.Community : AcademicReadingMode.Official;
+            var options = AcademicReadingOptions.For(fallback);
+            return (options.EffectiveVerifyWithProgram(fallback), options.EffectiveVerifyWithAi(fallback));
+        }
+    }
+
     /// <summary>Whether image-only messages of an immediately read group are queued: its rule group reads images.</summary>
     private bool ReadsImages(string groupId)
     {

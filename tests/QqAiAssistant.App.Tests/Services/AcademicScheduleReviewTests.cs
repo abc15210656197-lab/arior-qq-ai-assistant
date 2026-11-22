@@ -73,7 +73,26 @@ public sealed class AcademicScheduleReviewTests
     }
 
     [Fact]
-    public async Task A_locally_verified_date_the_review_disputes_keeps_its_date_but_goes_to_review()
+    public async Task A_locally_verified_date_skips_the_second_ai_review_when_program_verification_is_enabled()
+    {
+        const string verified = "请于11月22日前提交表演报名表。";
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "提交表演报名表", kind = "task", evidence = verified, change = "create",
+                date_role = "deadline", date = "2026-11-22", date_quote = "11月22日" } } }
+        });
+        var client = new ScriptedClient(Reply(reply));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, verified)]))["m-post"]);
+
+        Assert.Single(client.Requests);
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.False(candidate.NeedsReview);
+        Assert.Null(candidate.ReviewReason);
+    }
+
+    [Fact]
+    public async Task When_program_verification_is_off_ai_review_independently_checks_dated_items()
     {
         const string verified = "请于11月22日前提交表演报名表。";
         var reply = JsonSerializer.Serialize(new[]
@@ -83,10 +102,63 @@ public sealed class AcademicScheduleReviewTests
         });
         var client = new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":false,"reason":"另一处写的是11月28日。"}]"""));
 
-        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, verified)]))["m-post"]);
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, verified)],
+            verifyWithProgram: false, verifyWithAi: true))["m-post"]);
 
+        Assert.Equal(2, client.Requests.Count);
         Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
         Assert.Equal(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix + "另一处写的是11月28日。", candidate.ReviewReason);
+    }
+
+    [Fact]
+    public async Task A_program_disputed_time_proposal_triggers_ai_review_and_can_be_settled()
+    {
+        const string post = "讲座于11月22日14:15开始。";
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "专题讲座", kind = "event", evidence = post, change = "create",
+                date = "2026-11-22", date_quote = "11月22日", time = "14:45", time_quote = "14:45" } } }
+        });
+        var client = new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":false,"reason":"原文写的是14:15，不是14:45。"}]"""));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+
+        Assert.Equal(2, client.Requests.Count);
+        Assert.True(candidate.NeedsReview);
+        Assert.Equal(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix + "原文写的是14:15，不是14:45。", candidate.ReviewReason);
+    }
+
+    [Fact]
+    public async Task Schedule_review_receives_supporting_reply_context_and_linked_materials()
+    {
+        const string replyPost = "详见上面通知和网页，周天，22号前回复。";
+        const string parentPost = "音乐会中场表演报名开启。";
+        const string webpageText = "活动网页说明：请在11月22日前提交中场表演报名。";
+        var parentSource = Source with { MessageId = "m-parent", SentAtUtc = Source.SentAtUtc.AddMinutes(-5) };
+        var parent = new AcademicNotice(parentSource, parentPost) { IsExplicitReplyContext = true };
+        var material = new AcademicNotice(Source, webpageText)
+        {
+            LinkedMaterial = new("https://example.org/concert", "音乐会通知页", false),
+            LinkedMaterialAnchorId = Source.MessageId
+        };
+        var notice = new AcademicNotice(Source, replyPost) { Context = [parent], AttachedMaterials = [material] };
+        var extractionReply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "音乐会中场表演报名", kind = "task", evidence = replyPost, change = "create",
+                date_role = "deadline", date = "2026-11-22", date_quote = "周天，22号" } } }
+        });
+        var client = new ScriptedClient(Reply(extractionReply), Reply("""[{"id":"r1","consistent":true}]"""));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([notice]))["m-post"]);
+
+        Assert.Equal(2, client.Requests.Count);
+        var review = client.Requests[1];
+        Assert.True(AcademicExtractionWire.IsValid(review, review.Evidence, review.AcademicExistingItems, review.AcademicSavedItemComparisons));
+        Assert.Contains(review.Evidence, item => item.Text == replyPost);
+        Assert.Contains(review.Evidence, item => item.Text == parentPost);
+        Assert.Contains(review.Evidence, item => item.Text == webpageText);
+        Assert.False(candidate.NeedsReview);
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
     }
 
     [Theory]

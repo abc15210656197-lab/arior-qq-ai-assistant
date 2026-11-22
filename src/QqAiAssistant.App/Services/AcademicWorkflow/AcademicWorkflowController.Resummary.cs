@@ -108,13 +108,16 @@ internal sealed partial class AcademicWorkflowController
         {
             var dynamicMemory = BuildNoticeMemory(store, part);
             var prepared = part.ToList();
+            var verification = VerificationOptionsFor(part[0].Source);
             var result = await ExtractWithContextExpansionAsync(account, store, prepared, sources => part[0].Source.IsCommunity
                 ? model.Extractor.ExtractCommunityAsync(sources, token, workspaceMemory, null, dynamicMemory,
-                    model.ModelId, model.ReasoningEffort, recheckExisting: true)
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
+                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi)
                 : sources is [var notice] && notice.Text.Length > AcademicNoticeExtractor.MaximumBatchCharacters
-                    ? ExtractLongNoticeAsync(notice, token, workspaceMemory, null, dynamicMemory, model)
+                    ? ExtractLongNoticeAsync(notice, token, workspaceMemory, null, dynamicMemory, model, verification.VerifyWithProgram, verification.VerifyWithAi)
                     : model.Extractor.ExtractAsync(sources, token, workspaceMemory, null, dynamicMemory,
-                        model.ModelId, model.ReasoningEffort, recheckExisting: true), token).ConfigureAwait(false);
+                        model.ModelId, model.ReasoningEffort, recheckExisting: true,
+                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token).ConfigureAwait(false);
             foreach (var expanded in prepared)
             {
                 var index = notices.FindIndex(notice => notice.Source.MessageId == expanded.Source.MessageId);

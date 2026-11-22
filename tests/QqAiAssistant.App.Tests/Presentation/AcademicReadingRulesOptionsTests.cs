@@ -53,14 +53,28 @@ internal static class AcademicReadingRulesOptionsTests
         var images = Assert.IsType<CheckBox>(view.FindName("RuleReadImages"));
         var files = Assert.IsType<CheckBox>(view.FindName("RuleReadFiles"));
         var links = Assert.IsType<CheckBox>(view.FindName("RuleReadWebLinks"));
+        var verifyProgram = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithProgram"));
+        var verifyAi = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithAi"));
+        var reviewAnswers = Assert.IsType<CheckBox>(view.FindName("RuleReviewAnswers"));
         var officialContext = Assert.IsType<StackPanel>(view.FindName("RuleOfficialContextWindow"));
         var communityContext = Assert.IsType<StackPanel>(view.FindName("RuleCommunityContextWindow"));
         Assert.Equal("图片", images.Content);
+        Assert.Equal("聊天提问时复核回答", reviewAnswers.Content);
         Assert.Equal(Visibility.Visible, officialContext.Visibility);
         Assert.Equal(Visibility.Collapsed, communityContext.Visibility);
         Assert.True(images.IsChecked);
         Assert.True(files.IsChecked);
         Assert.True(links.IsChecked);
+        Assert.True(verifyProgram.IsChecked);
+        Assert.True(verifyAi.IsChecked);
+        Assert.False(view.HasUnsavedChanges);
+
+        verifyProgram.IsChecked = false;
+        Layout(view);
+        Assert.True(view.HasUnsavedChanges);
+        Assert.False(view.DraftRules[0].VerifiesExtractionWithProgram);
+        verifyProgram.IsChecked = true;
+        Layout(view);
         Assert.False(view.HasUnsavedChanges);
 
         var maxMessages = Assert.IsType<ComboBox>(view.FindName("RuleMaxMessages"));

@@ -1835,7 +1835,7 @@
                             <TextBlock Text="整理间隔" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
                             <ComboBox ItemsSource="{Binding OfficialSummaryIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
                                       SelectedValue="{Binding OfficialSummaryDelayMinutes, Mode=TwoWay}" AutomationProperties.Name="立即读取频率"
-                                      ToolTip="立即读取频率"/>
+                                      ToolTip="仅在关闭「静默切段」时生效；开启静默防抖后直接按群静默打包，不再叠加全局冷却。"/>
                           </StackPanel>
                           <StackPanel Grid.Column="2">
                             <TextBlock Text="静默切段（防抖）" Style="{StaticResource Caption}" Margin="0,0,0,4"/>

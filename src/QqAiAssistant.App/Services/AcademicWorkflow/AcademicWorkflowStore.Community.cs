@@ -150,6 +150,77 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    /// <summary>
+    /// Applies an explicitly re-run community ledger batch without moving <see cref="AcademicWorkflowState.CommunityThroughUtc"/>,
+    /// allowing previously digested historical messages of that authorized community group to be re-extracted cleanly.
+    /// </summary>
+    internal bool TryApplyCommunityRetryBatch(long expectedAuthorizationVersion, string groupId, DateTimeOffset throughUtc,
+        IReadOnlyList<(AcademicSource Source, IReadOnlyList<AcademicCandidate> Candidates)> results,
+        IReadOnlyList<AcademicNotice>? learningNotices = null)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        if (!ValidCommunityGroupId(groupId) || throughUtc == default)
+            throw new ArgumentException("Invalid community retry batch.", nameof(groupId));
+        lock (_sync)
+        {
+            if (!CanSendToCurrentRecipient || _state.EnabledAtUtc is not { } enabled ||
+                _state.CommunityAuthorizationVersion != expectedAuthorizationVersion ||
+                !_state.CommunityGroupIds.Contains(groupId, StringComparer.Ordinal) || IsAuthorized(groupId))
+                return false;
+
+            var authorizedFrom = enabled.AddDays(-7);
+            var items = _state.Items.ToList();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (source, candidates) in results.OrderBy(result => result.Source.SentAtUtc)
+                         .ThenBy(result => result.Source.MessageId, StringComparer.Ordinal))
+            {
+                ValidateSource(source);
+                if (source.GroupId != groupId || source.SentAtUtc < authorizedFrom || source.SentAtUtc >= throughUtc ||
+                    !seen.Add(source.MessageId) || candidates.Count > MaximumResultsPerMessage)
+                    throw new ArgumentException("A community retry source is outside the authorized batch.", nameof(results));
+                foreach (var candidate in candidates)
+                {
+                    ValidateCandidate(candidate, requireEvidence: true);
+                    if (CandidateScheduleEvidence(candidate).Any(schedule => !IsBoundCommunityScheduleEvidence(source, schedule,
+                            learningNotices, throughUtc, allowOwnQuote: candidate.Registration?.GetSessions().Any(leg => leg.Evidence == schedule) == true ||
+                                candidate.ScheduleProposals?.Any(proposal => proposal.Evidence == schedule) == true ||
+                                candidate.ScheduleEvidence == schedule || candidate.LocationEvidence == schedule ||
+                                candidate.Registration?.GetSessions().Any(leg => leg.LocationEvidence == schedule) == true)))
+                        throw new ArgumentException("Community schedule evidence must be bound to this notice within its authorized group and time.", nameof(results));
+                    var pending = candidate with
+                    {
+                        TargetItemId = null,
+                        SubjectEvidence = candidate.SubjectEvidence is { } subject
+                            ? subject with { Source = subject.Source with { IsCommunity = true } } : null,
+                        ScheduleEvidence = candidate.ScheduleEvidence is { } evidence
+                            ? evidence with { Source = evidence.Source with { IsCommunity = true } } : null,
+                        LocationEvidence = candidate.LocationEvidence is { } venue
+                            ? venue with { Source = venue.Source with { IsCommunity = true } } : null,
+                        Registration = MarkCommunityRegistration(candidate.Registration),
+                        ScheduleProposals = candidate.ScheduleProposals?.Select(proposal => proposal with
+                        {
+                            Evidence = proposal.Evidence with { Source = proposal.Evidence.Source with { IsCommunity = true } },
+                            LocationEvidence = proposal.LocationEvidence is { } place
+                                ? place with { Source = place.Source with { IsCommunity = true } } : null
+                        }).ToImmutableArray()
+                    };
+                    if (pending.Change != AcademicChange.Create && !pending.NeedsReview)
+                        pending = pending.RequireReview(CommunityChangeReviewReason);
+                    IntegrateCommunity(items, new(NewId(), pending, pending.NeedsReview ? AcademicItemStatus.Review : AcademicItemStatus.Active,
+                        [source with { IsCommunity = true }]));
+                }
+            }
+            var successfulNotices = learningNotices?.Where(notice => notice.Source.GroupId == groupId &&
+                notice.Source.SentAtUtc >= authorizedFrom && notice.Source.SentAtUtc < throughUtc).Select(notice => notice with
+                { Source = notice.Source with { IsCommunity = true } }).ToArray();
+            var learnedResults = results.ToDictionary(result => result.Source.MessageId, result => result.Candidates, StringComparer.Ordinal);
+            foreach (var notice in successfulNotices ?? []) learnedResults.TryAdd(notice.Source.MessageId, []);
+            Persist(WithLearningSummaries(_state with { Items = items.ToArray() },
+                successfulNotices, learnedResults, DateTimeOffset.UtcNow));
+            return true;
+        }
+    }
+
     private bool IsBoundCommunityScheduleEvidence(AcademicSource source, AcademicScheduleEvidence evidence,
         IReadOnlyList<AcademicNotice>? notices, DateTimeOffset throughUtc, bool allowOwnQuote)
     {

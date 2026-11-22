@@ -59,28 +59,22 @@ public sealed partial class AcademicNoticeExtractor
     };
 
     internal const string ScheduleReviewQuestion =
-        "你是日程核对员。下面是若干条群消息原文（m1、m2……，每条标有北京时间的发信时间），以及另一个模型从这些消息中提取的事项。" +
-        "提取结果未经核实，不要假定它正确。\n" +
-        "逐条判断每个事项的标题、日期、时刻、开始或截止，是否与它所在消息原文的说法一致：\n" +
-        "1. 按发信时间换算“今天”“本周日”“下周三”“22号”等相对说法；\n" +
-        "2. 原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，具体到分钟的猜测算不一致；\n" +
-        "3. 看同一条消息里是否有另一个日期或时刻更像这条事项的，例如活动日期和报名截止日期不同；" +
-        "原文给出几个可选日期（“或”）而事项只取了其中一个，算不一致；\n" +
-        "4. 消息附带的图片和文件页面画面都列在该消息下，以画面为准，本机识别的文字可能有错；没有附画面就只看文字；\n" +
-        "5. 标题要确实是这条消息所说的那件事，可以概括，但不能张冠李戴或无中生有；\n" +
-        "6. 原文表明这个日期或时刻只是暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响；\n" +
-        "7. 带 previous 的事项：另一个模型认为这条消息是在给那个已存事项新的安排。还要判断这条消息是否确实在说同一件事" +
-        "（不同章节、不同周次的作业或活动是两件事），并且给出的正是事项里写的新安排；两件事就算不一致。\n" +
+        "你是日程核对员。下面是群消息原文（m1、m2……，含北京时间发信时间，以及归属该消息的上下文、网页/群文件正文和图片画面），" +
+        "以及另一个模型提取的事项。提取结果未经核实，不要假定它正确。\n" +
+        "请结合该消息的原文、图片画面（有图时以画面为准，本机识别文字可能有错）及附带的上下文和资料，自行判断每条事项的标题、日期、时刻以及开始或截止是否与原意一致。" +
+        "带 previous 的事项还要判断这条消息是否确实在说同一件事并给出了该新安排。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
-        "不一致时 reason 用一句中文说明原文实际怎么说，不超过60字；一致时 reason 留空。不要输出其他内容。\n" +
+        "不一致时 reason 用一句简明中文说明原文实际怎么说，不超过60字；一致时 reason 留空。不要输出其他内容。\n" +
         "待核对事项：\n";
 
     /// <summary>
-    /// Reviews the dated items of an extraction result. A notice whose review could not be completed is held as
-    /// failed (partial callers) or fails the whole batch; it is never taken as reviewed.
+    /// Reviews items that local program verification could not settle (or dated/flagged items when program verification
+    /// is disabled). A notice whose review could not be completed is held as failed (partial callers) or fails the whole
+    /// batch; it is never taken as reviewed.
     /// </summary>
     private async Task ReviewSchedulesAsync(AcademicExtractionResult result, IEnumerable<AcademicNotice> notices,
-        string? modelId, string? reasoningEffort, bool acceptPartial, CancellationToken cancellationToken)
+        string? modelId, string? reasoningEffort, bool acceptPartial, CancellationToken cancellationToken,
+        bool verifyWithProgram = true, IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null)
     {
         var byId = notices.Where(notice => !string.IsNullOrWhiteSpace(notice.Text))
             .DistinctBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
@@ -90,7 +84,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (!byId.TryGetValue(messageId, out var notice) || result.Failures.ContainsKey(messageId)) continue;
             for (var index = 0; index < candidates.Count; index++)
-                if (NeedsScheduleReview(candidates[index], notice)) targets.Add((messageId, index));
+                if (NeedsScheduleReview(candidates[index], notice, verifyWithProgram, linkedMaterials)) targets.Add((messageId, index));
         }
         if (targets.Count == 0) return;
 
@@ -99,7 +93,7 @@ public sealed partial class AcademicNoticeExtractor
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await ReviewChunkAsync(result, byId, chunk, modelId, reasoningEffort, cancellationToken).ConfigureAwait(false);
+                await ReviewChunkAsync(result, byId, chunk, modelId, reasoningEffort, linkedMaterials, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception error) when (error is InvalidDataException or LocalAiException)
@@ -119,24 +113,42 @@ public sealed partial class AcademicNoticeExtractor
         }
     }
 
-    private static bool NeedsScheduleReview(AcademicCandidate candidate, AcademicNotice notice) =>
-        candidate.AwaitsScheduleReview || ReviewResolves(candidate, notice) ||
-        candidate.Kind != AcademicItemKind.Notice && candidate.Date is not null;
+    private static bool NeedsScheduleReview(AcademicCandidate candidate, AcademicNotice notice, bool verifyWithProgram,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null) =>
+        verifyWithProgram
+            ? candidate.AwaitsScheduleReview || ReviewResolves(candidate, notice, linkedMaterials) ||
+              (candidate.Change == AcademicChange.Create && PreviousOf(candidate, notice) is not null)
+            : candidate.Kind != AcademicItemKind.Notice && candidate.Date is not null ||
+              candidate.NeedsReview ||
+              (candidate.Change == AcademicChange.Create && PreviousOf(candidate, notice) is not null);
 
     /// <summary>
     /// A local check that could not decide, where the review can: a title the model worded itself, a quote the model
-    /// read from an image that local recognition misread, or a time cited from an attached picture or scanned page.
-    /// The review sees the same message and pictures; when it agrees, the hold is lifted.
+    /// read from an image that local recognition misread, a date/time the local rule disputed, or a time cited from an
+    /// attached picture, document, web page or context message. The review sees the same message, pictures and supporting
+    /// materials; when it agrees, the hold is lifted.
     /// </summary>
-    private static bool ReviewResolves(AcademicCandidate candidate, AcademicNotice notice)
+    private static bool ReviewResolves(AcademicCandidate candidate, AcademicNotice notice,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null)
     {
         if (candidate.ReviewReasonOrigin != AcademicReviewReasonOrigin.Rule) return false;
         if (candidate.ReviewReason == UngroundedTitleReviewReason) return true;
         if (candidate.ReviewReason == TentativeScheduleReviewReason) return candidate.Change == AcademicChange.Create;
-        var dated = candidate.Date is null && AdoptableProposal(candidate) is { Date: not null };
+        var proposal = AdoptableProposal(candidate);
+        var dated = candidate.Date is null && proposal is { Date: not null };
+        var timed = proposal is { Time: not null } && candidate.Time != proposal.Time;
         if (candidate.ReviewReason == AnchorQuoteReviewReason(notice))
             return (dated || candidate.ScheduleProposals is null or { Length: 0 }) && notice.IsImageText && notice.VisualImages.Count > 0;
-        return candidate.ReviewReason == UnverifiedScheduleReferenceReviewReason && dated && ReviewPictures(notice).Any();
+        if (candidate.ReviewReason == UnverifiedScheduleReferenceReviewReason && (dated || timed))
+            return ReviewPictures(notice, linkedMaterials).Any() || HasSupportingMaterials(notice, linkedMaterials);
+        if (dated && candidate.ReviewReason == "模型给出的日期或可选日期无法在原文中核实。")
+            return true;
+        if ((dated || timed) && candidate.ReviewReason == AcademicCandidate.UngroundedTimeReviewReason)
+            return true;
+        if ((dated || proposal is not null || candidate.Date is not null) &&
+            candidate.ReviewReason == "模型给出的时间用途与原文不符，请核对是开始时间还是截止时间。")
+            return true;
+        return false;
     }
 
     // The one suggestion that the hold itself created (same reason), which an agreeing review turns into the schedule.
@@ -145,9 +157,22 @@ public sealed partial class AcademicNoticeExtractor
         proposals[0] is { IsRegistrationSession: false } proposal && proposal.Reason == candidate.ReviewReason ? proposal : null;
 
     // The message's own image and the pictures or scanned pages attached to it that were actually read.
-    private static IEnumerable<QqAiAssistant.App.Services.Harness.HarnessImageAsset> ReviewPictures(AcademicNotice notice) =>
-        notice.VisualImages.Concat(notice.AttachedMaterials.Where(material => !material.LinkedMaterialUnread &&
-            material.Source.GroupId == notice.Source.GroupId).SelectMany(material => material.VisualImages));
+    private static IEnumerable<QqAiAssistant.App.Services.Harness.HarnessImageAsset> ReviewPictures(AcademicNotice notice,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null) =>
+        notice.VisualImages.Concat(SupportingLinkedMaterials(notice, linkedMaterials).SelectMany(material => material.VisualImages));
+
+    private static IReadOnlyList<AcademicNotice> SupportingLinkedMaterials(AcademicNotice notice,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials)
+    {
+        var source = linkedMaterials?.GetValueOrDefault(notice.Source.MessageId) ?? notice.AttachedMaterials;
+        return source.Where(material => material.LinkedMaterial is not null && !material.LinkedMaterialUnread &&
+            material.Source.GroupId == notice.Source.GroupId).ToArray();
+    }
+
+    private static bool HasSupportingMaterials(AcademicNotice notice,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials) =>
+        SupportingLinkedMaterials(notice, linkedMaterials).Any(material => !string.IsNullOrWhiteSpace(material.Text)) ||
+        (notice.Context?.Any(item => item.Source.GroupId == notice.Source.GroupId && !string.IsNullOrWhiteSpace(item.Text)) == true);
 
     private static IEnumerable<List<(string MessageId, int Index)>> ReviewChunks(List<(string MessageId, int Index)> targets)
     {
@@ -169,7 +194,8 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private async Task ReviewChunkAsync(AcademicExtractionResult result, IReadOnlyDictionary<string, AcademicNotice> byId,
-        List<(string MessageId, int Index)> chunk, string? modelId, string? reasoningEffort, CancellationToken cancellationToken)
+        List<(string MessageId, int Index)> chunk, string? modelId, string? reasoningEffort,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials, CancellationToken cancellationToken)
     {
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var anchors = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
@@ -181,6 +207,54 @@ public sealed partial class AcademicNoticeExtractor
             anchors[alias] = byId[messageId];
             evidence.Add(BuildEvidence(alias, byId[messageId], AnchorRole(byId[messageId], "原文")));
         }
+        var remainingCharacters = Math.Max(0, MaximumBatchCharacters - evidence.Sum(item => item.Text.Length));
+        var remainingMaterials = Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
+        foreach (var (anchorAlias, notice) in anchors)
+        {
+            var linked = SupportingLinkedMaterials(notice, linkedMaterials);
+            if (linked.Count > 0 && remainingMaterials > 0)
+            {
+                var dummyContext = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
+                var map = new Dictionary<string, IReadOnlyList<AcademicNotice>>(StringComparer.Ordinal) { [notice.Source.MessageId] = linked };
+                remainingCharacters -= AppendLinkedMaterialEvidence(notice, anchorAlias, dummyContext, evidence, map, ref remainingMaterials);
+            }
+            if (notice.Context is not { Count: > 0 } contextList || remainingCharacters <= 0) continue;
+            var referencedIds = chunk.Where(target => target.MessageId == notice.Source.MessageId)
+                .Select(target => result[target.MessageId][target.Index])
+                .SelectMany(candidate => new[]
+                {
+                    candidate.ScheduleEvidence?.Source.MessageId,
+                    candidate.SubjectEvidence?.Source.MessageId,
+                    candidate.LocationEvidence?.Source.MessageId
+                })
+                .Concat(chunk.Where(target => target.MessageId == notice.Source.MessageId)
+                    .SelectMany(target => result[target.MessageId][target.Index].ScheduleProposals ?? [])
+                    .Select(proposal => proposal.Evidence.Source.MessageId))
+                .OfType<string>()
+                .ToHashSet(StringComparer.Ordinal);
+            var orderedContext = contextList
+                .Where(item => item.Source.GroupId == notice.Source.GroupId &&
+                    item.Source.MessageId != notice.Source.MessageId &&
+                    !string.IsNullOrWhiteSpace(item.Text))
+                .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal)
+                .OrderByDescending(item => referencedIds.Contains(item.Source.MessageId))
+                .ThenByDescending(item => item.IsExplicitReplyContext)
+                .ThenBy(item => item.IsBackgroundOnlyContext)
+                .Take(MaximumContextNotices);
+            foreach (var item in orderedContext)
+            {
+                if (item.Text.Length > remainingCharacters || evidence.Count >= LocalAiClient.MaximumEvidenceCount) continue;
+                var contextAlias = AcademicExtractionWire.MessageId(evidence.Count + 1);
+                var explicitReply = item.IsExplicitReplyContext && !item.IsBackgroundOnlyContext;
+                evidence.Add(BuildEvidence(contextAlias, item, ContextRole(item)) with
+                {
+                    AcademicContextFor = anchorAlias,
+                    AcademicBackgroundOnly = item.IsBackgroundOnlyContext && !explicitReply,
+                    AcademicExplicitReplyContext = explicitReply
+                });
+                remainingCharacters -= item.Text.Length;
+            }
+        }
         var rows = chunk.Select((target, index) => (Id: "r" + (index + 1).ToString(CultureInfo.InvariantCulture), target.MessageId,
             target.Index, Candidate: result[target.MessageId][target.Index])).ToArray();
         var claims = rows.Select(row => ReviewClaim(row.Id, aliases[row.MessageId], row.Candidate, byId[row.MessageId])).ToArray();
@@ -190,7 +264,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             IsAcademicExtraction = true,
             AcademicGroupName = AcademicExtractionWire.CleanName(anchors.Values.First().Source.GroupName, 256),
-            AcademicImages = anchors.SelectMany(pair => ReviewPictures(pair.Value).Select(image => image.WithAcademicAlias(pair.Key)))
+            AcademicImages = anchors.SelectMany(pair => ReviewPictures(pair.Value, linkedMaterials).Select(image => image.WithAcademicAlias(pair.Key)))
                 .Take(MaximumReviewImages).ToArray(),
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = 4096
@@ -215,7 +289,7 @@ public sealed partial class AcademicNoticeExtractor
             var notice = byId[group.Key];
             var updated = result[group.Key].ToArray();
             foreach (var row in group)
-                updated[row.Index] = ApplyScheduleVerdict(row.Candidate, notice, byRow[row.Id]);
+                updated[row.Index] = ApplyScheduleVerdict(row.Candidate, notice, byRow[row.Id], linkedMaterials);
             result[group.Key] = updated;
         }
     }
@@ -228,11 +302,12 @@ public sealed partial class AcademicNoticeExtractor
 
     private static ReviewClaimWire ReviewClaim(string id, string source, AcademicCandidate candidate, AcademicNotice notice)
     {
-        var proposal = candidate.Date is null ? candidate.ScheduleProposals?.FirstOrDefault() : null;
+        var proposal = AdoptableProposal(candidate) ?? (candidate.Date is null ? candidate.ScheduleProposals?.FirstOrDefault() : null);
         var date = candidate.Date ?? proposal?.Date;
-        var time = candidate.Date is not null ? candidate.Time : proposal?.Time;
-        var end = candidate.Date is not null ? candidate.EndTime : proposal?.EndTime;
-        var role = candidate.Date is not null ? candidate.DateRole : proposal?.DateRole;
+        var timedProposal = proposal?.Time is not null && candidate.Time != proposal.Time;
+        var time = timedProposal ? proposal!.Time : (candidate.Date is not null ? candidate.Time : proposal?.Time);
+        var end = timedProposal ? proposal!.EndTime : (candidate.Date is not null ? candidate.EndTime : proposal?.EndTime);
+        var role = candidate.Date is not null ? (proposal?.DateRole ?? candidate.DateRole) : proposal?.DateRole;
         return new(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatClock(time), FormatClock(end),
@@ -242,9 +317,10 @@ public sealed partial class AcademicNoticeExtractor
             value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
     }
 
-    internal static AcademicCandidate ApplyScheduleVerdict(AcademicCandidate candidate, AcademicNotice notice, ReviewVerdict verdict)
+    internal static AcademicCandidate ApplyScheduleVerdict(AcademicCandidate candidate, AcademicNotice notice, ReviewVerdict verdict,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null)
     {
-        var resolvable = ReviewResolves(candidate, notice);
+        var resolvable = ReviewResolves(candidate, notice, linkedMaterials);
         var waiting = candidate.AwaitsScheduleReview;
         var onlyClock = candidate.OnlyClockAwaitsReview;
         var previous = PreviousOf(candidate, notice);
@@ -283,14 +359,15 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicCandidate AdoptReviewedProposal(AcademicCandidate candidate, AcademicScheduleProposal proposal)
     {
         var dated = proposal.Date is not null && candidate.Date is null;
+        var timed = proposal.Time is not null && candidate.Time != proposal.Time;
         return (candidate with
         {
             Date = dated ? proposal.Date : candidate.Date,
-            Time = dated ? proposal.Time : candidate.Time,
-            EndTime = dated ? proposal.EndTime : candidate.EndTime,
-            DateRole = dated ? proposal.DateRole ?? candidate.DateRole : candidate.DateRole,
+            Time = dated || timed ? proposal.Time : candidate.Time,
+            EndTime = dated || timed ? proposal.EndTime : candidate.EndTime,
+            DateRole = dated || proposal.DateRole is not null ? proposal.DateRole ?? candidate.DateRole : candidate.DateRole,
             Location = proposal.Location ?? candidate.Location,
-            ScheduleEvidence = dated ? proposal.Evidence : candidate.ScheduleEvidence,
+            ScheduleEvidence = dated || timed ? proposal.Evidence : candidate.ScheduleEvidence,
             ScheduleProposals = null
         }).ClearReview();
     }

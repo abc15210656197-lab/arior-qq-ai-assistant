@@ -24,6 +24,8 @@ internal interface IAcademicDrawerSource
     Task ImportPreviewAsync();
     Task RetryAsync();
     Task RefreshAsync();
+    /// <summary>Flushes only the official groups currently waiting in the quiet-window buffer without triggering a full archive/resummary refresh.</summary>
+    Task FlushQuietWindowAsync() => RefreshAsync();
     Task RecheckItemAsync(string itemId);
     Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) =>
         Task.FromException<AcademicItemRecheckResult>(new NotSupportedException("此数据源不支持后台核对事项。"));

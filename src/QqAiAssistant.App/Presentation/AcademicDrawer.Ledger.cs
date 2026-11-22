@@ -198,7 +198,7 @@ internal partial class AcademicDrawer
 
     private async void LedgerHeroFlush_OnClick(object sender, RoutedEventArgs args)
     {
-        await RunAsync(_source.RefreshAsync, "未能立即封批整理，请重试。");
+        await RunAsync(_source.FlushQuietWindowAsync, "未能立即封批整理，请重试。");
     }
 
     private async void LedgerHeroRetry_OnClick(object sender, RoutedEventArgs args)

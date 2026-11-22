@@ -30,10 +30,11 @@ public sealed partial class AcademicWorkflowStore
         var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
         var proposals = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
         var title = previous.DisplayTitle ?? previous.Title;
-        // A later message the independent review confirmed as this item's new schedule moves it, keeping the old value in
-        // the item's history. A schedule the user set or confirmed, an older message, or anything still in review stays
-        // a suggestion beside the original.
-        var applyChange = timeConflict && next.ConfirmedScheduleChange && next.Date is not null && !next.NeedsReview &&
+        // A later official message the independent review confirmed as this item's new schedule moves it, keeping
+        // the old value in the item's history. A community message must never overwrite an official item's schedule;
+        // a schedule the user set or confirmed, an older message, or anything still in review stays a suggestion.
+        var crossAuthorityCommunity = source.IsCommunity && !IsCommunityOnly(stored);
+        var applyChange = !crossAuthorityCommunity && timeConflict && next.ConfirmedScheduleChange && next.Date is not null && !next.NeedsReview &&
             !stored.IsManual && stored.UserConfirmedScheduleSource is null &&
             stored.Sources.All(saved => saved.SentAtUtc < source.SentAtUtc);
         if (timeConflict && !applyChange && (next.Date is not null || next.Time is not null))

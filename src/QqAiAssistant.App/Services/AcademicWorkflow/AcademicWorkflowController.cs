@@ -31,6 +31,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private bool _busy;
     private bool _resummaryBlocked;
     private bool _refreshRequested;
+    private bool _flushQuietRequested;
     private long _refreshRequestVersion;
     private bool _disposed;
     private volatile bool _modelPrepared;
@@ -116,6 +117,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 _workspaceMemory = ReadWorkspaceMemory(_readWorkspaceMemory);
                 _resummaryBlocked = false;
                 _refreshRequested = false;
+                _flushQuietRequested = false;
                 _refreshRequestVersion++;
                 _officialNextSummaryUtc = default;
                 _officialSummaryCycleActive = false;
@@ -256,6 +258,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _officialNextSummaryUtc = default;
         _communityRetryAfter = default;
         _communityRefreshRequested |= _communityFailures > 0;
+        if (_communityRefreshRequested) SignalCommunity();
         store.RetryPending(DateTimeOffset.UtcNow);
     });
 
@@ -275,8 +278,21 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         store.StartResummary(snapshot.AuthorizationVersion, force: true);
         _refreshRequestVersion++;
         _refreshRequested = true;
+        _flushQuietRequested = false;
         _communityRefreshRequested = snapshot.CommunityGroupIds.Count != 0;
+        if (_communityRefreshRequested) SignalCommunity();
     }, cancelCurrent: true);
+
+    public Task FlushQuietWindowAsync() => ChangeAsync(store =>
+    {
+        var snapshot = store.Snapshot(includeTimetableItems: false);
+        if (!snapshot.Enabled || snapshot.RequiresProviderAuthorization)
+            throw new InvalidOperationException("请先开启已授权范围的学业整理。");
+        _officialNextSummaryUtc = default;
+        _quietWindowWakeUtc = null;
+        _flushQuietRequested = true;
+        ClearFailureHold();
+    });
     public Task ImportPreviewAsync() => ChangeAsync(store => store.ConfirmPreview());
     internal Task ImportTimetableAsync(string termId, string termName, string sourceUrl,
         IReadOnlyCollection<AcademicCourseOccurrence> occurrences, DateTimeOffset importedAtUtc, string? expectedAccount = null) =>
@@ -712,7 +728,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
             var maxAgeMinutes = learningSettings.OfficialGroupMaxAgeMinutes;
             bool bypassQuiet;
-            lock (_gate) bypassQuiet = _refreshRequested || archiveRefreshPending;
+            lock (_gate) bypassQuiet = _refreshRequested || _flushQuietRequested || archiveRefreshPending;
             var jobs = store.GetDueJobsWithQuietWindow(DateTimeOffset.UtcNow, AcademicNoticeExtractor.MaximumBatchSize,
                 allowed.Keys.ToHashSet(StringComparer.Ordinal), TimeSpan.FromMinutes(quietMinutes),
                 TimeSpan.FromMinutes(maxAgeMinutes), bypassQuiet,
@@ -746,11 +762,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 lock (_gate)
                 {
+                    _flushQuietRequested = false;
                     if (_officialSummaryCycleActive && !archiveRefreshPending)
                     {
                         _officialSummaryCycleActive = false;
-                        _officialNextSummaryUtc = DateTimeOffset.UtcNow.AddMinutes(
-                            store.ReadLearningSnapshot().Settings.OfficialSummaryDelayMinutes);
+                        // Only apply the cycle-wide cooldown when per-group quiet-window debouncing is turned off,
+                        // so the two timers never silently stack on top of each other.
+                        if (quietMinutes == 0)
+                            _officialNextSummaryUtc = DateTimeOffset.UtcNow.AddMinutes(
+                                store.ReadLearningSnapshot().Settings.OfficialSummaryDelayMinutes);
                     }
                 }
                 if (archiveRefreshPending) return true;
@@ -795,7 +815,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 lock (_gate)
                 {
-                    if (!_refreshRequested && !_officialSummaryCycleActive && DateTimeOffset.UtcNow < _officialNextSummaryUtc) return false;
+                    if (quietMinutes == 0 && !_refreshRequested && !_flushQuietRequested && !_officialSummaryCycleActive &&
+                        DateTimeOffset.UtcNow < _officialNextSummaryUtc) return false;
                     _officialSummaryCycleActive = true;
                 }
             }
@@ -840,11 +861,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     for (var index = 0; index < notices.Count; index++)
                         notices[index] = notices[index] with { OpenFragments = openFragments };
                 var dynamicMemory = BuildNoticeMemory(store, notices);
+                var verification = VerificationOptionsFor(first.Source);
                 extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
                     part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
-                        ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model)
+                        ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
+                            verification.VerifyWithProgram, verification.VerifyWithAi)
                         : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                            model.ModelId, model.ReasoningEffort, acceptPartialResults: true), token);
+                            model.ModelId, model.ReasoningEffort, acceptPartialResults: true,
+                            verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
@@ -1067,7 +1091,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractLongNoticeAsync(
         AcademicNotice notice, CancellationToken token, string? workspaceMemory, string? workspaceFeedback,
-        string? dynamicContextMemory, AcademicSummaryModel model)
+        string? dynamicContextMemory, AcademicSummaryModel model, bool verifyWithProgram = true, bool? verifyWithAi = null)
     {
         var results = new List<AcademicCandidate>();
         var questions = new List<AcademicClarificationProposal>();
@@ -1078,7 +1102,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var length = Math.Min(chunkLength, notice.Text.Length - start);
             if (start + length < notice.Text.Length && char.IsHighSurrogate(notice.Text[start + length - 1])) length--;
             var parts = await model.Extractor.ExtractAsync([notice with { Text = notice.Text.Substring(start, length) }], token,
-                workspaceMemory, workspaceFeedback, dynamicContextMemory, model.ModelId, model.ReasoningEffort);
+                workspaceMemory, workspaceFeedback, dynamicContextMemory, model.ModelId, model.ReasoningEffort,
+                verifyWithProgram: verifyWithProgram, verifyWithAi: verifyWithAi);
             results.AddRange(parts[notice.Source.MessageId].Select(candidate => candidate.ReviewReason is not null
                 ? candidate : candidate.RequireReview("原通知过长，已分段整理，请核对其他段落是否有补充条件。")));
             questions.AddRange(AcademicExtractionResult.Questions(parts));
@@ -1194,17 +1219,26 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (queued == 0) throw new InvalidOperationException("没有可重新整理的原消息。");
             _officialNextSummaryUtc = default;
             _quietWindowWakeUtc = null;
-            _refreshRequested = true;
-            _refreshRequestVersion++;
+            _flushQuietRequested = true;
             ClearFailureHold();
             return;
         }
         if (run.Mode == AcademicProcessingRunMode.Community)
         {
+            var snapshot = store.Snapshot(includeTimetableItems: false);
+            if (!snapshot.Enabled || snapshot.RequiresProviderAuthorization ||
+                !snapshot.CommunityGroupIds.Contains(run.GroupId, StringComparer.Ordinal) ||
+                !_communityGroups.Any(group => group.Id == run.GroupId))
+                throw new InvalidOperationException("该群当前未在已授权的定时整理范围内，无法直接重跑。");
+            var messages = run.Entries.Where(e => !string.IsNullOrWhiteSpace(e.MessageId) && e.SentAtUtc != default)
+                .DistinctBy(e => e.MessageId, StringComparer.Ordinal)
+                .Select(e => (e.MessageId, e.SentAtUtc)).ToArray();
+            if (messages.Length == 0) throw new InvalidOperationException("没有可重新整理的原消息。");
             _communityRetryAfter = default;
             _communityFailures = 0;
-            _communityRefreshRequested = true;
-            foreach (var entry in run.Entries) _communitySucceededIds.Remove(entry.MessageId);
+            foreach (var entry in messages) _communitySucceededIds.Remove(entry.MessageId);
+            _communityLedgerRetries.Enqueue(new CommunityLedgerRetry(run.GroupId, run.GroupName, messages));
+            SignalCommunity();
             return;
         }
         throw new InvalidOperationException("仅支持重新整理 QQ 群批次（立即读取或定时整理）。");
@@ -1285,6 +1319,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             try { await clearTask; } catch (ObjectDisposedException) { }
         _lifetime.Dispose();
         _wake.Dispose();
+        _communityWake.Dispose();
         _learningWake.Dispose();
     }
 }

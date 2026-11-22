@@ -15,7 +15,8 @@ public sealed partial class AcademicNoticeExtractor
     internal Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityChronologicalAsync(
         IReadOnlyList<AcademicNotice> notices, IReadOnlyList<AcademicNotice> transcript, CancellationToken token,
         string? workspaceMemory, string? dynamicContextMemory, string modelId, string reasoningEffort,
-        Action<string, IReadOnlyList<AcademicNotice>> attachEvidence) =>
+        Action<string, IReadOnlyList<AcademicNotice>> attachEvidence,
+        bool verifyWithProgram = true, bool? verifyWithAi = null) =>
         RecordOutcomeAsync(DiagnosticOperation.AcademicCommunityExtraction, notices, async () =>
         {
             token.ThrowIfCancellationRequested();
@@ -87,10 +88,17 @@ public sealed partial class AcademicNoticeExtractor
                     !result.ContainsKey(notice.Source.MessageId)) throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
                 if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
                     throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
-                if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                    throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
-                if (!string.IsNullOrWhiteSpace(row.DecisionReason))
-                    result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+                if (verifyWithProgram)
+                {
+                    if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                        throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+                    if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                        result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+                }
+                else if (AcademicProcessingLedgerBuilder.CleanSingleLine(row.DecisionReason, 160) is { Length: > 0 } cleanedReason)
+                {
+                    result.DecisionReasons[notice.Source.MessageId] = cleanedReason;
+                }
                 var manuallyRejected = false;
                 if (IsText(row.RejectedRuleId, 160))
                 {
@@ -103,13 +111,16 @@ public sealed partial class AcademicNoticeExtractor
                 var candidates = new List<AcademicCandidate>(row.Items.Length);
                 foreach (var item in row.Items)
                 {
-                    if (item is null || item.Change != "create" || item.TargetItem is not null)
+                    if (verifyWithProgram && (item is null || item.Change != "create" || item.TargetItem is not null))
                         throw Rejected(DiagnosticFailure.ExtractionCommunityShape, completion.Answer);
+                    if (item is null) continue;
                     var context = BindTranscriptEvidence(item, notice, byAlias);
                     if (materialContext.TryGetValue(row.Source, out var linked))
                         foreach (var (alias, material) in linked) context.Add(alias, material);
-                    if (ValidateCandidate(item, notice, context, targets: null, memory, fingerprint,
-                        row.Source, relevanceRules) is { } candidate)
+                    var candidate = verifyWithProgram
+                        ? ValidateCandidate(item, notice, context, targets: null, memory, fingerprint, row.Source, relevanceRules)
+                        : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true);
+                    if (candidate is not null)
                     {
                         candidates.Add(candidate);
                         foreach (var (alias, source) in context) bindings.TryAdd(alias, source);
@@ -122,8 +133,9 @@ public sealed partial class AcademicNoticeExtractor
                     result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
-            if (_reviewSchedules)
-                await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token).ConfigureAwait(false);
+            if (verifyWithAi ?? _reviewSchedules)
+                await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
+                    verifyWithProgram, materials).ConfigureAwait(false);
             return result;
         });
 
@@ -157,13 +169,16 @@ public sealed partial class AcademicNoticeExtractor
     public Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken token = default, string? workspaceMemory = null,
         string? workspaceFeedback = null, string? dynamicContextMemory = null,
-        string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false) =>
+        string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false,
+        bool verifyWithProgram = true, bool? verifyWithAi = null) =>
         RecordOutcomeAsync(DiagnosticOperation.AcademicCommunityExtraction, notices, () => ExtractCommunityBatchAsync(notices, token,
-            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting));
+            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
+            verifyWithProgram, verifyWithAi ?? _reviewSchedules));
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityBatchAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken token, string? workspaceMemory,
-        string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting)
+        string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting,
+        bool verifyWithProgram, bool verifyWithAi)
     {
         ArgumentNullException.ThrowIfNull(notices);
         token.ThrowIfCancellationRequested();
@@ -255,18 +270,28 @@ public sealed partial class AcademicNoticeExtractor
                 throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
             if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
                 throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
-            if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
-            if (!string.IsNullOrWhiteSpace(row.DecisionReason))
-                result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+            if (verifyWithProgram)
+            {
+                if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                    throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+                if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                    result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+            }
+            else if (AcademicProcessingLedgerBuilder.CleanSingleLine(row.DecisionReason, 160) is { Length: > 0 } cleanedReason)
+            {
+                result.DecisionReasons[notice.Source.MessageId] = cleanedReason;
+            }
             var manuallyRejected = false;
             if (IsText(row.RejectedRuleId, 160))
             {
                 result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
                 manuallyRejected = row.Disposition == "background";
             }
-            var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
-                    memory, memoryFingerprint, row.Source, relevanceRules))
+            var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
+                    ? ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
+                        memory, memoryFingerprint, row.Source, relevanceRules)
+                    : ParseUnverifiedCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source), targets: null,
+                        memory, memoryFingerprint, relevanceRules, communityOnly: true))
                 .OfType<AcademicCandidate>()
                 .Distinct());
             result[notice.Source.MessageId] = candidates;
@@ -276,8 +301,9 @@ public sealed partial class AcademicNoticeExtractor
                 result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
-        if (_reviewSchedules)
-            await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token).ConfigureAwait(false);
+        if (verifyWithAi)
+            await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
+                verifyWithProgram, materials).ConfigureAwait(false);
         return result;
     }
 

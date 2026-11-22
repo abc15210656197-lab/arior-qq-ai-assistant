@@ -164,7 +164,12 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicReadingOptions? NormalizeReadingOptions(AcademicReadingRule rule)
     {
         if (rule.Mode == AcademicReadingMode.Excluded || rule.Reading is null) return null;
-        var options = rule.Reading.Normalized();
+        var modeDefaultVerify = rule.Mode == AcademicReadingMode.Official;
+        var options = rule.Reading.Normalized() with
+        {
+            VerifyWithProgram = rule.Reading.VerifyWithProgram is { } program && program != modeDefaultVerify ? program : null,
+            VerifyWithAi = rule.Reading.VerifyWithAi is { } ai && ai != modeDefaultVerify ? ai : null
+        };
         return options == AcademicReadingOptions.For(rule.Mode) ? null : options;
     }
 

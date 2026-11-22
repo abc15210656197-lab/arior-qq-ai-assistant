@@ -31,6 +31,26 @@ internal sealed record AcademicReadingOptions(
     /// <summary>Preceding already-summarized messages carried over at each community summary boundary for context only.</summary>
     public int CommunityOverlapMessages { get; init; } = DefaultCommunityOverlapMessages;
 
+    /// <summary>
+    /// Whether extraction runs strict local program verification (verbatim quote/date/clock/title checks) on this rule group's
+    /// notices. Null follows the mode default (Official: true, Community: false) for backward-compatible saved rules.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VerifyWithProgram { get; init; }
+
+    /// <summary>
+    /// Whether extraction runs the separate AI schedule review on disputed or unconfirmed items for this rule group.
+    /// Null follows the mode default (Official: true, Community: false).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VerifyWithAi { get; init; }
+
+    internal bool EffectiveVerifyWithProgram(AcademicReadingMode mode) =>
+        VerifyWithProgram ?? mode == AcademicReadingMode.Official;
+
+    internal bool EffectiveVerifyWithAi(AcademicReadingMode mode) =>
+        VerifyWithAi ?? mode == AcademicReadingMode.Official;
+
     /// <summary>The values in use before these options existed, so a rule saved earlier reads exactly as before.</summary>
     internal static readonly AcademicReadingOptions OfficialDefaults = new(
         ReadWebLinks: true, ReadImages: true, ReadFiles: true,

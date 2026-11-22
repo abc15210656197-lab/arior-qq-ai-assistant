@@ -98,11 +98,14 @@ internal sealed partial class AcademicWorkflowController
             token.ThrowIfCancellationRequested();
             var groups = LearningGroups(store);
             var dynamicMemory = BuildNoticeMemory(store, notices, groups);
+            var verification = VerificationOptionsFor(batch.Source);
             var extracted = await ExtractWithContextExpansionAsync(account, store, notices, part => batch.Source.IsCommunity
                 ? model.Extractor.ExtractCommunityAsync(part, token, memory.Text, null, dynamicMemory,
-                    model.ModelId, model.ReasoningEffort, recheckExisting: true)
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
+                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi)
                 : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                    model.ModelId, model.ReasoningEffort, recheckExisting: true), token).ConfigureAwait(false);
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
+                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token).ConfigureAwait(false);
             var (selectedBatch, match) = MatchSingleItemRecheck(batch, itemId, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
             lock (_gate)
             {

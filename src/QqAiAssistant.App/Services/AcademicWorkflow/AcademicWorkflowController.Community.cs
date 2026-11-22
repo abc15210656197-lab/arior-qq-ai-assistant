@@ -8,6 +8,8 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 internal sealed partial class AcademicWorkflowController
 {
     private readonly Task _communityWorker;
+    private readonly SemaphoreSlim _communityWake = new(0, 1);
+    private readonly Queue<CommunityLedgerRetry> _communityLedgerRetries = new();
     private AcademicDrawerGroup[] _communityGroups = [];
     private CancellationTokenSource? _communityRun;
     private DateTimeOffset _communityRetryAfter;
@@ -18,6 +20,14 @@ internal sealed partial class AcademicWorkflowController
     private DateTimeOffset? _communitySucceededStart;
     private long _communitySucceededAuthorization;
     private readonly HashSet<string> _communitySucceededIds = new(StringComparer.Ordinal);
+
+    private sealed record CommunityLedgerRetry(string GroupId, string GroupName,
+        (string MessageId, DateTimeOffset SentAtUtc)[] Messages);
+
+    private void SignalCommunity()
+    {
+        if (_communityWake.CurrentCount == 0) _communityWake.Release();
+    }
 
     public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => ChangeAsync(store =>
     {
@@ -35,6 +45,7 @@ internal sealed partial class AcademicWorkflowController
         _communityRefreshRequested = false;
         _communitySucceededStart = null;
         _communitySucceededIds.Clear();
+        _communityLedgerRetries.Clear();
     }
 
     /// <summary>Pause after the given number of consecutive failed runs: 15 minutes, doubling, at most four hours.</summary>
@@ -47,14 +58,155 @@ internal sealed partial class AcademicWorkflowController
     private async Task WorkCommunityAsync()
     {
         var stop = _lifetime.Token;
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
         try
         {
             await _backgroundWorkersReady.Task.WaitAsync(stop).ConfigureAwait(false);
-            do { await ProcessCommunityAsync(stop); }
-            while (await timer.WaitForNextTickAsync(stop));
+            while (!stop.IsCancellationRequested)
+            {
+                while (await ProcessCommunityRetryAsync(stop).ConfigureAwait(false)) { }
+                await ProcessCommunityAsync(stop).ConfigureAwait(false);
+                await _communityWake.WaitAsync(TimeSpan.FromSeconds(15), stop).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+
+    private async Task<bool> ProcessCommunityRetryAsync(CancellationToken stop)
+    {
+        CancellationTokenSource? operation = null;
+        CommunityLedgerRetry retry;
+        AcademicWorkflowStore store;
+        string account;
+        AcademicDrawerGroup group;
+        long authorizationVersion;
+        DateTimeOffset authorizedFrom;
+        AcademicGroupBackgroundModelSelection? selectedProvider;
+        lock (_gate)
+        {
+            if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested ||
+                _communityLedgerRetries.Count == 0 || _store is not { } current || _account is not { } active)
+                return false;
+            retry = _communityLedgerRetries.Dequeue();
+            var snapshot = current.Snapshot(includeTimetableItems: false);
+            if (!snapshot.Enabled || snapshot.EnabledAtUtc is null || snapshot.RequiresProviderAuthorization ||
+                !snapshot.CommunityGroupIds.Contains(retry.GroupId, StringComparer.Ordinal) ||
+                _communityGroups.FirstOrDefault(candidate => candidate.Id == retry.GroupId) is not { } matchedGroup)
+                return _communityLedgerRetries.Count > 0;
+            store = current;
+            account = active;
+            group = matchedGroup;
+            authorizationVersion = snapshot.CommunityAuthorizationVersion;
+            authorizedFrom = snapshot.EnabledAtUtc.Value.AddDays(-7);
+            selectedProvider = CaptureProviderOverride();
+            operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            _communityStatus = $"正在重新整理 {group.Name} 的指定批次…";
+        }
+
+        var token = operation.Token;
+        Changed?.Invoke();
+        var batchStartedUtc = DateTimeOffset.UtcNow;
+        var preparedBatch = new List<AcademicNotice>();
+        AcademicSummaryModel? model = null;
+        try
+        {
+            var targetIds = retry.Messages.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+            var earliestTarget = retry.Messages.Min(item => item.SentAtUtc);
+            var latestTarget = retry.Messages.Max(item => item.SentAtUtc);
+            var readEnd = latestTarget.AddSeconds(1);
+            var now = DateTimeOffset.UtcNow;
+            if (readEnd > now) readEnd = now;
+            if (readEnd <= latestTarget) readEnd = latestTarget.AddTicks(1);
+            var contextStart = CommunityTranscriptStart(earliestTarget, readEnd, authorizedFrom);
+            var messages = _session.ReadCommunityAcademicMessages(account, [group], contextStart, readEnd, token,
+                out _, authorizedFromUtc: authorizedFrom);
+            var matched = messages.Where(notice => targetIds.Contains(notice.Source.MessageId))
+                .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal).ToArray();
+            if (matched.Length == 0)
+            {
+                lock (_gate) _communityStatus = $"未在本机归档中找到 {group.Name} 该批次的原消息。";
+                return true;
+            }
+            preparedBatch = matched.ToList();
+            var overlapLimit = ReadingOptionsFor(preparedBatch[0].Source).CommunityOverlapMessages;
+            var firstAnchorTime = preparedBatch[0].Source.SentAtUtc;
+            var transcript = messages
+                .Where(notice => !targetIds.Contains(notice.Source.MessageId) && notice.Source.SentAtUtc <= firstAnchorTime)
+                .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
+                .TakeLast(overlapLimit == AcademicReadingOptions.Unlimited ? 200 : overlapLimit)
+                .ToArray();
+            var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
+            model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
+            var dynamicMemory = BuildNoticeMemory(store, preparedBatch);
+            for (var index = 0; index < preparedBatch.Count; index++)
+                preparedBatch[index] = preparedBatch[index] with
+                    { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
+            await AttachMediaAsync(account, authorizedFrom, preparedBatch, token).ConfigureAwait(false);
+            var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
+            var originalTranscript = transcript.Concat(preparedBatch).ToArray();
+            var verification = VerificationOptionsFor(preparedBatch[0].Source);
+            var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
+                part => model.Extractor.ExtractCommunityChronologicalAsync(part,
+                    part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
+                    token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
+                    (id, sources) =>
+                    {
+                        if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
+                        all.AddRange(sources);
+                    },
+                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
+                token, includeRelatedGroups: false).ConfigureAwait(false);
+            for (var index = 0; index < preparedBatch.Count; index++)
+            {
+                var notice = preparedBatch[index];
+                if (bound.TryGetValue(notice.Source.MessageId, out var sources))
+                    preparedBatch[index] = notice with { Context = sources.Concat(notice.Context ?? [])
+                        .OrderBy(item => item.IsBackgroundOnlyContext)
+                        .DistinctBy(item => (item.Source.MessageId, item.LinkedMaterial)).ToArray() };
+            }
+            var batchResults = matched.Select(notice => (notice.Source, candidates[notice.Source.MessageId])).ToArray();
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityRetryBatch(
+                    authorizationVersion, group.Id, readEnd, batchResults, preparedBatch)) return true;
+                SaveClarificationResults(store, candidates, matched.Select(notice => notice.Source).ToArray());
+                var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
+                var ledgerRun = AcademicProcessingLedgerBuilder.BuildSucceeded(
+                    AcademicProcessingRunMode.Community,
+                    batchStartedUtc,
+                    DateTimeOffset.UtcNow,
+                    group.Id,
+                    group.Name,
+                    model.ModelId,
+                    preparedBatch,
+                    candidates,
+                    ruleTexts);
+                try { store.RecordProcessingRun(ledgerRun); } catch { }
+                SignalLearning();
+                _communityStatus = $"已重新整理 {group.Name} 的 {preparedBatch.Count:N0} 条原消息。";
+            }
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && error is LocalAiException or System.IO.InvalidDataException)
+        {
+            if (preparedBatch.Count > 0)
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc,
+                    group.Id, group.Name, model?.ModelId, preparedBatch, error);
+            var reason = CommunityFailureReason(error);
+            lock (_gate) _communityStatus = $"重新整理 {group.Name} 暂未完成：{CommunityFailureLabel(reason)}";
+        }
+        finally
+        {
+            if (operation is not null)
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_communityRun, operation)) _communityRun = null;
+                    operation.Dispose();
+                }
+                if (!stop.IsCancellationRequested) Changed?.Invoke();
+            }
+        }
+        return true;
     }
 
     private async Task ProcessCommunityAsync(CancellationToken stop)
@@ -144,6 +296,7 @@ internal sealed partial class AcademicWorkflowController
                     await AttachMediaAsync(account, authorizedFrom, preparedBatch, token).ConfigureAwait(false);
                     var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
                     var originalTranscript = reading.Transcript.Concat(batch).ToArray();
+                    var verification = VerificationOptionsFor(preparedBatch[0].Source);
                     var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
                         part => model.Extractor.ExtractCommunityChronologicalAsync(part,
                             part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
@@ -152,7 +305,9 @@ internal sealed partial class AcademicWorkflowController
                             {
                                 if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
                                 all.AddRange(sources);
-                            }), token, includeRelatedGroups: false).ConfigureAwait(false);
+                            },
+                            verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
+                        token, includeRelatedGroups: false).ConfigureAwait(false);
                     for (var index = 0; index < preparedBatch.Count; index++)
                     {
                         var notice = preparedBatch[index];

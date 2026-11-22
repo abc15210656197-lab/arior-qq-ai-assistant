@@ -775,6 +775,22 @@ public partial class AcademicReadingRulesView : UserControl
         public bool ReadWebLinks { get => _reading.ReadWebLinks; set => SetReading(_reading with { ReadWebLinks = value }); }
         public bool ReadImages { get => _reading.ReadImages; set => SetReading(_reading with { ReadImages = value }); }
         public bool ReadFiles { get => _reading.ReadFiles; set => SetReading(_reading with { ReadFiles = value }); }
+        public bool VerifyWithProgram
+        {
+            get => _reading.EffectiveVerifyWithProgram(_mode);
+            set => SetReading(_reading with
+            {
+                VerifyWithProgram = value == (_mode == AcademicReadingMode.Official) ? null : value
+            });
+        }
+        public bool VerifyWithAi
+        {
+            get => _reading.EffectiveVerifyWithAi(_mode);
+            set => SetReading(_reading with
+            {
+                VerifyWithAi = value == (_mode == AcademicReadingMode.Official) ? null : value
+            });
+        }
 
         // Each lookup limit stays at least the default window: raising the window raises its limit, and the reverse.
         public int MinutesBefore
@@ -855,7 +871,8 @@ public partial class AcademicReadingRulesView : UserControl
 
         private void RaiseReadingChanged()
         {
-            foreach (var name in new[] { nameof(ReadWebLinks), nameof(ReadImages), nameof(ReadFiles), nameof(MinutesBefore),
+            foreach (var name in new[] { nameof(ReadWebLinks), nameof(ReadImages), nameof(ReadFiles),
+                         nameof(VerifyWithProgram), nameof(VerifyWithAi), nameof(MinutesBefore),
                          nameof(MinutesAfter), nameof(MaxMessages), nameof(MaxMinutesBefore), nameof(MaxMinutesAfter),
                          nameof(MaxTotalMessages), nameof(LookupRounds), nameof(CommunityOverlapMessages) })
                 OnPropertyChanged(name);
@@ -887,6 +904,11 @@ public partial class AcademicReadingRulesView : UserControl
                 {
                     _reading = AcademicReadingOptions.For(value);
                     RaiseReadingChanged();
+                }
+                else
+                {
+                    OnPropertyChanged(nameof(VerifyWithProgram));
+                    OnPropertyChanged(nameof(VerifyWithAi));
                 }
                 _changed();
                 _modeChanged();

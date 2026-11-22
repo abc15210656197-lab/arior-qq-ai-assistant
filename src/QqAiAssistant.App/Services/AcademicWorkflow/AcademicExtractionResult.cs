@@ -148,7 +148,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         var merged = new AcademicExtractionResult
         {
             RawModelOutput = RawOutput(second) ?? RawOutput(first),
-            LookupRounds = TotalLookupRounds(first) + Math.Max(1, TotalLookupRounds(second)),
+            LookupRounds = TotalLookupRounds(first) + (second.Count == 0 ? TotalLookupRounds(second) : Math.Max(1, TotalLookupRounds(second))),
             TokenUsage = AcademicRunTokenUsage.Sum(Usage(first), Usage(second)),
             RepairRequested = Repairs(first).Requested + Repairs(second).Requested,
             RepairFixed = Repairs(first).Fixed + Repairs(second).Fixed

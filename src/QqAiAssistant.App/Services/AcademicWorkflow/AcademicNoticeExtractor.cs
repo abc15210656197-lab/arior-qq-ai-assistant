@@ -137,17 +137,12 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken = default, string? workspaceMemory = null,
         string? workspaceFeedback = null, string? dynamicContextMemory = null,
         string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false,
-        bool acceptPartialResults = false) =>
-        RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, async () =>
-        {
-            var result = (AcademicExtractionResult)await ExtractBatchAsync(notices, cancellationToken, workspaceMemory,
+        bool acceptPartialResults = false, bool verifyWithProgram = true, bool? verifyWithAi = null) =>
+        RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, () =>
+            ExtractBatchAsync(notices, cancellationToken, workspaceMemory,
                 workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
-                acceptPartial: acceptPartialResults).ConfigureAwait(false);
-            if (_reviewSchedules)
-                await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartialResults, cancellationToken)
-                    .ConfigureAwait(false);
-            return (IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>)result;
-        });
+                acceptPartial: acceptPartialResults, verifyWithProgram: verifyWithProgram,
+                verifyWithAi: verifyWithAi ?? _reviewSchedules));
 
     // One diagnostic event per extraction: accepted, or the local rule that rejected it, with the number of
     // notices sent. A notice whose answer still fails after the repair re-read counts once under its rule, so
@@ -210,7 +205,7 @@ public sealed partial class AcademicNoticeExtractor
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractBatchAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken, string? workspaceMemory,
         string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting,
-        bool repairRound = false, bool acceptPartial = false)
+        bool repairRound = false, bool acceptPartial = false, bool verifyWithProgram = true, bool verifyWithAi = false)
     {
         ArgumentNullException.ThrowIfNull(notices);
         cancellationToken.ThrowIfCancellationRequested();
@@ -326,10 +321,17 @@ public sealed partial class AcademicNoticeExtractor
             {
                 if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
                     throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
-                if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
-                    throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
-                if (!string.IsNullOrWhiteSpace(row.DecisionReason))
-                    result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+                if (verifyWithProgram)
+                {
+                    if (row.DecisionReason is { } reason && !IsText(reason, 160) || !ValidDisposition(row))
+                        throw Rejected(DiagnosticFailure.ExtractionDisposition, completion.Answer);
+                    if (!string.IsNullOrWhiteSpace(row.DecisionReason))
+                        result.DecisionReasons[notice.Source.MessageId] = row.DecisionReason.Trim();
+                }
+                else if (AcademicProcessingLedgerBuilder.CleanSingleLine(row.DecisionReason, 160) is { Length: > 0 } cleanedReason)
+                {
+                    result.DecisionReasons[notice.Source.MessageId] = cleanedReason;
+                }
                 var manuallyRejected = false;
                 if (IsText(row.RejectedRuleId, 160))
                 {
@@ -338,8 +340,9 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 var context = contextByAnchor.GetValueOrDefault(row.Source);
                 var targets = targetsByAnchor.GetValueOrDefault(row.Source);
-                var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint,
-                        row.Source, relevanceRules))
+                var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
+                        ? ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint, row.Source, relevanceRules)
+                        : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false))
                     .OfType<AcademicCandidate>()
                     .Distinct());
                 result[notice.Source.MessageId] = candidates;
@@ -359,21 +362,28 @@ public sealed partial class AcademicNoticeExtractor
         }
         foreach (var notice in unanswered.Values)
             rejectedRows.Add((notice, unknownRows > 0 ? DiagnosticFailure.ExtractionUnknownSource : DiagnosticFailure.ExtractionRowCount));
-        if (rejectedRows.Count == 0) return result;
-
-        foreach (var (notice, rule) in rejectedRows) result.Failures[notice.Source.MessageId] = rule;
-        if (!repairRound)
+        if (rejectedRows.Count > 0)
         {
-            result.RepairRequested = rejectedRows.Count;
-            await RepairAsync(result, rejectedRows.Select(rejected => rejected.Notice).ToArray(), cancellationToken,
-                workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting).ConfigureAwait(false);
+            foreach (var (notice, rule) in rejectedRows) result.Failures[notice.Source.MessageId] = rule;
+            if (!repairRound && verifyWithProgram)
+            {
+                result.RepairRequested = rejectedRows.Count;
+                await RepairAsync(result, rejectedRows.Select(rejected => rejected.Notice).ToArray(), cancellationToken,
+                    workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting).ConfigureAwait(false);
+            }
+            if (result.Failures.Count > 0 && !acceptPartial)
+            {
+                // The caller cannot hold back single notices, so the batch fails as a whole as before.
+                var failure = Rejected(rejectedRows.Select(rejected => result.Failures.GetValueOrDefault(rejected.Notice.Source.MessageId))
+                    .First(rule => rule != DiagnosticFailure.None), completion.Answer);
+                if (result.TokenUsage is { } total) ReplyUsages.AddOrUpdate(failure, total);
+                throw failure;
+            }
         }
-        if (result.Failures.Count == 0 || acceptPartial) return result;
-        // The caller cannot hold back single notices, so the batch fails as a whole as before.
-        var failure = Rejected(rejectedRows.Select(rejected => result.Failures.GetValueOrDefault(rejected.Notice.Source.MessageId))
-            .First(rule => rule != DiagnosticFailure.None), completion.Answer);
-        if (result.TokenUsage is { } total) ReplyUsages.AddOrUpdate(failure, total);
-        throw failure;
+        if (!repairRound && verifyWithAi)
+            await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial, cancellationToken,
+                verifyWithProgram, materials).ConfigureAwait(false);
+        return result;
     }
 
     /// <summary>
@@ -437,9 +447,15 @@ public sealed partial class AcademicNoticeExtractor
         var id = notice.Source.MessageId;
         if (row.Fragment is { } fragment && candidates.Count == 0 && row.Items.Length == 0 &&
             IsText(fragment.Quote, AcademicWorkflowStore.MaximumFragmentQuoteLength, multiline: true) &&
-            notice.Text.Contains(fragment.Quote!, StringComparison.Ordinal) &&
             IsText(fragment.Missing, AcademicWorkflowStore.MaximumFragmentMissingLength))
-            result.NewFragments[id] = (fragment.Quote!, fragment.Missing!.Trim());
+        {
+            var matched = AcademicQuoteGrounding.Find(notice.Text, fragment.Quote!, AcademicWorkflowStore.MaximumFragmentQuoteLength) ??
+                (notice.IsImageText
+                    ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, fragment.Quote!, AcademicWorkflowStore.MaximumFragmentQuoteLength)
+                    : null);
+            if (IsText(matched, AcademicWorkflowStore.MaximumFragmentQuoteLength, multiline: true))
+                result.NewFragments[id] = (matched, fragment.Missing!.Trim());
+        }
         if (row.ResolvesFragments is { Length: > 0 } aliases && candidates.Count > 0)
         {
             var resolved = aliases.Where(alias => alias is not null && fragments.ContainsKey(alias))
@@ -873,6 +889,152 @@ public sealed partial class AcademicNoticeExtractor
             return candidate with { ReviewReason = modelReason, ReviewReasonOrigin = AcademicReviewReasonOrigin.Model };
         if (reviewRule is not null) return candidate.RequireReview(reviewRule);
         return item.NeedsReview ? candidate.RequireReview("模型将这项安排标为待确认，但没有给出可用的具体原因，请核对原文。") : candidate;
+    }
+
+    /// <summary>
+    /// Lightweight structural parser used when the rule group disables local program verification: accepts the model's
+    /// extracted title, dates, times and summary without strict verbatim-quote or regex rejections while preserving
+    /// storage invariants and source-mode authority fences.
+    /// </summary>
+    private static AcademicCandidate? ParseUnverifiedCandidate(ReplyItem? item, AcademicNotice notice,
+        IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
+        string? memory, string? memoryFingerprint, IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly)
+    {
+        if (item is null) return null;
+        var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 96);
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        var kind = item.Kind switch
+        {
+            "event" => AcademicItemKind.Event,
+            "notice" => AcademicItemKind.Notice,
+            "task" => AcademicItemKind.Task,
+            _ => AcademicItemKind.Task
+        };
+        var change = communityOnly ? AcademicChange.Create : item.Change switch
+        {
+            "update" => AcademicChange.Update,
+            "cancel" => AcademicChange.Cancel,
+            _ => AcademicChange.Create
+        };
+        var target = !communityOnly && change != AcademicChange.Create && item.TargetItem is { } targetAlias
+            ? targets?.GetValueOrDefault(targetAlias) : null;
+        if (target is not null && (target.Item.Value.Kind != kind || target.Item.Value.Title != title)) target = null;
+
+        var groundedEvidence = IsText(item.Evidence, 1200, multiline: true)
+            ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ??
+                (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 1200) : null)
+            : null;
+        var evidence = groundedEvidence ?? CleanMultilineCap(item.Evidence, 1200) ?? CleanMultilineCap(notice.Text, 1200) ?? title;
+
+        DateOnly? date = !string.IsNullOrWhiteSpace(item.Date) &&
+            DateOnly.TryParseExact(item.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate)
+            ? parsedDate : null;
+        var time = date is null ? null : ParseModelTime(item.Time, allowEndOfDay: kind == AcademicItemKind.Task);
+        if (kind == AcademicItemKind.Notice && time == AcademicClockTime.EndOfDay) time = null;
+        var endTime = time is null || time == AcademicClockTime.EndOfDay ? null : ParseModelTime(item.EndTime, allowEndOfDay: false);
+        if (endTime <= time) endTime = null;
+
+        ImmutableArray<DateOnly>? dateOptions = null;
+        if (date is null && item.DateOptions is { Length: >= 2 } rawOptions)
+        {
+            var parsedOptions = rawOptions
+                .Select(option => !string.IsNullOrWhiteSpace(option?.Date) &&
+                    DateOnly.TryParseExact(option.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)
+                    ? d : (DateOnly?)null)
+                .OfType<DateOnly>()
+                .Distinct()
+                .Order()
+                .Take(MaximumDateOptions)
+                .ToImmutableArray();
+            if (parsedOptions.Length >= 2) dateOptions = parsedOptions;
+        }
+
+        var role = kind == AcademicItemKind.Notice ? AcademicDateRole.Unspecified : item.DateRole switch
+        {
+            "deadline" => AcademicDateRole.Deadline,
+            "start" => AcademicDateRole.Start,
+            "unspecified" => AcademicDateRole.Unspecified,
+            _ when date is not null && kind == AcademicItemKind.Task => AcademicDateRole.Deadline,
+            _ when date is not null && kind == AcademicItemKind.Event => AcademicDateRole.Start,
+            _ => AcademicDateRole.Unspecified
+        };
+
+        var displayTitle = AcademicProcessingLedgerBuilder.CleanSingleLine(item.DisplayTitle, 80);
+        if (displayTitle == title) displayTitle = null;
+        var course = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Course, 64);
+        var location = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Location, 96);
+        var audience = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Audience, 96);
+        var details = CleanMultilineCap(item.Summary, 240) ?? CleanMultilineCap(item.Details, 240);
+
+        AcademicScheduleEvidence? scheduleEvidence = null;
+        if (date is not null || dateOptions is not null)
+        {
+            if (item.ScheduleSource is { } scheduleAlias && context?.GetValueOrDefault(scheduleAlias) is { } linked &&
+                linked.Source.GroupId == notice.Source.GroupId && !linked.IsBackgroundOnlyContext && !linked.LinkedMaterialUnread &&
+                IsText(item.ScheduleEvidence, 1200, multiline: true) &&
+                AcademicQuoteGrounding.Find(linked.Text, item.ScheduleEvidence, 1200) is { } linkedQuote)
+            {
+                scheduleEvidence = new AcademicScheduleEvidence(linked.Source, linkedQuote) { LinkedMaterial = linked.LinkedMaterial };
+            }
+            else if (notice.Text.Contains(evidence, StringComparison.Ordinal))
+            {
+                scheduleEvidence = new AcademicScheduleEvidence(notice.Source, evidence);
+            }
+        }
+
+        AcademicScheduleEvidence? locationEvidence = null;
+        if (location is not null)
+        {
+            if (item.LocationSource is { } locationAlias && context?.GetValueOrDefault(locationAlias) is { } linkedLoc &&
+                linkedLoc.Source.GroupId == notice.Source.GroupId && !linkedLoc.IsBackgroundOnlyContext && !linkedLoc.LinkedMaterialUnread &&
+                IsText(item.LocationQuote, 320, multiline: true) &&
+                AcademicQuoteGrounding.Find(linkedLoc.Text, item.LocationQuote, 320) is { } locQuote &&
+                locQuote.Contains(location, StringComparison.Ordinal))
+            {
+                locationEvidence = new AcademicScheduleEvidence(linkedLoc.Source, locQuote) { LinkedMaterial = linkedLoc.LinkedMaterial };
+            }
+            else if (IsText(item.LocationQuote, 320, multiline: true) &&
+                AcademicQuoteGrounding.Find(notice.Text, item.LocationQuote, 320) is { } ownLocQuote &&
+                ownLocQuote.Contains(location, StringComparison.Ordinal))
+            {
+                locationEvidence = new AcademicScheduleEvidence(notice.Source, ownLocQuote);
+            }
+        }
+
+        string? reviewReason = null;
+        AcademicReviewReasonOrigin? reviewOrigin = null;
+        if (item.NeedsReview)
+        {
+            var cleanedReason = AcademicProcessingLedgerBuilder.CleanSingleLine(item.ReviewReason, AcademicCandidate.MaximumReviewReasonLength);
+            reviewReason = !string.IsNullOrWhiteSpace(cleanedReason) && !ContainsCitation(cleanedReason)
+                ? cleanedReason
+                : "模型将这项安排标为待确认，请核对原文。";
+            reviewOrigin = AcademicReviewReasonOrigin.Model;
+        }
+
+        var candidate = new AcademicCandidate(title, kind, evidence, course, date, time, location,
+            NeedsReview: item.NeedsReview, change, details, endTime, audience, scheduleEvidence, displayTitle,
+            target is not null && date is null ? null : role, dateOptions)
+        {
+            LocationEvidence = locationEvidence,
+            SameSavedItemId = change == AcademicChange.Create && item.SameSavedItem is { } savedId &&
+                notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId) ? savedId : null,
+            MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
+            GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
+            TargetItemId = target?.Item.Id,
+            ReviewReason = reviewReason,
+            ReviewReasonOrigin = reviewOrigin
+        };
+        candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
+        return candidate;
+
+        static string? CleanMultilineCap(string? raw, int max)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            var cleaned = string.Concat(raw.Trim().Where(ch => ch != '\0' && (!char.IsControl(ch) || ch is '\r' or '\n' or '\t'))).Trim();
+            if (cleaned.Length == 0) return null;
+            return cleaned.Length <= max ? cleaned : cleaned[..max];
+        }
     }
 
     private static AcademicMemoryRelevance? ReadMemoryRelevance(ReplyItem item, string original, string evidence,
