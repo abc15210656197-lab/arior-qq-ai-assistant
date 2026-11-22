@@ -61,7 +61,9 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex MetadataTitle = Pattern(
         @"^\s*(?:活动|报名|服务|提交|开始|结束|截止)?(?:时间|日期|时段|地点|地址|场地|对象|人员|联系方式|负责人|报名方式)(?:\s*[：:]|\s*$)");
     private static readonly Regex EventStart = Pattern("开始|举行|举办|召开|开考|开幕|开课|定于|安排在");
-    private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻)?|截至|最迟");
+    // Group chats often write a cutoff as "ddl：" or "最晚" instead of "截止".
+    private const string ShorthandDeadline = @"最晚|[dD][dD][lL]|[dD]eadline|DEADLINE";
+    private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻)?|截至|最迟|" + ShorthandDeadline);
     internal const string UngroundedDateReviewReason = "未能从原文核实这项安排的日期。";
     private static readonly Regex DateListSeparator = Pattern(@"^\s*(?:[、，,／/]|或(?:者)?|和|及|以及|与)\s*$");
     private static readonly Regex DateAnnotation = Pattern(@"[（(](?:(?:本|这|下|上)?周|星期)[一二三四五六日天][）)]");
@@ -72,7 +74,9 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex ScheduleLine = Pattern(ScheduleField + @"\s*[：:]");
     private static readonly Regex ScheduleLink = Pattern(ScheduleField + @"\s*(?:[：:]|是|为|定在)\s*(?:暂定\s*)?$");
     private static readonly Regex DeadlinePrefix = Pattern(
-        @"(?:截止(?:时间|日期|时刻)?|截至|最迟|(?:提交|上交|报名|缴费|填写|填报)(?:时间|日期|时刻|截止))\s*(?:[：:为至于到]\s*)?(?:[【［\[]\s*)?$");
+        @"(?:截止(?:时间|日期|时刻)?|截至|最迟|" + ShorthandDeadline + @"|(?:提交|上交|报名|缴费|填写|填报)(?:时间|日期|时刻|截止))\s*(?:[：:为至于到在]\s*)?(?:[【［\[]\s*)?" +
+        // "最晚本周日11.22": a weekday may stand between the cutoff word and the date it names.
+        @"(?:(?:(?:本|这|下)?周|星期)[一二三四五六日天]\s*)?$");
     private static readonly Regex DeadlineSuffix = Pattern(
         @"^\s*(?:[】］\]]\s*)?(?:(?:结束前|之前|以前|之内|前|内)(?:[\s，,。；】］\]]|请|须|需|交|将|把|完成|提交|上交|补交|核对|报名|填写|截止|$)|(?:提交|上交|补交|上传|交(?:作业|报告|论文|材料|实验|线代|承诺书)|填写|填报|缴费|报名(?:截止|结束)|完成|(?:将|把)[^，,。；;\r\n]{1,48}?(?:提交|上交|交到|交给|交至)))");
     private static readonly Regex TimeRange = Pattern(@"^\s*(?:至|到|[-~—–～]{1,2})\s*$");
