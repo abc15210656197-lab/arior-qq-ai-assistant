@@ -39,7 +39,7 @@ internal sealed class AcademicEvidencePictures(AcademicSource source) : INotifyP
 
     internal bool Shows(AcademicSource other) => HidesText && other.GroupId == source.GroupId && other.MessageId == source.MessageId;
 
-    private static ImageSource? Decode(byte[] jpeg)
+    internal static ImageSource? Decode(byte[] jpeg)
     {
         try
         {
@@ -74,22 +74,70 @@ internal partial class AcademicDrawer
         };
         if (pictures is null || pictures.Requested || _detached) return;
         pictures.Requested = true;
-        var key = (pictures.Source.GroupId, pictures.Source.MessageId);
-        if (!_evidencePictures.TryGetValue(key, out var read))
-        {
-            if (_evidencePictures.Count >= 64) _evidencePictures.Clear();
-            read = _evidencePictures[key] = Task.Run(() => _source.ReadEvidenceImagesAsync(pictures.Source));
-        }
         AcademicEvidenceImages images;
-        try { images = await read; }
+        try { images = await ReadEvidencePicturesAsync(pictures.Source); }
         catch (Exception)
         {
-            _evidencePictures.Remove(key);
             pictures.Requested = false;
             return;
         }
         if (!_detached) pictures.Apply(images);
     }
+
+    /// <summary>One read per evidence message, shared by the evidence folds and the week detail; a failed read is forgotten.</summary>
+    private async Task<AcademicEvidenceImages> ReadEvidencePicturesAsync(AcademicSource source)
+    {
+        var key = (source.GroupId, source.MessageId);
+        if (!_evidencePictures.TryGetValue(key, out var read))
+        {
+            if (_evidencePictures.Count >= 64) _evidencePictures.Clear();
+            read = _evidencePictures[key] = Task.Run(() => _source.ReadEvidenceImagesAsync(source));
+        }
+        try { return await read; }
+        catch (Exception)
+        {
+            if (_evidencePictures.TryGetValue(key, out var held) && ReferenceEquals(held, read)) _evidencePictures.Remove(key);
+            throw;
+        }
+    }
+
+    private long _weekDetailPicturesRequest;
+
+    /// <summary>
+    /// Shows the pictures of the opened week item's evidence messages under its QQ 原文 when the advanced option asks for
+    /// them. A result for an item that is no longer open is dropped; no pictures, or a failed read, shows nothing.
+    /// </summary>
+    private async Task LoadWeekDetailPicturesAsync(AcademicDrawerRow row)
+    {
+        var request = ++_weekDetailPicturesRequest;
+        WeekDetailsPictures.ItemsSource = null;
+        WeekDetailsPictures.Visibility = Visibility.Collapsed;
+        if (_detached) return;
+        var sources = row.Sources.Select(evidence => evidence.Source)
+            .DistinctBy(source => (source.GroupId, source.MessageId)).ToArray();
+        if (sources.Length == 0) return;
+        var images = new List<ImageSource>();
+        try
+        {
+            // The options sit behind the workflow lock that background readers hold for seconds; read them off the UI thread.
+            var options = await Task.Run(() => _source.AdvancedOptions);
+            if (!options.WeekDetailPictures || !IsCurrentWeekDetailPictures(request, row)) return;
+            foreach (var source in sources)
+            {
+                var read = await ReadEvidencePicturesAsync(source);
+                if (!IsCurrentWeekDetailPictures(request, row)) return;
+                images.AddRange(read.Jpegs.Select(AcademicEvidencePictures.Decode).OfType<ImageSource>());
+            }
+        }
+        catch (Exception) { return; }
+        if (images.Count == 0) return;
+        WeekDetailsPictures.ItemsSource = images;
+        WeekDetailsPictures.Visibility = Visibility.Visible;
+    }
+
+    private bool IsCurrentWeekDetailPictures(long request, AcademicDrawerRow row) =>
+        !_detached && request == _weekDetailPicturesRequest && _weekDetailsOpen &&
+        WeekDetailsForm.DataContext is AcademicDrawerRow shown && shown.Item.Id == row.Item.Id;
 
     internal sealed partial class AcademicDrawerRow
     {

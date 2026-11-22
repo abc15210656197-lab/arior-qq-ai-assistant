@@ -548,6 +548,7 @@ internal partial class AcademicDrawer : UserControl
         _weekDetailsAnchor = new(control);
         WeekDetailsForm.DataContext = row;
         ShowDialog(WeekDetailsForm, WeekDetailsCloseButton);
+        _ = LoadWeekDetailPicturesAsync(row);
     }
 
     private void CloseWeekDetails_OnClick(object sender, RoutedEventArgs args)
@@ -1008,6 +1009,8 @@ internal partial class AcademicDrawer : UserControl
             }
         }
         public bool HasEvidence => Item.Sources.Count > 0 || !string.IsNullOrWhiteSpace(Evidence);
+        /// <summary>The quote is the model's and was not found verbatim in the message; the group's rule turned the program check off.</summary>
+        public bool EvidenceUnverified => Item.Value.EvidenceUnverified;
         public IReadOnlyList<AcademicDrawerEvidence> Sources
         {
             get

@@ -83,6 +83,7 @@ internal partial class AcademicDrawer
             LedgerHeroSubtitle.Text = live.ActiveStage ?? "正在交给模型分析并核对原文…";
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
             UpdateLedgerTick(active: true);
             return;
@@ -109,6 +110,8 @@ internal partial class AcademicDrawer
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Visible;
             LedgerHeroFlushButton.IsEnabled = !_busy;
+            LedgerHeroRefreshButton.Visibility = Visibility.Visible;
+            LedgerHeroRefreshButton.IsEnabled = !_busy;
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
             UpdateLedgerTick(active: true);
             return;
@@ -124,6 +127,7 @@ internal partial class AcademicDrawer
             LedgerHeroSubtitle.Text = "等待第一批学业消息（开启自动整理，或在对话框点「整理为事项」后即可留痕）。";
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
             return;
         }
@@ -139,6 +143,7 @@ internal partial class AcademicDrawer
                 : latest.ErrorSummary;
             LedgerHeroSubtitle.Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x1B, 0x1B));
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
             var canRetry = latest.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && latest.Entries.Length > 0;
             _heroRetryRunId = canRetry ? latest.Id : null;
             LedgerHeroRetryButton.Visibility = Visible(canRetry);
@@ -152,6 +157,7 @@ internal partial class AcademicDrawer
         LedgerHeroSubtitle.Text = $"最近一批已消化 · {BuildRunSummary(latest)}";
         LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
         LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+        LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
         LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
     }
 
@@ -201,17 +207,72 @@ internal partial class AcademicDrawer
         await RunAsync(_source.FlushQuietWindowAsync, "未能立即封批整理，请重试。");
     }
 
+    private async void LedgerHeroRefresh_OnClick(object sender, RoutedEventArgs args)
+    {
+        await RunAsync(_source.RefreshAsync, "未能开始全面刷新，请重试。");
+    }
+
     private async void LedgerHeroRetry_OnClick(object sender, RoutedEventArgs args)
     {
         if (string.IsNullOrWhiteSpace(_heroRetryRunId)) return;
-        var id = _heroRetryRunId;
-        await RunAsync(() => _source.RetryLedgerRunAsync(id), "未能安排重新整理这一批，请重试。");
+        await RerunLedgerBatchAsync(_heroRetryRunId);
     }
 
     private async void RetryLedgerRun_OnClick(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { DataContext: LedgerRunViewModel { CanRetry: true } run }) return;
-        await RunAsync(() => _source.RetryLedgerRunAsync(run.Id), "未能安排重新整理这一批，请重试。");
+        await RerunLedgerBatchAsync(run.Id);
+    }
+
+    private bool _choosingBatchRerun;
+
+    /// <summary>
+    /// Re-runs a batch as the advanced option says: replace what the earlier reading produced and the user has not
+    /// touched, add only, or ask each time. The option is read fresh; it can change while the drawer is open.
+    /// </summary>
+    private async Task RerunLedgerBatchAsync(string runId)
+    {
+        if (_busy || _detached || _choosingBatchRerun) return;
+        _choosingBatchRerun = true;
+        bool? replace;
+        try
+        {
+            // The options sit behind the workflow lock that background readers hold for seconds; read them off the UI thread.
+            var rerun = (await Task.Run(() => _source.AdvancedOptions)).BatchRerun;
+            if (_detached) return;
+            replace = rerun switch
+            {
+                AcademicBatchRerun.AddOnly => false,
+                AcademicBatchRerun.AskEachTime => AskBatchRerun(),
+                _ => true
+            };
+        }
+        catch (Exception)
+        {
+            if (!_detached) SetActionError("未能安排重新整理这一批，请重试。");
+            return;
+        }
+        finally { _choosingBatchRerun = false; }
+        if (replace is not { } replaceEarlierResults) return;
+        await RunAsync(() => _source.RetryLedgerRunAsync(runId, replaceEarlierResults), "未能安排重新整理这一批，请重试。");
+    }
+
+    /// <summary>True replaces the untouched earlier results, false adds only, null cancels.</summary>
+    private bool? AskBatchRerun()
+    {
+        const string title = "重新整理这一批";
+        const string message = "上一次整理出、你还没处理过的事项，要换成这次的新结果吗？你处理过的事项都会保留。\n\n" +
+            "是：替换没动过的结果\n否：只新增\n取消：不重新整理";
+        var owner = Window.GetWindow(this);
+        var answer = owner is not null
+            ? MessageBox.Show(owner, message, title, MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel)
+            : MessageBox.Show(message, title, MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+        return answer switch
+        {
+            MessageBoxResult.Yes => true,
+            MessageBoxResult.No => false,
+            _ => null
+        };
     }
 
     private async void CloseFragment_OnClick(object sender, RoutedEventArgs args)

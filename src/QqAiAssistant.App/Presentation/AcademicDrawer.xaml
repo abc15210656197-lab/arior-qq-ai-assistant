@@ -826,8 +826,16 @@
                         <TextBlock Text="{Binding Details}" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,6"
                                    Visibility="{Binding HasDetails, Converter={StaticResource BooleanVisibility}}"/>
                         <StackPanel Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
-                          <TextBlock Text="QQ 原文依据" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"
-                                     Margin="0,0,0,3"/>
+                          <WrapPanel Margin="0,0,0,3">
+                            <TextBlock Text="QQ 原文依据" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"
+                                       VerticalAlignment="Center"/>
+                            <Border Style="{StaticResource AcademicSourceBadge}" Background="{StaticResource AcademicGoldTint}"
+                                    Margin="7,0,0,0" VerticalAlignment="Center"
+                                    ToolTip="这段引用没能在原消息里逐字找到（该群的读取规则关闭了程序核对）。"
+                                    Visibility="{Binding EvidenceUnverified, Converter={StaticResource BooleanVisibility}}">
+                              <TextBlock Text="未核对" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                            </Border>
+                          </WrapPanel>
                           <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,2,0,4"
                                         Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
                             <ItemsControl.ItemTemplate>
@@ -1265,7 +1273,10 @@
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                       <Button x:Name="LedgerHeroFlushButton" Content="立即整理" Click="LedgerHeroFlush_OnClick"
                               Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
-                              ToolTip="跳过静默等待，立即把当前缓冲的新消息交给模型整理"/>
+                              ToolTip="只把正在静默窗口里等待的官方群消息马上整理，不重新读取别的消息。"/>
+                      <Button x:Name="LedgerHeroRefreshButton" Content="全面刷新" Click="LedgerHeroRefresh_OnClick"
+                              Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
+                              ToolTip="补查已授权群的消息，并重新整理近期事项；比立即整理慢。"/>
                       <Button x:Name="LedgerHeroRetryButton" Content="重新整理" Click="LedgerHeroRetry_OnClick"
                               Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
                               ToolTip="重新整理最近一批未完成的消息"/>
@@ -1703,8 +1714,24 @@
                 <Border BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="2,0,0,0" Padding="11,0,0,0"
                         Margin="0,15,0,0" Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
                   <StackPanel>
-                    <TextBlock Text="QQ 原文" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
+                    <WrapPanel Margin="0,0,0,4">
+                      <TextBlock Text="QQ 原文" Style="{StaticResource AcademicSectionLabel}" Margin="0" VerticalAlignment="Center"/>
+                      <Border Style="{StaticResource AcademicSourceBadge}" Background="{StaticResource AcademicGoldTint}"
+                              Margin="7,0,0,0" VerticalAlignment="Center"
+                              ToolTip="这段引用没能在原消息里逐字找到（该群的读取规则关闭了程序核对）。"
+                              Visibility="{Binding EvidenceUnverified, Converter={StaticResource BooleanVisibility}}">
+                        <TextBlock Text="未核对" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                      </Border>
+                    </WrapPanel>
                     <TextBlock Text="{Binding Evidence}" TextWrapping="Wrap" LineHeight="20"/>
+                    <ItemsControl x:Name="WeekDetailsPictures" Margin="0,6,0,2" Visibility="Collapsed" Focusable="False">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
+                                 Margin="0,0,0,4" ToolTip="QQ 原图（本机预览）"/>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <ItemsControl ItemsSource="{Binding Sources}">
                       <ItemsControl.ItemTemplate><DataTemplate>
                         <Button Click="OpenEvidence_OnClick" Style="{StaticResource WeekDetailsSourceAction}"
