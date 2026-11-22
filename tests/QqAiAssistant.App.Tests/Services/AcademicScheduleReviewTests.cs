@@ -157,7 +157,81 @@ public sealed class AcademicScheduleReviewTests
         Assert.Single(candidate.ScheduleProposals ?? []);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_title_the_model_worded_itself_is_settled_by_the_review(bool agrees)
+    {
+        const string post = "11月22日前请把中场表演的曲目报给总监。";
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "音乐会表演报名", kind = "task", evidence = post, change = "create",
+                date_role = "deadline", date = "2026-11-22", date_quote = "11月22日" } } }
+        });
+        // Without the review, the local title check alone cannot decide and holds the item.
+        Assert.Equal(AcademicNoticeExtractor.UngroundedTitleReviewReason, Assert.Single((await new AcademicNoticeExtractor(
+            new ScriptedClient(Reply(reply))).ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]).ReviewReason);
+        var verdict = agrees ? """[{"id":"r1","consistent":true}]""" : """[{"id":"r1","consistent":false,"reason":"原文是报曲目，不是报名。"}]""";
+        var client = new ScriptedClient(Reply(reply), Reply(verdict));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+
+        Assert.Contains("音乐会表演报名", client.Requests[1].Question, StringComparison.Ordinal);
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        if (agrees)
+        {
+            Assert.False(candidate.NeedsReview);
+            Assert.Null(candidate.ScheduleProposals);
+        }
+        else Assert.Equal(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix + "原文是报曲目，不是报名。", candidate.ReviewReason);
+    }
+
+    [Fact]
+    public async Task A_time_cited_from_an_attached_picture_is_checked_by_the_review_against_that_picture()
+    {
+        const string post = "本周作业要求见图。";
+        const string pictureReading = "Homework 3 截止时间 11月22日 21:23";
+        var id = new string('c', 64);
+        using var picture = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1, 2, 3 }, 100);
+        var material = new AcademicNotice(Source, "H 引〕 ework 3\n截 二 时 间 ] 1 一 《 4 21 : 23")
+        {
+            LinkedMaterial = new(AcademicLinkedScheduleMaterial.QqMediaKey(Source, 1), "群聊图片", true) { Origin = AcademicMaterialOrigin.QqImage },
+            LinkedMaterialAnchorId = Source.MessageId,
+            VisualImages = [picture]
+        };
+        var notice = new AcademicNotice(Source, post) { AttachedMaterials = [material] };
+        var client = new FuncClient(request => request.Question.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, StringComparison.Ordinal)
+            ? Reply("""[{"id":"r1","consistent":true}]""")
+            : Reply(JsonSerializer.Serialize(new[]
+            {
+                new { source = "m1", items = new[] { new { title = "Homework 3", kind = "task", evidence = post, change = "create",
+                    date_role = "deadline", date = "2026-11-22", time = "21:23",
+                    schedule_source = request.Evidence.First(item => item.AcademicLinkedMaterial is not null).MessageId,
+                    schedule_evidence = pictureReading } } }
+            })));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([notice]))["m-post"]);
+
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Single(client.Requests[1].AcademicImages);
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.Equal(new TimeOnly(21, 23), candidate.Time);
+        Assert.False(candidate.NeedsReview);
+    }
+
     private static AcademicNoticeExtractor Extractor(ILocalAiClient client) => new(client, null, reviewSchedules: true);
+
+    private sealed class FuncClient(Func<AiRequest, AiCompletion> answer) : ILocalAiClient
+    {
+        public List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(answer(request));
+        }
+    }
 
     private static AiCompletion Reply(string text, long input = 0, long output = 0) =>
         new(text, AiCompletionStatus.Completed, "stop") { Usage = input == 0 ? null : new AiTokenUsage(input, output, input + output) };

@@ -580,7 +580,9 @@ public sealed partial class AcademicNoticeExtractor
             scheduleNotice.Source.GroupId == notice.Source.GroupId && !scheduleNotice.IsBackgroundOnlyContext &&
             !scheduleNotice.LinkedMaterialUnread && IsText(item.ScheduleEvidence, 1200, multiline: true))
         {
-            linkedQuote = AcademicQuoteGrounding.Find(scheduleNotice.Text, item.ScheduleEvidence, 1200);
+            linkedQuote = AcademicQuoteGrounding.Find(scheduleNotice.Text, item.ScheduleEvidence, 1200) ??
+                (scheduleNotice.IsImageText || scheduleNotice.LinkedMaterial is { IsImage: true }
+                    ? AcademicQuoteGrounding.FindInRecognizedText(scheduleNotice.Text, item.ScheduleEvidence, 1200) : null);
             if (!IsText(linkedQuote, 1200, multiline: true)) linkedQuote = null;
         }
 
@@ -759,13 +761,13 @@ public sealed partial class AcademicNoticeExtractor
         };
         string? reviewRule = null;
         if (invalidScheduleReference)
-            reviewRule = "模型引用的时间上下文无法与这条通知核对。";
+            reviewRule = UnverifiedScheduleReferenceReviewReason;
         else if (noticeHasForbiddenDeadline)
             reviewRule = "纯知晓通知（notice）不应包含截止时间；若有明确截止请改判为待办（task）并核对原文。";
         else if (unrepresentableRange is not null)
             reviewRule = UnrepresentableRangeReviewReason;
         else if (!titleGrounded)
-            reviewRule = "引用的原文不足以核实事项名称。";
+            reviewRule = UngroundedTitleReviewReason;
         else if ((target?.Source.IsBackgroundOnlyContext == true && !titleInNotice) ||
             (change != AcademicChange.Create && target is null && course is null && GenericTitle.IsMatch(item.Title)))
             reviewRule = "这条消息没有明确说明要变更的是哪一项安排。";

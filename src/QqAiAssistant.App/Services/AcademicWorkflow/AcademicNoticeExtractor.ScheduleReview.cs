@@ -27,6 +27,9 @@ public sealed partial class AcademicNoticeExtractor
 {
     internal const string PendingScheduleReviewReason = "日期或时刻还没有经过独立复核，请对照原文。";
     internal const string ScheduleReviewDisagreementPrefix = "独立复核认为与原文不符：";
+    internal const string UngroundedTitleReviewReason = "引用的原文不足以核实事项名称。";
+    internal const string UnverifiedScheduleReferenceReviewReason = "模型引用的时间上下文无法与这条通知核对。";
+    private const int MaximumReviewImages = 24;
     internal const int MaximumReviewItemsPerCall = 60;
     private const int MaximumReviewReasonLength = 80;
     private static readonly JsonSerializerOptions ReviewReadOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, MaxDepth = 4 };
@@ -40,12 +43,13 @@ public sealed partial class AcademicNoticeExtractor
     internal const string ScheduleReviewQuestion =
         "你是日程核对员。下面是若干条群消息原文（m1、m2……，每条标有北京时间的发信时间），以及另一个模型从这些消息中提取的事项。" +
         "提取结果未经核实，不要假定它正确。\n" +
-        "逐条判断每个事项的日期、时刻、开始或截止，是否与它所在消息原文的说法一致：\n" +
+        "逐条判断每个事项的标题、日期、时刻、开始或截止，是否与它所在消息原文的说法一致：\n" +
         "1. 按发信时间换算“今天”“本周日”“下周三”“22号”等相对说法；\n" +
         "2. 原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，具体到分钟的猜测算不一致；\n" +
         "3. 看同一条消息里是否有另一个日期或时刻更像这条事项的，例如活动日期和报名截止日期不同；" +
         "原文给出几个可选日期（“或”）而事项只取了其中一个，算不一致；\n" +
-        "4. 消息只有图片时，以附带的原图为准，识别文字可能有错；没有附原图就只看识别文字。\n" +
+        "4. 消息附带的图片和文件页面画面都列在该消息下，以画面为准，本机识别的文字可能有错；没有附画面就只看文字；\n" +
+        "5. 标题要确实是这条消息所说的那件事，可以概括，但不能张冠李戴或无中生有。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "不一致时 reason 用一句中文说明原文实际怎么说，不超过60字；一致时 reason 留空。不要输出其他内容。\n" +
         "待核对事项：\n";
@@ -95,15 +99,33 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static bool NeedsScheduleReview(AcademicCandidate candidate, AcademicNotice notice) =>
-        candidate.Kind != AcademicItemKind.Notice &&
-        (candidate.AwaitsScheduleReview || candidate.Date is not null || IsReviewableImageProposal(candidate, notice));
+        candidate.AwaitsScheduleReview || ReviewResolves(candidate, notice) ||
+        candidate.Kind != AcademicItemKind.Notice && candidate.Date is not null;
 
-    // A quote the model took from the image itself cannot match misread local text. When the image was sent with the
-    // extraction, the review (which sees the same image) decides instead of the local text comparison.
-    private static bool IsReviewableImageProposal(AcademicCandidate candidate, AcademicNotice notice) =>
-        notice.IsImageText && notice.VisualImages.Count > 0 && candidate.Date is null &&
-        candidate.ReviewReason == AnchorQuoteReviewReason(notice) &&
-        candidate.ScheduleProposals is { Length: 1 } proposals && proposals[0] is { IsRegistrationSession: false, Date: not null };
+    /// <summary>
+    /// A local check that could not decide, where the review can: a title the model worded itself, a quote the model
+    /// read from an image that local recognition misread, or a time cited from an attached picture or scanned page.
+    /// The review sees the same message and pictures; when it agrees, the hold is lifted.
+    /// </summary>
+    private static bool ReviewResolves(AcademicCandidate candidate, AcademicNotice notice)
+    {
+        if (candidate.ReviewReasonOrigin != AcademicReviewReasonOrigin.Rule) return false;
+        if (candidate.ReviewReason == UngroundedTitleReviewReason) return true;
+        var dated = candidate.Date is null && AdoptableProposal(candidate) is { Date: not null };
+        if (candidate.ReviewReason == AnchorQuoteReviewReason(notice))
+            return (dated || candidate.ScheduleProposals is null or { Length: 0 }) && notice.IsImageText && notice.VisualImages.Count > 0;
+        return candidate.ReviewReason == UnverifiedScheduleReferenceReviewReason && dated && ReviewPictures(notice).Any();
+    }
+
+    // The one suggestion that the hold itself created (same reason), which an agreeing review turns into the schedule.
+    private static AcademicScheduleProposal? AdoptableProposal(AcademicCandidate candidate) =>
+        candidate.ScheduleProposals is { Length: 1 } proposals &&
+        proposals[0] is { IsRegistrationSession: false } proposal && proposal.Reason == candidate.ReviewReason ? proposal : null;
+
+    // The message's own image and the pictures or scanned pages attached to it that were actually read.
+    private static IEnumerable<QqAiAssistant.App.Services.Harness.HarnessImageAsset> ReviewPictures(AcademicNotice notice) =>
+        notice.VisualImages.Concat(notice.AttachedMaterials.Where(material => !material.LinkedMaterialUnread &&
+            material.Source.GroupId == notice.Source.GroupId).SelectMany(material => material.VisualImages));
 
     private static IEnumerable<List<(string MessageId, int Index)>> ReviewChunks(List<(string MessageId, int Index)> targets)
     {
@@ -146,7 +168,8 @@ public sealed partial class AcademicNoticeExtractor
         {
             IsAcademicExtraction = true,
             AcademicGroupName = AcademicExtractionWire.CleanName(anchors.Values.First().Source.GroupName, 256),
-            AcademicImages = CollectAcademicImages(anchors, []),
+            AcademicImages = anchors.SelectMany(pair => ReviewPictures(pair.Value).Select(image => image.WithAcademicAlias(pair.Key)))
+                .Take(MaximumReviewImages).ToArray(),
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = 4096
         }, cancellationToken).ConfigureAwait(false);
@@ -188,7 +211,7 @@ public sealed partial class AcademicNoticeExtractor
         var time = candidate.Date is not null ? candidate.Time : proposal?.Time;
         var end = candidate.Date is not null ? candidate.EndTime : proposal?.EndTime;
         var role = candidate.Date is not null ? candidate.DateRole : proposal?.DateRole;
-        return new(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind == AcademicItemKind.Task ? "task" : "event",
+        return new(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatClock(time), FormatClock(end),
             candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300]);
@@ -199,19 +222,19 @@ public sealed partial class AcademicNoticeExtractor
 
     internal static AcademicCandidate ApplyScheduleVerdict(AcademicCandidate candidate, AcademicNotice notice, ReviewVerdict verdict)
     {
-        var image = IsReviewableImageProposal(candidate, notice);
+        var resolvable = ReviewResolves(candidate, notice);
         var waiting = candidate.AwaitsScheduleReview;
         candidate = candidate with { AwaitsScheduleReview = false };
         if (verdict.Consistent == true)
         {
-            if (image) return AdoptReviewedProposal(candidate);
+            if (resolvable) return AdoptableProposal(candidate) is { } proposal ? AdoptReviewedProposal(candidate, proposal) : candidate.ClearReview();
             return waiting && candidate.ReviewReason == PendingScheduleReviewReason ? candidate.ClearReview() : candidate;
         }
 
         var said = verdict.Reason?.Trim();
         var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
-            ? said : "日期或时刻与原文说法不一致，请核对。");
-        if (image || !waiting) return candidate.RequireReview(reason);
+            ? said : "标题、日期或时刻与原文说法不一致，请核对。");
+        if (resolvable || !waiting) return candidate.RequireReview(reason);
         // A claim resting only on the model's citation becomes a suggestion beside the original, not a scheduled date.
         var suggestion = new AcademicScheduleProposal(false, candidate.DisplayTitle ?? candidate.Title, candidate.Date,
             candidate.Time, candidate.EndTime, candidate.Location,
@@ -224,19 +247,19 @@ public sealed partial class AcademicNoticeExtractor
         }).RequireReview(reason);
     }
 
-    // The review saw the image and agrees with the model's reading of it: the reading becomes the item's schedule,
-    // cited to the message as recognized on this computer.
-    private static AcademicCandidate AdoptReviewedProposal(AcademicCandidate candidate)
+    // The review saw the same message and pictures and agrees with the model's reading: the reading the hold had set
+    // aside becomes the item's schedule, cited as the local check recorded it.
+    private static AcademicCandidate AdoptReviewedProposal(AcademicCandidate candidate, AcademicScheduleProposal proposal)
     {
-        var proposal = candidate.ScheduleProposals!.Value[0];
+        var dated = proposal.Date is not null && candidate.Date is null;
         return (candidate with
         {
-            Date = proposal.Date,
-            Time = proposal.Time,
-            EndTime = proposal.EndTime,
+            Date = dated ? proposal.Date : candidate.Date,
+            Time = dated ? proposal.Time : candidate.Time,
+            EndTime = dated ? proposal.EndTime : candidate.EndTime,
+            DateRole = dated ? proposal.DateRole ?? candidate.DateRole : candidate.DateRole,
             Location = proposal.Location ?? candidate.Location,
-            DateRole = proposal.DateRole,
-            ScheduleEvidence = proposal.Evidence,
+            ScheduleEvidence = dated ? proposal.Evidence : candidate.ScheduleEvidence,
             ScheduleProposals = null
         }).ClearReview();
     }
