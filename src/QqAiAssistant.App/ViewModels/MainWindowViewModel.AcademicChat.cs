@@ -300,8 +300,18 @@ public sealed partial class MainWindowViewModel
 
     private IReadOnlyList<AcademicChatContextTurn> CaptureRecentAcademicChatContext()
     {
+        var currentScope = _chatScopeManager?.GetCurrent()?.Scope;
+        string? account = null;
+        try { account = _chatHistoryStore?.AccountId; }
+        catch { account = null; }
+
         var turns = new List<AcademicChatContextTurn>();
-        foreach (var turn in ChatTurns.TakeLast(6))
+        foreach (var turn in ChatTurns.Where(t => t.HistoryStatus == ChatHistoryTurnStatus.Completed &&
+            (IsEligibleAcademicContextTurn(t) ||
+             t.IsPublicWebAnswer ||
+             (t.ScopeSnapshot is { } saved && currentScope is not null &&
+                 (account is null || string.Equals(saved.AccountId, account, StringComparison.Ordinal)) &&
+                 saved.ToQueryScope().IsCoverageSubsetOf(currentScope)))).TakeLast(6))
         {
             if (!string.IsNullOrWhiteSpace(turn.Question))
                 turns.Add(new AcademicChatContextTurn("user", turn.Question, turn.StartedAtUtc));
@@ -324,7 +334,7 @@ public sealed partial class MainWindowViewModel
 
     private async Task ImportToAcademicAsync()
     {
-        if (!CanImportToAcademic || _localAiClient is null || _academicFeedback is not { } workflow) return;
+        if (!CanImportToAcademic || _localAiClient is null || _academicFeedback is null) return;
         var rawInput = AiQuestion.Trim();
         var model = SelectedAiModel ?? string.Empty;
         var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
@@ -343,8 +353,6 @@ public sealed partial class MainWindowViewModel
         var reasoningEffort = CaptureAiReasoningEffort();
         var effort = AiEffortLabel;
         var capturedWorkspace = _attachmentWorkspace;
-        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
-            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
 
         AiQuestion = string.Empty;
         _failedAiDraft = string.Empty;
@@ -368,54 +376,8 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             token.ThrowIfCancellationRequested();
-            if (ensureRuntime is not null) await ensureRuntime(token);
-
-            IReadOnlyList<HarnessImageAsset> imageAssets = [];
-            if (attachedImageIds.Count > 0)
-            {
-                SetAiStage("正在读取附加图片");
-                if (_prepareHarnessImages is null)
-                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
-                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
-            }
-
-            IReadOnlyList<AiEvidence> attachmentEvidence = [];
-            if (capturedAttachments.Length > 0 && capturedWorkspace is not null)
-            {
-                SetAiStage("正在读取附加文档内容");
-                attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedWorkspace, token);
-            }
-
-            var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
-            SetAiStage("正在整理学业事项预览卡片");
-            var parsed = await AcademicChatImportService.ParseAsync(
-                client, model, reasoningEffort, rawInput, attachmentEvidence, imageAssets,
-                mentionedItems, workspaceMemory, token, recentTurns);
-
-            token.ThrowIfCancellationRequested();
-            var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
-                mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
-            var proposalViewModels = new ObservableCollection<AcademicChatProposalViewModel>(
-                parsed.Proposals.Select(p => new AcademicChatProposalViewModel(
-                    p,
-                    (proposal, targetDisposition) => workflow.ApplyChatImportProposalAsync(
-                        proposal, targetDisposition, model, parsed.RawModelOutput, parsed.ContextSummary),
-                    saved =>
-                    {
-                        var title = saved.Value.DisplayTitle ?? saved.Value.Title;
-                        if (!referencedChips.Any(chip => chip.ItemId == saved.Id))
-                            referencedChips.Add(CreateAcademicReferenceChip(saved.Id, title));
-                    })));
-
-            AiAnswer = parsed.Reply;
-            AiEvidenceNotice = proposalViewModels.Count > 0
-                ? $"对话随手录入 · 已生成 {proposalViewModels.Count} 张预览卡片（请核对后点击确认入账）"
-                : "对话随手录入 · 未识别出需入账的学业事项";
-            AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
-            AddChatTurn(displayQuestion, $"{model} · {effort} · 事项录入", null, token,
-                includeInModelContext: false, academicProposals: proposalViewModels,
-                referencedAcademicItems: referencedChips);
-            if (capturedAttachments.Length > 0) ClearSelectedAttachments();
+            await RunAcademicImportCoreAsync(rawInput, displayQuestion, capturedAttachments, mentionedItems,
+                recentTurns, client, ensureRuntime, model, reasoningEffort, effort, capturedWorkspace, token);
         }
         catch (OperationCanceledException)
         {
@@ -441,6 +403,108 @@ public sealed partial class MainWindowViewModel
         }
     }
 
+    private async Task RunAcademicImportCoreAsync(
+        string rawInput,
+        string displayQuestion,
+        IReadOnlyList<AttachmentDocumentInfo> capturedAttachments,
+        IReadOnlyList<AcademicItem> mentionedItems,
+        IReadOnlyList<AcademicChatContextTurn> recentTurns,
+        ILocalAiClient client,
+        Func<CancellationToken, Task>? ensureRuntime,
+        string model,
+        string? reasoningEffort,
+        string effort,
+        IAttachmentWorkspace? capturedWorkspace,
+        CancellationToken token)
+    {
+        var workflow = _academicFeedback ?? throw new InvalidOperationException("Academic workflow is not configured.");
+        SetAiStage("正在解析为学业事项预览");
+        AiLoadingDetail = "只生成待确认预览卡片，点击确认前不会改动日程。";
+        if (ensureRuntime is not null) await ensureRuntime(token);
+
+        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
+            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<HarnessImageAsset> imageAssets = [];
+        try
+        {
+            if (attachedImageIds.Count > 0)
+            {
+                SetAiStage("正在读取附加图片");
+                if (_prepareHarnessImages is null)
+                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
+                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+            }
+
+            IReadOnlyList<AiEvidence> attachmentEvidence = [];
+            if (capturedAttachments.Count > 0 && capturedWorkspace is not null)
+            {
+                SetAiStage("正在读取附加文档内容");
+                attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedWorkspace, token);
+            }
+
+            var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+            SetAiStage("正在整理学业事项预览卡片");
+            var parsed = await AcademicChatImportService.ParseAsync(
+                client, model, reasoningEffort, rawInput, attachmentEvidence, imageAssets,
+                mentionedItems, workspaceMemory, token, recentTurns);
+
+            token.ThrowIfCancellationRequested();
+            RecordAdditionalModelUsage(parsed.TokenUsage);
+
+            var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
+                mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
+            var proposalViewModels = new ObservableCollection<AcademicChatProposalViewModel>(
+                parsed.Proposals.Select(p => new AcademicChatProposalViewModel(
+                    p,
+                    (proposal, targetDisposition) => workflow.ApplyChatImportProposalAsync(
+                        proposal, targetDisposition, model, parsed.RawModelOutput, parsed.ContextSummary),
+                    saved =>
+                    {
+                        var title = saved.Value.DisplayTitle ?? saved.Value.Title;
+                        if (!referencedChips.Any(chip => chip.ItemId == saved.Id))
+                            referencedChips.Add(CreateAcademicReferenceChip(saved.Id, title));
+                    })));
+
+            AiAnswer = parsed.Reply;
+            AiEvidenceNotice = proposalViewModels.Count > 0
+                ? $"对话随手录入 · 已生成 {proposalViewModels.Count} 张预览卡片（请核对后点击确认入账）"
+                : "对话随手录入 · 未识别出需入账的学业事项";
+            AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
+            AddChatTurn(displayQuestion, $"{model} · {effort} · 事项录入", null, token,
+                includeInModelContext: false, academicProposals: proposalViewModels,
+                referencedAcademicItems: referencedChips, isAcademicChatContext: true);
+            if (capturedAttachments.Count > 0) ClearSelectedAttachments();
+        }
+        finally
+        {
+            foreach (var image in imageAssets) image.Dispose();
+        }
+    }
+
+    private void RecordAdditionalModelUsage(AiTokenUsage? usage)
+    {
+        _answerModelRequests++;
+        if (usage is null) return;
+        _answerUsageRequests++;
+        if (_answerTokenUsage is null)
+        {
+            _answerTokenUsage = usage;
+            return;
+        }
+        var prior = _answerTokenUsage;
+        var cachedCount = prior.CachedInputReportedRequests + usage.CachedInputReportedRequests;
+        _answerTokenUsage = new AiTokenUsage(
+            checked(prior.InputTokens + usage.InputTokens),
+            checked(prior.OutputTokens + usage.OutputTokens),
+            checked(prior.TotalTokens + usage.TotalTokens))
+        {
+            CachedInputTokens = cachedCount == 0
+                ? null
+                : checked((prior.CachedInputTokens ?? 0) + (usage.CachedInputTokens ?? 0)),
+            CachedInputReportedRequests = cachedCount
+        };
+    }
+
     private async Task AskMentionedItemsOnlyAsync(string question, IReadOnlyList<AcademicItem> mentionedItems,
         IReadOnlyList<AttachmentDocumentInfo> capturedAttachments, CancellationToken token)
     {
@@ -456,57 +520,67 @@ public sealed partial class MainWindowViewModel
         var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<HarnessImageAsset> imageAssets = [];
-        if (attachedImageIds.Count > 0 && _prepareHarnessImages is not null)
-            imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
-        IReadOnlyList<AiEvidence> attachmentEvidence = capturedAttachments.Count > 0 && _attachmentWorkspace is not null
-            ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
-            : [];
+        try
+        {
+            if (attachedImageIds.Count > 0 && _prepareHarnessImages is not null)
+                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+            IReadOnlyList<AiEvidence> attachmentEvidence = capturedAttachments.Count > 0 && _attachmentWorkspace is not null
+                ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
+                : [];
 
-        var evidence = new List<AiEvidence>
-        {
-            new("mentioned-items", AcademicChatImportService.BuildMentionContextBlock(mentionedItems), "用户 @ 提及的已有学业事项")
-        };
-        var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
-        foreach (var item in attachmentEvidence)
-        {
-            if (seenIds.Add(item.MessageId)) evidence.Add(item);
-        }
-        foreach (var img in imageAssets)
-        {
-            if (seenIds.Add(img.SourceEvidenceId))
-                evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容回答。", "用户附加图片"));
-        }
+            var evidence = new List<AiEvidence>
+            {
+                new("mentioned-items", AcademicChatImportService.BuildMentionContextBlock(mentionedItems), "用户 @ 提及的已有学业事项")
+            };
+            var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
+            foreach (var item in attachmentEvidence)
+            {
+                if (seenIds.Add(item.MessageId)) evidence.Add(item);
+            }
+            foreach (var img in imageAssets)
+            {
+                if (seenIds.Add(img.SourceEvidenceId))
+                    evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容回答。", "用户附加图片"));
+            }
 
-        var effectiveClient = client is CodexCliAiClient codex && imageAssets.Count > 0
-            ? codex.WithImages(imageAssets)
-            : client;
-        var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
-        var request = new AiRequest(model, question, evidence)
+            var effectiveClient = client is CodexCliAiClient codex && imageAssets.Count > 0
+                ? codex.WithImages(imageAssets)
+                : client;
+            var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+            var academicConversation = GetAcademicOnlyConversationContext();
+            var request = new AiRequest(model, question, evidence)
+            {
+                ConversationTurns = academicConversation,
+                ReasoningEffort = reasoningEffort,
+                WorkspaceMemory = workspaceMemory,
+                AcademicImages = imageAssets,
+                MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
+            };
+            SetAiStage("正在结合 @ 提及的事项回答");
+            var progress = new Progress<AiStreamingProgress>(update =>
+            {
+                if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
+                if (update.HasContent) AiStreamingText = update.Text;
+                else if (update.Stage is { Length: > 0 } stage) SetAiStage(stage);
+            });
+            var response = effectiveClient is IStreamingLocalAiClient streaming
+                ? await streaming.CompleteStreamingAsync(request, progress, token)
+                : await effectiveClient.CompleteAsync(request, token);
+            if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
+                throw new LocalAiException("incomplete", "回答未完整返回，可恢复问题后重试。");
+            RecordAdditionalModelUsage(response.Usage);
+            AiAnswer = response.Answer;
+            AiEvidenceNotice = $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。";
+            AiRuntimeStatus = "回答已完成。";
+            var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
+                mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
+            AddChatTurn(question, $"{model} · {effort} · @事项问答", null, token,
+                includeInModelContext: false, referencedAcademicItems: referencedChips, isAcademicChatContext: true);
+        }
+        finally
         {
-            ReasoningEffort = reasoningEffort,
-            WorkspaceMemory = workspaceMemory,
-            AcademicImages = imageAssets,
-            MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
-        };
-        SetAiStage("正在结合 @ 提及的事项回答");
-        var progress = new Progress<AiStreamingProgress>(update =>
-        {
-            if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
-            if (update.HasContent) AiStreamingText = update.Text;
-            else if (update.Stage is { Length: > 0 } stage) SetAiStage(stage);
-        });
-        var response = effectiveClient is IStreamingLocalAiClient streaming
-            ? await streaming.CompleteStreamingAsync(request, progress, token)
-            : await effectiveClient.CompleteAsync(request, token);
-        if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
-            throw new LocalAiException("incomplete", "回答未完整返回，可恢复问题后重试。");
-        AiAnswer = response.Answer;
-        AiEvidenceNotice = $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。";
-        AiRuntimeStatus = "回答已完成。";
-        var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
-            mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
-        AddChatTurn(question, $"{model} · {effort} · @事项问答", null, token,
-            includeInModelContext: false, referencedAcademicItems: referencedChips);
+            foreach (var image in imageAssets) image.Dispose();
+        }
     }
 
     internal static string CreateClipboardImageTempPath()

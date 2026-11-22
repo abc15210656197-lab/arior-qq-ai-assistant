@@ -182,16 +182,29 @@ public sealed partial class MainWindowViewModel
         catch { ConversationContextNotice = "历史账号未能核验；本次不携带旧对话。"; return []; }
         if (account is null) { ConversationContextNotice = "没有可核验的本地历史账号；本次不携带旧对话。"; return []; }
         var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            turn.ScopeSnapshot is { } saved && saved.AccountId == account &&
-            saved.ToQueryScope().IsCoverageSubsetOf(scope) &&
-            HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
-                selectedAttachments, qqImages, qqFiles, mediaGroupIds: mediaGroups))
+            ((turn.ScopeSnapshot is { } saved && saved.AccountId == account &&
+                saved.ToQueryScope().IsCoverageSubsetOf(scope) &&
+                HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
+                    selectedAttachments, qqImages, qqFiles, mediaGroupIds: mediaGroups)) ||
+             IsEligibleAcademicContextTurn(turn)))
             .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
         var captured = LocalAiRequestSizer.CaptureConversationTurns(eligible);
         ConversationContextNotice = captured.Count == 0 ? "本次不携带旧对话；历史须符合当前会话、时间和附件选择。" :
             $"最多参考最近 {captured.Count} 轮合规对话；实际随本次输入预算调整，旧回答不是 QQ 原文证据。" +
             (captured.Count < eligible.Length ? "更早对话仅保存在历史中，未随本次发送。" : string.Empty);
         return captured;
+    }
+
+    private static bool IsEligibleAcademicContextTurn(ChatTurnViewModel turn) =>
+        turn.IsAcademicChatContext && turn.ScopeSnapshot is null && turn.PublicWebSources is null &&
+        (turn.Sources is null || turn.Sources.Count == 0);
+
+    private IReadOnlyList<AiConversationTurn> GetAcademicOnlyConversationContext()
+    {
+        var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
+            IsEligibleAcademicContextTurn(turn))
+            .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
+        return LocalAiRequestSizer.CaptureConversationTurns(eligible);
     }
 
     private static ChatHistoryScope? CaptureHistoryScope(string? account, QueryScope? scope) =>
@@ -272,7 +285,12 @@ public sealed partial class MainWindowViewModel
             turn.EvidenceNotice, turn.ModelLabel, turn.Sources?.ToArray() ?? [], turn.ScopeSnapshot,
             turn.StartedAtUtc ?? now, now, turn.Elapsed.Ticks, turn.TokenUsage, turn.ModelRequests,
             turn.UsageReportedRequests, ChatHistoryTurnStatus.Completed)
-        { MediaScope = turn.MediaScope, MediaReceipt = turn.MediaReceipt, PublicWebSources = turn.PublicWebSources };
+        {
+            MediaScope = turn.MediaScope,
+            MediaReceipt = turn.MediaReceipt,
+            PublicWebSources = turn.PublicWebSources,
+            IsAcademicChatContext = turn.IsAcademicChatContext
+        };
         ChatHistorySaveTask = PersistChatTurnAsync(session, stored);
     }
 
@@ -420,6 +438,7 @@ public sealed partial class MainWindowViewModel
         MediaScope = turn.MediaScope,
         MediaReceipt = turn.MediaReceipt,
         PublicWebSources = turn.PublicWebSources,
+        IsAcademicChatContext = turn.IsAcademicChatContext,
         Elapsed = TimeSpan.FromTicks(turn.ElapsedTicks), TokenUsage = turn.TokenUsage,
         ModelRequests = turn.ModelRequests, UsageReportedRequests = turn.UsageReportedRequests
     };

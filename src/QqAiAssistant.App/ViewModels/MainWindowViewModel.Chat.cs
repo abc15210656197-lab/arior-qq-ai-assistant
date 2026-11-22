@@ -247,7 +247,8 @@ public sealed partial class MainWindowViewModel
         IReadOnlyList<AiEvidence>? sources = null, ChatHistoryMediaScope? mediaScope = null, ChatHistoryMediaReceipt? mediaReceipt = null,
         bool includeInModelContext = true, AiPublicWebSource[]? publicWebSources = null,
         ObservableCollection<AcademicChatProposalViewModel>? academicProposals = null,
-        ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null)
+        ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null,
+        bool isAcademicChatContext = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
@@ -259,12 +260,13 @@ public sealed partial class MainWindowViewModel
         {
             TurnId = _pendingHistoryTurn?.TurnId ?? Guid.NewGuid().ToString("N"),
             StartedAtUtc = _pendingHistoryTurn?.StartedAtUtc ?? now,
-            ScopeSnapshot = includeInModelContext
+            ScopeSnapshot = includeInModelContext && !isAcademicChatContext
                 ? _pendingHistoryTurn?.Scope ?? CaptureHistoryScope(account, _chatScopeManager?.GetCurrent()?.Scope)
                 : null,
             MediaScope = mediaScope,
             MediaReceipt = mediaReceipt,
             PublicWebSources = publicWebSources,
+            IsAcademicChatContext = isAcademicChatContext,
             AcademicProposals = academicProposals,
             ReferencedAcademicItems = referencedAcademicItems,
             CompletedAtUtc = now,

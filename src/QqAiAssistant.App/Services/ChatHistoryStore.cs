@@ -36,6 +36,8 @@ public sealed record ChatHistoryTurn(string TurnId, string Question, string Answ
     public ChatHistoryMediaReceipt? MediaReceipt { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AiPublicWebSource[]? PublicWebSources { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAcademicChatContext { get; init; }
 }
 
 public sealed record ChatHistoryMediaScope(string[] AttachmentIds, bool QqImages, bool QqFiles)
@@ -179,6 +181,9 @@ internal static class ChatHistoryCodec
              webSources.Length > AnswerLinkPolicy.MaximumPublicSources ||
              !AnswerLinkPolicy.CapturePublicSources(webSources).SequenceEqual(webSources)))
             throw new InvalidDataException("Invalid public web history sources.");
+        if (turn.IsAcademicChatContext &&
+            (turn.Sources.Length != 0 || turn.Scope is not null || turn.PublicWebSources is not null))
+            throw new InvalidDataException("Invalid academic chat context turn.");
         if (turn.MediaScope is { } media && (media.AttachmentIds is null ||
             media.AttachmentIds.Length > Attachments.AttachmentWorkspace.MaximumSelected ||
             media.AttachmentIds.Any(id => id is not { Length: 64 } || !id.All(char.IsAsciiHexDigit)) ||

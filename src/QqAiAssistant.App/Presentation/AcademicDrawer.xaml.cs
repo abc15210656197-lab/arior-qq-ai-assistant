@@ -112,15 +112,19 @@ internal partial class AcademicDrawer : UserControl
         _clock.Start();
     }
 
+    private string? _pendingFocusItemId;
+
     internal void FocusItem(string itemId)
     {
         if (_detached || string.IsNullOrWhiteSpace(itemId)) return;
         var item = _snapshot.Workflow?.Items.FirstOrDefault(candidate => candidate.Id == itemId);
         if (item is null)
         {
+            _pendingFocusItemId = itemId;
             QueueSnapshotRefresh();
             return;
         }
+        _pendingFocusItemId = null;
         var page = InboxFolder(_snapshot, item) switch
         {
             AcademicItemDisposition.Held => DrawerPage.Held,
@@ -138,6 +142,7 @@ internal partial class AcademicDrawer : UserControl
     internal void Detach()
     {
         _detached = true;
+        _pendingFocusItemId = null;
         _folderSaveSnapshot?.TrySetResult(false);
         _folderSaveSnapshot = null;
         HideDialog();
@@ -318,6 +323,12 @@ internal partial class AcademicDrawer : UserControl
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals);
         QueueDialogBackdropRefresh();
+        if (_pendingFocusItemId is { } pendingFocusId &&
+            items.Any(candidate => candidate.Id == pendingFocusId))
+        {
+            _pendingFocusItemId = null;
+            FocusItem(pendingFocusId);
+        }
     }
 
     private void RefreshPreview(AcademicWorkflowSnapshot? workflow, int failed, DateOnly today, TimeOnly time)

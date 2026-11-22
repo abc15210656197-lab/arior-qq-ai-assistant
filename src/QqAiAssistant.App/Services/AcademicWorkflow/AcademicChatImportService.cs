@@ -33,6 +33,7 @@ public sealed record AcademicChatImportResult(
 {
     public string? RawModelOutput { get; init; }
     public string? ContextSummary { get; init; }
+    public AiTokenUsage? TokenUsage { get; init; }
 }
 
 internal static class AcademicChatImportService
@@ -101,7 +102,8 @@ internal static class AcademicChatImportService
         return ParseModelReply(completion.Answer, userInput, mentionedItems) with
         {
             RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer),
-            ContextSummary = contextSummary
+            ContextSummary = contextSummary,
+            TokenUsage = completion.Usage
         };
     }
 

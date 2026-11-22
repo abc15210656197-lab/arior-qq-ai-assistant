@@ -64,12 +64,18 @@ public static class HarnessConversationHistory
                     var bytes = (long)Encoding.UTF8.GetByteCount(turn.Question) + Encoding.UTF8.GetByteCount(turn.Answer);
                     if (bytes > remaining) throw HistoryLimit();
                     scannedBytes += (int)bytes;
-                    if (turn.Status != ChatHistoryTurnStatus.Completed || turn.Scope is not { } saved ||
-                        !string.Equals(saved.AccountId, account, StringComparison.Ordinal) ||
-                        !saved.ToQueryScope().IsCoverageSubsetOf(currentScope)) continue;
+                    if (turn.Status != ChatHistoryTurnStatus.Completed) continue;
                     if (turn.Sources is null) throw InvalidHistory();
-                    if (!MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice, selectedAttachmentIds,
-                        qqImages, qqFiles, token, mediaGroupIds)) continue;
+                    var academicOnly = turn.IsAcademicChatContext && turn.Scope is null &&
+                        turn.PublicWebSources is null && turn.Sources.Length == 0;
+                    if (!academicOnly)
+                    {
+                        if (turn.Scope is not { } saved ||
+                            !string.Equals(saved.AccountId, account, StringComparison.Ordinal) ||
+                            !saved.ToQueryScope().IsCoverageSubsetOf(currentScope)) continue;
+                        if (!MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice, selectedAttachmentIds,
+                            qqImages, qqFiles, token, mediaGroupIds)) continue;
+                    }
                     if (string.IsNullOrWhiteSpace(turn.Question) || string.IsNullOrWhiteSpace(turn.Answer) ||
                         turn.Question.Contains('\0') || turn.Answer.Contains('\0')) throw InvalidHistory();
                     eligible.Add(new(turn.Question, turn.Answer));

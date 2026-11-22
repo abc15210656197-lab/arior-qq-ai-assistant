@@ -16,6 +16,7 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal ChatHistoryMediaScope? MediaScope { get; init; }
     internal ChatHistoryMediaReceipt? MediaReceipt { get; init; }
     internal AiPublicWebSource[]? PublicWebSources { get; init; }
+    internal bool IsAcademicChatContext { get; init; }
     public ObservableCollection<AcademicChatProposalViewModel>? AcademicProposals { get; init; }
     public bool HasAcademicProposals => AcademicProposals is { Count: > 0 };
     public ObservableCollection<AcademicChatReferenceChip>? ReferencedAcademicItems { get; init; }
