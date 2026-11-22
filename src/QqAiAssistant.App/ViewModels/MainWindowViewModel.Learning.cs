@@ -374,7 +374,8 @@ public sealed partial class MainWindowViewModel
         OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes,
         CommunitySummaryIntervalMinutes = CommunitySummaryIntervalMinutes,
         LearningIntervalMinutes = LearningIntervalMinutes,
-        AutoApplyLearnedRules = AutoApplyLearnedRules
+        AutoApplyLearnedRules = AutoApplyLearnedRules,
+        Advanced = _advancedOptions
     };
 
     private async Task RefreshLearningAsync(bool loadModels = false)
@@ -455,6 +456,8 @@ public sealed partial class MainWindowViewModel
             if (intervalsChanged) RestoreLearningIntervals();
             if (_autoApplyLearnedRules == previous.AutoApplyLearnedRules)
                 SetProperty(ref _autoApplyLearnedRules, snapshot.Settings.AutoApplyLearnedRules, nameof(AutoApplyLearnedRules));
+            // Advanced options save at once; adopt an external change unless a pick of this view is still on its way.
+            if (_advancedOptions == previous.Advanced) RestoreAdvancedOptions(snapshot.Settings.Advanced);
             if (!_learningBusy) UpdateLearningSettingsDirty();
         }
         RefreshLearnedMemoryRows(snapshot);
@@ -573,8 +576,13 @@ public sealed partial class MainWindowViewModel
 
     private void SetLearningModels(IEnumerable<string> models)
     {
+        var previous = _learningModels;
         _learningModels = models.Append(_learningModelId).Append(_summaryModelId).Distinct(StringComparer.Ordinal)
             .OrderBy(id => id == _learningModelId ? 0 : 1).ThenBy(id => id, StringComparer.Ordinal).Select(ModelOption).ToArray();
+        // The review model choice lists these models; its rows are built again only when the list itself changed.
+        if (!previous.Select(model => model.Id).Order(StringComparer.Ordinal)
+                .SequenceEqual(_learningModels.Select(model => model.Id).Order(StringComparer.Ordinal), StringComparer.Ordinal))
+            RefreshAdvancedOptionSections();
         OnPropertyChanged(nameof(LearningModels));
         OnPropertyChanged(nameof(LearningModelId));
         OnPropertyChanged(nameof(SummaryModelId));
@@ -596,6 +604,7 @@ public sealed partial class MainWindowViewModel
         _officialGroupMaxAgeMinutes = settings.OfficialGroupMaxAgeMinutes;
         _communitySummaryIntervalMinutes = settings.CommunitySummaryIntervalMinutes;
         _learningIntervalMinutes = settings.LearningIntervalMinutes;
+        RestoreAdvancedOptions(settings.Advanced);
         RestoreLearningIntervals();
         SetLearningModels(_learningModels.Select(model => model.Id));
         foreach (var name in new[] { nameof(LearningEnabled), nameof(LearnFromSummaries), nameof(LearnFromFeedback),
@@ -816,6 +825,7 @@ public sealed partial class MainWindowViewModel
         ClearLearnedMemoryCommand?.NotifyCanExecuteChanged();
         LearnNowCommand?.NotifyCanExecuteChanged();
         AddManualRejectRuleCommand?.NotifyCanExecuteChanged();
+        _restoreAdvancedDefaultsCommand?.NotifyCanExecuteChanged();
         foreach (var memory in LearnedMemories) memory.ForgetCommand.NotifyCanExecuteChanged();
         foreach (var rule in ManualRejectRules) rule.RemoveCommand.NotifyCanExecuteChanged();
         foreach (var proposal in PendingLearningProposals)

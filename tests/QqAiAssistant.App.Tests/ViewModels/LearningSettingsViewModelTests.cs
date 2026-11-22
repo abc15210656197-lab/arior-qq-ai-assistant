@@ -124,6 +124,53 @@ public sealed class LearningSettingsViewModelTests
     }
 
     [Fact]
+    public async Task Picking_an_advanced_option_saves_it_at_once_without_leaving_other_settings_unsaved()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"arior-advanced-options-{Guid.NewGuid():N}.db");
+        var key = RandomNumberGenerator.GetBytes(32);
+        const string account = "10001";
+        const string publisherRow = "谁发的改期或取消可以直接生效";
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(path, key);
+            archive.BindAccount(account);
+            var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+            typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+            await using var workflow = new AcademicWorkflowController(session, new NoAiClient(), _ => Task.CompletedTask);
+            workflow.SetContext(account, []);
+            using (var vm = Create())
+            {
+                vm.ConfigureAcademicFeedback(workflow);
+                vm.ApplyLearningSnapshot(Assert.IsType<AcademicLearningSnapshot>(workflow.ReadLearningSnapshot()));
+                var row = vm.AdvancedOptionSections.SelectMany(section => section.Rows).Single(item => item.Title == publisherRow);
+                Assert.False(row.IsChanged);
+                Assert.Equal("按群类型区分（默认）", row.Selected.Label);
+
+                row.Selected = row.Choices.Single(choice => choice.Label == "只认原发布者");
+                await vm.PendingAdvancedOptionsSave;
+
+                Assert.True(row.IsChanged);
+                Assert.True(vm.HasChangedAdvancedOptions);
+                Assert.Equal("已保存，从下一次判断开始生效。", vm.AdvancedOptionsSaveStatus);
+                Assert.Equal(string.Empty, vm.LearningSaveStatus);
+                Assert.Equal(AcademicChangePublisher.SamePublisher, workflow.ReadAdvancedOptions().ChangePublisher);
+            }
+
+            var saved = new AcademicWorkflowStore(archive, account).ReadLearningSnapshot();
+            using var restarted = Create();
+            restarted.ApplyLearningSnapshot(saved);
+            var restored = restarted.AdvancedOptionSections.SelectMany(section => section.Rows).Single(item => item.Title == publisherRow);
+            Assert.Equal("只认原发布者", restored.Selected.Label);
+            Assert.True(restored.IsChanged);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(path + suffix);
+        }
+    }
+
+    [Fact]
     public void Learning_status_updates_preserve_unsaved_edits_and_existing_memory_rows()
     {
         using var vm = Create();

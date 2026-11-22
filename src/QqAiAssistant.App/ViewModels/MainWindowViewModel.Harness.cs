@@ -45,7 +45,8 @@ public sealed partial class MainWindowViewModel
     {
         if (!compactOlder) return GetConversationContext(scope, selectedAttachments, qqImages, qqFiles, mediaGroups);
         var all = _chatHistoryStore is { } store && CurrentChatSessionId is { } session
-            ? await HarnessConversationHistory.ReadEligibleAsync(store, session, scope, token, selectedAttachments, qqImages, qqFiles, mediaGroups ?? SelectedMediaGroupIds)
+            ? await HarnessConversationHistory.ReadEligibleAsync(store, session, scope, token, selectedAttachments, qqImages, qqFiles,
+                mediaGroups ?? SelectedMediaGroupIds, CarriedAcademicTurnIds())
             : GetConversationContext(scope, selectedAttachments, qqImages, qqFiles, mediaGroups);
         var recent = LocalAiRequestSizer.CaptureConversationTurns(all);
         // Older turns are compacted into memory sent with every later request: drop their citation

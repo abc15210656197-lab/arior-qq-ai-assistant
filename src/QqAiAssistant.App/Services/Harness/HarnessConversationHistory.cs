@@ -14,7 +14,7 @@ public static class HarnessConversationHistory
     public static Task<IReadOnlyList<AiConversationTurn>> ReadEligibleAsync(IChatHistoryStore store,
         string nativeSessionId, QueryScope currentScope, CancellationToken token = default,
         IReadOnlySet<string>? selectedAttachmentIds = null, bool qqImages = false, bool qqFiles = false,
-        IReadOnlySet<string>? mediaGroupIds = null)
+        IReadOnlySet<string>? mediaGroupIds = null, IReadOnlySet<string>? carriedAcademicTurnIds = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(currentScope);
@@ -22,12 +22,13 @@ public static class HarnessConversationHistory
             throw new ArgumentException("A bounded history session identity is required.", nameof(nativeSessionId));
         var attachments = new HashSet<string>(selectedAttachmentIds ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
         return Task.Run<IReadOnlyList<AiConversationTurn>>(() =>
-            ReadAll(store, nativeSessionId, currentScope, attachments, qqImages, qqFiles, token, mediaGroupIds), token);
+            ReadAll(store, nativeSessionId, currentScope, attachments, qqImages, qqFiles, token, mediaGroupIds,
+                carriedAcademicTurnIds), token);
     }
 
     private static IReadOnlyList<AiConversationTurn> ReadAll(IChatHistoryStore store, string sessionId,
         QueryScope currentScope, IReadOnlySet<string> selectedAttachmentIds, bool qqImages, bool qqFiles, CancellationToken token,
-        IReadOnlySet<string>? mediaGroupIds = null)
+        IReadOnlySet<string>? mediaGroupIds = null, IReadOnlySet<string>? carriedAcademicTurnIds = null)
     {
         try
         {
@@ -68,6 +69,9 @@ public static class HarnessConversationHistory
                     if (turn.Sources is null) throw InvalidHistory();
                     var academicOnly = turn.IsAcademicChatContext && turn.Scope is null &&
                         turn.PublicWebSources is null && turn.Sources.Length == 0;
+                    // With the advanced option to drop recording conversations after the chat range changes, only the
+                    // ones the view still carries go along.
+                    if (academicOnly && carriedAcademicTurnIds is not null && !carriedAcademicTurnIds.Contains(turn.TurnId)) continue;
                     if (!academicOnly)
                     {
                         if (turn.Scope is not { } saved ||

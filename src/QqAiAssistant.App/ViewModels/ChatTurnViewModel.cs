@@ -17,6 +17,12 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal ChatHistoryMediaReceipt? MediaReceipt { get; init; }
     internal AiPublicWebSource[]? PublicWebSources { get; init; }
     internal bool IsAcademicChatContext { get; init; }
+    /// <summary>
+    /// For a recording conversation made in this session: that its chat range was recorded, and the range (null when
+    /// none was chosen). One read back from saved history has no record of it.
+    /// </summary>
+    internal bool AcademicScopeRecorded { get; init; }
+    internal QqAiAssistant.Search.Authorization.QueryScope? AcademicScope { get; init; }
     public ObservableCollection<AcademicChatProposalViewModel>? AcademicProposals { get; init; }
     public bool HasAcademicProposals => AcademicProposals is { Count: > 0 };
     public ObservableCollection<AcademicChatReferenceChip>? ReferencedAcademicItems { get; init; }

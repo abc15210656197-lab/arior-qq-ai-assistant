@@ -195,9 +195,9 @@ public sealed partial class MainWindowViewModel
         return captured;
     }
 
-    private static bool IsEligibleAcademicContextTurn(ChatTurnViewModel turn) =>
+    private bool IsEligibleAcademicContextTurn(ChatTurnViewModel turn) =>
         turn.IsAcademicChatContext && turn.ScopeSnapshot is null && turn.PublicWebSources is null &&
-        (turn.Sources is null || turn.Sources.Count == 0);
+        (turn.Sources is null || turn.Sources.Count == 0) && CarriesAcademicContext(turn);
 
     private IReadOnlyList<AiConversationTurn> GetAcademicOnlyConversationContext()
     {

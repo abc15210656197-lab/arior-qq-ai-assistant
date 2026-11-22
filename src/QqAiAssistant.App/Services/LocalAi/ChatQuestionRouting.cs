@@ -119,6 +119,34 @@ internal static class ChatQuestionRouting
         return false;
     }
 
+    // "把群里说的讲座记下来": a recording verb after 把/将, whatever follows it.
+    private static readonly Regex ArchiveImportCommand = new(
+        """
+        ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
+        (?:把|将).{0,40}?
+        (?:记一下|记下来|记录下来|记录一下|录入|登记|加到|加入|添加到|存到|存入|记到|整理成|整理为)
+        """,
+        RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
+    /// <summary>
+    /// A request to record something the QQ group chats said ("把群里说的讲座记下来"): the content has to be found in the
+    /// archive first, so it is answered from the selected chats and the found messages then give the preview cards.
+    /// A question about the chats ("群里说了什么？") is not one.
+    /// </summary>
+    internal static bool IsArchiveAcademicImportIntent(string question)
+    {
+        if (string.IsNullOrWhiteSpace(question)) return false;
+        var trimmed = question.Trim();
+        if (RequiresFullRead(trimmed)) return false;
+        var firstLineEnd = trimmed.IndexOfAny(['\r', '\n']);
+        var firstLine = firstLineEnd >= 0 ? trimmed[..firstLineEnd].Trim() : trimmed;
+        if (!ArchiveReference.IsMatch(firstLine.Replace("微信群", "", StringComparison.Ordinal))) return false;
+        if (InterrogativeHowOrWhy.IsMatch(firstLine) || firstLine.EndsWith('?') || firstLine.EndsWith('？') ||
+            firstLine.EndsWith("吗", StringComparison.Ordinal)) return false;
+        return ExplicitCreateOrImport.IsMatch(firstLine) || ArchiveImportCommand.IsMatch(firstLine);
+    }
+
     private static int FindPayloadColonIndex(string text)
     {
         for (var i = 0; i < text.Length; i++)

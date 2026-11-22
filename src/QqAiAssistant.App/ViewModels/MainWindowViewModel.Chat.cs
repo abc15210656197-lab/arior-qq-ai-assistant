@@ -267,6 +267,8 @@ public sealed partial class MainWindowViewModel
             MediaReceipt = mediaReceipt,
             PublicWebSources = publicWebSources,
             IsAcademicChatContext = isAcademicChatContext,
+            AcademicScopeRecorded = isAcademicChatContext,
+            AcademicScope = isAcademicChatContext ? _chatScopeManager?.GetCurrent()?.Scope : null,
             AcademicProposals = academicProposals,
             ReferencedAcademicItems = referencedAcademicItems,
             CompletedAtUtc = now,

@@ -52,7 +52,7 @@ public sealed partial class MainWindowViewModel
         (PublicWebEnabled ? HasAvailableAiModel
             : ((!HasAttachments && (IsCapabilityQuestion(question) || IsMediaReceiptQuestion(question))) ||
                   (_academicFeedback is not null && HasAvailableAiModel &&
-                      (!HasAttachments || _attachmentWorkspace is not null) &&
+                      (!HasAttachments || _attachmentWorkspace is not null) && RecognizesImportWording(_advancedOptions) &&
                       ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments)) ||
                   ((!HasAttachments || (_attachmentWorkspace is not null && _fullReadAiService is not null)) &&
                       HasAvailableAiModel &&
@@ -232,13 +232,18 @@ public sealed partial class MainWindowViewModel
         }
         if (!CanAskAi) return;
         var model = SelectedAiModel ?? string.Empty;
+        // The advanced options decide whether chat recognizes recording requests, whether it follows the model's
+        // judgement that a question is one, and whether "把群里说的……记下来" looks the content up first.
+        var chatOptions = ReadChatAdvancedOptions();
         var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
         var capturedMentionChips = _mentionedAcademicItems.ToArray();
         var mentionedItems = ResolveMentionedItemsSnapshot();
         var recentAcademicTurns = CaptureRecentAcademicChatContext();
         var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems);
-        var explicitAcademicImport = !localOnly && _academicFeedback is not null &&
+        var explicitAcademicImport = !localOnly && _academicFeedback is not null && RecognizesImportWording(chatOptions) &&
             ChatQuestionRouting.IsExplicitAcademicImportIntent(question, mentionedItems.Count > 0, capturedAttachments.Length > 0);
+        var archiveAcademicImport = !localOnly && !explicitAcademicImport && _academicFeedback is not null &&
+            RecordsFromArchive(chatOptions) && ChatQuestionRouting.IsArchiveAcademicImportIntent(question);
         var importClient = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null ? _directCodexClient : _localAiClient;
         var importEnsureRuntime = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null ? null : _ensureAiRuntime;
         ObservableCollection<AcademicChatReferenceChip>? BuildReferencedAcademicChips() =>
@@ -381,9 +386,12 @@ public sealed partial class MainWindowViewModel
                 searchTerms = decision.SearchTerms;
                 // Only the full-range path reads QQ images and files; a targeted search would silently drop them.
                 if (route == ChatQuestionRoute.Search && usesMedia) route = ChatQuestionRoute.Full;
+                // Recording what the group chats said needs them read first; the preview cards follow the answer.
+                if (archiveAcademicImport && route is ChatQuestionRoute.AcademicImport or ChatQuestionRoute.Direct)
+                    route = ChatQuestionRoute.Full;
                 if (route == ChatQuestionRoute.AcademicImport)
                 {
-                    if (_academicFeedback is not null)
+                    if (_academicFeedback is not null && FollowsImportRoute(chatOptions))
                     {
                         CaptureRoutingUsage(routingBudget);
                         CaptureHarnessUsage(harnessQuestion);
@@ -638,6 +646,9 @@ public sealed partial class MainWindowViewModel
                     full.RequestCount > 0 ? CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope, attachedTextUnits,
                         directImageClient?.ReadVisualSourceIds, scopedMedia) : null,
                     referencedAcademicItems: BuildReferencedAcademicChips());
+                if (archiveAcademicImport)
+                    await RecordFromArchiveAnswerAsync(question, sourceEvidence, mentionedItems, recentAcademicTurns, importClient,
+                        importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token);
                 return;
             }
             AiRuntimeStatus = "正在本地筛选当前范围的证据…";
@@ -708,6 +719,9 @@ public sealed partial class MainWindowViewModel
             AddChatTurn(question, $"{model} · {effort} · 定向查找", generation, token, request.Evidence, mediaScope,
                 CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope),
                 referencedAcademicItems: BuildReferencedAcademicChips());
+            if (archiveAcademicImport)
+                await RecordFromArchiveAnswerAsync(question, request.Evidence, mentionedItems, recentAcademicTurns, importClient,
+                    importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token);
         }
         catch (OperationCanceledException exception) { var budgetFailure = (IAiQuestionBudgetFailure?)CaptureHarnessBudgetFailure(harnessQuestion) ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);

@@ -1,0 +1,377 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+using QqAiAssistant.Search.Authorization;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+/// <summary>The store side of the advanced options: who may change an item, held items, and re-run batches (synthetic data).</summary>
+public sealed class AcademicAdvancedOptionsTests
+{
+    private static readonly DateTimeOffset BaseTime = new(2026, 11, 21, 10, 0, 0, TimeSpan.Zero);
+    private const string Official = "20001";
+    private const string OtherOfficial = "20002";
+    private const string Community = "20003";
+    private static readonly string Teacher = new('A', 64);
+    private static readonly string Assistant = new('B', 64);
+
+    [Fact]
+    public void Options_round_trip_and_an_unknown_saved_name_reads_as_the_default_choice()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        Assert.Equal(AcademicAdvancedOptions.Default, store.AdvancedOptions);
+        var chosen = AcademicAdvancedOptions.Default with
+        {
+            VerifiedDateReview = AcademicVerifiedDateReview.All,
+            ReviewTentativeDates = false,
+            ChangePublisher = AcademicChangePublisher.AnyoneInSameGroup,
+            BatchRerun = AcademicBatchRerun.AskEachTime,
+            ChatContextCarry = AcademicChatContextCarry.ClearOnScopeChange,
+            ReviewModel = AcademicReviewModel.Separate,
+            ReviewModelId = "gpt-6-astra"
+        };
+        store.SaveAdvancedOptions(chosen);
+        store = fixture.Reopen();
+        Assert.Equal(chosen, store.AdvancedOptions);
+        Assert.Throws<ArgumentException>(() =>
+            store.SaveAdvancedOptions(chosen with { HeldItemChange = (AcademicHeldItemChange)7 }));
+
+        var parsed = JsonSerializer.Deserialize<AcademicAdvancedOptions>(
+            """{"VerifiedDateReview":"Sometimes","ChangePublisher":"1","BatchRerun":2,"HeldItemChange":{"x":1},"ReviewTentativeDates":false}""")!;
+        Assert.Equal(AcademicVerifiedDateReview.WhenSeveralDates, parsed.VerifiedDateReview);
+        Assert.Equal(AcademicChangePublisher.AnyoneInOfficialGroup, parsed.ChangePublisher);
+        Assert.Equal(AcademicBatchRerun.AskEachTime, parsed.BatchRerun);
+        Assert.Equal(AcademicHeldItemChange.MoveAutomatically, parsed.HeldItemChange);
+        Assert.False(parsed.ReviewTentativeDates);
+        Assert.Equal("\"SamePublisher\"", JsonSerializer.Serialize(AcademicChangePublisher.SamePublisher));
+    }
+
+    [Fact]
+    public void The_review_uses_the_model_and_reasoning_level_the_option_chose()
+    {
+        var same = AcademicAdvancedOptions.Default;
+        Assert.Equal(("gpt-6-astra", "high"), AcademicNoticeExtractor.ReviewModelFor(same, "gpt-6-astra", "high"));
+        var lower = same with { ReviewModel = AcademicReviewModel.LowerEffort };
+        Assert.Equal(("gpt-6-astra", "medium"), AcademicNoticeExtractor.ReviewModelFor(lower, "gpt-6-astra", "high"));
+        Assert.Equal(("gpt-6-astra", "low"), AcademicNoticeExtractor.ReviewModelFor(lower, "gpt-6-astra", "low"));
+        var separate = same with { ReviewModel = AcademicReviewModel.Separate, ReviewModelId = "gpt-6-astra" };
+        Assert.Equal(("gpt-6-astra", "xhigh"),
+            AcademicNoticeExtractor.ReviewModelFor(separate, LocalAiDefaults.PreferredModelId, "xhigh"));
+        Assert.False((same with { ReviewModelId = " padded" }).IsValid);
+    }
+
+    [Theory]
+    [InlineData((int)AcademicChangePublisher.AnyoneInOfficialGroup, true)]
+    [InlineData((int)AcademicChangePublisher.AnyoneInSameGroup, true)]
+    [InlineData((int)AcademicChangePublisher.SamePublisher, false)]
+    public void A_change_from_another_sender_in_the_same_official_group_follows_the_publisher_option(int option, bool applied)
+    {
+        var rule = (AcademicChangePublisher)option;
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official, OtherOfficial], BaseTime.AddHours(-1));
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ChangePublisher = rule });
+        var exam = Exam(new(2026, 11, 26));
+        var update = exam with { Date = new(2026, 11, 27), Evidence = "期中考试改为周五", Change = AcademicChange.Update };
+        Process(store, "teacher", BaseTime, _ => exam, publisher: Teacher);
+        Process(store, "assistant", BaseTime.AddMinutes(1), _ => update, publisher: Assistant);
+
+        var items = fixture.Reopen().Snapshot().Items;
+        Assert.Equal(applied ? update.Date : exam.Date, Assert.Single(items, item => item.Status == AcademicItemStatus.Active).Value.Date);
+        Assert.Equal(applied ? 0 : 1, items.Count(item => item.Status == AcademicItemStatus.Review));
+    }
+
+    [Theory]
+    [InlineData((int)AcademicChangePublisher.AnyoneInOfficialGroup, true)]
+    [InlineData((int)AcademicChangePublisher.AnyoneInSameGroup, false)]
+    [InlineData((int)AcademicChangePublisher.SamePublisher, false)]
+    public void A_change_posted_in_another_official_group_applies_by_default_and_waits_under_a_same_group_rule(
+        int option, bool applied)
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official, OtherOfficial], BaseTime.AddHours(-1));
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ChangePublisher = (AcademicChangePublisher)option });
+        var exam = Exam(new(2026, 11, 26));
+        Process(store, "teacher", BaseTime, _ => exam, publisher: Teacher);
+        Process(store, "elsewhere", BaseTime.AddMinutes(1),
+            _ => exam with { Date = new(2026, 11, 27), Evidence = "期中考试改为周五", Change = AcademicChange.Update },
+            group: OtherOfficial, publisher: Assistant);
+
+        var items = store.Snapshot().Items;
+        Assert.Equal(applied ? new DateOnly(2026, 11, 27) : exam.Date,
+            Assert.Single(items, item => item.Status == AcademicItemStatus.Active).Value.Date);
+        Assert.Equal(applied ? 0 : 1, items.Count(item => item.Status == AcademicItemStatus.Review));
+    }
+
+    [Theory]
+    [InlineData((int)AcademicChangePublisher.AnyoneInOfficialGroup, true, true)]
+    [InlineData((int)AcademicChangePublisher.AnyoneInSameGroup, false, true)]
+    [InlineData((int)AcademicChangePublisher.SamePublisher, false, false)]
+    public void A_confirmed_new_time_from_another_sender_moves_an_item_as_the_publisher_option_says(
+        int option, bool otherGroupMoves, bool otherSenderMoves)
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official, OtherOfficial], BaseTime.AddHours(-1));
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ChangePublisher = (AcademicChangePublisher)option });
+        Process(store, "teacher", BaseTime, source => Lecture(source, 24, 18, 30), publisher: Teacher);
+        var saved = Assert.Single(store.Snapshot().Items);
+
+        Process(store, "elsewhere", BaseTime.AddMinutes(1), source => Lecture(source, 25, 19, 0) with
+            { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }, group: OtherOfficial, publisher: Assistant);
+        var afterOtherGroup = Assert.Single(store.Snapshot().Items);
+        Assert.Equal(otherGroupMoves ? new DateOnly(2026, 11, 25) : new DateOnly(2026, 11, 24), afterOtherGroup.Value.Date);
+        Assert.Equal(otherGroupMoves ? 0 : 1, afterOtherGroup.PendingScheduleProposals.Count);
+
+        Process(store, "assistant", BaseTime.AddMinutes(2), source => Lecture(source, 26, 19, 0) with
+            { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }, publisher: Assistant);
+        var afterOtherSender = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(saved.Id, afterOtherSender.Id);
+        Assert.Equal(otherSenderMoves ? new DateOnly(2026, 11, 26) : afterOtherGroup.Value.Date, afterOtherSender.Value.Date);
+        if (otherSenderMoves) Assert.NotEmpty(afterOtherSender.PreviousValues!);
+    }
+
+    [Fact]
+    public void A_held_item_keeps_its_time_and_gets_a_suggestion_when_the_option_says_so()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official], BaseTime.AddHours(-1));
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { HeldItemChange = AcademicHeldItemChange.SuggestOnly });
+        Process(store, "teacher", BaseTime, source => Lecture(source, 24, 18, 30), publisher: Teacher);
+        var saved = Assert.Single(store.Snapshot().Items);
+        store.SetItemDisposition(saved.Id, AcademicItemDisposition.Held);
+
+        Process(store, "moved", BaseTime.AddMinutes(1), source => Lecture(source, 25, 19, 0) with
+            { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }, publisher: Teacher);
+        var kept = Assert.Single(store.Snapshot().Items);
+        Assert.Equal(new DateOnly(2026, 11, 24), kept.Value.Date);
+        Assert.Equal(new DateOnly(2026, 11, 25), Assert.Single(kept.PendingScheduleProposals).Date);
+
+        Process(store, "cancelled", BaseTime.AddMinutes(2), source => Lecture(source, 24, 18, 30) with
+            { Evidence = "取消低碳建筑分享", ScheduleEvidence = null, Change = AcademicChange.Cancel },
+            publisher: Teacher);
+        var items = fixture.Reopen().Snapshot().Items;
+        Assert.Equal(AcademicItemStatus.Active, Assert.Single(items, item => item.Id == saved.Id).Status);
+        Assert.Equal("这项安排已放进周历；按高级选项的设置，取消也需要你确认。",
+            Assert.Single(items, item => item.Status == AcademicItemStatus.Review).Value.ReviewReason);
+    }
+
+    [Theory]
+    [InlineData((int)AcademicCommunityOverOfficial.SuggestOnly, false)]
+    [InlineData((int)AcademicCommunityOverOfficial.ApplyWhenReviewAgrees, true)]
+    public void Another_group_chat_moves_an_official_item_only_when_the_option_allows_it(int option, bool moved)
+    {
+        var rule = (AcademicCommunityOverOfficial)option;
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official], BaseTime.AddHours(-2));
+        store.SetCommunityScope([Community], BaseTime.AddHours(-2));
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { CommunityOverOfficial = rule });
+        Process(store, "official", BaseTime.AddMinutes(-30), source => Lecture(source, 24, 18, 30), publisher: Teacher);
+        var saved = Assert.Single(store.Snapshot().Items);
+
+        var source = CommunitySource("chat", BaseTime.AddMinutes(-5), Assistant);
+        var (notice, candidate) = CommunityLecture(source, 25, 19, 0);
+        var scope = store.Snapshot();
+        Assert.True(store.TryApplyCommunityBatch(scope.CommunityAuthorizationVersion, scope.CommunityThroughUtc!.Value, BaseTime,
+            [(source, [candidate with { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }])], [notice]));
+
+        var after = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(moved ? new DateOnly(2026, 11, 25) : new DateOnly(2026, 11, 24), after.Value.Date);
+        Assert.Equal(moved ? 0 : 1, after.PendingScheduleProposals.Count);
+    }
+
+    [Theory]
+    [InlineData((int)AcademicChangePublisher.AnyoneInOfficialGroup, false)]
+    [InlineData((int)AcademicChangePublisher.AnyoneInSameGroup, true)]
+    public void In_another_group_chat_by_default_only_the_publisher_moves_an_item(int option, bool otherSenderMoves)
+    {
+        var rule = (AcademicChangePublisher)option;
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official], BaseTime.AddHours(-2));
+        store.SetCommunityScope([Community], BaseTime.AddHours(-2));
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ChangePublisher = rule });
+        var first = CommunitySource("posted", BaseTime.AddMinutes(-30), Teacher);
+        var (firstNotice, firstCandidate) = CommunityLecture(first, 24, 18, 30);
+        var scope = store.Snapshot();
+        Assert.True(store.TryApplyCommunityBatch(scope.CommunityAuthorizationVersion, scope.CommunityThroughUtc!.Value, BaseTime,
+            [(first, [firstCandidate])], [firstNotice]));
+        var saved = Assert.Single(store.Snapshot().Items);
+
+        var other = CommunitySource("other", BaseTime.AddMinutes(5), Assistant);
+        var (otherNotice, otherCandidate) = CommunityLecture(other, 25, 19, 0);
+        Assert.True(store.TryApplyCommunityBatch(scope.CommunityAuthorizationVersion, BaseTime, BaseTime.AddHours(1),
+            [(other, [otherCandidate with { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }])], [otherNotice]));
+        var afterOther = Assert.Single(store.Snapshot().Items);
+        Assert.Equal(otherSenderMoves ? new DateOnly(2026, 11, 25) : new DateOnly(2026, 11, 24), afterOther.Value.Date);
+        if (otherSenderMoves) return;
+
+        var again = CommunitySource("publisher", BaseTime.AddHours(1).AddMinutes(5), Teacher);
+        var (againNotice, againCandidate) = CommunityLecture(again, 26, 19, 0);
+        Assert.True(store.TryApplyCommunityBatch(scope.CommunityAuthorizationVersion, BaseTime.AddHours(1), BaseTime.AddHours(2),
+            [(again, [againCandidate with { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }])], [againNotice]));
+        Assert.Equal(new DateOnly(2026, 11, 26), Assert.Single(fixture.Reopen().Snapshot().Items).Value.Date);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rerunning_an_official_message_replaces_only_what_the_user_has_not_touched(bool replace)
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official], BaseTime.AddHours(-1));
+        var sent = BaseTime;
+        Assert.True(store.Enqueue(new AcademicSource("batch", Official, "通知群", sent)));
+        store.Apply(Assert.Single(store.GetDueJobs(sent, 2)),
+            [Todo("交实验报告", "请交实验报告"), Todo("填写问卷", "请填写问卷")], sent);
+        var held = Assert.Single(store.Snapshot().Items, item => item.Value.Title == "填写问卷");
+        store.SetItemDisposition(held.Id, AcademicItemDisposition.Held);
+
+        Assert.Equal(1, store.ReenqueueOfficialMessagesForRetry(Official, "通知群", [("batch", sent)], sent.AddMinutes(5), replace));
+        var job = Assert.Single(store.GetDueJobs(sent.AddMinutes(5), 2));
+        Assert.Equal(replace, job.ReplacesEarlierResults);
+        store.Apply(job, [Todo("交实验报告（第二版）", "请交实验报告"), Todo("填写问卷", "请填写问卷")], sent.AddMinutes(5));
+
+        var titles = fixture.Reopen().Snapshot().Items.Select(item => item.Value.Title).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(replace
+            ? ["交实验报告（第二版）", "填写问卷"]
+            : ["交实验报告", "交实验报告（第二版）", "填写问卷"], titles);
+        Assert.Contains(fixture.Reopen().Snapshot().Items, item => item.Id == held.Id);
+    }
+
+    [Fact]
+    public void Rerunning_a_community_batch_replaces_its_untouched_results()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official], BaseTime);
+        store.SetCommunityScope([Community], BaseTime);
+        var scope = store.Snapshot();
+        var through = BaseTime.AddHours(2);
+        var source = CommunitySource("old", BaseTime.AddMinutes(10), Teacher);
+        var (notice, first) = CommunityLecture(source, 24, 19, 0);
+        Assert.True(store.TryApplyCommunityRetryBatch(scope.CommunityAuthorizationVersion, Community, through,
+            [(source, [first])], [notice]));
+        var earlier = Assert.Single(store.Snapshot().Items);
+
+        var (_, second) = CommunityLecture(source, 24, 19, 0);
+        Assert.True(store.TryApplyCommunityRetryBatch(scope.CommunityAuthorizationVersion, Community, through,
+            [(source, [second with { Title = "低碳建筑分享会" }])], [notice], replaceEarlierResults: true));
+
+        var after = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.NotEqual(earlier.Id, after.Id);
+        Assert.Equal("低碳建筑分享会", after.Value.Title);
+    }
+
+    [Theory]
+    [InlineData("把群里今天的作业通知整理成待办", true)]
+    [InlineData("把聊天记录里的日程记下来", true)]
+    [InlineData("帮我记一下群里说的讲座", true)]
+    [InlineData("把群里说的讲座时间记到日程", true)]
+    [InlineData("群里说了什么", false)]
+    [InlineData("群里的讲座是几点？", false)]
+    [InlineData("把微信群里的通知记到待办：周五交作业", false)]
+    [InlineData("总结群聊", false)]
+    [InlineData("帮我记一个待办：周五 18:00 前交高数作业", false)]
+    public void A_request_to_record_what_the_group_chats_said_is_told_apart_from_questions_and_pasted_text(
+        string question, bool expected) =>
+        Assert.Equal(expected, ChatQuestionRouting.IsArchiveAcademicImportIntent(question));
+
+    [Fact]
+    public async Task Only_the_recording_conversations_the_view_still_carries_go_with_the_saved_history()
+    {
+        var kept = RecordingTurn("[整理为学业事项] 周五前交高数作业");
+        var dropped = RecordingTurn("[整理为学业事项] 周三晚上开班会");
+        var store = new HistoryStore([kept, dropped]);
+        var scope = new QueryScope(["g-1"], BaseTime, BaseTime.AddDays(1));
+
+        var all = await HarnessConversationHistory.ReadEligibleAsync(store, "session-1", scope);
+        Assert.Equal([kept.Question, dropped.Question], all.Select(turn => turn.Question).ToArray());
+        var carried = await HarnessConversationHistory.ReadEligibleAsync(store, "session-1", scope,
+            carriedAcademicTurnIds: new HashSet<string>([kept.TurnId], StringComparer.Ordinal));
+        Assert.Equal([kept.Question], carried.Select(turn => turn.Question).ToArray());
+    }
+
+    private static ChatHistoryTurn RecordingTurn(string question) => new(Guid.NewGuid().ToString("N"),
+        question, "已生成 1 张待办预览卡片。", "", "对话随手录入", "gpt-6.1-terra",
+        [], null, BaseTime, BaseTime.AddSeconds(2), TimeSpan.FromSeconds(2).Ticks,
+        new AiTokenUsage(100, 30, 130), 1, 1, ChatHistoryTurnStatus.Completed) { IsAcademicChatContext = true };
+
+    private sealed class HistoryStore(IReadOnlyList<ChatHistoryTurn> turns) : IChatHistoryStore
+    {
+        public string AccountId => "10001";
+        public IReadOnlyList<ChatHistorySession> ListSessions(int offset = 0, int count = 50) => [];
+        public ChatHistoryPage ReadTurns(string sessionId, long? beforeSequence = null, int count = 50) => new(turns, null);
+        public void SaveTurn(ChatHistorySession session, ChatHistoryTurn turn) => throw new NotSupportedException();
+    }
+
+    private static void Process(AcademicWorkflowStore store, string id, DateTimeOffset sent,
+        Func<AcademicSource, AcademicCandidate> value, string group = Official, string? publisher = null)
+    {
+        var source = new AcademicSource(id, group, "通知群", sent) { PublisherKey = publisher };
+        Assert.True(store.Enqueue(source));
+        var job = Assert.Single(store.GetDueJobs(sent, 2));
+        store.Apply(job, [value(job.Source)], sent);
+    }
+
+    private static AcademicCandidate Exam(DateOnly date) =>
+        new("期中考试", AcademicItemKind.Event, "期中考试在周四举行", Course: "线性代数", Date: date);
+
+    private static AcademicCandidate Todo(string title, string evidence) => new(title, AcademicItemKind.Task, evidence);
+
+    private static AcademicCandidate Lecture(AcademicSource source, int day, int hour, int minute)
+    {
+        var quote = $"低碳建筑分享于11月{day}日{hour}:{minute:00}开始。";
+        return new("低碳建筑分享", AcademicItemKind.Event, quote, Date: new DateOnly(2026, 11, day), Time: new TimeOnly(hour, minute),
+            ScheduleEvidence: new AcademicScheduleEvidence(source, quote));
+    }
+
+    private static AcademicSource CommunitySource(string id, DateTimeOffset sent, string publisher) =>
+        new(id, Community, "同学群", sent, IsCommunity: true) { PublisherKey = publisher };
+
+    private static (AcademicNotice Notice, AcademicCandidate Candidate) CommunityLecture(AcademicSource source, int day, int hour, int minute)
+    {
+        var candidate = Lecture(source, day, hour, minute);
+        return (new AcademicNotice(source, candidate.Evidence), candidate);
+    }
+
+    private sealed class TestArchive : IDisposable
+    {
+        private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-advanced-{Guid.NewGuid():N}.db");
+        private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+        private EncryptedMessageArchive? _archive;
+
+        internal AcademicWorkflowStore Open()
+        {
+            _archive ??= EncryptedMessageArchive.OpenForTests(_path, _key);
+            _archive.BindAccount("10001");
+            return new AcademicWorkflowStore(_archive, "10001");
+        }
+
+        internal AcademicWorkflowStore Reopen()
+        {
+            _archive?.Dispose();
+            _archive = EncryptedMessageArchive.OpenForTests(_path, _key);
+            _archive.BindAccount("10001");
+            return new AcademicWorkflowStore(_archive, "10001");
+        }
+
+        public void Dispose()
+        {
+            _archive?.Dispose();
+            CryptographicOperations.ZeroMemory(_key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+                if (File.Exists(_path + suffix)) File.Delete(_path + suffix);
+        }
+    }
+}

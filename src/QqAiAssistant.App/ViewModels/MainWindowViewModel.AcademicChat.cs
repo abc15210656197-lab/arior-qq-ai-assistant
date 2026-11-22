@@ -415,7 +415,8 @@ public sealed partial class MainWindowViewModel
         string? reasoningEffort,
         string effort,
         IAttachmentWorkspace? capturedWorkspace,
-        CancellationToken token)
+        CancellationToken token,
+        IReadOnlyList<AiEvidence>? archiveEvidence = null)
     {
         var workflow = _academicFeedback ?? throw new InvalidOperationException("Academic workflow is not configured.");
         SetAiStage("正在解析为学业事项预览");
@@ -441,6 +442,8 @@ public sealed partial class MainWindowViewModel
                 SetAiStage("正在读取附加文档内容");
                 attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedWorkspace, token);
             }
+            // Group-chat messages an answer was built on, each with its own citation (group, time, sender).
+            if (archiveEvidence is { Count: > 0 }) attachmentEvidence = [.. archiveEvidence, .. attachmentEvidence];
 
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
             SetAiStage("正在整理学业事项预览卡片");
@@ -478,6 +481,52 @@ public sealed partial class MainWindowViewModel
         finally
         {
             foreach (var image in imageAssets) image.Dispose();
+        }
+    }
+
+    private const int MaximumArchiveImportSources = 40;
+    private const int MaximumArchiveImportCharacters = 24_000;
+
+    /// <summary>
+    /// After "把群里说的……记下来" was answered from the group chats, turns the messages the answer was built on into
+    /// preview cards, as the advanced option asks. The answer stays even when this step fails.
+    /// </summary>
+    private async Task RecordFromArchiveAnswerAsync(string question, IReadOnlyList<AiEvidence>? sources,
+        IReadOnlyList<AcademicItem> mentionedItems, IReadOnlyList<AcademicChatContextTurn> recentTurns, ILocalAiClient client,
+        Func<CancellationToken, Task>? ensureRuntime, string model, string? reasoningEffort, string effort,
+        IAttachmentWorkspace? workspace, CancellationToken token)
+    {
+        var evidence = new List<AiEvidence>();
+        var characters = 0;
+        foreach (var source in sources ?? Array.Empty<AiEvidence>())
+        {
+            if (source.MessageId.StartsWith("attachment_", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(source.Text)) continue;
+            if (evidence.Count == MaximumArchiveImportSources || characters + source.Text.Length > MaximumArchiveImportCharacters) break;
+            evidence.Add(source);
+            characters += source.Text.Length;
+        }
+        if (evidence.Count == 0)
+        {
+            AiRuntimeStatus += "\n回答没有引用群聊原文，未生成预览卡片。";
+            return;
+        }
+        var displayQuestion = $"[整理为学业事项] {question}";
+        try
+        {
+            if (!await BeginPendingChatTurnAsync(displayQuestion, includeInModelContext: false)) return;
+            // The cards count their own model usage; the answer above already recorded its own.
+            _answerTokenUsage = null;
+            _answerModelRequests = 0;
+            _answerUsageRequests = 0;
+            await RunAcademicImportCoreAsync(question, displayQuestion, [], mentionedItems, recentTurns, client, ensureRuntime,
+                model, reasoningEffort, effort, workspace, token, evidence);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception error)
+        {
+            AiRuntimeStatus = (error is LocalAiException or CliProxyRuntimeException ? error.Message : "未能根据找到的原文生成预览卡片。") +
+                " 上面的回答已保留。";
+            SetWorkspaceNotice(AiRuntimeStatus);
         }
     }
 

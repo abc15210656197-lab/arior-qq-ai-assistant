@@ -2051,6 +2051,47 @@
                              Visibility="Collapsed" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
               </Expander>
+              <Expander Header="高级选项" Margin="0,10,0,0">
+                <StackPanel Margin="12,7,0,0">
+                  <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                             Text="这里每一项的默认值，都是你在对齐核对时做的选择。改动后立即保存，从下一次判断开始生效；标有“已修改”的项与默认不同。"/>
+                  <WrapPanel Margin="0,10,0,0">
+                    <Button Content="恢复全部默认" Command="{Binding RestoreAdvancedDefaultsCommand}"
+                            Style="{StaticResource QuietButton}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <TextBlock Text="{Binding AdvancedOptionsSaveStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                  </WrapPanel>
+                  <ItemsControl ItemsSource="{Binding AdvancedOptionSections}" AutomationProperties.Name="高级选项分组"
+                                KeyboardNavigation.TabNavigation="Continue">
+                    <ItemsControl.ItemTemplate><DataTemplate>
+                      <StackPanel Margin="0,14,0,0">
+                        <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        <ItemsControl ItemsSource="{Binding Rows}" KeyboardNavigation.TabNavigation="Continue">
+                          <ItemsControl.ItemTemplate><DataTemplate>
+                            <StackPanel Margin="0,10,0,0">
+                              <WrapPanel>
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
+                                        Margin="8,0,0,0" VerticalAlignment="Center"
+                                        Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
+                                  <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                                </Border>
+                              </WrapPanel>
+                              <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
+                              <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                                        DisplayMemberPath="Label" MinWidth="260" HorizontalAlignment="Left"
+                                        AutomationProperties.Name="{Binding Title}"
+                                        IsEnabled="{Binding DataContext.CanEditLearning, RelativeSource={RelativeSource AncestorType=Expander}}"/>
+                              <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                            </StackPanel>
+                          </DataTemplate></ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </StackPanel>
+                    </DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Expander>
               <TextBlock x:Name="AcademicSettingsError" Style="{StaticResource Caption}" Foreground="{StaticResource WarningBrush}"
                          TextWrapping="Wrap" Visibility="Collapsed" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
