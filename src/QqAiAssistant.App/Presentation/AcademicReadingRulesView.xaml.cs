@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -36,6 +37,11 @@ public partial class AcademicReadingRulesView : UserControl
     private TrashAdorner? _trashAdorner;
     private bool _trashHot;
     private int _trashGeneration;
+    // What the 核对细节 rows are built from: the models the review may use, and the account-wide checks a rule group
+    // without checks of its own still follows.
+    private MainWindowViewModel? _viewModel;
+    private IReadOnlyList<string> _checkModels = [];
+    private AcademicRuleChecks _checkFallback = AcademicRuleChecks.From(AcademicAdvancedOptions.Default);
 
     public AcademicReadingRulesView()
     {
@@ -84,6 +90,7 @@ public partial class AcademicReadingRulesView : UserControl
                 .Select(assignment => new ReadingSource(assignment.Conversation.GroupId,
                     assignment.Conversation.NameAndRemark, category.Id, category.Name)))).ToArray();
         _scopes = snapshot?.ReadingScopesByRule ?? new Dictionary<string, AcademicReadingRuleScope>();
+        ObserveViewModel(viewModel);
         LookupLimitCaption.Text = LookupCaption(snapshot?.Workflow?.EnabledAtUtc);
         if (!_sources.SequenceEqual(sources))
         {
@@ -110,6 +117,38 @@ public partial class AcademicReadingRulesView : UserControl
         _saved = snapshot?.ReadingRules ?? [];
         ResetDrafts(_editingRule?.Id);
         if (!_saving) RuleStatus.Text = string.Empty;
+    }
+
+    private void ObserveViewModel(MainWindowViewModel? viewModel)
+    {
+        if (!ReferenceEquals(_viewModel, viewModel))
+        {
+            if (_viewModel is not null) _viewModel.PropertyChanged -= ViewModel_OnPropertyChanged;
+            _viewModel = viewModel;
+            if (viewModel is not null) viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
+        }
+        UpdateCheckSources();
+    }
+
+    // Loading the learning settings replaces the advanced options and then raises LearningModels; every other change of
+    // the advanced options raises HasChangedAdvancedOptions.
+    private void ViewModel_OnPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (!ReferenceEquals(sender, _viewModel) || args.PropertyName is not (nameof(MainWindowViewModel.LearningModels) or
+                nameof(MainWindowViewModel.HasChangedAdvancedOptions))) return;
+        if (Dispatcher.CheckAccess()) UpdateCheckSources();
+        else Dispatcher.BeginInvoke(new Action(UpdateCheckSources));
+    }
+
+    // Drafts with unsaved changes keep the rows they were built with; the drafts made when they are saved or discarded
+    // read the new models and account-wide checks.
+    private void UpdateCheckSources()
+    {
+        _checkModels = _viewModel?.LearningModels.Select(model => model.Id).ToArray() ?? [];
+        _checkFallback = AcademicRuleChecks.From(_viewModel?.CurrentAdvancedOptions ?? AcademicAdvancedOptions.Default);
+        if (_saving || HasUnsavedChanges) return;
+        foreach (var draft in _drafts) draft.RefreshChecks(_checkModels, _checkFallback);
+        _exclusions?.RefreshChecks(_checkModels, _checkFallback);
     }
 
     // Lookups never reach before the authorized reading start (7 days before reading was first enabled).
@@ -175,7 +214,8 @@ public partial class AcademicReadingRulesView : UserControl
     // One slot of the rule limit is kept for 不再总结, so a chat can always be dragged to the trash.
     private bool CanAddRule => _drafts.Count < RuleLimit - 1;
 
-    private RuleDraft NewDraft(AcademicReadingRule rule) => new(rule, _sources, DraftsChanged, () => EditingModeChanged?.Invoke());
+    private RuleDraft NewDraft(AcademicReadingRule rule) =>
+        new(rule, _sources, _checkModels, _checkFallback, DraftsChanged, () => EditingModeChanged?.Invoke());
 
     // The cards compare in order. 不再总结 compares wherever it was stored, and an empty one is the same as none.
     private static bool SameRules(IReadOnlyList<AcademicReadingRule> first, IReadOnlyList<AcademicReadingRule> second)
@@ -731,7 +771,8 @@ public partial class AcademicReadingRulesView : UserControl
         private ReadingEntry[] _entries = [];
         private ReadingEntry? _selectedEntry;
 
-        internal RuleDraft(AcademicReadingRule rule, ReadingSource[] sources, Action changed, Action modeChanged)
+        internal RuleDraft(AcademicReadingRule rule, ReadingSource[] sources, IReadOnlyList<string> checkModels,
+            AcademicRuleChecks checkFallback, Action changed, Action modeChanged)
         {
             _rule = rule;
             _changed = changed;
@@ -743,6 +784,10 @@ public partial class AcademicReadingRulesView : UserControl
             // Unset options follow the mode until one is edited here.
             _customReading = rule.Reading is not null;
             _reading = rule.Options;
+            _savedChecks = _reading.Checks;
+            _checkModels = checkModels;
+            _checkFallback = checkFallback;
+            _checks = _savedChecks ?? checkFallback;
             WindowChoices = OptionChoice.With(WindowPresets, _reading.MinutesBefore, _reading.MinutesAfter, OptionChoice.Duration);
             MessageChoices = OptionChoice.With(MessagePresets, _reading.MaxMessages, null, OptionChoice.Count);
             LookupBeforeChoices = OptionChoice.With(LookupBeforePresets, _reading.MaxMinutesBefore, null, OptionChoice.Duration);
@@ -763,6 +808,13 @@ public partial class AcademicReadingRulesView : UserControl
         private static readonly int[] CommunityOverlapPresets = [0, 10, 20, 30, 50, 100, AcademicReadingOptions.Unlimited];
         private AcademicReadingOptions _reading;
         private bool _customReading;
+        // The checks as saved (null: the group follows the account-wide checks), the account-wide checks, and the
+        // checks in effect for this draft. _reading.Checks holds what saving writes.
+        private readonly AcademicRuleChecks? _savedChecks;
+        private IReadOnlyList<string> _checkModels;
+        private AcademicRuleChecks _checkFallback;
+        private AcademicRuleChecks _checks;
+        private IReadOnlyList<AdvancedOptionSection>? _checkSections;
 
         public IReadOnlyList<OptionChoice> WindowChoices { get; }
         public IReadOnlyList<OptionChoice> MessageChoices { get; }
@@ -876,6 +928,48 @@ public partial class AcademicReadingRulesView : UserControl
                          nameof(MinutesAfter), nameof(MaxMessages), nameof(MaxMinutesBefore), nameof(MaxMinutesAfter),
                          nameof(MaxTotalMessages), nameof(LookupRounds), nameof(CommunityOverlapMessages) })
                 OnPropertyChanged(name);
+            UpdateCheckSwitches();
+        }
+
+        /// <summary>The 核对细节 rows with this draft's checks selected; built when the editor first shows them.</summary>
+        public IReadOnlyList<AdvancedOptionSection> CheckSections => _checkSections ??= BuildCheckSections();
+
+        private IReadOnlyList<AdvancedOptionSection> BuildCheckSections()
+        {
+            var sections = AdvancedOptionRows.RuleChecks(_checkModels, _checks);
+            foreach (var row in sections.SelectMany(section => section.Rows))
+            {
+                row.SetSwitches(VerifyWithProgram, VerifyWithAi);
+                row.OnPicked(CheckPicked);
+            }
+            return sections;
+        }
+
+        // A pick is a reading option like the others: the rule becomes custom and the change is unsaved. Picking the saved
+        // checks again restores their saved form, so a group that followed the account-wide checks keeps none of its own.
+        private void CheckPicked(AdvancedOptionRow row)
+        {
+            var picked = AcademicRuleChecks.From(row.Apply(AcademicAdvancedOptions.Default.WithChecks(_checks)));
+            _checks = picked;
+            SetReading(_reading with { Checks = picked == (_savedChecks ?? _checkFallback) ? _savedChecks : picked });
+        }
+
+        private void UpdateCheckSwitches()
+        {
+            if (_checkSections is null) return;
+            foreach (var row in _checkSections.SelectMany(section => section.Rows)) row.SetSwitches(VerifyWithProgram, VerifyWithAi);
+        }
+
+        /// <summary>Rebuilds the 核对细节 rows from new models and account-wide checks; only for a draft without unsaved changes.</summary>
+        internal void RefreshChecks(IReadOnlyList<string> models, AcademicRuleChecks fallback)
+        {
+            if (fallback == _checkFallback && models.SequenceEqual(_checkModels, StringComparer.Ordinal)) return;
+            _checkModels = models;
+            _checkFallback = fallback;
+            _checks = _reading.Checks ?? fallback;
+            if (_checkSections is null) return;
+            _checkSections = null;
+            OnPropertyChanged(nameof(CheckSections));
         }
 
         public string Id => _rule.Id;
@@ -902,6 +996,8 @@ public partial class AcademicReadingRulesView : UserControl
                 OnPropertyChanged(nameof(UsesCommunityOverlapWindow));
                 if (!_customReading)
                 {
+                    // An uncustomized draft has no checks of its own (a pick makes it custom), so the mode defaults
+                    // carry none and _checks stays the account-wide checks.
                     _reading = AcademicReadingOptions.For(value);
                     RaiseReadingChanged();
                 }
@@ -909,6 +1005,7 @@ public partial class AcademicReadingRulesView : UserControl
                 {
                     OnPropertyChanged(nameof(VerifyWithProgram));
                     OnPropertyChanged(nameof(VerifyWithAi));
+                    UpdateCheckSwitches();
                 }
                 _changed();
                 _modeChanged();

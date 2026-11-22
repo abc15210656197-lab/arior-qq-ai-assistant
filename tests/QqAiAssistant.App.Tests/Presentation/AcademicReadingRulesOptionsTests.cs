@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -147,7 +148,190 @@ internal static class AcademicReadingRulesOptionsTests
         Layout(view);
         Assert.Equal(Visibility.Collapsed, options.Visibility);
         Assert.Null(view.DraftRules[^1].Reading);
+
+        AssertCheckDetailsArePerRuleGroupDrafts();
     }
+
+    private const string TentativeRow = "复核规则：“暂定”算不一致";
+    private const string VerifiedDateRow = "程序已核实的日期，要不要再复核";
+    private const string EveningRow = "“晚7点”这类写法";
+    private const string NoonRow = "只写了“中午前”这类说法、没有具体时刻时";
+    private const string QuoteRow = "模型引用的原文对不上时";
+    private const string ReviewModelRow = "AI 复核用哪个模型";
+
+    // 核对细节: a rule group without checks of its own shows the account-wide ones; a pick is an unsaved reading option;
+    // the rows fade with the group's switches; saved checks come back with the snapshot.
+    private static void AssertCheckDetailsArePerRuleGroupDrafts()
+    {
+        var now = DateTimeOffset.UtcNow;
+        using var viewModel = new MainWindowViewModel(new LocalMessageQueryService(new InMemoryMessageCatalog()),
+            [new("synthetic-checks-group", "合成课程群")],
+            new(now.AddDays(-2), now, now.AddDays(-1), now, TimeZoneInfo.Utc, allowSampleFallback: false));
+        var ownChecks = AcademicRuleChecks.Default with { NoonWording = AcademicNoonWording.Noon };
+        AcademicReadingRule[] rules =
+        [
+            new("official", "官方通知", AcademicReadingMode.Official, "", ["academic"], []),
+            new("other", "其他群聊", AcademicReadingMode.Community, "", [], [], IsFallback: true,
+                Reading: AcademicReadingOptions.CommunityDefaults with { Checks = ownChecks })
+        ];
+        var snapshot = new AcademicDrawerSnapshot(null, [], string.Empty, true)
+        {
+            ReadingRules = rules, ReadingRulesContext = "synthetic-checks",
+            ReadingScopesByRule = new Dictionary<string, AcademicReadingRuleScope>()
+        };
+        IReadOnlyList<AcademicReadingRule>? saved = null;
+        var view = new AcademicReadingRulesView { Background = Brushes.White, Foreground = Brushes.Black };
+        view.SaveRequested = (next, _) =>
+        {
+            saved = next;
+            return Task.CompletedTask;
+        };
+        view.ApplySnapshot(snapshot, viewModel);
+        Layout(view);
+        OpenEditor(view, 0);
+        var details = Assert.IsType<Expander>(view.FindName("RuleCheckDetails"));
+        Assert.Equal("核对细节", details.Header);
+        Assert.False(details.IsExpanded);
+        details.IsExpanded = true;
+        Layout(view);
+        Assert.Equal("开启（默认）", Selected(view, TentativeRow));
+
+        // (a) Account-wide checks loaded after the view was filled reach the rows of a group without checks of its own.
+        var accountWide = AcademicAdvancedOptions.Default with
+        {
+            ReviewTentativeDates = false, EveningClock = AcademicEveningClock.ReadLocally
+        };
+        viewModel.ApplyLearningSnapshot(Learning(accountWide));
+        Layout(view);
+        Assert.Equal("关闭", Selected(view, TentativeRow));
+        Assert.Equal("程序直接读成 19:00", Selected(view, EveningRow));
+        Assert.Equal("显示模型的引用（默认）", Selected(view, QuoteRow));
+        Assert.True(Row(view, TentativeRow).IsChanged);
+        Assert.Contains(Check(view, ReviewModelRow).Items.Cast<AdvancedOptionChoice>(),
+            choice => choice.Label == "改用 gpt-6-astra");
+        Assert.Contains(TextBlocks(view), text => text.Text == "开着“AI 复核”时才起作用");
+        Assert.False(view.HasUnsavedChanges);
+        Assert.Null(view.DraftRules[0].Reading);
+
+        // (c) The rows follow 程序复核 and AI 复核: a check without effect fades and stays enabled.
+        var verifyProgram = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithProgram"));
+        var verifyAi = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithAi"));
+        AssertApplicable(view, TentativeRow, true);
+        AssertApplicable(view, VerifiedDateRow, true);
+        AssertApplicable(view, QuoteRow, false);
+        Assert.True(Check(view, QuoteRow).IsEnabled);
+        verifyAi.IsChecked = false;
+        Layout(view);
+        AssertApplicable(view, TentativeRow, false);
+        AssertApplicable(view, VerifiedDateRow, false);
+        AssertApplicable(view, EveningRow, true);
+        verifyProgram.IsChecked = false;
+        Layout(view);
+        AssertApplicable(view, EveningRow, false);
+        AssertApplicable(view, QuoteRow, true);
+        verifyProgram.IsChecked = true;
+        verifyAi.IsChecked = true;
+        Layout(view);
+        AssertApplicable(view, TentativeRow, true);
+        AssertApplicable(view, QuoteRow, false);
+        Assert.False(view.HasUnsavedChanges);
+
+        // (b) A pick is an unsaved change of this group only; the other reading options stay as they were.
+        Pick(view, QuoteRow, "显示整条原消息");
+        Layout(view);
+        Assert.True(view.HasUnsavedChanges);
+        Assert.True(Assert.IsType<Button>(view.FindName("SaveRulesButton")).IsEnabled);
+        Assert.True(Row(view, QuoteRow).IsChanged);
+        var picked = AcademicRuleChecks.From(accountWide) with { UnverifiedQuoteDisplay = AcademicUnverifiedQuoteDisplay.WholeMessage };
+        var reading = Assert.IsType<AcademicReadingOptions>(view.DraftRules[0].Reading);
+        Assert.Equal(picked, reading.Checks);
+        Assert.Equal(AcademicReadingOptions.OfficialDefaults, reading with { Checks = null });
+        Assert.Equal(ownChecks, view.DraftRules[1].Options.Checks);
+        // Picking the account-wide value again leaves the group without checks of its own: nothing to save.
+        Pick(view, QuoteRow, "显示模型的引用（默认）");
+        Layout(view);
+        Assert.False(view.HasUnsavedChanges);
+        Assert.Null(view.DraftRules[0].Options.Checks);
+        Pick(view, QuoteRow, "显示整条原消息");
+        Layout(view);
+        Assert.Equal(picked, view.DraftRules[0].Options.Checks);
+
+        // A group with checks of its own shows them, not the account-wide ones; its mode moves the switches and the fading.
+        OpenEditor(view, 1);
+        Assert.Equal("记成 12:00", Selected(view, NoonRow));
+        Assert.Equal("开启（默认）", Selected(view, TentativeRow));
+        Assert.Equal("交给 AI 复核（默认）", Selected(view, EveningRow));
+        AssertApplicable(view, TentativeRow, false);
+        AssertApplicable(view, QuoteRow, true);
+        var mode = Assert.IsType<ComboBox>(view.FindName("RuleMode"));
+        mode.SelectedValue = AcademicReadingMode.Official;
+        Layout(view);
+        AssertApplicable(view, TentativeRow, true);
+        AssertApplicable(view, QuoteRow, false);
+        mode.SelectedValue = AcademicReadingMode.Community;
+        Layout(view);
+        AssertApplicable(view, TentativeRow, false);
+
+        var save = Assert.IsType<Button>(view.FindName("SaveRulesButton"));
+        save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, save));
+        Assert.NotNull(saved);
+        var stored = AcademicWorkflowStore.NormalizeReadingRules(saved!);
+        Assert.Equal(picked, stored[0].Reading?.Checks);
+        Assert.Equal(ownChecks, stored[^1].Reading?.Checks);
+        Assert.False(view.HasUnsavedChanges);
+
+        // Discarding a pick rebuilds the rows from the saved rule.
+        OpenEditor(view, 0);
+        Pick(view, QuoteRow, "显示引用并标“未核对”");
+        Layout(view);
+        Assert.True(view.HasUnsavedChanges);
+        var reset = Assert.IsType<Button>(view.FindName("ResetRulesButton"));
+        reset.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, reset));
+        Layout(view);
+        Assert.False(view.HasUnsavedChanges);
+        Assert.Equal("显示整条原消息", Selected(view, QuoteRow));
+
+        // (d) Saved checks come back with the snapshot and no longer follow the account-wide checks.
+        viewModel.ApplyLearningSnapshot(Learning(AcademicAdvancedOptions.Default));
+        view.ApplySnapshot(snapshot with { ReadingRules = stored, ReadingRulesContext = "synthetic-checks-saved" }, viewModel);
+        Layout(view);
+        OpenEditor(view, 0);
+        Assert.Equal("显示整条原消息", Selected(view, QuoteRow));
+        Assert.Equal("关闭", Selected(view, TentativeRow));
+        Assert.Equal("程序直接读成 19:00", Selected(view, EveningRow));
+        OpenEditor(view, 1);
+        Assert.Equal("记成 12:00", Selected(view, NoonRow));
+        Assert.False(view.HasUnsavedChanges);
+    }
+
+    private static AcademicLearningSnapshot Learning(AcademicAdvancedOptions advanced) =>
+        new(new AcademicLearningSettings { Advanced = advanced }, [], [], 0, null, null) { AccountKey = "synthetic-checks" };
+
+    private static ComboBox Check(AcademicReadingRulesView view, string title) =>
+        Descendants(Assert.IsType<ItemsControl>(view.FindName("RuleCheckSections"))).OfType<ComboBox>()
+            .Single(box => AutomationProperties.GetName(box) == title);
+
+    private static AdvancedOptionRow Row(AcademicReadingRulesView view, string title) =>
+        Assert.IsType<AdvancedOptionRow>(Check(view, title).DataContext);
+
+    private static string Selected(AcademicReadingRulesView view, string title) =>
+        Assert.IsType<AdvancedOptionChoice>(Check(view, title).SelectedItem).Label;
+
+    private static void Pick(AcademicReadingRulesView view, string title, string label)
+    {
+        var box = Check(view, title);
+        box.SelectedItem = box.Items.Cast<AdvancedOptionChoice>().Single(choice => choice.Label == label);
+    }
+
+    private static void AssertApplicable(AcademicReadingRulesView view, string title, bool applicable)
+    {
+        var box = Check(view, title);
+        Assert.Equal(applicable, Row(view, title).IsApplicable);
+        Assert.Equal(applicable ? 1 : 0.55, Assert.IsAssignableFrom<FrameworkElement>(VisualTreeHelper.GetParent(box)).Opacity, 3);
+    }
+
+    private static IEnumerable<TextBlock> TextBlocks(AcademicReadingRulesView view) =>
+        Descendants(Assert.IsType<ItemsControl>(view.FindName("RuleCheckSections"))).OfType<TextBlock>();
 
     private static void OpenEditor(AcademicReadingRulesView view, int index)
     {
