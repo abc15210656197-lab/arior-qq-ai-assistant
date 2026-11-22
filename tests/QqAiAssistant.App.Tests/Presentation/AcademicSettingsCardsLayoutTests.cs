@@ -9,8 +9,13 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Xml.Linq;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.ViewModels;
+using QqAiAssistant.Search.Catalog;
+using QqAiAssistant.Search.Query;
 
 namespace QqAiAssistant.App.Tests.Presentation;
 
@@ -23,27 +28,27 @@ public sealed class AcademicSettingsCardsLayoutTests
 
     private static readonly (string Name, string Tag, string AutomationId, string? Row, string? Column)[] Cards =
     [
-        ("AcademicFeedbackCard", "AcademicFeedbackSection", "AcademicSettingsCard.Feedback", null, null),
-        ("AcademicLearnedRulesCard", "AcademicLearnedRulesSection", "AcademicSettingsCard.LearnedRules", null, "2"),
+        ("AcademicEngineCard", "AcademicEngineSection", "AcademicSettingsCard.Engine", null, null),
+        ("AcademicFilteringCard", "AcademicFilteringSection", "AcademicSettingsCard.Filtering", null, "2"),
         ("AcademicMaintenanceCard", "AcademicMaintenanceSection", "AcademicSettingsCard.Maintenance", "2", null),
         ("AcademicAdvancedOptionsCard", "AcademicAdvancedOptionsSection", "AcademicSettingsCard.AdvancedOptions", "2", "2")
     ];
 
     [Fact]
-    public void The_cards_follow_the_learning_section_and_their_sections_live_in_one_window_level_page()
+    public void The_cards_follow_the_group_rules_panel_and_their_sections_live_in_one_window_level_page()
     {
         var layout = ReadLayout();
         var tab = layout.Descendants(Ui + "TabItem").Single(element => (string?)element.Attribute("Header") == "群组规则");
         var scroll = Assert.Single(tab.Descendants(Ui + "ScrollViewer"), element => Named(element, "AcademicSettingsScroll"));
         var order = scroll.Elements(Ui + "StackPanel").Single().Elements().Select(element => (string?)element.Attribute(Xaml + "Name")).ToList();
         var cardsIndex = order.IndexOf("AcademicSettingsCards");
-        Assert.Equal(order.IndexOf("AcademicLearningReview") + 1, cardsIndex);
+        Assert.True(cardsIndex > order.IndexOf("AcademicSettingsPanel"));
         Assert.Equal(cardsIndex + 1, order.IndexOf("AcademicSettingsError"));
 
-        // 新规则生效方式 and its save status stay in the learning section.
-        var review = Assert.Single(tab.Descendants(Ui + "Border"), element => Named(element, "AcademicLearningReview"));
-        Assert.Single(review.Descendants(Ui + "ComboBox"), element => Named(element, "LearningApplicationPicker"));
-        Assert.Single(review.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding LearningApplicationSaveStatus}");
+        // Global model/cadence and filtering/learning sections no longer bloat the main 群组规则 scroll page.
+        Assert.DoesNotContain(tab.Descendants(), element => Named(element, "AcademicRuleAutomationStaging"));
+        Assert.DoesNotContain(tab.Descendants(), element => Named(element, "AcademicManualRejectRules"));
+        Assert.DoesNotContain(tab.Descendants(), element => Named(element, "AcademicLearningReview"));
 
         var cards = Assert.Single(tab.Descendants(Ui + "Grid"), element => Named(element, "AcademicSettingsCards"));
         Assert.Equal(["*", "10", "*"], cards.Element(Ui + "Grid.ColumnDefinitions")!.Elements().Select(column => (string?)column.Attribute("Width")));
@@ -80,8 +85,32 @@ public sealed class AcademicSettingsCardsLayoutTests
         var sections = Assert.Single(page.Descendants(Ui + "Grid"), element => Named(element, "AcademicSettingsSections"));
         Assert.Equal("880", (string?)sections.Attribute("MaxWidth"));
         Assert.Equal(Cards.Select(card => card.Tag), sections.Elements().Select(element => (string?)element.Attribute(Xaml + "Name")));
-        Assert.Equal(["最近反馈", "{Binding LearnedMemoryCount}", "手动补查与课表导入", "高级选项"],
+        Assert.Equal(["整理引擎与节奏", "屏蔽与学习规则", "手动补查与课表导入", "高级策略"],
             sections.Elements().Select(element => (string?)element.Attribute("Tag")));
+
+        // Engine section holds both official and community cadence plus the collapsed cadence advanced option.
+        var engine = Assert.Single(sections.Elements(), element => Named(element, "AcademicEngineSection"));
+        Assert.Single(engine.Descendants(), element => Named(element, "AcademicOfficialCadence"));
+        Assert.Single(engine.Descendants(), element => Named(element, "AcademicCommunityCadence"));
+        var cadenceAdvanced = Assert.Single(engine.Descendants(Ui + "Expander"), element => Named(element, "AcademicCadenceAdvancedExpander"));
+        Assert.Equal("False", (string?)cadenceAdvanced.Attribute("IsExpanded"));
+
+        // Filtering section unifies manual reject rules, learning review (including 新规则生效方式), learned rules, and collapsed feedback diagnostics.
+        var filtering = Assert.Single(sections.Elements(), element => Named(element, "AcademicFilteringSection"));
+        Assert.Single(filtering.Descendants(), element => Named(element, "AcademicManualRejectRules"));
+        var review = Assert.Single(filtering.Descendants(Ui + "Border"), element => Named(element, "AcademicLearningReview"));
+        Assert.Single(review.Descendants(Ui + "ComboBox"), element => Named(element, "LearningApplicationPicker"));
+        Assert.Single(review.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding LearningApplicationSaveStatus}");
+        var learningEngineExpander = Assert.Single(review.Descendants(Ui + "Expander"), element => Named(element, "AcademicLearningEngineExpander"));
+        Assert.Equal("False", (string?)learningEngineExpander.Attribute("IsExpanded"));
+        var feedbackExpander = Assert.Single(filtering.Descendants(Ui + "Expander"), element => Named(element, "AcademicFeedbackExpander"));
+        Assert.Equal("False", (string?)feedbackExpander.Attribute("IsExpanded"));
+
+        // Non-group-rule options are relocated to their natural tabs: chat import under 模型与授权, week pictures under 个性化.
+        var modelTab = layout.Descendants(Ui + "TabItem").Single(element => (string?)element.Attribute("Header") == "模型与授权");
+        Assert.Single(modelTab.Descendants(), element => Named(element, "ChatAdvancedOptionsPanel"));
+        var personalizationTab = layout.Descendants(Ui + "TabItem").Single(element => (string?)element.Attribute("Header") == "个性化");
+        Assert.Single(personalizationTab.Descendants(), element => Named(element, "DisplayAdvancedOptionsPanel"));
 
         // Code-behind still finds the moved controls by name: they are in the window's own namescope.
         foreach (var name in new[] { "AcademicRefreshButton", "AcademicRetryButton", "AcademicSettingsImportTimetableButton", "AcademicCommunitySettingsStatus" })
@@ -125,27 +154,32 @@ public sealed class AcademicSettingsCardsLayoutTests
             Assert.Contains(Descendants(card).OfType<TextBlock>(), text => text.Text == "›");
             Assert.True(card.Focusable);
         }
-        Assert.Equal("已学规则 · 2 条", AutomationProperties.GetName(cards[1]));
-        Assert.Contains(Descendants(cards[1]).OfType<TextBlock>(), text => text.Text == "已学规则 · 2 条");
+        Assert.Contains(Descendants(cards[0]).OfType<TextBlock>(), text => text.Text == state.EngineCardSummary);
+        Assert.Contains(Descendants(cards[1]).OfType<TextBlock>(), text => text.Text == state.FilteringCardSummary);
         var summary = (TextBlock)frame.FindName("AcademicAdvancedOptionsCardSummary");
-        Assert.Equal("对齐核对时的各项选择，默认就是你的选择", summary.Text);
+        var changedBadge = (Border)frame.FindName("AcademicAdvancedOptionsChangedBadge");
+        Assert.Equal("改期与取消、流水重新整理策略", summary.Text);
+        Assert.Equal(Visibility.Collapsed, changedBadge.Visibility);
         state.HasChangedAdvancedOptions = true;
-        Assert.Equal("对齐核对时的各项选择，默认就是你的选择 · 有改动", summary.Text);
+        Layout(frame);
+        Assert.Equal(Visibility.Visible, changedBadge.Visibility);
         Assert.Equal(summary.Text, AutomationProperties.GetHelpText(cards[3]));
 
         var focused = new List<IInputElement>();
         var pages = new AcademicSettingsSectionPages(cardsGrid, page, sections, title,
             (ScrollViewer)frame.FindName("AcademicSettingsSectionScroll"), back, focused.Add);
         Assert.Equal(Visibility.Collapsed, page.Visibility);
+        CaptureWhenRequested(frame, "academic-settings-cards-2x2.png");
 
         cards[0].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cards[0]));
-        Pump();
+        Layout(frame);
         Assert.True(pages.IsOpen);
         Assert.Equal(Visibility.Visible, page.Visibility);
-        Assert.Equal("AcademicFeedbackSection", pages.Section?.Name);
+        Assert.Equal("AcademicEngineSection", pages.Section?.Name);
         Assert.Single(sections.Children.Cast<UIElement>(), child => child.Visibility == Visibility.Visible);
-        Assert.Equal("最近反馈", title.Text);
+        Assert.Equal("整理引擎与节奏", title.Text);
         Assert.Same(back, focused[^1]);
+        CaptureWhenRequested(sections, "academic-section-engine.png");
 
         var escape = KeyArgs(Key.Escape);
         back.RaiseEvent(escape);
@@ -158,26 +192,30 @@ public sealed class AcademicSettingsCardsLayoutTests
         pages.HandleKeyDown(ignored);
         Assert.False(ignored.Handled);
 
-        // The 已学规则 title follows the count; only one section is shown at a time.
+        // Filtering section opens with only itself visible and closes back to its opener card.
         cards[1].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cards[1]));
-        Assert.Equal("已学规则 · 2 条", title.Text);
-        state.LearnedMemoryCount = "尚无已学规则";
-        Assert.Equal("尚无已学规则", title.Text);
-        Assert.Equal("尚无已学规则", AutomationProperties.GetName(page));
-        Assert.Equal(Visibility.Visible, ((FrameworkElement)frame.FindName("AcademicLearnedRulesSection")).Visibility);
-        Assert.Equal(Visibility.Collapsed, ((FrameworkElement)frame.FindName("AcademicFeedbackSection")).Visibility);
+        Layout(frame);
+        Assert.Equal("屏蔽与学习规则", title.Text);
+        Assert.Equal("屏蔽与学习规则", AutomationProperties.GetName(page));
+        Assert.Equal(Visibility.Visible, ((FrameworkElement)frame.FindName("AcademicFilteringSection")).Visibility);
+        Assert.Equal(Visibility.Collapsed, ((FrameworkElement)frame.FindName("AcademicEngineSection")).Visibility);
+        CaptureWhenRequested(sections, "academic-section-filtering.png");
         back.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, back));
         Assert.False(pages.IsOpen);
         Assert.Same(cards[1], focused[^1]);
 
-        // 高级选项 no longer sits in an Expander; its choices still follow CanEditLearning.
+        // 高级策略 choices follow CanEditLearning.
         cards[3].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cards[3]));
         Layout(frame);
-        Assert.Equal("高级选项", title.Text);
-        var choice = Assert.Single(Descendants(page).OfType<ComboBox>());
+        Assert.Equal("高级策略", title.Text);
+        var advancedSection = (FrameworkElement)frame.FindName("AcademicAdvancedOptionsSection");
+        var choice = Assert.Single(Descendants(advancedSection).OfType<ComboBox>());
         Assert.False(choice.IsEnabled);
         state.CanEditLearning = true;
+        Layout(frame);
         Assert.True(choice.IsEnabled);
+        CaptureWhenRequested(sections, "academic-section-advanced.png");
+
         cards[2].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, cards[2]));
         Assert.Equal("手动补查与课表导入", title.Text);
         Assert.Equal("AcademicMaintenanceSection", pages.Section?.Name);
@@ -189,6 +227,58 @@ public sealed class AcademicSettingsCardsLayoutTests
         Assert.False(pages.IsOpen);
         Assert.Equal(requests, focused.Count);
     });
+
+    [Fact]
+    public void Advanced_options_partition_cleanly_by_surface_and_card_summaries_reflect_live_state()
+    {
+        var now = DateTimeOffset.UtcNow;
+        using var vm = new MainWindowViewModel(new LocalMessageQueryService(new InMemoryMessageCatalog()),
+            [new("synthetic-group", "合成课程群")],
+            new(now.AddDays(-2), now, now.AddDays(-1), now, TimeZoneInfo.Utc, allowSampleFallback: false));
+
+        // 高级策略 keeps only 改期与取消 and 流水重新整理 (no empty migration notice, no chat/display/cadence rows).
+        Assert.Equal(["改期与取消", "流水重新整理"], vm.AdvancedOptionSections.Select(section => section.Title));
+        Assert.Equal(5, vm.AdvancedOptionSections.Sum(section => section.Rows.Count));
+        Assert.Contains("静默窗口", vm.CadenceAdvancedOptionRow.Title, StringComparison.Ordinal);
+        Assert.Equal(3, vm.ChatAdvancedOptionRows.Count);
+        Assert.Single(vm.DisplayAdvancedOptionRows);
+
+        // Relocated chat/display/cadence edits do not flag 高级策略 as modified.
+        Assert.False(vm.HasChangedAdvancedOptions);
+        var weekPictures = Assert.Single(vm.DisplayAdvancedOptionRows);
+        weekPictures.Selected = weekPictures.Choices.Single(choice => choice.Label == "关闭");
+        Assert.False(vm.CurrentAdvancedOptions.WeekDetailPictures);
+        Assert.False(vm.HasChangedAdvancedOptions);
+
+        var chatDetect = vm.ChatAdvancedOptionRows[0];
+        chatDetect.Selected = chatDetect.Choices.Single(choice => choice.Label == "关闭");
+        Assert.Equal(AcademicChatImportDetection.Off, vm.CurrentAdvancedOptions.ChatImportDetection);
+        Assert.False(vm.HasChangedAdvancedOptions);
+
+        // Editing a strategy row flags 高级策略 as modified.
+        var batchRerun = vm.AdvancedOptionSections[1].Rows[0];
+        batchRerun.Selected = batchRerun.Choices.Single(choice => choice.Label == "只新增");
+        Assert.True(vm.HasChangedAdvancedOptions);
+        Assert.Equal(AcademicBatchRerun.AddOnly, vm.CurrentAdvancedOptions.BatchRerun);
+
+        // Live card summaries reflect settings and counts.
+        vm.ApplyLearningSnapshot(new AcademicLearningSnapshot(
+            new AcademicLearningSettings
+            {
+                SummaryModelId = "gpt-6.1-terra",
+                OfficialGroupQuietWindowMinutes = 3,
+                CommunitySummaryIntervalMinutes = 180
+            },
+            [new AcademicLearnedMemory("m1", "水群广告", "过滤广告", "relevance_rule", [], [], now)],
+            [], 0, null, null)
+        {
+            AccountKey = "synthetic-account",
+            ManualRejectRules = [new AcademicManualRejectRule("r1", "拼多多砍一刀", now)]
+        });
+        Assert.Equal("GPT-6.1 Terra · 官方静默 3 分钟 · 其他群每 3 小时", vm.EngineCardSummary);
+        Assert.Equal("手动拒收 1 条 · 已学规则 1 条", vm.FilteringCardSummary);
+        Assert.False(vm.HasNoLearnedMemories);
+    }
 
     private static Border CreateFrame()
     {
@@ -224,6 +314,29 @@ public sealed class AcademicSettingsCardsLayoutTests
     }
 
     private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+
+    private static void CaptureWhenRequested(FrameworkElement frame, string name)
+    {
+        if (Environment.GetEnvironmentVariable("QQAI_LAYOUT_CAPTURE_DIR") is not { Length: > 0 } folder) return;
+        if (!Path.GetFullPath(folder).StartsWith(@"D:\QQ-AI-Assistant\Temp\", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Synthetic capture must stay in the managed temporary directory.");
+        Directory.CreateDirectory(folder);
+        var width = Math.Max(1, (int)Math.Ceiling(frame.ActualWidth));
+        var height = Math.Max(1, (int)Math.Ceiling(frame.ActualHeight));
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, width, height));
+            dc.DrawRectangle(new VisualBrush(frame) { Stretch = Stretch.None }, null, new Rect(0, 0, width, height));
+        }
+        var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output = new FileStream(Path.Combine(folder, name), FileMode.Create, FileAccess.Write);
+        encoder.Save(output);
+        Assert.True(output.Length > 1000);
+    }
 
     private static KeyEventArgs KeyArgs(Key key) =>
         new(Keyboard.PrimaryDevice, new SyntheticPresentationSource(), 0, key) { RoutedEvent = Keyboard.KeyDownEvent };
@@ -277,13 +390,25 @@ public sealed class AcademicSettingsCardsLayoutTests
         private bool _canEditLearning;
 
         public string LearnedMemoryCount { get => _learnedMemoryCount; set => Set(ref _learnedMemoryCount, value); }
+        public string EngineCardSummary => "GPT-6.1 Terra · 官方静默 3 分钟 · 其他群每 3 小时";
+        public string FilteringCardSummary => "手动拒收 1 条 · 已学规则 2 条";
+        public bool HasPendingLearningProposals => false;
+        public string PendingLearningProposalCountLabel => "0 条规则待确认";
+        public bool HasNoLearnedMemories => true;
+        public bool HasManualRejectRules => false;
         public bool HasChangedAdvancedOptions { get => _hasChangedAdvancedOptions; set => Set(ref _hasChangedAdvancedOptions, value); }
         public bool CanEditLearning { get => _canEditLearning; set => Set(ref _canEditLearning, value); }
+        public bool IsGlobalCodexProvider => true;
+        public bool IsGlobalQwenProvider => false;
+        public bool IsOfficialQuietWindowEnabled => true;
         public string AcademicFeedbackText => "合成反馈记录";
         public IReadOnlyList<object> LearnedMemories { get; } = [];
+        public IReadOnlyList<object> ManualRejectRules { get; } = [];
+        public Row CadenceAdvancedOptionRow { get; } =
+            new("开启静默窗口时，“整理间隔”是否同时生效", "合成节奏说明", [new Choice("只按静默窗口（默认）", "合成")]);
         public IReadOnlyList<OptionSection> AdvancedOptionSections { get; } =
         [
-            new("核对与复核", "合成说明", [new Row("合成选项", "合成说明", [new Choice("甲（默认）", "合成甲"), new Choice("乙", "合成乙")])])
+            new("改期与取消", "合成说明", [new Row("合成选项", "合成说明", [new Choice("甲（默认）", "合成甲"), new Choice("乙", "合成乙")])])
         ];
 
         public event PropertyChangedEventHandler? PropertyChanged;

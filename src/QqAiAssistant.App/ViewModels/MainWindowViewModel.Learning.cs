@@ -64,6 +64,30 @@ public sealed partial class MainWindowViewModel
     public ObservableCollection<PendingLearningProposalRow> PendingLearningProposals { get; } = [];
     public ObservableCollection<ManualRejectRuleRow> ManualRejectRules { get; } = [];
     public bool HasManualRejectRules => ManualRejectRules.Count > 0;
+    public bool HasNoLearnedMemories => LearnedMemories.Count == 0;
+    public string EngineCardSummary
+    {
+        get
+        {
+            var model = IsGlobalQwenProvider ? GlobalQwenBackgroundModelLabel : ModelOption(_summaryModelId).Label;
+            var official = _officialGroupQuietWindowMinutes > 0
+                ? $"官方静默 {FormatCompactMinutes(_officialGroupQuietWindowMinutes)}"
+                : _officialSummaryDelayMinutes == 0
+                    ? "官方立即整理"
+                    : $"官方间隔 {FormatCompactMinutes(_officialSummaryDelayMinutes)}";
+            var community = _communitySummaryIntervalMinutes == 1440
+                ? "其他群每天"
+                : $"其他群每 {FormatCompactMinutes(_communitySummaryIntervalMinutes)}";
+            return $"{model} · {official} · {community}";
+        }
+    }
+    public string FilteringCardSummary => $"手动拒收 {ManualRejectRules.Count:N0} 条 · 已学规则 {LearnedMemories.Count:N0} 条";
+    private static string FormatCompactMinutes(int minutes) => minutes switch
+    {
+        _ when minutes >= 1440 && minutes % 1440 == 0 => $"{minutes / 1440} 天",
+        _ when minutes >= 60 && minutes % 60 == 0 => $"{minutes / 60} 小时",
+        _ => $"{minutes} 分钟"
+    };
     public string NewManualRejectRuleText
     {
         get => _newManualRejectRuleText;
@@ -183,6 +207,7 @@ public sealed partial class MainWindowViewModel
                 _summaryReasoning = options.FirstOrDefault(option => option.Value == "medium")?.Value ?? options[0].Value;
             OnPropertyChanged(nameof(SummaryReasoningOptions));
             OnPropertyChanged(nameof(SummaryReasoning));
+            OnPropertyChanged(nameof(EngineCardSummary));
             LearningSettingEdited();
         }
     }
@@ -198,8 +223,12 @@ public sealed partial class MainWindowViewModel
     public int OfficialSummaryDelayMinutes
     {
         get => _officialSummaryDelayMinutes;
-        set => ChangeLearningInterval(ref _officialSummaryDelayMinutes, value, OfficialSummaryIntervals,
-            AcademicLearningInterval.OfficialSummary, nameof(OfficialSummaryDelayMinutes));
+        set
+        {
+            ChangeLearningInterval(ref _officialSummaryDelayMinutes, value, OfficialSummaryIntervals,
+                AcademicLearningInterval.OfficialSummary, nameof(OfficialSummaryDelayMinutes));
+            OnPropertyChanged(nameof(EngineCardSummary));
+        }
     }
     public int OfficialGroupQuietWindowMinutes
     {
@@ -209,6 +238,7 @@ public sealed partial class MainWindowViewModel
             ChangeLearningInterval(ref _officialGroupQuietWindowMinutes, value, OfficialQuietWindowIntervals,
                 AcademicLearningInterval.OfficialQuietWindow, nameof(OfficialGroupQuietWindowMinutes));
             OnPropertyChanged(nameof(IsOfficialQuietWindowEnabled));
+            OnPropertyChanged(nameof(EngineCardSummary));
         }
     }
     public int OfficialGroupMaxAgeMinutes
@@ -220,8 +250,12 @@ public sealed partial class MainWindowViewModel
     public int CommunitySummaryIntervalMinutes
     {
         get => _communitySummaryIntervalMinutes;
-        set => ChangeLearningInterval(ref _communitySummaryIntervalMinutes, value, CommunitySummaryIntervals,
-            AcademicLearningInterval.CommunitySummary, nameof(CommunitySummaryIntervalMinutes));
+        set
+        {
+            ChangeLearningInterval(ref _communitySummaryIntervalMinutes, value, CommunitySummaryIntervals,
+                AcademicLearningInterval.CommunitySummary, nameof(CommunitySummaryIntervalMinutes));
+            OnPropertyChanged(nameof(EngineCardSummary));
+        }
     }
     public int LearningIntervalMinutes
     {
@@ -296,6 +330,7 @@ public sealed partial class MainWindowViewModel
 
     private void ConfigureLearningSettings()
     {
+        PropertyChanged += OnEngineProviderPropertyChanged;
         RefreshLearningCommand = new AsyncRelayCommand(() => RefreshLearningAsync(loadModels: true), () => !_disposed && !_learningBusy);
         SaveLearningSettingsCommand = new AsyncRelayCommand(SaveLearningSettingsAsync, () => CanEditLearning && _learningSettingsDirty);
         ClearLearnedMemoryCommand = new AsyncRelayCommand(ClearLearnedMemoryAsync, () => CanEditLearning);
@@ -304,6 +339,12 @@ public sealed partial class MainWindowViewModel
             () => CanEditLearning && !string.IsNullOrWhiteSpace(_newManualRejectRuleText));
         foreach (var name in new[] { nameof(RefreshLearningCommand), nameof(SaveLearningSettingsCommand),
                      nameof(ClearLearnedMemoryCommand), nameof(LearnNowCommand), nameof(AddManualRejectRuleCommand) }) OnPropertyChanged(name);
+    }
+
+    private void OnEngineProviderPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(IsGlobalQwenProvider) or nameof(GlobalQwenBackgroundModelLabel))
+            OnPropertyChanged(nameof(EngineCardSummary));
     }
 
     private void SubscribeLearningChanges(AcademicWorkflowController workflow)
@@ -345,6 +386,7 @@ public sealed partial class MainWindowViewModel
         _learningSubscribedWorkflow = null;
         _learningChangedHandler = null;
         PropertyChanged -= OnMemorySettingsVisibilityChanged;
+        PropertyChanged -= OnEngineProviderPropertyChanged;
         Interlocked.Increment(ref _learningReadVersion);
         _academicFeedbackReadVersion++;
         Volatile.Write(ref _learningRefreshQueued, 0);
@@ -420,10 +462,13 @@ public sealed partial class MainWindowViewModel
             LearningApplicationSaveStatus = string.Empty;
             ApplyLearningSettings(new());
             if (LearnedMemories.Count > 0) LearnedMemories.Clear();
+            OnPropertyChanged(nameof(HasNoLearnedMemories));
             UpdatePendingLearningProposals([]);
             RefreshManualRejectRuleRows([]);
             ManualRejectRuleStatus = string.Empty;
             LearnedMemoryCount = "尚无已学规则";
+            OnPropertyChanged(nameof(FilteringCardSummary));
+            OnPropertyChanged(nameof(EngineCardSummary));
             LearningStatus = "登录后可查看规则。";
             NotifyLearningCommands();
             return;
@@ -493,6 +538,8 @@ public sealed partial class MainWindowViewModel
                         () => CanEditLearning && string.Equals(_learningAccountKey, accountKey, StringComparison.Ordinal)));
         }).ToArray();
         SyncLearningRows(LearnedMemories, rows);
+        OnPropertyChanged(nameof(HasNoLearnedMemories));
+        OnPropertyChanged(nameof(FilteringCardSummary));
     }
 
     private void RefreshPendingLearningProposals(AcademicLearningSnapshot snapshot)
@@ -604,7 +651,8 @@ public sealed partial class MainWindowViewModel
         SetLearningModels(_learningModels.Select(model => model.Id));
         foreach (var name in new[] { nameof(LearningEnabled), nameof(LearnFromSummaries), nameof(LearnFromFeedback),
                      nameof(UseLearnedMemory), nameof(AutoApplyLearnedRules), nameof(LearningReasoningOptions), nameof(LearningReasoning),
-                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning), nameof(IsOfficialQuietWindowEnabled) }) OnPropertyChanged(name);
+                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning), nameof(IsOfficialQuietWindowEnabled),
+                     nameof(EngineCardSummary), nameof(FilteringCardSummary) }) OnPropertyChanged(name);
     }
 
     private void RestoreLearningIntervals()
@@ -622,7 +670,7 @@ public sealed partial class MainWindowViewModel
                          nameof(OfficialQuietMaxAgeIntervals), nameof(CommunitySummaryIntervals), nameof(LearningIntervals),
                          nameof(OfficialSummaryDelayMinutes), nameof(OfficialGroupQuietWindowMinutes),
                          nameof(OfficialGroupMaxAgeMinutes), nameof(IsOfficialQuietWindowEnabled),
-                         nameof(CommunitySummaryIntervalMinutes), nameof(LearningIntervalMinutes) })
+                         nameof(CommunitySummaryIntervalMinutes), nameof(LearningIntervalMinutes), nameof(EngineCardSummary) })
                 OnPropertyChanged(name);
         }
         finally { _restoringLearningIntervals = false; }
@@ -743,6 +791,7 @@ public sealed partial class MainWindowViewModel
         }).ToArray();
         SyncLearningRows(ManualRejectRules, next);
         OnPropertyChanged(nameof(HasManualRejectRules));
+        OnPropertyChanged(nameof(FilteringCardSummary));
     }
 
     internal async Task AddManualRejectRuleAsync()

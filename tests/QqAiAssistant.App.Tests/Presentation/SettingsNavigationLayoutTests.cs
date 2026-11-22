@@ -81,9 +81,10 @@ public sealed class SettingsNavigationLayoutTests
     });
 
     [Fact]
-    public void Academic_automation_settings_are_inside_the_rule_editor()
+    public void Academic_engine_and_filtering_sections_open_from_group_rules_cards()
     {
-        var tab = ReadLayout().Descendants(Presentation + "TabItem")
+        var layout = ReadLayout();
+        var tab = layout.Descendants(Presentation + "TabItem")
             .Single(element => (string?)element.Attribute("Header") == "群组规则");
         var operatorPanel = Assert.Single(tab.Descendants(Presentation + "StackPanel"), panel =>
             (string?)panel.Attribute(Xaml + "Name") == "AcademicSettingsPanel");
@@ -91,20 +92,26 @@ public sealed class SettingsNavigationLayoutTests
         Assert.Single(operatorPanel.Descendants(readingRulesNamespace + "AcademicReadingRulesView"));
         // The grouping cards sit in the same panel now; the pause button is still the only operator action.
         Assert.Single(operatorPanel.Descendants(Presentation + "Button"), button => (string?)button.Attribute("Click") == "AcademicPause_OnClick");
-        var staging = Assert.Single(tab.Descendants(Presentation + "Grid"), element =>
-            (string?)element.Attribute(Xaml + "Name") == "AcademicRuleAutomationStaging");
-        Assert.Equal("Collapsed", (string?)staging.Attribute("Visibility"));
-        var shared = Assert.Single(staging.Elements(Presentation + "StackPanel"));
-        Assert.Contains(shared.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "通知整理");
-        Assert.DoesNotContain(shared.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
-        Assert.Contains(tab.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
-        // Explanations are tooltips, not standing captions.
-        Assert.Contains(shared.Descendants(Presentation + "TextBlock"), title => ((string?)title.Attribute("ToolTip"))?.StartsWith("所有规则组共用", StringComparison.Ordinal) == true);
-        Assert.DoesNotContain(shared.Descendants(Presentation + "TextBlock"), text => (string?)text.Attribute("Text") == "所有规则组共用");
+        Assert.DoesNotContain(layout.Descendants(), element => (string?)element.Attribute(Xaml + "Name") == "AcademicRuleAutomationStaging");
+
+        // Shared engine model & cadence live in AcademicEngineSection (opened from AcademicEngineCard).
+        var engine = Assert.Single(layout.Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicEngineSection");
+        Assert.Equal("整理引擎与节奏", (string?)engine.Attribute("Tag"));
+        Assert.Contains(engine.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "通知整理");
+        Assert.DoesNotContain(engine.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
+        Assert.Contains(engine.Descendants(Presentation + "TextBlock"), title => ((string?)title.Attribute("ToolTip"))?.StartsWith("所有规则组共用", StringComparison.Ordinal) == true);
         Assert.DoesNotContain(tab.Descendants(Presentation + "Button"), button =>
             (string?)button.Attribute("Content") is "整理与学习设置" or "查看读取范围");
+
+        // Filtering & learning live together in AcademicFilteringSection (opened from AcademicFilteringCard).
+        var filtering = Assert.Single(layout.Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicFilteringSection");
+        Assert.Equal("屏蔽与学习规则", (string?)filtering.Attribute("Tag"));
+        Assert.Contains(filtering.Descendants(Presentation + "TextBlock"), title => (string?)title.Attribute("Text") == "事项规则学习");
+
         // 手动补查与课表导入 opens from its card as a full-window page.
-        var maintenance = Assert.Single(ReadLayout().Descendants(Presentation + "StackPanel"), panel =>
+        var maintenance = Assert.Single(layout.Descendants(Presentation + "StackPanel"), panel =>
             (string?)panel.Attribute(Xaml + "Name") == "AcademicMaintenanceSection");
         Assert.Equal("手动补查与课表导入", (string?)maintenance.Attribute("Tag"));
         foreach (var handler in new[] { "AcademicRefresh_OnClick", "AcademicRetry_OnClick", "AcademicSettingsImportTimetable_OnClick" })
@@ -115,16 +122,22 @@ public sealed class SettingsNavigationLayoutTests
     public void Background_learning_settings_do_not_bind_to_the_active_chat_model()
     {
         var layout = ReadLayout();
-        // Background summarizing and rule learning live in the rule editor, apart from QQ connection.
+        // Background summarizing and rule learning live in dedicated 群组规则 full-window sections, apart from QQ connection.
         var tab = layout.Descendants(Presentation + "TabItem")
             .Single(element => (string?)element.Attribute("Header") == "群组规则");
+        var sectionPage = Assert.Single(layout.Descendants(Presentation + "Grid"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "AcademicSettingsSectionPage");
+        var engine = Assert.Single(sectionPage.Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicEngineSection");
+        var filtering = Assert.Single(sectionPage.Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicFilteringSection");
         var qq = layout.Descendants(Presentation + "TabItem")
             .Single(element => (string?)element.Attribute("Header") == "QQ 与收件");
         Assert.DoesNotContain(qq.Descendants(Presentation + "ComboBox"), combo =>
             (string?)combo.Attribute("SelectedValue") == "{Binding SummaryModelId, Mode=TwoWay}");
         Assert.Equal("True", (string?)qq.Descendants(Presentation + "Expander")
             .Single(element => (string?)element.Attribute("Header") == "高级设置").Attribute("IsExpanded"));
-        var comboBindings = tab.Descendants(Presentation + "ComboBox")
+        var comboBindings = sectionPage.Descendants(Presentation + "ComboBox")
             .Select(element => (string?)element.Attribute("SelectedValue")).ToArray();
         Assert.Contains("{Binding SummaryModelId, Mode=TwoWay}", comboBindings);
         Assert.Contains("{Binding LearningModelId, Mode=TwoWay}", comboBindings);
@@ -132,24 +145,21 @@ public sealed class SettingsNavigationLayoutTests
         Assert.Contains("{Binding CommunitySummaryIntervalMinutes, Mode=TwoWay}", comboBindings);
         Assert.Contains("{Binding LearningIntervalMinutes, Mode=TwoWay}", comboBindings);
         Assert.DoesNotContain("SelectedAiModel", tab.ToString());
-        // The learned rules and the feedback history are cards on the page; their content opens as a full-window page.
+        Assert.DoesNotContain("SelectedAiModel", sectionPage.ToString());
+
+        // The learned rules and feedback diagnostics live inside AcademicFilteringSection (opened from its card).
         var rules = Assert.Single(layout.Descendants(Presentation + "ItemsControl"), list =>
             (string?)list.Attribute("ItemsSource") == "{Binding LearnedMemories}");
         Assert.DoesNotContain(tab.Descendants(Presentation + "ItemsControl"), list =>
             (string?)list.Attribute("ItemsSource") == "{Binding LearnedMemories}");
-        foreach (var (header, section) in new[] { ("{Binding LearnedMemoryCount}", "AcademicLearnedRulesSection"), ("最近反馈", "AcademicFeedbackSection") })
-        {
-            Assert.DoesNotContain(tab.Descendants(Presentation + "Expander"), element => (string?)element.Attribute("Header") == header);
-            Assert.Single(tab.Descendants(Presentation + "Button"), card => (string?)card.Attribute("Tag") == section);
-            Assert.Equal(header, (string?)layout.Descendants(Presentation + "StackPanel")
-                .Single(panel => (string?)panel.Attribute(Xaml + "Name") == section).Attribute("Tag"));
-        }
-        Assert.Contains(rules.Ancestors(), element => (string?)element.Attribute(Xaml + "Name") == "AcademicLearnedRulesSection");
-        Assert.Contains(tab.Descendants(Presentation + "TextBlock"), text =>
+        Assert.Single(tab.Descendants(Presentation + "Button"), card => (string?)card.Attribute("Tag") == "AcademicEngineSection");
+        Assert.Single(tab.Descendants(Presentation + "Button"), card => (string?)card.Attribute("Tag") == "AcademicFilteringSection");
+        Assert.Contains(rules.Ancestors(), element => (string?)element.Attribute(Xaml + "Name") == "AcademicFilteringSection");
+        Assert.Contains(filtering.Descendants(Presentation + "TextBlock"), text =>
             (string?)text.Attribute("Text") == "事项规则学习");
-        Assert.Single(tab.Descendants(Presentation + "TextBlock"), text =>
+        Assert.Single(filtering.Descendants(Presentation + "TextBlock"), text =>
             ((string?)text.Attribute("ToolTip"))?.Contains("移到与我无关」才算学习反馈", StringComparison.Ordinal) == true);
-        var toggles = tab.Descendants(Presentation + "CheckBox").ToArray();
+        var toggles = filtering.Descendants(Presentation + "CheckBox").ToArray();
         Assert.DoesNotContain(toggles, toggle => (string?)toggle.Attribute("IsChecked") is
             "{Binding LearnFromSummaries}" or "{Binding LearnFromFeedback}");
         Assert.Single(toggles, toggle => (string?)toggle.Attribute("Content") == "应用已学规则" &&
@@ -161,20 +171,21 @@ public sealed class SettingsNavigationLayoutTests
         Assert.Equal("False", (string?)details.Attribute("IsExpanded"));
         Assert.Single(details.Descendants(Presentation + "TextBlock"), text =>
             (string?)text.Attribute("Text") == "{Binding Summary}" && text.Attribute("MaxHeight") is null);
+        Assert.Single(engine.Descendants(Presentation + "Expander"), expander =>
+            (string?)expander.Attribute(Xaml + "Name") == "AcademicCadenceAdvancedExpander");
     }
 
     [Fact]
     public void Pending_learning_rules_have_individual_actions_and_a_compact_shared_toolbar_entry()
     {
         var layout = ReadLayout();
-        var tab = layout.Descendants(Presentation + "TabItem")
-            .Single(element => (string?)element.Attribute("Header") == "群组规则");
-        var review = Assert.Single(tab.Descendants(Presentation + "Border"), border =>
+        var filteringSection = Assert.Single(layout.Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicFilteringSection");
+        var review = Assert.Single(filteringSection.Descendants(Presentation + "Border"), border =>
             (string?)border.Attribute(Xaml + "Name") == "AcademicLearningReview");
-        // The confirmed rules open from the 已学规则 card on the page.
-        var learnedSection = Assert.Single(layout.Descendants(Presentation + "StackPanel"), panel =>
-            (string?)panel.Attribute(Xaml + "Name") == "AcademicLearnedRulesSection");
-        var confirmed = Assert.Single(learnedSection.Elements(Presentation + "ItemsControl"));
+        // Confirmed rules live in their own card inside AcademicFilteringSection, separate from AcademicLearningReview.
+        var confirmed = Assert.Single(filteringSection.Descendants(Presentation + "ItemsControl"), list =>
+            (string?)list.Attribute("ItemsSource") == "{Binding LearnedMemories}");
         Assert.Equal("{Binding LearnedMemories}", (string?)confirmed.Attribute("ItemsSource"));
         Assert.Empty(review.Descendants(Presentation + "ItemsControl"));
         var open = Assert.Single(review.Descendants(Presentation + "Button"), button =>

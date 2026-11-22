@@ -275,14 +275,34 @@ public partial class AcademicReadingRulesView : UserControl
 
     private void ShowEditor(RuleDraft? rule)
     {
+        var switched = !ReferenceEquals(_editingRule, rule);
         _editingRule = rule;
         RuleEditor.DataContext = rule;
         RuleEditor.Visibility = rule is null ? Visibility.Collapsed : Visibility.Visible;
         RuleBoard.Visibility = rule is null ? Visibility.Visible : Visibility.Collapsed;
+        if (switched)
+        {
+            RuleReadingOptionsSubmenu.IsExpanded = false;
+            RuleCheckDetails.IsExpanded = false;
+            RuleExpertCheckDetails.IsExpanded = false;
+            RuleInactiveCheckDetails.IsExpanded = false;
+        }
         EditingModeChanged?.Invoke();
     }
 
     private void BackToRules_OnClick(object sender, RoutedEventArgs args) => ShowEditor(null);
+
+    private void SelectStrictVerification_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_saving || _editingRule is not { } rule) return;
+        rule.SetVerificationPreset(strict: true);
+    }
+
+    private void SelectDirectVerification_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_saving || _editingRule is not { } rule) return;
+        rule.SetVerificationPreset(strict: false);
+    }
 
     private void OpenRuleEditor_OnClick(object sender, RoutedEventArgs args)
     {
@@ -814,7 +834,10 @@ public partial class AcademicReadingRulesView : UserControl
         private IReadOnlyList<string> _checkModels;
         private AcademicRuleChecks _checkFallback;
         private AcademicRuleChecks _checks;
-        private IReadOnlyList<AdvancedOptionSection>? _checkSections;
+        private IReadOnlyList<AdvancedOptionSection>? _allCheckSections;
+        private IReadOnlyList<AdvancedOptionSection> _coreCheckSections = [];
+        private IReadOnlyList<AdvancedOptionSection> _expertCheckSections = [];
+        private IReadOnlyList<AdvancedOptionSection> _inactiveCheckSections = [];
 
         public IReadOnlyList<OptionChoice> WindowChoices { get; }
         public IReadOnlyList<OptionChoice> MessageChoices { get; }
@@ -842,6 +865,30 @@ public partial class AcademicReadingRulesView : UserControl
             {
                 VerifyWithAi = value == (_mode == AcademicReadingMode.Official) ? null : value
             });
+        }
+        public bool IsStrictVerification => VerifyWithProgram && VerifyWithAi;
+        public bool IsDirectVerification => !VerifyWithProgram && !VerifyWithAi;
+        public bool IsCustomVerificationMode => VerifyWithProgram != VerifyWithAi;
+        public bool IsOfficialMode => _mode == AcademicReadingMode.Official;
+        public bool IsCommunityMode => _mode == AcademicReadingMode.Community;
+        public string VerificationSummary => !ReadsMessages ? ""
+            : IsStrictVerification ? "严谨核对"
+            : IsDirectVerification ? "直接采信"
+            : VerifyWithProgram ? "仅程序核对"
+            : "仅 AI 复核";
+        public string EditorModePill => ReadsMessages ? $"{ModeLabel} · {VerificationSummary}" : ModeLabel;
+        public string ContextWindowSummary => UsesOfficialContextWindow
+            ? $"前 {OptionChoice.Duration(MinutesBefore)} · 后 {OptionChoice.Duration(MinutesAfter)} · 补查 {OptionChoice.Rounds(LookupRounds)}"
+            : UsesCommunityOverlapWindow
+                ? (CommunityOverlapMessages == 0 ? "不重复纳入" : $"衔接 {OptionChoice.OverlapCount(CommunityOverlapMessages)}")
+                : "";
+        public bool HasCustomCheckDetails => IsCustomVerificationMode || _checks != AcademicRuleChecks.Default;
+
+        internal void SetVerificationPreset(bool strict)
+        {
+            var isOfficial = _mode == AcademicReadingMode.Official;
+            bool? stored = strict == isOfficial ? null : strict;
+            SetReading(_reading with { VerifyWithProgram = stored, VerifyWithAi = stored });
         }
 
         // Each lookup limit stays at least the default window: raising the window raises its limit, and the reverse.
@@ -924,25 +971,87 @@ public partial class AcademicReadingRulesView : UserControl
         private void RaiseReadingChanged()
         {
             foreach (var name in new[] { nameof(ReadWebLinks), nameof(ReadImages), nameof(ReadFiles),
-                         nameof(VerifyWithProgram), nameof(VerifyWithAi), nameof(MinutesBefore),
-                         nameof(MinutesAfter), nameof(MaxMessages), nameof(MaxMinutesBefore), nameof(MaxMinutesAfter),
-                         nameof(MaxTotalMessages), nameof(LookupRounds), nameof(CommunityOverlapMessages) })
+                         nameof(VerifyWithProgram), nameof(VerifyWithAi),
+                         nameof(IsStrictVerification), nameof(IsDirectVerification), nameof(IsCustomVerificationMode),
+                         nameof(VerificationSummary), nameof(EditorModePill), nameof(ContextWindowSummary),
+                         nameof(HasCustomCheckDetails),
+                         nameof(MinutesBefore), nameof(MinutesAfter), nameof(MaxMessages), nameof(MaxMinutesBefore),
+                         nameof(MaxMinutesAfter), nameof(MaxTotalMessages), nameof(LookupRounds), nameof(CommunityOverlapMessages) })
                 OnPropertyChanged(name);
             UpdateCheckSwitches();
         }
 
-        /// <summary>The 核对细节 rows with this draft's checks selected; built when the editor first shows them.</summary>
-        public IReadOnlyList<AdvancedOptionSection> CheckSections => _checkSections ??= BuildCheckSections();
-
-        private IReadOnlyList<AdvancedOptionSection> BuildCheckSections()
+        /// <summary>Applicable core checks shown immediately inside 核对细节.</summary>
+        public IReadOnlyList<AdvancedOptionSection> CheckSections
         {
+            get
+            {
+                EnsureCheckSections();
+                return _coreCheckSections;
+            }
+        }
+
+        /// <summary>Applicable expert micro-rules tucked inside a nested expander.</summary>
+        public IReadOnlyList<AdvancedOptionSection> ExpertCheckSections
+        {
+            get
+            {
+                EnsureCheckSections();
+                return _expertCheckSections;
+            }
+        }
+
+        /// <summary>Checks inactive under the current verification switches, kept editable in a subtle foldout.</summary>
+        public IReadOnlyList<AdvancedOptionSection> InactiveCheckSections
+        {
+            get
+            {
+                EnsureCheckSections();
+                return _inactiveCheckSections;
+            }
+        }
+
+        public bool HasCoreCheckSections => CheckSections.Count > 0;
+        public bool HasExpertCheckSections => ExpertCheckSections.Count > 0;
+        public bool HasInactiveCheckSections => InactiveCheckSections.Count > 0;
+        public string ExpertCheckHeader => $"判定细则与口语时刻（进阶 · {ExpertCheckSections.Sum(section => section.Rows.Count)} 项）";
+        public string InactiveCheckHeader => $"当前核对方式下未生效的项（{InactiveCheckSections.Sum(section => section.Rows.Count)} 项）";
+
+        private void EnsureCheckSections()
+        {
+            if (_allCheckSections is not null) return;
             var sections = AdvancedOptionRows.RuleChecks(_checkModels, _checks);
             foreach (var row in sections.SelectMany(section => section.Rows))
             {
                 row.SetSwitches(VerifyWithProgram, VerifyWithAi);
                 row.OnPicked(CheckPicked);
             }
-            return sections;
+            _allCheckSections = sections;
+            RebuildFilteredCheckSections();
+        }
+
+        private void RebuildFilteredCheckSections()
+        {
+            if (_allCheckSections is null) return;
+            _coreCheckSections = FilterSections(_allCheckSections, row => row.IsApplicable && row.IsCoreCheck);
+            _expertCheckSections = FilterSections(_allCheckSections, row => row.IsApplicable && !row.IsCoreCheck);
+            _inactiveCheckSections = FilterSections(_allCheckSections, row => !row.IsApplicable);
+        }
+
+        private static IReadOnlyList<AdvancedOptionSection> FilterSections(IReadOnlyList<AdvancedOptionSection> sections,
+            Func<AdvancedOptionRow, bool> predicate) =>
+            sections.Select(section =>
+            {
+                var rows = section.Rows.Where(predicate).ToArray();
+                return rows.Length == 0 ? null : section with { Rows = rows };
+            }).OfType<AdvancedOptionSection>().ToArray();
+
+        private void NotifyCheckSectionsChanged()
+        {
+            foreach (var name in new[] { nameof(CheckSections), nameof(ExpertCheckSections), nameof(InactiveCheckSections),
+                         nameof(HasCoreCheckSections), nameof(HasExpertCheckSections), nameof(HasInactiveCheckSections),
+                         nameof(ExpertCheckHeader), nameof(InactiveCheckHeader), nameof(HasCustomCheckDetails) })
+                OnPropertyChanged(name);
         }
 
         // A pick is a reading option like the others: the rule becomes custom and the change is unsaved. Picking the saved
@@ -952,12 +1061,15 @@ public partial class AcademicReadingRulesView : UserControl
             var picked = AcademicRuleChecks.From(row.Apply(AcademicAdvancedOptions.Default.WithChecks(_checks)));
             _checks = picked;
             SetReading(_reading with { Checks = picked == (_savedChecks ?? _checkFallback) ? _savedChecks : picked });
+            OnPropertyChanged(nameof(HasCustomCheckDetails));
         }
 
         private void UpdateCheckSwitches()
         {
-            if (_checkSections is null) return;
-            foreach (var row in _checkSections.SelectMany(section => section.Rows)) row.SetSwitches(VerifyWithProgram, VerifyWithAi);
+            if (_allCheckSections is null) return;
+            foreach (var row in _allCheckSections.SelectMany(section => section.Rows)) row.SetSwitches(VerifyWithProgram, VerifyWithAi);
+            RebuildFilteredCheckSections();
+            NotifyCheckSectionsChanged();
         }
 
         /// <summary>Rebuilds the 核对细节 rows from new models and account-wide checks; only for a draft without unsaved changes.</summary>
@@ -967,9 +1079,13 @@ public partial class AcademicReadingRulesView : UserControl
             _checkModels = models;
             _checkFallback = fallback;
             _checks = _reading.Checks ?? fallback;
-            if (_checkSections is null) return;
-            _checkSections = null;
-            OnPropertyChanged(nameof(CheckSections));
+            OnPropertyChanged(nameof(HasCustomCheckDetails));
+            if (_allCheckSections is null) return;
+            _allCheckSections = null;
+            _coreCheckSections = [];
+            _expertCheckSections = [];
+            _inactiveCheckSections = [];
+            NotifyCheckSectionsChanged();
         }
 
         public string Id => _rule.Id;
@@ -989,11 +1105,15 @@ public partial class AcademicReadingRulesView : UserControl
             set
             {
                 if (!SetProperty(ref _mode, value)) return;
+                OnPropertyChanged(nameof(ModeLabel));
                 OnPropertyChanged(nameof(Subtitle));
                 OnPropertyChanged(nameof(ModeDescription));
                 OnPropertyChanged(nameof(ReadsMessages));
                 OnPropertyChanged(nameof(UsesOfficialContextWindow));
                 OnPropertyChanged(nameof(UsesCommunityOverlapWindow));
+                OnPropertyChanged(nameof(IsOfficialMode));
+                OnPropertyChanged(nameof(IsCommunityMode));
+                OnPropertyChanged(nameof(ContextWindowSummary));
                 if (!_customReading)
                 {
                     // An uncustomized draft has no checks of its own (a pick makes it custom), so the mode defaults
@@ -1005,6 +1125,12 @@ public partial class AcademicReadingRulesView : UserControl
                 {
                     OnPropertyChanged(nameof(VerifyWithProgram));
                     OnPropertyChanged(nameof(VerifyWithAi));
+                    OnPropertyChanged(nameof(IsStrictVerification));
+                    OnPropertyChanged(nameof(IsDirectVerification));
+                    OnPropertyChanged(nameof(IsCustomVerificationMode));
+                    OnPropertyChanged(nameof(VerificationSummary));
+                    OnPropertyChanged(nameof(EditorModePill));
+                    OnPropertyChanged(nameof(HasCustomCheckDetails));
                     UpdateCheckSwitches();
                 }
                 _changed();
@@ -1023,7 +1149,8 @@ public partial class AcademicReadingRulesView : UserControl
             set { if (SetProperty(ref _reviewAnswers, value)) _changed(); }
         }
         public string DisplayName => string.IsNullOrWhiteSpace(Name) ? "未命名规则组" : Name;
-        public string Subtitle => $"{Modes.First(mode => mode.Mode == Mode).Label} · {_groupCount:N0} 个群";
+        public string ModeLabel => Modes.First(mode => mode.Mode == Mode).Label;
+        public string Subtitle => $"{ModeLabel} · {_groupCount:N0} 个群";
         public string ModeDescription => Modes.First(mode => mode.Mode == Mode).Description;
         public bool ReadsMessages => Mode != AcademicReadingMode.Excluded;
         public bool UsesOfficialContextWindow => Mode == AcademicReadingMode.Official;

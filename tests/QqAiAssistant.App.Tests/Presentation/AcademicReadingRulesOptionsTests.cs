@@ -50,10 +50,21 @@ internal static class AcademicReadingRulesOptionsTests
         var save = Assert.IsType<Button>(view.FindName("SaveRulesButton"));
 
         OpenEditor(view, 0);
+        var readingSubmenu = Assert.IsType<Expander>(view.FindName("RuleReadingOptionsSubmenu"));
+        var checkDetails = Assert.IsType<Expander>(view.FindName("RuleCheckDetails"));
+        // Both advanced sections start collapsed for beginners; expand when adjusting window options.
+        Assert.False(readingSubmenu.IsExpanded);
+        Assert.False(checkDetails.IsExpanded);
+        readingSubmenu.IsExpanded = true;
+        checkDetails.IsExpanded = true;
+        Layout(view);
         Assert.Equal(Visibility.Visible, options.Visibility);
         var images = Assert.IsType<CheckBox>(view.FindName("RuleReadImages"));
         var files = Assert.IsType<CheckBox>(view.FindName("RuleReadFiles"));
         var links = Assert.IsType<CheckBox>(view.FindName("RuleReadWebLinks"));
+        var strictButton = Assert.IsType<Button>(view.FindName("RuleVerificationStrictButton"));
+        var directButton = Assert.IsType<Button>(view.FindName("RuleVerificationDirectButton"));
+        var customNotice = Assert.IsType<Border>(view.FindName("RuleCustomVerificationNotice"));
         var verifyProgram = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithProgram"));
         var verifyAi = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithAi"));
         var reviewAnswers = Assert.IsType<CheckBox>(view.FindName("RuleReviewAnswers"));
@@ -66,17 +77,45 @@ internal static class AcademicReadingRulesOptionsTests
         Assert.True(images.IsChecked);
         Assert.True(files.IsChecked);
         Assert.True(links.IsChecked);
+        Assert.Equal(true, strictButton.Tag);
+        Assert.Equal(false, directButton.Tag);
+        Assert.Equal(Visibility.Collapsed, customNotice.Visibility);
         Assert.True(verifyProgram.IsChecked);
         Assert.True(verifyAi.IsChecked);
         Assert.False(view.HasUnsavedChanges);
 
+        // Two-option verification selector switches both underlying flags cleanly and tracks dirty state.
+        directButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, directButton));
+        Layout(view);
+        Assert.True(view.HasUnsavedChanges);
+        Assert.Equal(false, strictButton.Tag);
+        Assert.Equal(true, directButton.Tag);
+        Assert.Equal(Visibility.Collapsed, customNotice.Visibility);
+        Assert.False(verifyProgram.IsChecked);
+        Assert.False(verifyAi.IsChecked);
+        Assert.False(view.DraftRules[0].VerifiesExtractionWithProgram);
+        Assert.False(view.DraftRules[0].VerifiesExtractionWithAi);
+
+        strictButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, strictButton));
+        Layout(view);
+        Assert.False(view.HasUnsavedChanges);
+        Assert.Equal(true, strictButton.Tag);
+        Assert.Equal(false, directButton.Tag);
+        Assert.True(verifyProgram.IsChecked);
+        Assert.True(verifyAi.IsChecked);
+
+        // Fine-tuning one underlying switch shows the custom-combination notice until snapped back.
         verifyProgram.IsChecked = false;
         Layout(view);
         Assert.True(view.HasUnsavedChanges);
+        Assert.Equal(false, strictButton.Tag);
+        Assert.Equal(false, directButton.Tag);
+        Assert.Equal(Visibility.Visible, customNotice.Visibility);
         Assert.False(view.DraftRules[0].VerifiesExtractionWithProgram);
         verifyProgram.IsChecked = true;
         Layout(view);
         Assert.False(view.HasUnsavedChanges);
+        Assert.Equal(Visibility.Collapsed, customNotice.Visibility);
 
         var maxMessages = Assert.IsType<ComboBox>(view.FindName("RuleMaxMessages"));
         var maxTotalMessages = Assert.IsType<ComboBox>(view.FindName("RuleMaxTotalMessages"));
@@ -131,7 +170,12 @@ internal static class AcademicReadingRulesOptionsTests
 
         // Untouched options follow the mode; a rule switched to 跳过 hides them and stores none.
         OpenEditor(view, 1);
+        Assert.False(readingSubmenu.IsExpanded);
+        readingSubmenu.IsExpanded = true;
+        Layout(view);
         Assert.False(images.IsChecked);
+        Assert.Equal(false, strictButton.Tag);
+        Assert.Equal(true, directButton.Tag);
         Assert.Equal(Visibility.Collapsed, officialContext.Visibility);
         Assert.Equal(Visibility.Visible, communityContext.Visibility);
         var overlap = Assert.IsType<ComboBox>(view.FindName("RuleCommunityOverlapMessages"));
@@ -142,6 +186,7 @@ internal static class AcademicReadingRulesOptionsTests
         Assert.Equal(Visibility.Visible, officialContext.Visibility);
         Assert.Equal(Visibility.Collapsed, communityContext.Visibility);
         Assert.True(images.IsChecked);
+        Assert.Equal(true, strictButton.Tag);
         Assert.Null(view.DraftRules[^1].Reading);
         Assert.Equal(AcademicReadingOptions.OfficialDefaults, view.DraftRules[^1].Options);
         mode.SelectedValue = AcademicReadingMode.Excluded;
@@ -159,8 +204,9 @@ internal static class AcademicReadingRulesOptionsTests
     private const string QuoteRow = "模型引用的原文对不上时";
     private const string ReviewModelRow = "AI 复核用哪个模型";
 
-    // 核对细节: a rule group without checks of its own shows the account-wide ones; a pick is an unsaved reading option;
-    // the rows fade with the group's switches; saved checks come back with the snapshot.
+    // 核对细节: progressive disclosure separates active core checks, expert micro-rules, and inactive checks;
+    // a rule group without checks of its own shows the account-wide ones; a pick is an unsaved reading option;
+    // saved checks come back with the snapshot.
     private static void AssertCheckDetailsArePerRuleGroupDrafts()
     {
         var now = DateTimeOffset.UtcNow;
@@ -190,10 +236,22 @@ internal static class AcademicReadingRulesOptionsTests
         Layout(view);
         OpenEditor(view, 0);
         var details = Assert.IsType<Expander>(view.FindName("RuleCheckDetails"));
-        Assert.Equal("核对细节", details.Header);
+        var expertExpander = Assert.IsType<Expander>(view.FindName("RuleExpertCheckDetails"));
+        var inactiveExpander = Assert.IsType<Expander>(view.FindName("RuleInactiveCheckDetails"));
+        Assert.Equal("核对细节", AutomationProperties.GetName(details));
         Assert.False(details.IsExpanded);
+        Assert.False(expertExpander.IsExpanded);
+        Assert.False(inactiveExpander.IsExpanded);
         details.IsExpanded = true;
         Layout(view);
+        // Strict mode shows the 3 core rows directly; expert micro-rules and inactive rows stay tucked in collapsed expanders.
+        Assert.Contains(CoreComboBoxes(view), box => AutomationProperties.GetName(box) == ReviewModelRow);
+        Assert.Contains(CoreComboBoxes(view), box => AutomationProperties.GetName(box) == VerifiedDateRow);
+        Assert.DoesNotContain(CoreComboBoxes(view), box => AutomationProperties.GetName(box) == QuoteRow);
+        Assert.Equal(Visibility.Visible, expertExpander.Visibility);
+        Assert.Equal(Visibility.Visible, inactiveExpander.Visibility);
+
+        ExpandAllCheckGroups(view);
         Assert.Equal("开启（默认）", Selected(view, TentativeRow));
 
         // (a) Account-wide checks loaded after the view was filled reach the rows of a group without checks of its own.
@@ -213,7 +271,7 @@ internal static class AcademicReadingRulesOptionsTests
         Assert.False(view.HasUnsavedChanges);
         Assert.Null(view.DraftRules[0].Reading);
 
-        // (c) The rows follow 程序复核 and AI 复核: a check without effect fades and stays enabled.
+        // (c) Switching verification updates applicability & group placement; inactive checks stay editable and faded.
         var verifyProgram = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithProgram"));
         var verifyAi = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithAi"));
         AssertApplicable(view, TentativeRow, true);
@@ -229,6 +287,8 @@ internal static class AcademicReadingRulesOptionsTests
         Layout(view);
         AssertApplicable(view, EveningRow, false);
         AssertApplicable(view, QuoteRow, true);
+        Assert.Contains(CoreComboBoxes(view), box => AutomationProperties.GetName(box) == QuoteRow);
+        Assert.Equal(Visibility.Collapsed, expertExpander.Visibility);
         verifyProgram.IsChecked = true;
         verifyAi.IsChecked = true;
         Layout(view);
@@ -256,8 +316,9 @@ internal static class AcademicReadingRulesOptionsTests
         Layout(view);
         Assert.Equal(picked, view.DraftRules[0].Options.Checks);
 
-        // A group with checks of its own shows them, not the account-wide ones; its mode moves the switches and the fading.
+        // A group with checks of its own shows them, not the account-wide ones; its mode moves the switches and placement.
         OpenEditor(view, 1);
+        ExpandAllCheckGroups(view);
         Assert.Equal("记成 12:00", Selected(view, NoonRow));
         Assert.Equal("开启（默认）", Selected(view, TentativeRow));
         Assert.Equal("交给 AI 复核（默认）", Selected(view, EveningRow));
@@ -282,6 +343,7 @@ internal static class AcademicReadingRulesOptionsTests
 
         // Discarding a pick rebuilds the rows from the saved rule.
         OpenEditor(view, 0);
+        ExpandAllCheckGroups(view);
         Pick(view, QuoteRow, "显示引用并标“未核对”");
         Layout(view);
         Assert.True(view.HasUnsavedChanges);
@@ -289,6 +351,7 @@ internal static class AcademicReadingRulesOptionsTests
         reset.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, reset));
         Layout(view);
         Assert.False(view.HasUnsavedChanges);
+        ExpandAllCheckGroups(view);
         Assert.Equal("显示整条原消息", Selected(view, QuoteRow));
 
         // (d) Saved checks come back with the snapshot and no longer follow the account-wide checks.
@@ -296,10 +359,12 @@ internal static class AcademicReadingRulesOptionsTests
         view.ApplySnapshot(snapshot with { ReadingRules = stored, ReadingRulesContext = "synthetic-checks-saved" }, viewModel);
         Layout(view);
         OpenEditor(view, 0);
+        ExpandAllCheckGroups(view);
         Assert.Equal("显示整条原消息", Selected(view, QuoteRow));
         Assert.Equal("关闭", Selected(view, TentativeRow));
         Assert.Equal("程序直接读成 19:00", Selected(view, EveningRow));
         OpenEditor(view, 1);
+        ExpandAllCheckGroups(view);
         Assert.Equal("记成 12:00", Selected(view, NoonRow));
         Assert.False(view.HasUnsavedChanges);
     }
@@ -307,8 +372,26 @@ internal static class AcademicReadingRulesOptionsTests
     private static AcademicLearningSnapshot Learning(AcademicAdvancedOptions advanced) =>
         new(new AcademicLearningSettings { Advanced = advanced }, [], [], 0, null, null) { AccountKey = "synthetic-checks" };
 
+    private static void ExpandAllCheckGroups(AcademicReadingRulesView view)
+    {
+        Assert.IsType<Expander>(view.FindName("RuleCheckDetails")).IsExpanded = true;
+        Assert.IsType<Expander>(view.FindName("RuleExpertCheckDetails")).IsExpanded = true;
+        Assert.IsType<Expander>(view.FindName("RuleInactiveCheckDetails")).IsExpanded = true;
+        Layout(view);
+    }
+
+    private static IEnumerable<ComboBox> CoreComboBoxes(AcademicReadingRulesView view) =>
+        Descendants(Assert.IsType<ItemsControl>(view.FindName("RuleCheckSections"))).OfType<ComboBox>();
+
+    private static IEnumerable<ItemsControl> AllCheckLists(AcademicReadingRulesView view) =>
+    [
+        Assert.IsType<ItemsControl>(view.FindName("RuleCheckSections")),
+        Assert.IsType<ItemsControl>(view.FindName("RuleExpertCheckSections")),
+        Assert.IsType<ItemsControl>(view.FindName("RuleInactiveCheckSections"))
+    ];
+
     private static ComboBox Check(AcademicReadingRulesView view, string title) =>
-        Descendants(Assert.IsType<ItemsControl>(view.FindName("RuleCheckSections"))).OfType<ComboBox>()
+        AllCheckLists(view).SelectMany(list => Descendants(list).OfType<ComboBox>())
             .Single(box => AutomationProperties.GetName(box) == title);
 
     private static AdvancedOptionRow Row(AcademicReadingRulesView view, string title) =>
@@ -327,11 +410,11 @@ internal static class AcademicReadingRulesOptionsTests
     {
         var box = Check(view, title);
         Assert.Equal(applicable, Row(view, title).IsApplicable);
-        Assert.Equal(applicable ? 1 : 0.55, Assert.IsAssignableFrom<FrameworkElement>(VisualTreeHelper.GetParent(box)).Opacity, 3);
+        Assert.Equal(applicable ? 1 : 0.62, Assert.IsAssignableFrom<FrameworkElement>(VisualTreeHelper.GetParent(box)).Opacity, 3);
     }
 
     private static IEnumerable<TextBlock> TextBlocks(AcademicReadingRulesView view) =>
-        Descendants(Assert.IsType<ItemsControl>(view.FindName("RuleCheckSections"))).OfType<TextBlock>();
+        AllCheckLists(view).SelectMany(list => Descendants(list).OfType<TextBlock>());
 
     private static void OpenEditor(AcademicReadingRulesView view, int index)
     {

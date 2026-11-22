@@ -28,13 +28,14 @@ public sealed class AdvancedOptionRow : ObservableObject
 
     internal AdvancedOptionRow(string title, string description, IReadOnlyList<AdvancedOptionChoice> choices,
         Func<AcademicAdvancedOptions, object> read, Func<AcademicAdvancedOptions, object, AcademicAdvancedOptions> write,
-        AcademicRuleCheckScope? scope = null)
+        AcademicRuleCheckScope? scope = null, bool isCoreCheck = true)
     {
         Title = title;
         Description = description;
         _read = read;
         _write = write;
         Scope = scope;
+        IsCoreCheck = isCoreCheck;
         _defaultValue = read(AcademicAdvancedOptions.Default);
         Choices = choices.Select(choice => Equals(choice.Value, _defaultValue)
             ? choice with { Label = choice.Label + "（默认）" } : choice).ToArray();
@@ -44,6 +45,7 @@ public sealed class AdvancedOptionRow : ObservableObject
     public string Title { get; }
     public string Description { get; }
     public IReadOnlyList<AdvancedOptionChoice> Choices { get; }
+    internal bool IsCoreCheck { get; }
 
     public AdvancedOptionChoice Selected
     {
@@ -104,14 +106,60 @@ public sealed class AdvancedOptionRow : ObservableObject
 
 public sealed partial class MainWindowViewModel
 {
+    private enum AdvancedOptionGroup { Strategy, Cadence, Chat, Display }
+
     private AcademicAdvancedOptions _advancedOptions = AcademicAdvancedOptions.Default;
     private IReadOnlyList<AdvancedOptionSection>? _advancedOptionSections;
+    private AdvancedOptionRow? _cadenceAdvancedOptionRow;
+    private IReadOnlyList<AdvancedOptionRow>? _chatAdvancedOptionRows;
+    private IReadOnlyList<AdvancedOptionRow>? _displayAdvancedOptionRows;
+    private Dictionary<AdvancedOptionRow, AdvancedOptionGroup>? _advancedOptionGroups;
     private string _advancedOptionsSaveStatus = string.Empty;
+    private string _cadenceOptionsSaveStatus = string.Empty;
+    private string _chatOptionsSaveStatus = string.Empty;
+    private string _displayOptionsSaveStatus = string.Empty;
     private Task _advancedOptionsSave = Task.CompletedTask;
     private AsyncRelayCommand? _restoreAdvancedDefaultsCommand;
 
-    /// <summary>The account-wide advanced options of the academic workflow, grouped as on the settings page.</summary>
-    public IReadOnlyList<AdvancedOptionSection> AdvancedOptionSections => _advancedOptionSections ??= BuildAdvancedOptionSections();
+    /// <summary>The strategy advanced options shown under 群组规则 → 高级策略 (改期与取消、流水重新整理).</summary>
+    public IReadOnlyList<AdvancedOptionSection> AdvancedOptionSections
+    {
+        get
+        {
+            EnsureAdvancedOptionRows();
+            return _advancedOptionSections!;
+        }
+    }
+
+    /// <summary>Official quiet-window vs interval rule, shown under 群组规则 → 整理引擎与节奏.</summary>
+    public AdvancedOptionRow CadenceAdvancedOptionRow
+    {
+        get
+        {
+            EnsureAdvancedOptionRows();
+            return _cadenceAdvancedOptionRow!;
+        }
+    }
+
+    /// <summary>Chat import and context-carry rules, shown under 模型与授权 → 对话与随手录入.</summary>
+    public IReadOnlyList<AdvancedOptionRow> ChatAdvancedOptionRows
+    {
+        get
+        {
+            EnsureAdvancedOptionRows();
+            return _chatAdvancedOptionRows!;
+        }
+    }
+
+    /// <summary>Week detail display rules, shown under 个性化 → 学业周历显示.</summary>
+    public IReadOnlyList<AdvancedOptionRow> DisplayAdvancedOptionRows
+    {
+        get
+        {
+            EnsureAdvancedOptionRows();
+            return _displayAdvancedOptionRows!;
+        }
+    }
 
     public string AdvancedOptionsSaveStatus
     {
@@ -119,11 +167,29 @@ public sealed partial class MainWindowViewModel
         private set => SetProperty(ref _advancedOptionsSaveStatus, value);
     }
 
+    public string CadenceOptionsSaveStatus
+    {
+        get => _cadenceOptionsSaveStatus;
+        private set => SetProperty(ref _cadenceOptionsSaveStatus, value);
+    }
+
+    public string ChatOptionsSaveStatus
+    {
+        get => _chatOptionsSaveStatus;
+        private set => SetProperty(ref _chatOptionsSaveStatus, value);
+    }
+
+    public string DisplayOptionsSaveStatus
+    {
+        get => _displayOptionsSaveStatus;
+        private set => SetProperty(ref _displayOptionsSaveStatus, value);
+    }
+
     /// <summary>
-    /// Whether an account-wide option shown here differs from its default. The checks kept from before they moved to
-    /// rule groups are not shown here, so they do not count.
+    /// Whether any strategy option shown under 群组规则 → 高级策略 differs from its default.
+    /// Relocated options (节奏、对话、显示) and per-rule checks do not count here.
     /// </summary>
-    public bool HasChangedAdvancedOptions => Shown(_advancedOptions) != AcademicAdvancedOptions.Default;
+    public bool HasChangedAdvancedOptions => HasChangedStrategyOptions(_advancedOptions);
 
     public AsyncRelayCommand RestoreAdvancedDefaultsCommand => _restoreAdvancedDefaultsCommand ??=
         new AsyncRelayCommand(RestoreAdvancedDefaultsAsync, () => CanEditLearning && HasChangedAdvancedOptions);
@@ -132,8 +198,15 @@ public sealed partial class MainWindowViewModel
 
     internal AcademicAdvancedOptions CurrentAdvancedOptions => _advancedOptions;
 
-    // The account-wide options this page shows: the checks (now per rule group) are compared as defaults.
-    private static AcademicAdvancedOptions Shown(AcademicAdvancedOptions options) => options.WithChecks(AcademicRuleChecks.Default);
+    private static bool HasChangedStrategyOptions(AcademicAdvancedOptions options)
+    {
+        var defaults = AcademicAdvancedOptions.Default;
+        return options.Cancellation != defaults.Cancellation ||
+            options.HeldItemChange != defaults.HeldItemChange ||
+            options.ChangePublisher != defaults.ChangePublisher ||
+            options.CommunityOverOfficial != defaults.CommunityOverOfficial ||
+            options.BatchRerun != defaults.BatchRerun;
+    }
 
     private void AdvancedOptionPicked(AdvancedOptionRow row)
     {
@@ -143,26 +216,38 @@ public sealed partial class MainWindowViewModel
             row.Restore(_advancedOptions);
             return;
         }
+        var group = _advancedOptionGroups is not null && _advancedOptionGroups.TryGetValue(row, out var found)
+            ? found
+            : AdvancedOptionGroup.Strategy;
         SetAdvancedOptions(row.Apply(_advancedOptions));
         LearningSettingEdited();
         if (CanEditLearning && _academicFeedback is { } workflow && _learningAccountKey is { } accountKey)
-            _advancedOptionsSave = SaveAdvancedOptionsAsync(workflow, accountKey, _advancedOptions);
+            _advancedOptionsSave = SaveAdvancedOptionsAsync(workflow, accountKey, _advancedOptions, group);
     }
 
     private async Task RestoreAdvancedDefaultsAsync()
     {
         if (!CanEditLearning || _academicFeedback is not { } workflow || _learningAccountKey is not { } accountKey) return;
-        // Rule groups without checks of their own still read the kept account-wide checks; resetting this page leaves them.
-        var restored = AcademicAdvancedOptions.Default.WithChecks(AcademicRuleChecks.From(_advancedOptions));
+        // Only reset the strategy options displayed on 高级策略; keep cadence, chat, display, and legacy checks intact.
+        var defaults = AcademicAdvancedOptions.Default;
+        var restored = _advancedOptions with
+        {
+            Cancellation = defaults.Cancellation,
+            HeldItemChange = defaults.HeldItemChange,
+            ChangePublisher = defaults.ChangePublisher,
+            CommunityOverOfficial = defaults.CommunityOverOfficial,
+            BatchRerun = defaults.BatchRerun
+        };
         RestoreAdvancedOptions(restored);
         LearningSettingEdited();
-        await (_advancedOptionsSave = SaveAdvancedOptionsAsync(workflow, accountKey, restored));
+        await (_advancedOptionsSave = SaveAdvancedOptionsAsync(workflow, accountKey, restored, AdvancedOptionGroup.Strategy));
     }
 
-    private async Task SaveAdvancedOptionsAsync(AcademicWorkflowController workflow, string accountKey, AcademicAdvancedOptions options)
+    private async Task SaveAdvancedOptionsAsync(AcademicWorkflowController workflow, string accountKey,
+        AcademicAdvancedOptions options, AdvancedOptionGroup group)
     {
         SetLearningBusy(true);
-        AdvancedOptionsSaveStatus = "正在保存…";
+        SetAdvancedOptionSaveStatus(group, "正在保存…");
         try
         {
             var settings = await workflow.SaveAdvancedOptionsAsync(options, accountKey);
@@ -170,24 +255,35 @@ public sealed partial class MainWindowViewModel
             Interlocked.Increment(ref _learningReadVersion);
             _learningSettingsSnapshot = settings;
             UpdateLearningSettingsDirty();
-            AdvancedOptionsSaveStatus = "已保存，从下一次判断开始生效。";
+            SetAdvancedOptionSaveStatus(group, "已保存，从下一次判断开始生效。");
         }
         catch (Exception)
         {
             if (!IsCurrentLearningScope(workflow, accountKey)) return;
             RestoreAdvancedOptions(_learningSettingsSnapshot?.Advanced ?? AcademicAdvancedOptions.Default);
             UpdateLearningSettingsDirty();
-            AdvancedOptionsSaveStatus = "未能保存，已恢复为之前的选择，请重试。";
+            SetAdvancedOptionSaveStatus(group, "未能保存，已恢复为之前的选择，请重试。");
         }
         finally { SetLearningBusy(false); }
+    }
+
+    private void SetAdvancedOptionSaveStatus(AdvancedOptionGroup group, string status)
+    {
+        switch (group)
+        {
+            case AdvancedOptionGroup.Cadence: CadenceOptionsSaveStatus = status; break;
+            case AdvancedOptionGroup.Chat: ChatOptionsSaveStatus = status; break;
+            case AdvancedOptionGroup.Display: DisplayOptionsSaveStatus = status; break;
+            default: AdvancedOptionsSaveStatus = status; break;
+        }
     }
 
     /// <summary>Shows saved advanced options without treating them as a new pick.</summary>
     private void RestoreAdvancedOptions(AcademicAdvancedOptions options)
     {
         SetAdvancedOptions(options);
-        if (_advancedOptionSections is null) return;
-        foreach (var row in _advancedOptionSections.SelectMany(section => section.Rows)) row.Restore(options);
+        if (_advancedOptionGroups is null) return;
+        foreach (var row in _advancedOptionGroups.Keys) row.Restore(options);
     }
 
     private void SetAdvancedOptions(AcademicAdvancedOptions options)
@@ -241,13 +337,12 @@ public sealed partial class MainWindowViewModel
             ChatTurns.Where(turn => turn.IsAcademicChatContext && CarriesAcademicContext(turn))
                 .Select(turn => turn.TurnId).ToHashSet(StringComparer.Ordinal);
 
-    private IReadOnlyList<AdvancedOptionSection> BuildAdvancedOptionSections()
+    private void EnsureAdvancedOptionRows()
     {
-        AdvancedOptionSection[] sections =
+        if (_advancedOptionSections is not null) return;
+
+        AdvancedOptionSection[] strategySections =
         [
-            new("核对与复核、时刻的写法",
-                "这两组已移到“群组规则”：每个规则组在“程序复核”“AI 复核”开关下面各有一份，官方通知群和其他群聊可以分别设置。",
-                []),
             new("改期与取消",
                 "后来的消息改了或取消了已存事项时，哪些可以直接生效，哪些要先让你确认。你手动编辑过的事项，任何变更都要你确认。",
             [
@@ -282,24 +377,9 @@ public sealed partial class MainWindowViewModel
                     (AcademicCommunityOverOfficial.ApplyWhenReviewAgrees, "AI 复核同意时也可以改",
                         "复核确认是同一件事的新时间时，直接改官方事项，旧值留在变更记录里。"))
             ]),
-            new("显示",
-                "周历和事项详情里显示什么。",
+            new("流水重新整理",
+                "在整理流水里重新整理一批消息时，怎么处理上一次整理出的事项。",
             [
-                AdvancedOptionRows.Toggle("周历事项详情的“QQ 原文”显示原图",
-                    "来源消息带图片时（例如通知本身是一张截图），在详情里显示原图。",
-                    options => options.WeekDetailPictures, (options, value) => options with { WeekDetailPictures = value },
-                    "显示原图，可以直接对照。", "只显示文字。")
-            ]),
-            new("整理节奏与重新整理",
-                "官方通知群什么时候整理，以及在整理流水里重新整理一批消息时怎么处理上一次的结果。",
-            [
-                AdvancedOptionRows.Row("开启静默窗口时，“整理间隔”是否同时生效",
-                    "静默窗口：群里安静一段时间后再整理。整理间隔：一轮整理结束后，至少隔多久再开始下一轮。",
-                    options => options.OfficialCadence, (options, value) => options with { OfficialCadence = value },
-                    (AcademicOfficialCadence.QuietWindowOnly, "只按静默窗口",
-                        "群里安静下来就整理，不再另等整理间隔，两个计时不叠加。"),
-                    (AcademicOfficialCadence.Both, "两个都生效",
-                        "群里安静下来之后，还要等距上一轮整理结束满一个整理间隔。")),
                 AdvancedOptionRows.Row("在整理流水里重新整理一批消息时",
                     "这批消息上一次整理出的事项怎么处理。你处理过的事项（改过、拖动过、放进周历、标为已读或无关、采用过等）、" +
                     "或还被别的消息引用的事项，始终保留。",
@@ -310,39 +390,71 @@ public sealed partial class MainWindowViewModel
                         "保留上一次的结果，新结果与之合并或另外新增。"),
                     (AcademicBatchRerun.AskEachTime, "每次问我",
                         "点“重新整理”时先问你替换还是只新增。"))
-            ]),
-            new("对话",
-                "在 Arior 对话里记录或修改学业事项。记录前都会先给出预览卡片，由你确认后才保存。",
-            [
-                AdvancedOptionRows.Row("在对话里说“记一下”“改到周五”时",
-                    "是否把这类话识别为要记录或修改事项。",
-                    options => options.ChatImportDetection, (options, value) => options with { ChatImportDetection = value },
-                    (AcademicChatImportDetection.Automatic, "自动识别",
-                        "程序先按常见说法识别；没认出来时，在选了对话范围并开启自动选择阅读范围的情况下，由模型判断。"),
-                    (AcademicChatImportDetection.ModelOnly, "只由模型判断",
-                        "不按固定说法识别。只在选了对话范围并开启自动选择阅读范围时，由模型判断。"),
-                    (AcademicChatImportDetection.Off, "关闭",
-                        "这类话按普通提问回答，不生成预览卡片；“把群里说的……记下来”也一样。")),
-                AdvancedOptionRows.Row("说“把群里说的……记下来”时",
-                    "要记的内容需要先从群聊记录里找出来。上一项选了“关闭”时，这一项不起作用。",
-                    options => options.ChatArchiveImport, (options, value) => options with { ChatArchiveImport = value },
-                    (AcademicChatArchiveImport.SearchThenPreview, "先查群聊，再给预览卡片",
-                        "先在所选对话范围的群聊记录里查找并回答，再根据找到的原文生成预览卡片。"),
-                    (AcademicChatArchiveImport.AnswerOnly, "只回答",
-                        "只根据群聊记录回答，不生成预览卡片。")),
-                AdvancedOptionRows.Row("记录事项的对话，换了对话范围后是否还带上",
-                    "之前记录或修改事项的对话，会作为之后提问的上下文。",
-                    options => options.ChatContextCarry, (options, value) => options with { ChatContextCarry = value },
-                    (AcademicChatContextCarry.Always, "一直带上", "之后的提问都能参考之前记录的内容。"),
-                    (AcademicChatContextCarry.ClearOnScopeChange, "换了范围就不再带上",
-                        "换了对话范围（例如从全部群换到某一个群）后，之前的记录对话不再作为上下文；重新打开的旧对话里的记录也不再带上。"))
             ])
         ];
-        foreach (var row in sections.SelectMany(section => section.Rows))
+
+        var cadenceRow = AdvancedOptionRows.Row("开启静默窗口时，“整理间隔”是否同时生效",
+            "静默窗口：群里安静一段时间后再整理。整理间隔：一轮整理结束后，至少隔多久再开始下一轮。",
+            options => options.OfficialCadence, (options, value) => options with { OfficialCadence = value },
+            (AcademicOfficialCadence.QuietWindowOnly, "只按静默窗口",
+                "群里安静下来就整理，不再另等整理间隔，两个计时不叠加。"),
+            (AcademicOfficialCadence.Both, "两个都生效",
+                "群里安静下来之后，还要等距上一轮整理结束满一个整理间隔。"));
+
+        AdvancedOptionRow[] chatRows =
+        [
+            AdvancedOptionRows.Row("在对话里说“记一下”“改到周五”时",
+                "是否把这类话识别为要记录或修改事项。记录前都会先给出预览卡片，由你确认后才保存。",
+                options => options.ChatImportDetection, (options, value) => options with { ChatImportDetection = value },
+                (AcademicChatImportDetection.Automatic, "自动识别",
+                    "程序先按常见说法识别；没认出来时，在选了对话范围并开启自动选择阅读范围的情况下，由模型判断。"),
+                (AcademicChatImportDetection.ModelOnly, "只由模型判断",
+                    "不按固定说法识别。只在选了对话范围并开启自动选择阅读范围时，由模型判断。"),
+                (AcademicChatImportDetection.Off, "关闭",
+                    "这类话按普通提问回答，不生成预览卡片；“把群里说的……记下来”也一样。")),
+            AdvancedOptionRows.Row("说“把群里说的……记下来”时",
+                "要记的内容需要先从群聊记录里找出来。上一项选了“关闭”时，这一项不起作用。",
+                options => options.ChatArchiveImport, (options, value) => options with { ChatArchiveImport = value },
+                (AcademicChatArchiveImport.SearchThenPreview, "先查群聊，再给预览卡片",
+                    "先在所选对话范围的群聊记录里查找并回答，再根据找到的原文生成预览卡片。"),
+                (AcademicChatArchiveImport.AnswerOnly, "只回答",
+                    "只根据群聊记录回答，不生成预览卡片。")),
+            AdvancedOptionRows.Row("记录事项的对话，换了对话范围后是否还带上",
+                "之前记录或修改事项的对话，会作为之后提问的上下文。",
+                options => options.ChatContextCarry, (options, value) => options with { ChatContextCarry = value },
+                (AcademicChatContextCarry.Always, "一直带上", "之后的提问都能参考之前记录的内容。"),
+                (AcademicChatContextCarry.ClearOnScopeChange, "换了范围就不再带上",
+                    "换了对话范围（例如从全部群换到某一个群）后，之前的记录对话不再作为上下文；重新打开的旧对话里的记录也不再带上。"))
+        ];
+
+        AdvancedOptionRow[] displayRows =
+        [
+            AdvancedOptionRows.Toggle("周历事项详情的“QQ 原文”显示原图",
+                "来源消息带图片时（例如通知本身是一张截图），在详情里显示原图。",
+                options => options.WeekDetailPictures, (options, value) => options with { WeekDetailPictures = value },
+                "显示原图，可以直接对照。", "只显示文字。")
+        ];
+
+        var groups = new Dictionary<AdvancedOptionRow, AdvancedOptionGroup>();
+        void Register(IEnumerable<AdvancedOptionRow> rows, AdvancedOptionGroup group)
         {
-            row.Restore(_advancedOptions);
-            row.OnPicked(AdvancedOptionPicked);
+            foreach (var row in rows)
+            {
+                groups[row] = group;
+                row.Restore(_advancedOptions);
+                row.OnPicked(AdvancedOptionPicked);
+            }
         }
-        return sections;
+
+        Register(strategySections.SelectMany(section => section.Rows), AdvancedOptionGroup.Strategy);
+        Register([cadenceRow], AdvancedOptionGroup.Cadence);
+        Register(chatRows, AdvancedOptionGroup.Chat);
+        Register(displayRows, AdvancedOptionGroup.Display);
+
+        _advancedOptionGroups = groups;
+        _advancedOptionSections = strategySections;
+        _cadenceAdvancedOptionRow = cadenceRow;
+        _chatAdvancedOptionRows = chatRows;
+        _displayAdvancedOptionRows = displayRows;
     }
 }

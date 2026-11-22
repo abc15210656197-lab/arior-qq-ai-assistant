@@ -36,6 +36,100 @@
       <Setter Property="Margin" Value="0,0,0,2"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     </Style>
+    <Style x:Key="RuleVerificationCard" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+      <Setter Property="Background" Value="{StaticResource CardBrush}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="13,11"/>
+      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="OptionChrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="OptionChrome" Property="Background" Value="{StaticResource SidebarBrush}"/>
+                <Setter TargetName="OptionChrome" Property="BorderBrush" Value="#D8C1D6"/>
+              </Trigger>
+              <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                <Setter TargetName="OptionChrome" Property="Background" Value="{StaticResource AccentSoftBrush}"/>
+                <Setter TargetName="OptionChrome" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+              </DataTrigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="OptionChrome" Property="Opacity" Value="0.5"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="RuleRadioRing" TargetType="Ellipse">
+      <Setter Property="Stroke" Value="{StaticResource MutedInkBrush}"/>
+      <Setter Property="StrokeThickness" Value="1.5"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+          <Setter Property="Stroke" Value="{StaticResource AccentBrush}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="RuleRadioDot" TargetType="Ellipse">
+      <Setter Property="Width" Value="9"/>
+      <Setter Property="Height" Value="9"/>
+      <Setter Property="Fill" Value="{StaticResource AccentBrush}"/>
+      <Setter Property="Visibility" Value="Collapsed"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+          <Setter Property="Visibility" Value="Visible"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <DataTemplate x:Key="RuleCheckSectionTemplate">
+      <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
+              CornerRadius="8" Padding="13,11,13,12" Margin="0,10,0,0" SnapsToDevicePixels="True">
+        <StackPanel>
+          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+          <ItemsControl ItemsSource="{Binding Rows}" KeyboardNavigation.TabNavigation="Continue">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <StackPanel x:Name="RuleCheckRow" Margin="0,10,0,0">
+                  <WrapPanel>
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
+                            Margin="8,0,0,0" VerticalAlignment="Center"
+                            Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
+                      <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                    </Border>
+                  </WrapPanel>
+                  <TextBlock Text="{Binding ScopeNote}" Style="{StaticResource Caption}" Foreground="{StaticResource AcademicGoldInk}"
+                             TextWrapping="Wrap" Margin="0,2,0,0"/>
+                  <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,6"/>
+                  <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                            DisplayMemberPath="Label" MinWidth="260" HorizontalAlignment="Left"
+                            AutomationProperties.Name="{Binding Title}"/>
+                  <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                </StackPanel>
+                <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding IsApplicable}" Value="False">
+                    <Setter TargetName="RuleCheckRow" Property="Opacity" Value="0.62"/>
+                  </DataTrigger>
+                </DataTemplate.Triggers>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
     <DataTemplate x:Key="RuleEntryTemplate">
       <Border x:Name="EntryBorder" Background="Transparent" Padding="17,4,8,4">
         <DockPanel x:Name="EntryPanel" Cursor="Hand" LastChildFill="True">
@@ -83,7 +177,14 @@
             </DockPanel>
           </Expander.Header>
           <StackPanel Margin="3,0,3,9">
-            <TextBlock Style="{StaticResource Caption}" Text="{Binding ScopeStatus}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+            <DockPanel Margin="0,0,0,5">
+              <Border DockPanel.Dock="Right" Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
+                      Margin="8,0,0,0" VerticalAlignment="Center"
+                      Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
+                <TextBlock Text="{Binding VerificationSummary}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+              </Border>
+              <TextBlock Style="{StaticResource Caption}" Text="{Binding ScopeStatus}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </DockPanel>
             <ListBox x:Name="RuleSourceList" ItemsSource="{Binding Entries}" ItemTemplate="{StaticResource RuleEntryTemplate}"
                      SelectedItem="{Binding SelectedEntry, Mode=TwoWay}" ItemContainerStyle="{StaticResource RuleSourceItem}"
                      Background="Transparent" BorderThickness="0"
@@ -208,124 +309,229 @@
       </Border>
     </StackPanel>
     <Border x:Name="RuleEditor" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
-            BorderThickness="1" CornerRadius="12" Padding="18,14,18,16" Visibility="Collapsed">
+            BorderThickness="1" CornerRadius="12" Padding="20,16,20,18" Visibility="Collapsed">
       <StackPanel>
-        <DockPanel Margin="0,0,0,12">
-          <Button x:Name="BackToRulesButton" DockPanel.Dock="Left" Content="返回规则组" Click="BackToRules_OnClick"
-                  Style="{StaticResource RuleSmallAction}" Foreground="{StaticResource AccentBrush}" Margin="-7,0,8,0"/>
-          <Button DockPanel.Dock="Right" Content="删除规则组" Click="DeleteRule_OnClick"
-                  Visibility="{Binding CanDelete, Converter={StaticResource BooleanVisibility}}" Style="{StaticResource RuleSmallAction}"/>
-          <TextBlock Text="规则组设置" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        </DockPanel>
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*" MinWidth="200"/><ColumnDefinition Width="20"/><ColumnDefinition Width="1.4*"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel>
-            <Label Content="名称" Target="{Binding ElementName=RuleName}" Style="{StaticResource RuleFieldLabel}"/>
-            <TextBox x:Name="RuleName" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="48" MinHeight="32" Padding="7,5"/>
-            <Label Content="读取方式" Target="{Binding ElementName=RuleMode}" Style="{StaticResource RuleFieldLabel}" Margin="0,10,0,0"/>
-            <ComboBox x:Name="RuleMode" DisplayMemberPath="Label" SelectedValuePath="Mode" SelectedValue="{Binding Mode, Mode=TwoWay}"
-                      MinHeight="32" ToolTip="{Binding ModeDescription}"/>
-            <CheckBox x:Name="RuleReviewAnswers" Content="聊天提问时复核回答" IsChecked="{Binding ReviewAnswers, Mode=TwoWay}" Margin="0,14,0,0"
-                      ToolTip="仅影响对话框普通提问：涉及本组群聊时，每段多一次模型请求，用原文核对初稿；不影响下方学业通知整理的复核设置"/>
-            <Label Content="{Binding MembersLabel}" Style="{StaticResource RuleFieldLabel}" Margin="0,14,0,0"/>
-            <ItemsControl ItemsSource="{Binding Members}">
-              <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-              <ItemsControl.ItemTemplate><DataTemplate>
-                <Button Click="RemoveMember_OnClick" Style="{StaticResource RuleSmallAction}" ToolTip="{Binding RemoveLabel}"
-                        AutomationProperties.Name="{Binding RemoveLabel}" BorderBrush="{StaticResource LineBrush}" Margin="0,0,5,4">
-                  <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="×" Margin="6,0,0,0"/>
-                    <TextBlock Text="{Binding ChipLabel}" TextWrapping="Wrap" MaxWidth="175"/>
-                  </DockPanel>
-                </Button>
-              </DataTemplate></ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </StackPanel>
-          <DockPanel Grid.Column="2">
-            <Label DockPanel.Dock="Top" Content="给 AI 的整理规则" Target="{Binding ElementName=RuleInstructions}" Style="{StaticResource RuleFieldLabel}"/>
-            <TextBox x:Name="RuleInstructions" Text="{Binding Instructions, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000"
-                     MinHeight="150" MaxHeight="260" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="7,6"
-                     VerticalScrollBarVisibility="Auto" IsEnabled="{Binding ReadsMessages}"/>
+        <!-- Editor top bar -->
+        <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1" Padding="0,0,0,12" Margin="0,0,0,14">
+          <DockPanel>
+            <Button x:Name="BackToRulesButton" DockPanel.Dock="Left" Click="BackToRules_OnClick"
+                    Style="{StaticResource RuleSmallAction}" Foreground="{StaticResource AccentBrush}" Margin="-7,0,10,0"
+                    AutomationProperties.Name="返回规则组">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="←" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                <TextBlock Text="返回规则组" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button DockPanel.Dock="Right" Content="删除规则组" Click="DeleteRule_OnClick"
+                    Visibility="{Binding CanDelete, Converter={StaticResource BooleanVisibility}}" Style="{StaticResource RuleSmallAction}"/>
+            <WrapPanel VerticalAlignment="Center">
+              <TextBlock Text="规则组设置" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="9" Padding="9,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                <TextBlock Text="{Binding EditorModePill}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
+              </Border>
+            </WrapPanel>
           </DockPanel>
-        </Grid>
-        <!-- 通知整理 card with 读取内容与上下文设置 as its submenu. Hidden for a rule that is skipped. -->
+        </Border>
+
+        <!-- Card 1: Basic identity, reading mode, members, and AI instructions -->
         <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                CornerRadius="10" Padding="14,12" Margin="0,16,0,0"
+                CornerRadius="10" Padding="16,14">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" MinWidth="205"/><ColumnDefinition Width="22"/><ColumnDefinition Width="1.35*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <Label Content="名称" Target="{Binding ElementName=RuleName}" Style="{StaticResource RuleFieldLabel}"/>
+              <TextBox x:Name="RuleName" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="48" MinHeight="32" Padding="8,5"/>
+              <Label Content="读取方式" Target="{Binding ElementName=RuleMode}" Style="{StaticResource RuleFieldLabel}" Margin="0,12,0,0"/>
+              <ComboBox x:Name="RuleMode" DisplayMemberPath="Label" SelectedValuePath="Mode" SelectedValue="{Binding Mode, Mode=TwoWay}"
+                        MinHeight="32" ToolTip="{Binding ModeDescription}"/>
+              <TextBlock Text="{Binding ModeDescription}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+              <Label Content="{Binding MembersLabel}" Style="{StaticResource RuleFieldLabel}" Margin="0,14,0,0"/>
+              <ItemsControl ItemsSource="{Binding Members}">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate><DataTemplate>
+                  <Button Click="RemoveMember_OnClick" Style="{StaticResource RuleSmallAction}" ToolTip="{Binding RemoveLabel}"
+                          AutomationProperties.Name="{Binding RemoveLabel}" BorderBrush="{StaticResource LineBrush}" Margin="0,0,5,4">
+                    <DockPanel>
+                      <TextBlock DockPanel.Dock="Right" Text="×" Margin="6,0,0,0"/>
+                      <TextBlock Text="{Binding ChipLabel}" TextWrapping="Wrap" MaxWidth="175"/>
+                    </DockPanel>
+                  </Button>
+                </DataTemplate></ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+            <DockPanel Grid.Column="2">
+              <Label DockPanel.Dock="Top" Content="给 AI 的整理要求" Target="{Binding ElementName=RuleInstructions}" Style="{StaticResource RuleFieldLabel}"/>
+              <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"
+                         Text="可补充只看哪些通知或忽略哪些内容；留空则按默认学业规则整理。"/>
+              <TextBox x:Name="RuleInstructions" Text="{Binding Instructions, UpdateSourceTrigger=PropertyChanged}" MaxLength="1000"
+                       MinHeight="142" MaxHeight="240" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="8,7"
+                       VerticalScrollBarVisibility="Auto" IsEnabled="{Binding ReadsMessages}"/>
+            </DockPanel>
+          </Grid>
+        </Border>
+
+        <!-- Card 2: Attached materials & 2-option verification selector (hidden when mode is 跳过) -->
+        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="16,14" Margin="0,12,0,0"
                 Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
-          <StackPanel>
-            <ContentControl x:Name="AutomationSettingsHost" HorizontalContentAlignment="Stretch" Focusable="False"/>
-            <Expander x:Name="RuleReadingOptionsSubmenu" Header="读取内容与上下文窗口" IsExpanded="True" Margin="0,12,0,0">
-              <Grid x:Name="RuleReadingOptions" Margin="0,10,0,0" Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*" MinWidth="200"/><ColumnDefinition Width="20"/><ColumnDefinition Width="1.4*"/>
-                </Grid.ColumnDefinitions>
-                <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
-                        CornerRadius="8" Padding="12,10,12,12" SnapsToDevicePixels="True">
-                  <StackPanel>
-                    <TextBlock Text="整理时读取" FontWeight="SemiBold"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="将通知关联的网页、原图和群文件完整提交给所选模型参与整理。" TextWrapping="Wrap" Margin="0,3,0,4"/>
-                    <CheckBox x:Name="RuleReadWebLinks" Content="网页链接" IsChecked="{Binding ReadWebLinks, Mode=TwoWay}" Margin="0,6,0,0"
-                              ToolTip="读取通知里公开网页的正文和网页图片并提交给模型"/>
-                    <CheckBox x:Name="RuleReadImages" Content="图片" IsChecked="{Binding ReadImages, Mode=TwoWay}" Margin="0,8,0,0"
-                              ToolTip="将通知及其关联消息中的 QQ 原图完整提交给模型查看（每条通知最多 4 张）"/>
-                    <CheckBox x:Name="RuleReadFiles" Content="群文件" IsChecked="{Binding ReadFiles, Mode=TwoWay}" Margin="0,8,0,0"
-                              ToolTip="完整解析并提交 PDF、Word、PPT、Excel 和文本群文件的内容（单个文件不超过 20 MB，每条通知最多 2 个）"/>
-                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0">
-                      <StackPanel>
-                        <TextBlock Text="整理时复核" FontWeight="SemiBold"/>
-                        <TextBlock Style="{StaticResource Caption}" Text="控制学业通知整理是否启用本地程序核对与独立 AI 复核（官方通知默认双开，其他群聊默认双关）。" TextWrapping="Wrap" Margin="0,3,0,4"/>
-                        <CheckBox x:Name="RuleVerifyWithProgram" Content="程序复核" IsChecked="{Binding VerifyWithProgram, Mode=TwoWay}" Margin="0,6,0,0"
-                                  ToolTip="用本机规则核对引文、日期、时刻与标题；关闭后直接采信模型整理结果，不因措辞差异拦截。"/>
-                        <CheckBox x:Name="RuleVerifyWithAi" Content="AI 复核" IsChecked="{Binding VerifyWithAi, Mode=TwoWay}" Margin="0,8,0,0"
-                                  ToolTip="程序复核未确认或有疑点时，另起一次独立模型调用核对原文；仅开此项时由独立模型核对带日期事项。"/>
-                      </StackPanel>
-                    </Border>
-                  </StackPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" MinWidth="205"/><ColumnDefinition Width="18"/><ColumnDefinition Width="1.35*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="整理时附带材料" FontSize="14" FontWeight="SemiBold"/>
+              <TextBlock Style="{StaticResource Caption}" Text="开启后将通知关联内容一并交给模型参考。" TextWrapping="Wrap" Margin="0,3,0,10"/>
+              <CheckBox x:Name="RuleReadWebLinks" Content="网页链接" IsChecked="{Binding ReadWebLinks, Mode=TwoWay}"
+                        ToolTip="读取通知里公开网页的正文和网页图片并提交给模型"/>
+              <TextBlock Style="{StaticResource Caption}" Text="读取公开网页正文与网页图片" Margin="26,2,0,10" TextWrapping="Wrap"/>
+              <CheckBox x:Name="RuleReadImages" Content="图片" IsChecked="{Binding ReadImages, Mode=TwoWay}"
+                        ToolTip="将通知及其关联消息中的 QQ 原图完整提交给模型查看（每条通知最多 4 张）"/>
+              <TextBlock Style="{StaticResource Caption}" Text="查看通知与关联消息原图（每条最多 4 张）" Margin="26,2,0,10" TextWrapping="Wrap"/>
+              <CheckBox x:Name="RuleReadFiles" Content="群文件" IsChecked="{Binding ReadFiles, Mode=TwoWay}"
+                        ToolTip="完整解析并提交 PDF、Word、PPT、Excel 和文本群文件的内容（单个文件不超过 20 MB，每条通知最多 2 个）"/>
+              <TextBlock Style="{StaticResource Caption}" Text="解析 PDF、Office 与文本附件（≤20 MB，最多 2 个）" Margin="26,2,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+            <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Padding="18,0,0,0">
+              <StackPanel>
+                <TextBlock Text="核对方式" FontSize="14" FontWeight="SemiBold"/>
+                <TextBlock Style="{StaticResource Caption}" Text="选择模型整理出事项后，是否再经程序和独立 AI 复核。" TextWrapping="Wrap" Margin="0,3,0,10"/>
+                <Button x:Name="RuleVerificationStrictButton" Click="SelectStrictVerification_OnClick"
+                        Style="{StaticResource RuleVerificationCard}" Tag="{Binding IsStrictVerification}"
+                        AutomationProperties.AutomationId="RuleVerificationStrictButton"
+                        AutomationProperties.Name="严谨核对（程序 + AI 复核）">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Grid Width="18" Height="18" Margin="0,2,11,0" VerticalAlignment="Top">
+                      <Ellipse Style="{StaticResource RuleRadioRing}" Tag="{Binding IsStrictVerification}"/>
+                      <Ellipse Style="{StaticResource RuleRadioDot}" Tag="{Binding IsStrictVerification}"/>
+                    </Grid>
+                    <StackPanel Grid.Column="1">
+                      <WrapPanel>
+                        <TextBlock Text="严谨核对（程序 + AI 复核）" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                        <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center"
+                                Visibility="{Binding IsOfficialMode, Converter={StaticResource BooleanVisibility}}">
+                          <TextBlock Text="官方群推荐" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                        </Border>
+                      </WrapPanel>
+                      <TextBlock Text="程序先核对原文日期和时刻，遇到疑点再请独立 AI 复核；更稳妥，多一次复核调用。"
+                                 Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </Grid>
+                </Button>
+                <Button x:Name="RuleVerificationDirectButton" Click="SelectDirectVerification_OnClick" Margin="0,8,0,0"
+                        Style="{StaticResource RuleVerificationCard}" Tag="{Binding IsDirectVerification}"
+                        AutomationProperties.AutomationId="RuleVerificationDirectButton"
+                        AutomationProperties.Name="直接采信模型">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Grid Width="18" Height="18" Margin="0,2,11,0" VerticalAlignment="Top">
+                      <Ellipse Style="{StaticResource RuleRadioRing}" Tag="{Binding IsDirectVerification}"/>
+                      <Ellipse Style="{StaticResource RuleRadioDot}" Tag="{Binding IsDirectVerification}"/>
+                    </Grid>
+                    <StackPanel Grid.Column="1">
+                      <WrapPanel>
+                        <TextBlock Text="直接采信模型" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                        <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center"
+                                Visibility="{Binding IsCommunityMode, Converter={StaticResource BooleanVisibility}}">
+                          <TextBlock Text="其他群推荐" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                        </Border>
+                      </WrapPanel>
+                      <TextBlock Text="直接采信模型整理结果，不做额外核对与拦截；响应更快、更省用量。"
+                                 Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </Grid>
+                </Button>
+                <Border x:Name="RuleCustomVerificationNotice" Background="{StaticResource AcademicGoldPaper}"
+                        BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1" CornerRadius="8"
+                        Padding="10,7" Margin="0,8,0,0"
+                        Visibility="{Binding IsCustomVerificationMode, Converter={StaticResource BooleanVisibility}}">
+                  <TextBlock Style="{StaticResource Caption}" Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap"
+                             Text="当前为自定义单开组合（可在下方「核对细节」查看），点击上方任一选项可一键切回标准模式。"/>
                 </Border>
-                <Border Grid.Column="2" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
-                        CornerRadius="8" Padding="12,10,12,12" SnapsToDevicePixels="True">
+              </StackPanel>
+            </Border>
+          </Grid>
+        </Border>
+
+        <!-- Optional embedded automation host (kept collapsed when unassigned by MainWindow). -->
+        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="16,12" Margin="0,12,0,0">
+          <Border.Style>
+            <Style TargetType="Border">
+              <Setter Property="Visibility" Value="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Content, ElementName=AutomationSettingsHost}" Value="{x:Null}">
+                  <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Border.Style>
+          <ContentControl x:Name="AutomationSettingsHost" HorizontalContentAlignment="Stretch" Focusable="False"/>
+        </Border>
+
+        <!-- Card 3: Progressive disclosure for context windows, check details, and chat answer review -->
+        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="16,12" Margin="0,12,0,0">
+          <StackPanel>
+            <Expander x:Name="RuleReadingOptionsSubmenu" IsExpanded="False" AutomationProperties.Name="上下文与补查窗口"
+                      Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
+              <Expander.Header>
+                <DockPanel Margin="0,2">
+                  <Border DockPanel.Dock="Right" Background="{StaticResource AcademicGoldPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
+                          BorderThickness="1" CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding ContextWindowSummary}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                  </Border>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="上下文与补查窗口" FontWeight="SemiBold"/>
+                    <TextBlock Text="控制每次整理附带前后多少条群消息与补查上限" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+              </Expander.Header>
+              <Grid x:Name="RuleReadingOptions" Margin="0,10,0,4" Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
+                <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
+                        CornerRadius="8" Padding="14,12" SnapsToDevicePixels="True">
                   <StackPanel>
                     <StackPanel x:Name="RuleOfficialContextWindow"
                                 Visibility="{Binding UsesOfficialContextWindow, Converter={StaticResource BooleanVisibility}}">
-                      <TextBlock Text="上下文窗口" FontWeight="SemiBold"/>
-                      <TextBlock Style="{StaticResource Caption}" Text="默认窗口" Margin="0,6,0,4"/>
-                      <WrapPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                      <TextBlock Text="默认上下文窗口" FontWeight="SemiBold"/>
+                      <WrapPanel Margin="0,6,0,0">
+                        <StackPanel Margin="0,0,12,6" MinWidth="104">
                           <Label Content="之前" Target="{Binding ElementName=RuleMinutesBefore}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleMinutesBefore" ItemsSource="{Binding WindowChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding MinutesBefore, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="默认窗口之前"/>
                         </StackPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                        <StackPanel Margin="0,0,12,6" MinWidth="104">
                           <Label Content="之后" Target="{Binding ElementName=RuleMinutesAfter}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleMinutesAfter" ItemsSource="{Binding WindowChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding MinutesAfter, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="默认窗口之后"/>
                         </StackPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="80">
+                        <StackPanel Margin="0,0,12,6" MinWidth="90">
                           <Label Content="最多" Target="{Binding ElementName=RuleMaxMessages}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleMaxMessages" ItemsSource="{Binding MessageChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding MaxMessages, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="默认窗口最多消息数"/>
                         </StackPanel>
                       </WrapPanel>
-                      <TextBlock Style="{StaticResource Caption}" Text="补查上限" Margin="0,6,0,4"/>
-                      <WrapPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                      <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Margin="0,6,0,8"/>
+                      <TextBlock Text="模型主动补查上限" FontWeight="SemiBold"/>
+                      <WrapPanel Margin="0,6,0,0">
+                        <StackPanel Margin="0,0,12,6" MinWidth="104">
                           <Label Content="往前最多" Target="{Binding ElementName=RuleMaxMinutesBefore}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleMaxMinutesBefore" ItemsSource="{Binding LookupBeforeChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding MaxMinutesBefore, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查往前最多"/>
                         </StackPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="96">
+                        <StackPanel Margin="0,0,12,6" MinWidth="104">
                           <Label Content="往后最多" Target="{Binding ElementName=RuleMaxMinutesAfter}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleMaxMinutesAfter" ItemsSource="{Binding LookupAfterChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding MaxMinutesAfter, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查往后最多"/>
                         </StackPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="80">
+                        <StackPanel Margin="0,0,12,6" MinWidth="90">
                           <Label Content="最多纳入" Target="{Binding ElementName=RuleMaxTotalMessages}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleMaxTotalMessages" ItemsSource="{Binding TotalMessageChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding MaxTotalMessages, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查最多纳入消息数"/>
                         </StackPanel>
-                        <StackPanel Margin="0,0,10,6" MinWidth="80">
+                        <StackPanel Margin="0,0,12,6" MinWidth="90">
                           <Label Content="补查轮数" Target="{Binding ElementName=RuleLookupRounds}" Style="{StaticResource RuleFieldLabel}"/>
                           <ComboBox x:Name="RuleLookupRounds" ItemsSource="{Binding RoundChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                     SelectedValue="{Binding LookupRounds, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="补查轮数"/>
@@ -336,8 +542,8 @@
                     <StackPanel x:Name="RuleCommunityContextWindow"
                                 Visibility="{Binding UsesCommunityOverlapWindow, Converter={StaticResource BooleanVisibility}}">
                       <TextBlock Text="跨周期衔接上下文" FontWeight="SemiBold"/>
-                      <TextBlock Style="{StaticResource Caption}" Text="定时整理直接按时间顺序整段通读；为避免切分边界前后的消息落下，可选择每次重复纳入上一轮末尾的已读消息量。" TextWrapping="Wrap" Margin="0,4,0,8"/>
-                      <StackPanel HorizontalAlignment="Left" MinWidth="120" Margin="0,0,0,6">
+                      <TextBlock Style="{StaticResource Caption}" Text="定时整理按时间顺序整段通读；为避免切分边界前后的消息落下，可重复纳入上一轮末尾的已读消息。" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                      <StackPanel HorizontalAlignment="Left" MinWidth="140" Margin="0,0,0,6">
                         <Label Content="每次重复纳入的消息量" Target="{Binding ElementName=RuleCommunityOverlapMessages}" Style="{StaticResource RuleFieldLabel}"/>
                         <ComboBox x:Name="RuleCommunityOverlapMessages" ItemsSource="{Binding CommunityOverlapChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
                                   SelectedValue="{Binding CommunityOverlapMessages, Mode=TwoWay}" MinHeight="30" AutomationProperties.Name="每次重复纳入的消息量"/>
@@ -348,53 +554,74 @@
                 </Border>
               </Grid>
             </Expander>
-            <!-- This rule group's checks, next to its 程序复核 and AI 复核 switches. A check without effect under the
-                 current switches is faded but stays editable. -->
-            <Expander x:Name="RuleCheckDetails" Header="核对细节" IsExpanded="False" Margin="0,12,0,0"
+
+            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,8"
+                    Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}"/>
+
+            <Expander x:Name="RuleCheckDetails" IsExpanded="False" AutomationProperties.Name="核对细节"
                       Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}">
-              <StackPanel Margin="0,10,0,0">
-                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                           Text="这个规则组的消息整理时，按下面的选择核对和复核。每项注明需要哪个开关；当前开关下不起作用的项会变淡，仍可预先设好。"/>
-                <ItemsControl x:Name="RuleCheckSections" ItemsSource="{Binding CheckSections}" AutomationProperties.Name="核对细节分组"
-                              KeyboardNavigation.TabNavigation="Continue">
-                  <ItemsControl.ItemTemplate><DataTemplate>
-                    <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
-                            CornerRadius="8" Padding="12,10,12,12" Margin="0,10,0,0" SnapsToDevicePixels="True">
-                      <StackPanel>
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                        <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                        <ItemsControl ItemsSource="{Binding Rows}" KeyboardNavigation.TabNavigation="Continue">
-                          <ItemsControl.ItemTemplate><DataTemplate>
-                            <StackPanel x:Name="RuleCheckRow" Margin="0,10,0,0">
-                              <WrapPanel>
-                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
-                                        Margin="8,0,0,0" VerticalAlignment="Center"
-                                        Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
-                                  <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
-                                </Border>
-                              </WrapPanel>
-                              <TextBlock Text="{Binding ScopeNote}" Style="{StaticResource Caption}" Foreground="{StaticResource AcademicGoldInk}"
-                                         TextWrapping="Wrap" Margin="0,3,0,0"/>
-                              <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
-                              <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
-                                        DisplayMemberPath="Label" MinWidth="260" HorizontalAlignment="Left"
-                                        AutomationProperties.Name="{Binding Title}"/>
-                              <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                            </StackPanel>
-                            <DataTemplate.Triggers>
-                              <DataTrigger Binding="{Binding IsApplicable}" Value="False">
-                                <Setter TargetName="RuleCheckRow" Property="Opacity" Value="0.55"/>
-                              </DataTrigger>
-                            </DataTemplate.Triggers>
-                          </DataTemplate></ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                      </StackPanel>
-                    </Border>
-                  </DataTemplate></ItemsControl.ItemTemplate>
-                </ItemsControl>
+              <Expander.Header>
+                <DockPanel Margin="0,2">
+                  <Border DockPanel.Dock="Right" Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="8,2"
+                          Margin="10,0,0,0" VerticalAlignment="Center"
+                          Visibility="{Binding HasCustomCheckDetails, Converter={StaticResource BooleanVisibility}}">
+                    <TextBlock Text="已自定义" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                  </Border>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="核对细节" FontWeight="SemiBold"/>
+                    <TextBlock Text="调整复核模型、冲突处理、判定细则与底层单开开关" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+              </Expander.Header>
+              <StackPanel Margin="0,10,0,4">
+                <Border Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10">
+                  <StackPanel>
+                    <DockPanel>
+                      <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <CheckBox x:Name="RuleVerifyWithProgram" Content="程序复核" IsChecked="{Binding VerifyWithProgram, Mode=TwoWay}"
+                                  Margin="0,0,14,0" ToolTip="用本机规则核对引文、日期、时刻与标题；关闭后直接采信模型整理结果。"/>
+                        <CheckBox x:Name="RuleVerifyWithAi" Content="AI 复核" IsChecked="{Binding VerifyWithAi, Mode=TwoWay}"
+                                  ToolTip="程序复核未确认或有疑点时，另起一次独立模型调用核对原文。"/>
+                      </WrapPanel>
+                      <TextBlock Text="底层开关（按需微调）" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"
+                               Text="日常使用上方「严谨核对 / 直接采信」二选一即可；仅在需要单独开关其中一项时再手动调整。"/>
+                  </StackPanel>
+                </Border>
+                <ItemsControl x:Name="RuleCheckSections" ItemsSource="{Binding CheckSections}"
+                              ItemTemplate="{StaticResource RuleCheckSectionTemplate}"
+                              Visibility="{Binding HasCoreCheckSections, Converter={StaticResource BooleanVisibility}}"
+                              AutomationProperties.Name="核对核心项" KeyboardNavigation.TabNavigation="Continue"/>
+                <Expander x:Name="RuleExpertCheckDetails" Header="{Binding ExpertCheckHeader}" IsExpanded="False" Margin="0,10,0,0"
+                          Visibility="{Binding HasExpertCheckSections, Converter={StaticResource BooleanVisibility}}">
+                  <ItemsControl x:Name="RuleExpertCheckSections" ItemsSource="{Binding ExpertCheckSections}"
+                                ItemTemplate="{StaticResource RuleCheckSectionTemplate}"
+                                AutomationProperties.Name="判定细则与口语时刻" KeyboardNavigation.TabNavigation="Continue"/>
+                </Expander>
+                <Expander x:Name="RuleInactiveCheckDetails" Header="{Binding InactiveCheckHeader}" IsExpanded="False" Margin="0,8,0,0"
+                          Visibility="{Binding HasInactiveCheckSections, Converter={StaticResource BooleanVisibility}}">
+                  <StackPanel Margin="0,6,0,0">
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Text="以下选项在当前核对方式下暂不生效，仍可预先调整好。"/>
+                    <ItemsControl x:Name="RuleInactiveCheckSections" ItemsSource="{Binding InactiveCheckSections}"
+                                  ItemTemplate="{StaticResource RuleCheckSectionTemplate}"
+                                  AutomationProperties.Name="当前模式未生效的核对项" KeyboardNavigation.TabNavigation="Continue"/>
+                  </StackPanel>
+                </Expander>
               </StackPanel>
             </Expander>
+
+            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,8"
+                    Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}"/>
+
+            <StackPanel Margin="0,2">
+              <CheckBox x:Name="RuleReviewAnswers" Content="聊天提问时复核回答" IsChecked="{Binding ReviewAnswers, Mode=TwoWay}"
+                        ToolTip="仅影响对话框普通提问：涉及本组群聊时，每段多一次模型请求，用原文核对初稿；不影响上方学业通知整理的复核设置"/>
+              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="26,2,0,0"
+                         Text="仅影响主窗口对话提问：涉及本组群聊时额外用原文核对初稿，不影响上方通知整理。"/>
+            </StackPanel>
           </StackPanel>
         </Border>
       </StackPanel>

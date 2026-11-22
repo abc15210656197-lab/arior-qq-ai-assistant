@@ -13,12 +13,8 @@ public partial class MainWindow
 
     private void ConfigureAcademicRuleEditor()
     {
-        AcademicRuleAutomationStaging.Children.Remove(AcademicRuleAutomationSettings);
-        AcademicReadingRules.AutomationSettings = AcademicRuleAutomationSettings;
         AcademicReadingRules.SaveRequested = SaveAcademicReadingRulesAsync;
         AcademicReadingRules.AuthorizeRequested = AuthorizeAcademicReadingRuleAsync;
-        AcademicReadingRules.EditingModeChanged += UpdateAcademicRuleCadence;
-        UpdateAcademicRuleCadence();
     }
 
     private void WorkspaceSettings_OnClick(object sender, RoutedEventArgs args)
@@ -32,9 +28,8 @@ public partial class MainWindow
         viewModel.OpenAcademicSettings();
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
         {
-            if (_closed || !AcademicLearningReview.IsVisible) return;
-            var top = AcademicLearningReview.TranslatePoint(new Point(), AcademicSettingsScroll).Y;
-            AcademicSettingsScroll.ScrollToVerticalOffset(Math.Max(0, AcademicSettingsScroll.VerticalOffset + top - 8));
+            if (_closed || !AcademicSettingsScroll.IsVisible) return;
+            _academicSettingsSectionPages?.Open(AcademicFilteringCard);
             OpenAcademicLearningReview(viewModel.LearningReviewOwner);
         }));
     }
@@ -49,13 +44,6 @@ public partial class MainWindow
     {
         var dialog = new AcademicLearningReviewWindow(owner) { Owner = this };
         dialog.ShowDialog();
-    }
-
-    private void UpdateAcademicRuleCadence()
-    {
-        var mode = AcademicReadingRules.EditingMode;
-        AcademicOfficialCadence.Visibility = SettingsVisibility(mode == AcademicReadingMode.Official);
-        AcademicCommunityCadence.Visibility = SettingsVisibility(mode == AcademicReadingMode.Community);
     }
 
     private void AcademicSettingsScroll_OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs args)
