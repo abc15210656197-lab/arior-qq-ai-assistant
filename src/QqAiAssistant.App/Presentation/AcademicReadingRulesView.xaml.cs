@@ -74,6 +74,15 @@ public partial class AcademicReadingRulesView : UserControl
         return [];
     }
 
+    public static readonly DependencyProperty LearningSettingsProperty = DependencyProperty.Register(
+        nameof(LearningSettings), typeof(MainWindowViewModel), typeof(AcademicReadingRulesView));
+
+    public MainWindowViewModel? LearningSettings
+    {
+        get => (MainWindowViewModel?)GetValue(LearningSettingsProperty);
+        private set => SetValue(LearningSettingsProperty, value);
+    }
+
     public UIElement? AutomationSettings
     {
         get => AutomationSettingsHost.Content as UIElement;
@@ -125,6 +134,7 @@ public partial class AcademicReadingRulesView : UserControl
         {
             if (_viewModel is not null) _viewModel.PropertyChanged -= ViewModel_OnPropertyChanged;
             _viewModel = viewModel;
+            LearningSettings = viewModel;
             if (viewModel is not null) viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
         }
         UpdateCheckSources();
@@ -282,6 +292,7 @@ public partial class AcademicReadingRulesView : UserControl
         RuleBoard.Visibility = rule is null ? Visibility.Visible : Visibility.Collapsed;
         if (switched)
         {
+            RuleCadenceAdvancedExpander.IsExpanded = false;
             RuleReadingOptionsSubmenu.IsExpanded = false;
             RuleCheckDetails.IsExpanded = false;
             RuleExpertCheckDetails.IsExpanded = false;

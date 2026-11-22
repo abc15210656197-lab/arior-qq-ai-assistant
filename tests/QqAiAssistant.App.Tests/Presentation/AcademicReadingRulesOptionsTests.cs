@@ -50,6 +50,15 @@ internal static class AcademicReadingRulesOptionsTests
         var save = Assert.IsType<Button>(view.FindName("SaveRulesButton"));
 
         OpenEditor(view, 0);
+        var automationCard = Assert.IsType<Border>(view.FindName("RuleAutomationCard"));
+        var officialCadence = Assert.IsType<Border>(view.FindName("RuleOfficialCadence"));
+        var communityCadence = Assert.IsType<Border>(view.FindName("RuleCommunityCadence"));
+        var cadenceAdvanced = Assert.IsType<Expander>(view.FindName("RuleCadenceAdvancedExpander"));
+        Assert.Equal(Visibility.Visible, automationCard.Visibility);
+        Assert.Equal(Visibility.Visible, officialCadence.Visibility);
+        Assert.Equal(Visibility.Collapsed, communityCadence.Visibility);
+        Assert.False(cadenceAdvanced.IsExpanded);
+
         var readingSubmenu = Assert.IsType<Expander>(view.FindName("RuleReadingOptionsSubmenu"));
         var checkDetails = Assert.IsType<Expander>(view.FindName("RuleCheckDetails"));
         // Both advanced sections start collapsed for beginners; expand when adjusting window options.
@@ -170,6 +179,9 @@ internal static class AcademicReadingRulesOptionsTests
 
         // Untouched options follow the mode; a rule switched to 跳过 hides them and stores none.
         OpenEditor(view, 1);
+        Assert.Equal(Visibility.Visible, automationCard.Visibility);
+        Assert.Equal(Visibility.Collapsed, officialCadence.Visibility);
+        Assert.Equal(Visibility.Visible, communityCadence.Visibility);
         Assert.False(readingSubmenu.IsExpanded);
         readingSubmenu.IsExpanded = true;
         Layout(view);
@@ -183,6 +195,8 @@ internal static class AcademicReadingRulesOptionsTests
         var mode = Assert.IsType<ComboBox>(view.FindName("RuleMode"));
         mode.SelectedValue = AcademicReadingMode.Official;
         Layout(view);
+        Assert.Equal(Visibility.Visible, officialCadence.Visibility);
+        Assert.Equal(Visibility.Collapsed, communityCadence.Visibility);
         Assert.Equal(Visibility.Visible, officialContext.Visibility);
         Assert.Equal(Visibility.Collapsed, communityContext.Visibility);
         Assert.True(images.IsChecked);
@@ -191,6 +205,7 @@ internal static class AcademicReadingRulesOptionsTests
         Assert.Equal(AcademicReadingOptions.OfficialDefaults, view.DraftRules[^1].Options);
         mode.SelectedValue = AcademicReadingMode.Excluded;
         Layout(view);
+        Assert.Equal(Visibility.Collapsed, automationCard.Visibility);
         Assert.Equal(Visibility.Collapsed, options.Visibility);
         Assert.Null(view.DraftRules[^1].Reading);
 

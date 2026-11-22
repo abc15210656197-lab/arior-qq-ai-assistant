@@ -1891,43 +1891,43 @@
               <Grid x:Name="AcademicSettingsCards" Margin="0,2,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="10"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <Button x:Name="AcademicEngineCard" Tag="AcademicEngineSection" Style="{StaticResource AcademicSettingsCard}"
-                        AutomationProperties.AutomationId="AcademicSettingsCard.Engine" AutomationProperties.Name="整理引擎与节奏"
-                        AutomationProperties.HelpText="{Binding EngineCardSummary}">
+                <Button x:Name="AcademicManualRejectCard" Tag="AcademicManualRejectSection" Style="{StaticResource AcademicSettingsCard}"
+                        AutomationProperties.AutomationId="AcademicSettingsCard.ManualReject" AutomationProperties.Name="手动拒收规则"
+                        AutomationProperties.HelpText="{Binding ManualRejectCardSummary}">
                   <DockPanel>
                     <Border DockPanel.Dock="Left" Width="36" Height="36" CornerRadius="9" Background="{StaticResource AccentSoftBrush}"
                             Margin="0,0,12,0" VerticalAlignment="Center">
-                      <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE945;" FontSize="16" Foreground="{StaticResource AccentBrush}"
+                      <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE71C;" FontSize="16" Foreground="{StaticResource AccentBrush}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <TextBlock DockPanel.Dock="Right" Text="›" FontSize="20" Foreground="{StaticResource MutedInkBrush}"
                                VerticalAlignment="Center" Margin="12,0,0,0"/>
                     <StackPanel VerticalAlignment="Center">
-                      <TextBlock Text="整理引擎与节奏" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                      <TextBlock Text="{Binding EngineCardSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                      <TextBlock Text="手动拒收规则" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding ManualRejectCardSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                   </DockPanel>
                 </Button>
-                <Button x:Name="AcademicFilteringCard" Grid.Column="2" Tag="AcademicFilteringSection" Style="{StaticResource AcademicSettingsCard}"
-                        AutomationProperties.AutomationId="AcademicSettingsCard.Filtering" AutomationProperties.Name="屏蔽与学习规则"
-                        AutomationProperties.HelpText="{Binding FilteringCardSummary}">
+                <Button x:Name="AcademicLearningCard" Grid.Column="2" Tag="AcademicLearningSection" Style="{StaticResource AcademicSettingsCard}"
+                        AutomationProperties.AutomationId="AcademicSettingsCard.Learning" AutomationProperties.Name="事项规则学习"
+                        AutomationProperties.HelpText="{Binding LearningCardSummary}">
                   <DockPanel>
                     <Border DockPanel.Dock="Left" Width="36" Height="36" CornerRadius="9" Background="{StaticResource AcademicGoldPaper}"
                             Margin="0,0,12,0" VerticalAlignment="Center">
-                      <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE71C;" FontSize="16" Foreground="{StaticResource AcademicGoldInk}"
+                      <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE82D;" FontSize="16" Foreground="{StaticResource AcademicGoldInk}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <TextBlock DockPanel.Dock="Right" Text="›" FontSize="20" Foreground="{StaticResource MutedInkBrush}"
                                VerticalAlignment="Center" Margin="12,0,0,0"/>
                     <StackPanel VerticalAlignment="Center">
                       <WrapPanel>
-                        <TextBlock Text="屏蔽与学习规则" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        <TextBlock Text="事项规则学习" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
                         <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1" Margin="8,0,0,0" VerticalAlignment="Center"
                                 Visibility="{Binding HasPendingLearningProposals, Converter={StaticResource BooleanVisibility}}">
                           <TextBlock Text="{Binding PendingLearningProposalCountLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
                         </Border>
                       </WrapPanel>
-                      <TextBlock Text="{Binding FilteringCardSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                      <TextBlock Text="{Binding LearningCardSummary}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                   </DockPanel>
                 </Button>
@@ -2671,131 +2671,15 @@
                     HorizontalScrollBarVisibility="Disabled" Foreground="{StaticResource InkBrush}">
         <!-- Tag is the section's title, shown in the bar above. -->
         <Grid x:Name="AcademicSettingsSections" Margin="30,20,30,30" MaxWidth="880">
-          <!-- Section 1: Engine model & cadence (global across all rule groups) -->
-          <StackPanel x:Name="AcademicEngineSection" Tag="整理引擎与节奏" Visibility="Collapsed">
+          <!-- Section 1: Manual reject rules (highest priority, immediate effect) -->
+          <StackPanel x:Name="AcademicManualRejectSection" Tag="手动拒收规则" Visibility="Collapsed">
             <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,14"
-                       Text="所有规则组共用这里的整理模型；官方通知群与其他群聊的整理节奏分别独立控制。"/>
-            <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                    CornerRadius="10" Padding="18,16">
-              <StackPanel>
-                <StackPanel IsEnabled="{Binding CanEditLearning}">
-                  <TextBlock Text="通知整理" FontWeight="SemiBold" FontSize="15"
-                             ToolTip="所有规则组共用这个模型；整理频率按读取方式分别设置。"/>
-                  <TextBlock Text="后台读取群消息并提炼学业事项时使用的模型与思考强度。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,12"/>
-                  <TextBlock Text="{Binding GlobalQwenBackgroundModelLabel}" Margin="0,0,0,10"
-                             Visibility="{Binding IsGlobalQwenProvider, Converter={StaticResource BooleanVisibility}}"/>
-                  <Grid Margin="0,0,0,4" Visibility="{Binding IsGlobalCodexProvider, Converter={StaticResource BooleanVisibility}}">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                    <StackPanel>
-                      <TextBlock Text="整理模型" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                      <ComboBox ItemsSource="{Binding LearningModels}" DisplayMemberPath="Label" SelectedValuePath="Id"
-                                SelectedValue="{Binding SummaryModelId, Mode=TwoWay}" AutomationProperties.Name="通知整理模型" ToolTip="整理模型"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                      <TextBlock Text="思考强度" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                      <ComboBox ItemsSource="{Binding SummaryReasoningOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
-                                SelectedValue="{Binding SummaryReasoning, Mode=TwoWay}" AutomationProperties.Name="通知整理思考强度" ToolTip="思考强度"/>
-                    </StackPanel>
-                  </Grid>
-                </StackPanel>
-                <DockPanel Margin="0,12,0,0">
-                  <Button DockPanel.Dock="Left" Content="保存引擎设置" Command="{Binding SaveLearningSettingsCommand}"/>
-                  <TextBlock Text="{Binding LearningSaveStatus}" Style="{StaticResource Caption}" VerticalAlignment="Center"
-                             Margin="12,0,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                </DockPanel>
-              </StackPanel>
-            </Border>
-
-            <Border x:Name="AcademicOfficialCadence" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
-                    BorderThickness="1" CornerRadius="10" Padding="18,16" Margin="0,14,0,0">
-              <StackPanel IsEnabled="{Binding CanEditLearning}">
-                <TextBlock Text="官方通知群（立即读取）" FontWeight="SemiBold" FontSize="15"/>
-                <TextBlock Text="群里发来新通知时，等待一段自然停顿后整批整理，避免把连续几条消息拆碎。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,12"/>
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
-                    <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
-                    <ColumnDefinition Width="*"/>
-                  </Grid.ColumnDefinitions>
-                  <StackPanel>
-                    <TextBlock Text="静默切段（防抖）" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                    <ComboBox ItemsSource="{Binding OfficialQuietWindowIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                              SelectedValue="{Binding OfficialGroupQuietWindowMinutes, Mode=TwoWay}" AutomationProperties.Name="单群静默打包窗长"
-                              ToolTip="同一群安静满这段时间再整批交给模型整理——一段对话的自然停顿；设为关闭则不等待。"/>
-                  </StackPanel>
-                  <StackPanel Grid.Column="2" IsEnabled="{Binding IsOfficialQuietWindowEnabled}">
-                    <TextBlock Text="最长跨度" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                    <ComboBox ItemsSource="{Binding OfficialQuietMaxAgeIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                              SelectedValue="{Binding OfficialGroupMaxAgeMinutes, Mode=TwoWay}" AutomationProperties.Name="单群静默最长跨度"
-                              ToolTip="忙群一直有人说话时按它强制切段——越小，每批越聚焦，AI 判断越准。"/>
-                  </StackPanel>
-                  <StackPanel Grid.Column="4">
-                    <TextBlock Text="整理间隔" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                    <ComboBox ItemsSource="{Binding OfficialSummaryIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                              SelectedValue="{Binding OfficialSummaryDelayMinutes, Mode=TwoWay}" AutomationProperties.Name="立即读取频率"
-                              ToolTip="仅在关闭「静默切段」时生效；开启静默防抖后直接按群静默打包，不再叠加全局冷却。"/>
-                  </StackPanel>
-                </Grid>
-                <TextBlock Text="{Binding SummaryIntervalSaveStatus}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite">
-                  <TextBlock.Style>
-                    <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                      <Style.Triggers>
-                        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-                      </Style.Triggers>
-                    </Style>
-                  </TextBlock.Style>
-                </TextBlock>
-                <Expander x:Name="AcademicCadenceAdvancedExpander" Header="节奏进阶设置" IsExpanded="False" Margin="0,10,0,0">
-                  <StackPanel DataContext="{Binding CadenceAdvancedOptionRow}" Margin="0,8,0,0">
-                    <WrapPanel>
-                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                      <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
-                              Margin="8,0,0,0" VerticalAlignment="Center"
-                              Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
-                        <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
-                      </Border>
-                    </WrapPanel>
-                    <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
-                    <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
-                              DisplayMemberPath="Label" MinWidth="240" HorizontalAlignment="Left"
-                              AutomationProperties.Name="{Binding Title}"/>
-                    <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                    <TextBlock Text="{Binding DataContext.CadenceOptionsSaveStatus, ElementName=AcademicEngineSection}"
-                               TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
-                      <TextBlock.Style>
-                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                          <Style.Triggers>
-                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-                          </Style.Triggers>
-                        </Style>
-                      </TextBlock.Style>
-                    </TextBlock>
-                  </StackPanel>
-                </Expander>
-              </StackPanel>
-            </Border>
-
-            <Border x:Name="AcademicCommunityCadence" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}"
-                    BorderThickness="1" CornerRadius="10" Padding="18,16" Margin="0,14,0,0">
-              <StackPanel IsEnabled="{Binding CanEditLearning}">
-                <TextBlock Text="其他群聊（定时整理）" FontWeight="SemiBold" FontSize="15"/>
-                <TextBlock Text="按固定周期整段通读近期消息，适合活跃度高的同学群与社团群。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,10"/>
-                <ComboBox ItemsSource="{Binding CommunitySummaryIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                          SelectedValue="{Binding CommunitySummaryIntervalMinutes, Mode=TwoWay}" MinWidth="200" HorizontalAlignment="Left"
-                          AutomationProperties.Name="定时整理频率" ToolTip="定时整理频率；选择每天表示每 24 小时。"/>
-              </StackPanel>
-            </Border>
-          </StackPanel>
-
-          <!-- Section 2: Manual reject rules + learning settings + learned memories + feedback diagnostics -->
-          <StackPanel x:Name="AcademicFilteringSection" Tag="屏蔽与学习规则" Visibility="Collapsed">
-            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,14"
-                       Text="统一管理绝不收取的手动屏蔽规则，以及系统从「移到与我无关」操作中提炼出的自动学习规则。"/>
+                       Text="用日常语言写明绝不收取的内容，添加后对所有规则组立即生效，且优先级高于自动学习。"/>
             <Border x:Name="AcademicManualRejectRules" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}"
                     BorderThickness="1" CornerRadius="10" Padding="18,16">
               <StackPanel>
                 <TextBlock Text="手动拒收规则（立即生效）" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock Text="用日常语言写明绝不收取的内容（支持单条或粘贴多行，一行一条；如「拼多多砍一刀、集赞投票」「早安问候图、无实质转发」）。优先级高于自动学习，仅拒点名提及的，不外推；被拒内容仍会在整理流水留痕。"
+                <TextBlock Text="支持单条或一次粘贴多行，一行一条（如「拼多多砍一刀、集赞投票」「早安问候图、无实质转发」）。仅拒点名提及的，绝不外推；被拒内容仍会在整理流水留痕。"
                            Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,12"/>
                 <Grid IsEnabled="{Binding CanEditLearning}">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -2841,9 +2725,14 @@
                 </ItemsControl>
               </StackPanel>
             </Border>
+          </StackPanel>
 
+          <!-- Section 2: Learning settings (model & cadence expanded by default) + learned rules + feedback diagnostics -->
+          <StackPanel x:Name="AcademicLearningSection" Tag="事项规则学习" Visibility="Collapsed">
+            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,14"
+                       Text="管理从「移到与我无关」操作中自动提炼的学习规则、学习模型与已学规则列表。"/>
             <Border x:Name="AcademicLearningReview" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}"
-                    BorderThickness="1" CornerRadius="10" Padding="18,16" Margin="0,14,0,0">
+                    BorderThickness="1" CornerRadius="10" Padding="18,16">
               <StackPanel>
                 <DockPanel>
                   <Button x:Name="OpenLearningReviewButton" DockPanel.Dock="Right" Content="审核学习规则"
@@ -2910,7 +2799,7 @@
                     </Style>
                   </TextBlock.Style>
                 </TextBlock>
-                <Expander x:Name="AcademicLearningEngineExpander" Header="学习模型与检查频率" IsExpanded="False" Margin="0,12,0,0">
+                <Expander x:Name="AcademicLearningEngineExpander" Header="学习模型与检查频率" IsExpanded="True" Margin="0,12,0,0">
                   <StackPanel Margin="0,10,0,0">
                     <TextBlock Text="{Binding GlobalQwenBackgroundModelLabel}" Margin="0,0,0,10"
                                Visibility="{Binding IsGlobalQwenProvider, Converter={StaticResource BooleanVisibility}}"/>

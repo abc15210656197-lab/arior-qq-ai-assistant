@@ -29,7 +29,7 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
         {
             if (_closed || !AcademicSettingsScroll.IsVisible) return;
-            _academicSettingsSectionPages?.Open(AcademicFilteringCard);
+            _academicSettingsSectionPages?.Open(AcademicLearningCard);
             OpenAcademicLearningReview(viewModel.LearningReviewOwner);
         }));
     }

@@ -82,6 +82,10 @@ public sealed partial class MainWindowViewModel
         }
     }
     public string FilteringCardSummary => $"手动拒收 {ManualRejectRules.Count:N0} 条 · 已学规则 {LearnedMemories.Count:N0} 条";
+    public string ManualRejectCardSummary => ManualRejectRules.Count == 0
+        ? "尚未添加 · 用日常语言写明绝不收取的内容"
+        : $"已添加 {ManualRejectRules.Count:N0} 条 · 立即生效，优先级高于自动学习";
+    public string LearningCardSummary => $"{_learnedMemoryCount} · {(_autoApplyLearnedRules ? "自动应用" : "逐条确认")}";
     private static string FormatCompactMinutes(int minutes) => minutes switch
     {
         _ when minutes >= 1440 && minutes % 1440 == 0 => $"{minutes / 1440} 天",
@@ -165,6 +169,7 @@ public sealed partial class MainWindowViewModel
         set
         {
             if (_disposed || _learningBusy && _academicFeedback is not null || !SetProperty(ref _autoApplyLearnedRules, value)) return;
+            OnPropertyChanged(nameof(LearningCardSummary));
             LearningSettingEdited();
             if (CanEditLearning && _academicFeedback is { } workflow && _learningAccountKey is { } accountKey)
                 _learningApplicationSave = SaveLearningApplicationAsync(workflow, accountKey, value);
@@ -468,6 +473,8 @@ public sealed partial class MainWindowViewModel
             ManualRejectRuleStatus = string.Empty;
             LearnedMemoryCount = "尚无已学规则";
             OnPropertyChanged(nameof(FilteringCardSummary));
+            OnPropertyChanged(nameof(ManualRejectCardSummary));
+            OnPropertyChanged(nameof(LearningCardSummary));
             OnPropertyChanged(nameof(EngineCardSummary));
             LearningStatus = "登录后可查看规则。";
             NotifyLearningCommands();
@@ -509,6 +516,7 @@ public sealed partial class MainWindowViewModel
         RefreshPendingLearningProposals(snapshot);
         RefreshManualRejectRuleRows(snapshot.ManualRejectRules);
         LearnedMemoryCount = snapshot.Memories.Count == 0 ? "尚无已学规则" : $"已学规则 · {snapshot.Memories.Count:N0} 条";
+        OnPropertyChanged(nameof(LearningCardSummary));
         LearningStatus = snapshot.Status ?? (snapshot.Pending > 0 ? $"已记录 {snapshot.Pending:N0} 条，等待提炼" :
             snapshot.LastLearnedAtUtc is { } learned ? $"上次归纳 {learned.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}" : "等待待确认事项的处理记录");
         NotifyLearningCommands();
@@ -540,6 +548,7 @@ public sealed partial class MainWindowViewModel
         SyncLearningRows(LearnedMemories, rows);
         OnPropertyChanged(nameof(HasNoLearnedMemories));
         OnPropertyChanged(nameof(FilteringCardSummary));
+        OnPropertyChanged(nameof(LearningCardSummary));
     }
 
     private void RefreshPendingLearningProposals(AcademicLearningSnapshot snapshot)
@@ -652,7 +661,7 @@ public sealed partial class MainWindowViewModel
         foreach (var name in new[] { nameof(LearningEnabled), nameof(LearnFromSummaries), nameof(LearnFromFeedback),
                      nameof(UseLearnedMemory), nameof(AutoApplyLearnedRules), nameof(LearningReasoningOptions), nameof(LearningReasoning),
                      nameof(SummaryReasoningOptions), nameof(SummaryReasoning), nameof(IsOfficialQuietWindowEnabled),
-                     nameof(EngineCardSummary), nameof(FilteringCardSummary) }) OnPropertyChanged(name);
+                     nameof(EngineCardSummary), nameof(FilteringCardSummary), nameof(ManualRejectCardSummary), nameof(LearningCardSummary) }) OnPropertyChanged(name);
     }
 
     private void RestoreLearningIntervals()
@@ -792,6 +801,7 @@ public sealed partial class MainWindowViewModel
         SyncLearningRows(ManualRejectRules, next);
         OnPropertyChanged(nameof(HasManualRejectRules));
         OnPropertyChanged(nameof(FilteringCardSummary));
+        OnPropertyChanged(nameof(ManualRejectCardSummary));
     }
 
     internal async Task AddManualRejectRuleAsync()
