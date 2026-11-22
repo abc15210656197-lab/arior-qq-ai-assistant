@@ -1572,6 +1572,33 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
+    public void ThePostForwardedToTwoGroupsStaysOneItemWhenOneReadingQuotesOnlyItsCutoffLine()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        const string thirdGroup = "10004";
+        store.SetCommunityScope([OtherGroup, thirdGroup], Start);
+        const string cutoffLine = "欢迎有意向报名的同学联系总监【ddl：最晚本周日11.22中午】";
+        const string wholePost = "合成社团打算在11.28晚举行音乐会，现诚邀社员在中场表演一首曲子。\n" + cutoffLine;
+        var lineOnly = new AcademicCandidate("音乐会中场表演报名", AcademicItemKind.Task, cutoffLine,
+            Date: new(2026, 11, 22), DateRole: AcademicDateRole.Deadline).RequireReview("合成待核实原因。");
+        var whole = lineOnly with { Evidence = wholePost };
+        var unrelated = lineOnly with { Title = "合唱团招新报名", Evidence = wholePost };
+
+        var snapshot = store.Snapshot();
+        Assert.True(store.TryApplyCommunityBatch(snapshot.CommunityAuthorizationVersion, Start.AddDays(-7), Start.AddMinutes(1),
+            [(Source("in-other", Start.AddMinutes(-3), OtherGroup), [lineOnly]),
+                (Source("in-third", Start.AddMinutes(-2), thirdGroup), [whole, unrelated])]));
+
+        var items = fixture.Open().Snapshot().Items;
+        Assert.Equal(2, items.Count);
+        var merged = Assert.Single(items, item => item.Value.Title == lineOnly.Title);
+        Assert.Equal(["in-other", "in-third"], merged.Sources.Select(source => source.MessageId).Order());
+        Assert.Equal("in-third", Assert.Single(Assert.Single(items, item => item.Value.Title == unrelated.Title).Sources).MessageId);
+    }
+
+    [Fact]
     public void ModelReviewReasonPersistsAndIsClearedOnApproval()
     {
         using var fixture = new Fixture();

@@ -270,10 +270,17 @@ public sealed partial class AcademicWorkflowStore
         var quote = Normalize(prior.Evidence);
         var course = Normalize(prior.Course);
         var otherCourse = Normalize(next.Course);
-        if (quote.Length >= 16 && quote == Normalize(next.Evidence) &&
-            (course == otherCourse || course.Length == 0 || otherCourse.Length == 0))
-            return true;
+        var otherQuote = Normalize(next.Evidence);
         var title = Normalize(prior.Title);
+        var sameCourse = course == otherCourse || course.Length == 0 || otherCourse.Length == 0;
+        if (quote.Length >= 16 && quote == otherQuote && sameCourse)
+            return true;
+        // The same post forwarded to several groups: one reading may quote the whole post and
+        // another only the line with the cutoff. A shared title plus a contained quote is one post.
+        if (sameCourse && title.Length >= 6 && title == Normalize(next.Title) &&
+            Math.Min(quote.Length, otherQuote.Length) >= 16 &&
+            (quote.Contains(otherQuote, StringComparison.Ordinal) || otherQuote.Contains(quote, StringComparison.Ordinal)))
+            return true;
         return prior.Date is not null && prior.Time is not null && course.Length != 0 && course == otherCourse &&
             title.Length >= 6 && title == Normalize(next.Title);
     }
