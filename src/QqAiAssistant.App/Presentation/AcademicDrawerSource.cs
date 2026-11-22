@@ -45,6 +45,9 @@ internal interface IAcademicDrawerSource
     Task DismissReviewBeforeAsync(DateTimeOffset cutoffExclusiveUtc) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持批量忽略。"));
     Task OpenEvidenceAsync(AcademicSource source);
+    /// <summary>Local preview pictures of an evidence message; none where this source cannot read them.</summary>
+    Task<QqAiAssistant.App.Services.AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
+        Task.FromResult(QqAiAssistant.App.Services.AcademicEvidenceImages.None);
     Task<AcademicProfileDiscovery?> DiscoverProfileAsync();
     Task SaveProfileAsync(AcademicProfile profile);
     Task KeepItemAsync(string itemId);

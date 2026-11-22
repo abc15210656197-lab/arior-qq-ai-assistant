@@ -116,6 +116,11 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    internal bool IsEvidenceSourceAuthorized(AcademicSource source)
+    {
+        lock (_sync) return IsRecheckSourceAuthorized(source);
+    }
+
     private bool IsRecheckSourceAuthorized(AcademicSource source) =>
         _replaySourceRoles?.Contains((source.GroupId, source.IsCommunity)) ?? (source.IsCommunity
             ? _state.CommunityGroupIds.Contains(source.GroupId, StringComparer.Ordinal) : IsAuthorized(source.GroupId));

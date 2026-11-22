@@ -53,6 +53,12 @@ internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDispo
         }
     }
 
+    /// <summary>Synthetic evidence pictures for layout and demonstration fixtures; none by default.</summary>
+    internal Func<AcademicSource, QqAiAssistant.App.Services.AcademicEvidenceImages>? EvidenceImages { get; set; }
+
+    public Task<QqAiAssistant.App.Services.AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
+        Task.FromResult(EvidenceImages?.Invoke(source) ?? QqAiAssistant.App.Services.AcademicEvidenceImages.None);
+
     public event Action? Changed;
 
     public AcademicDrawerSnapshot GetSnapshot()

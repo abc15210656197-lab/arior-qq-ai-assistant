@@ -813,7 +813,7 @@
                               Visibility="{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"/>
                     </WrapPanel>
                     <Expander Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="2" Header="详情与来源" Margin="0,4,0,0"
-                              IsExpanded="{Binding OpenDetails, Mode=OneTime}"
+                              IsExpanded="{Binding OpenDetails, Mode=OneTime}" Expanded="EvidenceExpander_OnExpanded"
                               FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
                               Visibility="{Binding HasMore, Converter={StaticResource BooleanVisibility}}">
                       <StackPanel Margin="12,5,0,1" TextElement.Foreground="{StaticResource InkBrush}">
@@ -828,8 +828,25 @@
                         <StackPanel Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
                           <TextBlock Text="QQ 原文依据" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"
                                      Margin="0,0,0,3"/>
+                          <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,2,0,4"
+                                        Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate>
+                                <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
+                                       Margin="0,0,0,4" ToolTip="QQ 原图（本机预览）"/>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                          <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
+                                     Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                           <TextBox Text="{Binding Evidence, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                                   FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"/>
+                                   FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"
+                                   Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
+                          <Expander Header="本机识别的图片文字（可能有错）" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                    Visibility="{Binding Pictures.HidesText, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
+                            <TextBox Text="{Binding Evidence, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" Margin="12,3,0,0"
+                                     FontSize="11" MaxHeight="170" VerticalScrollBarVisibility="Auto"/>
+                          </Expander>
                           <ItemsControl ItemsSource="{Binding Sources}" Margin="0,4,0,0">
                             <ItemsControl.ItemTemplate>
                               <DataTemplate>
@@ -844,7 +861,10 @@
                           <TextBlock Text="{Binding ScheduleEvidenceHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"
                                      Margin="0,0,0,3"/>
                           <TextBox Text="{Binding ScheduleEvidence.Quote, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                                   FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"/>
+                                   FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"
+                                   Visibility="{Binding ScheduleTextVisible, Converter={StaticResource BooleanVisibility}}"/>
+                          <TextBlock Text="见上方原图。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
+                                     Visibility="{Binding ScheduleShownByPicture, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                           <Button DataContext="{Binding ScheduleEvidence}" Content="{Binding Label}" Click="OpenEvidence_OnClick"
                                   Style="{StaticResource AcademicEvidenceAction}" HorizontalContentAlignment="Left" HorizontalAlignment="Left"
                                   Margin="0,4,0,0" ToolTip="打开本机归档中用于核对时间的 QQ 消息"/>
@@ -922,10 +942,27 @@
                               ToolTip="舍弃这条建议"/>
                     </WrapPanel>
                     <Expander Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Header="对照原文" Margin="0,4,0,0"
-                              FontSize="11" Foreground="{StaticResource AcademicGoldInk}">
+                              FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Expanded="EvidenceExpander_OnExpanded">
                       <StackPanel Margin="12,5,0,1">
+                        <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,2,0,4"
+                                        Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate>
+                                <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
+                                       Margin="0,0,0,4" ToolTip="QQ 原图（本机预览）"/>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                          <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
+                                     Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                         <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                                 MaxHeight="165" VerticalScrollBarVisibility="Auto"/>
+                                 MaxHeight="165" VerticalScrollBarVisibility="Auto"
+                                 Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
+                        <Expander Header="本机识别的图片文字（可能有错）" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                  Visibility="{Binding Pictures.HidesText, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
+                          <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" Margin="12,3,0,0"
+                                   FontSize="11" MaxHeight="165" VerticalScrollBarVisibility="Auto"/>
+                        </Expander>
                         <Button Content="打开 QQ 原消息" DataContext="{Binding SourceLink}" Click="OpenEvidence_OnClick"
                                 Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" Margin="0,4,0,0"/>
                       </StackPanel>

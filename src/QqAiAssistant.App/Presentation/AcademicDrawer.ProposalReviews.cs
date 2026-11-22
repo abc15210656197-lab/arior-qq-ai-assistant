@@ -102,6 +102,7 @@ internal partial class AcademicDrawer
         public string Reason => proposal.Reason;
         public string EvidenceText => proposal.Evidence.Quote;
         public AcademicDrawerEvidence SourceLink => new(proposal.Evidence.Source);
+        public AcademicEvidencePictures Pictures { get; } = new(proposal.Evidence.Source);
         public string? Location => proposal.Location;
         public bool HasLocation => !string.IsNullOrWhiteSpace(Location);
         public string TimeLabel

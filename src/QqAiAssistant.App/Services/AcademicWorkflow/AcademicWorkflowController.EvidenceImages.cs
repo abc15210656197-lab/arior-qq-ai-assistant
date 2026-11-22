@@ -1,0 +1,22 @@
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+internal sealed partial class AcademicWorkflowController
+{
+    /// <summary>
+    /// Preview pictures of an evidence message shown in the drawer. Only a message of a group the drawer currently
+    /// shows and the workflow is authorized to read; anything else returns no pictures.
+    /// </summary>
+    public async Task<AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source)
+    {
+        string account;
+        AcademicWorkflowStore store;
+        lock (_gate)
+        {
+            if (_disposed || _account is null || _store is null) return AcademicEvidenceImages.None;
+            if (!_groups.Concat(_communityGroups).Any(group => group.Id == source.GroupId)) return AcademicEvidenceImages.None;
+            (account, store) = (_account, _store);
+        }
+        if (!store.IsEvidenceSourceAuthorized(source)) return AcademicEvidenceImages.None;
+        return await _session.ReadAcademicEvidenceImagesAsync(account, source, CancellationToken.None).ConfigureAwait(false);
+    }
+}
