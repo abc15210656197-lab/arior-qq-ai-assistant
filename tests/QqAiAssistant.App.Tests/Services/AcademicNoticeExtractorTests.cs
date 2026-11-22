@@ -1208,7 +1208,9 @@ public sealed class AcademicNoticeExtractorTests
             date = "2026-11-25", date_quote = "11月25日", time = modelTime, time_quote = quote
         }));
         Assert.Equal(new DateOnly(2026, 11, 25), result.Date);
-        Assert.Equal(matches ? TimeOnly.Parse(modelTime) : (TimeOnly?)null, result.Time);
+        if (matches) Assert.Equal(TimeOnly.Parse(modelTime), result.Time);
+        // Not confirmed: no clock, or the cited clock held for the independent review.
+        else Assert.True(result.Time is null || result.AwaitsScheduleReview);
         Assert.Null(result.EndTime);
         Assert.Null(result.Location);
         Assert.Equal(!matches, result.NeedsReview);

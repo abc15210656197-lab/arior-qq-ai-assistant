@@ -16,6 +16,17 @@ public sealed partial record AcademicCandidate
     /// </summary>
     [JsonIgnore]
     internal bool AwaitsScheduleReview { get; init; }
+
+    /// <summary>
+    /// The independent review agreed that this message gives a new schedule for the saved item the model matched it to.
+    /// In memory only, like <see cref="AwaitsScheduleReview"/>.
+    /// </summary>
+    [JsonIgnore]
+    internal bool ConfirmedScheduleChange { get; init; }
+
+    /// <summary>Only the clock waits for the review; the date was confirmed locally. In memory only.</summary>
+    [JsonIgnore]
+    internal bool OnlyClockAwaitsReview { get; init; }
 }
 
 /// <summary>
@@ -29,6 +40,13 @@ public sealed partial class AcademicNoticeExtractor
     internal const string ScheduleReviewDisagreementPrefix = "独立复核认为与原文不符：";
     internal const string UngroundedTitleReviewReason = "引用的原文不足以核实事项名称。";
     internal const string UnverifiedScheduleReferenceReviewReason = "模型引用的时间上下文无法与这条通知核对。";
+    internal const string TentativeScheduleReviewReason = "原文中的安排仍带有暂定或不确定的表述。";
+    // Words that may make a date tentative, beyond the shared doubt list. A hit only holds a new item for the review.
+    private static readonly System.Text.RegularExpressions.Regex TentativeWording = Pattern(
+        "初定|拟定|拟于|拟在|预计|估计|大约|左右|暂时|有可能|看情况|视情况|待确认|待公布|待安排|另行安排|以通知为准|时间未定|具体时间另");
+    // A cited clock: digits or Chinese numerals with 点/时/a colon, or a twelve-hour "7pm".
+    private static readonly System.Text.RegularExpressions.Regex ClockLike = Pattern(
+        @"[0-9０-９零〇一二两三四五六七八九十]{1,3}\s*(?:[点时:：]|[aApP]\.?[mM])");
     private const int MaximumReviewImages = 24;
     internal const int MaximumReviewItemsPerCall = 60;
     private const int MaximumReviewReasonLength = 80;
@@ -49,7 +67,10 @@ public sealed partial class AcademicNoticeExtractor
         "3. 看同一条消息里是否有另一个日期或时刻更像这条事项的，例如活动日期和报名截止日期不同；" +
         "原文给出几个可选日期（“或”）而事项只取了其中一个，算不一致；\n" +
         "4. 消息附带的图片和文件页面画面都列在该消息下，以画面为准，本机识别的文字可能有错；没有附画面就只看文字；\n" +
-        "5. 标题要确实是这条消息所说的那件事，可以概括，但不能张冠李戴或无中生有。\n" +
+        "5. 标题要确实是这条消息所说的那件事，可以概括，但不能张冠李戴或无中生有；\n" +
+        "6. 原文表明这个日期或时刻只是暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响；\n" +
+        "7. 带 previous 的事项：另一个模型认为这条消息是在给那个已存事项新的安排。还要判断这条消息是否确实在说同一件事" +
+        "（不同章节、不同周次的作业或活动是两件事），并且给出的正是事项里写的新安排；两件事就算不一致。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "不一致时 reason 用一句中文说明原文实际怎么说，不超过60字；一致时 reason 留空。不要输出其他内容。\n" +
         "待核对事项：\n";
@@ -111,6 +132,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (candidate.ReviewReasonOrigin != AcademicReviewReasonOrigin.Rule) return false;
         if (candidate.ReviewReason == UngroundedTitleReviewReason) return true;
+        if (candidate.ReviewReason == TentativeScheduleReviewReason) return candidate.Change == AcademicChange.Create;
         var dated = candidate.Date is null && AdoptableProposal(candidate) is { Date: not null };
         if (candidate.ReviewReason == AnchorQuoteReviewReason(notice))
             return (dated || candidate.ScheduleProposals is null or { Length: 0 }) && notice.IsImageText && notice.VisualImages.Count > 0;
@@ -161,7 +183,7 @@ public sealed partial class AcademicNoticeExtractor
         }
         var rows = chunk.Select((target, index) => (Id: "r" + (index + 1).ToString(CultureInfo.InvariantCulture), target.MessageId,
             target.Index, Candidate: result[target.MessageId][target.Index])).ToArray();
-        var claims = rows.Select(row => ReviewClaim(row.Id, aliases[row.MessageId], row.Candidate)).ToArray();
+        var claims = rows.Select(row => ReviewClaim(row.Id, aliases[row.MessageId], row.Candidate, byId[row.MessageId])).ToArray();
         var question = ScheduleReviewQuestion + JsonSerializer.Serialize(claims, ReviewWireOptions);
 
         var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
@@ -204,7 +226,7 @@ public sealed partial class AcademicNoticeExtractor
         return error;
     }
 
-    private static ReviewClaimWire ReviewClaim(string id, string source, AcademicCandidate candidate)
+    private static ReviewClaimWire ReviewClaim(string id, string source, AcademicCandidate candidate, AcademicNotice notice)
     {
         var proposal = candidate.Date is null ? candidate.ScheduleProposals?.FirstOrDefault() : null;
         var date = candidate.Date ?? proposal?.Date;
@@ -214,7 +236,7 @@ public sealed partial class AcademicNoticeExtractor
         return new(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatClock(time), FormatClock(end),
-            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300]);
+            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice));
 
         static string? FormatClock(TimeOnly? value) => value is null ? null :
             value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -224,9 +246,13 @@ public sealed partial class AcademicNoticeExtractor
     {
         var resolvable = ReviewResolves(candidate, notice);
         var waiting = candidate.AwaitsScheduleReview;
-        candidate = candidate with { AwaitsScheduleReview = false };
+        var onlyClock = candidate.OnlyClockAwaitsReview;
+        var previous = PreviousOf(candidate, notice);
+        candidate = candidate with { AwaitsScheduleReview = false, OnlyClockAwaitsReview = false };
         if (verdict.Consistent == true)
         {
+            // Shown the saved item, the review agrees this message is its new schedule: the store may apply it.
+            if (previous is not null && candidate.Change == AcademicChange.Create) candidate = candidate with { ConfirmedScheduleChange = true };
             if (resolvable) return AdoptableProposal(candidate) is { } proposal ? AdoptReviewedProposal(candidate, proposal) : candidate.ClearReview();
             return waiting && candidate.ReviewReason == PendingScheduleReviewReason ? candidate.ClearReview() : candidate;
         }
@@ -234,13 +260,18 @@ public sealed partial class AcademicNoticeExtractor
         var said = verdict.Reason?.Trim();
         var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
             ? said : "标题、日期或时刻与原文说法不一致，请核对。");
-        if (resolvable || !waiting) return candidate.RequireReview(reason);
+        if (resolvable || !waiting || candidate.Change != AcademicChange.Create) return candidate.RequireReview(reason);
         // A claim resting only on the model's citation becomes a suggestion beside the original, not a scheduled date.
         var suggestion = new AcademicScheduleProposal(false, candidate.DisplayTitle ?? candidate.Title, candidate.Date,
             candidate.Time, candidate.EndTime, candidate.Location,
             candidate.ScheduleEvidence ?? new AcademicScheduleEvidence(notice.Source, candidate.Evidence), reason)
         { DateRole = candidate.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline ? candidate.DateRole : null };
-        return (candidate with
+        // Where only the clock was in question, the locally confirmed date stays and only the clock is set aside.
+        return (onlyClock ? candidate with
+        {
+            Time = null, EndTime = null,
+            ScheduleProposals = (candidate.ScheduleProposals ?? System.Collections.Immutable.ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion)
+        } : candidate with
         {
             Date = null, Time = null, EndTime = null, DateRole = null, ScheduleEvidence = null,
             ScheduleProposals = (candidate.ScheduleProposals ?? System.Collections.Immutable.ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion)
@@ -265,7 +296,33 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private sealed record ReviewClaimWire(string Id, string Source, string Title, string Kind, string? DateRole, string? Date,
-        string? Time, string? EndTime, string Evidence);
+        string? Time, string? EndTime, string Evidence, PreviousWire? Previous);
+
+    private sealed record PreviousWire(string Title, string? Date, string? Time);
+
+    // The saved item the model said this message changes or repeats, as the review is shown it.
+    private static PreviousWire? PreviousOf(AcademicCandidate candidate, AcademicNotice notice)
+    {
+        static string? Day(DateOnly? value) => value?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        static string? Clock(TimeOnly? value) => value is null ? null :
+            value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
+        if (candidate.Change == AcademicChange.Update && candidate.TargetItemId is { } targetId &&
+            notice.ExistingItems?.FirstOrDefault(item => item.Id == targetId) is { } target)
+            return new(target.Value.DisplayTitle ?? target.Value.Title, Day(target.Value.Date), Clock(target.Value.Time));
+        if (candidate.Change == AcademicChange.Create && candidate.SameSavedItemId is { } savedId &&
+            notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == savedId) is { } saved &&
+            (saved.Date != candidate.Date || saved.Time != candidate.Time))
+            return new(saved.Title, Day(saved.Date), Clock(saved.Time));
+        return null;
+    }
+
+    /// <summary>The model's clock, cited verbatim as a clock, when the local reader could not confirm it.</summary>
+    private static TimeOnly? CitedClock(ReplyItem item, string timingEvidence, AcademicItemKind kind) =>
+        ParseModelTime(item.Time, allowEndOfDay: kind == AcademicItemKind.Task) is { } claimed && IsText(item.TimeQuote, 18) &&
+        ClockLike.IsMatch(item.TimeQuote) && AcademicQuoteGrounding.Find(timingEvidence, item.TimeQuote, 18) is not null &&
+        // A cited clock the local reader does read must at least read as the claimed value on its own.
+        (ParseTime(item.TimeQuote.Trim(), allowEndOfDay: kind == AcademicItemKind.Task) is not { } read || read == claimed)
+            ? claimed : null;
 
     internal sealed record ReviewVerdict
     {

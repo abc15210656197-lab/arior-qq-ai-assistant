@@ -83,6 +83,26 @@ public sealed class AcademicSavedSourceIntegrationTests
     }
 
     [Fact]
+    public async Task A_later_conflicting_time_the_review_confirmed_moves_the_item_and_keeps_the_old_value_in_its_history()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.AddFirst();
+        var notice = fixture.Notice("低碳建筑分享定于11月24日19:00开始。");
+        var candidate = await Extract(notice, false, new()
+        {
+            ["title"] = "低碳建筑分享", ["date"] = "2026-11-24", ["date_quote"] = "11月24日", ["time"] = "19:00", ["time_quote"] = "19:00"
+        }, match: true);
+        fixture.Receive(notice, candidate with { ConfirmedScheduleChange = true });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(new TimeOnly(19, 0), saved.Value.Time);
+        Assert.Equal(NextGroup, saved.Value.ScheduleEvidence?.Source.GroupId);
+        Assert.DoesNotContain(saved.PendingScheduleProposals, suggestion => suggestion.Time is not null);
+        Assert.Equal(new TimeOnly(18, 30), Assert.Single(saved.PreviousValues ?? []).Value.Time);
+    }
+
+    [Fact]
     public async Task MissingVenueAndUnmatchedSameDayEventDoNotCreateReviewSuggestions()
     {
         using var fixture = new Fixture();

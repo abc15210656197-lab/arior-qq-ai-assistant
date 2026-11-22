@@ -30,7 +30,13 @@ public sealed partial class AcademicWorkflowStore
         var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
         var proposals = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
         var title = previous.DisplayTitle ?? previous.Title;
-        if (timeConflict && (next.Date is not null || next.Time is not null))
+        // A later message the independent review confirmed as this item's new schedule moves it, keeping the old value in
+        // the item's history. A schedule the user set or confirmed, an older message, or anything still in review stays
+        // a suggestion beside the original.
+        var applyChange = timeConflict && next.ConfirmedScheduleChange && next.Date is not null && !next.NeedsReview &&
+            !stored.IsManual && stored.UserConfirmedScheduleSource is null &&
+            stored.Sources.All(saved => saved.SentAtUtc < source.SentAtUtc);
+        if (timeConflict && !applyChange && (next.Date is not null || next.Time is not null))
             proposals.Add(new(false, title, next.Date, next.Time, next.EndTime, null,
                 next.ScheduleEvidence ?? new(source, next.Evidence), "同一事项有不同的日期或时段，请对照来源。")
                 { DateRole = next.DateRole });
@@ -39,6 +45,10 @@ public sealed partial class AcademicWorkflowStore
                 { LocationEvidence = venue });
 
         var value = previous;
+        if (applyChange)
+            value = value with { Date = next.Date, Time = next.Time, EndTime = next.EndTime, DateRole = next.DateRole ?? previous.DateRole,
+                DateOptions = null, ScheduleWording = null, UnrepresentableRange = null,
+                ScheduleEvidence = next.ScheduleEvidence ?? new(source, next.Evidence) };
         if (!timeConflict && !next.HasUnresolvedScheduleChange && HasNoTiming(previous) && !HasNoTiming(next))
             value = value with { Date = next.Date, Time = next.Time, EndTime = next.EndTime, DateRole = next.DateRole ?? previous.DateRole,
                 DateOptions = next.DateOptions, ScheduleWording = next.ScheduleWording, UnrepresentableRange = next.UnrepresentableRange,

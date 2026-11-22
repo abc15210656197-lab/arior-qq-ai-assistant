@@ -108,7 +108,8 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex OptionDateToken = Pattern(AbsoluteDatePattern + "|" + RelativeDatePattern + @"|(?<listDay>[0-9０-９]{1,2})[日号]");
     private static readonly Regex WeekDate = Pattern(@"^(?<week>上上|下下|上|本|这|下)?(?:周|星期)(?<day>[一二三四五六日天])$");
     private const string ClockTimePattern =
-        @"(?:(?<period>凌晨|早上|上午|中午|下午|傍晚|晚上)\s*)?(?:(?<hour>[0-9０-９]{1,2})(?<colon>[:：])(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半))?)";
+        // Also "7pm", "7:30 p.m.", "19点一刻" and the day periods 清晨/早晨/午后/晚间/夜间/夜里.
+        @"(?:(?<period>凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚间|晚上|夜间|夜里)\s*)?(?:(?:(?<hour>[0-9０-９]{1,2})(?<colon>[:：])(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半)|(?<quarter>一刻|三刻))?)(?:\s*(?<meridiem>[aApP])\.?[mM]\.?)?|(?<hour>[0-9０-９]{1,2})\s*(?<meridiem>[aApP])\.?[mM]\.?)";
     private static readonly Regex ClockTime = Pattern("^" + ClockTimePattern + "$");
     private static readonly Regex TimeToken = Pattern(ClockTimePattern);
     private const string DayPeriodPattern = "凌晨|清晨|早上|上午|中午|下午|傍晚|晚上";
@@ -659,6 +660,7 @@ public sealed partial class AcademicNoticeExtractor
         // review of the claim: a wording the reader does not know ("周天，22号") is not a failed verification. Where the
         // local reading finds a different date, the conflict still holds the model's date back as before.
         var awaitsScheduleReview = false;
+        var onlyClockAwaitsReview = false;
         if (unrepresentableRange is not null || options is not null)
             date = null;
         else if (change == AcademicChange.Create || supplement)
@@ -688,9 +690,20 @@ public sealed partial class AcademicNoticeExtractor
             endTime = null;
         if (endTime is null && !item.EndTimeWasLeftBlank && time is not null && time == inferred.Time)
             endTime = contextClaimed ? inferred.EndTime : UseInferredTime(item.EndTime, item.EndTimeQuote, inferred.EndTime, inferred.EndTimeSource);
-        // A date resting on the citation alone carries no clock: the local checks that pair a clock with its date need the
-        // local reading of that date.
-        if (awaitsScheduleReview) time = endTime = null;
+        // The model's clock comes first. One the local reader confirms stands. One it cannot confirm (a wording it does not
+        // know, or a conflict with its own reading) is kept only when cited verbatim as a clock, and goes to the
+        // independent review with the date. An end time is kept only when confirmed locally against a local date.
+        if (awaitsScheduleReview) endTime = null;
+        // Where the local reader did read a different clock for this date, that reading stands and the model's clock stays a
+        // suggestion, as before; only a clock it could not read at all goes to the review.
+        if (time is null && date is not null && !item.TimeWasLeftBlank && !contextClaimed && change != AcademicChange.Cancel &&
+            (inferred.Time is null || date != inferred.Date) && CitedClock(item, timingEvidence, kind) is { } citedClock)
+        {
+            time = citedClock;
+            endTime = null;
+            onlyClockAwaitsReview = !awaitsScheduleReview;
+            awaitsScheduleReview = true;
+        }
         AcademicScheduleEvidence? contextEvidence = null;
         string? contextWording = null;
         var contextNeedsReview = false;
@@ -748,7 +761,14 @@ public sealed partial class AcademicNoticeExtractor
             item.DateRole != (role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => "unspecified" });
         var optionsMismatch = item.DateOptions is { Length: > 0 } &&
             (options is null || !DateOptionsMatch(item.DateOptions, options));
-        var changeNeedsReview = change switch
+        // A new message whose cited schedule differs from the saved item the model matched it to is a change, whether or
+        // not it says "改到" or "推迟". The cited date passed the local check; whether this message really moves that item
+        // is left to the independent review, which sees the saved item next to the message.
+        var reviewedChange = change == AcademicChange.Update && target is not null && !update.Success && titleGrounded &&
+            date is not null && (date != target.Item.Value.Date || time is not null && time != target.Item.Value.Time) &&
+            !ProposedChange.IsMatch(source.Clause) && !Cancellation.IsMatch(source.Clause);
+        if (reviewedChange) { awaitsScheduleReview = true; onlyClockAwaitsReview = false; }
+        var changeNeedsReview = !reviewedChange && change switch
         {
             AcademicChange.Update => ProposedChange.IsMatch(source.Clause) || (update.Success
                 ? date is null || ScheduleDateTokens(newSchedule).Length != 1 ||
@@ -801,7 +821,7 @@ public sealed partial class AcademicNoticeExtractor
                 date is not null && date == inferred.Date && inferred.Evidence is { } widened && HasDoubtfulSchedule(widened)
             : IsUncertainQuote(quote, notice.Text) ||
                 date is not null && date == inferred.Date && inferred.Evidence is { } expanded && Uncertain.IsMatch(expanded))
-            reviewRule = "原文中的安排仍带有暂定或不确定的表述。";
+            reviewRule = TentativeScheduleReviewReason;
         else if (change != AcademicChange.Cancel && date < localDate)
             reviewRule = "事项日期早于这条通知的发送日期，需要核对。";
         else if (item.EndTime is not null && endTime is null || time is null && (item.Time is not null ||
@@ -843,7 +863,7 @@ public sealed partial class AcademicNoticeExtractor
         if (awaitsScheduleReview && candidate.Date is not null)
         {
             // Until the independent review answers, the claim is held for review; the review clears this reason only.
-            candidate = candidate with { AwaitsScheduleReview = true };
+            candidate = candidate with { AwaitsScheduleReview = true, OnlyClockAwaitsReview = onlyClockAwaitsReview };
             if (reviewRule is null && !item.NeedsReview) return candidate.RequireReview(PendingScheduleReviewReason);
         }
         var modelReason = item.ReviewReason?.Trim();
@@ -1751,9 +1771,24 @@ public sealed partial class AcademicNoticeExtractor
         var clock = ClockTime.Match(source);
         if (!clock.Success) return null;
         var hour = ReadClockNumber(clock, "hour");
-        var minute = clock.Groups["minute"].Success ? ReadClockNumber(clock, "minute") : clock.Groups["half"].Success ? 30 : 0;
+        var minute = clock.Groups["minute"].Success ? ReadClockNumber(clock, "minute") : clock.Groups["half"].Success ? 30 :
+            clock.Groups["quarter"].Success ? (clock.Groups["quarter"].Value == "一刻" ? 15 : 45) : 0;
         if (allowEndOfDay && IsBareColonClock(clock) && hour == 24 && minute == 0) return AcademicClockTime.EndOfDay;
-        var period = clock.Groups["period"].Value;
+        var period = clock.Groups["period"].Value switch
+        {
+            "清晨" or "早晨" => "早上",
+            "午后" => "下午",
+            "晚间" or "夜间" or "夜里" => "晚上",
+            var other => other
+        };
+        if (clock.Groups["meridiem"].Success)
+        {
+            // "7pm", "12 a.m.": a twelve-hour clock with its own half of the day; a day period must agree with it.
+            var afternoon = clock.Groups["meridiem"].Value is "p" or "P";
+            if (hour is < 1 or > 12 || period.Length != 0 && (period is "下午" or "傍晚" or "晚上") != afternoon) return null;
+            hour = afternoon ? hour % 12 + 12 : hour % 12;
+            return minute is >= 0 and < 60 ? new TimeOnly(hour, minute) : null;
+        }
         if (period is "下午" or "傍晚" or "晚上" or "中午")
         {
             if (hour is < 1 or > 23) return null;
@@ -1817,7 +1852,7 @@ public sealed partial class AcademicNoticeExtractor
             // Exempt only the completion-condition prefix, so a later "暂定"/question/negation
             // remains doubtful. Conditions about the schedule itself ("如果周五有课") never match.
             var audienceConditions = AudienceCompletionCondition.Matches(segment).Select(match => match.Groups["condition"]).ToArray();
-            if (Uncertain.Matches(segment).Any(doubt => !audienceConditions.Any(condition =>
+            if (Uncertain.Matches(segment).Concat(TentativeWording.Matches(segment)).Any(doubt => !audienceConditions.Any(condition =>
                 doubt.Index >= condition.Index && doubt.Index + doubt.Length <= condition.Index + condition.Length)))
                 return true;
         }
