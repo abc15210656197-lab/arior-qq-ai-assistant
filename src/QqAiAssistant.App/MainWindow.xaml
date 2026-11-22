@@ -175,6 +175,40 @@
         <Border Background="Transparent"><ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/></Border>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <!-- 群组规则 section cards: the page's white card; clicking one opens its section as a full-window page. -->
+    <Style x:Key="AcademicSettingsCard" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+      <Setter Property="Background" Value="{StaticResource CardBrush}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="14,12"/>
+      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="CardChrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}"
+                SnapsToDevicePixels="True">
+          <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter TargetName="CardChrome" Property="Background" Value="{StaticResource SidebarBrush}"/>
+            <Setter TargetName="CardChrome" Property="BorderBrush" Value="#D8C1D6"/>
+          </Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Setter TargetName="CardChrome" Property="Background" Value="{StaticResource AccentSoftBrush}"/>
+            <Setter TargetName="CardChrome" Property="BorderBrush" Value="#D8C1D6"/>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False">
+            <Setter TargetName="CardChrome" Property="Opacity" Value="0.45"/>
+            <Setter Property="Cursor" Value="Arrow"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
     <Style x:Key="ConnectionRadioDot" TargetType="Ellipse">
       <Setter Property="Width" Value="10"/><Setter Property="Height" Value="10"/>
       <Setter Property="Fill" Value="{StaticResource AccentBrush}"/>
@@ -1972,17 +2006,6 @@
                       </DockPanel>
                     </StackPanel>
                   </Border>
-                  <Expander Header="最近反馈" Margin="0,10,0,0">
-                    <StackPanel Margin="0,12,0,0">
-                      <TextBox Text="{Binding AcademicFeedbackText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
-                               VerticalContentAlignment="Top" MaxHeight="240" VerticalScrollBarVisibility="Auto"
-                               AutomationProperties.Name="本机学业反馈记录"/>
-                      <Button Content="清除反馈记录" Command="{Binding ClearAcademicFeedbackCommand}" Style="{StaticResource QuietButton}"
-                              HorizontalAlignment="Left" Margin="0,10,0,5"/>
-                      <TextBlock Text="{Binding AcademicFeedbackStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                 AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                  </Expander>
                   <Grid Margin="0,9,0,0" HorizontalAlignment="Left">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Label Content="新规则生效方式" Target="{Binding ElementName=LearningApplicationPicker}" Padding="0"
@@ -2002,96 +2025,74 @@
                       </Style>
                     </TextBlock.Style>
                   </TextBlock>
-                  <Expander Header="{Binding LearnedMemoryCount}" Margin="0,7,0,0">
-                    <StackPanel Margin="0,8,0,0">
-                      <ItemsControl ItemsSource="{Binding LearnedMemories}" AutomationProperties.Name="已学规则">
-                        <ItemsControl.ItemTemplate><DataTemplate>
-                          <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,10">
-                            <StackPanel>
-                              <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="移除" Command="{Binding ForgetCommand}" Style="{StaticResource QuietButton}"
-                                        AutomationProperties.Name="{Binding Topic, StringFormat=移除规则：{0}}"/>
-                                <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                                           LineHeight="22" MaxHeight="44" VerticalAlignment="Center"/>
-                              </DockPanel>
-                              <Expander Header="详情与依据" IsExpanded="False" Margin="0,6,0,0">
-                                <StackPanel Margin="12,6,0,0">
-                                  <TextBlock Text="{Binding Topic}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                  <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,6"/>
-                                  <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"/>
-                                  <TextBlock Text="{Binding SourceGroups}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                                  <TextBlock Text="{Binding Evidence}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                                </StackPanel>
-                              </Expander>
-                            </StackPanel>
-                          </Border>
-                        </DataTemplate></ItemsControl.ItemTemplate>
-                      </ItemsControl>
-                      <Button Content="清空规则和处理记录" Command="{Binding ClearLearnedMemoryCommand}" Style="{StaticResource QuietButton}"
-                              HorizontalAlignment="Left" Margin="0,8,0,0"/>
-                      <TextBlock Text="{Binding LearningSaveStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                 AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                  </Expander>
                 </StackPanel>
               </Border>
-              <Expander Header="手动补查与课表导入" Margin="0,10,0,0">
-                <StackPanel Margin="12,7,0,0">
-                  <WrapPanel>
-                    <Button x:Name="AcademicRefreshButton" Content="补查并重新整理已授权群" Click="AcademicRefresh_OnClick"
-                            Style="{StaticResource SecondaryButton}" Visibility="Collapsed" Margin="0,0,8,6"
-                            ToolTip="手动补查群消息并重新提炼近期日程。定时组也会立即整理一次。"/>
-                    <Button x:Name="AcademicRetryButton" Content="重试未完成整理" Click="AcademicRetry_OnClick"
-                            Style="{StaticResource SecondaryButton}" Visibility="Collapsed" Margin="0,0,8,6"/>
-                    <Button x:Name="AcademicSettingsImportTimetableButton" Content="导入南大课表" Click="AcademicSettingsImportTimetable_OnClick"
-                            Style="{StaticResource QuietButton}" IsEnabled="False" Margin="0,0,0,6"
-                            ToolTip="把教务课表导入学业周历。"/>
-                  </WrapPanel>
-                  <TextBlock x:Name="AcademicCommunitySettingsStatus" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                             Visibility="Collapsed" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite"/>
-                </StackPanel>
-              </Expander>
-              <Expander Header="高级选项" Margin="0,10,0,0">
-                <StackPanel Margin="12,7,0,0">
-                  <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                             Text="这里每一项的默认值，都是你在对齐核对时做的选择。改动后立即保存，从下一次判断开始生效；标有“已修改”的项与默认不同。"/>
-                  <WrapPanel Margin="0,10,0,0">
-                    <Button Content="恢复全部默认" Command="{Binding RestoreAdvancedDefaultsCommand}"
-                            Style="{StaticResource QuietButton}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <TextBlock Text="{Binding AdvancedOptionsSaveStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                  </WrapPanel>
-                  <ItemsControl ItemsSource="{Binding AdvancedOptionSections}" AutomationProperties.Name="高级选项分组"
-                                KeyboardNavigation.TabNavigation="Continue">
-                    <ItemsControl.ItemTemplate><DataTemplate>
-                      <StackPanel Margin="0,14,0,0">
-                        <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                        <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                        <ItemsControl ItemsSource="{Binding Rows}" KeyboardNavigation.TabNavigation="Continue">
-                          <ItemsControl.ItemTemplate><DataTemplate>
-                            <StackPanel Margin="0,10,0,0">
-                              <WrapPanel>
-                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
-                                        Margin="8,0,0,0" VerticalAlignment="Center"
-                                        Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
-                                  <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
-                                </Border>
-                              </WrapPanel>
-                              <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
-                              <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
-                                        DisplayMemberPath="Label" MinWidth="260" HorizontalAlignment="Left"
-                                        AutomationProperties.Name="{Binding Title}"
-                                        IsEnabled="{Binding DataContext.CanEditLearning, RelativeSource={RelativeSource AncestorType=Expander}}"/>
-                              <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                            </StackPanel>
-                          </DataTemplate></ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                      </StackPanel>
-                    </DataTemplate></ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                </StackPanel>
-              </Expander>
+              <!-- Four sections, left to right and top to bottom; each card opens its section as the full-window
+                   page AcademicSettingsSectionPage (Tag = the section's name there). -->
+              <Grid x:Name="AcademicSettingsCards" Margin="0,14,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="10"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Button x:Name="AcademicFeedbackCard" Tag="AcademicFeedbackSection" Style="{StaticResource AcademicSettingsCard}"
+                        AutomationProperties.AutomationId="AcademicSettingsCard.Feedback" AutomationProperties.Name="最近反馈"
+                        AutomationProperties.HelpText="本机记录的学业反馈">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="›" FontSize="20" Foreground="{StaticResource MutedInkBrush}"
+                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="最近反馈" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="本机记录的学业反馈" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </DockPanel>
+                </Button>
+                <Button x:Name="AcademicLearnedRulesCard" Grid.Column="2" Tag="AcademicLearnedRulesSection" Style="{StaticResource AcademicSettingsCard}"
+                        AutomationProperties.AutomationId="AcademicSettingsCard.LearnedRules" AutomationProperties.Name="{Binding LearnedMemoryCount}"
+                        AutomationProperties.HelpText="查看或移除已学到的规则">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="›" FontSize="20" Foreground="{StaticResource MutedInkBrush}"
+                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="{Binding LearnedMemoryCount}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="查看或移除已学到的规则" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </DockPanel>
+                </Button>
+                <Button x:Name="AcademicMaintenanceCard" Grid.Row="2" Tag="AcademicMaintenanceSection" Style="{StaticResource AcademicSettingsCard}"
+                        AutomationProperties.AutomationId="AcademicSettingsCard.Maintenance" AutomationProperties.Name="手动补查与课表导入"
+                        AutomationProperties.HelpText="补查已授权群、重试整理、导入南大课表">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="›" FontSize="20" Foreground="{StaticResource MutedInkBrush}"
+                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="手动补查与课表导入" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="补查已授权群、重试整理、导入南大课表" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                    </StackPanel>
+                  </DockPanel>
+                </Button>
+                <Button x:Name="AcademicAdvancedOptionsCard" Grid.Row="2" Grid.Column="2" Tag="AcademicAdvancedOptionsSection"
+                        Style="{StaticResource AcademicSettingsCard}"
+                        AutomationProperties.AutomationId="AcademicSettingsCard.AdvancedOptions" AutomationProperties.Name="高级选项"
+                        AutomationProperties.HelpText="{Binding Text, ElementName=AcademicAdvancedOptionsCardSummary}">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="›" FontSize="20" Foreground="{StaticResource MutedInkBrush}"
+                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock Text="高级选项" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock x:Name="AcademicAdvancedOptionsCardSummary" Margin="0,3,0,0">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                            <Setter Property="Text" Value="对齐核对时的各项选择，默认就是你的选择"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding HasChangedAdvancedOptions}" Value="True">
+                                <Setter Property="Text" Value="对齐核对时的各项选择，默认就是你的选择 · 有改动"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                    </StackPanel>
+                  </DockPanel>
+                </Button>
+              </Grid>
               <TextBlock x:Name="AcademicSettingsError" Style="{StaticResource Caption}" Foreground="{StaticResource WarningBrush}"
                          TextWrapping="Wrap" Visibility="Collapsed" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
@@ -2727,6 +2728,125 @@
       <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="30,14,30,24">
         <Button Content="更多记录" Command="{Binding LoadMoreHistorySessionsCommand}" Style="{StaticResource QuietButton}"/>
       </StackPanel>
+    </Grid>
+
+    <!-- 群组规则: a section card opens its section here, over the sidebar and the page, one section at a time.
+         返回 or Esc closes it (MainWindow.AcademicSettingsCards.cs); notices stay above it, as above the settings page. -->
+    <Grid x:Name="AcademicSettingsSectionPage" Grid.ColumnSpan="2" Grid.RowSpan="2" Background="White" Panel.ZIndex="22"
+          Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle"
+          AutomationProperties.AutomationId="AcademicSettingsSectionPage"
+          AutomationProperties.Name="{Binding Text, ElementName=AcademicSettingsSectionTitle}">
+      <Grid.RowDefinitions><RowDefinition Height="76"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="24,0">
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Button x:Name="AcademicSettingsSectionBackButton" Content="返回" Style="{StaticResource SecondaryButton}"
+                  VerticalAlignment="Center" Margin="0,0,20,0" AutomationProperties.AutomationId="AcademicSettingsSectionBackButton"/>
+          <TextBlock x:Name="AcademicSettingsSectionTitle" Grid.Column="1" FontSize="24" FontWeight="SemiBold"
+                     Foreground="{StaticResource InkBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                     AutomationProperties.HeadingLevel="Level1"/>
+        </Grid>
+      </Border>
+      <ScrollViewer x:Name="AcademicSettingsSectionScroll" Grid.Row="1" VerticalScrollBarVisibility="Visible"
+                    HorizontalScrollBarVisibility="Disabled" Foreground="{StaticResource InkBrush}">
+        <!-- Tag is the section's title, shown in the bar above. -->
+        <Grid x:Name="AcademicSettingsSections" Margin="30,20,30,30" MaxWidth="880">
+          <StackPanel x:Name="AcademicFeedbackSection" Tag="最近反馈" Visibility="Collapsed">
+            <TextBox Text="{Binding AcademicFeedbackText, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                     VerticalContentAlignment="Top" MaxHeight="480" VerticalScrollBarVisibility="Auto"
+                     AutomationProperties.Name="本机学业反馈记录"/>
+            <Button Content="清除反馈记录" Command="{Binding ClearAcademicFeedbackCommand}" Style="{StaticResource QuietButton}"
+                    HorizontalAlignment="Left" Margin="0,10,0,5"/>
+            <TextBlock Text="{Binding AcademicFeedbackStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+          <StackPanel x:Name="AcademicLearnedRulesSection" Tag="{Binding LearnedMemoryCount}" Visibility="Collapsed">
+            <ItemsControl ItemsSource="{Binding LearnedMemories}" AutomationProperties.Name="已学规则">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,10">
+                  <StackPanel>
+                    <DockPanel>
+                      <Button DockPanel.Dock="Right" Content="移除" Command="{Binding ForgetCommand}" Style="{StaticResource QuietButton}"
+                              AutomationProperties.Name="{Binding Topic, StringFormat=移除规则：{0}}"/>
+                      <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                 LineHeight="22" MaxHeight="44" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <Expander Header="详情与依据" IsExpanded="False" Margin="0,6,0,0">
+                      <StackPanel Margin="12,6,0,0">
+                        <TextBlock Text="{Binding Topic}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,6"/>
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"/>
+                        <TextBlock Text="{Binding SourceGroups}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                        <TextBlock Text="{Binding Evidence}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                      </StackPanel>
+                    </Expander>
+                  </StackPanel>
+                </Border>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="清空规则和处理记录" Command="{Binding ClearLearnedMemoryCommand}" Style="{StaticResource QuietButton}"
+                    HorizontalAlignment="Left" Margin="0,8,0,0"/>
+            <TextBlock Text="{Binding LearningSaveStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+          <StackPanel x:Name="AcademicMaintenanceSection" Tag="手动补查与课表导入" Visibility="Collapsed">
+            <WrapPanel>
+              <Button x:Name="AcademicRefreshButton" Content="补查并重新整理已授权群" Click="AcademicRefresh_OnClick"
+                      Style="{StaticResource SecondaryButton}" Visibility="Collapsed" Margin="0,0,8,6"
+                      ToolTip="手动补查群消息并重新提炼近期日程。定时组也会立即整理一次。"/>
+              <Button x:Name="AcademicRetryButton" Content="重试未完成整理" Click="AcademicRetry_OnClick"
+                      Style="{StaticResource SecondaryButton}" Visibility="Collapsed" Margin="0,0,8,6"/>
+              <Button x:Name="AcademicSettingsImportTimetableButton" Content="导入南大课表" Click="AcademicSettingsImportTimetable_OnClick"
+                      Style="{StaticResource QuietButton}" IsEnabled="False" Margin="0,0,0,6"
+                      ToolTip="把教务课表导入学业周历。"/>
+            </WrapPanel>
+            <TextBlock x:Name="AcademicCommunitySettingsStatus" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                       Visibility="Collapsed" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite"/>
+            <!-- The page's error line (AcademicSettingsError) is covered by this page; the same text is shown here.
+                 Not announced a second time. -->
+            <TextBlock Text="{Binding Text, ElementName=AcademicSettingsError}" Visibility="{Binding Visibility, ElementName=AcademicSettingsError}"
+                       Style="{StaticResource Caption}" Foreground="{StaticResource WarningBrush}" TextWrapping="Wrap" Margin="0,7,0,0"/>
+          </StackPanel>
+          <StackPanel x:Name="AcademicAdvancedOptionsSection" Tag="高级选项" Visibility="Collapsed">
+            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                       Text="这里每一项的默认值，都是你在对齐核对时做的选择。改动后立即保存，从下一次判断开始生效；标有“已修改”的项与默认不同。"/>
+            <WrapPanel Margin="0,10,0,0">
+              <Button Content="恢复全部默认" Command="{Binding RestoreAdvancedDefaultsCommand}"
+                      Style="{StaticResource QuietButton}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+              <TextBlock Text="{Binding AdvancedOptionsSaveStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                         VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+            </WrapPanel>
+            <ItemsControl ItemsSource="{Binding AdvancedOptionSections}" AutomationProperties.Name="高级选项分组"
+                          KeyboardNavigation.TabNavigation="Continue">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <StackPanel Margin="0,14,0,0">
+                  <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                  <ItemsControl ItemsSource="{Binding Rows}" KeyboardNavigation.TabNavigation="Continue">
+                    <ItemsControl.ItemTemplate><DataTemplate>
+                      <StackPanel Margin="0,10,0,0">
+                        <WrapPanel>
+                          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                          <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
+                                  Margin="8,0,0,0" VerticalAlignment="Center"
+                                  Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
+                            <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                          </Border>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
+                        <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                                  DisplayMemberPath="Label" MinWidth="260" HorizontalAlignment="Left"
+                                  AutomationProperties.Name="{Binding Title}"
+                                  IsEnabled="{Binding DataContext.CanEditLearning, ElementName=AcademicAdvancedOptionsSection}"/>
+                        <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                      </StackPanel>
+                    </DataTemplate></ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Grid>
+      </ScrollViewer>
     </Grid>
 
     <Border x:Name="NewConversationGroupingOverlay" Grid.Column="1" Grid.Row="1" Panel.ZIndex="25"

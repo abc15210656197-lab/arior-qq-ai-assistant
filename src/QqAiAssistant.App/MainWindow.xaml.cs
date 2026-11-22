@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         ConfigureAcademicRuleEditor();
+        ConfigureAcademicSettingsCards();
         GroupMemoryManagement.AiEditRequested += OpenMemoryAiEditor;
         ConfigureShellChrome();
         ConfigureComposerPopupMotion();

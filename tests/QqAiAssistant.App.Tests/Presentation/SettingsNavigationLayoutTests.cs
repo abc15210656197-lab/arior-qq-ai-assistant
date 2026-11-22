@@ -103,8 +103,10 @@ public sealed class SettingsNavigationLayoutTests
         Assert.DoesNotContain(shared.Descendants(Presentation + "TextBlock"), text => (string?)text.Attribute("Text") == "所有规则组共用");
         Assert.DoesNotContain(tab.Descendants(Presentation + "Button"), button =>
             (string?)button.Attribute("Content") is "整理与学习设置" or "查看读取范围");
-        var maintenance = Assert.Single(tab.Descendants(Presentation + "Expander"), expander =>
-            (string?)expander.Attribute("Header") == "手动补查与课表导入");
+        // 手动补查与课表导入 opens from its card as a full-window page.
+        var maintenance = Assert.Single(ReadLayout().Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicMaintenanceSection");
+        Assert.Equal("手动补查与课表导入", (string?)maintenance.Attribute("Tag"));
         foreach (var handler in new[] { "AcademicRefresh_OnClick", "AcademicRetry_OnClick", "AcademicSettingsImportTimetable_OnClick" })
             Assert.Single(maintenance.Descendants(Presentation + "Button"), item => (string?)item.Attribute("Click") == handler);
     }
@@ -130,15 +132,19 @@ public sealed class SettingsNavigationLayoutTests
         Assert.Contains("{Binding CommunitySummaryIntervalMinutes, Mode=TwoWay}", comboBindings);
         Assert.Contains("{Binding LearningIntervalMinutes, Mode=TwoWay}", comboBindings);
         Assert.DoesNotContain("SelectedAiModel", tab.ToString());
-        var rules = Assert.Single(tab.Descendants(Presentation + "ItemsControl"), list =>
+        // The learned rules and the feedback history are cards on the page; their content opens as a full-window page.
+        var rules = Assert.Single(layout.Descendants(Presentation + "ItemsControl"), list =>
             (string?)list.Attribute("ItemsSource") == "{Binding LearnedMemories}");
-        // The rule editor keeps the learned rules and feedback history folded until requested.
-        foreach (var header in new[] { "{Binding LearnedMemoryCount}", "最近反馈" })
+        Assert.DoesNotContain(tab.Descendants(Presentation + "ItemsControl"), list =>
+            (string?)list.Attribute("ItemsSource") == "{Binding LearnedMemories}");
+        foreach (var (header, section) in new[] { ("{Binding LearnedMemoryCount}", "AcademicLearnedRulesSection"), ("最近反馈", "AcademicFeedbackSection") })
         {
-            var expander = tab.Descendants(Presentation + "Expander")
-                .Single(element => (string?)element.Attribute("Header") == header);
-            Assert.Null(expander.Attribute("IsExpanded"));
+            Assert.DoesNotContain(tab.Descendants(Presentation + "Expander"), element => (string?)element.Attribute("Header") == header);
+            Assert.Single(tab.Descendants(Presentation + "Button"), card => (string?)card.Attribute("Tag") == section);
+            Assert.Equal(header, (string?)layout.Descendants(Presentation + "StackPanel")
+                .Single(panel => (string?)panel.Attribute(Xaml + "Name") == section).Attribute("Tag"));
         }
+        Assert.Contains(rules.Ancestors(), element => (string?)element.Attribute(Xaml + "Name") == "AcademicLearnedRulesSection");
         Assert.Contains(tab.Descendants(Presentation + "TextBlock"), text =>
             (string?)text.Attribute("Text") == "事项规则学习");
         Assert.Single(tab.Descendants(Presentation + "TextBlock"), text =>
@@ -165,8 +171,12 @@ public sealed class SettingsNavigationLayoutTests
             .Single(element => (string?)element.Attribute("Header") == "群组规则");
         var review = Assert.Single(tab.Descendants(Presentation + "Border"), border =>
             (string?)border.Attribute(Xaml + "Name") == "AcademicLearningReview");
-        var confirmed = Assert.Single(review.Descendants(Presentation + "ItemsControl"));
+        // The confirmed rules open from the 已学规则 card on the page.
+        var learnedSection = Assert.Single(layout.Descendants(Presentation + "StackPanel"), panel =>
+            (string?)panel.Attribute(Xaml + "Name") == "AcademicLearnedRulesSection");
+        var confirmed = Assert.Single(learnedSection.Elements(Presentation + "ItemsControl"));
         Assert.Equal("{Binding LearnedMemories}", (string?)confirmed.Attribute("ItemsSource"));
+        Assert.Empty(review.Descendants(Presentation + "ItemsControl"));
         var open = Assert.Single(review.Descendants(Presentation + "Button"), button =>
             (string?)button.Attribute(Xaml + "Name") == "OpenLearningReviewButton");
         Assert.Equal("AcademicLearningReview_OnClick", (string?)open.Attribute("Click"));
