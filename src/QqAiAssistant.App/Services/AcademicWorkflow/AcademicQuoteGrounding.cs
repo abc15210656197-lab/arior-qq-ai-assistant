@@ -33,6 +33,49 @@ internal static class AcademicQuoteGrounding
         return match;
     }
 
+    // Text recognized on this computer from an image differs from what the image shows in
+    // predictable ways: "Session 2 · 2" for "Session 2.2", "I.5" for "1.5", "tO" for "to", and
+    // spaces between characters. Used only for such text, and only after an exact search failed.
+    // The match must still be unique and is returned as the recognized span, never the quote.
+    internal const int MinimumRecognizedQuoteLength = 8;
+
+    internal static string? FindInRecognizedText(string recognized, string quote, int maximumLength)
+    {
+        if (string.IsNullOrWhiteSpace(quote) || quote.Length > maximumLength) return null;
+        var query = Canonical(quote);
+        if (query.Length < MinimumRecognizedQuoteLength) return null;
+        var offsets = new List<int>(recognized.Length);
+        var source = Canonical(recognized, offsets);
+        var start = source.IndexOf(query, StringComparison.Ordinal);
+        if (start < 0 || source.IndexOf(query, start + 1, StringComparison.Ordinal) >= 0) return null;
+        var from = offsets[start];
+        var to = offsets[start + query.Length - 1] + 1;
+        return to - from > maximumLength ? null : recognized[from..to];
+    }
+
+    private static string Canonical(string text, List<int>? offsets = null)
+    {
+        var result = new StringBuilder(text.Length);
+        for (var index = 0; index < text.Length; index++)
+        {
+            var character = text[index];
+            if (char.IsWhiteSpace(character)) continue;
+            // Full-width ASCII forms become their ASCII counterparts.
+            if (character is >= '！' and <= '～') character = (char)(character - 0xFEE0);
+            character = char.ToLowerInvariant(character) switch
+            {
+                '0' => 'o',
+                '1' or 'i' or '|' => 'l',
+                '·' or '•' or '・' or '‧' => '.',
+                '、' => ',',
+                var other => other
+            };
+            result.Append(character);
+            offsets?.Add(index);
+        }
+        return result.ToString();
+    }
+
     private static string Normalize(string text, List<int>? offsets = null)
     {
         var result = new StringBuilder(text.Length);

@@ -559,7 +559,8 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
-        var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200);
+        var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ?? (notice.IsImageText
+            ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 1200) : null);
         if (!IsText(quote, 1200, multiline: true))
             return ReadProposalForUnmatchedSourceQuote(item, notice) ?? throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
 
