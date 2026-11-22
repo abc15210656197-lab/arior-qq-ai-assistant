@@ -18,11 +18,15 @@ public sealed partial class AcademicNoticeExtractor
 
     public AcademicNoticeExtractor(ILocalAiClient client) : this(client, null) { }
 
-    internal AcademicNoticeExtractor(ILocalAiClient client, AcademicNoticeMaterialReader? materials)
+    // The live workflow turns on the independent date review; a bare extractor (tests, tools) reads without it.
+    internal AcademicNoticeExtractor(ILocalAiClient client, AcademicNoticeMaterialReader? materials, bool reviewSchedules = false)
     {
         _client = client;
         _materials = materials;
+        _reviewSchedules = reviewSchedules;
     }
+
+    private readonly bool _reviewSchedules;
     public const int MaximumBatchSize = 20;
     public const int MaximumBatchCharacters = 128_000;
     public const int MaximumContextNotices = 24;
@@ -133,9 +137,16 @@ public sealed partial class AcademicNoticeExtractor
         string? workspaceFeedback = null, string? dynamicContextMemory = null,
         string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false,
         bool acceptPartialResults = false) =>
-        RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, () => ExtractBatchAsync(notices, cancellationToken,
-            workspaceMemory, workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
-            acceptPartial: acceptPartialResults));
+        RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, async () =>
+        {
+            var result = (AcademicExtractionResult)await ExtractBatchAsync(notices, cancellationToken, workspaceMemory,
+                workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
+                acceptPartial: acceptPartialResults).ConfigureAwait(false);
+            if (_reviewSchedules)
+                await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartialResults, cancellationToken)
+                    .ConfigureAwait(false);
+            return (IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>)result;
+        });
 
     // One diagnostic event per extraction: accepted, or the local rule that rejected it, with the number of
     // notices sent. A notice whose answer still fails after the repair re-read counts once under its rule, so
@@ -638,11 +649,30 @@ public sealed partial class AcademicNoticeExtractor
         if (inferred.Date is null && inferred.Wording is null && unrepresentableRange is null && options is null)
             inferred = ReadCurrentOccurrenceSchedule(item, notice.Text, kind, change, localDate);
         var verifiedDayEnd = IsVerifiedEndOfDayDeadline(item, inferred, newTiming.Clause);
-        var date = verifiedDayEnd ? inferred.Date : GroundedDate(item.Date, item.DateQuote, newTiming, localDate);
+        var groundedDate = verifiedDayEnd ? inferred.Date : GroundedDate(item.Date, item.DateQuote, newTiming, localDate);
+        var date = groundedDate;
         if (!item.DateWasLeftBlank)
             date ??= contextClaimed ? inferred.Date : UseInferredDate(item.Date, item.DateQuote, inferred);
-        if (unrepresentableRange is not null || options is not null || (change == AcademicChange.Create || supplement) && date != inferred.Date)
+        // Where the local reading finds no date at all, a date the model cites verbatim is accepted pending an independent
+        // review of the claim: a wording the reader does not know ("周天，22号") is not a failed verification. Where the
+        // local reading finds a different date, the conflict still holds the model's date back as before.
+        var awaitsScheduleReview = false;
+        if (unrepresentableRange is not null || options is not null)
             date = null;
+        else if (change == AcademicChange.Create || supplement)
+        {
+            if (date != inferred.Date)
+            {
+                date = inferred.Date is null ? groundedDate : null;
+                awaitsScheduleReview = date is not null;
+            }
+            if (date is null && inferred.Date is null && !item.DateWasLeftBlank && !contextClaimed &&
+                QuotedUnparsedDate(item, timingEvidence, localDate) is { } spokenDate)
+            {
+                date = spokenDate;
+                awaitsScheduleReview = true;
+            }
+        }
         var time = date is null ? null : verifiedDayEnd ? inferred.Time : GroundedTime(item.Time, item.TimeQuote, newTiming,
             allowEndOfDay: inferred.Time == AcademicClockTime.EndOfDay);
         if ((change == AcademicChange.Create || update.Success || supplement) &&
@@ -656,6 +686,9 @@ public sealed partial class AcademicNoticeExtractor
             endTime = null;
         if (endTime is null && !item.EndTimeWasLeftBlank && time is not null && time == inferred.Time)
             endTime = contextClaimed ? inferred.EndTime : UseInferredTime(item.EndTime, item.EndTimeQuote, inferred.EndTime, inferred.EndTimeSource);
+        // A date resting on the citation alone carries no clock: the local checks that pair a clock with its date need the
+        // local reading of that date.
+        if (awaitsScheduleReview) time = endTime = null;
         AcademicScheduleEvidence? contextEvidence = null;
         string? contextWording = null;
         var contextNeedsReview = false;
@@ -706,6 +739,9 @@ public sealed partial class AcademicNoticeExtractor
         var role = kind == AcademicItemKind.Notice || unrepresentableRange is not null ? AcademicDateRole.Unspecified :
             time == AcademicClockTime.EndOfDay ? AcademicDateRole.Deadline :
             ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote);
+        // Where the local wording rules see no cutoff or start word, the model's stated role goes to the review too.
+        if (awaitsScheduleReview && role == AcademicDateRole.Unspecified && kind != AcademicItemKind.Notice && date is not null)
+            role = item.DateRole switch { "deadline" => AcademicDateRole.Deadline, "start" => AcademicDateRole.Start, _ => role };
         var roleMismatch = role != AcademicDateRole.Unspecified && item.DateRole is not null && item.DateRole != "unspecified" &&
             item.DateRole != (role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => "unspecified" });
         var optionsMismatch = item.DateOptions is { Length: > 0 } &&
@@ -802,6 +838,12 @@ public sealed partial class AcademicNoticeExtractor
         if (reviewRule is null || date is null && options is null && reviewRule == UngroundedDateReviewReason)
             candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
         candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule);
+        if (awaitsScheduleReview && candidate.Date is not null)
+        {
+            // Until the independent review answers, the claim is held for review; the review clears this reason only.
+            candidate = candidate with { AwaitsScheduleReview = true };
+            if (reviewRule is null && !item.NeedsReview) return candidate.RequireReview(PendingScheduleReviewReason);
+        }
         var modelReason = item.ReviewReason?.Trim();
         if (reviewRule is null && item.NeedsReview && IsText(modelReason, AcademicCandidate.MaximumReviewReasonLength) && !ContainsCitation(modelReason) &&
             modelReason.TrimEnd('。', '！', '!', '.') is not ("待确认" or "需要确认" or "需确认" or "需要核对" or "不确定")

@@ -28,12 +28,13 @@ public sealed class AcademicDeadlineMarkerTests
     }
 
     [Fact]
-    public async Task A_bare_date_without_any_cutoff_word_is_still_not_taken_as_a_verified_deadline()
+    public async Task A_bare_date_without_any_cutoff_word_rests_on_its_citation_and_waits_for_the_independent_review()
     {
         var candidate = await Extract("请联系总监报名【本周日11.22】", "11.22");
 
-        Assert.Null(candidate.Date);
-        Assert.True(candidate.NeedsReview);
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.True(candidate.AwaitsScheduleReview);
+        Assert.Equal(AcademicNoticeExtractor.PendingScheduleReviewReason, candidate.ReviewReason);
     }
 
     private static async Task<AcademicCandidate> Extract(string text, string dateQuote)

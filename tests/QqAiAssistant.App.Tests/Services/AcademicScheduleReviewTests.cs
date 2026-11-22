@@ -1,0 +1,181 @@
+using System.IO;
+using System.Text.Json;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+/// <summary>Synthetic posts and scripted fake model replies only; no storage, network or real archive.</summary>
+public sealed class AcademicScheduleReviewTests
+{
+    // Wednesday 2026-11-18 10:00 Beijing time.
+    private static readonly AcademicSource Source = new("m-post", "30001", "合成社团群", new DateTimeOffset(2026, 11, 18, 2, 0, 0, TimeSpan.Zero));
+    // "周天，22号" is a cutoff wording the local reader does not parse; the model cites it verbatim.
+    private const string Post = "音乐会中场表演报名，请联系总监，周天，22号前回复。";
+    private static readonly string Extraction = JsonSerializer.Serialize(new[]
+    {
+        new { source = "m1", disposition = "actionable", decision_reason = "报名截止。", items = new object[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["title"] = "音乐会中场表演报名", ["kind"] = "task", ["evidence"] = Post, ["change"] = "create",
+                ["date_role"] = "deadline", ["date"] = "2026-11-22", ["date_quote"] = "周天，22号"
+            }
+        } }
+    });
+
+    [Fact]
+    public async Task A_cited_wording_the_local_reader_cannot_parse_passes_when_the_independent_review_agrees()
+    {
+        var client = new ScriptedClient(Reply(Extraction, 1_000, 100), Reply("""[{"id":"r1","consistent":true,"reason":""}]""", 300, 10));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, Post)]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        // A date resting on its citation alone carries no clock.
+        Assert.Null(candidate.Time);
+        Assert.Equal(AcademicDateRole.Deadline, candidate.DateRole);
+        Assert.False(candidate.NeedsReview);
+        Assert.False(candidate.AwaitsScheduleReview);
+
+        var review = client.Requests[1];
+        Assert.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, review.Question, StringComparison.Ordinal);
+        Assert.Contains("\"date\":\"2026-11-22\"", review.Question, StringComparison.Ordinal);
+        Assert.Equal(Post, Assert.Single(review.Evidence).Text);
+        Assert.True(review.IsAcademicExtraction);
+    }
+
+    [Fact]
+    public async Task Without_the_review_the_same_claim_is_held_for_a_person_instead_of_passing()
+    {
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(new ScriptedClient(Reply(Extraction)))
+            .ExtractAsync([new AcademicNotice(Source, Post)]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.Equal(AcademicNoticeExtractor.PendingScheduleReviewReason, candidate.ReviewReason);
+    }
+
+    [Fact]
+    public async Task A_disagreeing_review_turns_the_claim_into_a_suggestion_beside_the_original_with_its_reason()
+    {
+        var client = new ScriptedClient(Reply(Extraction), Reply("""[{"id":"r1","consistent":false,"reason":"原文说的是周天中午，但没有写22号以外的日期。"}]"""));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, Post)]))["m-post"]);
+
+        Assert.Null(candidate.Date);
+        Assert.True(candidate.NeedsReview);
+        Assert.StartsWith(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix, candidate.ReviewReason, StringComparison.Ordinal);
+        var suggestion = Assert.Single(candidate.ScheduleProposals ?? []);
+        Assert.Equal(new DateOnly(2026, 11, 22), suggestion.Date);
+        Assert.Equal(candidate.ReviewReason, suggestion.Reason);
+    }
+
+    [Fact]
+    public async Task A_locally_verified_date_the_review_disputes_keeps_its_date_but_goes_to_review()
+    {
+        const string verified = "请于11月22日前提交表演报名表。";
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "提交表演报名表", kind = "task", evidence = verified, change = "create",
+                date_role = "deadline", date = "2026-11-22", date_quote = "11月22日" } } }
+        });
+        var client = new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":false,"reason":"另一处写的是11月28日。"}]"""));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, verified)]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.Equal(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix + "另一处写的是11月28日。", candidate.ReviewReason);
+    }
+
+    [Theory]
+    [InlineData("rate")]
+    [InlineData("""[{"id":"r9","consistent":true}]""")]
+    [InlineData("不是 JSON")]
+    public async Task A_review_that_cannot_be_completed_is_never_taken_as_a_pass(string reviewReply)
+    {
+        object review = reviewReply == "rate" ? new LocalAiException("rate_limited", "合成限流") : Reply(reviewReply, 50, 5);
+
+        var partial = await Extractor(new ScriptedClient(Reply(Extraction, 1_000, 100), review))
+            .ExtractAsync([new AcademicNotice(Source, Post)], acceptPartialResults: true);
+        Assert.Empty(partial["m-post"]);
+        Assert.Equal(DiagnosticFailure.ScheduleReviewUnavailable, AcademicExtractionResult.FailedNotices(partial)["m-post"]);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => Extractor(new ScriptedClient(Reply(Extraction), review))
+            .ExtractAsync([new AcademicNotice(Source, Post)]));
+    }
+
+    [Fact]
+    public async Task The_review_cost_is_added_to_the_run()
+    {
+        var client = new ScriptedClient(Reply(Extraction, 1_000, 100), Reply("""[{"id":"r1","consistent":true}]""", 300, 10));
+
+        var result = await Extractor(client).ExtractAsync([new AcademicNotice(Source, Post)]);
+
+        Assert.Equal(new AcademicRunTokenUsage(2, 1_300, 110, 0, 0), AcademicExtractionResult.Usage(result));
+    }
+
+    [Fact]
+    public async Task An_image_reading_the_review_confirms_against_the_same_image_becomes_the_items_schedule()
+    {
+        const string misread = "H 引〕 ework 3\n截 二 时 间 ] 1 一 《 4 21 : 23";
+        var id = new string('b', 64);
+        using var image = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1, 2, 3 }, 100);
+        var notice = new AcademicNotice(Source, misread) { IsImageText = true, VisualImages = [image] };
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "Homework 3", kind = "task", evidence = "Homework 3 截止时间 11-22 21:23",
+                change = "create", date_role = "deadline", date = "2026-11-22", time = "21:23" } } }
+        });
+        var client = new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":true}]"""));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([notice]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.Equal(new TimeOnly(21, 23), candidate.Time);
+        Assert.False(candidate.NeedsReview);
+        Assert.Null(candidate.ScheduleProposals);
+        Assert.Single(client.Requests[1].AcademicImages);
+    }
+
+    [Fact]
+    public async Task An_image_reading_without_the_image_sent_is_not_reviewed_and_stays_a_suggestion()
+    {
+        var notice = new AcademicNotice(Source, "H 引〕 ework 3\n截 二 时 间 ] 1 一 《 4 21 : 23") { IsImageText = true };
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "Homework 3", kind = "task", evidence = "Homework 3 截止时间 11-22 21:23",
+                change = "create", date_role = "deadline", date = "2026-11-22", time = "21:23" } } }
+        });
+        var client = new ScriptedClient(Reply(reply));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([notice]))["m-post"]);
+
+        Assert.Single(client.Requests);
+        Assert.Null(candidate.Date);
+        Assert.Single(candidate.ScheduleProposals ?? []);
+    }
+
+    private static AcademicNoticeExtractor Extractor(ILocalAiClient client) => new(client, null, reviewSchedules: true);
+
+    private static AiCompletion Reply(string text, long input = 0, long output = 0) =>
+        new(text, AiCompletionStatus.Completed, "stop") { Usage = input == 0 ? null : new AiTokenUsage(input, output, input + output) };
+
+    private sealed class ScriptedClient(params object[] replies) : ILocalAiClient
+    {
+        public List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return replies[Requests.Count - 1] switch
+            {
+                AiCompletion completion => Task.FromResult(completion),
+                Exception error => Task.FromException<AiCompletion>(error),
+                _ => throw new InvalidOperationException()
+            };
+        }
+    }
+}

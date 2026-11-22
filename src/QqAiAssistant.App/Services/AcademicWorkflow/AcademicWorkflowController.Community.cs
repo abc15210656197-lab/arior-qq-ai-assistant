@@ -371,6 +371,7 @@ internal sealed partial class AcademicWorkflowController
             DiagnosticFailure.ExtractionFieldValue or DiagnosticFailure.ExtractionTargetItem or
             DiagnosticFailure.ExtractionCommunityShape => "模型返回的事项格式未通过核验",
         DiagnosticFailure.ModelIncomplete => "模型回复未完成或格式不支持",
+        DiagnosticFailure.ScheduleReviewUnavailable => "日期独立复核未完成",
         DiagnosticFailure.StorageDenied => "本机存储暂不可用",
         DiagnosticFailure.InvalidData => "本机整理数据未通过核验",
         _ => "整理过程遇到未分类错误"

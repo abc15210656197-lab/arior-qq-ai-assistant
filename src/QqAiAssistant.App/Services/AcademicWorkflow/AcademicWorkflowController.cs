@@ -61,7 +61,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     {
         _session = session;
         _client = client;
-        _extractor = new(client, _materialReader);
+        _extractor = new(client, _materialReader, reviewSchedules: true);
         _showEvidence = showEvidence;
         _profileDisplayName = profileDisplayName ?? (() => null);
         _readWorkspaceMemory = readWorkspaceMemory;

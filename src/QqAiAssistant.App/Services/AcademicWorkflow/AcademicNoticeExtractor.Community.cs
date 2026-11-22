@@ -122,6 +122,8 @@ public sealed partial class AcademicNoticeExtractor
                     result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
+            if (_reviewSchedules)
+                await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token).ConfigureAwait(false);
             return result;
         });
 
@@ -274,6 +276,8 @@ public sealed partial class AcademicNoticeExtractor
                 result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
+        if (_reviewSchedules)
+            await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token).ConfigureAwait(false);
         return result;
     }
 

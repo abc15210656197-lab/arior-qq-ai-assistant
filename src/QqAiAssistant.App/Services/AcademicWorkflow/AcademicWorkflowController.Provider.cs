@@ -47,7 +47,7 @@ internal sealed partial class AcademicWorkflowController
     private AcademicSummaryModel SummaryModel(AcademicLearningSettings settings, AcademicGroupBackgroundModelSelection? selection) =>
         selection is null
             ? new(_client, _extractor, settings.SummaryModelId, settings.SummaryReasoningEffort, "OpenAI Codex")
-            : new(selection.Client, new(selection.Client, _materialReader), selection.ModelId, selection.ReasoningEffort, "阿里云千问");
+            : new(selection.Client, new(selection.Client, _materialReader, reviewSchedules: true), selection.ModelId, selection.ReasoningEffort, "阿里云千问");
 
     private sealed record AcademicSummaryModel(ILocalAiClient Client, AcademicNoticeExtractor Extractor,
         string ModelId, string ReasoningEffort, string ProviderLabel);
