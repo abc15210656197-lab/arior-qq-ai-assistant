@@ -50,14 +50,33 @@ internal sealed partial class AcademicWorkflowController
         if (selection is null)
         {
             _extractor.Options = settings.Advanced;
-            return new(_client, _extractor, settings.SummaryModelId, settings.SummaryReasoningEffort, "OpenAI Codex");
+            return new(_client, _extractor, settings.SummaryModelId, settings.SummaryReasoningEffort, "OpenAI Codex")
+                { Advanced = settings.Advanced };
         }
         // The review model choice lists the Codex models; with 阿里云千问 the review keeps the summary model.
         var qwenOptions = settings.Advanced with { ReviewModel = AcademicReviewModel.SameAsSummary, ReviewModelId = null };
         return new(selection.Client, new(selection.Client, _materialReader, reviewSchedules: true) { Options = qwenOptions },
-            selection.ModelId, selection.ReasoningEffort, "阿里云千问");
+            selection.ModelId, selection.ReasoningEffort, "阿里云千问") { Advanced = settings.Advanced, KeepsReviewModel = true };
+    }
+
+    /// <summary>
+    /// Extractions started from here follow the checks of the rule group that reads <paramref name="source"/> until the
+    /// result is disposed. A group without its own checks keeps the account-wide values saved before checks moved to
+    /// rule groups; with 阿里云千问 the review keeps the summary model whatever the group chose.
+    /// </summary>
+    private IDisposable UseChecksOf(AcademicSummaryModel model, AcademicSource source)
+    {
+        var checks = ReadingOptionsFor(source).Checks ?? AcademicRuleChecks.From(model.Advanced);
+        if (model.KeepsReviewModel) checks = checks with { ReviewModel = AcademicReviewModel.SameAsSummary, ReviewModelId = null };
+        return AcademicNoticeExtractor.UseBatchOptions(model.Advanced.WithChecks(checks));
     }
 
     private sealed record AcademicSummaryModel(ILocalAiClient Client, AcademicNoticeExtractor Extractor,
-        string ModelId, string ReasoningEffort, string ProviderLabel);
+        string ModelId, string ReasoningEffort, string ProviderLabel)
+    {
+        /// <summary>The account-wide advanced options this cycle read.</summary>
+        internal AcademicAdvancedOptions Advanced { get; init; } = AcademicAdvancedOptions.Default;
+        /// <summary>Whether the review keeps the summary model whatever a rule group chose (阿里云千问).</summary>
+        internal bool KeepsReviewModel { get; init; }
+    }
 }

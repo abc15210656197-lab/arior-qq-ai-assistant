@@ -53,6 +53,65 @@ public sealed class AcademicAdvancedOptionsTests
     }
 
     [Fact]
+    public void A_rule_groups_checks_round_trip_and_damaged_checks_read_as_unset()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var checks = AcademicRuleChecks.Default with
+        {
+            VerifiedDateReview = AcademicVerifiedDateReview.All,
+            ReviewTentativeDates = false,
+            ReviewModel = AcademicReviewModel.Separate,
+            ReviewModelId = "gpt-6-astra",
+            NoonWording = AcademicNoonWording.Noon
+        };
+        var defaults = AcademicReadingRule.Defaults();
+        var rules = AcademicWorkflowStore.NormalizeReadingRules([
+            defaults[0] with { Reading = AcademicReadingOptions.OfficialDefaults with { Checks = checks } },
+            defaults[1]
+        ]);
+        store.SaveReadingRules(rules, new HashSet<string> { "academic" }, new HashSet<string>(), BaseTime);
+
+        var reopened = fixture.Reopen().ReadReadingRules();
+        Assert.Equal(checks, reopened[0].Options.Checks);
+        Assert.Null(reopened[1].Options.Checks);
+        Assert.Null((AcademicReadingOptions.OfficialDefaults with { Checks = checks with { ReviewModelId = " padded" } })
+            .Normalized().Checks);
+        var account = AcademicAdvancedOptions.Default with { NoonWording = AcademicNoonWording.Noon, ChangePublisher = AcademicChangePublisher.SamePublisher };
+        Assert.Equal(AcademicNoonWording.Noon, AcademicRuleChecks.From(account).NoonWording);
+        var merged = account.WithChecks(AcademicRuleChecks.Default);
+        Assert.Equal(AcademicNoonWording.KeepWording, merged.NoonWording);
+        Assert.Equal(AcademicChangePublisher.SamePublisher, merged.ChangePublisher);
+    }
+
+    [Fact]
+    public async Task Each_extraction_flow_reads_the_checks_it_was_given_while_others_run()
+    {
+        var extractor = new AcademicNoticeExtractor(new NoCallsClient());
+        var account = AcademicAdvancedOptions.Default with { ChangePublisher = AcademicChangePublisher.SamePublisher };
+        extractor.Options = account;
+        var official = account.WithChecks(AcademicRuleChecks.Default with { NoonWording = AcademicNoonWording.Noon });
+        var community = account.WithChecks(AcademicRuleChecks.Default with { EveningClock = AcademicEveningClock.ReadLocally });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async Task<AcademicAdvancedOptions> Read(AcademicAdvancedOptions batch)
+        {
+            using (AcademicNoticeExtractor.UseBatchOptions(batch))
+            {
+                await gate.Task;
+                return extractor.Options;
+            }
+        }
+
+        var first = Task.Run(() => Read(official));
+        var second = Task.Run(() => Read(community));
+        gate.SetResult();
+        Assert.Same(official, await first);
+        Assert.Same(community, await second);
+        Assert.Same(account, extractor.Options);
+    }
+
+    [Fact]
     public void The_review_uses_the_model_and_reasoning_level_the_option_chose()
     {
         var same = AcademicAdvancedOptions.Default;
@@ -306,6 +365,14 @@ public sealed class AcademicAdvancedOptionsTests
         question, "已生成 1 张待办预览卡片。", "", "对话随手录入", "gpt-6.1-terra",
         [], null, BaseTime, BaseTime.AddSeconds(2), TimeSpan.FromSeconds(2).Ticks,
         new AiTokenUsage(100, 30, 130), 1, 1, ChatHistoryTurnStatus.Completed) { IsAcademicChatContext = true };
+
+    private sealed class NoCallsClient : ILocalAiClient
+    {
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Reading the options makes no model call.");
+    }
 
     private sealed class HistoryStore(IReadOnlyList<ChatHistoryTurn> turns) : IChatHistoryStore
     {

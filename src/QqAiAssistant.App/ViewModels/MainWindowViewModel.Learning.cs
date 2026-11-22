@@ -576,13 +576,8 @@ public sealed partial class MainWindowViewModel
 
     private void SetLearningModels(IEnumerable<string> models)
     {
-        var previous = _learningModels;
         _learningModels = models.Append(_learningModelId).Append(_summaryModelId).Distinct(StringComparer.Ordinal)
             .OrderBy(id => id == _learningModelId ? 0 : 1).ThenBy(id => id, StringComparer.Ordinal).Select(ModelOption).ToArray();
-        // The review model choice lists these models; its rows are built again only when the list itself changed.
-        if (!previous.Select(model => model.Id).Order(StringComparer.Ordinal)
-                .SequenceEqual(_learningModels.Select(model => model.Id).Order(StringComparer.Ordinal), StringComparer.Ordinal))
-            RefreshAdvancedOptionSections();
         OnPropertyChanged(nameof(LearningModels));
         OnPropertyChanged(nameof(LearningModelId));
         OnPropertyChanged(nameof(SummaryModelId));

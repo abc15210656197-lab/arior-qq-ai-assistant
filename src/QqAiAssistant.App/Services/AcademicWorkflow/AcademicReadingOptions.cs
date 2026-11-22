@@ -45,6 +45,13 @@ internal sealed record AcademicReadingOptions(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? VerifyWithAi { get; init; }
 
+    /// <summary>
+    /// This rule group's own checks (AI review rules and model, conflicts, colloquial times, unverified quotes). Null keeps
+    /// the account-wide values saved before checks moved to rule groups.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicRuleChecks? Checks { get; init; }
+
     internal bool EffectiveVerifyWithProgram(AcademicReadingMode mode) =>
         VerifyWithProgram ?? mode == AcademicReadingMode.Official;
 
@@ -81,7 +88,8 @@ internal sealed record AcademicReadingOptions(
         MaxMinutesAfter >= MinutesAfter && MaxMinutesAfter <= MaximumLookupAfterMinutes &&
         MaxTotalMessages >= MaxMessages && (MaxTotalMessages <= MaximumMessages || MaxTotalMessages == Unlimited) &&
         LookupRounds is (>= 0 and <= MaximumLookupRounds) or Unlimited &&
-        CommunityOverlapMessages is (>= 0 and <= MaximumCommunityOverlapMessages) or Unlimited;
+        CommunityOverlapMessages is (>= 0 and <= MaximumCommunityOverlapMessages) or Unlimited &&
+        Checks is null or { IsValid: true };
 
     /// <summary>Each value within its range, and every lookup limit at least the initial window.</summary>
     internal AcademicReadingOptions Normalized()
@@ -103,7 +111,9 @@ internal sealed record AcademicReadingOptions(
             MaxMinutesAfter = Math.Clamp(MaxMinutesAfter, after, MaximumLookupAfterMinutes),
             MaxTotalMessages = totalMessages,
             LookupRounds = rounds,
-            CommunityOverlapMessages = overlap
+            CommunityOverlapMessages = overlap,
+            // Damaged checks read as unset, which keeps the account-wide values.
+            Checks = Checks is { IsValid: false } ? null : Checks
         };
     }
 

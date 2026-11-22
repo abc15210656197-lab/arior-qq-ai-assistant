@@ -109,6 +109,7 @@ internal sealed partial class AcademicWorkflowController
             var dynamicMemory = BuildNoticeMemory(store, part);
             var prepared = part.ToList();
             var verification = VerificationOptionsFor(part[0].Source);
+            using var checks = UseChecksOf(model, part[0].Source);
             var result = await ExtractWithContextExpansionAsync(account, store, prepared, sources => part[0].Source.IsCommunity
                 ? model.Extractor.ExtractCommunityAsync(sources, token, workspaceMemory, null, dynamicMemory,
                     model.ModelId, model.ReasoningEffort, recheckExisting: true,

@@ -144,6 +144,7 @@ internal sealed partial class AcademicWorkflowController
             var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
             var originalTranscript = transcript.Concat(preparedBatch).ToArray();
             var verification = VerificationOptionsFor(preparedBatch[0].Source);
+            using var checks = UseChecksOf(model, preparedBatch[0].Source);
             var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
                 part => model.Extractor.ExtractCommunityChronologicalAsync(part,
                     part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
@@ -297,6 +298,7 @@ internal sealed partial class AcademicWorkflowController
                     var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
                     var originalTranscript = reading.Transcript.Concat(batch).ToArray();
                     var verification = VerificationOptionsFor(preparedBatch[0].Source);
+                    using var checks = UseChecksOf(model, preparedBatch[0].Source);
                     var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
                         part => model.Extractor.ExtractCommunityChronologicalAsync(part,
                             part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),

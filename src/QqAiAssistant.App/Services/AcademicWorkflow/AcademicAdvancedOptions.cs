@@ -107,8 +107,80 @@ internal sealed record AcademicAdvancedOptions
         Enum.IsDefined(CommunityOverOfficial) && Enum.IsDefined(EveningClock) && Enum.IsDefined(NoonWording) &&
         Enum.IsDefined(PendingEndTime) && Enum.IsDefined(OfficialCadence) && Enum.IsDefined(BatchRerun) &&
         Enum.IsDefined(ChatImportDetection) && Enum.IsDefined(ChatArchiveImport) && Enum.IsDefined(ChatContextCarry) &&
-        Enum.IsDefined(ReviewModel) && (ReviewModelId is null ||
-            ReviewModelId.Length is > 0 and <= 128 && ReviewModelId.Trim() == ReviewModelId && !ReviewModelId.Any(char.IsControl));
+        Enum.IsDefined(ReviewModel) && AcademicRuleChecks.ValidModelId(ReviewModelId);
+
+    /// <summary>
+    /// These options with the checks of one rule group in place of the account-wide ones, as one batch of that group is
+    /// read and reviewed.
+    /// </summary>
+    internal AcademicAdvancedOptions WithChecks(AcademicRuleChecks checks) => this with
+    {
+        VerifiedDateReview = checks.VerifiedDateReview,
+        ReviewTentativeDates = checks.ReviewTentativeDates,
+        ReviewSingleChosenOption = checks.ReviewSingleChosenOption,
+        ReviewSeparateOccurrences = checks.ReviewSeparateOccurrences,
+        ReviewNoGuessedMinutes = checks.ReviewNoGuessedMinutes,
+        ReviewModel = checks.ReviewModel,
+        ReviewModelId = checks.ReviewModelId,
+        ConflictResolution = checks.ConflictResolution,
+        UnverifiedQuoteDisplay = checks.UnverifiedQuoteDisplay,
+        EveningClock = checks.EveningClock,
+        NoonWording = checks.NoonWording,
+        PendingEndTime = checks.PendingEndTime
+    };
+}
+
+/// <summary>Which of a rule group's two switches a check needs before it has any effect.</summary>
+internal enum AcademicRuleCheckScope { ProgramAndAi, Ai, Program, ProgramOff }
+
+/// <summary>
+/// One rule group's choices for checking what the model read: which dates go to the AI review and by what rules, which
+/// model reviews, conflicts, colloquial times and unverified quotes. They live with the group's 程序核对 and AI 复核
+/// switches, so the official groups and the other group chats can differ. Every default is the user's choice in the
+/// alignment review; a group without its own checks keeps the account-wide values saved before checks moved here.
+/// </summary>
+internal sealed record AcademicRuleChecks
+{
+    internal static AcademicRuleChecks Default { get; } = new();
+
+    public AcademicVerifiedDateReview VerifiedDateReview { get; init; } = AcademicVerifiedDateReview.WhenSeveralDates;
+    public bool ReviewTentativeDates { get; init; } = true;
+    public bool ReviewSingleChosenOption { get; init; } = true;
+    public bool ReviewSeparateOccurrences { get; init; } = true;
+    public bool ReviewNoGuessedMinutes { get; init; } = true;
+    public AcademicReviewModel ReviewModel { get; init; } = AcademicReviewModel.SameAsSummary;
+    /// <summary>The model the review uses when <see cref="ReviewModel"/> is Separate; otherwise null.</summary>
+    public string? ReviewModelId { get; init; }
+    public AcademicConflictResolution ConflictResolution { get; init; } = AcademicConflictResolution.AdoptWhenReviewAgrees;
+    public AcademicUnverifiedQuoteDisplay UnverifiedQuoteDisplay { get; init; } = AcademicUnverifiedQuoteDisplay.ModelQuote;
+    public AcademicEveningClock EveningClock { get; init; } = AcademicEveningClock.Review;
+    public AcademicNoonWording NoonWording { get; init; } = AcademicNoonWording.KeepWording;
+    public AcademicPendingEndTime PendingEndTime { get; init; } = AcademicPendingEndTime.Review;
+
+    internal bool IsValid =>
+        Enum.IsDefined(VerifiedDateReview) && Enum.IsDefined(ReviewModel) && Enum.IsDefined(ConflictResolution) &&
+        Enum.IsDefined(UnverifiedQuoteDisplay) && Enum.IsDefined(EveningClock) && Enum.IsDefined(NoonWording) &&
+        Enum.IsDefined(PendingEndTime) && ValidModelId(ReviewModelId);
+
+    internal static bool ValidModelId(string? id) => id is null ||
+        id.Length is > 0 and <= 128 && id.Trim() == id && !id.Any(char.IsControl);
+
+    /// <summary>The checks the account-wide advanced options hold (the values in use before checks moved to rule groups).</summary>
+    internal static AcademicRuleChecks From(AcademicAdvancedOptions options) => new()
+    {
+        VerifiedDateReview = options.VerifiedDateReview,
+        ReviewTentativeDates = options.ReviewTentativeDates,
+        ReviewSingleChosenOption = options.ReviewSingleChosenOption,
+        ReviewSeparateOccurrences = options.ReviewSeparateOccurrences,
+        ReviewNoGuessedMinutes = options.ReviewNoGuessedMinutes,
+        ReviewModel = options.ReviewModel,
+        ReviewModelId = options.ReviewModelId,
+        ConflictResolution = options.ConflictResolution,
+        UnverifiedQuoteDisplay = options.UnverifiedQuoteDisplay,
+        EveningClock = options.EveningClock,
+        NoonWording = options.NoonWording,
+        PendingEndTime = options.PendingEndTime
+    };
 }
 
 /// <summary>

@@ -28,14 +28,42 @@ public sealed partial class AcademicNoticeExtractor
 
     private readonly bool _reviewSchedules;
 
-    /// <summary>The advanced options of the current cycle; set by the workflow before each batch.</summary>
+    /// <summary>
+    /// The advanced options in use: those of the batch the current flow is extracting (its rule group's checks), or else
+    /// the account-wide ones the workflow set for the current cycle.
+    /// </summary>
     internal AcademicAdvancedOptions Options
     {
-        get => Volatile.Read(ref _options);
+        get => BatchOptions.Value ?? Volatile.Read(ref _options);
         set => Volatile.Write(ref _options, value ?? AcademicAdvancedOptions.Default);
     }
 
     private AcademicAdvancedOptions _options = AcademicAdvancedOptions.Default;
+    private static readonly AsyncLocal<AcademicAdvancedOptions?> BatchOptions = new();
+
+    /// <summary>
+    /// Extractions started from the current flow use <paramref name="options"/> until the result is disposed. The value
+    /// follows that flow only, so the official, community and recheck workers running at the same time keep their own.
+    /// </summary>
+    internal static IDisposable UseBatchOptions(AcademicAdvancedOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var previous = BatchOptions.Value;
+        BatchOptions.Value = options;
+        return new BatchOptionsScope(previous);
+    }
+
+    private sealed class BatchOptionsScope(AcademicAdvancedOptions? previous) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            BatchOptions.Value = previous;
+        }
+    }
     public const int MaximumBatchSize = 20;
     public const int MaximumBatchCharacters = 128_000;
     public const int MaximumContextNotices = 24;

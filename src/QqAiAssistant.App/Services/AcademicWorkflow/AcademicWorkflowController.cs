@@ -865,6 +865,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         notices[index] = notices[index] with { OpenFragments = openFragments };
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 var verification = VerificationOptionsFor(first.Source);
+                using var checks = UseChecksOf(model, first.Source);
                 extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
                     part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
                         ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
