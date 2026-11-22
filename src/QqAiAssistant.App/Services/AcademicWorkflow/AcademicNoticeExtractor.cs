@@ -27,6 +27,15 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private readonly bool _reviewSchedules;
+
+    /// <summary>The advanced options of the current cycle; set by the workflow before each batch.</summary>
+    internal AcademicAdvancedOptions Options
+    {
+        get => Volatile.Read(ref _options);
+        set => Volatile.Write(ref _options, value ?? AcademicAdvancedOptions.Default);
+    }
+
+    private AcademicAdvancedOptions _options = AcademicAdvancedOptions.Default;
     public const int MaximumBatchSize = 20;
     public const int MaximumBatchCharacters = 128_000;
     public const int MaximumContextNotices = 24;
@@ -341,8 +350,8 @@ public sealed partial class AcademicNoticeExtractor
                 var context = contextByAnchor.GetValueOrDefault(row.Source);
                 var targets = targetsByAnchor.GetValueOrDefault(row.Source);
                 var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
-                        ? ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint, row.Source, relevanceRules)
-                        : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false))
+                        ? ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint, row.Source, relevanceRules, Options)
+                        : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false, Options))
                     .OfType<AcademicCandidate>()
                     .Distinct());
                 result[notice.Source.MessageId] = candidates;
@@ -583,8 +592,10 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicCandidate? ValidateCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
-        string? memory, string? memoryFingerprint, string sourceAlias, IReadOnlyDictionary<string, string> relevanceRules)
+        string? memory, string? memoryFingerprint, string sourceAlias, IReadOnlyDictionary<string, string> relevanceRules,
+        AcademicAdvancedOptions? advanced = null)
     {
+        advanced ??= AcademicAdvancedOptions.Default;
         if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
         var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ?? (notice.IsImageText
@@ -709,14 +720,20 @@ public sealed partial class AcademicNoticeExtractor
         // The model's clock comes first. One the local reader confirms stands. One it cannot confirm (a wording it does not
         // know, or a conflict with its own reading) is kept only when cited verbatim as a clock, and goes to the
         // independent review with the date. An end time is kept only when confirmed locally against a local date.
-        if (awaitsScheduleReview) endTime = null;
+        // The end time of a date waiting for the review goes to the review too, unless the user chose to drop it.
+        if (awaitsScheduleReview)
+            endTime = advanced.PendingEndTime == AcademicPendingEndTime.Drop ? null : endTime ?? CitedEndClock(item, timingEvidence, time);
+        // "晚7点" read locally where the user chose so; "最晚7点" is a cutoff, never an evening clock.
+        if (time is null && date is not null && !item.TimeWasLeftBlank && advanced.EveningClock == AcademicEveningClock.ReadLocally &&
+            EveningClock(item, timingEvidence) is { } evening)
+            time = evening;
         // Where the local reader did read a different clock for this date, that reading stands and the model's clock stays a
         // suggestion, as before; only a clock it could not read at all goes to the review.
         if (time is null && date is not null && !item.TimeWasLeftBlank && !contextClaimed && change != AcademicChange.Cancel &&
             (inferred.Time is null || date != inferred.Date) && CitedClock(item, timingEvidence, kind) is { } citedClock)
         {
             time = citedClock;
-            endTime = null;
+            endTime = advanced.PendingEndTime == AcademicPendingEndTime.Drop ? null : CitedEndClock(item, timingEvidence, time);
             onlyClockAwaitsReview = !awaitsScheduleReview;
             awaitsScheduleReview = true;
         }
@@ -784,7 +801,12 @@ public sealed partial class AcademicNoticeExtractor
             date is not null && (date != target.Item.Value.Date || time is not null && time != target.Item.Value.Time) &&
             !ProposedChange.IsMatch(source.Clause) && !Cancellation.IsMatch(source.Clause);
         if (reviewedChange) { awaitsScheduleReview = true; onlyClockAwaitsReview = false; }
-        var changeNeedsReview = !reviewedChange && change switch
+        // A cancellation the model reads without an explicit cancel word goes to the review with the saved item, unless the
+        // user requires the word. A reversal ("照常"), a reschedule or a mere proposal in the same sentence still holds it.
+        var reviewedCancel = change == AcademicChange.Cancel && target is not null && titleGrounded &&
+            advanced.Cancellation == AcademicCancellationJudgement.ModelThenReview && !Cancellation.IsMatch(quote) &&
+            !CancellationReversed.IsMatch(source.Clause) && !Reschedule.IsMatch(source.Clause) && !ProposedChange.IsMatch(source.Clause);
+        var changeNeedsReview = !reviewedChange && !reviewedCancel && change switch
         {
             AcademicChange.Update => ProposedChange.IsMatch(source.Clause) || (update.Success
                 ? date is null || ScheduleDateTokens(newSchedule).Length != 1 ||
@@ -875,7 +897,16 @@ public sealed partial class AcademicNoticeExtractor
         };
         if (reviewRule is null || date is null && options is null && reviewRule == UngroundedDateReviewReason)
             candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
+        // "中午前" as 12:00 where the user chose so; the wording is otherwise kept as written.
+        if (advanced.NoonWording == AcademicNoonWording.Noon && candidate is { Date: not null, Time: null, ScheduleWording: { } noonWording } &&
+            noonWording.Contains("中午", StringComparison.Ordinal))
+            candidate = candidate with { Time = new TimeOnly(12, 0), ScheduleWording = null };
         candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule);
+        if (reviewedCancel)
+        {
+            candidate = candidate with { AwaitsScheduleReview = true };
+            if (reviewRule is null && !item.NeedsReview) return candidate.RequireReview(PendingCancellationReviewReason);
+        }
         if (awaitsScheduleReview && candidate.Date is not null)
         {
             // Until the independent review answers, the claim is held for review; the review clears this reason only.
@@ -898,8 +929,10 @@ public sealed partial class AcademicNoticeExtractor
     /// </summary>
     private static AcademicCandidate? ParseUnverifiedCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
-        string? memory, string? memoryFingerprint, IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly)
+        string? memory, string? memoryFingerprint, IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly,
+        AcademicAdvancedOptions? advanced = null)
     {
+        advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
         var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 96);
         if (string.IsNullOrWhiteSpace(title)) return null;
@@ -924,7 +957,13 @@ public sealed partial class AcademicNoticeExtractor
             ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ??
                 (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 1200) : null)
             : null;
-        var evidence = groundedEvidence ?? CleanMultilineCap(item.Evidence, 1200) ?? CleanMultilineCap(notice.Text, 1200) ?? title;
+        // Where the model's quote is not in the message, the evidence follows the user's choice: the model's quote as
+        // written, the whole message instead, or the model's quote marked as not found in the original.
+        var evidence = groundedEvidence ?? (advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.WholeMessage
+            ? CleanMultilineCap(notice.Text, 1200) ?? CleanMultilineCap(item.Evidence, 1200)
+            : CleanMultilineCap(item.Evidence, 1200) ?? CleanMultilineCap(notice.Text, 1200)) ?? title;
+        var evidenceUnverified = groundedEvidence is null && advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.MarkUnverified &&
+            !notice.Text.Contains(evidence, StringComparison.Ordinal);
 
         DateOnly? date = !string.IsNullOrWhiteSpace(item.Date) &&
             DateOnly.TryParseExact(item.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate)
@@ -1023,7 +1062,8 @@ public sealed partial class AcademicNoticeExtractor
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             TargetItemId = target?.Item.Id,
             ReviewReason = reviewReason,
-            ReviewReasonOrigin = reviewOrigin
+            ReviewReasonOrigin = reviewOrigin,
+            EvidenceUnverified = evidenceUnverified
         };
         candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
         return candidate;

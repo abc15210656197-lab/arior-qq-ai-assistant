@@ -60,9 +60,10 @@ public sealed partial class AcademicWorkflowStore
 
     /// <summary>
     /// Re-enqueues specific messages from an authorized official group so the user can re-run a batch directly from the ledger.
+    /// With <paramref name="replaceEarlierResults"/>, each message's earlier untouched results are replaced when it is applied.
     /// </summary>
     internal int ReenqueueOfficialMessagesForRetry(string groupId, string groupName,
-        IReadOnlyList<(string MessageId, DateTimeOffset SentAtUtc)> messages, DateTimeOffset now)
+        IReadOnlyList<(string MessageId, DateTimeOffset SentAtUtc)> messages, DateTimeOffset now, bool replaceEarlierResults = false)
     {
         ArgumentNullException.ThrowIfNull(messages);
         if (!ValidGroupId(groupId) || string.IsNullOrWhiteSpace(groupName) || now == default)
@@ -76,7 +77,8 @@ public sealed partial class AcademicWorkflowStore
             {
                 if (!ValidIdentifier(messageId) || sentAtUtc == default) continue;
                 var source = new AcademicSource(messageId, groupId, groupName, sentAtUtc.ToUniversalTime());
-                jobs.Add(new AcademicJob(source, IsPreview: false, Attempts: 0, RetryAtUtc: now.ToUniversalTime(), AuthorizationVersion: 0));
+                jobs.Add(new AcademicJob(source, IsPreview: false, Attempts: 0, RetryAtUtc: now.ToUniversalTime(), AuthorizationVersion: 0)
+                    { ReplacesEarlierResults = replaceEarlierResults });
             }
             if (jobs.Count == 0) return 0;
             var newlyPending = jobs.Count(job => !_pending.ContainsKey(job.Source.MessageId));
@@ -85,6 +87,27 @@ public sealed partial class AcademicWorkflowStore
             return jobs.Count;
         }
     }
+
+    /// <summary>
+    /// Before a batch is read again, removes what its previous reading produced and the user has not acted on, so the
+    /// new reading replaces it instead of adding a second copy. An item that also came from a message outside the
+    /// batch, or that another item points to, stays.
+    /// </summary>
+    private static void RemoveUntouchedResults(List<AcademicItem> items, Func<AcademicSource, bool> inBatch)
+    {
+        var targeted = items.Select(item => item.TargetItemId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        items.RemoveAll(item => item.Sources.Count != 0 && item.Sources.All(inBatch) && IsUntouchedByUser(item) &&
+            !targeted.Contains(item.Id));
+    }
+
+    /// <summary>Whether the user has not acted on the item in any way the workflow records.</summary>
+    private static bool IsUntouchedByUser(AcademicItem item) =>
+        item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review &&
+        !item.IsManual && !item.IsCompleted && !item.IsAdopted && item.Timetable is null &&
+        !item.MarkedUnrelated && !item.RemovedFromUnrelated && item.Disposition is null && item.ReadReturnDisposition is null &&
+        item.CalendarPlacement is null && item.Participation is null && item.StandaloneReview is null &&
+        item.ConfirmedRegistrationSessionIds is not { IsDefaultOrEmpty: false } &&
+        item.ReviewedScheduleProposalIds is not { IsDefaultOrEmpty: false } && item.UserConfirmedScheduleSource is null;
 
     private static AcademicProcessingRunRecord CopyProcessingRun(AcademicProcessingRunRecord run) => run with
     {

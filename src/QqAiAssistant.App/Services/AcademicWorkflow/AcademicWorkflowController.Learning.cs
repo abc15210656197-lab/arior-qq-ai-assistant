@@ -115,6 +115,27 @@ internal sealed partial class AcademicWorkflowController
         }).ConfigureAwait(false);
     }
 
+    internal async Task<AcademicLearningSettings> SaveAdvancedOptionsAsync(AcademicAdvancedOptions options, string expectedAccount)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedAccount);
+        AcademicLearningSettings? saved = null;
+        await ChangeLearningAsync(store =>
+        {
+            CheckLearningAccount(expectedAccount);
+            saved = store.SaveAdvancedOptions(options);
+        }).ConfigureAwait(false);
+        return saved!;
+    }
+
+    /// <summary>
+    /// The saved advanced options, for paths that run outside a summarizing cycle (chat, ledger). Takes no lock, so the UI
+    /// thread may call it while background work holds the workflow lock.
+    /// </summary>
+    internal AcademicAdvancedOptions ReadAdvancedOptions() => _store?.AdvancedOptions ?? AcademicAdvancedOptions.Default;
+
+    public AcademicAdvancedOptions AdvancedOptions => ReadAdvancedOptions();
+
     internal async Task<AcademicLearningSettings> SaveLearningAutoApplyAsync(bool autoApply, string expectedAccount)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedAccount);

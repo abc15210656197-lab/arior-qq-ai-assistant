@@ -22,7 +22,7 @@ internal sealed partial class AcademicWorkflowController
     private readonly HashSet<string> _communitySucceededIds = new(StringComparer.Ordinal);
 
     private sealed record CommunityLedgerRetry(string GroupId, string GroupName,
-        (string MessageId, DateTimeOffset SentAtUtc)[] Messages);
+        (string MessageId, DateTimeOffset SentAtUtc)[] Messages, bool ReplaceEarlierResults);
 
     private void SignalCommunity()
     {
@@ -168,7 +168,7 @@ internal sealed partial class AcademicWorkflowController
             {
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityRetryBatch(
-                    authorizationVersion, group.Id, readEnd, batchResults, preparedBatch)) return true;
+                    authorizationVersion, group.Id, readEnd, batchResults, preparedBatch, retry.ReplaceEarlierResults)) return true;
                 SaveClarificationResults(store, candidates, matched.Select(notice => notice.Source).ToArray());
                 var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
                 var ledgerRun = AcademicProcessingLedgerBuilder.BuildSucceeded(

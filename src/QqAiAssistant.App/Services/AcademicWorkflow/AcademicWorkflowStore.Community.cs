@@ -156,7 +156,7 @@ public sealed partial class AcademicWorkflowStore
     /// </summary>
     internal bool TryApplyCommunityRetryBatch(long expectedAuthorizationVersion, string groupId, DateTimeOffset throughUtc,
         IReadOnlyList<(AcademicSource Source, IReadOnlyList<AcademicCandidate> Candidates)> results,
-        IReadOnlyList<AcademicNotice>? learningNotices = null)
+        IReadOnlyList<AcademicNotice>? learningNotices = null, bool replaceEarlierResults = false)
     {
         ArgumentNullException.ThrowIfNull(results);
         if (!ValidCommunityGroupId(groupId) || throughUtc == default)
@@ -170,6 +170,11 @@ public sealed partial class AcademicWorkflowStore
 
             var authorizedFrom = enabled.AddDays(-7);
             var items = _state.Items.ToList();
+            if (replaceEarlierResults)
+            {
+                var batch = results.Select(result => result.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+                RemoveUntouchedResults(items, saved => saved.IsCommunity && saved.GroupId == groupId && batch.Contains(saved.MessageId));
+            }
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (source, candidates) in results.OrderBy(result => result.Source.SentAtUtc)
                          .ThenBy(result => result.Source.MessageId, StringComparer.Ordinal))

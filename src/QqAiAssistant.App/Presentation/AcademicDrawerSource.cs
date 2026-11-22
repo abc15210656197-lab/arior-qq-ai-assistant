@@ -87,6 +87,10 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持暂不回答。"));
     Task RetryLedgerRunAsync(string runId) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持重跑该批次。"));
+    /// <summary>Re-runs a ledger batch, replacing (or not) what its earlier reading left untouched; null follows the option.</summary>
+    Task RetryLedgerRunAsync(string runId, bool? replaceEarlierResults) => RetryLedgerRunAsync(runId);
+    /// <summary>The user's advanced options of the academic workflow; the defaults where this source has none.</summary>
+    AcademicAdvancedOptions AdvancedOptions => AcademicAdvancedOptions.Default;
     Task ClearProcessingLedgerAsync() =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持清空整理流水。"));
     Task CloseFragmentAsync(string fragmentId) =>

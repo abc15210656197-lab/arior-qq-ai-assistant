@@ -118,8 +118,8 @@ public sealed partial class AcademicNoticeExtractor
                     if (materialContext.TryGetValue(row.Source, out var linked))
                         foreach (var (alias, material) in linked) context.Add(alias, material);
                     var candidate = verifyWithProgram
-                        ? ValidateCandidate(item, notice, context, targets: null, memory, fingerprint, row.Source, relevanceRules)
-                        : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true);
+                        ? ValidateCandidate(item, notice, context, targets: null, memory, fingerprint, row.Source, relevanceRules, Options)
+                        : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true, Options);
                     if (candidate is not null)
                     {
                         candidates.Add(candidate);
@@ -289,9 +289,9 @@ public sealed partial class AcademicNoticeExtractor
             }
             var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
                     ? ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
-                        memory, memoryFingerprint, row.Source, relevanceRules)
+                        memory, memoryFingerprint, row.Source, relevanceRules, Options)
                     : ParseUnverifiedCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source), targets: null,
-                        memory, memoryFingerprint, relevanceRules, communityOnly: true))
+                        memory, memoryFingerprint, relevanceRules, communityOnly: true, Options))
                 .OfType<AcademicCandidate>()
                 .Distinct());
             result[notice.Source.MessageId] = candidates;
@@ -309,11 +309,11 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicCandidate? ValidateCommunityCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
-        IReadOnlyDictionary<string, string> relevanceRules)
+        IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions advanced)
     {
         if (item is null || item.Change != "create" || item.TargetItem is not null)
             throw Rejected(DiagnosticFailure.ExtractionCommunityShape);
         // Not every lead is sent to review: its other-group origin is shown on the item itself.
-        return ValidateCandidate(item, notice, context, targets: null, memory, memoryFingerprint, sourceAlias, relevanceRules);
+        return ValidateCandidate(item, notice, context, targets: null, memory, memoryFingerprint, sourceAlias, relevanceRules, advanced);
     }
 }

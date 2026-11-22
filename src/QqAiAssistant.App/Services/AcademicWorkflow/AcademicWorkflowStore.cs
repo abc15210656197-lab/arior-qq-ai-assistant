@@ -46,6 +46,7 @@ public sealed partial class AcademicWorkflowStore
         _accountId = accountId;
         var (payload, jobs) = archive.ReadAcademicWorkflowState(accountId);
         _state = payload is null ? new() : ReadState(payload);
+        _advancedOptions = CurrentAdvancedOptions;
         _timetableItems = ProjectTimetables(_state.Timetables);
         _previousPayload = payload;
         foreach (var row in jobs)
@@ -342,6 +343,13 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             var items = _state.Items.ToList();
+            // A re-run the user asked to replace drops what the earlier reading of its messages left untouched first,
+            // so the items read again now take their place.
+            var replaced = results.Select(result => result.Job)
+                .Where(job => job is { ReplacesEarlierResults: true, IsPreview: false } && IsCurrentJob(job))
+                .Select(job => (job.Source.GroupId, job.Source.MessageId)).ToHashSet();
+            if (replaced.Count > 0)
+                RemoveUntouchedResults(items, saved => !saved.IsCommunity && replaced.Contains((saved.GroupId, saved.MessageId)));
             var handled = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
             var acceptedSources = new List<AcademicSource>();
             foreach (var (job, candidates) in results.OrderBy(result => result.Job.Source.SentAtUtc))
@@ -399,8 +407,8 @@ public sealed partial class AcademicWorkflowStore
         if (current is null || !IsModelContextItem(current) || current.Value.Kind != change.Kind ||
             current.Status != previous.Status || current.Value != previous.Value ||
             !current.Sources.SequenceEqual(previous.Sources) ||
-            !ModelContextSources(current, job.Source, enabledAt.AddDays(-7)).Any(source =>
-                source.PublisherKey is not null && source.PublisherKey == job.Source.PublisherKey)) return null;
+            !ModelContextSources(current, job.Source, enabledAt.AddDays(-7)).Any(source => MayFollowPublisher(source, job.Source)))
+            return null;
         return current;
     }
 
@@ -714,10 +722,16 @@ public sealed partial class AcademicWorkflowStore
             else if (target.IsManual)
                 changeReviewRule = "原事项由你手动维护，变更需要你确认。";
             else if (!HasMatchingPublisher(target, incoming))
-                changeReviewRule = "这条变更的发布者与原安排无法核对为同一来源。";
+                changeReviewRule = CurrentAdvancedOptions.ChangePublisher == AcademicChangePublisher.AnyoneInSameGroup
+                    ? "这条变更不是从原安排所在的群发出的，需要你确认。"
+                    : "这条变更的发布者与原安排无法核对为同一来源。";
             else if (target.Sources.Any(source => !source.IsCommunity &&
                 source.SentAtUtc > incoming.Sources.Where(other => !other.IsCommunity).Max(other => other.SentAtUtc)))
                 changeReviewRule = "原事项有更新的来源消息，不能直接应用这条较早的变更。";
+            else if (KeepsHeldSchedule(target))
+                changeReviewRule = value.Change == AcademicChange.Cancel
+                    ? "这项安排已放进周历；按高级选项的设置，取消也需要你确认。"
+                    : "这项安排已放进周历；按高级选项的设置，变更只作为建议，需要你确认。";
             if (changeReviewRule is not null || value.NeedsReview)
             {
                 if (changeReviewRule is not null) incoming = incoming with { Value = value.RequireReview(changeReviewRule) };
@@ -903,10 +917,31 @@ public sealed partial class AcademicWorkflowStore
                 left.Value.Evidence.Length >= 16 && Normalize(left.Value.Evidence) == Normalize(right.Value.Evidence));
     }
 
-    private static bool HasMatchingPublisher(AcademicItem target, AcademicItem incoming) =>
-        incoming.Sources.Any(source => !source.IsCommunity && source.PublisherKey is not null &&
-            target.Sources.Any(previous => !previous.IsCommunity && previous.GroupId == source.GroupId &&
-                previous.PublisherKey == source.PublisherKey));
+    private bool HasMatchingPublisher(AcademicItem target, AcademicItem incoming) =>
+        incoming.Sources.Any(source => !source.IsCommunity &&
+            target.Sources.Any(previous => MayFollowPublisher(previous, source)));
+
+    /// <summary>
+    /// Whether the sender of <paramref name="source"/> may change what <paramref name="previous"/> published, as the
+    /// advanced option says. By default a message of any official notice group may, whoever sent it, while in another
+    /// group chat only the publisher may; the other choices are "the publisher only" and "anyone in that same group".
+    /// A publisher is known per group (its key hashes the group and the sender), so "the publisher" is also that group.
+    /// </summary>
+    private bool MayFollowPublisher(AcademicSource previous, AcademicSource source) =>
+        previous.IsCommunity == source.IsCommunity && CurrentAdvancedOptions.ChangePublisher switch
+        {
+            AcademicChangePublisher.AnyoneInOfficialGroup when !source.IsCommunity => true,
+            AcademicChangePublisher.AnyoneInSameGroup => previous.GroupId == source.GroupId,
+            _ => previous.GroupId == source.GroupId && source.PublisherKey is not null && previous.PublisherKey == source.PublisherKey
+        };
+
+    /// <summary>
+    /// Whether a change to an item the user keeps in the week calendar stays a suggestion instead of moving it, as the
+    /// advanced option asks.
+    /// </summary>
+    private bool KeepsHeldSchedule(AcademicItem item) =>
+        CurrentAdvancedOptions.HeldItemChange == AcademicHeldItemChange.SuggestOnly &&
+        item.GetDisposition() == AcademicItemDisposition.Held;
 
     private static string Normalize(string? value) => value is null ? string.Empty :
         string.Concat(value.Normalize(NormalizationForm.FormKC).Where(char.IsLetterOrDigit)).ToUpperInvariant();
@@ -941,6 +976,7 @@ public sealed partial class AcademicWorkflowStore
             _pending[job.Source.MessageId] = job;
         }
         _state = next;
+        Volatile.Write(ref _advancedOptions, CurrentAdvancedOptions);
         _previousPayload = payload;
     }
 

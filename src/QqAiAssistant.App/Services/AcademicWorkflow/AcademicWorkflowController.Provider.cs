@@ -44,10 +44,19 @@ internal sealed partial class AcademicWorkflowController
             ? selection : throw new InvalidOperationException("学业整理未配置阿里云千问模型，请检查模型设置。");
     }
 
-    private AcademicSummaryModel SummaryModel(AcademicLearningSettings settings, AcademicGroupBackgroundModelSelection? selection) =>
-        selection is null
-            ? new(_client, _extractor, settings.SummaryModelId, settings.SummaryReasoningEffort, "OpenAI Codex")
-            : new(selection.Client, new(selection.Client, _materialReader, reviewSchedules: true), selection.ModelId, selection.ReasoningEffort, "阿里云千问");
+    private AcademicSummaryModel SummaryModel(AcademicLearningSettings settings, AcademicGroupBackgroundModelSelection? selection)
+    {
+        // Each cycle reads the saved settings, so a changed advanced option applies from the next batch on.
+        if (selection is null)
+        {
+            _extractor.Options = settings.Advanced;
+            return new(_client, _extractor, settings.SummaryModelId, settings.SummaryReasoningEffort, "OpenAI Codex");
+        }
+        // The review model choice lists the Codex models; with 阿里云千问 the review keeps the summary model.
+        var qwenOptions = settings.Advanced with { ReviewModel = AcademicReviewModel.SameAsSummary, ReviewModelId = null };
+        return new(selection.Client, new(selection.Client, _materialReader, reviewSchedules: true) { Options = qwenOptions },
+            selection.ModelId, selection.ReasoningEffort, "阿里云千问");
+    }
 
     private sealed record AcademicSummaryModel(ILocalAiClient Client, AcademicNoticeExtractor Extractor,
         string ModelId, string ReasoningEffort, string ProviderLabel);

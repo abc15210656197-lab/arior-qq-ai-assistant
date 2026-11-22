@@ -30,12 +30,17 @@ public sealed partial class AcademicWorkflowStore
         var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
         var proposals = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
         var title = previous.DisplayTitle ?? previous.Title;
-        // A later official message the independent review confirmed as this item's new schedule moves it, keeping
-        // the old value in the item's history. A community message must never overwrite an official item's schedule;
-        // a schedule the user set or confirmed, an older message, or anything still in review stays a suggestion.
-        var crossAuthorityCommunity = source.IsCommunity && !IsCommunityOnly(stored);
-        var applyChange = !crossAuthorityCommunity && timeConflict && next.ConfirmedScheduleChange && next.Date is not null && !next.NeedsReview &&
-            !stored.IsManual && stored.UserConfirmedScheduleSource is null &&
+        // A later message the independent review confirmed as this item's new schedule moves it, keeping the old
+        // value in the item's history, when its sender may change the item: an official message may always correct a
+        // lead only other group chats gave; another group chat's message moves an official item only when the advanced
+        // option allows it; otherwise the publisher option decides (by default any official group, but only the
+        // publisher in another group chat). A schedule the user set or confirmed, an item the option keeps in the week
+        // calendar, an older message, or anything still in review stays a suggestion.
+        var permitted = source.IsCommunity && !IsCommunityOnly(stored)
+            ? CurrentAdvancedOptions.CommunityOverOfficial == AcademicCommunityOverOfficial.ApplyWhenReviewAgrees
+            : !source.IsCommunity && IsCommunityOnly(stored) || stored.Sources.Any(saved => MayFollowPublisher(saved, source));
+        var applyChange = permitted && !KeepsHeldSchedule(stored) && timeConflict && next.ConfirmedScheduleChange &&
+            next.Date is not null && !next.NeedsReview && !stored.IsManual && stored.UserConfirmedScheduleSource is null &&
             stored.Sources.All(saved => saved.SentAtUtc < source.SentAtUtc);
         if (timeConflict && !applyChange && (next.Date is not null || next.Time is not null))
             proposals.Add(new(false, title, next.Date, next.Time, next.EndTime, null,

@@ -24,6 +24,8 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     public string SummaryModelId { get; init; } = LocalAiDefaults.PreferredModelId;
     public string SummaryReasoningEffort { get; init; } = LocalAiDefaults.ReasoningEffort;
     public bool AutoApplyLearnedRules { get; init; } = true;
+    /// <summary>Choices from the alignment review, shown under 高级选项; missing in an older state means the defaults.</summary>
+    public AcademicAdvancedOptions Advanced { get; init; } = AcademicAdvancedOptions.Default;
 
     internal AcademicLearningSettings WithInterval(AcademicLearningInterval interval, int minutes) => interval switch
     {

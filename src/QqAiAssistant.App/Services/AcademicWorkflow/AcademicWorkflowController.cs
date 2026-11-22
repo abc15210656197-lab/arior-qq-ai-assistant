@@ -726,6 +726,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion, token);
             var learningSettings = store.ReadLearningSnapshot().Settings;
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
+            // The organizing interval applies when the quiet window is off, or on top of it when the advanced option
+            // asks for both.
+            var intervalApplies = quietMinutes == 0 || learningSettings.Advanced.OfficialCadence == AcademicOfficialCadence.Both;
             var maxAgeMinutes = learningSettings.OfficialGroupMaxAgeMinutes;
             bool bypassQuiet;
             lock (_gate) bypassQuiet = _refreshRequested || _flushQuietRequested || archiveRefreshPending;
@@ -766,9 +769,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     if (_officialSummaryCycleActive && !archiveRefreshPending)
                     {
                         _officialSummaryCycleActive = false;
-                        // Only apply the cycle-wide cooldown when per-group quiet-window debouncing is turned off,
-                        // so the two timers never silently stack on top of each other.
-                        if (quietMinutes == 0)
+                        // The cycle-wide cooldown applies only when per-group quiet-window debouncing is off, so the
+                        // two timers never stack on top of each other unless the advanced option asks for both.
+                        if (intervalApplies)
                             _officialNextSummaryUtc = DateTimeOffset.UtcNow.AddMinutes(
                                 store.ReadLearningSnapshot().Settings.OfficialSummaryDelayMinutes);
                     }
@@ -815,7 +818,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 lock (_gate)
                 {
-                    if (quietMinutes == 0 && !_refreshRequested && !_flushQuietRequested && !_officialSummaryCycleActive &&
+                    if (intervalApplies && !_refreshRequested && !_flushQuietRequested && !_officialSummaryCycleActive &&
                         DateTimeOffset.UtcNow < _officialNextSummaryUtc) return false;
                     _officialSummaryCycleActive = true;
                 }
@@ -1206,8 +1209,16 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task ClearProcessingLedgerAsync() => ChangeAsync(store => store.ClearProcessingLedger());
 
-    public Task RetryLedgerRunAsync(string runId) => ChangeAsync(store =>
+    public Task RetryLedgerRunAsync(string runId) => RetryLedgerRunAsync(runId, null);
+
+    /// <summary>
+    /// Reads a ledger batch again. <paramref name="replaceEarlierResults"/> says whether what the earlier reading
+    /// produced and the user has not acted on is replaced; without it, the advanced option decides (asking each time
+    /// is the drawer's part, so here it adds only).
+    /// </summary>
+    public Task RetryLedgerRunAsync(string runId, bool? replaceEarlierResults) => ChangeAsync(store =>
     {
+        var replace = replaceEarlierResults ?? store.AdvancedOptions.BatchRerun == AcademicBatchRerun.ReplaceUntouched;
         var run = store.FindProcessingRun(runId)
             ?? throw new InvalidOperationException("这条整理流水已不存在，请刷新。");
         if (run.Entries.Length == 0)
@@ -1215,7 +1226,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         if (run.Mode == AcademicProcessingRunMode.Official)
         {
             var messages = run.Entries.Select(e => (e.MessageId, e.SentAtUtc)).ToArray();
-            var queued = store.ReenqueueOfficialMessagesForRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow);
+            var queued = store.ReenqueueOfficialMessagesForRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow, replace);
             if (queued == 0) throw new InvalidOperationException("没有可重新整理的原消息。");
             _officialNextSummaryUtc = default;
             _quietWindowWakeUtc = null;
@@ -1237,7 +1248,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             _communityRetryAfter = default;
             _communityFailures = 0;
             foreach (var entry in messages) _communitySucceededIds.Remove(entry.MessageId);
-            _communityLedgerRetries.Enqueue(new CommunityLedgerRetry(run.GroupId, run.GroupName, messages));
+            _communityLedgerRetries.Enqueue(new CommunityLedgerRetry(run.GroupId, run.GroupName, messages, replace));
             SignalCommunity();
             return;
         }

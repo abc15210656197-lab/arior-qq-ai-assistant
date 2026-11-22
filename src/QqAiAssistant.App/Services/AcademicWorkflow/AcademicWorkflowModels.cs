@@ -413,6 +413,13 @@ public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Atte
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ReceivedAtUtc { get; init; }
+
+    /// <summary>
+    /// Set when the user re-runs a processed batch and chose to replace its earlier results: before this message is
+    /// applied, what its previous reading produced and the user has not acted on is removed.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplacesEarlierResults { get; init; }
 }
 
 public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? EnabledAtUtc, IReadOnlyList<string> GroupIds,

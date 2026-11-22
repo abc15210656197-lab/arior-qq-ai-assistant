@@ -355,6 +355,30 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    internal AcademicLearningSettings SaveAdvancedOptions(AcademicAdvancedOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!options.IsValid) throw new ArgumentException("Invalid advanced options.", nameof(options));
+        lock (_sync)
+        {
+            var state = _state.Learning ?? new();
+            var settings = state.Settings with { Advanced = options };
+            // Like the intervals, these choices take effect from the next decision; learning is not restarted.
+            if (settings != state.Settings) Persist(_state with { Learning = state with { Settings = settings } });
+            return settings;
+        }
+    }
+
+    /// <summary>
+    /// The saved advanced options, read without the store lock: the window and the chat read them while long store work
+    /// may hold that lock. Replaced with every saved state.
+    /// </summary>
+    internal AcademicAdvancedOptions AdvancedOptions => Volatile.Read(ref _advancedOptions);
+
+    private AcademicAdvancedOptions _advancedOptions = AcademicAdvancedOptions.Default;
+
+    private AcademicAdvancedOptions CurrentAdvancedOptions => _state.Learning?.Settings.Advanced ?? AcademicAdvancedOptions.Default;
+
     internal AcademicLearningSettings SaveLearningInterval(AcademicLearningInterval interval, int minutes)
     {
         lock (_sync)
@@ -842,7 +866,8 @@ public sealed partial class AcademicWorkflowStore
         settings.OfficialSummaryDelayMinutes is >= 0 and <= 1440 &&
         settings.OfficialGroupQuietWindowMinutes is >= 0 and <= AcademicLearningSettings.MaximumOfficialGroupQuietWindowMinutes &&
         settings.OfficialGroupMaxAgeMinutes is >= AcademicLearningSettings.MinimumOfficialGroupMaxAgeMinutes and <= AcademicLearningSettings.MaximumOfficialGroupMaxAgeMinutes &&
-        settings.CommunitySummaryIntervalMinutes is >= 15 and <= 1440 && settings.LearningIntervalMinutes is >= 0 and <= 1440;
+        settings.CommunitySummaryIntervalMinutes is >= 15 and <= 1440 && settings.LearningIntervalMinutes is >= 0 and <= 1440 &&
+        settings.Advanced is { IsValid: true };
     private static bool ValidLearningEffort(string? effort) => effort is "none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra";
     private static bool LearningText(string? value, int limit) => !string.IsNullOrWhiteSpace(value) && value.Length <= limit && !value.Contains('\0');
     private static bool ValidLearnedMemory(AcademicLearnedMemory? memory) => memory is not null &&

@@ -1856,6 +1856,8 @@ public sealed class AcademicWorkflowStoreTests
         using var fixture = new Fixture();
         var store = fixture.Open();
         store.Enable([Group], Start);
+        // The advanced option that keeps the original publisher rule; by default anyone in an official group may change.
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ChangePublisher = AcademicChangePublisher.SamePublisher });
         var publisher = new string('A', 64);
         Process(store, "original", Start, Assignment("交报告"), publisher: publisher);
         var original = Assert.Single(store.Snapshot().Items);
@@ -2347,6 +2349,7 @@ public sealed class AcademicWorkflowStoreTests
         using var fixture = new Fixture();
         var store = fixture.Open();
         store.Enable([Group, OtherGroup], Start);
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ChangePublisher = AcademicChangePublisher.SamePublisher });
         var publisher = new string('A', 64);
         var otherPublisher = new string('B', 64);
         var exam = new AcademicCandidate("期中考试", AcademicItemKind.Event, "期中考试在周四举行", Course: "线性代数",
