@@ -243,7 +243,13 @@ public sealed record AcademicRegistrationSession(DateOnly Date, TimeOnly? Time, 
             known.Location.Contains(Location, StringComparison.Ordinal));
 }
 
-public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? Source, DateTimeOffset ChangedAtUtc);
+public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? Source, DateTimeOffset ChangedAtUtc)
+{
+    public AcademicSourceFollowUp? FollowUp { get; init; }
+}
+
+public sealed record AcademicSourceFollowUp(AcademicScheduleEvidence Previous, AcademicScheduleEvidence Current,
+    string? Summary, string? ReviewReason, string? RegistrationSessionId = null);
 
 public sealed record AcademicCourseOccurrence(string Course, DateOnly Date, TimeOnly StartTime, TimeOnly EndTime,
     string? Location = null, string? Teacher = null, string? CourseCode = null, string? ClassCode = null,
@@ -388,6 +394,7 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
         foreach (var session in sessions)
         {
             if (!IsRegistrationSessionSelected(session)) continue;
+            var sessionId = RegistrationSessionId(session);
             var sessionValue = new AcademicCandidate(session.Title ?? registration.ActivityTitle, AcademicItemKind.Event, Value.Evidence,
                 Date: session.Date, Time: session.Time, EndTime: session.EndTime, Location: session.Location, Audience: Value.Audience,
                 ScheduleEvidence: session.Evidence, DateRole: AcademicDateRole.Start)
@@ -405,7 +412,8 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
             {
                 Disposition = AcademicItemDisposition.Held,
                 CalendarPlacement = new(session.Date, session.Time) { PreserveSourceTiming = true },
-                RegistrationItemId = Id
+                RegistrationItemId = Id,
+                PreviousValues = PreviousValues?.Where(revision => revision.FollowUp?.RegistrationSessionId == sessionId).ToArray()
             };
         }
     }

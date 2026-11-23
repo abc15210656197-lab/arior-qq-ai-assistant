@@ -50,8 +50,69 @@ public sealed class AcademicSavedSourceIntegrationTests
         var row = new AcademicDrawer.AcademicDrawerRow(saved, null);
         Assert.Equal(FirstGroup, row.ScheduleEvidence?.Source.GroupId);
         Assert.Equal(NextGroup, Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "地点依据").Source.GroupId);
+        Assert.Equal(original.Sources[0], Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "此前通知").Source);
+        Assert.Equal(notice.Source, Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "本次更新").Source);
         var scoped = Assert.Single(fixture.Store.Snapshot(availableGroupIds: new HashSet<string> { FirstGroup }).Items);
         Assert.Null(scoped.Value.Location);
+        Assert.Empty(scoped.PreviousValues ?? []);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SelectionNoticeWithAModelMatchCitesTheSignupWithoutDuplicatingTheSelectedSession(bool sameTime)
+    {
+        using var fixture = new Fixture();
+        var source = new AcademicSource("signup", FirstGroup, "学院通知", Start.AddMinutes(1));
+        const string oldQuote = "11月24日18:30在图书馆举行古籍展导览。";
+        var selected = new AcademicRegistrationSession(Day, new(18, 30), null, "图书馆", null, new(source, oldQuote))
+            { Title = "古籍展导览" };
+        fixture.Receive(new(source, oldQuote), new("古籍展导览报名", AcademicItemKind.Task, oldQuote,
+            Date: Day.AddDays(-1), Time: new(12, 0), DateRole: AcademicDateRole.Deadline)
+        {
+            Registration = new("古籍展导览") { Sessions = [selected] }
+        });
+        var original = Assert.Single(fixture.Store.Snapshot().Items);
+        fixture.Store.SetParticipation(original.Id, true);
+        fixture.Store.SetRegistrationSession(original.Id, selected, true);
+        var time = sameTime ? "18:30" : "19:30";
+        var notice = fixture.Notice($"古籍导览入选名单已公布，11月24日{time}开始。");
+        const string summary = "这次通知公布了入选名单。";
+        const string review = "不能到场时的联系期限需要核实。";
+        var extracted = await Extract(notice, false, new()
+        {
+            ["title"] = "古籍导览", ["date"] = "2026-11-24", ["date_quote"] = "11月24日",
+            ["time"] = time, ["time_quote"] = time, ["date_role"] = "start", ["summary"] = summary,
+            ["needs_review"] = true, ["review_reason"] = review
+        }, match: true);
+        Assert.Equal(original.Id, extracted.SameSavedItemId);
+        Assert.True(extracted.NeedsReview);
+        fixture.Receive(notice, extracted);
+
+        var items = fixture.Reopen().Snapshot().Items;
+        if (!sameTime)
+        {
+            Assert.Equal(2, items.Count);
+            Assert.Contains(items, item => item.Id != original.Id && item.GetDisposition() == AcademicItemDisposition.Pending);
+            return;
+        }
+
+        var saved = Assert.Single(items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(AcademicItemDisposition.Held, saved.GetDisposition());
+        Assert.Equal(Day.AddDays(-1), saved.Value.Date);
+        Assert.Equal(new TimeOnly(12, 0), saved.Value.Time);
+        var occurrence = Assert.Single(saved.GetCalendarItems(), item => item.Value.Kind == AcademicItemKind.Event);
+        Assert.Equal(selected.Time, occurrence.Value.Time);
+        var row = new AcademicDrawer.AcademicDrawerRow(occurrence, null);
+        var before = Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "此前通知");
+        var after = Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "本次更新");
+        Assert.Equal((source, oldQuote), (before.Source, before.Quote));
+        Assert.Equal((notice.Source, notice.Text), (after.Source, after.Quote));
+        Assert.Equal(summary + "\n" + review, after.Annotation);
+        Assert.Empty(saved.PendingScheduleProposals);
+        var scoped = Assert.Single(fixture.Store.Snapshot(availableGroupIds: new HashSet<string> { FirstGroup }).Items);
+        Assert.Empty(scoped.PreviousValues ?? []);
     }
 
     [Fact]

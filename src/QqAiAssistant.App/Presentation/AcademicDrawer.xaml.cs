@@ -1049,8 +1049,8 @@ internal partial class AcademicDrawer : UserControl
                 return value.ScheduleEvidence is { LinkedMaterial: null } schedule ? new(schedule.Source, schedule.Quote) : null;
             }
         }
-        public bool HasHistory => Item.PreviousValues is { Count: > 0 };
-        public IReadOnlyList<AcademicDrawerHistory> History => Item.PreviousValues?.Reverse()
+        public bool HasHistory => Item.PreviousValues?.Any(revision => revision.FollowUp is null) == true;
+        public IReadOnlyList<AcademicDrawerHistory> History => Item.PreviousValues?.Reverse().Where(revision => revision.FollowUp is null)
             .Select(revision => new AcademicDrawerHistory(revision)).ToArray() ?? [];
         public bool HasRegistration => Item.Value.Registration is not null;
         public bool AsksParticipation => HasRegistration && !Item.IsCompleted && Item.Participation is null &&
@@ -1085,6 +1085,15 @@ internal partial class AcademicDrawer : UserControl
         public bool HasLinkedScheduleEvidence => LinkedScheduleEvidence.Count != 0;
         private static IEnumerable<LinkedScheduleRow> BuildLinkedScheduleEvidence(AcademicItem item)
         {
+            foreach (var revision in item.PreviousValues ?? [])
+            {
+                if (revision.FollowUp is not { } update) continue;
+                yield return new("此前通知", update.Previous.Quote, update.Previous.LinkedMaterial, update.Previous.Source);
+                var annotation = string.Join("\n", new[] { update.Summary, update.ReviewReason }
+                    .Where(part => !string.IsNullOrWhiteSpace(part)).Distinct(StringComparer.Ordinal));
+                yield return new("本次更新", update.Current.Quote, update.Current.LinkedMaterial, update.Current.Source)
+                    { Annotation = annotation };
+            }
             var value = item.Value;
             if (value.ScheduleEvidence is { LinkedMaterial: { } linked } schedule)
                 yield return new(schedule.IsUserCorrected ? "用户核定 · 原始来源" : value.Kind == AcademicItemKind.Event ? "活动时间依据" :
@@ -1191,6 +1200,8 @@ internal partial class AcademicDrawer : UserControl
 
     internal sealed record LinkedScheduleRow(string Heading, string Quote, AcademicLinkedScheduleMaterial? Material, AcademicSource Source)
     {
+        public string? Annotation { get; init; }
+        public bool HasAnnotation => !string.IsNullOrEmpty(Annotation);
         public string? LinkLabel => Material is { } material ? (material.IsImage ? "查看海报" : "查看网页") + " · " + material.Title : null;
         public Uri? Uri => Material is { } material && AnswerLinkPolicy.TryGetWebUri(material.Url, out var uri) ? uri : null;
         public bool HasLink => Uri is not null;

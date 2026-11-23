@@ -881,6 +881,9 @@
                           <ItemsControl.ItemTemplate><DataTemplate>
                             <StackPanel Margin="0,6,0,0">
                               <TextBlock Text="{Binding Heading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"/>
+                              <TextBlock Text="{Binding Annotation}" TextWrapping="Wrap" FontSize="12"
+                                         Margin="0,3,0,1" Foreground="{StaticResource MutedInkBrush}"
+                                         Visibility="{Binding HasAnnotation, Converter={StaticResource BooleanVisibility}}"/>
                               <TextBlock Text="{Binding Quote}" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,4"/>
                               <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource AcademicEvidenceAction}"
                                       HorizontalAlignment="Left" HorizontalContentAlignment="Left" MaxWidth="400"
@@ -1792,6 +1795,9 @@
                     <ItemsControl.ItemTemplate><DataTemplate>
                       <StackPanel Margin="0,0,0,6">
                         <TextBlock Text="{Binding Heading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
+                        <TextBlock Text="{Binding Annotation}" TextWrapping="Wrap"
+                                   Margin="0,0,0,3" Foreground="{StaticResource MutedInkBrush}"
+                                   Visibility="{Binding HasAnnotation, Converter={StaticResource BooleanVisibility}}"/>
                         <TextBlock Text="{Binding Quote}" TextWrapping="Wrap" LineHeight="20"/>
                         <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource WeekDetailsSourceAction}"
                                 Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}">

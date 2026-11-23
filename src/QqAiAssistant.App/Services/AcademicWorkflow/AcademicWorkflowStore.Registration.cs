@@ -312,7 +312,9 @@ public sealed partial class AcademicWorkflowStore
         var value = ScopeFieldEvidence(ScopeScheduleProposals(item.Value, groups));
         if (value != item.Value) item = item with { Value = value };
         if (item.PreviousValues is { Count: > 0 } history)
-            item = item with { PreviousValues = history.Select(revision => revision with
+            item = item with { PreviousValues = history.Where(revision => revision.FollowUp is not { } followUp ||
+                    groups.Contains(followUp.Previous.Source.GroupId) && groups.Contains(followUp.Current.Source.GroupId))
+                .Select(revision => revision with
                 { Value = ScopeFieldEvidence(ScopeScheduleProposals(revision.Value, groups)) }).ToArray() };
         if (item.Value.Registration is not { } registration) return item;
         var session = registration.Session is { } legacy && groups.Contains(legacy.Evidence.Source.GroupId) ? legacy : null;

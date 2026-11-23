@@ -21,8 +21,26 @@ public sealed partial class AcademicWorkflowStore
         var stored = items[index];
         var previous = stored.Value;
         var next = incoming.Value;
-        if (!IsSavedComparisonItem(stored, LearningGroups(_state)) || previous.Kind != next.Kind ||
-            previous.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
+        if (!IsSavedComparisonItem(stored, LearningGroups(_state))) return false;
+        if (previous.Kind != next.Kind)
+        {
+            // The model matched an update about an occurrence, while the saved parent is the signup task.
+            // Compare against the selected slot instead of its separate signup deadline.
+            if (stored.GetDisposition() != AcademicItemDisposition.Held || previous.Registration is null ||
+                next.Kind != AcademicItemKind.Event || next.DateRole == AcademicDateRole.Deadline ||
+                next is not { Date: not null, Time: not null, EvidenceUnverified: false } || next.Registration is not null ||
+                next.HasUnresolvedScheduleChange || next.ScheduleProposals is { IsDefaultOrEmpty: false } ||
+                stored.GetRegistrationSessions().Where(session => stored.IsRegistrationSessionSelected(session) &&
+                    session.Date == next.Date && session.Time == next.Time &&
+                    (next.EndTime is null || session.EndTime == next.EndTime) &&
+                    RecheckLocationsCompatible(session.Location, next.Location)).Take(2).ToArray() is not [var slot])
+                return false;
+
+            items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now,
+                slot.Evidence, stored.RegistrationSessionId(slot));
+            return true;
+        }
+        if (previous.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
             next.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
             previous.DateRole != next.DateRole) return false;
 
@@ -88,11 +106,29 @@ public sealed partial class AcademicWorkflowStore
         value = value with { Registration = MergeRegistration(previous.Registration, registration),
             ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals,
                 (corroboration.ScheduleProposals ?? []).Concat(proposals).ToImmutableArray(), stored.ReviewedScheduleProposalIds) };
+        items[index] = ApplyModelFollowUp(stored, value, incoming, source, now);
+        return true;
+    }
+
+    private static AcademicItem ApplyModelFollowUp(AcademicItem stored, AcademicCandidate value, AcademicItem incoming,
+        AcademicSource source, DateTimeOffset now, AcademicScheduleEvidence? earlier = null, string? sessionId = null)
+    {
+        var original = stored.Sources[0];
         // Keep the original evidence's anchor first and make room for the source of any new claim.
         var sources = stored.Sources.Take(1).Concat(incoming.Sources).Concat(stored.Sources.Skip(1))
             .DistinctBy(entry => (entry.GroupId, entry.MessageId))
             .Take(MaximumSourcesPerItem).ToArray();
-        items[index] = UpdateValue(stored, value, sources, now);
-        return true;
+        var updated = UpdateValue(stored, value, sources, now);
+        var next = incoming.Value;
+        if (next.EvidenceUnverified || stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId))
+            return updated;
+
+        earlier ??= new(original, stored.Value.Evidence);
+        var revision = new AcademicRevision(stored.Value, earlier.Source, now)
+        {
+            FollowUp = new(earlier, new(source, next.Evidence), next.Details, next.ReviewReason, sessionId)
+        };
+        return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])
+            .Take(MaximumRevisionsPerItem).ToArray() };
     }
 }
