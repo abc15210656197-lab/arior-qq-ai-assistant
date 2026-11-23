@@ -127,7 +127,7 @@ internal partial class AcademicDrawer
             if (!previous.TryGetValue(group.Id, out var row))
                 row = new GroupBackgroundRow(group.Id, group.Name, background, note, !official.Contains(group.Id), recent);
             else row.Update(group.Name, background, note, !official.Contains(group.Id), recent);
-            row.UpdateKnowledge(knowledge[group.Id]);
+            row.UpdateKnowledge(knowledge[group.Id], snapshot.KnowledgeMigratedGroups.Contains(group.Id));
             return row;
         }).ToArray();
         ReconcileRows(rows, next, row => row.GroupId, ReferenceEquals);
@@ -227,9 +227,19 @@ internal partial class AcademicDrawer
         /// <summary>The group's cards in use, read-only here; they are edited in memory management.</summary>
         public string[] Knowledge { get; private set; } = [];
         public bool HasKnowledge => Knowledge.Length > 0;
+        /// <summary>
+        /// Whether the old note is still in use and editable here. Once the group is taken into cards the note lives on as
+        /// a card, edited in memory management, so two places never edit the same text.
+        /// </summary>
+        public bool ShowsNoteEditor { get; private set; } = true;
 
-        internal void UpdateKnowledge(IEnumerable<AcademicKnowledgeCard> cards)
+        internal void UpdateKnowledge(IEnumerable<AcademicKnowledgeCard> cards, bool migrated = false)
         {
+            if (ShowsNoteEditor == migrated)
+            {
+                ShowsNoteEditor = !migrated;
+                Notify(nameof(ShowsNoteEditor));
+            }
             var lines = cards.OrderBy(card => card.IsUsers ? 0 : 1).ThenByDescending(card => card.LastSeenUtc)
                 .ThenBy(card => card.Id, StringComparer.Ordinal)
                 .Select(card => KnowledgeCardsView.KindLabel(card.Kind) + " · " + MemoryDisplayText.Clean(card.Text).Trim()).ToArray();

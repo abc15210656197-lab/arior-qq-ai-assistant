@@ -59,6 +59,8 @@ public sealed partial class AcademicWorkflowStore
                 saved = current with
                 {
                     Kind = kind, Text = text, Key = key, GroupId = groupId, Status = AcademicKnowledgeStatus.UserWritten,
+                    // Once edited, a card taken from the old memory text is simply the user's own.
+                    Origin = current.Origin == AcademicKnowledgeOrigin.Migration ? AcademicKnowledgeOrigin.Manual : current.Origin,
                     ConflictsWithId = null, ReplacedById = null, ReplacedAtUtc = null
                 };
                 cards[index] = saved;
@@ -125,6 +127,12 @@ public sealed partial class AcademicWorkflowStore
             if (saved > 0) PersistKnowledge(cards);
             return saved;
         }
+    }
+
+    /// <summary>Whether reading is on; paused reading also holds back the model work of taking old memory into cards.</summary>
+    internal bool IsReadingEnabled
+    {
+        get { lock (_sync) return _state.Enabled; }
     }
 
     /// <summary>The saved item with this id, as it is now.</summary>

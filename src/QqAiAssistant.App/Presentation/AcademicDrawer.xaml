@@ -1059,8 +1059,10 @@
                           <TextBlock Text="群况" Style="{StaticResource AcademicSectionLabel}"/>
                           <TextBox Text="{Binding Overview, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="13"/>
                         </StackPanel>
-                        <TextBlock Text="与你的关系" Style="{StaticResource AcademicSectionLabel}"/>
-                        <TextBox Text="{Binding ConfirmedBackground, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="13"/>
+                        <StackPanel Visibility="{Binding ShowsNoteEditor, Converter={StaticResource BooleanVisibility}}">
+                          <TextBlock Text="与你的关系" Style="{StaticResource AcademicSectionLabel}"/>
+                          <TextBox Text="{Binding ConfirmedBackground, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="13"/>
+                        </StackPanel>
                         <StackPanel Visibility="{Binding HasKnowledge, Converter={StaticResource BooleanVisibility}}">
                           <TextBlock Text="这个群的知识" Style="{StaticResource AcademicSectionLabel}"/>
                           <ItemsControl ItemsSource="{Binding Knowledge}" AutomationProperties.Name="{Binding GroupName, StringFormat={}{0} 的知识}">
@@ -1099,7 +1101,8 @@
                                    Visibility="{Binding HasRecentUpdatedLabel, Converter={StaticResource BooleanVisibility}}"/>
                         <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Margin="0,12,0,0"/>
                         <Expander Header="{Binding BackgroundEditorLabel}" IsExpanded="False" FontSize="12"
-                                  Foreground="{StaticResource AcademicGoldInk}" Margin="0,6,0,0">
+                                  Foreground="{StaticResource AcademicGoldInk}" Margin="0,6,0,0"
+                                  Visibility="{Binding ShowsNoteEditor, Converter={StaticResource BooleanVisibility}}">
                           <StackPanel Margin="12,7,0,0">
                             <TextBox Text="{Binding Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
                                      MinHeight="65" MaxHeight="180" VerticalScrollBarVisibility="Auto" MaxLength="4000"

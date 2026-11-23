@@ -49,7 +49,7 @@ internal sealed partial class AcademicWorkflowController
         lock (_gate)
         {
             if (_disposed || _groupBackgroundRun is not null || stop.IsCancellationRequested ||
-                DateTimeOffset.UtcNow < _knowledgeMigrationRetryAfter || _store is not { } current) return false;
+                DateTimeOffset.UtcNow < _knowledgeMigrationRetryAfter || _store is not { } current || !current.IsReadingEnabled) return false;
             var inputs = current.ReadKnowledgeMigrationInputs(LearningGroups(current));
             if (inputs.Count == 0) return false;
             store = current;

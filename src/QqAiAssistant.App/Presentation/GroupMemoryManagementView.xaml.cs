@@ -87,6 +87,10 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
     {
         _globalKnowledge = view;
         view.Attach(this);
+        view.IsVisibleChanged += (_, _) =>
+        {
+            if (view.IsVisible && _refreshWhenShown) StartRefresh();
+        };
         RefreshKnowledge();
     }
 
@@ -161,8 +165,9 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         _ = Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref _refreshQueued, 0);
-            // A hidden page only notes that it is behind and reads once when it is shown again.
-            if (!IsVisible) _refreshWhenShown = _source is not null;
+            // A hidden page only notes that it is behind and reads once when it is shown again. The list of cards for
+            // every group on the other memory page counts as showing it.
+            if (!IsVisible && _globalKnowledge?.IsVisible != true) _refreshWhenShown = _source is not null;
             else StartRefresh();
         }, DispatcherPriority.Background);
     }
