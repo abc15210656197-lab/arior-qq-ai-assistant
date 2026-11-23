@@ -9,8 +9,11 @@ using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Presentation;
 
-internal partial class GroupMemoryManagementView : UserControl
+internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardActions
 {
+    private KnowledgeCardsView? _globalKnowledge;
+    /// <summary>The user asked to see the academic schedule, where current matters are kept.</summary>
+    internal event Action? ScheduleRequested;
     private readonly GroupMemoryManagementState _state = new();
     private readonly DispatcherTimer _activityTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private IAcademicDrawerSource? _source;
@@ -39,6 +42,7 @@ internal partial class GroupMemoryManagementView : UserControl
         InitializeComponent();
         ParallelismPicker.ItemsSource = Enumerable.Range(1, ClientPreferences.MaximumGroupMemoryParallelism);
         MemoryRoot.DataContext = _state;
+        GroupKnowledge.Attach(this);
         _state.PropertyChanged += State_OnPropertyChanged;
         _activityTimer.Tick += (_, _) => UpdateActivityTiming();
         IsVisibleChanged += (_, _) =>
@@ -78,6 +82,62 @@ internal partial class GroupMemoryManagementView : UserControl
 
     internal void SelectGroup(string? groupId) => _state.SelectGroup(groupId);
 
+    /// <summary>Shows the cards for every group in a list placed elsewhere (the 整体记忆 page), kept from the same snapshot.</summary>
+    internal void AttachGlobalKnowledge(KnowledgeCardsView view)
+    {
+        _globalKnowledge = view;
+        view.Attach(this);
+        RefreshKnowledge();
+    }
+
+    private void RefreshKnowledge()
+    {
+        var snapshot = _snapshot ?? Unconnected;
+        var names = snapshot.AllVisibleGroups.DistinctBy(group => group.Id, StringComparer.Ordinal)
+            .ToDictionary(group => group.Id, group => group.Name, StringComparer.Ordinal);
+        var selected = _state.SelectedGroup?.GroupId;
+        // A group taken into cards no longer uses its old memory text or note, so they are not shown for editing.
+        var migrated = selected is not null && snapshot.KnowledgeMigratedGroups.Contains(selected);
+        GroupKnowledge.Show(snapshot.KnowledgeCards, selected, everyGroup: false, names);
+        _globalKnowledge?.Show(snapshot.KnowledgeCards, null, everyGroup: true, names);
+        GroupBackgroundCard.Visibility = migrated ? Visibility.Collapsed : Visibility.Visible;
+        NoteDisclosure.Visibility = migrated ? Visibility.Collapsed : Visibility.Visible;
+        CalibrationHeading.Text = migrated ? "待补充问题" : "校准记忆";
+        CalibrationSection.Visibility = migrated && !_state.HasPendingQuestions && !_state.HasArchivedQuestions
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private bool SelectedGroupIsMigrated => _state.SelectedGroup?.GroupId is { } selected &&
+        _snapshot?.KnowledgeMigratedGroups.Contains(selected) == true;
+
+    private void OpenSchedule_OnClick(object sender, RoutedEventArgs args) => ScheduleRequested?.Invoke();
+
+    Task<string?> IKnowledgeCardActions.SaveKnowledgeCardAsync(string? id, AcademicKnowledgeKind kind, string text, string? key,
+        string? groupId) =>
+        groupId is not null && !IsVisibleGroup(groupId) ? Task.FromResult<string?>("此群已隐藏，不能编辑它的知识。") :
+        KnowledgeActionAsync(source => source.SaveKnowledgeCardAsync(id, kind, text, key, groupId), "知识未能保存，请重试。");
+
+    Task<string?> IKnowledgeCardActions.ConfirmKnowledgeCardAsync(string id) =>
+        KnowledgeActionAsync(source => source.ConfirmKnowledgeCardAsync(id), "未能采用这条知识，请重试。");
+
+    Task<string?> IKnowledgeCardActions.DeleteKnowledgeCardAsync(string id) =>
+        KnowledgeActionAsync(source => source.DeleteKnowledgeCardAsync(id), "未能删除这条知识，请重试。");
+
+    Task<string?> IKnowledgeCardActions.OpenKnowledgeEvidenceAsync(AcademicSource evidence) =>
+        !IsVisibleGroup(evidence.GroupId) ? Task.FromResult<string?>("原消息所在的群已隐藏。") :
+        KnowledgeActionAsync(source => source.OpenEvidenceAsync(evidence), "暂时无法打开原消息，请重试。");
+
+    // The list shows its own failure, so the page's status line is not left repeating it.
+    private async Task<string?> KnowledgeActionAsync(Func<IAcademicDrawerSource, Task> action, string failure)
+    {
+        if (_source is null) return "连接 QQ 并打开本机归档后才能编辑知识。";
+        if (_saving) return "另一项操作正在进行，请稍后再试。";
+        if (await RunActionAsync(action, failure)) return null;
+        var message = string.IsNullOrEmpty(ActionStatus.Text) ? failure : ActionStatus.Text;
+        ActionStatus.Text = "";
+        return message;
+    }
+
     private void State_OnPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName == nameof(GroupMemoryManagementState.ProfileSummary)) ProfileSummary = _state.ProfileSummary;
@@ -85,6 +145,7 @@ internal partial class GroupMemoryManagementView : UserControl
         {
             GroupDetailsScroll.ScrollToTop();
             RefreshAvailability();
+            RefreshKnowledge();
         }
     }
 
@@ -155,6 +216,7 @@ internal partial class GroupMemoryManagementView : UserControl
         RefreshResults(_snapshot);
         RefreshHeadline();
         RefreshAvailability();
+        RefreshKnowledge();
     }
 
     private void RefreshResults(AcademicDrawerSnapshot snapshot)
@@ -396,6 +458,11 @@ internal partial class GroupMemoryManagementView : UserControl
 
     private void OpenCalibration_OnClick(object sender, RoutedEventArgs args)
     {
+        if (SelectedGroupIsMigrated)
+        {
+            GroupKnowledge.BringIntoView();
+            return;
+        }
         if (!_state.HasPendingQuestions) NoteDisclosure.IsExpanded = true;
         CalibrationHeading.BringIntoView();
     }

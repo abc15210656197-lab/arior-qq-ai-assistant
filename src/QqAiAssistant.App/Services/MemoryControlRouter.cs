@@ -408,6 +408,22 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
                 ["source"] = new JsonObject { ["message_id"] = question.Source.MessageId,
                     ["sent_at_utc"] = question.Source.SentAtUtc, ["quote"] = question.Quote }
             }).ToArray());
+        result["knowledge_migrated"] = snapshot.KnowledgeMigratedGroups.Contains(groupId);
+        // This group's cards, and the every-group cards learned from it.
+        result["knowledge_cards"] = new JsonArray(snapshot.KnowledgeCards
+            .Where(card => card.GroupId == groupId || card.GroupId is null && card.SourceGroupId == groupId)
+            .Select(card => (JsonNode)new JsonObject
+            {
+                ["id"] = card.Id, ["kind"] = card.Kind.ToString(), ["scope"] = card.GroupId is null ? "global" : "group",
+                ["key"] = card.Key is { } key ? MemoryDisplayText.Clean(key) : null, ["text"] = MemoryDisplayText.Clean(card.Text),
+                ["status"] = card.Status.ToString(), ["origin"] = card.Origin.ToString(),
+                ["last_seen_utc"] = card.LastSeenUtc, ["conflicts_with_id"] = card.ConflictsWithId,
+                ["citations"] = new JsonArray(card.Citations.Where(citation => citation.GroupId == groupId)
+                    .Select(citation => (JsonNode)new JsonObject
+                    {
+                        ["message_id"] = citation.MessageId, ["quote"] = citation.Quote, ["sent_at_utc"] = citation.SentAtUtc
+                    }).ToArray())
+            }).ToArray());
         return result;
     }
 

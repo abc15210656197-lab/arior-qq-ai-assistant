@@ -85,7 +85,7 @@ internal static class AcademicKnowledgeText
     internal static bool ValidId(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 160 && !value.Any(char.IsControl);
 
-    internal static bool ValidText(string? value, int maximumLength) =>
+    internal static bool ValidText([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? value, int maximumLength) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= maximumLength && !value.Contains('\0') &&
         !value.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t'));
 

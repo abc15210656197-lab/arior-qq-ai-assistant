@@ -324,6 +324,23 @@ public partial class MainWindow
         _ = Dispatcher.InvokeAsync(() => _academicDrawer?.FocusItem(itemId), DispatcherPriority.Loaded);
     }
 
+    // From memory management: current matters live in the schedule, so the page closes and the drawer opens.
+    private void OpenScheduleFromMemory()
+    {
+        if (_closed || _academicDrawer is null || DataContext is not MainWindowViewModel viewModel) return;
+        viewModel.CloseMemoryManagementCommand.Execute(null);
+        if (!viewModel.IsAiMode) viewModel.ShowAiCommand.Execute(null);
+        if (!AcademicDrawerLayer.IsVisible) AcademicDrawerLayer.Visibility = Visibility.Visible;
+        if (_academicDrawerOpen || AcademicDrawerHost.Visibility == Visibility.Visible) return;
+        CloseComposerMenus();
+        _academicDrawerOpen = true;
+        AcademicDrawerHost.Visibility = Visibility.Visible;
+        AcademicDrawerHost.IsHitTestVisible = true;
+        AcademicSchedulePeek.Visibility = Visibility.Hidden;
+        _academicDrawer.ShowPreparedSnapshot();
+        SetAcademicSidebarOpen(true, animate: false);
+    }
+
     private void AcademicSchedulePeek_OnClick(object sender, RoutedEventArgs args)
     {
         if (_academicDrawer is null || _academicPeekMoving || _academicDrawerOpen ||

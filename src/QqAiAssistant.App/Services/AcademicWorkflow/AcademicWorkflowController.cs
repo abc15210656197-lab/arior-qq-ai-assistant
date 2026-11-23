@@ -223,6 +223,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 GroupBackgroundNotes = _store.ReadGroupBackgroundNotes(visibleBackgroundGroups),
                 GroupMemoryRevisions = _store.ReadGroupMemoryRevisions(visibleBackgroundGroups),
                 GroupMemoryEntries = _store.ReadGroupMemoryEntries(visibleBackgroundGroups),
+                KnowledgeCards = _store.ReadKnowledgeCards(visibleBackgroundGroups),
+                KnowledgeMigratedGroups = _store.ReadKnowledgeMigratedGroups(visibleBackgroundGroups),
                 GroupBackgroundOutcomes = _store.ReadGroupBackgroundOutcomes(visibleBackgroundGroups)
                     .Select(outcome => _groupBackgroundFailures.TryGetValue(outcome.GroupId, out var failure)
                         ? outcome with { Failure = failure } : outcome).ToArray()
@@ -1112,6 +1114,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var results = new List<AcademicCandidate>();
         var questions = new List<AcademicClarificationProposal>();
         var resolutions = new List<AcademicClarificationResolution>();
+        var knowledge = new List<AcademicKnowledgeProposal>();
         const int chunkLength = AcademicNoticeExtractor.MaximumBatchCharacters / 2;
         for (var start = 0; start < notice.Text.Length;)
         {
@@ -1124,11 +1127,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 ? candidate : candidate.RequireReview("原通知过长，已分段整理，请核对其他段落是否有补充条件。")));
             questions.AddRange(AcademicExtractionResult.Questions(parts));
             resolutions.AddRange(AcademicExtractionResult.Resolutions(parts));
+            knowledge.AddRange(AcademicExtractionResult.ProposedKnowledge(parts));
             start += length;
         }
         var result = new AcademicExtractionResult { [notice.Source.MessageId] = results.Distinct().ToArray() };
         result.Clarifications.AddRange(questions);
         result.ClarificationResolutions.AddRange(resolutions);
+        result.Knowledge.AddRange(knowledge);
         return result;
     }
 

@@ -85,6 +85,13 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持保存补充回答。"));
     Task DismissClarificationAsync(string id) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持暂不回答。"));
+    /// <summary>Adds a knowledge card the user wrote (null id), or saves the user's edit of one; null group is every group.</summary>
+    Task SaveKnowledgeCardAsync(string? id, AcademicKnowledgeKind kind, string text, string? key, string? groupId) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持编辑知识。"));
+    Task ConfirmKnowledgeCardAsync(string id) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持确认知识。"));
+    Task DeleteKnowledgeCardAsync(string id) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持删除知识。"));
     Task RetryLedgerRunAsync(string runId) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持重跑该批次。"));
     /// <summary>Re-runs a ledger batch, replacing (or not) what its earlier reading left untouched; null follows the option.</summary>
@@ -141,6 +148,10 @@ internal sealed record AcademicDrawerSnapshot(
         new Dictionary<string, AcademicGroupMemoryRevision>(StringComparer.Ordinal);
     internal IReadOnlyList<AcademicGroupMemoryEntry> GroupMemoryEntries { get; init; } = [];
     internal IReadOnlyList<AcademicClarificationQuestion> Clarifications { get; init; } = [];
+    /// <summary>Knowledge cards of the visible groups and those for every group, replaced ones left out.</summary>
+    internal IReadOnlyList<AcademicKnowledgeCard> KnowledgeCards { get; init; } = [];
+    /// <summary>Visible groups whose old memory text has been taken into cards and is no longer used.</summary>
+    internal IReadOnlySet<string> KnowledgeMigratedGroups { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger { get; init; } = [];
     /// <summary>Open fragments of authorized groups, newest first.</summary>
     internal IReadOnlyList<AcademicOpenFragment> OpenFragments { get; init; } = [];

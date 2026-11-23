@@ -101,6 +101,40 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    /// <summary>
+    /// Saves the cards organizing proposed on the messages it accepted, as 新规则生效方式 says. A card proposed on a
+    /// message of a group outside the given ones is left out.
+    /// </summary>
+    internal int SaveProposedKnowledge(IReadOnlyList<AcademicKnowledgeProposal> proposals, IReadOnlySet<string> groups,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(proposals);
+        ArgumentNullException.ThrowIfNull(groups);
+        lock (_sync)
+        {
+            var cards = KnowledgeCards.ToList();
+            var autoApply = AutoAppliesKnowledge;
+            var saved = 0;
+            foreach (var proposal in proposals.Where(proposal => proposal.Accepted && groups.Contains(proposal.Source.GroupId)))
+            {
+                var card = proposal.ToCard(now);
+                if (!card.IsValid) continue;
+                IntegrateKnowledge(cards, card, autoApply, now);
+                saved++;
+            }
+            if (saved > 0) PersistKnowledge(cards);
+            return saved;
+        }
+    }
+
+    /// <summary>Those of the given groups whose old memory text has been taken into cards.</summary>
+    internal IReadOnlySet<string> ReadKnowledgeMigratedGroups(IReadOnlySet<string> groups)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        lock (_sync)
+            return groups.Where(IsKnowledgeMigrated).ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>Whether the group's old memory text has been taken into cards, so the old text is no longer used.</summary>
     private bool IsKnowledgeMigrated(string groupId) =>
         _state.KnowledgeMigrations?.Any(migration => migration.GroupId == groupId) == true;
@@ -176,12 +210,12 @@ public sealed partial class AcademicWorkflowStore
         }
         if (subject.FirstOrDefault(entry => entry.Card.IsUsers) is { Card: not null } users)
         {
-            cards.Add(incoming with { Status = AcademicKnowledgeStatus.Pending, ConflictsWithId = users.Card.Id });
+            AddPending(incoming with { Status = AcademicKnowledgeStatus.Pending, ConflictsWithId = users.Card.Id });
             return;
         }
         if (!autoApply)
         {
-            cards.Add(incoming with { Status = AcademicKnowledgeStatus.Pending });
+            AddPending(incoming with { Status = AcademicKnowledgeStatus.Pending });
             return;
         }
         var added = incoming with { Status = AcademicKnowledgeStatus.ModelProposed };
@@ -189,6 +223,15 @@ public sealed partial class AcademicWorkflowStore
             cards[entry.Index] = entry.Card with
                 { Status = AcademicKnowledgeStatus.Replaced, ReplacedById = added.Id, ReplacedAtUtc = now.ToUniversalTime() };
         cards.Add(added);
+
+        // One reading waits per subject: a newer one takes the place of the one waiting before it.
+        void AddPending(AcademicKnowledgeCard pending)
+        {
+            foreach (var entry in subject.Where(entry => entry.Card.Status == AcademicKnowledgeStatus.Pending))
+                cards[entry.Index] = entry.Card with
+                    { Status = AcademicKnowledgeStatus.Replaced, ReplacedById = pending.Id, ReplacedAtUtc = now.ToUniversalTime() };
+            cards.Add(pending);
+        }
     }
 
     // The same thing: the same scope and key (or, without a key, the same wording).

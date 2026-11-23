@@ -9,6 +9,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
 
     internal List<AcademicClarificationProposal> Clarifications { get; } = [];
     internal List<AcademicClarificationResolution> ClarificationResolutions { get; } = [];
+    /// <summary>Knowledge cards proposed on the messages of this read, each settled by the program or the AI review.</summary>
+    internal List<AcademicKnowledgeProposal> Knowledge { get; } = [];
     /// <summary>The model's per-notice lookup request (the lookup object, or the older lookup_terms as a search).</summary>
     internal Dictionary<string, AcademicLookupRequest> Lookups { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> BackgroundQuotes { get; } = new(StringComparer.Ordinal);
@@ -68,6 +70,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         ResolvedFragments.Remove(messageId);
         Clarifications.RemoveAll(question => question.Source.MessageId == messageId);
         ClarificationResolutions.RemoveAll(resolution => resolution.Source.MessageId == messageId);
+        Knowledge.RemoveAll(proposal => proposal.Source.MessageId == messageId);
     }
 
     /// <summary>Removes a notice from this result entirely, as if it had not been sent in this read.</summary>
@@ -104,6 +107,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
             CopyEntry(ResolvedFragments, repaired.ResolvedFragments, messageId);
             Clarifications.AddRange(repaired.Clarifications.Where(question => question.Source.MessageId == messageId));
             ClarificationResolutions.AddRange(repaired.ClarificationResolutions.Where(resolution => resolution.Source.MessageId == messageId));
+            Knowledge.AddRange(repaired.Knowledge.Where(proposal => proposal.Source.MessageId == messageId));
         }
 
         static void CopyEntry<T>(Dictionary<string, T> target, Dictionary<string, T> source, string key)
@@ -140,6 +144,11 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.ClarificationResolutions : [];
 
+    /// <summary>The settled knowledge cards of a read; a card the review has not approved is never among them.</summary>
+    internal static IReadOnlyList<AcademicKnowledgeProposal> ProposedKnowledge(
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.Knowledge.Where(proposal => proposal.Accepted).ToArray() : [];
+
     /// <summary>A re-read replaces the candidates, questions and lookup request for each returned message.</summary>
     internal static AcademicExtractionResult Merge(
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> first,
@@ -161,6 +170,9 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         merged.ClarificationResolutions.AddRange(Resolutions(first).Where(resolution =>
             first.ContainsKey(resolution.Source.MessageId) && !second.ContainsKey(resolution.Source.MessageId)));
         merged.ClarificationResolutions.AddRange(Resolutions(second).Where(resolution => second.ContainsKey(resolution.Source.MessageId)));
+        merged.Knowledge.AddRange(ProposedKnowledge(first).Where(proposal =>
+            first.ContainsKey(proposal.Source.MessageId) && !second.ContainsKey(proposal.Source.MessageId)));
+        merged.Knowledge.AddRange(ProposedKnowledge(second).Where(proposal => second.ContainsKey(proposal.Source.MessageId)));
         return merged;
 
         void Copy(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> source)

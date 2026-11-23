@@ -388,7 +388,10 @@ public sealed partial class AcademicNoticeExtractor
                 ReadFragments(result, row, notice, candidates, fragments);
                 // D-107: hits on user manual reject rules must never spawn follow-up questions/clarifications.
                 if (!manuallyRejected)
+                {
                     result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+                    result.Knowledge.AddRange(ReadKnowledge(row.Knowledge, notice));
+                }
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
             catch (InvalidDataException error) when (RejectionReason(error) is { } rule)
@@ -420,6 +423,9 @@ public sealed partial class AcademicNoticeExtractor
         if (!repairRound && verifyWithAi)
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial, cancellationToken,
                 verifyWithProgram, materials).ConfigureAwait(false);
+        // The repair round's cards are settled with the rest once its answers are taken in.
+        if (!repairRound)
+            await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, cancellationToken).ConfigureAwait(false);
         return result;
     }
 
@@ -2164,6 +2170,7 @@ public sealed partial class AcademicNoticeExtractor
         public string[]? LookupTerms { get; init; }
         public JsonElement? Lookup { get; init; }
         public JsonElement? Questions { get; init; }
+        public JsonElement? Knowledge { get; init; }
         public FragmentReply? Fragment { get; init; }
         public string?[]? ResolvesFragments { get; init; }
     }

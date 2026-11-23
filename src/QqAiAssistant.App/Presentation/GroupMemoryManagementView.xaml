@@ -236,6 +236,17 @@
             </WrapPanel>
             <StackPanel><TextBlock Text="{Binding SelectedBackground.CoverageLabel}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding SelectedGroup.ModelLabel}" Style="{StaticResource Caption}" Margin="0,2,0,0"/></StackPanel>
           </DockPanel>
+          <Border x:Name="KnowledgeSection" Style="{StaticResource MemorySection}" Background="{StaticResource MemoryPaper}"
+                  BorderBrush="{StaticResource AcademicGoldFrame}" BorderThickness="3,0,0,0">
+            <StackPanel>
+              <p:KnowledgeCardsView x:Name="GroupKnowledge"/>
+              <DockPanel Margin="0,12,0,0">
+                <Button DockPanel.Dock="Right" Content="打开学业日程" Click="OpenSchedule_OnClick" Style="{StaticResource MemoryQuietAction}"
+                        Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                <TextBlock Text="近期安排、截止和地点变动记在学业日程里，不放进记忆。" Style="{StaticResource Caption}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+              </DockPanel>
+            </StackPanel>
+          </Border>
           <Border x:Name="GroupBackgroundCard" Style="{StaticResource MemorySection}" Background="{StaticResource MemoryPaper}"
                   BorderBrush="{StaticResource AcademicGoldFrame}" BorderThickness="3,0,0,0">
             <StackPanel>
@@ -320,7 +331,7 @@
               </StackPanel>
             </StackPanel>
           </Border>
-          <Border Style="{StaticResource MemorySection}" Background="{StaticResource MemoryLavender}">
+          <Border x:Name="CalibrationSection" Style="{StaticResource MemorySection}" Background="{StaticResource MemoryLavender}">
             <StackPanel>
               <TextBlock x:Name="CalibrationHeading" Text="校准记忆" Style="{StaticResource SectionTitle}" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,6"/>
               <Expander x:Name="NoteDisclosure" Header="我的补充" Style="{StaticResource MemoryDisclosure}" DataContext="{Binding SelectedGroup}">

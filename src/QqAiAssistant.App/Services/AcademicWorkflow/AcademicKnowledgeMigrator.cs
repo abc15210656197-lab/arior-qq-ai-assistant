@@ -29,11 +29,6 @@ internal static class AcademicKnowledgeMigrator
         只输出 JSON 数组：[{"kind":"person","scope":"group","key":null,"text":"……","citation":"c1"}]。没有可记的就输出 []。
         """;
 
-    internal const string ReviewInstruction = """
-        以下知识卡片没有通过本机核对（关键词不在所引摘句里，或内容像是含具体日期）。请逐条对照所附摘句判断：摘句是否支持这条知识，并且它是长期稳定的知识，而不是某次具体安排或日期。
-        只输出 JSON 数组：[{"id":"k1","consistent":true}]，不要输出其他内容。
-        """;
-
     internal sealed record Proposal(AcademicKnowledgeKind Kind, bool Global, string? Key, string Text, int Citation);
 
     internal static async Task<IReadOnlyList<AcademicKnowledgeCard>> ReadAsync(ILocalAiClient client, string modelId,
@@ -64,7 +59,12 @@ internal static class AcademicKnowledgeMigrator
         foreach (var proposal in Parse(completion.Answer, quotes.Count))
             (PassesProgramCheck(proposal, quotes[proposal.Citation].Quote) ? passed : doubtful).Add(proposal);
         if (doubtful.Count > 0 && reviewWithAi)
-            passed.AddRange(await ReviewAsync(client, modelId, reasoningEffort, doubtful, quotes, token).ConfigureAwait(false));
+        {
+            var (approved, _) = await AcademicKnowledgeReview.ReviewAsync(client, modelId, reasoningEffort,
+                doubtful.Select(proposal => new AcademicKnowledgeReview.Claim(proposal.Text, proposal.Key,
+                    quotes[proposal.Citation].Quote)).ToArray(), token).ConfigureAwait(false);
+            passed.AddRange(approved.Order().Select(index => doubtful[index]));
+        }
         return passed.Select(proposal => ToCard(proposal, background.GroupId, quotes[proposal.Citation], now)).ToArray();
     }
 
@@ -75,7 +75,7 @@ internal static class AcademicKnowledgeMigrator
 
     internal static IReadOnlyList<Proposal> Parse(string answer, int quoteCount)
     {
-        using var document = JsonDocument.Parse(JsonArrayText(answer), new JsonDocumentOptions { MaxDepth = 8 });
+        using var document = JsonDocument.Parse(AcademicKnowledgeReview.JsonArrayText(answer), new JsonDocumentOptions { MaxDepth = 8 });
         if (document.RootElement.ValueKind != JsonValueKind.Array) throw new InvalidDataException("知识卡片输出不是数组。");
         var result = new List<Proposal>();
         foreach (var item in document.RootElement.EnumerateArray())
@@ -103,28 +103,6 @@ internal static class AcademicKnowledgeMigrator
         return result;
     }
 
-    private static async Task<IReadOnlyList<Proposal>> ReviewAsync(ILocalAiClient client, string modelId, string? reasoningEffort,
-        IReadOnlyList<Proposal> doubtful, IReadOnlyList<AcademicGroupBackgroundCitation> quotes, CancellationToken token)
-    {
-        var claims = doubtful.Select((proposal, index) => JsonSerializer.Serialize(new
-        {
-            id = "k" + (index + 1), text = proposal.Text, key = proposal.Key, quote = quotes[proposal.Citation].Quote
-        }));
-        var completion = await client.CompleteAsync(new AiRequest(modelId, ReviewInstruction + "\n" + string.Join("\n", claims), [])
-            { ReasoningEffort = reasoningEffort, MaximumOutputTokens = 2048 }, token).ConfigureAwait(false);
-        // A review that did not complete approves nothing.
-        if (completion.Status != AiCompletionStatus.Completed) return [];
-        using var document = JsonDocument.Parse(JsonArrayText(completion.Answer), new JsonDocumentOptions { MaxDepth = 6 });
-        if (document.RootElement.ValueKind != JsonValueKind.Array) return [];
-        var approved = new HashSet<int>();
-        foreach (var verdict in document.RootElement.EnumerateArray())
-            if (verdict.ValueKind == JsonValueKind.Object && Text(verdict, "id") is { } id && id.StartsWith('k') &&
-                int.TryParse(id.AsSpan(1), out var number) && number >= 1 && number <= doubtful.Count &&
-                verdict.TryGetProperty("consistent", out var consistent) && consistent.ValueKind == JsonValueKind.True)
-                approved.Add(number - 1);
-        return approved.Order().Select(index => doubtful[index]).ToArray();
-    }
-
     private static AcademicKnowledgeCard ToCard(Proposal proposal, string groupId, AcademicGroupBackgroundCitation citation,
         DateTimeOffset now) =>
         new(Guid.NewGuid().ToString("N"), proposal.Kind, proposal.Text, proposal.Global ? null : groupId,
@@ -137,13 +115,4 @@ internal static class AcademicKnowledgeMigrator
 
     private static string? Text(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    // Models sometimes wrap the array in a code fence or a sentence; only the outermost array is read.
-    private static string JsonArrayText(string answer)
-    {
-        var start = answer.IndexOf('[');
-        var end = answer.LastIndexOf(']');
-        if (start < 0 || end < start) throw new InvalidDataException("知识卡片输出没有 JSON 数组。");
-        return answer[start..(end + 1)];
-    }
 }

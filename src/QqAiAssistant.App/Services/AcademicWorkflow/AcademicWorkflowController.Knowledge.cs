@@ -6,6 +6,27 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 internal sealed partial class AcademicWorkflowController
 {
+    public Task SaveKnowledgeCardAsync(string? id, AcademicKnowledgeKind kind, string text, string? key, string? groupId) =>
+        ChangeAsync(store => store.SaveUserKnowledgeCard(id, kind, text, key, groupId, VisibleBackgroundGroups(), DateTimeOffset.UtcNow));
+
+    public Task ConfirmKnowledgeCardAsync(string id) => ChangeAsync(store =>
+    {
+        RequireVisibleKnowledgeCard(store, id);
+        store.ConfirmKnowledgeCard(id, DateTimeOffset.UtcNow);
+    });
+
+    public Task DeleteKnowledgeCardAsync(string id) => ChangeAsync(store =>
+    {
+        RequireVisibleKnowledgeCard(store, id);
+        store.DeleteKnowledgeCard(id);
+    });
+
+    private void RequireVisibleKnowledgeCard(AcademicWorkflowStore store, string id)
+    {
+        if (!store.ReadKnowledgeCards(VisibleBackgroundGroups()).Any(card => card.Id == id))
+            throw new InvalidOperationException("这条知识已不存在，或所在的群已隐藏，请刷新。");
+    }
+
     private DateTimeOffset _knowledgeMigrationRetryAfter;
     private int _knowledgeMigrationFailures;
 

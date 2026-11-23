@@ -15,7 +15,8 @@ internal sealed partial class AcademicWorkflowController
     private HashSet<string> VisibleBackgroundGroups() =>
         _backgroundGroups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
 
-    // Called only after a validated summary has committed under the controller gate.
+    // Called only after a validated summary has committed under the controller gate. The knowledge cards proposed on the
+    // accepted messages are saved here too.
     private void SaveClarificationResults(AcademicWorkflowStore store,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result,
         IReadOnlyCollection<AcademicSource> acceptedSources)
@@ -27,5 +28,8 @@ internal sealed partial class AcademicWorkflowController
         store.SaveClarificationResolutions(AcademicExtractionResult.Resolutions(result), LearningGroups(store),
             acceptedSources, DateTimeOffset.UtcNow, proposals);
         store.SaveClarificationProposals(proposals, LearningGroups(store), DateTimeOffset.UtcNow);
+        var cards = AcademicExtractionResult.ProposedKnowledge(result)
+            .Where(proposal => acceptedSources.Contains(proposal.Source)).ToArray();
+        if (cards.Length > 0) store.SaveProposedKnowledge(cards, LearningGroups(store), DateTimeOffset.UtcNow);
     }
 }

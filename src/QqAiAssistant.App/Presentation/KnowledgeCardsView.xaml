@@ -1,0 +1,94 @@
+<UserControl x:Class="QqAiAssistant.App.Presentation.KnowledgeCardsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:ClassModifier="internal" Foreground="{DynamicResource InkBrush}">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="KnowledgeBooleanVisibility"/>
+    <Style x:Key="KnowledgeAction" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+      <Setter Property="MinHeight" Value="28"/><Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Padding" Value="10,4"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="Normal"/>
+    </Style>
+    <Style x:Key="KnowledgeQuietAction" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+      <Setter Property="MinHeight" Value="26"/><Setter Property="Padding" Value="6,3"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="Margin" Value="0,0,4,0"/>
+    </Style>
+    <Style x:Key="KnowledgeKindTag" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource AccentSoftBrush}"/><Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="Padding" Value="6,1"/><Setter Property="Margin" Value="0,1,8,0"/><Setter Property="VerticalAlignment" Value="Top"/>
+    </Style>
+    <DataTemplate x:Key="KnowledgeCardTemplate">
+      <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="0,9">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Border Style="{StaticResource KnowledgeKindTag}">
+            <TextBlock Text="{Binding KindLabel}" FontSize="11" Foreground="{StaticResource AccentBrush}"/>
+          </Border>
+          <StackPanel Grid.Column="1">
+            <TextBlock Text="{Binding Text}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" LineHeight="21"/>
+            <TextBlock Text="{Binding ConflictLabel}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"
+                       Visibility="{Binding HasConflict, Converter={StaticResource KnowledgeBooleanVisibility}}"/>
+            <TextBlock Text="{Binding OriginLabel}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+          </StackPanel>
+          <WrapPanel Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Top" MaxWidth="230">
+            <Button Content="采用" Click="Confirm_OnClick" Style="{StaticResource KnowledgeAction}"
+                    Visibility="{Binding IsPending, Converter={StaticResource KnowledgeBooleanVisibility}}"
+                    AutomationProperties.Name="{Binding Text, StringFormat=采用：{0}}"/>
+            <Button Content="不要" Click="Delete_OnClick" Style="{StaticResource KnowledgeQuietAction}"
+                    Visibility="{Binding IsPending, Converter={StaticResource KnowledgeBooleanVisibility}}"
+                    AutomationProperties.Name="{Binding Text, StringFormat=不要：{0}}"/>
+            <Button Content="编辑" Click="Edit_OnClick" Style="{StaticResource KnowledgeQuietAction}"
+                    Visibility="{Binding IsInUse, Converter={StaticResource KnowledgeBooleanVisibility}}"
+                    AutomationProperties.Name="{Binding Text, StringFormat=编辑：{0}}"/>
+            <Button Content="删除" Click="Delete_OnClick" Style="{StaticResource KnowledgeQuietAction}"
+                    Visibility="{Binding IsInUse, Converter={StaticResource KnowledgeBooleanVisibility}}"
+                    AutomationProperties.Name="{Binding Text, StringFormat=删除：{0}}"/>
+            <Button Content="原文" Click="Evidence_OnClick" Style="{StaticResource KnowledgeQuietAction}"
+                    Visibility="{Binding HasEvidence, Converter={StaticResource KnowledgeBooleanVisibility}}"
+                    ToolTip="{Binding EvidenceQuote}" AutomationProperties.Name="{Binding Text, StringFormat=查看原文：{0}}"/>
+          </WrapPanel>
+        </Grid>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+  <StackPanel x:Name="KnowledgeRoot">
+    <DockPanel Margin="0,0,0,4">
+      <Button x:Name="AddButton" DockPanel.Dock="Right" Content="添加" Click="Add_OnClick" Style="{StaticResource KnowledgeQuietAction}"
+              Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+      <TextBlock x:Name="Heading" Text="知识" Style="{StaticResource SectionTitle}" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+    </DockPanel>
+    <TextBlock x:Name="Hint" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+    <Border x:Name="EditorPanel" Visibility="Collapsed" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
+            BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,4,0,8">
+      <StackPanel>
+        <WrapPanel Margin="0,0,0,6">
+          <ComboBox x:Name="KindPicker" Width="104" MinHeight="28" FontSize="12" Margin="0,0,6,4" AutomationProperties.Name="知识类别"/>
+          <ComboBox x:Name="ScopePicker" Width="88" MinHeight="28" FontSize="12" Margin="0,0,6,4" AutomationProperties.Name="适用范围"/>
+          <TextBlock Text="关键词" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="2,0,6,4"/>
+          <TextBox x:Name="KeyEditor" Width="160" MinHeight="28" MaxLength="40" Margin="0,0,6,4" VerticalContentAlignment="Center"
+                   ToolTip="被解释的词或说法，例如“老地方”，可留空。" AutomationProperties.Name="关键词"/>
+        </WrapPanel>
+        <TextBox x:Name="TextEditor" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" MaxHeight="220" MaxLength="4000"
+                 VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Foreground="{StaticResource InkBrush}"
+                 AutomationProperties.Name="知识内容"/>
+        <WrapPanel Margin="0,8,0,0">
+          <Button Content="保存" Click="SaveEdit_OnClick" Style="{StaticResource KnowledgeAction}"/>
+          <Button Content="取消" Click="CancelEdit_OnClick" Style="{StaticResource KnowledgeQuietAction}"/>
+          <TextBlock x:Name="EditorStatus" Style="{StaticResource Caption}" VerticalAlignment="Center" Foreground="{StaticResource WarningBrush}"
+                     AutomationProperties.LiveSetting="Polite"/>
+        </WrapPanel>
+      </StackPanel>
+    </Border>
+    <StackPanel x:Name="PendingPanel" Visibility="Collapsed" Margin="0,4,0,4">
+      <TextBlock x:Name="PendingHeading" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+      <ItemsControl x:Name="PendingRows" ItemTemplate="{StaticResource KnowledgeCardTemplate}" AutomationProperties.Name="待确认的知识"/>
+    </StackPanel>
+    <ItemsControl x:Name="CardRows" ItemTemplate="{StaticResource KnowledgeCardTemplate}" AutomationProperties.Name="在用的知识"/>
+    <TextBlock x:Name="EmptyText" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+    <TextBlock x:Name="ActionStatus" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
+      <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+        <Setter Property="Foreground" Value="{StaticResource WarningBrush}"/>
+        <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+      </Style></TextBlock.Style>
+    </TextBlock>
+  </StackPanel>
+</UserControl>

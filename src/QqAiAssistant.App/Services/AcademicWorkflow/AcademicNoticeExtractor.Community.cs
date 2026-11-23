@@ -130,12 +130,17 @@ public sealed partial class AcademicNoticeExtractor
                 result[notice.Source.MessageId] = distinct;
                 if (bindings.Count > 0) attachEvidence(notice.Source.MessageId, bindings.Values.ToArray());
                 if (!manuallyRejected)
+                {
                     result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
+                    result.Knowledge.AddRange(ReadKnowledge(row.Knowledge, notice));
+                }
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
             if (verifyWithAi ?? _reviewSchedules)
                 await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
                     verifyWithProgram, materials).ConfigureAwait(false);
+            await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi ?? _reviewSchedules, token)
+                .ConfigureAwait(false);
             return result;
         });
 
@@ -298,12 +303,16 @@ public sealed partial class AcademicNoticeExtractor
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
             ReadLookup(result, row, notice);
             if (!manuallyRejected)
+            {
                 result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, candidates));
+                result.Knowledge.AddRange(ReadKnowledge(row.Knowledge, notice));
+            }
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
         if (verifyWithAi)
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
                 verifyWithProgram, materials).ConfigureAwait(false);
+        await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, token).ConfigureAwait(false);
         return result;
     }
 

@@ -102,6 +102,8 @@ public sealed partial class GroupMemoryManagementRenderTests
             AssertParticipationInChecklist(AcademicItemDisposition.Pending);
             AssertParticipationInChecklist(AcademicItemDisposition.Held);
             AssertDirectParticipationInChecklist();
+            AssertKnowledgeCardsListAndActions();
+            AssertMigratedGroupShowsCardsInsteadOfTheOldText();
             view = new GroupMemoryManagementView();
             var source = new SyntheticSource();
             view.Configure(source);

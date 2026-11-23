@@ -28,6 +28,8 @@ public partial class MainWindow : Window
         ConfigureAcademicRuleEditor();
         ConfigureAcademicSettingsCards();
         GroupMemoryManagement.AiEditRequested += OpenMemoryAiEditor;
+        GroupMemoryManagement.AttachGlobalKnowledge(GlobalKnowledge);
+        GroupMemoryManagement.ScheduleRequested += OpenScheduleFromMemory;
         ConfigureShellChrome();
         ConfigureComposerPopupMotion();
         QuestionInput.TextChanged += QuestionInput_OnTextChanged;

@@ -163,6 +163,125 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.All(cards, card => Assert.True(card.IsValid));
     }
 
+    private const string Original = "以后作业都交到老地方，就是仙二201，助教小王负责收。";
+
+    [Fact]
+    public void An_organizing_card_passes_the_program_only_when_its_quote_is_in_the_message_with_its_key_and_no_date()
+    {
+        using var answer = System.Text.Json.JsonDocument.Parse("""
+            [
+              {"kind":"place","scope":"global","key":"老地方","text":"老地方指仙二201","evidence":"老地方，就是仙二201"},
+              {"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"},
+              {"kind":"convention","scope":"group","key":null,"text":"作业 11月25日 前交","evidence":"以后作业都交到老地方"},
+              {"kind":"place","scope":"group","key":"老地方","text":"老地方指仙一101","evidence":"老地方就是仙一101"},
+              {"kind":"event","scope":"group","key":null,"text":"周五开会","evidence":"以后作业都交到老地方"},
+              {"kind":"wording","scope":"group","key":null,"text":"两行\n文字","evidence":"以后作业都交到老地方"},
+              "不是对象"
+            ]
+            """);
+        var notice = Notice("m-1", Group);
+
+        var proposals = AcademicNoticeExtractor.ReadKnowledge(answer.RootElement, notice).ToArray();
+
+        Assert.Equal(new[] { true, false, false, false }, proposals.Select(proposal => proposal.Accepted));
+        Assert.True(proposals[0].Global);
+        Assert.Equal("老地方，就是仙二201", proposals[0].Quote);
+        // A quote the program could not find leaves the message itself as what the card would cite.
+        Assert.Equal(Original, proposals[3].Quote);
+        var card = proposals[0].ToCard(BaseTime);
+        Assert.Null(card.GroupId);
+        Assert.Equal(Group, card.SourceGroupId);
+        Assert.Equal(AcademicKnowledgeOrigin.Organizing, card.Origin);
+        Assert.Equal(notice.Source.SentAtUtc, card.LastSeenUtc);
+        Assert.True(card.IsValid);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Organizing_keeps_the_cards_that_pass_and_those_the_ai_review_approves_when_the_rule_reviews_with_ai(
+        bool reviewWithAi, bool community)
+    {
+        var client = new ScriptedClient(Row("m1",
+                """{"kind":"place","scope":"group","key":"老地方","text":"老地方指仙二201","evidence":"老地方，就是仙二201"}""",
+                """{"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"}"""),
+            """[{"id":"k1","consistent":true}]""");
+        var extractor = new AcademicNoticeExtractor(client);
+        var notice = Notice("m-1", Group, community);
+
+        var result = community
+            ? await extractor.ExtractCommunityAsync([notice], verifyWithAi: reviewWithAi)
+            : await extractor.ExtractAsync([notice], verifyWithAi: reviewWithAi);
+
+        Assert.Equal(reviewWithAi ? 2 : 1, client.Requests.Count);
+        var cards = AcademicExtractionResult.ProposedKnowledge(result);
+        Assert.Equal(reviewWithAi ? 2 : 1, cards.Count);
+        Assert.Contains(cards, proposal => proposal.Key == "老地方");
+        Assert.Equal(reviewWithAi, cards.Any(proposal => proposal.Key == "小王"));
+        Assert.Contains("10. 留下稳定知识", client.Requests[0].Question, StringComparison.Ordinal);
+        if (reviewWithAi)
+        {
+            Assert.StartsWith(AcademicKnowledgeReview.Instruction, client.Requests[1].Question, StringComparison.Ordinal);
+            Assert.Contains("助教小王", client.Requests[1].Question, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_review_that_does_not_complete_drops_only_the_doubtful_cards()
+    {
+        var client = new ScriptedClient(Row("m1",
+                """{"kind":"place","scope":"group","key":"老地方","text":"老地方指仙二201","evidence":"老地方，就是仙二201"}""",
+                """{"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"}"""),
+            "not json") { Incomplete = 2 };
+
+        var result = await new AcademicNoticeExtractor(client).ExtractAsync([Notice("m-1", Group)], verifyWithAi: true);
+
+        Assert.Empty(result["m-1"]);
+        Assert.Equal("老地方", Assert.Single(AcademicExtractionResult.ProposedKnowledge(result)).Key);
+    }
+
+    [Fact]
+    public async Task A_message_caught_by_a_manual_reject_rule_leaves_no_cards()
+    {
+        var row = Row("m1", """{"kind":"place","scope":"group","key":"老地方","text":"老地方指仙二201","evidence":"老地方，就是仙二201"}""")
+            .Replace("\"disposition\":\"background\"", "\"disposition\":\"background\",\"rejected_rule_id\":\"r1\"", StringComparison.Ordinal);
+
+        var result = await new AcademicNoticeExtractor(new ScriptedClient(row)).ExtractAsync([Notice("m-1", Group)]);
+
+        Assert.Empty(AcademicExtractionResult.ProposedKnowledge(result));
+    }
+
+    [Fact]
+    public void Saved_organizing_cards_follow_the_switch_and_wait_one_reading_per_subject()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var groups = Visible(Group);
+        store.SaveLearningAutoApply(false);
+        AcademicKnowledgeProposal Proposal(string messageId, string group, string text) =>
+            new(Notice(messageId, group).Source, AcademicKnowledgeKind.Place, false, "老地方", text, "老地方", true);
+
+        Assert.Equal(1, store.SaveProposedKnowledge([Proposal("m-1", Group, "老地方指仙二201"), Proposal("m-2", Other, "老地方指图书馆")],
+            groups, BaseTime));
+        Assert.Equal(1, store.SaveProposedKnowledge([Proposal("m-3", Group, "老地方指仙二203")], groups, BaseTime.AddHours(1)));
+
+        var cards = fixture.Reopen().ReadKnowledgeCards(Visible(Group, Other), includeReplaced: true);
+        Assert.Equal(2, cards.Count);
+        var waiting = Assert.Single(cards, card => card.Status == AcademicKnowledgeStatus.Pending);
+        Assert.Equal("老地方指仙二203", waiting.Text);
+        Assert.Equal(waiting.Id, Assert.Single(cards, card => card.Status == AcademicKnowledgeStatus.Replaced).ReplacedById);
+        Assert.Equal("m-3", Assert.Single(waiting.Citations).MessageId);
+    }
+
+    private static AcademicNotice Notice(string messageId, string group, bool community = false) =>
+        new(new AcademicSource(messageId, group, "线代群", BaseTime.AddDays(-1), IsCommunity: community), Original, "王老师");
+
+    private static string Row(string source, params string[] knowledge) =>
+        "[{\"source\":\"" + source + "\",\"disposition\":\"background\",\"decision_reason\":\"说明交作业的地方。\",\"items\":[]," +
+        "\"knowledge\":[" + string.Join(",", knowledge) + "]}]";
+
     private static HashSet<string> Visible(params string[] groups) => new(groups, StringComparer.Ordinal);
 
     private static AcademicKnowledgeCard Model(string text, string? key, string? group, DateTimeOffset? seen = null) =>
@@ -173,12 +292,15 @@ public sealed class AcademicKnowledgeCardsTests
     private sealed class ScriptedClient(params string[] replies) : ILocalAiClient
     {
         public List<AiRequest> Requests { get; } = [];
+        /// <summary>The 1-based number of the request answered as incomplete, if any.</summary>
+        public int Incomplete { get; init; }
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AiModel>>([new("gpt-6.1-terra")]);
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
-            return Task.FromResult(new AiCompletion(replies[Requests.Count - 1], AiCompletionStatus.Completed, "stop"));
+            return Task.FromResult(new AiCompletion(replies[Requests.Count - 1],
+                Requests.Count == Incomplete ? AiCompletionStatus.Incomplete : AiCompletionStatus.Completed, "stop"));
         }
     }
 

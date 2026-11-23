@@ -768,7 +768,7 @@
             <TabControl x:Name="MemoryManagementTabs" Grid.Row="1" Style="{StaticResource MemorySections}" AutomationProperties.Name="记忆管理分区">
               <TabItem Header="整体记忆">
                 <Grid MaxWidth="960">
-                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <DockPanel Margin="0,0,0,12">
                     <WrapPanel DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center">
                       <Button Content="AI 帮改" Click="EditPersonalMemoryWithAi_OnClick" IsEnabled="{Binding CanEditMemoryDocument}"
@@ -810,6 +810,12 @@
                       <TextBlock Text="{Binding MemoryDocumentStatus}" Style="{StaticResource Caption}" TextWrapping="Wrap" VerticalAlignment="Center"
                                  AutomationProperties.LiveSetting="Polite"/>
                     </DockPanel>
+                  </Border>
+                  <Border Grid.Row="3" Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldFrame}"
+                          BorderThickness="3,0,0,0" CornerRadius="9" Margin="0,12,0,0" Padding="18,12">
+                    <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                      <p:KnowledgeCardsView x:Name="GlobalKnowledge" Margin="0,0,8,0"/>
+                    </ScrollViewer>
                   </Border>
                 </Grid>
               </TabItem>
