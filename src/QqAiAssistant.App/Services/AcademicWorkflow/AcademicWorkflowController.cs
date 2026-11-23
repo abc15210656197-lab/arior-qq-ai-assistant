@@ -203,6 +203,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 AllVisibleGroups = _backgroundGroups,
                 IsBuildingGroupBackgrounds = _groupBackgroundRun is not null,
                 GroupBackgroundStatus = _groupBackgroundStatus,
+                KnowledgeStatus = _knowledgeStatus,
                 GroupBackgroundActivity = _groupBackgroundActivity,
                 Clarifications = _store?.ReadClarifications(visibleBackgroundGroups) ?? [],
                 ProcessingLedger = _store?.ReadProcessingLedger(availableGroups) ?? [],

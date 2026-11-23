@@ -105,6 +105,11 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         GroupKnowledge.Show(snapshot.KnowledgeCards, selected, everyGroup: false, names);
         _globalKnowledge?.Show(snapshot.KnowledgeCards, null, everyGroup: true, names);
         GroupBackgroundCard.Visibility = migrated ? Visibility.Collapsed : Visibility.Visible;
+        var hasOldMemory = selected is not null && (snapshot.GroupBackgrounds.Any(background => background.GroupId == selected && background.IsComplete) ||
+            snapshot.GroupMemoryRevisions.ContainsKey(selected) || !string.IsNullOrWhiteSpace(snapshot.GroupBackgroundNotes.GetValueOrDefault(selected)));
+        MigrationNotice.Visibility = !migrated && hasOldMemory ? Visibility.Visible : Visibility.Collapsed;
+        MigrationStatus.Text = snapshot.KnowledgeStatus ?? "";
+        MigrationStatus.Visibility = string.IsNullOrEmpty(snapshot.KnowledgeStatus) ? Visibility.Collapsed : Visibility.Visible;
         NoteDisclosure.Visibility = migrated ? Visibility.Collapsed : Visibility.Visible;
         CalibrationHeading.Text = migrated ? "待补充问题" : "校准记忆";
         // Reading on in the archive now ends in cards: the read is followed by taking its text into knowledge.
@@ -120,6 +125,14 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         _snapshot?.KnowledgeMigratedGroups.Contains(selected) == true;
 
     private void OpenSchedule_OnClick(object sender, RoutedEventArgs args) => ScheduleRequested?.Invoke();
+
+    private async void MigrateNow_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_state.SelectedGroup is not { } row || !IsVisibleGroup(row.GroupId)) return;
+        MigrateNowButton.IsEnabled = false;
+        try { await RunActionAsync(source => source.MigrateKnowledgeGroupNowAsync(row.GroupId), "未能开始整理，请重试。"); }
+        finally { MigrateNowButton.IsEnabled = true; }
+    }
 
     Task<string?> IKnowledgeCardActions.SaveKnowledgeCardAsync(string? id, AcademicKnowledgeKind kind, string text, string? key,
         string? groupId) =>

@@ -302,6 +302,9 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             ["failed_groups"] = outcomes.Count(item => item.Failure is not null),
             ["pending_questions"] = snapshot.Clarifications.Count(item => visible.Contains(item.Source.GroupId) &&
                 item.Status == AcademicClarificationStatus.Pending),
+            ["knowledge_migrated_groups"] = snapshot.KnowledgeMigratedGroups.Count(visible.Contains),
+            ["knowledge_cards_in_use"] = snapshot.KnowledgeCards.Count(card => card.IsInUse),
+            ["knowledge_status"] = snapshot.KnowledgeStatus,
             ["activity"] = Activity(snapshot.GroupBackgroundActivity, visible),
             ["last_academic_recheck"] = recheck is not null && IsVisibleAcademicItem(snapshot, recheck.ItemId) ? new JsonObject
             {

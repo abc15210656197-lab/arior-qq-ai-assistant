@@ -129,12 +129,6 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    /// <summary>Whether reading is on; paused reading also holds back the model work of taking old memory into cards.</summary>
-    internal bool IsReadingEnabled
-    {
-        get { lock (_sync) return _state.Enabled; }
-    }
-
     /// <summary>The saved item with this id, as it is now.</summary>
     internal AcademicItem? ReadItem(string id)
     {

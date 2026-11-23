@@ -92,6 +92,9 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前数据源不支持确认知识。"));
     Task DeleteKnowledgeCardAsync(string id) =>
         Task.FromException(new NotSupportedException("当前数据源不支持删除知识。"));
+    /// <summary>Takes a group's old memory into knowledge cards now, ahead of the other groups.</summary>
+    Task MigrateKnowledgeGroupNowAsync(string groupId) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持整理成卡片。"));
     Task RetryLedgerRunAsync(string runId) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持重跑该批次。"));
     /// <summary>Re-runs a ledger batch, replacing (or not) what its earlier reading left untouched; null follows the option.</summary>
@@ -152,6 +155,8 @@ internal sealed record AcademicDrawerSnapshot(
     internal IReadOnlyList<AcademicKnowledgeCard> KnowledgeCards { get; init; } = [];
     /// <summary>Visible groups whose old memory text has been taken into cards and is no longer used.</summary>
     internal IReadOnlySet<string> KnowledgeMigratedGroups { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    /// <summary>What taking old memory into cards is doing, or why it is waiting; null when there is nothing to tell.</summary>
+    internal string? KnowledgeStatus { get; init; }
     internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger { get; init; } = [];
     /// <summary>Open fragments of authorized groups, newest first.</summary>
     internal IReadOnlyList<AcademicOpenFragment> OpenFragments { get; init; } = [];
