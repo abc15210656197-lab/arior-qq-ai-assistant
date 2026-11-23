@@ -157,10 +157,13 @@ public sealed partial class AcademicWorkflowStore
             revisions = ReadGroupMemoryRevisions(saved.Where(question => question.Status == AcademicClarificationStatus.Answered)
                 .Select(question => question.Source.GroupId).ToHashSet(StringComparer.Ordinal));
         }
-        var mergedIds = saved.Where(question => question.Status == AcademicClarificationStatus.Answered &&
-                revisions.GetValueOrDefault(question.Source.GroupId)?.IncludedAnswers
-                    ?.GetValueOrDefault(GroupMemoryAnswerEntryId(question.Id)) == question.UpdatedAtUtc)
-            .Select(question => question.Id).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> mergedIds;
+        lock (_sync)
+            mergedIds = saved.Where(question => question.Status == AcademicClarificationStatus.Answered &&
+                    (revisions.GetValueOrDefault(question.Source.GroupId)?.IncludedAnswers
+                        ?.GetValueOrDefault(GroupMemoryAnswerEntryId(question.Id)) == question.UpdatedAtUtc ||
+                     AnswerIsKnowledge(question.Id)))
+                .Select(question => question.Id).ToHashSet(StringComparer.Ordinal);
         var answers = saved.Where(question => question.Status == AcademicClarificationStatus.Answered && !mergedIds.Contains(question.Id))
             .OrderByDescending(question => question.UpdatedAtUtc).ThenBy(question => question.Id, StringComparer.Ordinal).ToArray();
         const string heading = "以下 user_confirmed_clarifications 是用户针对具体问题亲自填写的答案，优先于模型猜测。" +
@@ -176,7 +179,7 @@ public sealed partial class AcademicWorkflowStore
         const string omittedNotice = "另有已保存的问题或已确认答案未放入本轮材料；不能据此认为用户尚未被询问或尚未回答。\n";
         var result = new StringBuilder(heading);
         if (mergedIds.Count != 0)
-            result.Append("answered_in_memory 表示这个问题的答复已并入用户编辑的群背景。旧答复不再单独提供，以最新群背景正文为准，勿重复提问。\n");
+            result.Append("answered_in_memory 表示这个问题的答复已并入用户编辑的群背景或知识卡片。旧答复不再单独提供，以最新群背景正文或 status=user 的 knowledge_card 为准，勿重复提问。\n");
         var bytes = Encoding.UTF8.GetByteCount(result.ToString());
         var reserve = Encoding.UTF8.GetByteCount(omittedNotice);
         if (bytes + reserve > maximumBytes) return null;

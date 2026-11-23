@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -275,6 +276,92 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.Equal("m-3", Assert.Single(waiting.Citations).MessageId);
     }
 
+    [Fact]
+    public void Taking_a_group_through_again_keeps_the_users_edit_of_their_note_card_and_does_not_bring_back_a_deleted_one()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var groups = Visible(Group);
+        store.SaveGroupBackgroundNote(Group, "作业以学委发的为准");
+        Assert.True(store.CompleteKnowledgeMigration(Assert.Single(store.ReadKnowledgeMigrationInputs(groups)), [], BaseTime));
+        var note = Assert.Single(store.ReadKnowledgeCards(groups));
+        store.SaveUserKnowledgeCard(note.Id, note.Kind, "作业以学委和助教发的为准", null, Group, groups, BaseTime.AddHours(1));
+
+        // The user's memory text changes, so the group is taken through again with the note as it was.
+        store.SaveGroupMemoryRevision(Group, "线代群", null, groups, BaseTime.AddHours(2));
+        Assert.True(store.CompleteKnowledgeMigration(Assert.Single(store.ReadKnowledgeMigrationInputs(groups)), [], BaseTime.AddHours(2)));
+        var cards = store.ReadKnowledgeCards(groups);
+        Assert.Equal("作业以学委和助教发的为准", Assert.Single(cards, card => card.Id == note.Id).Text);
+        Assert.Contains(cards, card => card.Text == "线代群");
+
+        store.DeleteKnowledgeCard(note.Id);
+        store.SaveGroupMemoryRevision(Group, "线代群 · 习题课在周三", store.ReadGroupMemoryRevisions(groups)[Group].Version, groups,
+            BaseTime.AddHours(3));
+        Assert.True(store.CompleteKnowledgeMigration(Assert.Single(store.ReadKnowledgeMigrationInputs(groups)), [], BaseTime.AddHours(3)));
+        Assert.DoesNotContain(fixture.Reopen().ReadKnowledgeCards(groups), card => card.Id == note.Id);
+    }
+
+    [Fact]
+    public void An_answer_about_ones_own_relation_becomes_a_confirmed_card_and_is_not_repeated_in_the_prompt()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var groups = Visible(Group);
+        var source = fixture.Seed(Group, Original, BaseTime.AddDays(-1));
+        store.SaveClarificationProposals(
+        [
+            new AcademicClarificationProposal("my_relation", "self", "本人", "你修读这门课吗？", "决定作业是否适用。", source, Original),
+            new AcademicClarificationProposal("participation", "welcomeparty", "Welcome Party", "你报名了吗？", "决定是否到场。", source, Original)
+        ], groups, BaseTime);
+        var questions = store.ReadClarifications(groups);
+        foreach (var question in questions)
+        {
+            store.AnswerClarification(question.Id, question.Topic == "my_relation" ? "我修读这门课，在二班" : "已报名", groups, BaseTime);
+            store.SaveAnswerKnowledge(question.Id, groups, BaseTime);
+        }
+
+        var card = Assert.Single(fixture.Reopen().ReadKnowledgeCards(groups));
+        Assert.Equal(AcademicKnowledgeOrigin.Answer, card.Origin);
+        Assert.Equal(AcademicKnowledgeStatus.UserConfirmed, card.Status);
+        Assert.Equal(AcademicKnowledgeKind.MyRelation, card.Kind);
+        Assert.Equal("我修读这门课，在二班", card.Text);
+        store = fixture.Reopen();
+        var prompt = store.BuildClarificationPrompt(groups, groups)!;
+        Assert.Contains("answered_in_memory", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("我修读这门课，在二班", prompt, StringComparison.Ordinal);
+        Assert.Contains("已报名", prompt, StringComparison.Ordinal);
+        Assert.Contains("我修读这门课，在二班", store.BuildGroupBackgroundPrompt(groups, groups), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("老地方", "仙二201", true)]
+    [InlineData("仙二201", "仙二203", false)]
+    [InlineData("图书馆", "杜厦图书馆", false)]
+    [InlineData(null, "仙二201", false)]
+    public void Correcting_a_place_phrase_proposes_a_card_that_waits_for_the_user(string? before, string after, bool proposed)
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var groups = Visible(Group);
+        var item = new AcademicItem("item-1", new AcademicCandidate("习题课", AcademicItemKind.Event, "周三晚上老地方上习题课", Location: before),
+            AcademicItemStatus.Active, [Notice("m-1", Group).Source]);
+
+        Assert.Equal(proposed, store.ProposeLocationKnowledge(item, after, groups, BaseTime));
+
+        var cards = store.ReadKnowledgeCards(groups);
+        if (!proposed)
+        {
+            Assert.Empty(cards);
+            return;
+        }
+        var card = Assert.Single(cards);
+        Assert.Equal(AcademicKnowledgeStatus.Pending, card.Status);
+        Assert.Equal(AcademicKnowledgeOrigin.Correction, card.Origin);
+        Assert.Equal("老地方", card.Key);
+        Assert.Equal("老地方指仙二201", card.Text);
+        Assert.Equal("m-1", Assert.Single(card.Citations).MessageId);
+    }
+
     private static AcademicNotice Notice(string messageId, string group, bool community = false) =>
         new(new AcademicSource(messageId, group, "线代群", BaseTime.AddDays(-1), IsCommunity: community), Original, "王老师");
 
@@ -315,6 +402,19 @@ public sealed class AcademicKnowledgeCardsTests
             _archive ??= EncryptedMessageArchive.OpenForTests(_path, _key);
             _archive.BindAccount("10001");
             return new AcademicWorkflowStore(_archive, "10001");
+        }
+
+        /// <summary>Puts one synthetic group message into the archive, as questions must quote a stored message.</summary>
+        internal AcademicSource Seed(string group, string text, DateTimeOffset sentAt)
+        {
+            Open();
+            var message = new CanonicalMessage(MessageIdentity.CreateStableNative(group, "knowledge-original"), group,
+                "线代群", "30009", "合成发信人", sentAt, sentAt, sentAt, [new(0, MessageElementKind.Text, text)],
+                new("10001", ConversationKind.Group, group));
+            using (var connection = new EncryptedSqliteConnection(_path, _key))
+                connection.Execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)", message.MessageId, group, message.SenderId,
+                    sentAt.UtcTicks, StoredMessageCodec.Encode(message), text, "synthetic-knowledge-hash");
+            return new(message.MessageId, group, "线代群", sentAt);
         }
 
         internal AcademicWorkflowStore Reopen()

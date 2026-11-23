@@ -384,8 +384,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     internal Task ClearFeedbackAsync() => ChangeAsync(store => store.ClearFeedback(), cancelCurrent: true);
 
     public Task SaveAsync(AcademicDrawerDraft draft) => ChangeAsync(store =>
+    {
+        var before = draft.Id is null ? null : store.ReadItem(draft.Id);
         store.SaveManual(draft.Id, new(draft.Title, draft.Kind, "", draft.Course, draft.Date, draft.Time,
-            draft.Location, Details: draft.Details, EndTime: draft.EndTime)));
+            draft.Location, Details: draft.Details, EndTime: draft.EndTime));
+        // A corrected place may tell what a phrase of the group means; the card waits for the user.
+        if (before is not null) store.ProposeLocationKnowledge(before, draft.Location, LearningGroups(store), DateTimeOffset.UtcNow);
+    });
 
     public Task SaveProfileAsync(AcademicProfile profile) => Task.FromException(
         new InvalidOperationException("个人资料已合并到整体记忆，请在记忆管理中编辑并保存。"));

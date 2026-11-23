@@ -29,6 +29,9 @@ public sealed partial class AcademicWorkflowStore
             var retained = questions.Where(question => question.Status is
                 AcademicClarificationStatus.Answered or AcademicClarificationStatus.Dismissed).ToArray();
             if (retained.Length != questions.Length) WriteClarificationState(previous, retained);
+            // Cards the model proposed go with the rest of the generated memory; the user's own cards stay.
+            var cards = KnowledgeCards.Where(card => card.IsUsers).ToList();
+            if (cards.Count != KnowledgeCards.Length) PersistKnowledge(cards);
         }
     }
 

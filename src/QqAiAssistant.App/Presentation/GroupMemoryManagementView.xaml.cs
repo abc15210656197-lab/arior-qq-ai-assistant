@@ -103,6 +103,11 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         GroupBackgroundCard.Visibility = migrated ? Visibility.Collapsed : Visibility.Visible;
         NoteDisclosure.Visibility = migrated ? Visibility.Collapsed : Visibility.Visible;
         CalibrationHeading.Text = migrated ? "待补充问题" : "校准记忆";
+        // Reading on in the archive now ends in cards: the read is followed by taking its text into knowledge.
+        RefreshGroupButton.Content = migrated ? "从历史补读" : "更新这个群";
+        RefreshGroupButton.ToolTip = migrated
+            ? "从这个群上次读到的位置接着读本机归档，读出的知识整理成卡片。"
+            : "从这个群上次成功整理的位置接着读。没有新增消息时保留原记忆。";
         CalibrationSection.Visibility = migrated && !_state.HasPendingQuestions && !_state.HasArchivedQuestions
             ? Visibility.Collapsed : Visibility.Visible;
     }
