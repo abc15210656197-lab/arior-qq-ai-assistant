@@ -778,7 +778,7 @@ public sealed partial class AcademicNoticeExtractor
         string? contextWording = null;
         var contextNeedsReview = false;
         if (unrepresentableRange is null && options is null && change == AcademicChange.Create && titleGrounded && time is null &&
-            ReadContextSchedule(item, notice, context, kind, date, registration?.ActivityTitle, replySubject?.Title) is { } linked)
+            ReadContextSchedule(item, notice, context, kind, date, registration, replySubject?.Title) is { } linked)
         {
             var linkedDate = linked.Schedule.Date;
             var addedDate = date is null && linkedDate is not null;
@@ -1264,18 +1264,25 @@ public sealed partial class AcademicNoticeExtractor
 
     private static ContextSchedule? ReadContextSchedule(ReplyItem item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, AcademicItemKind kind, DateOnly? existingDate,
-        string? activityTitle = null, string? replySubject = null)
+        RegistrationReply? registration = null, string? replySubject = null)
     {
         if (context is null || FindScheduleContext(item, context) is not { } linked) return null;
         var quote = item.ScheduleEvidence!;
         var currentLocation = Ground(item.Location, item.Evidence, 96);
         var subject = linked.IsHistoricalReferenceContext ? HistoricalSubject(item) :
-            linked.LinkedMaterial is not null ? activityTitle ?? replySubject ?? item.Title :
+            linked.LinkedMaterial is not null ? registration?.ActivityTitle ?? replySubject ?? item.Title :
             linked.IsExplicitReplyContext && replySubject is not null ? replySubject : item.Title;
         if (replySubject is not null && linked.IsExplicitReplyContext && currentLocation is not null &&
             !linked.Text.Contains(currentLocation, StringComparison.Ordinal)) return null;
-        var schedule = ReadLinkedSchedule(notice, linked, subject, quote, kind, existingDate, currentLocation, item.Evidence,
-            fromReply: replySubject is not null);
+        // In a verified reply to a registration notice, the deadline clause can omit the activity's name.
+        // Keep the reply's session time separate and only accept a uniquely identified cutoff in the original notice.
+        var schedule = kind == AcademicItemKind.Task && item.DateRole == "deadline" && linked == registration?.ReplyOriginal &&
+            ScheduleDateTokens(linked.Text).Where(token => IsTaskDeadline(linked.Text, token)).Take(2).ToArray() is [var cutoff] &&
+            quote.Contains(cutoff.Value, StringComparison.Ordinal) && DeadlineStatement.IsMatch(quote)
+            ? ReadSchedule(quote, quote, kind, AcademicChange.Create,
+                DateOnly.FromDateTime(linked.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime))
+            : ReadLinkedSchedule(notice, linked, subject, quote, kind, existingDate, currentLocation, item.Evidence,
+                fromReply: replySubject is not null);
         if (schedule.Date is null || existingDate is not null && schedule.Date != existingDate) return null;
         var anchorDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         if (schedule.Date < anchorDay || existingDate is null &&

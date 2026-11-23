@@ -18,12 +18,18 @@ public sealed partial class AcademicNoticeExtractor
         if (reply is null || !IsText(reply.ActivityTitle, 160, multiline: true)) return null;
         var activity = UnwrapRegistrationHeading(reply.ActivityTitle);
         if (!IsText(activity, 160)) return null;
-        var grounded = ContainsTopic(notice.Text, activity) ||
+        var replyOriginal = context?.Values.Where(linked =>
+            linked is { IsExplicitReplyContext: true, IsBackgroundOnlyContext: false, LinkedMaterial: null } &&
+            linked.Source.GroupId == notice.Source.GroupId && linked.Source.SentAtUtc <= notice.Source.SentAtUtc &&
+            AcademicHistoricalReference.IsPrimarySubject(linked.Text, activity) &&
+            linked.Text.Contains("报名", StringComparison.Ordinal)).DistinctBy(linked => linked.Source.MessageId)
+            .Take(2).ToArray() is [var original] ? original : null;
+        var grounded = replyOriginal is not null || ContainsTopic(notice.Text, activity) ||
             ReadDisplayTitleCitations(item, sourceAlias, notice, context)?.Any(citation => context?.GetValueOrDefault(citation.Source) is
             { LinkedMaterial: not null, LinkedMaterialUnread: false } linked && linked.Source.GroupId == notice.Source.GroupId &&
             linked.LinkedMaterialAnchorId == notice.Source.MessageId &&
             ContainsTopic(citation.Quote, activity)) == true;
-        return reply with { ActivityTitle = activity, ActivityTitleGrounded = grounded };
+        return reply with { ActivityTitle = activity, ActivityTitleGrounded = grounded, ReplyOriginal = replyOriginal };
     }
 
     private static AcademicRegistration? ReadRegistration(RegistrationReply? reply, AcademicCandidate candidate,
@@ -55,14 +61,14 @@ public sealed partial class AcademicNoticeExtractor
             else if (source.IsBackgroundOnlyContext || source.IsHistoricalReferenceContext || source.LinkedMaterialUnread ||
                 source.Source.GroupId != notice.Source.GroupId || source.LinkedMaterial is not null && !IsBoundLinkedMaterial(notice, source))
                 return null;
-            else if (!reply.ActivityTitleGrounded || source != notice && source.LinkedMaterial is null &&
+            else if (!reply.ActivityTitleGrounded || source != notice && source != reply.ReplyOriginal && source.LinkedMaterial is null &&
                 (!IsText(proposed.NoticeTopic, 80) || !ContainsTopic(notice.Text, proposed.NoticeTopic) ||
                     !ContainsTopic(source.Text, proposed.NoticeTopic)))
             {
                 reason = "场次和报名通知是否属于同一活动仍需确认。";
             }
             var verified = reason is null
-                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, out reason)
+                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, reply.ReplyOriginal, out reason)
                 : null;
             if (verified is null && ReadRegistrationProposal(proposed, activity, source, reason!) is { } suggestion &&
                 !review.Any(existing => existing.Id == suggestion.Id)) review.Add(suggestion);
@@ -109,7 +115,7 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
         AcademicNotice notice, AcademicNotice source,
         IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay, RegistrationSessionReply?[] siblings,
-        out string reason)
+        AcademicNotice? replyOriginal, out string reason)
     {
         reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
         var quote = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 1200, multiline: true);
@@ -149,6 +155,13 @@ public sealed partial class AcademicNoticeExtractor
 
         var time = proposed.TimeQuote is not null && proposed.Time is not null
             ? UseInferredTime(proposed.Time, proposed.TimeQuote, schedule.Time, schedule.TimeSource) : null;
+        var timingEvidence = new AcademicScheduleEvidence(source.Source, quote) { LinkedMaterial = source.LinkedMaterial };
+        if (time is null && schedule.Time is null && source == notice && sessionTitle == activity && replyOriginal is not null &&
+            ReadReplyRegistrationStart(replyOriginal, activity, proposed, date, quote) is { } confirmedStart)
+        {
+            time = confirmedStart.Time;
+            timingEvidence = confirmedStart.Evidence;
+        }
         var endTime = time is not null && proposed.EndTimeQuote is not null && proposed.EndTime is not null
             ? UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, schedule.EndTime, schedule.EndTimeSource) : null;
         if (time == AcademicClockTime.EndOfDay || time is null && (schedule.HasTimeClue || proposed.Time is not null) ||
@@ -170,9 +183,31 @@ public sealed partial class AcademicNoticeExtractor
             return null;
         }
         var wording = time is null && schedule.Wording is { } words && IsGroundedScheduleWording(words, quote) ? words : null;
-        return new(date, time, endTime, location, wording,
-            new(source.Source, quote) { LinkedMaterial = source.LinkedMaterial })
+        return new(date, time, endTime, location, wording, timingEvidence)
             { Title = sessionTitle, LocationEvidence = location is null ? null : locationEvidence };
+    }
+
+    private static (TimeOnly Time, AcademicScheduleEvidence Evidence)? ReadReplyRegistrationStart(
+        AcademicNotice original, string activity, RegistrationSessionReply proposed, DateOnly date, string quote)
+    {
+        // A reply saying "9 点开始" leaves the time of day implicit. The named original can
+        // disambiguate that cited start if it agrees with the date, clock wording, and model value.
+        if (proposed.TimeQuote is not { } clockQuote || proposed.EndTime is not null ||
+            ScheduleDateTokens(quote) is not [var dateToken] || !EventStart.IsMatch(quote)) return null;
+        var afterDate = SkipDateAnnotation(quote, dateToken.Index + dateToken.Length);
+        var clock = TimeToken.Match(quote, afterDate);
+        if (!IsAdjacent(quote, afterDate, clock) || clock.Value != clockQuote ||
+            ReadClockNumber(clock, "hour") is < 1 or > 11 || ParseTime(clockQuote) is not null) return null;
+
+        var originalDay = DateOnly.FromDateTime(original.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        var exact = ReadSchedule(activity, original.Text, AcademicItemKind.Event, AcademicChange.Create, originalDay, activity);
+        if (exact.Date != date || exact.Time is not { } start || ParseModelTime(proposed.Time, false) != start ||
+            exact.Evidence is not { } evidence || !ContainsTopic(evidence, activity) ||
+            ScheduleDateTokens(evidence).Count(token => !IsTaskDeadline(evidence, token)) != 1 ||
+            IsDoubtfulScheduleQuote(evidence, original.Text)) return null;
+
+        var period = start.Hour < 12 ? "上午" : "下午";
+        return ParseTime(period + clockQuote) == start ? (start, new(original.Source, evidence)) : null;
     }
 
     private static string? ReadSessionTitle(RegistrationSessionReply proposed, string activity, AcademicNotice source,
@@ -309,6 +344,7 @@ public sealed partial class AcademicNoticeExtractor
     private sealed record RegistrationReply(string? ActivityTitle, RegistrationSessionReply? Session, RegistrationSessionReply?[]? Sessions)
     {
         public bool ActivityTitleGrounded { get; init; }
+        public AcademicNotice? ReplyOriginal { get; init; }
     }
 
     private sealed record RegistrationSessionReply(string? Date, string? DateQuote, string? Time, string? TimeQuote,

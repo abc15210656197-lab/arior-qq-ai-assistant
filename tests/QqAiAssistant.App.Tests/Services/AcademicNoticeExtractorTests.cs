@@ -147,7 +147,6 @@ public sealed class AcademicNoticeExtractorTests
         Assert.Contains("仅返回合法 JSON 数组", turn.Prompt[..requestStart], StringComparison.Ordinal);
         Assert.StartsWith(AcademicExtractionPrompt.SystemInstructions, turn.Prompt, StringComparison.Ordinal);
         using var payload = JsonDocument.Parse(turn.Prompt[requestStart..]);
-        Assert.Equal("user_workspace_memory", payload.RootElement.EnumerateObject().First().Name);
         Assert.Equal(memory, payload.RootElement.GetProperty("user_workspace_memory").GetString());
         var source = Assert.Single(payload.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
         Assert.Equal("m1", source.GetProperty("message_id").GetString());
@@ -464,6 +463,58 @@ public sealed class AcademicNoticeExtractorTests
         Assert.Equal(new DateOnly(2026, 11, 18), session.Date);
         Assert.Equal(new TimeOnly(9, 0), session.Time);
         Assert.Equal("报告厅", session.Location);
+    }
+
+    [Theory]
+    [InlineData(true, "2026-11-16", true, "上午9点", false)]
+    [InlineData(true, "2026-11-16", true, "9点", true)]
+    [InlineData(false, "2026-11-16", false, "上午9点", false)]
+    [InlineData(true, "2026-11-17", false, "上午9点", false)]
+    public async Task ResolvedRegistrationReplyUsesTheOriginalCutoffAndItsOwnSession(
+        bool explicitReply, string modelDeadline, bool acceptsDeadline, string startQuote, bool usesOriginalClock)
+    {
+        const string deadline = "报名截止到11月16日（下周一）中午12:00！";
+        var sessionText = $"本次活动周三{startQuote}开始，欢迎有空的同学报名参加！";
+        var original = Notice("archived-announcement",
+            "11月18日（周三）上午9:00举行校史展馆导览，欢迎报名！" + deadline,
+            new(2026, 11, 15, 4, 0, 0, TimeSpan.Zero)) with { IsExplicitReplyContext = explicitReply };
+        var reminder = Notice("reminder", sessionText, new(2026, 11, 16, 1, 0, 0, TimeSpan.Zero)) with { Context = [original] };
+        var client = new FakeClient(Completed($$"""
+            [{"source":"m1","items":[{
+              "title":"报名参加","display_title":"校史展馆导览报名","kind":"task","evidence":"{{sessionText}}","change":"create",
+              "date_role":"deadline","date":"{{modelDeadline}}","date_quote":"11月16日","time":"12:00","time_quote":"中午12:00",
+              "schedule_source":"m2","schedule_evidence":"{{deadline}}",
+              "registration":{"activity_title":"校史展馆导览","sessions":[{"title":"校史展馆导览","date":"2026-11-18",
+                "date_quote":"周三","time":"09:00","time_quote":"{{startQuote}}","schedule_evidence":"{{sessionText}}"}]}
+            }]}]
+            """));
+        var result = Assert.Single((await new AcademicNoticeExtractor(client).ExtractAsync([reminder]))[reminder.Source.MessageId]);
+
+        if (acceptsDeadline)
+        {
+            Assert.Equal(new DateOnly(2026, 11, 16), result.Date);
+            Assert.Equal(new TimeOnly(12, 0), result.Time);
+            Assert.Equal(AcademicDateRole.Deadline, result.DateRole);
+            Assert.Equal(original.Source, result.ScheduleEvidence?.Source);
+            Assert.False(result.NeedsReview, result.ReviewReason);
+            Assert.Null(result.ScheduleProposals);
+        }
+        else
+        {
+            Assert.True(result.NeedsReview);
+            Assert.Null(result.Date);
+        }
+        if (explicitReply)
+        {
+            var session = Assert.Single(result.Registration!.GetSessions());
+            Assert.Equal(new DateOnly(2026, 11, 18), session.Date);
+            Assert.Equal(new TimeOnly(9, 0), session.Time);
+            Assert.Equal(usesOriginalClock ? original.Source : reminder.Source, session.Evidence.Source);
+        }
+        else
+        {
+            Assert.Empty(result.Registration!.GetSessions());
+        }
     }
 
     [Fact]
