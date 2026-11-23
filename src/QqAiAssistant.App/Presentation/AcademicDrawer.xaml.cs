@@ -1028,7 +1028,13 @@ internal partial class AcademicDrawer : UserControl
         {
             get
             {
-                var sources = Item.Sources.OrderBy(source => source.IsCommunity).Select(source => new AcademicDrawerEvidence(source));
+                // These sources already have an original-message button beside the cited update.
+                var citedUpdates = (Item.PreviousValues ?? []).Select(revision => revision.FollowUp)
+                    .OfType<AcademicSourceFollowUp>().SelectMany(update => new[] { update.Previous, update.Current })
+                    .Where(evidence => evidence.LinkedMaterial is null)
+                    .Select(evidence => (evidence.Source.GroupId, evidence.Source.MessageId)).ToHashSet();
+                var sources = Item.Sources.Where(source => !citedUpdates.Contains((source.GroupId, source.MessageId)))
+                    .OrderBy(source => source.IsCommunity).Select(source => new AcademicDrawerEvidence(source));
                 if (Item.Value.SubjectEvidence is { } subject && !Item.Sources.Any(source => SameMessage(source, subject.Source)) &&
                     !(HasScheduleEvidence && Item.Value.ScheduleEvidence is { } schedule && SameMessage(schedule.Source, subject.Source)))
                     sources = sources.Append(new(subject.Source, subject.Quote) { IsSubjectEvidence = true });

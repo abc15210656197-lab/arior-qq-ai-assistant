@@ -110,6 +110,7 @@ public sealed class AcademicSavedSourceIntegrationTests
         Assert.Equal((source, oldQuote), (before.Source, before.Quote));
         Assert.Equal((notice.Source, notice.Text), (after.Source, after.Quote));
         Assert.Equal(summary + "\n" + review, after.Annotation);
+        Assert.Empty(row.Sources);
         Assert.Empty(saved.PendingScheduleProposals);
         var scoped = Assert.Single(fixture.Store.Snapshot(availableGroupIds: new HashSet<string> { FirstGroup }).Items);
         Assert.Empty(scoped.PreviousValues ?? []);
