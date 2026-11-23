@@ -41,6 +41,11 @@
     </Style>
     <Style x:Key="{x:Static SystemParameters.FocusVisualStyleKey}" TargetType="Control"
            BasedOn="{StaticResource KeyboardFocusOutline}"/>
+    <!-- A scrolling area that takes focus (after a focused button hides, or on a key press) would otherwise be framed
+         whole in the accent colour. The controls inside keep their own focus outline, and keys still scroll it. -->
+    <Style TargetType="ScrollViewer">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    </Style>
     <Style x:Key="DisclosureKeyboardFocus" TargetType="Control">
       <Setter Property="Template">
         <Setter.Value>
