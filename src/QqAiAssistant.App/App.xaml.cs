@@ -26,6 +26,7 @@ public partial class App : Application
     private HarnessProviderGateway? _harnessGateway;
     private HarnessMaterialMcpServer? _harnessMaterials;
     private LocalDiagnosticLog? _diagnostics;
+    private LocalTokenAuditLog? _tokenAudit;
     private UiStallMonitor? _uiStallMonitor;
     private readonly SemaphoreSlim _qqLoginOperation = new(1, 1);
     private CancellationTokenSource? _silentLogin;
@@ -318,6 +319,9 @@ public partial class App : Application
         if (cleanupFailed)
             MessageBox.Show("本次助手会话清理未能全部确认，请手动检查 QQ 与本机 AI 代理。助手没有按名称结束或接管其他进程。",
                 "会话关闭提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+        TokenAuditEvents.Current = null;
+        try { if (_tokenAudit is not null) await _tokenAudit.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch { /* Optional token audit never delays QQ/AI session cleanup. */ }
         DiagnosticEvents.Current = null;
         try { if (_diagnostics is not null) await _diagnostics.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)); }
         catch { /* Optional diagnostics never delays QQ/AI session cleanup. */ }
@@ -361,6 +365,8 @@ public partial class App : Application
         reportStage?.Invoke("正在打开加密归档与会话目录");
         _diagnostics = await Task.Run(() => new LocalDiagnosticLog(runtime), cancellationToken);
         DiagnosticEvents.Current = _diagnostics;
+        _tokenAudit = await Task.Run(() => new LocalTokenAuditLog(runtime, () => _diagnostics?.Enabled ?? false), cancellationToken);
+        TokenAuditEvents.Current = _tokenAudit;
         DiagnosticEvents.Record(DiagnosticOperation.Startup, DiagnosticOutcome.Started);
         _liveSession = await LiveDesktopSession.CreateAsync(runtime, action =>
         {

@@ -9,6 +9,7 @@ namespace QqAiAssistant.App.Services;
 public static class DiagnosticEvents
 {
     private static readonly AsyncLocal<Guid> OperationContext = new();
+    internal static Guid CurrentOperationId => OperationContext.Value;
     public static IDisposable BeginOperation()
     {
         var previous = OperationContext.Value;

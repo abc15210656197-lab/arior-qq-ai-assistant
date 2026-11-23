@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.LocalAi;
 
@@ -108,19 +111,46 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         if (LocalAiRequestSizer.GetInputUtf8ByteUpperBound(captured) > LocalAiRequestSizer.MaximumInputUtf8Bytes)
             throw Error("input_too_large");
         // A closed schema: callers cannot add provider options, tools, URLs or additional roles.
+        var messages = LocalAiRequestSizer.BuildMessages(captured);
         var body = new Dictionary<string, object?>
         {
             ["model"] = captured.ModelId,
             ["reasoning_effort"] = captured.ReasoningEffort,
-            ["messages"] = LocalAiRequestSizer.BuildMessages(captured),
+            ["messages"] = messages,
             ["stream"] = false,
             ["store"] = false
         };
         // No output parameter: the proxied model's own maximum applies (an 8192 cap cut long answers, thinking included).
         var payload = JsonSerializer.SerializeToUtf8Bytes(body);
         if (payload.Length > MaximumRequestBytes) throw Error("input_too_large");
-        using var response = await SendAsync(CompletionEndpoint, payload, cancellationToken);
-        return AiCompletionParser.Parse(response.RootElement, cancellationToken, Error);
+        var stopwatch = Stopwatch.StartNew();
+        var systemText = messages[0].content;
+        var audit = TokenAuditEvents.Current is { Enabled: true }
+            ? TokenAuditEvents.Measure(captured, payload.Length, Encoding.UTF8.GetByteCount(systemText), systemText.Length)
+            : null;
+        try
+        {
+            using var response = await SendAsync(CompletionEndpoint, payload, cancellationToken);
+            var completion = AiCompletionParser.Parse(response.RootElement, cancellationToken, Error);
+            if (audit is not null)
+                TokenAuditEvents.Record(TokenAuditProvider.LocalProxy, audit, captured.ModelId, captured.ReasoningEffort,
+                    DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, completion.Usage);
+            return completion;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (audit is not null)
+                TokenAuditEvents.Record(TokenAuditProvider.LocalProxy, audit, captured.ModelId, captured.ReasoningEffort,
+                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, null);
+            throw;
+        }
+        catch (Exception error)
+        {
+            if (audit is not null)
+                TokenAuditEvents.Record(TokenAuditProvider.LocalProxy, audit, captured.ModelId, captured.ReasoningEffort,
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
+            throw;
+        }
     }
 
     public void Dispose()

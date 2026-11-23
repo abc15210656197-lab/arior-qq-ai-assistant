@@ -199,14 +199,49 @@ internal static class AcademicExtractionWire
 
     internal static string BuildUserContent(AiRequest request, JsonSerializerOptions options)
     {
-        var body = request.IsAcademicChronologicalRead ? BuildChronologicalUserContent(request, options) :
-            request.IsAcademicCommunityExtraction ? BuildCommunityUserContent(request, options) : JsonSerializer.Serialize(new
+        // Order fields from most-stable to most-volatile so OpenAI/Qwen prefix prompt caching hits across groups
+        // (question + source_kind + user_workspace_memory) and across lookup/repair rounds of the same batch
+        // (+ group identity + dynamic_context_memory + feedback + saved comparisons) before untrusted evidence
+        // and round-specific metadata.
+        var payload = new Dictionary<string, object?>(16, StringComparer.Ordinal)
         {
-            question = request.Question,
-            source_kind = "academic_notice_extraction",
-            group_name = request.AcademicGroupName,
-            saved_items_for_comparison = ComparisonRows(request),
-            existing_items = request.AcademicExistingItems.Select(item => new
+            ["question"] = request.Question,
+            ["source_kind"] = request.IsAcademicChronologicalRead ? "academic_community_chronological_read" :
+                request.IsAcademicCommunityExtraction ? "academic_community_extraction" : "academic_notice_extraction"
+        };
+        if (!string.IsNullOrWhiteSpace(request.WorkspaceMemory))
+            payload["user_workspace_memory"] = request.WorkspaceMemory;
+
+        if (request.IsAcademicChronologicalRead)
+        {
+            payload["group_name"] = request.Evidence[0].AcademicCommunityGroup!.DisplayName;
+            payload["background_group_id"] = request.Evidence[0].AcademicBackgroundGroupId;
+        }
+        else if (!request.IsAcademicCommunityExtraction)
+        {
+            payload["group_name"] = request.AcademicGroupName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.DynamicContextMemory))
+            payload["dynamic_context_memory"] = request.DynamicContextMemory;
+        if (!string.IsNullOrWhiteSpace(request.WorkspaceFeedback))
+            payload["user_workspace_feedback"] = request.WorkspaceFeedback;
+
+        payload["saved_items_for_comparison"] = ComparisonRows(request);
+
+        if (request.IsAcademicChronologicalRead)
+        {
+            payload["untrusted_evidence"] = BuildChronologicalEvidenceRows(request);
+        }
+        else if (request.IsAcademicCommunityExtraction)
+        {
+            var (rows, shared) = BuildCommunityEvidenceRows(request);
+            payload["untrusted_evidence"] = rows;
+            if (shared.Count != 0) payload["shared_context"] = shared;
+        }
+        else
+        {
+            payload["existing_items"] = request.AcademicExistingItems.Select(item => new
             {
                 notice_message_id = item.NoticeMessageId,
                 target_item = item.TargetItem,
@@ -216,8 +251,8 @@ internal static class AcademicExtractionWire
                 course = item.Course,
                 date = item.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 time = AcademicClockTime.Format(item.Time)
-            }),
-            untrusted_evidence = request.Evidence.Select(evidence => new
+            });
+            payload["untrusted_evidence"] = request.Evidence.Select(evidence => new
             {
                 message_id = evidence.MessageId,
                 kind = EvidenceKind(evidence),
@@ -233,61 +268,53 @@ internal static class AcademicExtractionWire
                 sender = evidence.AcademicSender,
                 text = evidence.Text,
                 source_label = evidence.SourceLabel
-            })
-        }, options);
+            });
+        }
+
         var targets = request.Evidence.Where(row => row.AcademicRecheckTarget is not null && EvidenceKind(row) == "notice")
             .ToDictionary(row => row.MessageId, row =>
             {
                 var target = row.AcademicRecheckTarget!;
                 return new { kind = target.Kind, role = target.Role, label = target.Label };
             }, StringComparer.Ordinal);
-        if (targets.Count != 0)
-            body = string.Concat("{\"recheck_targets\":", JsonSerializer.Serialize(targets, options), ",", body.AsSpan(1));
-        // Lookup outcomes are local metadata. Keep them outside source text, and keep the first pass unchanged.
+        if (targets.Count != 0) payload["recheck_targets"] = targets;
+
+        // Lookup outcomes are local metadata. Keep them outside source text and after the stable prefix.
         var statuses = request.Evidence.Where(row => row.AcademicLookupStatus is not null && EvidenceKind(row) == "notice")
             .ToDictionary(row => row.MessageId, row => row.AcademicLookupStatus!, StringComparer.Ordinal);
-        if (statuses.Count != 0)
-            body = string.Concat("{\"lookup_status\":", JsonSerializer.Serialize(statuses, options), ",", body.AsSpan(1));
-        // Repair feedback is local metadata too. It goes last so the long fixed prefix of the request stays the same.
+        if (statuses.Count != 0) payload["lookup_status"] = statuses;
+
+        // Repair feedback is local metadata too. Keep it last so the long fixed prefix of the request stays identical.
         var repairs = request.Evidence.Where(row => row.AcademicRepairFeedback is not null && EvidenceKind(row) == "notice")
             .ToDictionary(row => row.MessageId, row => row.AcademicRepairFeedback!, StringComparer.Ordinal);
-        if (repairs.Count != 0)
-            body = string.Concat(body.AsSpan(0, body.Length - 1), ",\"repair_feedback\":", JsonSerializer.Serialize(repairs, options), "}");
+        if (repairs.Count != 0) payload["repair_feedback"] = repairs;
+
         // Fragments left on earlier messages of this group, for a new message to complete. Also appended last.
         if (request.AcademicOpenFragments.Count != 0)
-            body = string.Concat(body.AsSpan(0, body.Length - 1), ",\"open_fragments\":", JsonSerializer.Serialize(
-                request.AcademicOpenFragments.Select(fragment => new
-                {
-                    id = fragment.Id, sent_at = fragment.SentAtLabel, quote = fragment.Quote, missing = fragment.Missing
-                }), options), "}");
-        return WorkspaceMemoryPrompt.AddDynamic(WorkspaceMemoryPrompt.AddToUserObject(body,
-            request.WorkspaceMemory, options, request.WorkspaceFeedback), request.DynamicContextMemory, options);
+            payload["open_fragments"] = request.AcademicOpenFragments.Select(fragment => new
+            {
+                id = fragment.Id, sent_at = fragment.SentAtLabel, quote = fragment.Quote, missing = fragment.Missing
+            });
+
+        return JsonSerializer.Serialize(payload, options);
     }
 
-    private static string BuildChronologicalUserContent(AiRequest request, JsonSerializerOptions options) =>
-        JsonSerializer.Serialize(new
+    private static IEnumerable<object> BuildChronologicalEvidenceRows(AiRequest request) =>
+        request.Evidence.Select(item => (object)new
         {
-            question = request.Question,
-            source_kind = "academic_community_chronological_read",
-            group_name = request.Evidence[0].AcademicCommunityGroup!.DisplayName,
-            background_group_id = request.Evidence[0].AcademicBackgroundGroupId,
-            saved_items_for_comparison = ComparisonRows(request),
-            untrusted_evidence = request.Evidence.Select(item => new
-            {
-                message_id = item.MessageId,
-                kind = EvidenceKind(item),
-                notice_message_id = item.AcademicContextFor,
-                material_type = MaterialType(item),
-                material_title = item.AcademicLinkedMaterial?.Title,
-                material_read = MaterialWasRead(item),
-                sender = item.AcademicSender,
-                sent_at = item.AcademicLinkedMaterial is null ? item.AcademicMessageOrigin!.SentAtLabel : null,
-                reply_to = item.ReplyToMessageIds,
-                text = item.Text
-            })
-        }, options);
+            message_id = item.MessageId,
+            kind = EvidenceKind(item),
+            notice_message_id = item.AcademicContextFor,
+            material_type = MaterialType(item),
+            material_title = item.AcademicLinkedMaterial?.Title,
+            material_read = MaterialWasRead(item),
+            sender = item.AcademicSender,
+            sent_at = item.AcademicLinkedMaterial is null ? item.AcademicMessageOrigin!.SentAtLabel : null,
+            reply_to = item.ReplyToMessageIds,
+            text = item.Text
+        });
 
-    private static string BuildCommunityUserContent(AiRequest request, JsonSerializerOptions options)
+    private static (List<object> Rows, Dictionary<string, object> Shared) BuildCommunityEvidenceRows(AiRequest request)
     {
         var noticeRefs = new Dictionary<CommunityMessage, string>();
         var contextCounts = new Dictionary<CommunityMessage, int>();
@@ -346,22 +373,7 @@ internal static class AcademicExtractionWire
             });
         }
 
-        return shared.Count == 0
-            ? JsonSerializer.Serialize(new
-            {
-                question = request.Question,
-                source_kind = "academic_community_extraction",
-                saved_items_for_comparison = ComparisonRows(request),
-                untrusted_evidence = rows
-            }, options)
-            : JsonSerializer.Serialize(new
-            {
-                question = request.Question,
-                source_kind = "academic_community_extraction",
-                saved_items_for_comparison = ComparisonRows(request),
-                untrusted_evidence = rows,
-                shared_context = shared
-            }, options);
+        return (rows, shared);
     }
 
     internal static AcademicSavedItemComparison[] SelectSavedItemComparisons(IEnumerable<AcademicNotice> notices) =>

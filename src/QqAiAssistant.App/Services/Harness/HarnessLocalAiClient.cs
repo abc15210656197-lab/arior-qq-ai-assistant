@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.Harness;
 
@@ -238,25 +240,54 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     parts.Add(new { type = "file", mime = asset.MimeType, filename = asset.Id + (asset.MimeType == "image/png" ? ".png" : ".jpg"),
                         url = "data:" + asset.MimeType + ";base64," + Convert.ToBase64String(asset.EncodedBytes.Span) });
                 }
-                if (JsonSerializer.SerializeToUtf8Bytes(parts).Length > LocalAiClient.MaximumRequestBytes - 65536) throw Failure("input_too_large");
+                var partsPayload = JsonSerializer.SerializeToUtf8Bytes(parts);
+                if (partsPayload.Length > LocalAiClient.MaximumRequestBytes - 65536) throw Failure("input_too_large");
+                var systemText = SystemInstructions(wire, wire.IsMemoryEditing || wire.IsTextOnlyVerification ? default : MediaOffer);
+                var systemBytes = Encoding.UTF8.GetByteCount(systemText);
+                var stopwatch = Stopwatch.StartNew();
+                var audit = TokenAuditEvents.Current is { Enabled: true }
+                    ? TokenAuditEvents.Measure(captured, partsPayload.Length + systemBytes, systemBytes, systemText.Length,
+                        selectedImages, hasMaterialTools: imageView is not null || fileView is not null, streaming: progress is not null)
+                    : null;
                 var before = BudgetStatus.ActualUsage;
-                var (answer, publicSources) = await ExecuteAsync(wire.Evidence, selectedImages.Count != 0, async (engine, session, message, token) =>
-                    await engine.PromptAsync(session, message, owner._provider, options.ModelId, parts,
-                        SystemInstructions(wire, wire.IsMemoryEditing || wire.IsTextOnlyVerification ? default : MediaOffer),
-                        options.ReasoningEffort, progress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
-                        {
-                            if (value.Stage == "streaming") progress.Report(new(value.Text.Length, value.Text));
-                            else if (wire.EnablePublicWeb && value.Stage == "tool" && value.ToolName is WebSearchTool or WebReadTool)
-                                progress.Report(new(0, "") { Stage = value.Text });
-                        }), token).ConfigureAwait(false),
-                    linked.Token, imageView, fileView, textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyVerification).ConfigureAwait(false);
-                EnsureCurrent();
-                if (selectedImages.Count != 0)
-                    _directImageSourceIds = _directImageSourceIds.Concat(selectedImages.Select(asset => asset.SourceEvidenceId))
-                        .ToHashSet(StringComparer.Ordinal);
-                var completion = new AiCompletion(answer.Text, answer.FinishReason == "stop" ? AiCompletionStatus.Completed : AiCompletionStatus.Incomplete,
-                    answer.FinishReason) { Usage = Difference(before, BudgetStatus.ActualUsage), PublicWebSources = publicSources };
-                return citations?.Restore(completion) ?? completion;
+                try
+                {
+                    var (answer, publicSources) = await ExecuteAsync(wire.Evidence, selectedImages.Count != 0, async (engine, session, message, token) =>
+                        await engine.PromptAsync(session, message, owner._provider, options.ModelId, parts,
+                            systemText,
+                            options.ReasoningEffort, progress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
+                            {
+                                if (value.Stage == "streaming") progress.Report(new(value.Text.Length, value.Text));
+                                else if (wire.EnablePublicWeb && value.Stage == "tool" && value.ToolName is WebSearchTool or WebReadTool)
+                                    progress.Report(new(0, "") { Stage = value.Text });
+                            }), token).ConfigureAwait(false),
+                        linked.Token, imageView, fileView, textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyVerification).ConfigureAwait(false);
+                    EnsureCurrent();
+                    if (selectedImages.Count != 0)
+                        _directImageSourceIds = _directImageSourceIds.Concat(selectedImages.Select(asset => asset.SourceEvidenceId))
+                            .ToHashSet(StringComparer.Ordinal);
+                    var completion = new AiCompletion(answer.Text, answer.FinishReason == "stop" ? AiCompletionStatus.Completed : AiCompletionStatus.Incomplete,
+                        answer.FinishReason) { Usage = Difference(before, BudgetStatus.ActualUsage), PublicWebSources = publicSources };
+                    var restored = citations?.Restore(completion) ?? completion;
+                    if (audit is not null)
+                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
+                            DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
+                    return restored;
+                }
+                catch (OperationCanceledException) when (linked.Token.IsCancellationRequested)
+                {
+                    if (audit is not null)
+                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
+                            DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, Difference(before, BudgetStatus.ActualUsage));
+                    throw;
+                }
+                catch (Exception error)
+                {
+                    if (audit is not null)
+                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
+                            DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, Difference(before, BudgetStatus.ActualUsage));
+                    throw;
+                }
             }
             catch { FailQuestion(); throw; }
             finally { _calls.Release(); }

@@ -44,7 +44,14 @@ public sealed partial class MainWindowViewModel
     private async Task ChangeDiagnosticsAsync(bool enabled)
     {
         IsDiagnosticsChanging = true;
-        try { await Task.Run(() => _diagnostics!.SetEnabled(enabled)); }
+        try
+        {
+            await Task.Run(() =>
+            {
+                _diagnostics!.SetEnabled(enabled);
+                TokenAuditEvents.Current?.SyncEnabled(enabled);
+            });
+        }
         catch { SetWorkspaceNotice(enabled ? "本地诊断开启设置未能保存；不影响收件和问答。" :
             "本次已停止诊断记录，但关闭设置未能保存；重启后请核对开关。不影响收件和问答。"); }
         finally
