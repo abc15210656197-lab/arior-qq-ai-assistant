@@ -1260,4 +1260,82 @@ public sealed class FullReadAiServiceTests
             finally { Interlocked.Decrement(ref _inFlight); }
         }
     }
+
+    [Fact]
+    public async Task ImageAwarePackingKeepsAllTextTogetherAndSkipsPureVisualTextOnlyReview()
+    {
+        var messages = Enumerable.Range(0, 10).Select(index => Message($"t{index:D2}", $"正文消息 {index:D2}：周五交作业。", index)).ToArray();
+        var imageAttachments = Enumerable.Range(0, 6).Select(index =>
+        {
+            var id = $"attachment_{new string((char)('a' + index), 64)}_1";
+            return new AiEvidence(id, "[此 QQ 图片以画面提供；请从附带图像读取内容。]", $"11-23 · 合成群 · QQ 图片 {index + 1}");
+        }).ToArray();
+        var fixture = Create(messages);
+        var client = new VisualBudgetTestClient(imageAttachments.Select(item => item.MessageId).ToArray(),
+            bytesPerImage: 2_400_000, maxRequestImageBytes: 5 * 1024 * 1024);
+
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
+            attachmentEvidence: imageAttachments);
+        // Batch 1: all 10 texts + 2 images (4.8 MB); Batch 2: 2 images (4.8 MB); Batch 3: 2 images (4.8 MB).
+        Assert.Equal(3, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(1, prepared.Preview.KnownReviewRequests);
+
+        var result = await service.ExecutePreparedAsync(prepared);
+        Assert.Equal(3, result.PlannedBatchCount);
+        Assert.Equal(3, result.OriginalReadParts);
+        Assert.Equal(1, result.ReviewRequestCount);
+        var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        Assert.Equal(3, extractions.Length);
+        var textIds = messages.Select(m => m.MessageId).ToHashSet(StringComparer.Ordinal);
+        var textBatch = Assert.Single(extractions, req => req.Evidence.Any(e => textIds.Contains(e.MessageId)));
+        Assert.Equal(10, textBatch.Evidence.Count(e => textIds.Contains(e.MessageId)));
+        Assert.Single(client.Requests, req => req.IsEvidenceReview);
+        Assert.All(messages, message => Assert.Contains($"文字结论-{message.MessageId}", result.Completion.Answer, StringComparison.Ordinal));
+    }
+
+    private sealed class VisualBudgetTestClient : ILocalAiClient, ILocalAiVisualBudget, IConcurrentLocalAiClient
+    {
+        private readonly HashSet<string> _visualIds;
+        private readonly long _bytesPerImage;
+        private readonly Lock _gate = new();
+        public List<AiRequest> Requests { get; } = [];
+        public long MaximumRequestImageBytes { get; }
+        public int MaxConcurrentTurns => 3;
+
+        public VisualBudgetTestClient(IEnumerable<string> visualIds, long bytesPerImage, long maxRequestImageBytes)
+        {
+            _visualIds = visualIds.ToHashSet(StringComparer.Ordinal);
+            _bytesPerImage = bytesPerImage;
+            MaximumRequestImageBytes = maxRequestImageBytes;
+        }
+
+        public bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound)
+        {
+            if (_visualIds.Contains(evidenceId))
+            {
+                encodedBytes = _bytesPerImage;
+                inputTokenUpperBound = 1024;
+                return true;
+            }
+            encodedBytes = 0;
+            inputTokenUpperBound = 0;
+            return false;
+        }
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new AiModel(Model)]);
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            lock (_gate) Requests.Add(request);
+            if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Task.FromResult(Arrangement(request));
+            if (request.IsEvidenceReview) return Task.FromResult(FullReadReviewTestReply.NoChanges(request));
+            var findings = request.Evidence
+                .Where(item => !_visualIds.Contains(item.MessageId))
+                .Select(item => Finding($"文字结论-{item.MessageId}。", item))
+                .ToArray();
+            return Task.FromResult(Findings(findings));
+        }
+    }
 }

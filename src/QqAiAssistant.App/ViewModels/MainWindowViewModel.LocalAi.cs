@@ -647,7 +647,7 @@ public sealed partial class MainWindowViewModel
                         fullReadTriggerReason,
                         question,
                         full.TotalMessages,
-                        fullReadBatchCount,
+                        full.OriginalReadParts > 0 ? full.OriginalReadParts : fullReadBatchCount,
                         full.FindingCount ?? 0,
                         _answerModelRequests,
                         full.ReviewRequestCount,
@@ -655,7 +655,8 @@ public sealed partial class MainWindowViewModel
                         _answerUsageRequests,
                         Services.AcademicWorkflow.AcademicProcessingRunStatus.Succeeded,
                         answerPreview: answer,
-                        scopeSummary: fullReadScopeSummary));
+                        scopeSummary: fullReadScopeSummary,
+                        plannedBatchCount: fullReadBatchCount));
                 }
                 if (useDirectCodex && full.RequestCount > 0)
                 {

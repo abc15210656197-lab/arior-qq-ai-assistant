@@ -125,16 +125,19 @@ public sealed class AcademicRunTokenUsageTests
 
         var chatRun = AcademicProcessingLedgerBuilder.BuildChatSummary(
             start, end, "高数群 等 3 个群", "gpt-6.1-terra", "medium", "对话全量总结",
-            "帮我总结今天群里发了什么", 1_500, 2, 14, 4, 2, usage, 4,
-            AcademicProcessingRunStatus.Succeeded, answerPreview: "整理了 14 项通知。");
+            "帮我总结今天群里发了什么", 1_500, 4, 14, 9, 4, usage, 9,
+            AcademicProcessingRunStatus.Succeeded, answerPreview: "整理了 14 项通知。", plannedBatchCount: 1);
         var chatCopy = JsonSerializer.Deserialize<AcademicProcessingRunRecord>(JsonSerializer.Serialize(chatRun))!;
         Assert.Equal(AcademicProcessingRunMode.ChatSummary, chatCopy.Mode);
         Assert.Equal("对话全量总结", chatCopy.TriggerReason);
         Assert.Equal("medium", chatCopy.ReasoningEffort);
         Assert.Equal(1_500, chatCopy.MessageCount);
-        Assert.Equal(2, chatCopy.BatchCount);
-        Assert.Equal(2, chatCopy.ReviewRequestCount);
-        Assert.Equal(new AcademicRunTokenUsage(4, 95_000, 9_954, 2, 60_000), chatCopy.TokenUsage);
+        Assert.Equal(4, chatCopy.BatchCount);
+        Assert.Equal(1, chatCopy.PlannedBatchCount);
+        Assert.Equal(4, chatCopy.ReviewRequestCount);
+        Assert.Equal(new AcademicRunTokenUsage(9, 95_000, 9_954, 2, 60_000), chatCopy.TokenUsage);
+        var chatVm = new QqAiAssistant.App.Presentation.AcademicDrawer.LedgerRunViewModel(chatCopy);
+        Assert.Contains("规划 1 段 → 实际拆为 4 段", chatVm.SummaryLabel, StringComparison.Ordinal);
         Assert.Contains("触发 11-22 23:56:29 → 完成 23:59:21 · 耗时 2分52秒",
             QqAiAssistant.App.Presentation.AcademicDrawer.FormatTimeRange(chatCopy.StartedAtUtc, chatCopy.FinishedAtUtc),
             StringComparison.Ordinal);

@@ -130,6 +130,7 @@ public sealed partial class AcademicWorkflowStore
         (run.ReasoningEffort is null || run.ReasoningEffort.Length <= 32 && !run.ReasoningEffort.Any(char.IsControl)) &&
         run.MessageCount is >= 0 and <= AcademicProcessingLedgerBuilder.MaximumMessageCount &&
         run.BatchCount is >= 0 and <= 10_000 &&
+        run.PlannedBatchCount is >= 0 and <= 10_000 &&
         run.ReviewRequestCount is >= 0 and <= 1_000 &&
         run.CreatedCount >= 0 && run.UpdatedCount >= 0 && run.NoticeCount >= 0 && run.SkippedCount >= 0 &&
         (run.ErrorSummary is null || run.ErrorSummary.Length <= 400 && !run.ErrorSummary.Contains('\0')) &&

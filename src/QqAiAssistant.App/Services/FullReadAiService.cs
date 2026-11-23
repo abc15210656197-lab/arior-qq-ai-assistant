@@ -24,6 +24,8 @@ public sealed record FullReadAiResult(AiCompletion Completion, string Notice, st
     public int ReviewAddedFindings { get; init; }
     public int ReviewReplacedFindings { get; init; }
     public int ReviewExcludedFindings { get; init; }
+    public int PlannedBatchCount { get; init; }
+    public int OriginalReadParts { get; init; }
 }
 
 /// <summary>
@@ -58,7 +60,8 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         // Leave room for the bounded first response when it accompanies the same originals in
         // review. Exact sizing still runs before transmission; nothing is truncated to make it fit.
         const int maximumReviewPlanningBytes = 640 * 1024;
-        return fitted.WithInputByteBudget(Math.Min(fitted.InputByteBudget, maximumReviewPlanningBytes));
+        return fitted.WithInputByteBudget(Math.Min(fitted.InputByteBudget, maximumReviewPlanningBytes))
+            .WithVisualBudget(client as ILocalAiVisualBudget);
     }
 
     public FullReadAiService WithClient(ILocalAiClient questionClient) => new(questionClient, _planner, _beforeModelRequest);
@@ -120,11 +123,17 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             }
         }
         EnsureCurrent(plan, cancellationToken);
+        var knownReviews = hasRequests ? plan.Batches.Count(batch => !IsPureVisualEvidence(batch.Evidence)) : 0;
         return new PreparedFullReadAnswer(this, plan, model, new(plan.EvidenceUnitCount, plan.Batches.Count,
             hasRequests ? plan.Batches.Count : 0, inputs, outputs, hasRequests && plan.Batches.Count > 1,
             budget?.Settings.TokenLimit, budget?.Settings.MaximumOutputTokens)
-            { KnownReviewRequests = hasRequests ? plan.Batches.Count : 0 }, budget, reasoningEffort);
+            { KnownReviewRequests = knownReviews }, budget, reasoningEffort);
     }
+
+    private bool IsPureVisualEvidence(IReadOnlyList<AiEvidence> batchEvidence) =>
+        _client is ILocalAiVisualBudget visual &&
+        batchEvidence.Count > 0 &&
+        batchEvidence.All(item => visual.TryGetVisualWeight(item.MessageId, out _, out _));
 
     public async Task<FullReadAiResult> ExecutePreparedAsync(PreparedFullReadAnswer prepared,
         IProgress<FullReadProgress>? progress = null, CancellationToken cancellationToken = default)
@@ -402,6 +411,10 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             if (!prepared.EvidenceReview)
                 return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0);
             var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
+            // A pure-visual segment has only image/PDF-page placeholders; text-only review cannot see visuals
+            // and locks every visual finding as non-editable, so skip the no-op text-only review pass.
+            if (IsPureVisualEvidence(evidence) && review.Items.All(item => !item.Editable))
+                return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0);
             var reviewRequest = request with
             {
                 Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
@@ -501,6 +514,8 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             // The review pass costs one more request per segment; the user can turn it off per question.
             if (!prepared.EvidenceReview) return (parsed.Findings, parsed.Sections, 1);
             var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
+            if (IsPureVisualEvidence(evidence) && review.Items.All(item => !item.Editable))
+                return (parsed.Findings, parsed.Sections, 1);
             var reviewRequest = request with
             {
                 Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
@@ -605,7 +620,9 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             var notice = plan.Notice + (plan.AttachmentUnitCount == 0
                     ? $"已处理 {processedMessages}/{plan.MessageCount} 条已归档消息，"
                     : $"已处理 {processedMessages}/{totalUnits} 个材料单元（{plan.MessageCount}条已归档消息与{plan.AttachmentUnitCount}个用户附件文字单元），") +
-                $"完成 {plan.Batches.Count} 个原文分段，共 {requestCount} 次模型请求。" +
+                $"完成 {plan.Batches.Count} 个原文分段" +
+                (originalReadParts > plan.Batches.Count ? $"（超容拆分为 {originalReadParts} 个子段）" : "") +
+                $"，共 {requestCount} 次模型请求。" +
                 $"已提取 {completeFindings.Count} 项并列入回答。模型仍可能遗漏或误解信息。" +
                 (hasUnverifiedDate ? ExamScheduleEvidence.UnverifiedDateNotice : "") +
                 (reviewRequests == 0 ? "" : $"包含 {reviewRequests} 次同范围文字复核；未重新提供的媒体内容不属于文字复核范围。") +
@@ -627,7 +644,9 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 ReviewRequestCount = reviewRequests,
                 ReviewAddedFindings = reviewAdded,
                 ReviewReplacedFindings = reviewReplaced,
-                ReviewExcludedFindings = reviewExcluded
+                ReviewExcludedFindings = reviewExcluded,
+                PlannedBatchCount = plan.Batches.Count,
+                OriginalReadParts = originalReadParts
             };
         }
 

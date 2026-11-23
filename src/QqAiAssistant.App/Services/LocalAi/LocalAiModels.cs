@@ -164,6 +164,13 @@ internal interface IConcurrentLocalAiClient
     int MaxConcurrentTurns { get; }
 }
 
+/// <summary>Optional per-evidence visual weight so FullReadPlanner packs attached images within one request's image cap without splitting text.</summary>
+internal interface ILocalAiVisualBudget
+{
+    long MaximumRequestImageBytes { get; }
+    bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound);
+}
+
 /// <summary>Contains only a closed error code and fixed safe wording, never a provider response.</summary>
 public sealed class LocalAiException(string code, string message) : Exception(message)
 {

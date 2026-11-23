@@ -359,7 +359,10 @@ internal partial class AcademicDrawer
         if (run.Mode == AcademicProcessingRunMode.ChatSummary)
         {
             var chatParts = new List<string> { $"读 {run.MessageCount:N0} 条" };
-            if (run.BatchCount > 0) chatParts.Add($"分 {run.BatchCount} 段");
+            if (run.PlannedBatchCount > 0 && run.BatchCount > run.PlannedBatchCount)
+                chatParts.Add($"规划 {run.PlannedBatchCount} 段 → 实际拆为 {run.BatchCount} 段");
+            else if (run.BatchCount > 0)
+                chatParts.Add($"分 {run.BatchCount} 段");
             if (run.Status == AcademicProcessingRunStatus.Succeeded) chatParts.Add($"提取 {run.CreatedCount} 项");
             if (run.ReviewRequestCount > 0) chatParts.Add($"文字复核 {run.ReviewRequestCount} 次");
             return string.Join(" · ", chatParts);

@@ -84,6 +84,8 @@ public sealed record AcademicProcessingRunRecord(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int BatchCount { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int PlannedBatchCount { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int ReviewRequestCount { get; init; }
 }
 
@@ -301,7 +303,8 @@ internal static class AcademicProcessingLedgerBuilder
         AcademicProcessingRunStatus status,
         string? errorSummary = null,
         string? answerPreview = null,
-        string? scopeSummary = null)
+        string? scopeSummary = null,
+        int plannedBatchCount = 0)
     {
         var start = startedAtUtc.ToUniversalTime();
         var end = finishedAtUtc >= startedAtUtc ? finishedAtUtc.ToUniversalTime() : start;
@@ -340,6 +343,7 @@ internal static class AcademicProcessingLedgerBuilder
             TriggerReason = CleanSingleLine(triggerReason, 120) ?? "对话全量总结",
             ReasoningEffort = CleanSingleLine(reasoningEffort, 32),
             BatchCount = Math.Clamp(batchCount, 0, 10_000),
+            PlannedBatchCount = Math.Clamp(plannedBatchCount, 0, 10_000),
             ReviewRequestCount = Math.Clamp(reviewRequestCount, 0, 1_000)
         };
     }

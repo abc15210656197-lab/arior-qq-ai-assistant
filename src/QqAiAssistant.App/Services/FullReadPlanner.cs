@@ -65,11 +65,19 @@ public sealed class FullReadPlanner
     private readonly string _recipient;
     private readonly bool _stableMaterialPacking;
     private readonly TimeProvider _timeProvider;
+    private readonly ILocalAiVisualBudget? _visualBudget;
     public const int StableMaterialFramingReserveBytes = 64 * 1024;
 
     public FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
         int inputByteBudget = DefaultInputByteBudget, string recipient = "OpenAI", bool stableMaterialPacking = false,
         TimeProvider? timeProvider = null)
+        : this(scopeManager, store, inputByteBudget, recipient, stableMaterialPacking, timeProvider, visualBudget: null)
+    {
+    }
+
+    private FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
+        int inputByteBudget, string recipient, bool stableMaterialPacking, TimeProvider? timeProvider,
+        ILocalAiVisualBudget? visualBudget)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
         _scopeManager = scopeManager ?? throw new ArgumentNullException(nameof(scopeManager));
@@ -80,6 +88,7 @@ public sealed class FullReadPlanner
         if (stableMaterialPacking && inputByteBudget <= StableMaterialFramingReserveBytes + InstructionReserveBytes + 1024)
             throw new ArgumentOutOfRangeException(nameof(inputByteBudget));
         _stableMaterialPacking = stableMaterialPacking;
+        _visualBudget = visualBudget;
         _recipient = recipient is "OpenAI" or "阿里云千问" ? recipient : throw new ArgumentException("Unknown data recipient.", nameof(recipient));
     }
 
@@ -89,7 +98,7 @@ public sealed class FullReadPlanner
     internal Action<long, long>? ObserveWorkForTests { get; set; }
 
     public FullReadPlanner ForProvider(int inputByteBudget, string recipient, bool stableMaterialPacking = false) =>
-        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking, _timeProvider);
+        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking, _timeProvider, visualBudget: null);
 
     /// <summary>
     /// The same planner packing to a smaller whole-request budget, for a client whose request carries
@@ -100,8 +109,12 @@ public sealed class FullReadPlanner
         var minimum = InstructionReserveBytes + 1 + (_stableMaterialPacking ? StableMaterialFramingReserveBytes + 1024 : 0);
         var budget = Math.Max(minimum, inputByteBudget);
         return budget >= InputByteBudget ? this :
-            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider) { ObserveWorkForTests = ObserveWorkForTests };
+            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget) { ObserveWorkForTests = ObserveWorkForTests };
     }
+
+    internal FullReadPlanner WithVisualBudget(ILocalAiVisualBudget? visualBudget) =>
+        ReferenceEquals(_visualBudget, visualBudget) ? this :
+            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, visualBudget) { ObserveWorkForTests = ObserveWorkForTests };
 
     public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null,
@@ -183,6 +196,8 @@ public sealed class FullReadPlanner
         // actual larger framing still wins rather than dropping any evidence.
         if (_stableMaterialPacking) emptySize = Math.Max(emptySize, StableMaterialFramingReserveBytes);
         var currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
+        long currentImageBytes = 0;
+        long currentImageTokens = 0;
         var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(dynamicContextMemory);
         var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         foreach (var message in ReadingOrder(unique.Values))
@@ -226,6 +241,10 @@ public sealed class FullReadPlanner
 
         void AddOriginal(AiEvidence original)
         {
+            long imageBytes = 0;
+            long imageTokens = 0;
+            var hasVisual = _visualBudget is not null &&
+                _visualBudget.TryGetVisualWeight(original.MessageId, out imageBytes, out imageTokens);
             var text = original.Text;
             var offset = 0;
             while (offset < text.Length)
@@ -236,9 +255,17 @@ public sealed class FullReadPlanner
                 if (currentIds.Contains(original.MessageId)) Flush();
                 var remaining = original with { Text = text[offset..] };
                 var entryBytes = EntrySize(remaining);
-                if (FitsNextSize(entryBytes))
+                var visualFits = !hasVisual ||
+                    (currentImageBytes + imageBytes <= _visualBudget!.MaximumRequestImageBytes &&
+                     (current.Count == 0 || currentSize + entryBytes + 1 + currentImageTokens + imageTokens <= InputByteBudget - InstructionReserveBytes));
+                if (visualFits && FitsNextSize(entryBytes))
                 {
                     currentSize += entryBytes + (current.Count == 0 ? 0 : 1);
+                    if (hasVisual)
+                    {
+                        currentImageBytes += imageBytes;
+                        currentImageTokens += imageTokens;
+                    }
                     current.Add(remaining);
                     packing.Accept(remaining);
                     currentIds.Add(remaining.MessageId);
@@ -264,7 +291,7 @@ public sealed class FullReadPlanner
         }
 
         bool FitsNextSize(int entryBytes) => currentSize + entryBytes +
-            (current.Count == 0 ? 0 : 1) <= InputByteBudget - InstructionReserveBytes;
+            (current.Count == 0 ? 0 : 1) + currentImageTokens <= InputByteBudget - InstructionReserveBytes;
 
         bool FitsNext(AiEvidence evidence) => FitsNextSize(EntrySize(evidence));
 
@@ -294,6 +321,8 @@ public sealed class FullReadPlanner
             current = [];
             currentIds.Clear();
             currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
+            currentImageBytes = 0;
+            currentImageTokens = 0;
             packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         }
     }

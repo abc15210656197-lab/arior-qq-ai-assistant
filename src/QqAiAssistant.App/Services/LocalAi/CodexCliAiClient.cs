@@ -13,7 +13,7 @@ using QqAiAssistant.App.Services.Harness;
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Uses the installed official CLI and its own ChatGPT session for one isolated turn.</summary>
-public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient
+public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, ILocalAiVisualBudget
 {
     public const string ModelId = LocalAiDefaults.PreferredModelId;
     public int MaxConcurrentTurns => 3;
@@ -41,6 +41,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private static readonly Lock LoginCacheGate = new();
     private static (string ExecutablePath, long VerifiedAtTimestamp)? _cachedLogin;
     private readonly IReadOnlyList<HarnessImageAsset> _images;
+    private readonly Dictionary<string, HarnessImageAsset> _imagesBySourceId;
     // The question's loopback material service for 按需读取, mounted as the only MCP server of a turn.
     private readonly CodexCliMaterialTools? _materials;
     internal const string MaterialServerName = "qqai";
@@ -68,7 +69,23 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private CodexCliAiClient(IReadOnlyList<HarnessImageAsset> images, CodexCliMaterialTools? materials = null)
     {
         _images = images;
+        _imagesBySourceId = images.ToDictionary(image => image.SourceEvidenceId, StringComparer.Ordinal);
         _materials = materials;
+    }
+
+    long ILocalAiVisualBudget.MaximumRequestImageBytes => MaximumRequestImageBytes;
+
+    bool ILocalAiVisualBudget.TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound)
+    {
+        if (_imagesBySourceId.TryGetValue(evidenceId, out var image))
+        {
+            encodedBytes = image.EncodedBytes.Length;
+            inputTokenUpperBound = image.InputTokenUpperBound;
+            return true;
+        }
+        encodedBytes = 0;
+        inputTokenUpperBound = 0;
+        return false;
     }
 
     /// <summary>A client whose question turns can read the given material set through its MCP tools.</summary>
