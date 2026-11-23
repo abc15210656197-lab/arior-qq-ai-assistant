@@ -328,7 +328,8 @@ public partial class App
             viewModel.ConfigureChatWindows(OpenAdditionalChatWindow, isAdditionalChatWindow: true);
             viewModel.SetLearningReviewOwner(primary);
             viewModel.EnableAutomaticChatRouting();
-            viewModel.ConfigureDirectCodexClient(configuration.DirectCodex, new FullReadAiService(configuration.DirectCodex, planner));
+            viewModel.ConfigureDirectCodexClient(configuration.DirectCodex, new FullReadAiService(configuration.DirectCodex,
+                planner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));
             viewModel.ConfigureQwenProvider(qwen,
                 new FullReadAiService(qwen, planner.ForProvider(QwenAiDefaults.InputByteBudget, "阿里云千问", stableMaterialPacking: true)),
                 ConfigureQwenKeyAsync);

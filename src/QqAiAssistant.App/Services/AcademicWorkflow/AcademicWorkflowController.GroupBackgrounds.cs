@@ -106,6 +106,15 @@ internal sealed partial class AcademicWorkflowController
         bool initialize, bool rebuildFromScratch, bool retryRecentWeek, int parallelism)
     {
         var token = operation.Token;
+        var runStartedUtc = DateTimeOffset.UtcNow;
+        var triggerReason = retryRecentWeek ? "失败群最近七天重试"
+            : rebuildFromScratch ? "群聊记忆重新建立"
+            : initialize ? "群聊记忆首次建立"
+            : groups.Length == 1 ? "单群记忆更新"
+            : "群聊记忆增量更新";
+        var summaryGate = new Lock();
+        var groupDetails = new List<(string GroupId, string GroupName, string Detail, bool Failed, bool Unchanged)>();
+        long totalReadMessages = 0;
         var completed = new HashSet<string>(StringComparer.Ordinal);
         var unchanged = new HashSet<string>(StringComparer.Ordinal);
         var failed = new List<string>();
@@ -160,16 +169,23 @@ internal sealed partial class AcademicWorkflowController
                 : failed.Count == 0
                     ? $"已处理 {completed.Count} 个群，其中 {unchanged.Count} 个无新增消息。图片、文件及链接内部内容未读取。"
                     : $"已完成 {completed.Count}/{groups.Length} 个群；{failed.Count} 个群尚未读完，点击更新可续读：{string.Join("、", failed)}。");
+            RecordGroupMemoryLedgerSafe(
+                failed.Count == 0 ? AcademicProcessingRunStatus.Succeeded : AcademicProcessingRunStatus.Failed,
+                failed.Count == 0 ? null : $"{failed.Count} 个群未完成：{string.Join("、", failed)}");
         }
         catch (OperationCanceledException)
         {
+            if (usage.ReportedRequests > 0 || completed.Count > 0 || failed.Count > 0)
+                RecordGroupMemoryLedgerSafe(AcademicProcessingRunStatus.Failed, "已手动暂停，已完成片段和进度已保存。");
             // Pause publishes its status synchronously. A canceled operation must never
             // overwrite a newer account, scope, or operation's status while unwinding.
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or LocalAiException or ArgumentException or KeyNotFoundException)
         {
+            var failureText = BackgroundFailure(error);
             SetBackgroundStatus(store, account, groups, operation,
-                $"群背景阅读未完成（{BackgroundFailure(error)}），已保存进度。请检查模型连接及归档后再次更新。");
+                $"群背景阅读未完成（{failureText}），已保存进度。请检查模型连接及归档后再次更新。");
+            RecordGroupMemoryLedgerSafe(AcademicProcessingRunStatus.Failed, failureText);
         }
         finally
         {
@@ -184,6 +200,56 @@ internal sealed partial class AcademicWorkflowController
                 if (!_disposed) { Signal(); SignalLearning(); }
             }
             Changed?.Invoke();
+        }
+
+        void RecordGroupMemoryLedgerSafe(AcademicProcessingRunStatus status, string? errorSummary)
+        {
+            try
+            {
+                (string GroupId, string GroupName, string Detail, bool Failed, bool Unchanged)[] detailsSnapshot;
+                long readSnapshot;
+                lock (summaryGate)
+                {
+                    detailsSnapshot = groupDetails.OrderBy(item => item.GroupName, StringComparer.CurrentCulture).ToArray();
+                    readSnapshot = totalReadMessages;
+                }
+                var singleGroupId = groups.Length == 1 ? groups[0].Id : null;
+                var scopeTitle = groups.Length == 1 ? groups[0].Name
+                    : groups.Length > 1 ? $"{groups[0].Name} 等 {groups.Length} 个群" : "群聊记忆";
+                AiTokenUsage? usageSnapshot;
+                int reportedRequests;
+                int completedCount;
+                int unchangedCount;
+                lock (_gate)
+                {
+                    usageSnapshot = usage.Usage;
+                    reportedRequests = usage.ReportedRequests;
+                    completedCount = completed.Count;
+                    unchangedCount = unchanged.Count;
+                }
+                var ledgerRun = AcademicProcessingLedgerBuilder.BuildGroupMemory(
+                    runStartedUtc,
+                    DateTimeOffset.UtcNow,
+                    singleGroupId,
+                    scopeTitle,
+                    selection.ModelId,
+                    selection.ReasoningEffort,
+                    triggerReason,
+                    totalGroups: groups.Length,
+                    updatedGroups: Math.Max(0, completedCount - unchangedCount),
+                    unchangedGroups: unchangedCount,
+                    totalReadMessages: readSnapshot,
+                    usageReportedRequests: reportedRequests,
+                    tokenUsage: usageSnapshot,
+                    status: status,
+                    errorSummary: errorSummary,
+                    groupDetails: detailsSnapshot);
+                lock (_gate)
+                {
+                    if (!_disposed && ReferenceEquals(store, _store)) store.RecordProcessingRun(ledgerRun);
+                }
+            }
+            catch { /* Best-effort diagnostic ledger. */ }
         }
 
         async Task PrepareModelAsync()
@@ -220,12 +286,20 @@ internal sealed partial class AcademicWorkflowController
             try
             {
                 var noNewMessages = false;
+                long groupReadMessages = 0;
                 await ReadWithSnapshotRecoveryAsync(async restart =>
                     {
-                        noNewMessages = await ReadOneGroupBackgroundAsync(store, account, group,
+                        (noNewMessages, groupReadMessages) = await ReadOneGroupBackgroundAsync(store, account, group,
                             run, reader, operation, restart, PublishStage, modelReady, workerToken).ConfigureAwait(false);
                     },
                     () => PublishStage("原文快照已变化，正在重新读取…"), workerToken).ConfigureAwait(false);
+                lock (summaryGate)
+                {
+                    totalReadMessages += groupReadMessages;
+                    groupDetails.Add((group.Id, group.Name,
+                        noNewMessages ? "无新增消息，保留原记忆。" : $"读取 {groupReadMessages:N0} 条消息并更新群记忆。",
+                        Failed: false, Unchanged: noNewMessages));
+                }
                 UpdateActivity(activity =>
                 {
                     completed.Add(group.Id);
@@ -239,6 +313,8 @@ internal sealed partial class AcademicWorkflowController
                 var reason = BackgroundFailure(error);
                 if (error is LocalAiException && lastRequestDescription is not null)
                     reason += $" · {lastRequestDescription}";
+                lock (summaryGate)
+                    groupDetails.Add((group.Id, group.Name, reason, Failed: true, Unchanged: false));
                 lock (_gate)
                 {
                     CheckBackgroundRun(store, account, group.Id, operation, workerToken);
@@ -288,7 +364,7 @@ internal sealed partial class AcademicWorkflowController
         return activity with { ActiveGroups = (work is null ? others : others.Append(work)).OrderBy(group => group.Name).ToArray() };
     }
 
-    private async Task<bool> ReadOneGroupBackgroundAsync(AcademicWorkflowStore store, string account, AcademicDrawerGroup group,
+    private async Task<(bool Unchanged, long ReadMessages)> ReadOneGroupBackgroundAsync(AcademicWorkflowStore store, string account, AcademicDrawerGroup group,
         AcademicGroupBackgroundRun run, AcademicGroupBackgroundReader reader,
         CancellationTokenSource operation, bool restart, Action<string> publishStage, Lazy<Task> modelReady, CancellationToken token)
     {
@@ -344,7 +420,7 @@ internal sealed partial class AcademicWorkflowController
                 if (baseline is not null && snapshot.TotalMessages == 0)
                 {
                     store.SaveUnchangedGroupBackground(group.Id, progress, started with { Unchanged = true }, baseline);
-                    return true;
+                    return (true, 0);
                 }
                 store.SaveGroupBackgroundProgress(group.Id, progress, started, MakeBackground("正在阅读本机归档，背景尚未生成。", [], [], false, 0));
             }
@@ -413,8 +489,8 @@ internal sealed partial class AcademicWorkflowController
             var readCheckpoint = new GroupBackgroundReadCheckpoint(_gate, store, group.Id, progress,
                 () => CheckBackgroundRun(store, account, group.Id, operation, token), () =>
                 {
-                    savedSubBatches++;
-                    publishStage($"{saved} · 本页已存 {savedSubBatches:N0} 个片段");
+                    var count = Interlocked.Increment(ref savedSubBatches);
+                    publishStage($"{saved} · 本页已存 {count:N0} 个片段");
                 });
             await modelReady.Value.WaitAsync(token).ConfigureAwait(false);
             var batch = await reader.ReadBatchAsync(group.Id, notices, CaptureProfile(), token, readCheckpoint,
@@ -471,7 +547,7 @@ internal sealed partial class AcademicWorkflowController
         if (coverageStart is null && !run.IsRecentFailureRetry && snapshot.CoveredLatestAtUtc is { } latest)
             _session.MarkConversationsSummarized(account, [(group.Id, latest)]);
         Changed?.Invoke();
-        return false;
+        return (false, snapshot.TotalMessages);
 
         AcademicGroupBackground MakeBackground(string summary, string[] questions, AcademicGroupBackgroundCitation[] citations,
             bool complete, long read) => new(group.Id, group.Name, summary, questions, citations,

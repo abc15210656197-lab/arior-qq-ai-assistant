@@ -159,12 +159,39 @@ internal static class ChatQuestionRouting
         return -1;
     }
 
+    private static readonly Regex PreviousAnswerOrPastedText = new(
+        """
+        (?:你刚才|刚才(?:的)?(?:回答|建议|回复|内容|总结)|上一条|上面(?:的|说的)|下面(?:这段|这些|的)|这段话)
+        """,
+        RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex NaturalGroupSummary = new(
+        """
+        ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
+        (?:总结|概括|汇总|梳理)(?:一下)?
+        .{0,30}?
+        (?:
+            (?:群里|群聊|群消息|聊天记录|这几个群|所选群|选定群|归档)
+            |(?:(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周).{0,14}?(?:通知|消息|群))
+            |(?:(?:通知|消息).{0,14}?(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周))
+        )
+        """,
+        RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
     internal static bool RequiresFullRead(string question)
     {
         var command = question.Trim().TrimEnd('。', '！', '!', '？', '?').TrimEnd();
-        return command is "总结" or "总结内容" or "概括" or "汇总" or "梳理" or "通读" or "逐条阅读" or "全量阅读" ||
+        if (command is "总结" or "总结内容" or "概括" or "汇总" or "梳理" or "通读" or "逐条阅读" or "全量阅读" ||
             command.Equals("summarize", StringComparison.OrdinalIgnoreCase) ||
-            command.Equals("summarise", StringComparison.OrdinalIgnoreCase) || ExplicitArchiveRead.IsMatch(command);
+            command.Equals("summarise", StringComparison.OrdinalIgnoreCase) || ExplicitArchiveRead.IsMatch(command))
+            return true;
+        if (PreviousAnswerOrPastedText.IsMatch(command)) return false;
+        var firstLineEnd = command.IndexOfAny(['\r', '\n']);
+        var firstLine = firstLineEnd >= 0 ? command[..firstLineEnd].Trim() : command;
+        if (ExplicitCreateOrImport.IsMatch(firstLine) || ArchiveImportCommand.IsMatch(firstLine)) return false;
+        return NaturalGroupSummary.IsMatch(firstLine);
     }
 
     internal static ChatRoutingDecision Parse(AiCompletion response)

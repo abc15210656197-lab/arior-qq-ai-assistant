@@ -1197,4 +1197,67 @@ public sealed class FullReadAiServiceTests
             return completion;
         }
     }
+
+    [Fact]
+    public async Task ConcurrentClientRunsMultiBatchReadsInParallelWhilePreservingOrderAndBudget()
+    {
+        const int budget = 26_000;
+        var messages = Enumerable.Range(0, 18).Select(index => Message(index.ToString("D2"),
+            $"第{index:D2}条：" + new string('a', 1800), index)).ToArray();
+        var fixture = Create(messages, budget);
+        var client = new ConcurrentRecordingClient(maxConcurrency: 3);
+
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结全部通知",
+            budgetSettings: new AiQuestionBudgetSettings(tokenLimit: 1_000_000));
+
+        Assert.True(client.MaxInFlight >= 2, $"Expected parallel batches, saw maxInFlight={client.MaxInFlight}.");
+        Assert.Equal(messages.Length, result.ProcessedMessages);
+        Assert.Equal(messages.Length, result.FindingCount);
+        Assert.Equal(0, result.BudgetStatus!.PendingReservationTokens);
+        Assert.False(result.BudgetStatus.HasUncertainUsage);
+        var answer = result.Completion.Answer;
+        var previous = -1;
+        for (var index = 0; index < messages.Length; index++)
+        {
+            var marker = $"批次发现-{index:D2}";
+            var position = answer.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(position > previous, $"Finding {marker} out of order in concurrent result.");
+            previous = position;
+        }
+    }
+
+    private sealed class ConcurrentRecordingClient(int maxConcurrency) : ILocalAiClient, IConcurrentLocalAiClient
+    {
+        private int _inFlight;
+        private int _maxInFlight;
+        public int MaxConcurrentTurns => maxConcurrency;
+        public int MaxInFlight => Volatile.Read(ref _maxInFlight);
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new AiModel(Model)]);
+
+        public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            var active = Interlocked.Increment(ref _inFlight);
+            while (true)
+            {
+                var seen = Volatile.Read(ref _maxInFlight);
+                if (active <= seen || Interlocked.CompareExchange(ref _maxInFlight, active, seen) == seen) break;
+            }
+            try
+            {
+                await Task.Delay(35, cancellationToken).ConfigureAwait(false);
+                var usage = new AiTokenUsage(120, 30, 150) { CachedInputTokens = 40, CachedInputReportedRequests = 1 };
+                if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Arrangement(request) with { Usage = usage };
+                if (request.IsEvidenceReview) return FullReadReviewTestReply.NoChanges(request, usage);
+                var findings = request.Evidence.Select(item =>
+                {
+                    var label = item.Text[1..3];
+                    return Finding($"批次发现-{label}。", item);
+                }).ToArray();
+                return Findings(findings) with { Usage = usage };
+            }
+            finally { Interlocked.Decrement(ref _inFlight); }
+        }
+    }
 }

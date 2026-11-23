@@ -417,7 +417,8 @@ public partial class App : Application
         ConfigurePrimaryChatOwner(viewModel);
         viewModel.EnableAutomaticChatRouting();
         var directCodex = new CodexCliAiClient();
-        viewModel.ConfigureDirectCodexClient(directCodex, new FullReadAiService(directCodex, _liveSession.FullReadPlanner));
+        viewModel.ConfigureDirectCodexClient(directCodex, new FullReadAiService(directCodex,
+            _liveSession.FullReadPlanner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));
         viewModel.ConfigureQwenProvider(qwenHarness,
             new FullReadAiService(qwenHarness, _liveSession.FullReadPlanner.ForProvider(QwenAiDefaults.InputByteBudget, "阿里云千问", stableMaterialPacking: true)),
             ConfigureQwenKeyAsync);

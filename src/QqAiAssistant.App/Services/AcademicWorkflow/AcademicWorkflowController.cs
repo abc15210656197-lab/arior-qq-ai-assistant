@@ -731,7 +731,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var intervalApplies = quietMinutes == 0 || learningSettings.Advanced.OfficialCadence == AcademicOfficialCadence.Both;
             var maxAgeMinutes = learningSettings.OfficialGroupMaxAgeMinutes;
             bool bypassQuiet;
-            lock (_gate) bypassQuiet = _refreshRequested || _flushQuietRequested || archiveRefreshPending;
+            bool wasRefreshRequested;
+            bool wasFlushQuietRequested;
+            lock (_gate)
+            {
+                wasRefreshRequested = _refreshRequested;
+                wasFlushQuietRequested = _flushQuietRequested;
+                bypassQuiet = wasRefreshRequested || wasFlushQuietRequested || archiveRefreshPending;
+            }
             var jobs = store.GetDueJobsWithQuietWindow(DateTimeOffset.UtcNow, AcademicNoticeExtractor.MaximumBatchSize,
                 allowed.Keys.ToHashSet(StringComparer.Ordinal), TimeSpan.FromMinutes(quietMinutes),
                 TimeSpan.FromMinutes(maxAgeMinutes), bypassQuiet,
@@ -850,6 +857,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var batchStartedUtc = DateTimeOffset.UtcNow;
             var batchGroupId = first.Source.GroupId;
             var batchGroupName = first.Source.GroupName;
+            var triggerReason = first.Attempts > 0 ? "失败重试"
+                : selected.Any(job => job.ReplacesEarlierResults) ? "手动重跑批次"
+                : wasFlushQuietRequested ? "手动立即整理"
+                : wasRefreshRequested ? "全面刷新"
+                : quietMinutes > 0 ? "新消息静默封批"
+                : "新消息到达";
             SetBusy(true, batchGroupName, $"正在整理 {notices.Count} 条通知…", batchStartedUtc);
             try
             {
@@ -878,7 +891,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
             {
                 _modelPrepared = false;
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error);
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
                 // Without a pause the worker would resend the same batch on every wake-up until the sign-in is fixed.
                 lock (_gate) _retryAfterUtc = DateTimeOffset.UtcNow + ModelOutagePause(++_modelOutageStreak);
                 SetNotice($"{model.ProviderLabel} 暂无法使用 {model.ModelId}。待处理通知已保存在本机。", true);
@@ -890,7 +903,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 // at 10/20/40 s would mark every pending notice as failed within a minute of a quota running out.
                 // Keep their attempts and pause the whole worker instead, growing while the outage lasts.
                 _modelPrepared = false;
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error);
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
                 TimeSpan pause;
                 lock (_gate)
                 {
@@ -903,7 +916,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             catch (Exception error)
             {
                 if (error is LocalAiException) _modelPrepared = false;
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error);
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
@@ -934,7 +947,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             Apply(store, selected.Where(job => !failedNotices.ContainsKey(job.Source.MessageId))
                     .Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
                 token, modelItems, notices.Where(notice => !failedNotices.ContainsKey(notice.Source.MessageId)).ToArray(),
-                extracted, batchStartedUtc, model.ModelId, ledgerNotices: notices);
+                extracted, batchStartedUtc, model.ModelId, ledgerNotices: notices, triggerReason: triggerReason, reasoningEffort: model.ReasoningEffort);
             SaveFragments(store, extracted, selected.Where(job => !job.IsPreview).Select(job => job.Source).ToArray(), token);
             return true;
         }
@@ -1126,7 +1139,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         IReadOnlyList<AcademicNotice> learningNotices,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extractionResult,
         DateTimeOffset batchStartedUtc = default, string? modelId = null,
-        IReadOnlyList<AcademicNotice>? ledgerNotices = null)
+        IReadOnlyList<AcademicNotice>? ledgerNotices = null,
+        string? triggerReason = null, string? reasoningEffort = null)
     {
         // The ledger lists every notice of the batch, including those held back for retry.
         ledgerNotices ??= learningNotices;
@@ -1152,7 +1166,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     modelId,
                     ledgerNotices,
                     extractionResult,
-                    ruleTexts);
+                    ruleTexts,
+                    triggerReason,
+                    reasoningEffort);
                 try { store.RecordProcessingRun(run); } catch { /* Ledger must never fail extraction commit. */ }
             }
             SignalLearning();
@@ -1162,6 +1178,27 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             _session.MarkConversationsSummarized(summarizedAccount,
                 results.Select(result => (result.Job.Source.GroupId, result.Job.Source.SentAtUtc)));
         SetNotice(null, true);
+    }
+
+    /// <summary>
+    /// Records an external summary run (such as a chat full-read summary) into the encrypted processing ledger.
+    /// Diagnostic only: any storage error is swallowed so the caller's completed answer is never disrupted.
+    /// </summary>
+    internal void RecordExternalLedgerRun(AcademicProcessingRunRecord run)
+    {
+        if (run is null) return;
+        var recorded = false;
+        try
+        {
+            lock (_gate)
+            {
+                if (_disposed || _store is not { } store) return;
+                store.RecordProcessingRun(run);
+                recorded = true;
+            }
+        }
+        catch { /* Best-effort diagnostic ledger. */ }
+        if (recorded) Changed?.Invoke();
     }
 
     /// <summary>
@@ -1193,13 +1230,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private void RecordBatchFailureSafe(AcademicWorkflowStore store, AcademicProcessingRunMode mode,
         DateTimeOffset startedAtUtc, string groupId, string groupName, string? modelId,
-        IReadOnlyList<AcademicNotice> notices, Exception error)
+        IReadOnlyList<AcademicNotice> notices, Exception error,
+        string? triggerReason = null, string? reasoningEffort = null)
     {
         if (notices.Count == 0) return;
         try
         {
             var run = AcademicProcessingLedgerBuilder.BuildFailed(mode, startedAtUtc, DateTimeOffset.UtcNow,
-                groupId, groupName, modelId, notices, error);
+                groupId, groupName, modelId, notices, error, triggerReason, reasoningEffort);
             lock (_gate)
             {
                 if (ReferenceEquals(store, _store)) store.RecordProcessingRun(run);

@@ -118,6 +118,8 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
 {
     private readonly Lock _sync = new();
     private readonly AiTokenUsageAccumulator _usage = new();
+    private readonly Dictionary<long, long> _activeReservations = [];
+    private long _nextReservationId;
     private long _activeReservation;
     private long _uncertainReservation;
     private long _lastRequestedReservation;
@@ -140,39 +142,78 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
         var reservation = checked(InputReservation(request) + OutputReservation(request));
         lock (_sync)
         {
-            if (_activeReservation != 0) throw new InvalidOperationException("A model reservation is already active.");
-            if (_uncertainReservation != 0) throw UnknownUsage();
-            _lastRequestedReservation = reservation;
-            if (reservation > SnapshotCore().RemainingTokens) throw Exceeded();
-            _activeReservation = reservation;
-            _startedRequests++;
+            if (_activeReservations.Count != 0) throw new InvalidOperationException("A model reservation is already active.");
+            ReserveLocked(reservation);
         }
+    }
+
+    internal long ReserveHandle(AiRequest request)
+    {
+        var reservation = checked(InputReservation(request) + OutputReservation(request));
+        lock (_sync) return ReserveLocked(reservation);
+    }
+
+    private long ReserveLocked(long reservation)
+    {
+        if (_uncertainReservation != 0) throw UnknownUsage();
+        _lastRequestedReservation = reservation;
+        if (reservation > SnapshotCore().RemainingTokens) throw Exceeded();
+        var handle = ++_nextReservationId;
+        _activeReservations.Add(handle, reservation);
+        _activeReservation = checked(_activeReservation + reservation);
+        _startedRequests++;
+        return handle;
     }
 
     internal void Complete(AiTokenUsage? usage)
     {
         lock (_sync)
         {
-            if (_activeReservation == 0) throw new InvalidOperationException("No model reservation is active.");
-            if (usage is null || usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.TotalTokens < 0 ||
-                usage.InputTokens > usage.TotalTokens || usage.OutputTokens != usage.TotalTokens - usage.InputTokens)
-            {
-                MarkInterruptedCore();
-                throw UnknownUsage();
-            }
-            _usage.Add(usage);
-            _activeReservation = 0;
-            if (Settings.TokenLimit != 0 && SnapshotCore().ActualTotalTokens > Settings.TokenLimit) throw Exceeded();
+            if (_activeReservations.Count != 1) throw new InvalidOperationException("No model reservation is active.");
+            var handle = _activeReservations.Keys.First();
+            CompleteLocked(handle, usage);
         }
     }
 
+    internal void Complete(long handle, AiTokenUsage? usage)
+    {
+        lock (_sync) CompleteLocked(handle, usage);
+    }
+
+    private void CompleteLocked(long handle, AiTokenUsage? usage)
+    {
+        if (!_activeReservations.Remove(handle, out var amount))
+            throw new InvalidOperationException("No model reservation is active.");
+        _activeReservation -= amount;
+        if (usage is null || usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.TotalTokens < 0 ||
+            usage.InputTokens > usage.TotalTokens || usage.OutputTokens != usage.TotalTokens - usage.InputTokens)
+        {
+            _uncertainReservation = checked(_uncertainReservation + amount);
+            throw UnknownUsage();
+        }
+        _usage.Add(usage);
+        if (Settings.TokenLimit != 0 && SnapshotCore().ActualTotalTokens > Settings.TokenLimit) throw Exceeded();
+    }
+
     internal void MarkInterrupted() { lock (_sync) MarkInterruptedCore(); }
+
+    internal void MarkInterrupted(long handle)
+    {
+        lock (_sync)
+        {
+            if (!_activeReservations.Remove(handle, out var amount)) return;
+            _activeReservation -= amount;
+            _uncertainReservation = checked(_uncertainReservation + amount);
+        }
+    }
+
     private void MarkInterruptedCore()
     {
         // A possibly transmitted request is never refunded merely because no
         // usable response arrived. Its one-use preparation cannot resume.
         _uncertainReservation = checked(_uncertainReservation + _activeReservation);
         _activeReservation = 0;
+        _activeReservations.Clear();
     }
     private AiQuestionBudgetStatus SnapshotCore() => new(Settings.TokenLimit, _usage.Usage,
         _startedRequests, _usage.ReportedRequests, _uncertainReservation, _activeReservation, _lastRequestedReservation);

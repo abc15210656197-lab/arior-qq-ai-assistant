@@ -1259,6 +1259,8 @@
                         Style="{StaticResource ChecklistAction}" ToolTip="清空已保存的整理流水记录（不影响任何事项和原消息）"/>
                 <WrapPanel VerticalAlignment="Center">
                   <ToggleButton x:Name="LedgerFilterAllButton" Content="全部" Click="LedgerFilterAll_OnClick" Style="{StaticResource AcademicViewToggle}" IsChecked="True"/>
+                  <ToggleButton x:Name="LedgerFilterChatSummaryButton" Content="对话总结" Click="LedgerFilterChatSummary_OnClick" Style="{StaticResource AcademicViewToggle}" Margin="4,0,0,0"/>
+                  <ToggleButton x:Name="LedgerFilterGroupMemoryButton" Content="群聊记忆" Click="LedgerFilterGroupMemory_OnClick" Style="{StaticResource AcademicViewToggle}" Margin="4,0,0,0"/>
                   <ToggleButton x:Name="LedgerFilterFailedButton" Content="仅失败" Click="LedgerFilterFailed_OnClick" Style="{StaticResource AcademicViewToggle}" Margin="4,0,0,0"/>
                   <ToggleButton x:Name="LedgerFilterExtractedButton" Content="有建项" Click="LedgerFilterExtracted_OnClick" Style="{StaticResource AcademicViewToggle}" Margin="4,0,0,0"/>
                   <ToggleButton x:Name="LedgerFilterSkippedButton" Content="已跳过" Click="LedgerFilterSkipped_OnClick" Style="{StaticResource AcademicViewToggle}" Margin="4,0,0,0"/>
@@ -1340,6 +1342,8 @@
                                 <WrapPanel>
                                   <TextBlock Text="{Binding GroupName}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource InkBrush}"/>
                                   <TextBlock Text="{Binding ModeLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Margin="8,1,0,0"/>
+                                  <TextBlock Text="{Binding TriggerLabel, StringFormat=· {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="5,1,0,0"
+                                             Visibility="{Binding HasTrigger, Converter={StaticResource BooleanVisibility}}"/>
                                   <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold" Margin="8,1,0,0">
                                     <TextBlock.Style>
                                       <Style TargetType="TextBlock">
@@ -1352,8 +1356,9 @@
                                       </Style>
                                     </TextBlock.Style>
                                   </TextBlock>
-                                  <TextBlock Text="{Binding TimeLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="8,1,0,0"/>
                                 </WrapPanel>
+                                <TextBlock Text="{Binding TimeLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                           TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 <WrapPanel Margin="0,2,0,0">
                                   <TextBlock Text="{Binding SummaryLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
                                   <TextBlock Text="{Binding ModelLabel, StringFormat= · {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"

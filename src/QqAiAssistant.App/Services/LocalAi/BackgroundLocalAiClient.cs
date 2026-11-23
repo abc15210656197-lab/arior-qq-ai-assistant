@@ -2,8 +2,10 @@ namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Let an accepted chat turn finish before starting another background model request.</summary>
 internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<CancellationToken, Task> waitForChat)
-    : ILocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit
+    : ILocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient
 {
+    public int MaxConcurrentTurns => client is IConcurrentLocalAiClient concurrent ? concurrent.MaxConcurrentTurns : 1;
+
     public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
         client.GetModelsAsync(cancellationToken);
 

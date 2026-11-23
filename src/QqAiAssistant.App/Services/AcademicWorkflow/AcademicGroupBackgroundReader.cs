@@ -84,8 +84,8 @@ public sealed partial class AcademicGroupBackgroundReader
         // Material is split without losing characters. A long message may appear in multiple
         // requests but retains its original source ID and counts as one archived message.
         const int budget = BatchMaterialCharacters;
+        var segments = new List<IReadOnlyList<AcademicNotice>>();
         var pending = new List<AcademicNotice>();
-        var results = new List<AcademicGroupBackgroundBatch>();
         var size = 0;
         foreach (var message in messages)
         {
@@ -93,16 +93,32 @@ public sealed partial class AcademicGroupBackgroundReader
             {
                 if (pending.Count > 0 && (pending.Count >= 512 || size + text.Length > budget || pending.Any(x => x.Source.MessageId == message.Source.MessageId)))
                 {
-                    results.Add(await ReadCoreAsync(pending, confirmedProfile, token, checkpoint,
-                        results.Count == 0 ? preceding : []).ConfigureAwait(false));
+                    segments.Add(pending.ToArray());
                     pending.Clear(); size = 0;
                 }
                 pending.Add(message with { Text = text });
                 size += text.Length;
             }
         }
-        if (pending.Count > 0) results.Add(await ReadCoreAsync(pending, confirmedProfile, token, checkpoint,
-            results.Count == 0 ? preceding : []).ConfigureAwait(false));
+        if (pending.Count > 0) segments.Add(pending.ToArray());
+        var results = new AcademicGroupBackgroundBatch[segments.Count];
+        var concurrency = client is IConcurrentLocalAiClient concurrent ? Math.Min(2, concurrent.MaxConcurrentTurns) : 1;
+        if (concurrency > 1 && segments.Count > 1)
+        {
+            await Parallel.ForEachAsync(Enumerable.Range(0, segments.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Min(segments.Count, concurrency), CancellationToken = token },
+                async (index, itemToken) =>
+                {
+                    results[index] = await ReadCoreAsync(segments[index], confirmedProfile, itemToken, checkpoint,
+                        index == 0 ? preceding : []).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+        }
+        else
+        {
+            for (var index = 0; index < segments.Count; index++)
+                results[index] = await ReadCoreAsync(segments[index], confirmedProfile, token, checkpoint,
+                    index == 0 ? preceding : []).ConfigureAwait(false);
+        }
         return new(string.Join("\n\n", results.Select(x => x.Summary)),
             results.SelectMany(x => x.Questions).Distinct().ToArray(),
             results.SelectMany(x => x.Citations).Distinct().ToArray(), messages.Count)
@@ -135,23 +151,38 @@ public sealed partial class AcademicGroupBackgroundReader
         if (batches.Count == 0) return new("该群没有已归档消息。", [], [], 0);
         var referenceTime = batches.SelectMany(batch => batch.Citations).Select(citation => (DateTimeOffset?)citation.SentAtUtc).Max();
         var current = batches.ToList();
+        var concurrency = client is IConcurrentLocalAiClient concurrent ? Math.Min(2, concurrent.MaxConcurrentTurns) : 1;
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var next = new List<AcademicGroupBackgroundBatch>();
             // Every node enters the next level once. Requests are split by their real byte
             // budget below instead of multiplying all note fragments by all citation shards.
             // The node count therefore falls by a factor of eight at every complete level,
             // regardless of archive size; there is no maximum-message or maximum-shard cap.
-            foreach (var chunk in current.Chunk(8))
-                next.Add(await SynthesizeChunkAsync(groupId, groupName, chunk, confirmedProfile, referenceTime,
-                    token, checkpoint).ConfigureAwait(false));
-            if (next.Count == 1)
+            var chunks = current.Chunk(8).ToArray();
+            var next = new AcademicGroupBackgroundBatch[chunks.Length];
+            if (concurrency > 1 && chunks.Length > 1)
+            {
+                await Parallel.ForEachAsync(Enumerable.Range(0, chunks.Length),
+                    new ParallelOptions { MaxDegreeOfParallelism = Math.Min(chunks.Length, concurrency), CancellationToken = token },
+                    async (index, itemToken) =>
+                    {
+                        next[index] = await SynthesizeChunkAsync(groupId, groupName, chunks[index], confirmedProfile, referenceTime,
+                            itemToken, checkpoint).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+            }
+            else
+            {
+                for (var index = 0; index < chunks.Length; index++)
+                    next[index] = await SynthesizeChunkAsync(groupId, groupName, chunks[index], confirmedProfile, referenceTime,
+                        token, checkpoint).ConfigureAwait(false);
+            }
+            if (next.Length == 1)
             {
                 var result = next[0];
                 return result;
             }
-            current = next;
+            current = [.. next];
         }
     }
 

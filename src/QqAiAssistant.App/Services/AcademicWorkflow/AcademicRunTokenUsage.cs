@@ -20,6 +20,19 @@ public sealed record AcademicRunTokenUsage(
     internal static AcademicRunTokenUsage? From(AiTokenUsage? usage) => usage is null ? null :
         new(1, usage.InputTokens, usage.OutputTokens, usage.CachedInputTokens.HasValue ? 1 : 0, usage.CachedInputTokens ?? 0);
 
+    /// <summary>Converts an aggregated multi-turn <see cref="AiTokenUsage"/> into a validated ledger usage snapshot.</summary>
+    internal static AcademicRunTokenUsage? FromAggregate(AiTokenUsage? usage, int reportedRequests)
+    {
+        if (usage is null || usage.InputTokens < 0 || usage.OutputTokens < 0) return null;
+        var requests = Math.Clamp(reportedRequests > 0 ? reportedRequests : Math.Max(1, usage.CachedInputReportedRequests),
+            1, MaximumRequests);
+        var cachedReported = Math.Clamp(usage.CachedInputReportedRequests, 0, requests);
+        var cachedInput = cachedReported > 0 && usage.CachedInputTokens is { } cached && cached >= 0
+            ? Math.Min(cached, usage.InputTokens) : 0;
+        var result = new AcademicRunTokenUsage(requests, usage.InputTokens, usage.OutputTokens, cachedReported, cachedInput);
+        return result.IsValid ? result : null;
+    }
+
     internal static AcademicRunTokenUsage? Sum(AcademicRunTokenUsage? first, AcademicRunTokenUsage? second)
     {
         if (first is null) return second;

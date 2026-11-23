@@ -293,6 +293,7 @@ public sealed partial class MainWindowViewModel
             capturedAttachments.Length == 0 && fullReadService is not null && !ChatQuestionRouting.RequiresFullRead(question);
         var capturedAttachmentWorkspace = _attachmentWorkspace;
         var token = StartAiOperation(question: true);
+        var questionStartedUtc = DateTimeOffset.UtcNow;
         AiPendingQuestion = question;
         var operationVersion = _aiOperationVersion;
         AiAnswer = string.Empty;
@@ -306,6 +307,13 @@ public sealed partial class MainWindowViewModel
         AiQuestionBudgetLedger? routingBudget = null;
         var route = ChatQuestionRoute.Full;
         IReadOnlyList<string>? searchTerms = null;
+        DateTimeOffset? fullReadStartedUtc = null;
+        string? fullReadScopeTitle = null;
+        string? fullReadScopeSummary = null;
+        var fullReadMessageCount = 0;
+        var fullReadBatchCount = 0;
+        var fullReadTriggerReason = "对话全量总结";
+        var fullReadRecorded = false;
         try
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
@@ -483,6 +491,20 @@ public sealed partial class MainWindowViewModel
             }
             if (fullReadService is not null && route != ChatQuestionRoute.Search)
             {
+                fullReadStartedUtc = questionStartedUtc;
+                fullReadTriggerReason = autoRoute ? "对话自动转全量总结" : "对话全量总结";
+                var activeScope = _chatScopeManager!.GetActive(generation).Scope;
+                var scopeGroupNames = Groups.Where(group => activeScope.GroupIds.Contains(group.GroupId))
+                    .Select(group => group.DisplayName).Distinct(StringComparer.Ordinal).ToArray();
+                fullReadScopeTitle = scopeGroupNames.Length switch
+                {
+                    0 => "对话全量总结",
+                    1 => scopeGroupNames[0],
+                    _ => $"{scopeGroupNames[0]} 等 {scopeGroupNames.Length} 个群"
+                };
+                var beijing = TimeSpan.FromHours(8);
+                fullReadScopeSummary = $"范围：{string.Join("、", scopeGroupNames.DefaultIfEmpty("当前所选会话"))}\n" +
+                    $"时间：{activeScope.StartUtcInclusive.ToOffset(beijing):yyyy-MM-dd HH:mm} 至 {activeScope.EndUtcExclusive.ToOffset(beijing):yyyy-MM-dd HH:mm}";
                 var attachedEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedAttachmentWorkspace, token);
                 var attachmentEvidence = attachedEvidence;
                 if (client is CodexCliAiClient direct)
@@ -592,6 +614,8 @@ public sealed partial class MainWindowViewModel
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
                     questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget);
                 prepared.EvidenceReview = evidenceReview;
+                fullReadMessageCount = prepared.Plan.EvidenceUnitCount;
+                fullReadBatchCount = prepared.Plan.Batches.Count;
                 token.ThrowIfCancellationRequested();
                 _chatScopeManager!.GetActive(generation);
                 if (IsAiBudgetConfigured) ReportAiBudgetPreview(prepared.Preview);
@@ -611,6 +635,28 @@ public sealed partial class MainWindowViewModel
                 var (answer, sourceEvidence) = scopedMedia is null
                     ? (full.Completion.Answer, full.SourceEvidence)
                     : scopedMedia.RestoreSourceIds(full.Completion.Answer, full.SourceEvidence);
+                if (full.RequestCount > 0 && fullReadStartedUtc is { } startedUtc)
+                {
+                    fullReadRecorded = true;
+                    _academicFeedback?.RecordExternalLedgerRun(Services.AcademicWorkflow.AcademicProcessingLedgerBuilder.BuildChatSummary(
+                        startedUtc,
+                        DateTimeOffset.UtcNow,
+                        fullReadScopeTitle ?? "对话全量总结",
+                        model,
+                        reasoningEffort ?? ReasoningEffortPolicy.DefaultEffort(IsQwenProvider, model),
+                        fullReadTriggerReason,
+                        question,
+                        full.TotalMessages,
+                        fullReadBatchCount,
+                        full.FindingCount ?? 0,
+                        _answerModelRequests,
+                        full.ReviewRequestCount,
+                        _answerTokenUsage,
+                        _answerUsageRequests,
+                        Services.AcademicWorkflow.AcademicProcessingRunStatus.Succeeded,
+                        answerPreview: answer,
+                        scopeSummary: fullReadScopeSummary));
+                }
                 if (useDirectCodex && full.RequestCount > 0)
                 {
                     await RevealBufferedCodexAnswerAsync(answer, generation, token);
@@ -725,6 +771,19 @@ public sealed partial class MainWindowViewModel
         }
         catch (OperationCanceledException exception) { var budgetFailure = (IAiQuestionBudgetFailure?)CaptureHarnessBudgetFailure(harnessQuestion) ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);
+            if (!fullReadRecorded && fullReadStartedUtc is { } canceledStart &&
+                (budgetFailure?.BudgetStatus.StartedRequests > 0 || routingBudget?.Snapshot.StartedRequests > 0 || fullReadBatchCount > 0))
+            {
+                fullReadRecorded = true;
+                var status = budgetFailure?.BudgetStatus ?? routingBudget?.Snapshot;
+                _academicFeedback?.RecordExternalLedgerRun(Services.AcademicWorkflow.AcademicProcessingLedgerBuilder.BuildChatSummary(
+                    canceledStart, DateTimeOffset.UtcNow, fullReadScopeTitle ?? "对话全量总结", model,
+                    reasoningEffort ?? ReasoningEffortPolicy.DefaultEffort(IsQwenProvider, model),
+                    fullReadTriggerReason, question, fullReadMessageCount, fullReadBatchCount, 0,
+                    status?.StartedRequests ?? 0, 0, status?.ActualUsage, status?.UsageReportedRequests ?? 0,
+                    Services.AcademicWorkflow.AcademicProcessingRunStatus.Failed,
+                    errorSummary: "已取消或范围变更，本次全量总结未完成。", scopeSummary: fullReadScopeSummary));
+            }
             PreserveAiDraft(question); RestoreMentionedAcademicChips(capturedMentionChips); AiRuntimeStatus = "问题已取消或范围已改变；未展示旧范围回答，可恢复草稿。";
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled); }
         catch (Exception exception) when (exception is NoActiveScopeException or StaleScopeException)
@@ -745,6 +804,19 @@ public sealed partial class MainWindowViewModel
             // Persist the same error shown in the popup, with usage reported only once.
             if (budgetFailure is not null && !AiRuntimeStatus.Contains(budgetFailure.BudgetStatus.Summary, StringComparison.Ordinal))
                 AiRuntimeStatus += "\n" + budgetFailure.BudgetStatus.Summary;
+            if (!fullReadRecorded && fullReadStartedUtc is { } failedStart &&
+                (budgetFailure?.BudgetStatus.StartedRequests > 0 || routingBudget?.Snapshot.StartedRequests > 0 || fullReadBatchCount > 0))
+            {
+                fullReadRecorded = true;
+                var status = budgetFailure?.BudgetStatus ?? routingBudget?.Snapshot;
+                _academicFeedback?.RecordExternalLedgerRun(Services.AcademicWorkflow.AcademicProcessingLedgerBuilder.BuildChatSummary(
+                    failedStart, DateTimeOffset.UtcNow, fullReadScopeTitle ?? "对话全量总结", model,
+                    reasoningEffort ?? ReasoningEffortPolicy.DefaultEffort(IsQwenProvider, model),
+                    fullReadTriggerReason, question, fullReadMessageCount, fullReadBatchCount, 0,
+                    status?.StartedRequests ?? 0, 0, status?.ActualUsage, status?.UsageReportedRequests ?? 0,
+                    Services.AcademicWorkflow.AcademicProcessingRunStatus.Failed,
+                    errorSummary: AiRuntimeStatus, scopeSummary: fullReadScopeSummary));
+            }
             AiEvidenceNotice = AiRuntimeStatus;
             SetWorkspaceNotice(AiRuntimeStatus);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(exception));

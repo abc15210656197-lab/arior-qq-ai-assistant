@@ -157,8 +157,13 @@ public sealed partial class FullReadMainWindowViewModelTests
     [InlineData("总结内容", false)]
     [InlineData("总结所选时间内的通知，并附原文出处。", false)]
     [InlineData("请通读全部群消息。", false)]
+    [InlineData("帮我总结一下今天群里发了什么", false)]
+    [InlineData("汇总一下这几天的通知", false)]
+    [InlineData("梳理一下最近的群消息", false)]
     [InlineData("帮我总结一下你刚才的回答", true)]
     [InlineData("总结一下你刚才的建议，列两条。", true)]
+    [InlineData("帮我总结一下下面这段话：群里通知周五交作业", true)]
+    [InlineData("总结一下我今天的课表", true)]
     [InlineData("概括《论语》主要讲了什么。", true)]
     [InlineData("押金是什么时候退的？", true)]
     public void ExplicitArchiveSummaryAndPreviousAnswerRewritesAreDistinguished(string question, bool classify) =>

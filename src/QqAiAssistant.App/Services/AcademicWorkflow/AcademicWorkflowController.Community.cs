@@ -181,7 +181,9 @@ internal sealed partial class AcademicWorkflowController
                     model.ModelId,
                     preparedBatch,
                     candidates,
-                    ruleTexts);
+                    ruleTexts,
+                    triggerReason: "手动重跑批次",
+                    reasoningEffort: model.ReasoningEffort);
                 try { store.RecordProcessingRun(ledgerRun); } catch { }
                 SignalLearning();
                 _communityStatus = $"已重新整理 {group.Name} 的 {preparedBatch.Count:N0} 条原消息。";
@@ -191,7 +193,8 @@ internal sealed partial class AcademicWorkflowController
         {
             if (preparedBatch.Count > 0)
                 RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc,
-                    group.Id, group.Name, model?.ModelId, preparedBatch, error);
+                    group.Id, group.Name, model?.ModelId, preparedBatch, error,
+                    triggerReason: "手动重跑批次", reasoningEffort: model?.ReasoningEffort);
             var reason = CommunityFailureReason(error);
             lock (_gate) _communityStatus = $"重新整理 {group.Name} 暂未完成：{CommunityFailureLabel(reason)}";
         }
@@ -226,6 +229,7 @@ internal sealed partial class AcademicWorkflowController
             DateTimeOffset contextStart;
             DateTimeOffset authorizedFrom;
             AcademicGroupBackgroundModelSelection? selectedProvider;
+            bool wasManualCommunityRefresh;
             lock (_gate)
             {
                 if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
@@ -257,10 +261,12 @@ internal sealed partial class AcademicWorkflowController
                     _communitySucceededStart = start;
                     _communitySucceededAuthorization = authorizationVersion;
                 }
+                wasManualCommunityRefresh = _communityRefreshRequested;
                 _communityRefreshRequested = false;
                 operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 _communityStatus = "正在读取定时整理范围内的本机归档。";
             }
+            var communityTriggerReason = wasManualCommunityRefresh ? "手动触发定时整理" : "定时周期触发";
 
             var token = operation.Token;
             Changed?.Invoke();
@@ -340,7 +346,9 @@ internal sealed partial class AcademicWorkflowController
                                 model.ModelId,
                                 preparedBatch,
                                 candidates,
-                                ruleTexts);
+                                ruleTexts,
+                                triggerReason: communityTriggerReason,
+                                reasoningEffort: model.ReasoningEffort);
                             try { store.RecordProcessingRun(ledgerRun); } catch { }
                         }
                         SignalLearning();
@@ -353,7 +361,8 @@ internal sealed partial class AcademicWorkflowController
                     {
                         var firstSource = preparedBatch[0].Source;
                         RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc,
-                            firstSource.GroupId, firstSource.GroupName, model.ModelId, preparedBatch, error);
+                            firstSource.GroupId, firstSource.GroupName, model.ModelId, preparedBatch, error,
+                            triggerReason: communityTriggerReason, reasoningEffort: model.ReasoningEffort);
                     }
                     var rejected = AcademicNoticeExtractor.RejectionReason(error);
                     var reason = CommunityFailureReason(error);

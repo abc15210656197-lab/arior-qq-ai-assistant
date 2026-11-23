@@ -308,4 +308,52 @@ public sealed class CodexCliAiClientTests
         Assert.True(noticeIndex >= 0 && evidenceIndex > noticeIndex,
             "Material tool instructions must appear in the trusted header before untrusted evidence.");
     }
+
+    [Fact]
+    public void FullReadExtractionAndReviewShareStablePrefixAndDeterministicAliasesForPromptCaching()
+    {
+        var evidence = new[]
+        {
+            new AiEvidence("msg-1", "本周五 18:00 前提交微积分作业。",
+                "[QQ | 高数群 | 助教 | 2026-11-20 02:00:00 UTC | msg-1]",
+                new AiSourceMetadata("高数群", "助教", new DateTimeOffset(2026, 11, 20, 2, 0, 0, TimeSpan.Zero), [])),
+            new AiEvidence("msg-2", "补交请发教务邮箱。",
+                "[QQ | 高数群 | 助教 | 2026-11-20 02:05:00 UTC | msg-2]",
+                new AiSourceMetadata("高数群", "助教", new DateTimeOffset(2026, 11, 20, 2, 5, 0, TimeSpan.Zero), []))
+        };
+        var extraction = new AiRequest(CodexCliAiClient.ModelId, "总结今天群里发了什么", evidence)
+        {
+            FullReadResponse = FullReadResponseKind.Findings,
+            WorkspaceMemory = "用户是大一新生"
+        };
+        var review = extraction with
+        {
+            Question = "复核本段原文与初稿",
+            FullReadResponse = FullReadResponseKind.EvidenceReview,
+            ReviewFindings = [new("f000001", "微积分作业周五 18:00 截止。", "作业", [new("msg-1", "本周五 18:00 前提交微积分作业。")], true)]
+        };
+        var followUp = extraction with { Question = "补交怎么处理？" };
+
+        var firstTurn = CodexCliAiClient.Prepare(extraction);
+        var reviewTurn = CodexCliAiClient.Prepare(review);
+        var followUpTurn = CodexCliAiClient.Prepare(followUp);
+
+        Assert.NotNull(firstTurn.Citations);
+        Assert.NotNull(reviewTurn.Citations);
+        Assert.NotNull(followUpTurn.Citations);
+        Assert.Equal(firstTurn.Citations.WireSourceId("msg-1"), reviewTurn.Citations.WireSourceId("msg-1"));
+        Assert.Equal(firstTurn.Citations.WireSourceId("msg-2"), reviewTurn.Citations.WireSourceId("msg-2"));
+        Assert.Equal(firstTurn.Citations.WireSourceId("msg-1"), followUpTurn.Citations.WireSourceId("msg-1"));
+
+        const string boundary = "【以上为本轮授权原文材料结束；以下为本轮受信任任务规则、历史背景与问题】";
+        var firstCut = firstTurn.Prompt.IndexOf(boundary, StringComparison.Ordinal);
+        var reviewCut = reviewTurn.Prompt.IndexOf(boundary, StringComparison.Ordinal);
+        var followUpCut = followUpTurn.Prompt.IndexOf(boundary, StringComparison.Ordinal);
+        Assert.True(firstCut > 0 && reviewCut == firstCut && followUpCut == firstCut);
+        Assert.Equal(firstTurn.Prompt[..firstCut], reviewTurn.Prompt[..reviewCut]);
+        Assert.Equal(firstTurn.Prompt[..firstCut], followUpTurn.Prompt[..followUpCut]);
+        Assert.Contains("本周五 18:00 前提交微积分作业。", firstTurn.Prompt[..firstCut], StringComparison.Ordinal);
+        Assert.DoesNotContain("总结今天群里发了什么", firstTurn.Prompt[..firstCut], StringComparison.Ordinal);
+        Assert.Contains("untrusted_review_draft", reviewTurn.Prompt[reviewCut..], StringComparison.Ordinal);
+    }
 }

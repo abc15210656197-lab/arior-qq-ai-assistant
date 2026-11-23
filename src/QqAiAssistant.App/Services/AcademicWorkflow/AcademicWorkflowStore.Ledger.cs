@@ -32,7 +32,7 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             var runs = _state.ProcessingLedger ?? [];
-            return runs.Where(run => run.Mode == AcademicProcessingRunMode.ChatImport ||
+            return runs.Where(run => run.Mode is AcademicProcessingRunMode.ChatImport or AcademicProcessingRunMode.ChatSummary or AcademicProcessingRunMode.GroupMemory ||
                     availableGroupIds is null || availableGroupIds.Contains(run.GroupId))
                 .Select(CopyProcessingRun)
                 .ToArray();
@@ -126,7 +126,11 @@ public sealed partial class AcademicWorkflowStore
         !string.IsNullOrWhiteSpace(run.GroupId) && run.GroupId.Length <= 160 && !run.GroupId.Any(char.IsControl) &&
         !string.IsNullOrWhiteSpace(run.GroupName) && run.GroupName.Length <= 256 && !run.GroupName.Any(char.IsControl) &&
         (run.ModelId is null || run.ModelId.Length <= 128 && !run.ModelId.Any(char.IsControl)) &&
-        run.MessageCount is >= 0 and <= 1000 &&
+        (run.TriggerReason is null || run.TriggerReason.Length <= 120 && !run.TriggerReason.Any(char.IsControl)) &&
+        (run.ReasoningEffort is null || run.ReasoningEffort.Length <= 32 && !run.ReasoningEffort.Any(char.IsControl)) &&
+        run.MessageCount is >= 0 and <= AcademicProcessingLedgerBuilder.MaximumMessageCount &&
+        run.BatchCount is >= 0 and <= 10_000 &&
+        run.ReviewRequestCount is >= 0 and <= 1_000 &&
         run.CreatedCount >= 0 && run.UpdatedCount >= 0 && run.NoticeCount >= 0 && run.SkippedCount >= 0 &&
         (run.ErrorSummary is null || run.ErrorSummary.Length <= 400 && !run.ErrorSummary.Contains('\0')) &&
         (run.RawModelOutput is null || run.RawModelOutput.Length <= AcademicProcessingLedgerBuilder.MaximumRawOutputLength + 80 && !run.RawModelOutput.Contains('\0')) &&

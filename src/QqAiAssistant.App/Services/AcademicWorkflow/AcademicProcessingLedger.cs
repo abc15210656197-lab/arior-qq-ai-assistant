@@ -3,7 +3,7 @@ using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
-public enum AcademicProcessingRunMode { Official, Community, Recheck, ChatImport }
+public enum AcademicProcessingRunMode { Official, Community, Recheck, ChatImport, ChatSummary, GroupMemory }
 
 public enum AcademicProcessingRunStatus { Succeeded, Failed, Rejected }
 
@@ -76,12 +76,22 @@ public sealed record AcademicProcessingRunRecord(
     public int RepairRequested { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int RepairFixed { get; init; }
+    /// <summary>Human-readable cause or entry point that triggered this summary run.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TriggerReason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningEffort { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int BatchCount { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ReviewRequestCount { get; init; }
 }
 
 internal static class AcademicProcessingLedgerBuilder
 {
     internal const int MaximumRuns = 120;
     internal const int MaximumEntriesPerRun = 60;
+    internal const int MaximumMessageCount = 1_000_000;
     internal const int MaximumPreviewLength = 500;
     internal const int MaximumErrorLength = 240;
     internal const int MaximumRawOutputLength = 4_000;
@@ -96,7 +106,9 @@ internal static class AcademicProcessingLedgerBuilder
         string? modelId,
         IReadOnlyList<AcademicNotice> notices,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted,
-        IReadOnlyDictionary<string, string>? manualRejectRuleTexts = null)
+        IReadOnlyDictionary<string, string>? manualRejectRuleTexts = null,
+        string? triggerReason = null,
+        string? reasoningEffort = null)
     {
         var entries = new List<AcademicProcessingRunEntry>(Math.Min(notices.Count, MaximumEntriesPerRun));
         int created = 0, updated = 0, noticeCount = 0, skipped = 0;
@@ -200,7 +212,9 @@ internal static class AcademicProcessingLedgerBuilder
             LookupRounds = AcademicExtractionResult.TotalLookupRounds(extracted),
             TokenUsage = AcademicExtractionResult.Usage(extracted),
             RepairRequested = Math.Min(AcademicExtractionResult.Repairs(extracted).Requested, MaximumEntriesPerRun * 4),
-            RepairFixed = Math.Min(AcademicExtractionResult.Repairs(extracted).Fixed, MaximumEntriesPerRun * 4)
+            RepairFixed = Math.Min(AcademicExtractionResult.Repairs(extracted).Fixed, MaximumEntriesPerRun * 4),
+            TriggerReason = CleanSingleLine(triggerReason, 120),
+            ReasoningEffort = CleanSingleLine(reasoningEffort, 32)
         };
     }
 
@@ -226,7 +240,9 @@ internal static class AcademicProcessingLedgerBuilder
         string groupName,
         string? modelId,
         IReadOnlyList<AcademicNotice> notices,
-        Exception error)
+        Exception error,
+        string? triggerReason = null,
+        string? reasoningEffort = null)
     {
         var rejected = AcademicNoticeExtractor.RejectionReason(error);
         var rawOutput = AcademicNoticeExtractor.RawRejectedOutput(error);
@@ -261,7 +277,126 @@ internal static class AcademicProcessingLedgerBuilder
             entries)
         {
             RawModelOutput = TruncateRawOutput(rawOutput),
-            TokenUsage = AcademicNoticeExtractor.ReplyUsage(error)
+            TokenUsage = AcademicNoticeExtractor.ReplyUsage(error),
+            TriggerReason = CleanSingleLine(triggerReason, 120),
+            ReasoningEffort = CleanSingleLine(reasoningEffort, 32)
+        };
+    }
+
+    internal static AcademicProcessingRunRecord BuildChatSummary(
+        DateTimeOffset startedAtUtc,
+        DateTimeOffset finishedAtUtc,
+        string scopeTitle,
+        string? modelId,
+        string? reasoningEffort,
+        string triggerReason,
+        string question,
+        int messageCount,
+        int batchCount,
+        int findingCount,
+        int requestCount,
+        int reviewRequestCount,
+        Services.LocalAi.AiTokenUsage? tokenUsage,
+        int usageReportedRequests,
+        AcademicProcessingRunStatus status,
+        string? errorSummary = null,
+        string? answerPreview = null,
+        string? scopeSummary = null)
+    {
+        var start = startedAtUtc.ToUniversalTime();
+        var end = finishedAtUtc >= startedAtUtc ? finishedAtUtc.ToUniversalTime() : start;
+        var cleanError = CleanSingleLine(errorSummary, MaximumErrorLength);
+        var entry = new AcademicProcessingRunEntry(
+            "chat-summary-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..10],
+            start,
+            "对话提问",
+            TruncatePreserveLines(question, MaximumPreviewLength),
+            status == AcademicProcessingRunStatus.Succeeded
+                ? AcademicProcessingEntryOutcome.Created : AcademicProcessingEntryOutcome.Failed,
+            status == AcademicProcessingRunStatus.Succeeded
+                ? CleanSingleLine(answerPreview, 220) ?? $"已完成全量总结，提取 {Math.Max(0, findingCount)} 项发现。"
+                : cleanError ?? "本次全量总结未完成。",
+            []);
+        return new AcademicProcessingRunRecord(
+            "run-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..12],
+            start,
+            end,
+            AcademicProcessingRunMode.ChatSummary,
+            "chat-summary",
+            CleanSingleLine(scopeTitle, 128) ?? "对话全量总结",
+            CleanSingleLine(modelId, 80),
+            status,
+            Math.Clamp(messageCount, 0, MaximumMessageCount),
+            Math.Max(0, findingCount),
+            0,
+            0,
+            0,
+            cleanError,
+            [entry])
+        {
+            ContextSummary = TruncateRawOutput(scopeSummary, MaximumContextSummaryLength),
+            TokenUsage = AcademicRunTokenUsage.FromAggregate(tokenUsage,
+                usageReportedRequests > 0 ? usageReportedRequests : requestCount),
+            TriggerReason = CleanSingleLine(triggerReason, 120) ?? "对话全量总结",
+            ReasoningEffort = CleanSingleLine(reasoningEffort, 32),
+            BatchCount = Math.Clamp(batchCount, 0, 10_000),
+            ReviewRequestCount = Math.Clamp(reviewRequestCount, 0, 1_000)
+        };
+    }
+
+    internal static AcademicProcessingRunRecord BuildGroupMemory(
+        DateTimeOffset startedAtUtc,
+        DateTimeOffset finishedAtUtc,
+        string? singleGroupId,
+        string scopeTitle,
+        string? modelId,
+        string? reasoningEffort,
+        string triggerReason,
+        int totalGroups,
+        int updatedGroups,
+        int unchangedGroups,
+        long totalReadMessages,
+        int usageReportedRequests,
+        Services.LocalAi.AiTokenUsage? tokenUsage,
+        AcademicProcessingRunStatus status,
+        string? errorSummary = null,
+        IReadOnlyList<(string GroupId, string GroupName, string Detail, bool Failed, bool Unchanged)>? groupDetails = null)
+    {
+        var start = startedAtUtc.ToUniversalTime();
+        var end = finishedAtUtc >= startedAtUtc ? finishedAtUtc.ToUniversalTime() : start;
+        var cleanError = CleanSingleLine(errorSummary, MaximumErrorLength);
+        var entries = (groupDetails ?? []).Take(MaximumEntriesPerRun).Select((item, idx) =>
+            new AcademicProcessingRunEntry(
+                $"group-memory-{idx + 1}-{Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..8]}",
+                start,
+                CleanSingleLine(item.GroupName, 64),
+                TruncatePreserveLines(item.Detail, MaximumPreviewLength),
+                item.Failed ? AcademicProcessingEntryOutcome.Failed
+                    : item.Unchanged ? AcademicProcessingEntryOutcome.Background
+                    : AcademicProcessingEntryOutcome.Updated,
+                item.Failed ? CleanSingleLine(item.Detail, 220) : null,
+                [])).ToArray();
+        return new AcademicProcessingRunRecord(
+            "run-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..12],
+            start,
+            end,
+            AcademicProcessingRunMode.GroupMemory,
+            CleanSingleLine(singleGroupId, 120) ?? "group-memory",
+            CleanSingleLine(scopeTitle, 128) ?? "群聊记忆",
+            CleanSingleLine(modelId, 80),
+            status,
+            (int)Math.Clamp(totalReadMessages, 0, MaximumMessageCount),
+            Math.Max(0, updatedGroups),
+            0,
+            0,
+            Math.Max(0, unchangedGroups),
+            cleanError,
+            entries)
+        {
+            TokenUsage = AcademicRunTokenUsage.FromAggregate(tokenUsage, usageReportedRequests),
+            TriggerReason = CleanSingleLine(triggerReason, 120) ?? "群聊记忆更新",
+            ReasoningEffort = CleanSingleLine(reasoningEffort, 32),
+            BatchCount = Math.Clamp(totalGroups, 0, 10_000)
         };
     }
 

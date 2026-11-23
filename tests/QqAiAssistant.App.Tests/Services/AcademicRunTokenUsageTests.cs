@@ -116,6 +116,44 @@ public sealed class AcademicRunTokenUsageTests
         Assert.DoesNotContain("TokenUsage", JsonSerializer.Serialize(run with { TokenUsage = null }), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Chat_summary_and_group_memory_ledger_runs_preserve_trigger_times_and_usage()
+    {
+        var start = new DateTimeOffset(2026, 11, 22, 15, 56, 29, TimeSpan.Zero);
+        var end = new DateTimeOffset(2026, 11, 22, 15, 59, 21, TimeSpan.Zero);
+        var usage = new AiTokenUsage(95_000, 9_954, 104_954) { CachedInputTokens = 60_000, CachedInputReportedRequests = 2 };
+
+        var chatRun = AcademicProcessingLedgerBuilder.BuildChatSummary(
+            start, end, "高数群 等 3 个群", "gpt-6.1-terra", "medium", "对话全量总结",
+            "帮我总结今天群里发了什么", 1_500, 2, 14, 4, 2, usage, 4,
+            AcademicProcessingRunStatus.Succeeded, answerPreview: "整理了 14 项通知。");
+        var chatCopy = JsonSerializer.Deserialize<AcademicProcessingRunRecord>(JsonSerializer.Serialize(chatRun))!;
+        Assert.Equal(AcademicProcessingRunMode.ChatSummary, chatCopy.Mode);
+        Assert.Equal("对话全量总结", chatCopy.TriggerReason);
+        Assert.Equal("medium", chatCopy.ReasoningEffort);
+        Assert.Equal(1_500, chatCopy.MessageCount);
+        Assert.Equal(2, chatCopy.BatchCount);
+        Assert.Equal(2, chatCopy.ReviewRequestCount);
+        Assert.Equal(new AcademicRunTokenUsage(4, 95_000, 9_954, 2, 60_000), chatCopy.TokenUsage);
+        Assert.Contains("触发 11-22 23:56:29 → 完成 23:59:21 · 耗时 2分52秒",
+            QqAiAssistant.App.Presentation.AcademicDrawer.FormatTimeRange(chatCopy.StartedAtUtc, chatCopy.FinishedAtUtc),
+            StringComparison.Ordinal);
+
+        var memoryRun = AcademicProcessingLedgerBuilder.BuildGroupMemory(
+            start, end, null, "高数群 等 2 个群", "gpt-6.1-terra", "medium", "群聊记忆增量更新",
+            totalGroups: 2, updatedGroups: 1, unchangedGroups: 1, totalReadMessages: 2_400,
+            usageReportedRequests: 3, tokenUsage: usage, status: AcademicProcessingRunStatus.Succeeded,
+            groupDetails: [("g1", "高数群", "读取 2,400 条并更新", false, false), ("g2", "物理群", "无新增", false, true)]);
+        var memoryCopy = JsonSerializer.Deserialize<AcademicProcessingRunRecord>(JsonSerializer.Serialize(memoryRun))!;
+        Assert.Equal(AcademicProcessingRunMode.GroupMemory, memoryCopy.Mode);
+        Assert.Equal("群聊记忆增量更新", memoryCopy.TriggerReason);
+        Assert.Equal(2_400, memoryCopy.MessageCount);
+        Assert.Equal(2, memoryCopy.BatchCount);
+        Assert.Equal(1, memoryCopy.CreatedCount);
+        Assert.Equal(1, memoryCopy.SkippedCount);
+        Assert.Equal(2, memoryCopy.Entries.Length);
+    }
+
     private static AcademicNotice Notice(string id, string text) =>
         new(new(id, "synthetic-group", "合成群", new DateTimeOffset(2026, 11, 8, 9, 0, 0, TimeSpan.Zero)), text, "合成发件人");
 

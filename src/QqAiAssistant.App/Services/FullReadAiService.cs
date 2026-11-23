@@ -176,6 +176,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         var budget = prepared.Budget;
         var totalUnits = plan.EvidenceUnitCount;
         EnsureCurrent(plan, cancellationToken);
+        var stateGate = new Lock();
         var requestCount = 0;
         var processedMessages = 0;
         var findingNumber = 0;
@@ -187,10 +188,10 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         var reviewExcluded = 0;
         var unreviewedSegments = 0;
         var usage = new AiTokenUsageAccumulator();
-        var activeBatch = 0;
-        var activeBatchCount = plan.Batches.Count;
         var droppedCitations = 0;
         var examDates = ExamScheduleEvidence.ForQuestion(plan.Question);
+        var maxConcurrency = _client is IConcurrentLocalAiClient concurrent && _beforeModelRequest is null
+            ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
 
         if (totalUnits == 0)
             return FinishLocal("当前所选会话和时间内没有已归档消息；不是模型故障。请改变参考时间，或先同步该区段。不会自动扩大范围。",
@@ -209,24 +210,70 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         var findings = new List<FullReadFinding>();
         var sections = new List<FullReadFindingSection>();
-        for (var index = 0; index < plan.Batches.Count; index++)
+        if (maxConcurrency > 1 && plan.Batches.Count > 1)
         {
-            EnsureCurrent(plan, cancellationToken);
-            var batch = plan.Batches[index];
-            activeBatch = index + 1;
-            progress?.Report(new FullReadProgress(processedMessages, totalUnits, index + 1,
-                plan.Batches.Count, "reading"));
-            var read = await ReadOriginalAsync(index, batch.Evidence, 0, wholeRange: plan.Batches.Count == 1).ConfigureAwait(false);
-            foreach (var evidence in batch.Evidence)
-                if (--remainingFragments[evidence.MessageId] == 0) processedMessages++;
-            EnsureCurrent(plan, cancellationToken);
-            progress?.Report(new FullReadProgress(processedMessages, totalUnits, index + 1,
-                plan.Batches.Count, "reading"));
-            EnsureCurrent(plan, cancellationToken);
+            var batchResults = new BatchReadResult[plan.Batches.Count];
+            await Parallel.ForEachAsync(Enumerable.Range(0, plan.Batches.Count),
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Min(plan.Batches.Count, maxConcurrency),
+                    CancellationToken = cancellationToken
+                },
+                async (index, batchToken) =>
+                {
+                    EnsureCurrent(plan, batchToken);
+                    var batch = plan.Batches[index];
+                    int currentProcessed;
+                    lock (stateGate) currentProcessed = processedMessages;
+                    progress?.Report(new FullReadProgress(currentProcessed, totalUnits, index + 1,
+                        plan.Batches.Count, "reading"));
+                    var read = await ReadOriginalIsolatedAsync(index, batch.Evidence, 0, wholeRange: false, batchToken).ConfigureAwait(false);
+                    lock (stateGate)
+                    {
+                        foreach (var evidence in batch.Evidence)
+                            if (--remainingFragments[evidence.MessageId] == 0) processedMessages++;
+                        currentProcessed = processedMessages;
+                    }
+                    EnsureCurrent(plan, batchToken);
+                    progress?.Report(new FullReadProgress(currentProcessed, totalUnits, index + 1,
+                        plan.Batches.Count, "reading"));
+                    EnsureCurrent(plan, batchToken);
+                    batchResults[index] = read;
+                }).ConfigureAwait(false);
+            foreach (var read in batchResults)
+            {
+                var (renumberedFindings, renumberedSections) = RenumberFindings(read.Findings, read.Sections, ref findingNumber);
+                findings.AddRange(renumberedFindings);
+                sections.AddRange(renumberedSections);
+                originalReadParts += read.Parts;
+                correctedQuotes += read.CorrectedQuotes;
+                reviewRequests += read.ReviewRequests;
+                reviewAdded += read.ReviewAdded;
+                reviewReplaced += read.ReviewReplaced;
+                reviewExcluded += read.ReviewExcluded;
+                unreviewedSegments += read.UnreviewedSegments;
+            }
+        }
+        else
+        {
+            for (var index = 0; index < plan.Batches.Count; index++)
+            {
+                EnsureCurrent(plan, cancellationToken);
+                var batch = plan.Batches[index];
+                progress?.Report(new FullReadProgress(processedMessages, totalUnits, index + 1,
+                    plan.Batches.Count, "reading"));
+                var read = await ReadOriginalAsync(index, batch.Evidence, 0, wholeRange: plan.Batches.Count == 1).ConfigureAwait(false);
+                foreach (var evidence in batch.Evidence)
+                    if (--remainingFragments[evidence.MessageId] == 0) processedMessages++;
+                EnsureCurrent(plan, cancellationToken);
+                progress?.Report(new FullReadProgress(processedMessages, totalUnits, index + 1,
+                    plan.Batches.Count, "reading"));
+                EnsureCurrent(plan, cancellationToken);
 
-            findings.AddRange(read.Findings);
-            sections.AddRange(read.Sections);
-            originalReadParts += read.Parts;
+                findings.AddRange(read.Findings);
+                sections.AddRange(read.Sections);
+                originalReadParts += read.Parts;
+            }
         }
 
         // This check catches an invalid planner contract without presenting a partial run
@@ -241,37 +288,147 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         {
             var groups = PackArrangement(model, plan, findings, prepared.ReasoningEffort, cancellationToken);
             sections.Clear();
-            for (var groupIndex = 0; groupIndex < groups.Count; groupIndex++)
+            if (maxConcurrency > 1 && groups.Count > 1)
             {
-                var group = groups[groupIndex];
-                activeBatch = groupIndex + 1;
-                activeBatchCount = groups.Count;
-                EnsureCurrent(plan, cancellationToken);
-                progress?.Report(new FullReadProgress(processedMessages, totalUnits,
-                    groupIndex + 1, groups.Count, "reducing"));
-                var request = ArrangementRequest(model, plan, group, prepared.ReasoningEffort);
-                // A single finding too large for an optional organisation call still has a
-                // complete local representation. Preserve it without sending an oversized request.
-                if (!Fits(request))
+                var arranged = new IReadOnlyList<FullReadFindingSection>[groups.Count];
+                await Parallel.ForEachAsync(Enumerable.Range(0, groups.Count),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Math.Min(groups.Count, maxConcurrency),
+                        CancellationToken = cancellationToken
+                    },
+                    async (groupIndex, groupToken) =>
+                    {
+                        var group = groups[groupIndex];
+                        EnsureCurrent(plan, groupToken);
+                        progress?.Report(new FullReadProgress(processedMessages, totalUnits,
+                            groupIndex + 1, groups.Count, "reducing"));
+                        var request = ArrangementRequest(model, plan, group, prepared.ReasoningEffort);
+                        if (!Fits(request))
+                        {
+                            arranged[groupIndex] = FullReadFindings.NormalizeSections(group, []);
+                            return;
+                        }
+                        var response = await CompleteCheckedAsync(request, groupIndex + 1, groups.Count, groupToken).ConfigureAwait(false);
+                        try { arranged[groupIndex] = FullReadFindings.ParseArrangement(response.Answer, group); }
+                        catch (LocalAiException exception) when (exception.Code == "full_read_invalid_arrangement")
+                        {
+                            EnsureCurrent(plan, groupToken);
+                            arranged[groupIndex] = FullReadFindings.NormalizeSections(group, []);
+                        }
+                    }).ConfigureAwait(false);
+                foreach (var groupSections in arranged) sections.AddRange(groupSections);
+            }
+            else
+            {
+                for (var groupIndex = 0; groupIndex < groups.Count; groupIndex++)
                 {
-                    sections.AddRange(FullReadFindings.NormalizeSections(group, []));
-                    continue;
-                }
-                var response = await CompleteCheckedAsync(request).ConfigureAwait(false);
-                try
-                {
-                    sections.AddRange(FullReadFindings.ParseArrangement(response.Answer, group));
-                }
-                catch (LocalAiException exception) when (exception.Code == "full_read_invalid_arrangement")
-                {
-                    // Only a completed-but-malformed section assignment may fall back locally.
-                    // Cancellation, uncertain usage, scope, network and provider errors still fail.
+                    var group = groups[groupIndex];
                     EnsureCurrent(plan, cancellationToken);
-                    sections.AddRange(FullReadFindings.NormalizeSections(group, []));
+                    progress?.Report(new FullReadProgress(processedMessages, totalUnits,
+                        groupIndex + 1, groups.Count, "reducing"));
+                    var request = ArrangementRequest(model, plan, group, prepared.ReasoningEffort);
+                    // A single finding too large for an optional organisation call still has a
+                    // complete local representation. Preserve it without sending an oversized request.
+                    if (!Fits(request))
+                    {
+                        sections.AddRange(FullReadFindings.NormalizeSections(group, []));
+                        continue;
+                    }
+                    var response = await CompleteCheckedAsync(request, groupIndex + 1, groups.Count, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        sections.AddRange(FullReadFindings.ParseArrangement(response.Answer, group));
+                    }
+                    catch (LocalAiException exception) when (exception.Code == "full_read_invalid_arrangement")
+                    {
+                        // Only a completed-but-malformed section assignment may fall back locally.
+                        // Cancellation, uncertain usage, scope, network and provider errors still fail.
+                        EnsureCurrent(plan, cancellationToken);
+                        sections.AddRange(FullReadFindings.NormalizeSections(group, []));
+                    }
                 }
             }
         }
         return Finish(findings, sections);
+
+        async Task<BatchReadResult> ReadOriginalIsolatedAsync(int index, IReadOnlyList<AiEvidence> evidence,
+            int depth, bool wholeRange, CancellationToken localToken)
+        {
+            var count = wholeRange ? plan.Batches.Count : Math.Max(2, plan.Batches.Count);
+            var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort);
+            AiCompletion response;
+            try
+            {
+                response = await CompleteCheckedAsync(request, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+            }
+            catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
+                depth < MaximumOutputSplitDepth && evidence.Count >= 2)
+            {
+                var half = evidence.Count / 2;
+                var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, localToken);
+                var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, localToken);
+                var halves = await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
+                return CombineIsolated(halves[0], halves[1]);
+            }
+
+            var localFindingNumber = 0;
+            var localCorrectedQuotes = 0;
+            var readMedia = ReadMediaSourceIds().ToHashSet(StringComparer.Ordinal);
+            FullReadFindingBatch parsed;
+            try
+            {
+                parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
+            }
+            catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
+            {
+                var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
+                if (repair is null) throw;
+                EnsureCurrent(plan, localToken);
+                var repairRequest = request with
+                {
+                    Question = repair.Question,
+                    QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
+                        target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
+                    ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null
+                };
+                var correction = await CompleteCheckedAsync(repairRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
+                EnsureCurrent(plan, localToken);
+                parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
+                localCorrectedQuotes += repair.Targets.Count;
+            }
+            EnsureCurrent(plan, localToken);
+            if (!prepared.EvidenceReview)
+                return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0);
+            var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
+            var reviewRequest = request with
+            {
+                Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
+                FullReadResponse = FullReadResponseKind.EvidenceReview,
+                ReviewFindings = review.Items,
+                QuoteRepairTargets = []
+            };
+            if (!Fits(reviewRequest with { ReasoningEffort = prepared.ReasoningEffort,
+                    MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? reviewRequest.MaximumOutputTokens }))
+            {
+                if (evidence.Count >= 2 && depth < MaximumOutputSplitDepth)
+                {
+                    var half = evidence.Count / 2;
+                    var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, localToken);
+                    var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, localToken);
+                    var halves = await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
+                    return CombineIsolated(halves[0], halves[1]);
+                }
+                return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 1);
+            }
+            var reviewedResponse = await CompleteCheckedAsync(reviewRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+            EnsureCurrent(plan, localToken);
+            var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref localFindingNumber,
+                allowEmptySources: true);
+            return new(reviewed.Batch.Findings, reviewed.Batch.Sections, 1, localCorrectedQuotes, 1,
+                reviewed.Added, reviewed.Replaced, reviewed.Excluded, 0);
+        }
 
         async Task<(IReadOnlyList<FullReadFinding> Findings, IReadOnlyList<FullReadFindingSection> Sections, int Parts)>
             ReadOriginalAsync(int index, IReadOnlyList<AiEvidence> evidence, int depth, bool wholeRange)
@@ -282,7 +439,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             AiCompletion response;
             try
             {
-                response = await CompleteCheckedAsync(request).ConfigureAwait(false);
+                response = await CompleteCheckedAsync(request, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
             }
             catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
                 depth < MaximumOutputSplitDepth && evidence.Count >= 2)
@@ -291,6 +448,20 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 // client's exact count of the request exceeded what it may send (checked before sending).
                 // Re-read it as two halves; nothing is dropped, and each half yields its own findings.
                 var half = evidence.Count / 2;
+                if (maxConcurrency > 1)
+                {
+                    var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
+                    var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
+                    var combined = CombineIsolated(await leftTask.ConfigureAwait(false), await rightTask.ConfigureAwait(false));
+                    var (renumberedFindings, renumberedSections) = RenumberFindings(combined.Findings, combined.Sections, ref findingNumber);
+                    correctedQuotes += combined.CorrectedQuotes;
+                    reviewRequests += combined.ReviewRequests;
+                    reviewAdded += combined.ReviewAdded;
+                    reviewReplaced += combined.ReviewReplaced;
+                    reviewExcluded += combined.ReviewExcluded;
+                    unreviewedSegments += combined.UnreviewedSegments;
+                    return (renumberedFindings, renumberedSections, combined.Parts);
+                }
                 var left = await ReadOriginalAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
                 var right = await ReadOriginalAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
                 return ([.. left.Findings, .. right.Findings], [.. left.Sections, .. right.Sections], left.Parts + right.Parts);
@@ -320,7 +491,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 };
                 // Exactly one correction attempt, charged to this question. This is deliberately
                 // outside the output-splitting catch: a failed repair cannot trigger new findings.
-                var correction = await CompleteCheckedAsync(repairRequest).ConfigureAwait(false);
+                var correction = await CompleteCheckedAsync(repairRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
                 var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
                 EnsureCurrent(plan, cancellationToken);
                 parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref findingNumber, allowEmptySources: true);
@@ -347,6 +518,20 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 if (evidence.Count >= 2 && depth < MaximumOutputSplitDepth)
                 {
                     var half = evidence.Count / 2;
+                    if (maxConcurrency > 1)
+                    {
+                        var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
+                        var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
+                        var combined = CombineIsolated(await leftTask.ConfigureAwait(false), await rightTask.ConfigureAwait(false));
+                        var (renumberedFindings, renumberedSections) = RenumberFindings(combined.Findings, combined.Sections, ref findingNumber);
+                        correctedQuotes += combined.CorrectedQuotes;
+                        reviewRequests += combined.ReviewRequests;
+                        reviewAdded += combined.ReviewAdded;
+                        reviewReplaced += combined.ReviewReplaced;
+                        reviewExcluded += combined.ReviewExcluded;
+                        unreviewedSegments += combined.UnreviewedSegments;
+                        return (renumberedFindings, renumberedSections, combined.Parts);
+                    }
                     var left = await ReadOriginalAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
                     var right = await ReadOriginalAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
                     return ([.. left.Findings, .. right.Findings], [.. left.Sections, .. right.Sections], left.Parts + right.Parts);
@@ -354,7 +539,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 unreviewedSegments++;
                 return (parsed.Findings, parsed.Sections, 1);
             }
-            var reviewedResponse = await CompleteCheckedAsync(reviewRequest).ConfigureAwait(false);
+            var reviewedResponse = await CompleteCheckedAsync(reviewRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
             EnsureCurrent(plan, cancellationToken);
             var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref findingNumber,
                 allowEmptySources: true);
@@ -446,21 +631,31 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             };
         }
 
-        async Task<AiCompletion> CompleteCheckedAsync(AiRequest request)
+        async Task<AiCompletion> CompleteCheckedAsync(AiRequest request, int batchIndex, int batchCount, CancellationToken localToken)
         {
-            EnsureCurrent(plan, cancellationToken);
+            EnsureCurrent(plan, localToken);
             request = request with { ReasoningEffort = prepared.ReasoningEffort };
             if (budget is not null) request = request with { MaximumOutputTokens = budget.Settings.MaximumOutputTokens };
             if (!Fits(request)) throw Error("input_too_large");
-            if (requestCount >= MaximumModelRequests) throw Error("resource_limit");
+            int currentProcessed;
+            lock (stateGate)
+            {
+                if (requestCount >= MaximumModelRequests) throw Error("resource_limit");
+                currentProcessed = processedMessages;
+            }
             if (_beforeModelRequest is not null)
             {
-                progress?.Report(new(processedMessages, totalUnits, activeBatch, activeBatchCount, "connecting"));
-                await _beforeModelRequest(cancellationToken).ConfigureAwait(false);
-                EnsureCurrent(plan, cancellationToken);
+                progress?.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, "connecting"));
+                await _beforeModelRequest(localToken).ConfigureAwait(false);
+                EnsureCurrent(plan, localToken);
             }
-            EnsureCurrent(plan, cancellationToken);
-            requestCount++;
+            EnsureCurrent(plan, localToken);
+            lock (stateGate)
+            {
+                if (requestCount >= MaximumModelRequests) throw Error("resource_limit");
+                requestCount++;
+                currentProcessed = processedMessages;
+            }
             var (waitingStage, streamingStage) = (request.IsQuoteRepair, request.FullReadResponse) switch
             {
                 (true, _) => ("repairing_quote", "repairing_quote"),
@@ -468,11 +663,11 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 (_, FullReadResponseKind.Arrangement) => ("reducing", "reducing"),
                 _ => ("waiting_model", "streaming")
             };
-            progress?.Report(new(processedMessages, totalUnits, activeBatch, activeBatchCount, waitingStage));
-            EnsureCurrent(plan, cancellationToken);
+            progress?.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, waitingStage));
+            EnsureCurrent(plan, localToken);
             // This measures the full uncached request. Provider cache discounts
             // never reduce the per-question allowance or its input reservation.
-            budget?.Reserve(request);
+            var budgetHandle = budget?.ReserveHandle(request);
             AiCompletion completion;
             try
             {
@@ -483,39 +678,47 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     var streamed = new ImmediateProgress<AiStreamingProgress>(update =>
                     {
                         if (Volatile.Read(ref accepting) == 0) return;
-                        EnsureCurrent(plan, cancellationToken);
+                        EnsureCurrent(plan, localToken);
                         var now = System.Diagnostics.Stopwatch.GetTimestamp();
                         if (lastReport != 0 && System.Diagnostics.Stopwatch.GetElapsedTime(lastReport, now).TotalMilliseconds < 120) return;
                         lastReport = now;
-                        progress?.Report(new(processedMessages, totalUnits, activeBatch, activeBatchCount, streamingStage)
+                        int snapshotProcessed;
+                        lock (stateGate) snapshotProcessed = processedMessages;
+                        progress?.Report(new(snapshotProcessed, totalUnits, batchIndex, batchCount, streamingStage)
                         {
                             ReceivedCharacters = update.ReceivedCharacters,
                             // The response is an unvalidated JSON contract, never a user-facing draft.
                             PreviewText = string.Empty
                         });
-                        EnsureCurrent(plan, cancellationToken);
+                        EnsureCurrent(plan, localToken);
                     });
-                    try { completion = await streaming.CompleteStreamingAsync(request, streamed, cancellationToken).ConfigureAwait(false); }
+                    try { completion = await streaming.CompleteStreamingAsync(request, streamed, localToken).ConfigureAwait(false); }
                     finally { Interlocked.Exchange(ref accepting, 0); }
                 }
-                else completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+                else completion = await _client.CompleteAsync(request, localToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (budgetHandle is { } canceledHandle) budget?.MarkInterrupted(canceledHandle);
+                throw;
+            }
             catch (LocalAiException exception)
             {
-                EnsureCurrent(plan, cancellationToken);
+                if (budgetHandle is { } failedHandle) budget?.MarkInterrupted(failedHandle);
+                EnsureCurrent(plan, localToken);
                 if (exception.Code is "full_read_invalid_findings" or "full_read_invalid_arrangement") throw;
                 throw Error(ClientFailure(exception.Code));
             }
             catch
             {
-                EnsureCurrent(plan, cancellationToken);
+                if (budgetHandle is { } failedHandle) budget?.MarkInterrupted(failedHandle);
+                EnsureCurrent(plan, localToken);
                 throw Error("request_failed");
             }
             // Some providers/fixtures ignore cancellation. Never accept a late response.
-            EnsureCurrent(plan, cancellationToken);
-            usage.Add(completion?.Usage);
-            budget?.Complete(completion?.Usage);
+            EnsureCurrent(plan, localToken);
+            lock (stateGate) usage.Add(completion?.Usage);
+            if (budgetHandle is { } completedHandle) budget?.Complete(completedHandle, completion?.Usage);
             if (completion is null) throw Error("invalid_response");
             if (completion.Status == AiCompletionStatus.Refused) throw Error("refused");
             if (completion.FinishReason == "length") throw Error("output_limit");
@@ -527,6 +730,39 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             if (completion.DroppedCitations != 0) throw Error("citation_unknown");
             return completion;
         }
+    }
+
+    private sealed record BatchReadResult(IReadOnlyList<FullReadFinding> Findings,
+        IReadOnlyList<FullReadFindingSection> Sections, int Parts, int CorrectedQuotes,
+        int ReviewRequests, int ReviewAdded, int ReviewReplaced, int ReviewExcluded, int UnreviewedSegments);
+
+    private static BatchReadResult CombineIsolated(BatchReadResult left, BatchReadResult right)
+    {
+        var nextId = 0;
+        var (leftFindings, leftSections) = RenumberFindings(left.Findings, left.Sections, ref nextId);
+        var (rightFindings, rightSections) = RenumberFindings(right.Findings, right.Sections, ref nextId);
+        return new([.. leftFindings, .. rightFindings], [.. leftSections, .. rightSections],
+            left.Parts + right.Parts, left.CorrectedQuotes + right.CorrectedQuotes,
+            left.ReviewRequests + right.ReviewRequests, left.ReviewAdded + right.ReviewAdded,
+            left.ReviewReplaced + right.ReviewReplaced, left.ReviewExcluded + right.ReviewExcluded,
+            left.UnreviewedSegments + right.UnreviewedSegments);
+    }
+
+    private static (IReadOnlyList<FullReadFinding> Findings, IReadOnlyList<FullReadFindingSection> Sections)
+        RenumberFindings(IReadOnlyList<FullReadFinding> findings, IReadOnlyList<FullReadFindingSection> sections, ref int nextId)
+    {
+        if (findings.Count == 0 && sections.Count == 0) return ([], []);
+        var map = new Dictionary<string, string>(findings.Count, StringComparer.Ordinal);
+        var renamedFindings = new FullReadFinding[findings.Count];
+        for (var index = 0; index < findings.Count; index++)
+        {
+            var newId = "f" + (++nextId).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+            map[findings[index].Id] = newId;
+            renamedFindings[index] = findings[index] with { Id = newId };
+        }
+        var renamedSections = sections.Select(section => new FullReadFindingSection(section.Title,
+            section.FindingIds.Select(id => map.GetValueOrDefault(id, id)).ToArray())).ToArray();
+        return (renamedFindings, renamedSections);
     }
 
     private sealed class ImmediateProgress<T>(Action<T> callback) : IProgress<T>

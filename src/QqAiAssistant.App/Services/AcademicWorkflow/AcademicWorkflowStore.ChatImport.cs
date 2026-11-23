@@ -146,7 +146,8 @@ public sealed partial class AcademicWorkflowStore
                 Entries: [ledgerEntry])
             {
                 RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(rawModelOutput),
-                ContextSummary = AcademicProcessingLedgerBuilder.TruncateRawOutput(contextSummary, AcademicProcessingLedgerBuilder.MaximumContextSummaryLength)
+                ContextSummary = AcademicProcessingLedgerBuilder.TruncateRawOutput(contextSummary, AcademicProcessingLedgerBuilder.MaximumContextSummaryLength),
+                TriggerReason = "对话框录入事项"
             };
             var nextLedger = new[] { ledgerRun }
                 .Concat(_state.ProcessingLedger ?? [])

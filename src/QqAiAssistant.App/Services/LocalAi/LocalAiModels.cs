@@ -158,6 +158,12 @@ public interface IStreamingLocalAiClient : ILocalAiClient
         IProgress<AiStreamingProgress>? progress = null, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Opt-in capability for thread-safe clients that can safely run independent model turns in parallel.</summary>
+internal interface IConcurrentLocalAiClient
+{
+    int MaxConcurrentTurns { get; }
+}
+
 /// <summary>Contains only a closed error code and fixed safe wording, never a provider response.</summary>
 public sealed class LocalAiException(string code, string message) : Exception(message)
 {

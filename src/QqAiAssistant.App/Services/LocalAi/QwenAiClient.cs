@@ -12,8 +12,9 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// Tool-free client for the user's OpenAI-compatible API connection (Aliyun Bailian, DeepSeek, OpenAI or another
 /// service). No credential persistence, automatic retry, provider fallback or billing-setting API.
 /// </summary>
-public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IDisposable
+public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, IDisposable
 {
+    public int MaxConcurrentTurns => 3;
     private static readonly TimeSpan DefaultRequestTimeout = LocalAiClient.DefaultRequestTimeout;
     // SSE repeats its JSON envelope for each token; bound it separately from the
     // assembled answer and from the size of any individual event.
