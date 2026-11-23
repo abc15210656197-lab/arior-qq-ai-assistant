@@ -16,6 +16,8 @@ public sealed class AcademicSavedSourceIntegrationTests
     private static readonly HashSet<string> Visible = [FirstGroup, NextGroup];
     private static readonly DateTimeOffset Start = new(2026, 11, 22, 3, 0, 0, TimeSpan.Zero);
     private static readonly DateOnly Day = new(2026, 11, 24);
+    private static readonly string Publisher = new('A', 64);
+    private static readonly string OtherPublisher = new('B', 64);
 
     [Theory]
     [InlineData(false)]
@@ -102,6 +104,31 @@ public sealed class AcademicSavedSourceIntegrationTests
         Assert.Equal(new TimeOnly(18, 30), Assert.Single(saved.PreviousValues ?? []).Value.Time);
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public async Task OrdinaryGroupMovesItsOwnExplicitCorrectionAndKeepsOtherConflictsForReview(
+        bool samePublisher, bool explicitCorrection, bool expectedMove)
+    {
+        using var fixture = new Fixture(community: true);
+        var original = fixture.AddFirst(communitySource: true);
+        var notice = fixture.Notice(explicitCorrection
+            ? "低碳建筑讲座改为11月24日19:00开始。"
+            : "低碳建筑讲座据说11月24日19:00开始。", samePublisher ? Publisher : OtherPublisher);
+        var candidate = await Extract(notice, true, new()
+        {
+            ["title"] = "低碳建筑讲座", ["date"] = "2026-11-24", ["date_quote"] = "11月24日",
+            ["time"] = "19:00", ["time_quote"] = "19:00", ["change"] = explicitCorrection ? "update" : "create"
+        }, match: true);
+        fixture.Receive(notice, candidate);
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(2, saved.Sources.Count);
+        Assert.Equal(expectedMove ? new TimeOnly(19, 0) : new TimeOnly(18, 30), saved.Value.Time);
+        Assert.Equal(expectedMove ? 0 : 1, saved.PendingScheduleProposals.Count);
+    }
+
     [Fact]
     public async Task MissingVenueAndUnmatchedSameDayEventDoNotCreateReviewSuggestions()
     {
@@ -134,7 +161,7 @@ public sealed class AcademicSavedSourceIntegrationTests
             Assert.False(string.IsNullOrWhiteSpace(matchId));
             fields["same_saved_item"] = match ? matchId : null;
             fields["kind"] = "event";
-            fields["change"] = "create";
+            fields.TryAdd("change", "create");
             fields["evidence"] = notice.Text;
             return JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { fields } } });
         }));
@@ -175,9 +202,11 @@ public sealed class AcademicSavedSourceIntegrationTests
             return Store = new(_archive, Account);
         }
 
-        public AcademicItem AddFirst(string? venue = null)
+        public AcademicItem AddFirst(string? venue = null, bool communitySource = false)
         {
-            var source = new AcademicSource("first", FirstGroup, "学院通知", Start.AddMinutes(1));
+            var source = communitySource
+                ? new AcademicSource("first", NextGroup, "跨院群", Start.AddMinutes(1), IsCommunity: true) { PublisherKey = Publisher }
+                : new AcademicSource("first", FirstGroup, "学院通知", Start.AddMinutes(1));
             var quote = "低碳建筑讲座定于11月24日18:30开始。" + (venue is null ? "" : "地点：" + venue);
             var timing = new AcademicScheduleEvidence(source, "11月24日18:30");
             var candidate = new AcademicCandidate("低碳建筑讲座", AcademicItemKind.Event, quote, Date: Day, Time: new(18, 30),
@@ -187,11 +216,12 @@ public sealed class AcademicSavedSourceIntegrationTests
             return Assert.Single(Store.Snapshot().Items);
         }
 
-        public AcademicNotice Notice(string text)
+        public AcademicNotice Notice(string text, string? publisher = null)
         {
             var rows = new List<AcademicNotice>
             {
-                new(new("repost", NextGroup, "跨院群", Start.AddMinutes(2), IsCommunity: _community), text)
+                new(new AcademicSource("repost", NextGroup, "跨院群", Start.AddMinutes(2), IsCommunity: _community)
+                    { PublisherKey = publisher }, text)
             };
             Store.AttachSavedItemComparisons(rows, Visible);
             return Assert.Single(rows);

@@ -111,14 +111,15 @@ public sealed partial class AcademicNoticeExtractor
                 var candidates = new List<AcademicCandidate>(row.Items.Length);
                 foreach (var item in row.Items)
                 {
-                    if (verifyWithProgram && (item is null || item.Change != "create" || item.TargetItem is not null))
+                    if (verifyWithProgram && item is null)
                         throw Rejected(DiagnosticFailure.ExtractionCommunityShape, completion.Answer);
                     if (item is null) continue;
                     var context = BindTranscriptEvidence(item, notice, byAlias);
                     if (materialContext.TryGetValue(row.Source, out var linked))
                         foreach (var (alias, material) in linked) context.Add(alias, material);
                     var candidate = verifyWithProgram
-                        ? ValidateCandidate(item, notice, context, targets: null, memory, fingerprint, row.Source, relevanceRules, Options)
+                        ? ValidateCommunityCandidate(item, notice, context, memory, fingerprint, row.Source, relevanceRules, Options,
+                            completion.Answer)
                         : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true, Options);
                     if (candidate is not null)
                     {
@@ -318,11 +319,13 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicCandidate? ValidateCommunityCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
-        IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions advanced)
+        IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions advanced, string? rawOutput = null)
     {
-        if (item is null || item.Change != "create" || item.TargetItem is not null)
-            throw Rejected(DiagnosticFailure.ExtractionCommunityShape);
+        if (item is null || item.TargetItem is not null ||
+            item.Change != "create" && (item.Change != "update" || item.SameSavedItem is null))
+            throw Rejected(DiagnosticFailure.ExtractionCommunityShape, rawOutput);
         // Not every lead is sent to review: its other-group origin is shown on the item itself.
+        if (item.Change == "update") item = item with { Change = "create", ScheduleCorrection = true };
         return ValidateCandidate(item, notice, context, targets: null, memory, memoryFingerprint, sourceAlias, relevanceRules, advanced);
     }
 }

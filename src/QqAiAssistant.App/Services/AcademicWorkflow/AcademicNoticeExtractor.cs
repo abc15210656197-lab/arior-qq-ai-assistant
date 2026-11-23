@@ -840,6 +840,10 @@ public sealed partial class AcademicNoticeExtractor
         var reviewedCancel = change == AcademicChange.Cancel && target is not null && titleGrounded &&
             advanced.Cancellation == AcademicCancellationJudgement.ModelThenReview && !Cancellation.IsMatch(quote) &&
             !CancellationReversed.IsMatch(source.Clause) && !Reschedule.IsMatch(source.Clause) && !ProposedChange.IsMatch(source.Clause);
+        var explicitCorrection = notice.Source.IsCommunity && item.ScheduleCorrection && date is not null &&
+            item.SameSavedItem is { } correctionTarget &&
+            notice.SavedItemsForComparison.Any(saved => saved.ItemId == correctionTarget) &&
+            (contextEvidence is null || contextEvidence.Source == notice.Source);
         var changeNeedsReview = !reviewedChange && !reviewedCancel && change switch
         {
             AcademicChange.Update => ProposedChange.IsMatch(source.Clause) || (update.Success
@@ -848,8 +852,8 @@ public sealed partial class AcademicNoticeExtractor
                 : !addsGroundedSupplement || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)),
             AcademicChange.Cancel => !Cancellation.IsMatch(quote) || CancellationReversed.IsMatch(source.Clause) ||
                 Reschedule.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause),
-            _ => kind != AcademicItemKind.Notice && (PriorSchedule.IsMatch(source.Clause) ||
-                Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause))
+            _ => kind != AcademicItemKind.Notice && (Cancellation.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause) ||
+                !explicitCorrection && (PriorSchedule.IsMatch(source.Clause) || Reschedule.IsMatch(source.Clause)))
         };
         string? reviewRule = null;
         if (invalidScheduleReference)
@@ -923,6 +927,7 @@ public sealed partial class AcademicNoticeExtractor
             LocationEvidence = locationEvidence,
             SameSavedItemId = change == AcademicChange.Create && item.SameSavedItem is { } savedId &&
                 notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId) ? savedId : null,
+            ExplicitScheduleCorrection = explicitCorrection,
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             ScheduleWording = wording,
@@ -1092,6 +1097,8 @@ public sealed partial class AcademicNoticeExtractor
             LocationEvidence = locationEvidence,
             SameSavedItemId = change == AcademicChange.Create && item.SameSavedItem is { } savedId &&
                 notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId) ? savedId : null,
+            ExplicitScheduleCorrection = communityOnly && item.Change == "update" && item.TargetItem is null &&
+                date is not null && groundedEvidence is not null && (scheduleEvidence is null || scheduleEvidence.Source == notice.Source),
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             TargetItemId = target?.Item.Id,
@@ -2224,6 +2231,8 @@ public sealed partial class AcademicNoticeExtractor
         public required string Change { get; init; }
         public string? TargetItem { get; init; }
         public string? SameSavedItem { get; init; }
+        [JsonIgnore]
+        public bool ScheduleCorrection { get; init; }
         public bool NeedsReview { get; init; }
         public string? ReviewReason { get; init; }
         public string? Course { get; init; }

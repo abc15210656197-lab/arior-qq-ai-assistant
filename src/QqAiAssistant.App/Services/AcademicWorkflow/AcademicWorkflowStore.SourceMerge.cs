@@ -30,7 +30,7 @@ public sealed partial class AcademicWorkflowStore
         var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
         var proposals = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
         var title = previous.DisplayTitle ?? previous.Title;
-        // A later message the independent review confirmed as this item's new schedule moves it, keeping the old
+        // A later message the model confirmed as this item's new schedule moves it, keeping the old
         // value in the item's history, when its sender may change the item: an official message may always correct a
         // lead only other group chats gave; another group chat's message moves an official item only when the advanced
         // option allows it; otherwise the publisher option decides (by default any official group, but only the
@@ -39,7 +39,13 @@ public sealed partial class AcademicWorkflowStore
         var permitted = source.IsCommunity && !IsCommunityOnly(stored)
             ? CurrentAdvancedOptions.CommunityOverOfficial == AcademicCommunityOverOfficial.ApplyWhenReviewAgrees
             : !source.IsCommunity && IsCommunityOnly(stored) || stored.Sources.Any(saved => MayFollowPublisher(saved, source));
-        var applyChange = permitted && !KeepsHeldSchedule(stored) && timeConflict && next.ConfirmedScheduleChange &&
+        // Without optional independent review, only the original publisher in the same ordinary group
+        // can move their own event when the extraction found an explicit correction in their new message.
+        var publisherCorrection = next.ExplicitScheduleCorrection && source.IsCommunity && IsCommunityOnly(stored) &&
+            source.PublisherKey is not null && stored.Sources[0].PublisherKey == source.PublisherKey &&
+            stored.Sources[0].GroupId == source.GroupId;
+        var applyChange = permitted && !KeepsHeldSchedule(stored) && timeConflict &&
+            (next.ConfirmedScheduleChange || publisherCorrection) &&
             next.Date is not null && !next.NeedsReview && !stored.IsManual && stored.UserConfirmedScheduleSource is null &&
             stored.Sources.All(saved => saved.SentAtUtc < source.SentAtUtc);
         if (timeConflict && !applyChange && (next.Date is not null || next.Time is not null))
@@ -54,6 +60,8 @@ public sealed partial class AcademicWorkflowStore
         if (applyChange)
             value = value with { Date = next.Date, Time = next.Time, EndTime = next.EndTime, DateRole = next.DateRole ?? previous.DateRole,
                 DateOptions = null, ScheduleWording = null, UnrepresentableRange = null,
+                DisplayTitle = title == "日程待核对" && (next.DisplayTitle ?? next.Title) != title
+                    ? next.DisplayTitle ?? next.Title : previous.DisplayTitle,
                 ScheduleEvidence = next.ScheduleEvidence ?? new(source, next.Evidence) };
         if (!timeConflict && !next.HasUnresolvedScheduleChange && HasNoTiming(previous) && !HasNoTiming(next))
             value = value with { Date = next.Date, Time = next.Time, EndTime = next.EndTime, DateRole = next.DateRole ?? previous.DateRole,

@@ -141,7 +141,8 @@ internal static class AcademicExtractionPrompt
         - kind=context 有 content_ref 时，c 开头指向 shared_context 的同名内容，m 开头指向 kind=notice 的同名 message_id。取所指材料的原文、群、发言人和发信时间，关联范围与证据权限仍看当前 context 行的 notice_message_id、role、explicit_reply、background_only 和 related_group_background。schedule_source 等引用填写当前 context 行自己的 message_id，不填 content_ref。
         - 例如 m1 是“没有，下周出”，m3 绑定到 m1，explicit_reply=true，其 content_ref=c1 对应“线代考试什么时候出分？”。若提取公布成绩这一安排，title 填“下周出”，evidence 填 m1 原话，display_title 写“线代考试成绩下周公布”，display_title_sources 分别引 m1 和 m3 的原话，date 和 time 留空。
         - 本机会标明“其他群聊”来源。群名、人数、重复和转发都不提高权威，不能写成学校或老师已正式确认；该来源本身也不构成待确认。仍按第 2、3、7 节依次判断适用性、是否建项及是否待确认。
-        - 所有 change=create，不修改或取消旧事项，target_item 为 null。日期优先取当前 source；借用绑定的同群提问或历史安排时，规则与官方模式相同，禁止跨群借用。group_course 只取自当前 source 自己的 group_name。同一事项按第 4 节只在最完整的一条返回，不拼接两条原文；有冲突时保留各自来源。
+        - 遇到同一安排有新旧两个时段，按发信顺序查找发布方明确更正的消息。若改期的原话和场次能互相对应，按改后的时间提取并引用更正；旧时间只说明变更前的安排。记得用具体活动名拟标题，旧卡有「日程待核对」等占位词时根据群消息写清主题。
+        - 原发布方在本条消息明确改期同一个已存普通群事项时，用 change=update，填 same_saved_item，target_item 为 null。普通群的其他条目一律 change=create、target_item=null，包括转述、提醒和未经确认的说法。日期优先取当前 source；借用绑定的同群提问或历史安排时，规则与官方模式相同，禁止跨群借用。group_course 只取自当前 source 自己的 group_name。
 
         """;
 
@@ -150,8 +151,9 @@ internal static class AcademicExtractionPrompt
         自己结合前后聊天找问句、补充、转述、更正和取消。reply_to 标的是 QQ 已核实的引用回复，优先看。没有 reply_to 时根据整段谈话判断，只有语义明确对应时才关联，同一天或挨得近本身不证明关联。一条相关问句可以提供主语，按 display_title_sources 引用当前通知和对应原话。当前通知的原话留在 evidence。能核对时可以引用同群更早消息提供具体时间；如果时间出自较晚的待处理消息，优先用较晚消息作 source。互相冲突时保留疑点，不编造时刻。
         例如原问句是“线代考试什么时候出分？”，短答是“没有，下周出”，display_title 写“线代考试成绩公布”并引用两句，summary 可写“预计下周公布，具体日期未说明”，date 和 time 留空。
         确认是同一场次、同一受众且安排一致时，才合并反复提醒，优先选有最新完整安排的待处理通知。补充和改期应保留新增信息及其适用对象；普通群转述的变更不替换已保存的官方群事项。
+        同一场活动先后有两个时间时，先找发布方明确更正的原话，再判断是否真的冲突。若本批既有发布方的更正又有后来提醒，优先在更正消息上返回更新后的时间。本条就是原发布方明确改期同一个已存普通群事项的消息时，用 change=update，填 same_saved_item，evidence 摘录本条改期原话。后来提醒仍用 create，可引用已绑定的改期原话，日期按改期消息的发信时间解释。要保留活动的具体名字。无法确认哪条说法有效，或来源只是猜测时，保留冲突供核对；若确属另一场，则各自提取。
         通读本批后，如果有具体事项线索、很可能影响用户，且仍缺能辨认主题或决定行动的依据，按第 9 节在该 notice 的结果行加 lookup。只为确能补足疑点的主题补查；不为个人闲聊或明确无关分支补查。证据不足以建项时用 disposition=background、items=[]；已经能建项时按第 7 节判断 needs_review。无需补查可省略 lookup。
-        所有 change=create，target_item=null。group_course 只取自顶层 group_name。
+        除上述原发布方明确改期的 update 外，所有 change=create。target_item 始终为 null，group_course 只取自顶层 group_name。
         """ + OutputContract;
 
     private const string OutputContract = """

@@ -24,6 +24,10 @@ public sealed partial record AcademicCandidate
     [JsonIgnore]
     internal bool ConfirmedScheduleChange { get; init; }
 
+    /// <summary>The extraction identified an explicit correction in the current message. The store verifies its publisher.</summary>
+    [JsonIgnore]
+    internal bool ExplicitScheduleCorrection { get; init; }
+
     /// <summary>Only the clock waits for the review; the date was confirmed locally. In memory only.</summary>
     [JsonIgnore]
     internal bool OnlyClockAwaitsReview { get; init; }
@@ -70,7 +74,8 @@ public sealed partial class AcademicNoticeExtractor
         "你是日程核对员。下面是群消息原文（m1、m2……，含北京时间发信时间，以及归属该消息的上下文、网页/群文件正文和图片画面），" +
         "以及另一个模型提取的事项。提取结果未经核实，不要假定它正确。\n" +
         "请结合该消息的原文、图片画面（有图时以画面为准，本机识别文字可能有错）及附带的上下文和资料，自行判断每条事项的标题、日期、时刻以及开始或截止是否与原意一致。" +
-        "带 previous 的事项还要判断这条消息是否确实在说同一件事并给出了该新安排。\n" +
+        "带 previous 的事项还要判断消息是否确实在说同一场安排，并结合发布顺序判断新时段是否明确取代旧时段。" +
+        "发布方在当前消息或绑定原文中明确更正时，旧时间与新时间不同是改期的结果。若只是另一个时段的转述、传闻或另一场次，不能用来确认改期。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "不一致时 reason 用一句简明中文说明原文实际怎么说，不超过60字；一致时 reason 留空。不要输出其他内容。\n";
 
