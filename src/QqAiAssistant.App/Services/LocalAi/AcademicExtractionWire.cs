@@ -54,8 +54,9 @@ internal static class AcademicExtractionWire
             item.Location is { } location && !IsLabel(location, 96) ||
             item.TimeWording is { } wording && !IsLabel(wording, 40) ||
             item.ActivityTitle is { } title && !IsLabel(title, 80) ||
-            item.Session is { } session && (item.ActivityTitle is null || session.Date == default ||
-                session.Location is { } venue && !IsLabel(venue, 96)))) return false;
+            item.Session is { } session && (item.ActivityTitle is null || !ValidComparisonSession(session)) ||
+            item.ScheduledSessions is null || item.ScheduledSessions.Count > 0 && (item.ActivityTitle is null ||
+                item.ScheduledSessions.Any(session => !ValidComparisonSession(session))))) return false;
         if (request.EvidenceKind != AiEvidenceKind.Original || request.ConversationTurns is not { Count: 0 } ||
             !HasValidBackgroundGroups(request, evidence)) return false;
         if (evidence.Any(item => item.AcademicExplicitReplyContext &&
@@ -93,7 +94,7 @@ internal static class AcademicExtractionWire
             if (item is null || item.NoticeMessageId is null || item.SourceMessageId is null ||
                 contextById.GetValueOrDefault(item.SourceMessageId) != item.NoticeMessageId ||
                 !IsLabel(item.Title, 96) || (item.Course is not null && !IsLabel(item.Course, 64)) ||
-                item.Kind is not ("task" or "event") || item.Time is not null && item.Date is null)
+                item.Kind is not ("task" or "event" or "notice") || item.Time is not null && item.Date is null)
                 return false;
             var index = nextTarget.GetValueOrDefault(item.NoticeMessageId) + 1;
             if (index > MaximumExistingItemsPerNotice || item.TargetItem != TargetId(index)) return false;
@@ -101,6 +102,10 @@ internal static class AcademicExtractionWire
         }
         return true;
     }
+
+    private static bool ValidComparisonSession(AcademicSavedSessionComparison? session) =>
+        session is not null && session.Date != default && (session.Location is null || IsLabel(session.Location, 96)) &&
+        (session.Title is null || IsLabel(session.Title, 160));
 
     private static bool IsValidCommunity(IReadOnlyList<AiEvidence> evidence)
     {
@@ -396,6 +401,14 @@ internal static class AcademicExtractionWire
             end_time = AcademicClockTime.Format(session.EndTime),
             location = session.Location
         } : null,
+        scheduled_sessions = item.ScheduledSessions.Count == 0 ? null : item.ScheduledSessions.Select(slot => new
+        {
+            title = slot.Title,
+            date = slot.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            time = AcademicClockTime.Format(slot.Time),
+            end_time = AcademicClockTime.Format(slot.EndTime),
+            location = slot.Location
+        }),
         official = item.IsOfficial,
         completed = item.IsCompleted
     });

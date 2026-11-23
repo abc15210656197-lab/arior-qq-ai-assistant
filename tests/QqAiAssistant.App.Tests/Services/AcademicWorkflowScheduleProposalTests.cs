@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -17,6 +18,41 @@ public sealed class AcademicWorkflowScheduleProposalTests : IDisposable
     private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", "academic-proposal-" + Guid.NewGuid().ToString("N") + ".db");
     private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
     private EncryptedMessageArchive? _archive;
+
+    [Fact]
+    public void ASelectedSessionIsShownToTheModelAndIdenticalSuggestionsDoNotReturnToReview()
+    {
+        var store = Open();
+        var selected = new AcademicRegistrationSession(Date, new(14, 0), new(15, 30), "理科楼", null, Evidence)
+            { Title = "矿物测绘交流" };
+        var duplicate = Proposal(true) with { EndTime = null };
+        var moved = duplicate with { Time = new TimeOnly(15, 0) };
+        var changedVenue = duplicate with { Location = "图书馆" };
+        var item = Seed(store, new AcademicCandidate("开放日报名", AcademicItemKind.Task, Evidence.Quote)
+        {
+            Registration = new("开放日") { Sessions = [selected] }, ScheduleProposals = [duplicate, moved, changedVenue]
+        });
+        Assert.Equal(3, item.PendingScheduleProposals.Count);
+        store.SetParticipation(item.Id, true);
+        store.SetRegistrationSession(item.Id, selected, true);
+        var saved = Assert.Single(Open().Snapshot().Items);
+        Assert.Equal(new[] { moved.Id, changedVenue.Id }, saved.PendingScheduleProposals.Select(proposal => proposal.Id));
+        var calendar = Assert.Single(saved.GetCalendarItems());
+        Assert.Equal((selected.Date, selected.Time, selected.Location), (calendar.Value.Date!.Value, calendar.Value.Time, calendar.Value.Location));
+
+        store = Open();
+        var reminders = new List<AcademicNotice> { new(Source with { MessageId = "reminder", SentAtUtc = Sent.AddMinutes(1) },
+            "开放日的矿物测绘交流在理科楼举行。") };
+        store.AttachSavedItemComparisons(reminders, Visible);
+        var comparison = Assert.Single(reminders[0].SavedItemsForComparison);
+        var slot = Assert.Single(comparison.ScheduledSessions);
+        Assert.Equal((selected.Title, selected.Date, selected.Time), (slot.Title, slot.Date, slot.Time));
+        Assert.Equal(item.Id, comparison.ItemId);
+        var request = new AiRequest("gpt-6.1-terra", "整理通知", [])
+            { IsAcademicExtraction = true, AcademicSavedItemComparisons = [comparison] };
+        var wire = AcademicExtractionWire.BuildUserContent(request, new());
+        Assert.Contains("\"scheduled_sessions\"", wire, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData(false)]

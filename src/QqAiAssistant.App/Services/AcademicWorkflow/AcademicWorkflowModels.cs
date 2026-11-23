@@ -115,9 +115,13 @@ internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKin
     string? ActivityTitle, AcademicSavedSessionComparison? Session, bool IsOfficial, bool IsCompleted)
 {
     public string? ItemId { get; init; }
+    public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];
 }
 
-internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location);
+internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location)
+{
+    public string? Title { get; init; }
+}
 
 public sealed record AcademicLinkedScheduleMaterial(string Url, string Title, bool IsImage)
 {

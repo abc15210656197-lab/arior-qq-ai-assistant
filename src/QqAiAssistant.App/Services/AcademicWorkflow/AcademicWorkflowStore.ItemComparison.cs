@@ -104,11 +104,18 @@ public sealed partial class AcademicWorkflowStore
         var registration = value.Registration;
         var session = registration?.Session is { } original ? new AcademicSavedSessionComparison(original.Date, original.Time,
             original.EndTime, AcademicExtractionWire.CleanName(original.Location, 96)) : null;
+        var scheduled = item.GetDisposition() == AcademicItemDisposition.Held
+            ? item.GetRegistrationSessions().Where(item.IsRegistrationSessionSelected)
+                .Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime,
+                    AcademicExtractionWire.CleanName(slot.Location, 96))
+                    { Title = AcademicExtractionWire.CleanName(slot.Title ?? registration?.ActivityTitle, 160) }).ToArray()
+            : [];
         return new(title, value.Kind, AcademicExtractionWire.CleanName(value.Course ?? value.GroupCourse, 64),
             AcademicExtractionWire.CleanName(value.Audience, 96), value.DateRole, value.Date, value.Time, value.EndTime,
             AcademicExtractionWire.CleanName(value.Location, 96), AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
             AcademicExtractionWire.CleanName(registration?.ActivityTitle, 80), session,
-            item.Sources.Any(source => !source.IsCommunity), item.IsCompleted) { ItemId = item.Id };
+            item.Sources.Any(source => !source.IsCommunity), item.IsCompleted)
+            { ItemId = item.Id, ScheduledSessions = scheduled };
     }
 
     private static string[] ComparisonSearchTerms(AcademicCandidate value) =>

@@ -56,8 +56,26 @@ public sealed partial record AcademicItem
     public AcademicSource? UserConfirmedScheduleSource { get; init; }
 
     [JsonIgnore]
-    public IReadOnlyList<AcademicScheduleProposal> PendingScheduleProposals =>
-        Value.ScheduleProposals is not { IsDefaultOrEmpty: false } proposals ? [] :
-        ReviewedScheduleProposalIds is not { IsDefaultOrEmpty: false } reviewed ? proposals :
-        proposals.Where(p => !reviewed.Contains(p.Id, StringComparer.Ordinal)).ToArray();
+    public IReadOnlyList<AcademicScheduleProposal> PendingScheduleProposals
+    {
+        get
+        {
+            if (Value.ScheduleProposals is not { IsDefaultOrEmpty: false } proposals) return [];
+            var reviewed = ReviewedScheduleProposalIds ?? [];
+            var selected = GetDisposition() == AcademicItemDisposition.Held && Value.Registration is not null
+                ? GetRegistrationSessions().Where(IsRegistrationSessionSelected).ToArray() : [];
+            if (reviewed.IsDefaultOrEmpty && selected.Length == 0) return proposals;
+            return proposals.Where(proposal => !reviewed.Contains(proposal.Id, StringComparer.Ordinal) &&
+                !selected.Any(slot => RepeatsSelectedSession(proposal, slot))).ToArray();
+        }
+    }
+
+    private bool RepeatsSelectedSession(AcademicScheduleProposal proposal, AcademicRegistrationSession slot) =>
+        proposal.IsRegistrationSession && proposal.UnparsedModelTiming is null &&
+        proposal.DateRole is null or AcademicDateRole.Start &&
+        proposal.Date == slot.Date && proposal.Time is not null && proposal.Time == slot.Time &&
+        string.Equals(proposal.Title.Trim(), (slot.Title ?? Value.Registration?.ActivityTitle)?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+        (proposal.EndTime is null || proposal.EndTime == slot.EndTime) &&
+        (string.IsNullOrWhiteSpace(proposal.Location) ||
+            string.Equals(proposal.Location.Trim(), slot.Location?.Trim(), StringComparison.OrdinalIgnoreCase));
 }

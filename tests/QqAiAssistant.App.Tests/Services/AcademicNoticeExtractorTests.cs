@@ -1010,6 +1010,22 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Fact]
+    public async Task PriorInformationalNoticeIsValidContextForTheProviderRequest()
+    {
+        var earlier = AsPublisher(Notice("prior-info", "请了解展馆入场须知。")) with { IsBackgroundOnlyContext = true };
+        var previous = new AcademicItem("prior-item", new("展馆入场须知", AcademicItemKind.Notice, earlier.Text),
+            AcademicItemStatus.Active, [earlier.Source]);
+        var current = AsPublisher(Notice("reminder", "还没进展馆的同学请尽快。")) with
+            { Context = [earlier], ExistingItems = [previous] };
+        var client = new FakeClient(Completed("""[{"source":"m1","disposition":"background","items":[]}]"""));
+        await new AcademicNoticeExtractor(client).ExtractAsync([current]);
+
+        var request = Assert.IsType<AiRequest>(client.Request);
+        Assert.Equal("notice", Assert.Single(request.AcademicExistingItems).Kind);
+        _ = CodexCliAiClient.Prepare(request);
+    }
+
+    [Fact]
     public async Task BackgroundOnlyTextIdentifiesPriorItemButCannotProveUpdateOrSupplyDate()
     {
         const string oldText = "请提交第五章练习，截止时间为11月13日22:00。";
