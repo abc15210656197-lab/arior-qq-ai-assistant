@@ -82,7 +82,7 @@ internal partial class AcademicDrawer
                 live.ActiveStartedAtUtc is not null ? $"已跑 {elapsed}s" : null,
                 live.PendingCount > 0 ? $"待处理 {live.PendingCount} 条" : null
             }.Where(part => !string.IsNullOrWhiteSpace(part)));
-            LedgerHeroSubtitle.Text = live.ActiveStage ?? "正在交给模型分析并核对原文…";
+            LedgerHeroSubtitle.Text = JoinLedgerStatus(live.ActiveStage, live.ArchiveStatus);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
@@ -108,7 +108,7 @@ internal partial class AcademicDrawer
             LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x6B, 0x4E, 0x71));
             LedgerHeroTitle.Text = "静默打包等待中";
             LedgerHeroMeta.Text = $"缓冲 {totalWaiting} 条新消息";
-            LedgerHeroSubtitle.Text = string.Join("；", parts) + more;
+            LedgerHeroSubtitle.Text = JoinLedgerStatus(string.Join("；", parts) + more, live.ArchiveStatus);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Visible;
             LedgerHeroFlushButton.IsEnabled = !_busy;
@@ -120,6 +120,27 @@ internal partial class AcademicDrawer
         }
 
         UpdateLedgerTick(active: false);
+
+        if (live is { ArchiveStatus: not null } or { PendingCount: > 0 })
+        {
+            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0xD9, 0x77, 0x06));
+            LedgerHeroTitle.Text = "还有消息待处理";
+            LedgerHeroMeta.Text = live.PendingCount > 0 ? $"队列待处理 {live.PendingCount:N0} 条通知" : "";
+            LedgerHeroSubtitle.Text = JoinLedgerStatus(live.ArchiveStatus,
+                latest is { Status: AcademicProcessingRunStatus.Succeeded }
+                    ? $"上一批已完成 · {latest.GroupName} · {BuildRunSummary(latest)}"
+                    : latest?.ErrorSummary);
+            LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
+            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRefreshButton.Visibility = Visible(_snapshot.Workflow?.Enabled == true);
+            LedgerHeroRefreshButton.IsEnabled = !_busy;
+            var canRetry = latest is { Status: not AcademicProcessingRunStatus.Succeeded, Entries.Length: > 0,
+                Mode: AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community };
+            _heroRetryRunId = canRetry ? latest!.Id : null;
+            LedgerHeroRetryButton.Visibility = Visible(canRetry);
+            LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
+            return;
+        }
 
         if (latest is null)
         {
@@ -161,12 +182,15 @@ internal partial class AcademicDrawer
             latest.TriggerReason,
             FormatTimeRange(latest.StartedAtUtc, latest.FinishedAtUtc)
         }.Where(part => !string.IsNullOrWhiteSpace(part)));
-        LedgerHeroSubtitle.Text = $"最近一次已完成 · {BuildRunSummary(latest)}";
+        LedgerHeroSubtitle.Text = $"上一批已完成 · {BuildRunSummary(latest)}";
         LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
         LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
         LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
         LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
     }
+
+    private static string JoinLedgerStatus(string? first, string? second) =>
+        string.Join(" · ", new[] { first, second }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
     private void RefreshLedgerView()
     {

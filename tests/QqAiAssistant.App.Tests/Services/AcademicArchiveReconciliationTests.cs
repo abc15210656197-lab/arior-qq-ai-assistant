@@ -62,6 +62,38 @@ public sealed class AcademicArchiveReconciliationTests
     }
 
     [Fact]
+    public void ExplicitlyIgnoredGroupDoesNotBlockVisibleBacklogAndUnhideScansIt()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group, OtherGroup], Start);
+        var version = store.Snapshot(false).AuthorizationVersion;
+        var now = Start.AddHours(1);
+        var visible = Set(Group);
+        var ignored = Set(OtherGroup);
+        store.EnsureArchiveReconciliation(version, now);
+        Assert.Null(store.ReadArchiveRefresh(version, visible));
+
+        var latest = Source("unread-visible", Start.AddMinutes(10));
+        store.EnsureArchiveReconciliation(version, now, ignored);
+        var scan = Assert.IsType<AcademicArchiveRefresh>(store.ReadArchiveRefresh(version, visible, ignored));
+        Assert.True(store.ApplyArchiveRefreshPage(scan, [latest], complete: true, now));
+        Assert.Equal(latest.MessageId, Assert.Single(store.GetDueJobs(now, 10)).Source.MessageId);
+
+        store = fixture.Open();
+        store.EnsureArchiveReconciliation(version, now.AddMinutes(1), ignored);
+        Assert.Null(store.ReadArchiveRefresh(version, visible, ignored));
+
+        store.EnsureArchiveReconciliation(version, now.AddMinutes(2));
+        Assert.Null(store.ReadArchiveRefresh(version, visible));
+        var resumed = Read(store, version, Group, OtherGroup);
+        var formerlyHidden = Source("unread-formerly-hidden", Start.AddMinutes(12), OtherGroup);
+        Assert.True(store.ApplyArchiveRefreshPage(resumed, [latest, formerlyHidden], complete: true, now.AddMinutes(2)));
+        Assert.Equal(new[] { latest.MessageId, formerlyHidden.MessageId },
+            store.GetDueJobs(now.AddMinutes(2), 10).Select(job => job.Source.MessageId));
+    }
+
+    [Fact]
     public void OlderCompletedMigrationGetsOneRepairScanWithoutReplayingHandledMessages()
     {
         using var fixture = new Fixture();

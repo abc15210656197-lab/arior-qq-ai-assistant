@@ -45,6 +45,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private string? _activeRunGroupName;
     private string? _activeRunStage;
     private DateTimeOffset? _activeRunStartedUtc;
+    private IReadOnlySet<string> _ignoredReadingGroups = new HashSet<string>(StringComparer.Ordinal);
     // An unexpected failure leaves the same notices due. If it happens after the model has
     // already replied (for example a refused archive write), retrying every cycle would resend
     // them to the model without end, so consecutive failures hold the worker for a growing pause.
@@ -85,7 +86,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public void SetContext(string? account, IReadOnlyList<AcademicDrawerGroup> groups,
         IReadOnlyList<AcademicDrawerGroup>? communityGroups = null, IReadOnlyList<AcademicDrawerGroup>? backgroundGroups = null,
-        IReadOnlyList<AcademicReadingCandidate>? readingCandidates = null)
+        IReadOnlyList<AcademicReadingCandidate>? readingCandidates = null, IReadOnlySet<string>? ignoredReadingGroups = null)
     {
         lock (_gate)
         {
@@ -94,8 +95,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             backgroundGroups ??= groups.Concat(communityGroups).DistinctBy(group => group.Id).ToArray();
             readingCandidates ??= groups.Select(group => new AcademicReadingCandidate(group, "academic", true, false))
                 .Concat(communityGroups.Select(group => new AcademicReadingCandidate(group, "unclassified", false, true))).ToArray();
+            ignoredReadingGroups ??= new HashSet<string>(StringComparer.Ordinal);
+            var ignoredChanged = !_ignoredReadingGroups.SetEquals(ignoredReadingGroups);
             if (account == _account && _readingCandidates.SequenceEqual(readingCandidates) &&
-                _backgroundGroups.SequenceEqual(backgroundGroups) &&
+                _backgroundGroups.SequenceEqual(backgroundGroups) && !ignoredChanged &&
                 (account is null || _store is not null)) return;
             if (account != _account || !_backgroundGroups.SequenceEqual(backgroundGroups))
             {
@@ -123,6 +126,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 _officialSummaryCycleActive = false;
             }
             _readingCandidates = readingCandidates.ToArray();
+            _ignoredReadingGroups = ignoredReadingGroups.ToHashSet(StringComparer.Ordinal);
             _readingRules = AcademicReadingRule.Defaults();
             if (account is not null && _store is null)
             {
@@ -135,7 +139,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 catch { _notice = "学业数据暂时无法打开，请检查本机归档。"; }
             }
             _readingRules = _store?.ReadReadingRules() ?? _readingRules;
-            ApplyReadingScope(ResolveReadingScope(_readingRules), accountChanged);
+            ApplyReadingScope(ResolveReadingScope(_readingRules), accountChanged || ignoredChanged);
             Signal();
         }
         Changed?.Invoke();
@@ -153,7 +157,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var workflow = _store?.Snapshot(availableGroupIds: availableGroups);
             var scopeChanged = workflow?.EnabledAtUtc is not null &&
-                !workflow.GroupIds.ToHashSet(StringComparer.Ordinal).SetEquals(_groups.Select(item => item.Id));
+                !workflow.GroupIds.Where(group => !_ignoredReadingGroups.Contains(group))
+                    .ToHashSet(StringComparer.Ordinal).SetEquals(_groups.Select(item => item.Id));
             var status = _notice ?? (workflow is null ? "连接 QQ 后即可开启学业助手。" :
                 workflow.EnabledAtUtc is null ? "确认读取范围后，从近七天的本机消息开始整理。" :
                 workflow.RequiresProviderAuthorization ? $"确认 {EffectiveProviderLabel} 的读取范围后继续整理。" :
@@ -184,6 +189,31 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (_workspaceMemory.Unavailable && workflow is { Enabled: true, RequiresProviderAuthorization: false })
                 status = "暂时无法读取记忆文档，待整理通知已保留。请检查文档格式和权限，恢复后会继续整理。";
             var visibleBackgroundGroups = VisibleBackgroundGroups();
+            var archive = workflow is { Enabled: true, RequiresProviderAuthorization: false }
+                ? _store?.ReadArchiveRefreshProgress(workflow.AuthorizationVersion) : null;
+            string? archiveStatus = null;
+            if (archive is not null)
+            {
+                var eligibleOfficial = ScopeIds(_groups);
+                var unavailable = workflow!.GroupIds.Count(group =>
+                    !eligibleOfficial.Contains(group) && !_ignoredReadingGroups.Contains(group));
+                archiveStatus = unavailable > 0
+                    ? $"本地补扫待继续 · {unavailable} 个已授权群暂不可读取"
+                    : $"本地补扫未完成 · 扫到 {(archive.AfterSentAtUtc ?? archive.StartUtc).ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}" +
+                        $" / {archive.ThroughUtc.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}";
+            }
+            var communityActivity = _communityRun is not null
+                ? string.Join(" · ", new[] { _communityActiveGroup, _communityActiveStage, _communityStatus }
+                    .Where(part => !string.IsNullOrWhiteSpace(part)))
+                : _communityStatus;
+            if (!_workspaceMemory.Unavailable && workflow is { Enabled: true, RequiresProviderAuthorization: false })
+            {
+                if (_busy)
+                    status = string.Join(" · ", new[] { _activeRunGroupName, _activeRunStage ?? "正在整理学业通知…", archiveStatus }
+                        .Where(part => !string.IsNullOrWhiteSpace(part)));
+                else if (archiveStatus is not null)
+                    status = archiveStatus;
+            }
             var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
                     workflow.GroupIds.Count + workflow.CommunityGroupIds.Count > 0, workflow?.PreviewFailures ?? 0, scopeChanged,
@@ -198,8 +228,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 CommunityEnabled = workflow?.CommunityGroupIds.Count > 0,
                 CommunityRetryPending = _communityFailures > 0,
                 CommunityScopeChanged = workflow?.CommunityGroupIds.Count > 0 &&
-                    !workflow.CommunityGroupIds.ToHashSet(StringComparer.Ordinal).SetEquals(_communityGroups.Select(group => group.Id)),
-                CommunityStatusText = _communityStatus,
+                    !workflow.CommunityGroupIds.Where(group => !_ignoredReadingGroups.Contains(group))
+                        .ToHashSet(StringComparer.Ordinal).SetEquals(_communityGroups.Select(group => group.Id)),
+                CommunityStatusText = communityActivity,
                 AllVisibleGroups = _backgroundGroups,
                 IsBuildingGroupBackgrounds = _groupBackgroundRun is not null,
                 GroupBackgroundStatus = _groupBackgroundStatus,
@@ -210,11 +241,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 OpenFragments = _store?.ReadOpenFragments(null, DateTimeOffset.UtcNow, availableGroups) ?? [],
                 ProcessingLiveState = new AcademicProcessingLiveState(
                     IsActive: _busy || _communityRun is not null || _itemRecheckRun is not null,
-                    ActiveGroupName: _busy ? _activeRunGroupName : _communityRun is not null ? "定时整理群聊" : _itemRecheckRun is not null ? "单条重核" : null,
-                    ActiveStage: _busy ? _activeRunStage ?? "正在整理学业通知…" : _communityRun is not null ? _communityStatus ?? "正在逐群通读…" : _itemRecheckRun is not null ? "正在回查同群原文…" : null,
-                    ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : null,
+                    ActiveGroupName: _busy ? _activeRunGroupName : _communityRun is not null ? _communityActiveGroup : _itemRecheckRun is not null ? "单条重核" : null,
+                    ActiveStage: _busy ? _activeRunStage ?? "正在整理学业通知…" : _communityRun is not null
+                        ? string.Join(" · ", new[] { _communityActiveStage, _communityStatus ?? "正在准备定时整理…" }
+                            .Where(part => !string.IsNullOrWhiteSpace(part)))
+                        : _itemRecheckRun is not null ? "正在回查同群原文…" : null,
+                    ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : _communityActiveStartedUtc,
                     PendingCount: workflow?.Pending ?? 0,
-                    QuietWaitingGroups: _quietWaitingGroups),
+                    QuietWaitingGroups: _quietWaitingGroups) { ArchiveStatus = archiveStatus },
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
             };
             if (!includeGroupMemories || _store is null) return snapshot;
@@ -683,6 +717,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         string account;
         Dictionary<string, string> allowed;
         CancellationTokenSource operation;
+        IReadOnlySet<string> ignoredReadingGroups;
         AcademicGroupBackgroundModelSelection? selectedProvider;
         lock (_gate)
         {
@@ -693,8 +728,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             account = currentAccount;
             snapshot = state;
             selectedProvider = CaptureProviderOverride();
+            ignoredReadingGroups = _ignoredReadingGroups;
             var authorized = state.GroupIds.ToHashSet(StringComparer.Ordinal);
-            allowed = _groups.Where(group => authorized.Contains(group.Id))
+            allowed = _groups.Where(group => authorized.Contains(group.Id) && !ignoredReadingGroups.Contains(group.Id))
                 .ToDictionary(group => group.Id, group => group.Name, StringComparer.Ordinal);
             operation = _running = CancellationTokenSource.CreateLinkedTokenSource(stop);
         }
@@ -724,13 +760,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
-                    store.EnsureArchiveReconciliation(snapshot.AuthorizationVersion, DateTimeOffset.UtcNow);
+                    store.EnsureArchiveReconciliation(snapshot.AuthorizationVersion, DateTimeOffset.UtcNow, ignoredReadingGroups);
                     store.StartResummary(snapshot.AuthorizationVersion);
                 }
 
             var receiptCapacity = Math.Min(24, AcademicWorkflowStore.MaximumPendingJobs - snapshot.Pending);
             if (receiptCapacity > 0) ReceiveRealtimeJobs(account, store, allowed, receiptCapacity, token);
-            var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion, token);
+            var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion, ignoredReadingGroups, token);
             var learningSettings = store.ReadLearningSnapshot().Settings;
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
             // The organizing interval applies when the quiet window is off, or on top of it when the advanced option
@@ -808,7 +844,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                                     .ToHashSet(StringComparer.Ordinal);
                                 var result = store.GetResummaryBatch(summaryGroups,
                                     snapshot.AuthorizationVersion, 1);
-                                if (result.Pending > 0)
+                                if (store.ReadArchiveRefreshProgress(snapshot.AuthorizationVersion) is not null)
+                                    _notice = "本机归档补扫尚未完成，部分批次已保存。";
+                                else if (result.Pending > 0)
                                     _notice ??= $"仍有 {result.Pending:N0} 项待重新整理，可重试刷新。";
                                 else _notice = current.Pending > 0
                                     ? $"本轮刷新结束，仍有 {current.Pending:N0} 条通知等待重试。"
@@ -870,7 +908,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 : wasRefreshRequested ? "全面刷新"
                 : quietMinutes > 0 ? "新消息静默封批"
                 : "新消息到达";
-            SetBusy(true, batchGroupName, $"正在整理 {notices.Count} 条通知…", batchStartedUtc);
+            SetBusy(true, batchGroupName, $"准备本批 {notices.Count} 条通知的上下文和附件…", batchStartedUtc);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -886,6 +924,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 var verification = VerificationOptionsFor(first.Source);
                 using var checks = UseChecksOf(model, first.Source);
+                SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc);
                 extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
                     part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
                         ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
@@ -1097,9 +1136,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     }
 
     private bool ReceiveArchiveRefreshPage(string account, AcademicWorkflowStore store,
-        IReadOnlyDictionary<string, string> allowed, long authorizationVersion, CancellationToken token)
+        IReadOnlyDictionary<string, string> allowed, long authorizationVersion, IReadOnlySet<string> ignoredGroups,
+        CancellationToken token)
     {
-        var refresh = store.ReadArchiveRefresh(authorizationVersion, allowed.Keys.ToHashSet(StringComparer.Ordinal));
+        var refresh = store.ReadArchiveRefresh(authorizationVersion, allowed.Keys.ToHashSet(StringComparer.Ordinal), ignoredGroups);
         if (refresh is null) return false;
         var capacity = Math.Min(256, AcademicWorkflowStore.MaximumPendingJobs - store.Snapshot(false).Pending);
         if (capacity <= 0) return false;

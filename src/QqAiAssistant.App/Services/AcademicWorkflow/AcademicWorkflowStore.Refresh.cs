@@ -14,24 +14,33 @@ public sealed partial class AcademicWorkflowStore
     // Older versions could archive a notification without creating an academic receipt.
     // Persist the migration marker together with its cursor so shutdown resumes the same
     // scan, and bind it to the recipient and authorization that permit processing it.
-    internal void EnsureArchiveReconciliation(long authorizationVersion, DateTimeOffset now)
+    internal void EnsureArchiveReconciliation(long authorizationVersion, DateTimeOffset now,
+        IReadOnlySet<string>? ignoredGroups = null)
     {
         lock (_sync)
         {
-            if (!CanResummarize(authorizationVersion) || _state.EnabledAtUtc is null ||
-                _state.ArchiveReconciliation is { Version: >= CurrentArchiveReconciliationVersion } done &&
-                done.AuthorizationVersion == authorizationVersion && done.Recipient == _currentRecipient) return;
+            if (!CanResummarize(authorizationVersion) || _state.EnabledAtUtc is null) return;
+            var ignored = _state.GroupIds.Where(group => ignoredGroups?.Contains(group) == true)
+                .Order(StringComparer.Ordinal).ToArray();
+            var done = _state.ArchiveReconciliation;
+            var ignoredChanged = !(done?.IgnoredOfficialGroups ?? []).SequenceEqual(ignored, StringComparer.Ordinal);
+            if (done is { Version: >= CurrentArchiveReconciliationVersion } &&
+                done.AuthorizationVersion == authorizationVersion && done.Recipient == _currentRecipient &&
+                !ignoredChanged) return;
             // Version 1 could advance past a temporarily missing group's messages. Its
             // partial cursor is not safe to resume; repeat only the recent unseen scan.
             // Current-version resumes and pre-migration manual scans keep their cursor.
             var upgrading = _state.ArchiveReconciliation is { Version: < CurrentArchiveReconciliationVersion };
-            var refresh = !upgrading && _state.ArchiveRefresh is { } existing && existing.AuthorizationVersion == authorizationVersion
+            var existing = _state.ArchiveRefresh is { } previous && previous.AuthorizationVersion == authorizationVersion
+                ? previous : null;
+            var refresh = !upgrading && !ignoredChanged && existing is not null
                 ? existing : CreateArchiveRefresh(authorizationVersion, now);
             if (refresh is null) return;
             Persist(_state with
             {
-                ArchiveRefresh = refresh,
+                ArchiveRefresh = existing is { RevisitUnrepresented: true } ? refresh with { RevisitUnrepresented = true } : refresh,
                 ArchiveReconciliation = new(CurrentArchiveReconciliationVersion, authorizationVersion, _currentRecipient)
+                    { IgnoredOfficialGroups = ignored.Length == 0 ? null : ignored }
             });
         }
     }
@@ -61,14 +70,21 @@ public sealed partial class AcademicWorkflowStore
         return start < now ? new(authorizationVersion, start, now) : null;
     }
 
-    internal AcademicArchiveRefresh? ReadArchiveRefresh(long authorizationVersion, IReadOnlySet<string> availableGroups)
+    internal AcademicArchiveRefresh? ReadArchiveRefresh(long authorizationVersion, IReadOnlySet<string> availableGroups,
+        IReadOnlySet<string>? ignoredGroups = null)
     {
         ArgumentNullException.ThrowIfNull(availableGroups);
         lock (_sync)
             // This cursor spans the authorized groups. An empty or partial directory must
             // not turn an unqueried group into a completed page, especially after restart.
-            return CanResummarize(authorizationVersion) && _state.GroupIds.All(availableGroups.Contains) &&
-                _state.ArchiveRefresh is { } refresh &&
+            return _state.GroupIds.All(group => availableGroups.Contains(group) || ignoredGroups?.Contains(group) == true)
+                ? ReadArchiveRefreshProgress(authorizationVersion) : null;
+    }
+
+    internal AcademicArchiveRefresh? ReadArchiveRefreshProgress(long authorizationVersion)
+    {
+        lock (_sync)
+            return CanResummarize(authorizationVersion) && _state.ArchiveRefresh is { } refresh &&
                 refresh.AuthorizationVersion == authorizationVersion ? refresh : null;
     }
 
@@ -125,7 +141,14 @@ public sealed partial class AcademicWorkflowStore
             refresh.AfterMessageId is { } id && ValidIdentifier(id));
 
     private static bool ValidArchiveReconciliation(AcademicArchiveReconciliation? state) => state is null ||
-        state.Version > 0 && state.AuthorizationVersion > 0 && ValidIdentifier(state.Recipient);
+        state.Version > 0 && state.AuthorizationVersion > 0 && ValidIdentifier(state.Recipient) &&
+        (state.IgnoredOfficialGroups is null || state.IgnoredOfficialGroups.Length <= MaximumAuthorizedGroups &&
+            state.IgnoredOfficialGroups.All(ValidGroupId) &&
+            state.IgnoredOfficialGroups.Distinct(StringComparer.Ordinal).Count() == state.IgnoredOfficialGroups.Length);
 
-    private sealed record AcademicArchiveReconciliation(int Version, long AuthorizationVersion, string Recipient);
+    private sealed record AcademicArchiveReconciliation(int Version, long AuthorizationVersion, string Recipient)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? IgnoredOfficialGroups { get; init; }
+    }
 }

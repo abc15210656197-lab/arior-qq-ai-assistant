@@ -16,6 +16,9 @@ internal sealed partial class AcademicWorkflowController
     // A failed run keeps its cursor. Successful message IDs avoid repeated model calls in this process.
     private int _communityFailures;
     private string? _communityStatus;
+    private string? _communityActiveGroup;
+    private string? _communityActiveStage;
+    private DateTimeOffset? _communityActiveStartedUtc;
     private bool _communityRefreshRequested;
     private DateTimeOffset? _communitySucceededStart;
     private long _communitySucceededAuthorization;
@@ -42,6 +45,8 @@ internal sealed partial class AcademicWorkflowController
         _communityRetryAfter = default;
         _communityFailures = 0;
         _communityStatus = null;
+        _communityActiveGroup = _communityActiveStage = null;
+        _communityActiveStartedUtc = null;
         _communityRefreshRequested = false;
         _communitySucceededStart = null;
         _communitySucceededIds.Clear();
@@ -293,8 +298,20 @@ internal sealed partial class AcademicWorkflowController
                 var batchStarted = Stopwatch.GetTimestamp();
                 var batchStartedUtc = DateTimeOffset.UtcNow;
                 var preparedBatch = batch.ToList();
+                void UpdateActiveBatch(string stage)
+                {
+                    lock (_gate)
+                    {
+                        if (!ReferenceEquals(_communityRun, operation) || token.IsCancellationRequested) return;
+                        _communityActiveGroup = batch[0].Source.GroupName;
+                        _communityActiveStage = stage;
+                        _communityActiveStartedUtc = batchStartedUtc;
+                    }
+                    Changed?.Invoke();
+                }
                 try
                 {
+                    UpdateActiveBatch($"准备本批 {batch.Count:N0} 条消息和附件");
                     var dynamicMemory = BuildNoticeMemory(store, batch);
                     // The rule group decides whether linked pages, images and files of these messages are read.
                     for (var index = 0; index < preparedBatch.Count; index++)
@@ -305,6 +322,7 @@ internal sealed partial class AcademicWorkflowController
                     var originalTranscript = reading.Transcript.Concat(batch).ToArray();
                     var verification = VerificationOptionsFor(preparedBatch[0].Source);
                     using var checks = UseChecksOf(model, preparedBatch[0].Source);
+                    UpdateActiveBatch($"模型正在通读本批 {batch.Count:N0} 条消息");
                     var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
                         part => model.Extractor.ExtractCommunityChronologicalAsync(part,
                             part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
@@ -355,6 +373,7 @@ internal sealed partial class AcademicWorkflowController
                     }
                     succeeded++;
                 }
+
                 catch (Exception error) when (!token.IsCancellationRequested && error is LocalAiException or System.IO.InvalidDataException)
                 {
                     if (preparedBatch.Count > 0)
@@ -452,7 +471,12 @@ internal sealed partial class AcademicWorkflowController
             {
                 lock (_gate)
                 {
-                    if (ReferenceEquals(_communityRun, operation)) _communityRun = null;
+                    if (ReferenceEquals(_communityRun, operation))
+                    {
+                        _communityRun = null;
+                        _communityActiveGroup = _communityActiveStage = null;
+                        _communityActiveStartedUtc = null;
+                    }
                     operation.Dispose();
                 }
                 if (!stop.IsCancellationRequested) Changed?.Invoke();

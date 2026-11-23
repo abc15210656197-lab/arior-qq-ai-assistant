@@ -43,7 +43,10 @@ public sealed record AcademicProcessingLiveState(
     string? ActiveStage,
     DateTimeOffset? ActiveStartedAtUtc,
     int PendingCount,
-    IReadOnlyList<AcademicQuietWaitingGroup> QuietWaitingGroups);
+    IReadOnlyList<AcademicQuietWaitingGroup> QuietWaitingGroups)
+{
+    public string? ArchiveStatus { get; init; }
+}
 
 public sealed record AcademicProcessingRunRecord(
     string Id,

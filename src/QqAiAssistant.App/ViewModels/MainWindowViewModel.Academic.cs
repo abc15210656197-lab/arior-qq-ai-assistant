@@ -7,6 +7,10 @@ public sealed partial class MainWindowViewModel
 {
     internal event Action? AcademicGroupsChanged;
 
+    internal IReadOnlySet<string> GetIgnoredAcademicGroups() => _groupingPersistenceAvailable
+        ? _bulkIgnoredGroupIds.ToHashSet(StringComparer.Ordinal)
+        : new HashSet<string>(StringComparer.Ordinal);
+
     internal IReadOnlyList<AcademicReadingCandidate> GetReadingCandidates() => _groupingPersistenceAvailable
         ? Groups.Where(group => group.IsGroup && !group.IsBulkSelectionIgnored)
             .Select(group => new AcademicReadingCandidate(new(group.GroupId, group.NameAndRemark), CategoryId(group),

@@ -55,7 +55,9 @@ internal sealed partial class AcademicWorkflowController
             if (!await PrepareModelAsync(model, token)) return false;
             token.ThrowIfCancellationRequested();
             SetNotice($"正在按新规则重新整理已提取事项，剩余 {batch.Pending:N0} 项。");
-            SetBusy(true);
+            var groupNames = string.Join("、", notices.Select(notice => notice.Source.GroupName).Distinct(StringComparer.Ordinal));
+            SetBusy(true, groupNames, $"按新规则重新核对 · 本批 {notices.Count} 条原文 · 剩余 {batch.Pending:N0} 项",
+                DateTimeOffset.UtcNow);
             try
             {
                 var enabled = snapshot.EnabledAtUtc!.Value;
@@ -98,7 +100,7 @@ internal sealed partial class AcademicWorkflowController
             SignalLearning();
             var progress = store.GetResummaryBatch(groups, snapshot.AuthorizationVersion, maximumSources: 1);
             _notice = progress.Pending > 0 ? $"已重新整理 {progress.Updated:N0} 项，剩余 {progress.Pending:N0} 项。" :
-                $"重新整理结束，更新 {progress.Updated:N0} 项，保留 {progress.Skipped:N0} 项原内容。" +
+                $"旧事项复核结束，更新 {progress.Updated:N0} 项，保留 {progress.Skipped:N0} 项原内容。" +
                 (progress.Rejected > 0 ? $"其中 {progress.Rejected:N0} 项的模型输出未通过核验。" : "");
         }
         Changed?.Invoke();

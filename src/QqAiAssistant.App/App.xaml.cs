@@ -451,7 +451,7 @@ public partial class App : Application
         {
             var account = _liveSession.ConversationGroupingAccountKey;
             _academicWorkflow?.SetContext(account, viewModel.GetAcademicGroups(), viewModel.GetCommunityAcademicGroups(),
-                viewModel.GetBackgroundGroups(), viewModel.GetReadingCandidates());
+                viewModel.GetBackgroundGroups(), viewModel.GetReadingCandidates(), viewModel.GetIgnoredAcademicGroups());
             if (account is not null && _academicWorkflow is { } workflow && _timetableInboxAttempts.TryAdd(account, 0))
                 _ = ImportStagedAcademicDataAsync(workflow, account, viewModel, memoryDocument);
         }
