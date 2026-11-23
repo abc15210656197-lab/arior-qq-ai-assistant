@@ -248,7 +248,7 @@ public sealed partial class MainWindowViewModel
         bool includeInModelContext = true, AiPublicWebSource[]? publicWebSources = null,
         ObservableCollection<AcademicChatProposalViewModel>? academicProposals = null,
         ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null,
-        bool isAcademicChatContext = false)
+        bool isAcademicChatContext = false, ObservableCollection<KnowledgeChatProposalViewModel>? knowledgeProposals = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
@@ -270,6 +270,7 @@ public sealed partial class MainWindowViewModel
             AcademicScopeRecorded = isAcademicChatContext,
             AcademicScope = isAcademicChatContext ? _chatScopeManager?.GetCurrent()?.Scope : null,
             AcademicProposals = academicProposals,
+            KnowledgeProposals = knowledgeProposals,
             ReferencedAcademicItems = referencedAcademicItems,
             CompletedAtUtc = now,
             Elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero,

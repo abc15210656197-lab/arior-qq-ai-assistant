@@ -51,6 +51,7 @@ public sealed partial class MainWindowViewModel
         !string.IsNullOrWhiteSpace(question) && question.Trim().Length <= LocalAiEvidenceBuilder.MaximumQuestionCharacters &&
         (PublicWebEnabled ? HasAvailableAiModel
             : ((!HasAttachments && (IsCapabilityQuestion(question) || IsMediaReceiptQuestion(question))) ||
+                  (!HasAttachments && _academicFeedback is not null && ChatQuestionRouting.TryReadRememberRequest(question, out _)) ||
                   (_academicFeedback is not null && HasAvailableAiModel &&
                       (!HasAttachments || _attachmentWorkspace is not null) && RecognizesImportWording(_advancedOptions) &&
                       ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments)) ||
@@ -223,7 +224,9 @@ public sealed partial class MainWindowViewModel
         }
         var capabilitiesOnly = !HasAttachments && IsCapabilityQuestion(question);
         var mediaReceiptOnly = !HasAttachments && IsMediaReceiptQuestion(question);
-        var localOnly = capabilitiesOnly || mediaReceiptOnly;
+        var rememberFact = !HasAttachments && !capabilitiesOnly && !mediaReceiptOnly && _academicFeedback is not null &&
+            ChatQuestionRouting.TryReadRememberRequest(question, out var fact) ? fact : null;
+        var localOnly = capabilitiesOnly || mediaReceiptOnly || rememberFact is not null;
         if (!localOnly)
         {
             var hadScope = _chatScopeManager!.GetCurrent() is not null;
@@ -343,6 +346,11 @@ public sealed partial class MainWindowViewModel
             if (mediaReceiptOnly)
             {
                 AnswerMediaReceipt(question, token);
+                return;
+            }
+            if (rememberFact is not null)
+            {
+                AnswerRememberRequest(question, rememberFact, capturedScope?.Scope, token);
                 return;
             }
             if (explicitAcademicImport)

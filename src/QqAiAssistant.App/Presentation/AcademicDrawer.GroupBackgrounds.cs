@@ -116,6 +116,8 @@ internal partial class AcademicDrawer
         var recentContexts = snapshot.RecentGroupContexts.GroupBy(context => context.GroupId)
             .ToDictionary(group => group.Key, group => group.OrderByDescending(context => context.UpdatedAtUtc).First(), StringComparer.Ordinal);
         var official = snapshot.EligibleGroups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        var knowledge = snapshot.KnowledgeCards.Where(card => card.IsInUse && card.GroupId is not null)
+            .ToLookup(card => card.GroupId!, StringComparer.Ordinal);
         var previous = rows.ToDictionary(row => row.GroupId, StringComparer.Ordinal);
         var next = groups.Select(group =>
         {
@@ -123,8 +125,9 @@ internal partial class AcademicDrawer
             var recent = recentContexts.GetValueOrDefault(group.Id);
             var note = snapshot.GroupBackgroundNotes.GetValueOrDefault(group.Id) ?? "";
             if (!previous.TryGetValue(group.Id, out var row))
-                return new GroupBackgroundRow(group.Id, group.Name, background, note, !official.Contains(group.Id), recent);
-            row.Update(group.Name, background, note, !official.Contains(group.Id), recent);
+                row = new GroupBackgroundRow(group.Id, group.Name, background, note, !official.Contains(group.Id), recent);
+            else row.Update(group.Name, background, note, !official.Contains(group.Id), recent);
+            row.UpdateKnowledge(knowledge[group.Id]);
             return row;
         }).ToArray();
         ReconcileRows(rows, next, row => row.GroupId, ReferenceEquals);
@@ -221,6 +224,20 @@ internal partial class AcademicDrawer
             }
         }
         public bool HasUnsavedNote => !string.Equals(_note.Trim(), _savedNote, StringComparison.Ordinal);
+        /// <summary>The group's cards in use, read-only here; they are edited in memory management.</summary>
+        public string[] Knowledge { get; private set; } = [];
+        public bool HasKnowledge => Knowledge.Length > 0;
+
+        internal void UpdateKnowledge(IEnumerable<AcademicKnowledgeCard> cards)
+        {
+            var lines = cards.OrderBy(card => card.IsUsers ? 0 : 1).ThenByDescending(card => card.LastSeenUtc)
+                .ThenBy(card => card.Id, StringComparer.Ordinal)
+                .Select(card => KnowledgeCardsView.KindLabel(card.Kind) + " · " + MemoryDisplayText.Clean(card.Text).Trim()).ToArray();
+            if (lines.SequenceEqual(Knowledge, StringComparer.Ordinal)) return;
+            Knowledge = lines;
+            Notify(nameof(Knowledge));
+            Notify(nameof(HasKnowledge));
+        }
         public string NoteStatus => _noteMessage ?? (HasUnsavedNote ? "尚未保存" : _savedNote.Length > 0 ? "已保存" : "");
 
         internal void Update(string groupName, AcademicGroupBackground? background, string savedNote, bool isCommunity,

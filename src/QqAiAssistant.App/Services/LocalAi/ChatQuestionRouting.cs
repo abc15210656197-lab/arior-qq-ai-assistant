@@ -87,6 +87,31 @@ internal static class ChatQuestionRouting
         RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
 
+    // "记住：老地方是仙二201" asks to keep a piece of knowledge. "记一下" stays with recording schedule items.
+    private static readonly Regex RememberRequest = new(
+        """^\s*(?:(?:请|麻烦)(?:你)?\s*)?(?:帮我)?\s*(?:记住|记牢|记好)\s*(?:一下|这个|这条|以下)?\s*[:：，,]?\s*(?<fact>[\s\S]+?)\s*$""",
+        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    /// <summary>
+    /// A request to remember a piece of stable knowledge, and that knowledge. A question ("你记住了吗？") is not one, and
+    /// neither is a matter with a specific date, which belongs to the schedule.
+    /// </summary>
+    internal static bool TryReadRememberRequest(string question, out string fact)
+    {
+        fact = string.Empty;
+        if (string.IsNullOrWhiteSpace(question)) return false;
+        Match match;
+        try { match = RememberRequest.Match(question); }
+        catch (RegexMatchTimeoutException) { return false; }
+        if (!match.Success) return false;
+        var text = match.Groups["fact"].Value.Trim();
+        if (text.Length < 2 || text.Length > 4000 || text[^1] is '?' or '？' ||
+            text.EndsWith("吗", StringComparison.Ordinal) || text.EndsWith("么", StringComparison.Ordinal) ||
+            AcademicWorkflow.AcademicNoticeExtractor.MentionsSpecificDate(text)) return false;
+        fact = text;
+        return true;
+    }
+
     internal static bool IsExplicitAcademicImportIntent(string question, bool hasMentionedItems, bool hasAttachments)
     {
         if (string.IsNullOrWhiteSpace(question)) return false;

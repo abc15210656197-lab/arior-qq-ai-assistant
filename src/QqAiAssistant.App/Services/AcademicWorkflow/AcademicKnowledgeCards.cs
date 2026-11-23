@@ -100,6 +100,39 @@ internal static class AcademicKnowledgeText
         return builder.ToString();
     }
 
+    // "老地方就是仙二201", "DDL 指截止时间": the explained phrase comes first.
+    private static readonly System.Text.RegularExpressions.Regex Definition = new(
+        @"^(?<key>[^，,。；;：:\s]{1,12}?)\s*(?:就是|是指|指的是|指|即|=|＝)\s*\S",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly System.Text.RegularExpressions.Regex PersonWords = new(
+        "老师|助教|学委|班长|课代表|辅导员|负责人|同学", System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+    private static readonly System.Text.RegularExpressions.Regex PlaceWords = new(
+        @"教室|楼|馆|室|地点|校区|食堂|广场|中心|[\u4e00-\u9fff]{1,4}\d{2,4}", System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    /// <summary>
+    /// A first guess at what a stated piece of knowledge is about, and the phrase it explains, for a card the user
+    /// then saves as it is or corrects.
+    /// </summary>
+    internal static (AcademicKnowledgeKind Kind, string? Key) ReadStatement(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        try
+        {
+            var match = Definition.Match(text);
+            var key = match.Success ? match.Groups["key"].Value.Trim() : null;
+            if (key is { Length: 0 }) key = null;
+            var kind = text.StartsWith('我') || text.StartsWith("本人", StringComparison.Ordinal) ? AcademicKnowledgeKind.MyRelation
+                : PersonWords.IsMatch(text) ? AcademicKnowledgeKind.Person
+                : PlaceWords.IsMatch(text) ? AcademicKnowledgeKind.Place
+                : key is not null ? AcademicKnowledgeKind.Wording
+                : AcademicKnowledgeKind.Convention;
+            return (kind, key);
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return (AcademicKnowledgeKind.Convention, null); }
+    }
+
     /// <summary>Whether the normalized key appears in the normalized text.</summary>
     internal static bool Mentions(string? text, string? key)
     {

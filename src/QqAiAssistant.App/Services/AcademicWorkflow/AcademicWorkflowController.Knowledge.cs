@@ -9,6 +9,11 @@ internal sealed partial class AcademicWorkflowController
     public Task SaveKnowledgeCardAsync(string? id, AcademicKnowledgeKind kind, string text, string? key, string? groupId) =>
         ChangeAsync(store => store.SaveUserKnowledgeCard(id, kind, text, key, groupId, VisibleBackgroundGroups(), DateTimeOffset.UtcNow));
 
+    /// <summary>Saves knowledge the user stated in chat as their own card.</summary>
+    internal Task SaveChatKnowledgeCardAsync(AcademicKnowledgeKind kind, string text, string? key, string? groupId) =>
+        ChangeAsync(store => store.SaveUserKnowledgeCard(null, kind, text, key, groupId, VisibleBackgroundGroups(),
+            DateTimeOffset.UtcNow, AcademicKnowledgeOrigin.Chat));
+
     public Task ConfirmKnowledgeCardAsync(string id) => ChangeAsync(store =>
     {
         RequireVisibleKnowledgeCard(store, id);

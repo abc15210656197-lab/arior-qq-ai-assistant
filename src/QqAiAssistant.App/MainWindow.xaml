@@ -884,6 +884,38 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <ItemsControl ItemsSource="{Binding KnowledgeProposals}" Margin="0,12,0,0"
+                                  Visibility="{Binding HasKnowledgeProposals, Converter={StaticResource BooleanVisibility}}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
+                                  BorderThickness="1" CornerRadius="10" Padding="13,10" Margin="0,0,0,8">
+                            <StackPanel>
+                              <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                <WrapPanel VerticalAlignment="Center">
+                                  <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
+                                    <TextBlock Text="{Binding KindLabel, StringFormat=记忆 · {0}}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
+                                  </Border>
+                                  <TextBlock Text="{Binding Text}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
+                                </WrapPanel>
+                              </DockPanel>
+                              <TextBlock Text="{Binding ScopeLabel}" FontSize="12" Foreground="{StaticResource AcademicGoldInk}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                              <WrapPanel Margin="0,9,0,0" Visibility="{Binding IsPending, Converter={StaticResource BooleanVisibility}}">
+                                <Button Content="{Binding SaveLabel}" Command="{Binding SaveCommand}" Style="{StaticResource SecondaryButton}"
+                                        MinHeight="28" Padding="10,4" Margin="0,0,7,0"/>
+                                <Button Content="存为整体知识" Command="{Binding SaveEveryGroupCommand}" Style="{StaticResource QuietButton}"
+                                        BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1" MinHeight="28" Padding="10,4" Margin="0,0,7,0"
+                                        Visibility="{Binding HasGroup, Converter={StaticResource BooleanVisibility}}"/>
+                                <Button Content="放弃" Command="{Binding DismissCommand}" Style="{StaticResource QuietButton}"
+                                        MinHeight="28" Padding="8,4"/>
+                              </WrapPanel>
+                            </StackPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                     <ItemsControl ItemsSource="{Binding ReferencedAcademicItems}" Margin="0,6,0,0"
                                   Visibility="{Binding HasReferencedAcademicItems, Converter={StaticResource BooleanVisibility}}">
                       <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>

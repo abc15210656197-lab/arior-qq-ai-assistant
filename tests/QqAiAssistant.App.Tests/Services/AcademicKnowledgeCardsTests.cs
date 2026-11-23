@@ -362,6 +362,54 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.Equal("m-1", Assert.Single(card.Citations).MessageId);
     }
 
+    [Theory]
+    [InlineData("记住：老地方就是仙二201", "老地方就是仙二201")]
+    [InlineData("帮我记住 每周三习题课在仙二201", "每周三习题课在仙二201")]
+    [InlineData("请记住，我是二班的学委", "我是二班的学委")]
+    [InlineData("你记住了吗？", null)]
+    [InlineData("记住了", null)]
+    [InlineData("记住明天交作业", null)]
+    [InlineData("记一下周五交实验报告", null)]
+    [InlineData("老地方是哪里", null)]
+    public void Chat_tells_a_request_to_remember_knowledge_from_questions_and_dated_matters(string question, string? fact)
+    {
+        Assert.Equal(fact is not null, QqAiAssistant.App.Services.LocalAi.ChatQuestionRouting.TryReadRememberRequest(question, out var read));
+        if (fact is not null) Assert.Equal(fact, read);
+    }
+
+    [Theory]
+    [InlineData("老地方就是仙二201", (int)AcademicKnowledgeKind.Place, "老地方")]
+    [InlineData("DDL 指截止时间", (int)AcademicKnowledgeKind.Wording, "DDL")]
+    [InlineData("李老师负责收作业", (int)AcademicKnowledgeKind.Person, null)]
+    [InlineData("我是二班的学委", (int)AcademicKnowledgeKind.MyRelation, null)]
+    [InlineData("作业一律交纸质版", (int)AcademicKnowledgeKind.Convention, null)]
+    public void A_stated_fact_gets_a_first_guess_at_its_kind_and_the_phrase_it_explains(string text, int kind, string? key)
+    {
+        var (readKind, readKey) = AcademicKnowledgeText.ReadStatement(text);
+        Assert.Equal((AcademicKnowledgeKind)kind, readKind);
+        Assert.Equal(key, readKey);
+    }
+
+    [Fact]
+    public void The_drawer_lists_a_groups_cards_in_use_read_only()
+    {
+        var rows = new System.Collections.ObjectModel.ObservableCollection<QqAiAssistant.App.Presentation.AcademicDrawer.GroupBackgroundRow>();
+        var snapshot = new QqAiAssistant.App.Presentation.AcademicDrawerSnapshot(null, [], "", false)
+        {
+            AllVisibleGroups = [new QqAiAssistant.App.Presentation.AcademicDrawerGroup(Group, "线代群")],
+            KnowledgeCards =
+            [
+                Model("老地方指仙二201", "老地方", Group) with { Status = AcademicKnowledgeStatus.UserWritten },
+                Model("老地方指仙二203", "老地方", Group) with { Status = AcademicKnowledgeStatus.Pending },
+                Model("DDL 指截止时间", "DDL", null)
+            ]
+        };
+
+        QqAiAssistant.App.Presentation.AcademicDrawer.SynchronizeGroupBackgroundRows(rows, snapshot);
+
+        Assert.Equal(new[] { "地点 · 老地方指仙二201" }, Assert.Single(rows).Knowledge);
+    }
+
     private static AcademicNotice Notice(string messageId, string group, bool community = false) =>
         new(new AcademicSource(messageId, group, "线代群", BaseTime.AddDays(-1), IsCommunity: community), Original, "王老师");
 

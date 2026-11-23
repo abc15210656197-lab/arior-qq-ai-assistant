@@ -1035,7 +1035,7 @@
                         HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="未隐藏群聊的背景">
             <StackPanel Margin="18,15,18,20" MaxWidth="920" HorizontalAlignment="Stretch">
               <TextBlock Text="群聊背景" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"/>
-              <TextBlock Text="每次总结后更新群况和最近动态。需要你回答的问题会出现在「待确认」。"
+              <TextBlock Text="群里的人、地点、说法和约定记作知识，在记忆管理里修改；近期安排见日程。需要你回答的问题会出现在「待确认」。"
                          TextWrapping="Wrap" Style="{StaticResource Caption}" Margin="0,6,0,10"/>
               <WrapPanel Margin="0,0,0,8">
                 <Button x:Name="BuildGroupBackgroundsButton" Content="更新群聊背景" Click="BuildGroupBackgrounds_OnClick"
@@ -1061,6 +1061,14 @@
                         </StackPanel>
                         <TextBlock Text="与你的关系" Style="{StaticResource AcademicSectionLabel}"/>
                         <TextBox Text="{Binding ConfirmedBackground, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="13"/>
+                        <StackPanel Visibility="{Binding HasKnowledge, Converter={StaticResource BooleanVisibility}}">
+                          <TextBlock Text="这个群的知识" Style="{StaticResource AcademicSectionLabel}"/>
+                          <ItemsControl ItemsSource="{Binding Knowledge}" AutomationProperties.Name="{Binding GroupName, StringFormat={}{0} 的知识}">
+                            <ItemsControl.ItemTemplate><DataTemplate>
+                              <TextBox Text="{Binding Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="13" Margin="0,1,0,1"/>
+                            </DataTemplate></ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </StackPanel>
                         <StackPanel Visibility="{Binding HasRecentUpdates, Converter={StaticResource BooleanVisibility}}">
                           <TextBlock Text="最近动态" Style="{StaticResource AcademicSectionLabel}"/>
                           <ItemsControl ItemsSource="{Binding RecentUpdates}">

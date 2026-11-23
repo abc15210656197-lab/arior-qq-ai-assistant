@@ -25,6 +25,8 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal QqAiAssistant.Search.Authorization.QueryScope? AcademicScope { get; init; }
     public ObservableCollection<AcademicChatProposalViewModel>? AcademicProposals { get; init; }
     public bool HasAcademicProposals => AcademicProposals is { Count: > 0 };
+    public ObservableCollection<KnowledgeChatProposalViewModel>? KnowledgeProposals { get; init; }
+    public bool HasKnowledgeProposals => KnowledgeProposals is { Count: > 0 };
     public ObservableCollection<AcademicChatReferenceChip>? ReferencedAcademicItems { get; init; }
     public bool HasReferencedAcademicItems => ReferencedAcademicItems is { Count: > 0 };
     public ChatHistoryTurnStatus HistoryStatus { get; init; } = ChatHistoryTurnStatus.Completed;
