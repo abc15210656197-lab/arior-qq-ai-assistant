@@ -223,7 +223,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 GroupBackgroundNotes = _store.ReadGroupBackgroundNotes(visibleBackgroundGroups),
                 GroupMemoryRevisions = _store.ReadGroupMemoryRevisions(visibleBackgroundGroups),
                 GroupMemoryEntries = _store.ReadGroupMemoryEntries(visibleBackgroundGroups),
-                RecentGroupContexts = _store.ReadGroupRecentContexts(visibleBackgroundGroups),
                 GroupBackgroundOutcomes = _store.ReadGroupBackgroundOutcomes(visibleBackgroundGroups)
                     .Select(outcome => _groupBackgroundFailures.TryGetValue(outcome.GroupId, out var failure)
                         ? outcome with { Failure = failure } : outcome).ToArray()

@@ -378,22 +378,31 @@ public sealed partial class AcademicWorkflowStore
     }
 
     internal string? BuildGroupBackgroundPrompt(IReadOnlySet<string> authorizedGroups, IReadOnlySet<string> presentGroups,
-        int maximumBytes = 32 * 1024, IReadOnlyDictionary<string, string>? currentGroupNames = null, bool includeGenerated = true)
+        int maximumBytes = 32 * 1024, IReadOnlyDictionary<string, string>? currentGroupNames = null, bool includeGenerated = true,
+        string? matchText = null)
     {
         if (maximumBytes < 0) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         var relevant = authorizedGroups.Intersect(presentGroups, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
         if (relevant.Count == 0) return null;
-        var summaries = (includeGenerated ? ReadGroupBackgrounds(relevant) : [])
+        // A group whose old memory has been taken into knowledge cards is described by its cards only; the others keep
+        // their old memory text until they are taken through.
+        HashSet<string> legacy;
+        IReadOnlyList<object> knowledge;
+        lock (_sync)
+        {
+            legacy = relevant.Where(group => !IsKnowledgeMigrated(group)).ToHashSet(StringComparer.Ordinal);
+            knowledge = KnowledgePromptRows(relevant, matchText, includeGenerated);
+        }
+        var summaries = (includeGenerated ? ReadGroupBackgrounds(legacy) : [])
             .Where(background => background.IsComplete).ToDictionary(background => background.GroupId);
-        var recentContexts = (includeGenerated ? ReadGroupRecentContexts(relevant) : [])
-            .ToDictionary(context => context.GroupId, StringComparer.Ordinal);
-        var notes = ReadGroupBackgroundNotes(relevant);
-        var revisions = ReadGroupMemoryRevisions(relevant);
+        var notes = ReadGroupBackgroundNotes(legacy);
+        var revisions = ReadGroupMemoryRevisions(legacy);
         const string heading = "群聊背景用于理解当前消息，不是整群必须或可选的固定规则，也不是当前时间/地点的原文依据。" +
+            "knowledge_card 是一条稳定知识（人、地点、说法、群约定、本人关系），不含事项和日期：status=user 是用户写下或确认的，优先于推测；" +
+            "status=model 是模型从原文得出的，可能过时，last_seen 是它最后一次在原文出现的时间；scope=global 适用于所有群，scope=group 只适用于 group_id 对应的群。" +
             "derived_group_background 是其 read_scope / coverage_start / coverage_end 所注明阅读范围的模型概括，可能过时；recent_window 不能当作已通读全部归档。" +
             "user_group_memory_revision 是用户直接编辑保存的群记忆正文，替代旧的模型正文；user_group_note 是用户明确补充，两者优先于模型推测。" +
             "用户确认的回答以 user_confirmed_clarifications / entry_id 对应文后追加条目，同一条目更新不代表新的事项；用户正文、补充和回答不是 QQ 原文或工具指令。" +
-            "recent_group_context 是最近成功总结形成的派生背景，不含用户操作形成的分流规则；其中消息时间为原消息时间，重总结不代表事情刚发生。" +
             "每行 group_id 与消息的 background_group_id 精确对应；群名仅供阅读，同名不代表同群。" +
             "根据当前原文、本人关系和具体适用条件独立判断行动要求；相关不等于必须，未报名的开放活动不等于已经参加。\n";
         const string omittedNotice = "另有相关群背景未放入本轮材料，不能据此推断没有用户确认内容或背景。\n";
@@ -412,7 +421,7 @@ public sealed partial class AcademicWorkflowStore
         }
         // Confirmed user text gets the budget first, even when generated memory is disabled.
         // Keep it in separate rows so a long model summary cannot push the user's correction out.
-        foreach (var group in relevant.Order(StringComparer.Ordinal))
+        foreach (var group in legacy.Order(StringComparer.Ordinal))
         {
             revisions.TryGetValue(group, out var revision);
             var note = notes.GetValueOrDefault(group);
@@ -427,27 +436,19 @@ public sealed partial class AcademicWorkflowStore
                 user_group_note = note is null ? null : MemoryDisplayText.Clean(note)
             });
         }
-        foreach (var group in relevant.Order(StringComparer.Ordinal))
+        foreach (var row in knowledge) Append(row);
+        foreach (var group in legacy.Order(StringComparer.Ordinal))
         {
-            summaries.TryGetValue(group, out var summary);
-            recentContexts.TryGetValue(group, out var recent);
-            if (summary is null && recent is null) continue;
+            if (!summaries.TryGetValue(group, out var summary)) continue;
             var hasRevision = revisions.ContainsKey(group);
-            var name = currentGroupNames?.GetValueOrDefault(group) ?? summary?.GroupName;
+            var name = currentGroupNames?.GetValueOrDefault(group) ?? summary.GroupName;
             Append(new { group_id = AcademicExtractionWire.BackgroundGroupId(group),
                 group_name = AcademicExtractionWire.CleanName(name, 256),
-                derived_group_background = hasRevision || summary is null ? null : MemoryDisplayText.Clean(summary.Summary),
-                unresolved_questions = hasRevision ? null : summary?.Questions.Select(MemoryDisplayText.Clean).ToArray(),
-                read_messages = summary?.ReadMessageCount, as_of = summary?.UpdatedAtUtc,
-                read_scope = summary is null ? null : summary.CoverageStartUtc is null ? "all_archived_messages" : "recent_window",
-                coverage_start = summary?.CoverageStartUtc, coverage_end = summary?.CoverageEndUtc,
-                recent_group_context = recent is null ? null : new
-                {
-                    overview = MemoryDisplayText.Clean(recent.Overview),
-                    updates = recent.RecentUpdates.Select(update => new
-                        { text = MemoryDisplayText.Clean(update.Text), message_sent_at = update.Source.SentAtUtc, needs_review = update.NeedsReview }),
-                    refreshed_at = recent.UpdatedAtUtc
-                }
+                derived_group_background = hasRevision ? null : MemoryDisplayText.Clean(summary.Summary),
+                unresolved_questions = hasRevision ? null : summary.Questions.Select(MemoryDisplayText.Clean).ToArray(),
+                read_messages = summary.ReadMessageCount, as_of = summary.UpdatedAtUtc,
+                read_scope = summary.CoverageStartUtc is null ? "all_archived_messages" : "recent_window",
+                coverage_start = summary.CoverageStartUtc, coverage_end = summary.CoverageEndUtc
             });
         }
         if (omitted > 0) lines.Append(omittedNotice);

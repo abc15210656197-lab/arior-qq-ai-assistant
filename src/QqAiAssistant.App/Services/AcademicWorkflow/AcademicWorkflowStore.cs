@@ -1016,7 +1016,13 @@ public sealed partial class AcademicWorkflowStore
             !ValidArchiveReconciliation(state.ArchiveReconciliation) || !ValidReadingRules(state.ReadingRules) ||
             !ValidProcessingLedger(state.ProcessingLedger) || !ValidOpenFragments(state.OpenFragments))
             throw new InvalidDataException("Invalid academic workflow state.");
-        return state with { Items = RestoreLegacyAdoptions(state), Timetables = ReadTimetables(state.Timetables) };
+        return state with
+        {
+            Items = RestoreLegacyAdoptions(state), Timetables = ReadTimetables(state.Timetables),
+            KnowledgeCards = ReadableKnowledge(state.KnowledgeCards),
+            KnowledgeMigrations = state.KnowledgeMigrations?.Where(migration => migration is not null && ValidGroupId(migration.GroupId))
+                .DistinctBy(migration => migration.GroupId, StringComparer.Ordinal).ToArray()
+        };
     }
 
     private static AcademicItem CopyItem(AcademicItem item) => item with
@@ -1128,5 +1134,9 @@ public sealed partial class AcademicWorkflowStore
         public AcademicProcessingRunRecord[]? ProcessingLedger { get; init; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public AcademicOpenFragment[]? OpenFragments { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public AcademicKnowledgeCard[]? KnowledgeCards { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public AcademicKnowledgeMigration[]? KnowledgeMigrations { get; init; }
     }
 }

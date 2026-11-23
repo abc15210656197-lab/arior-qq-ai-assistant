@@ -76,9 +76,8 @@ public sealed class AcademicGroupRecentContextTests
         Assert.Equal(source.SentAtUtc, Assert.Single(context.RecentUpdates).Source.SentAtUtc);
         Assert.Equal(Now.AddMinutes(3), context.UpdatedAtUtc);
         Assert.Equal("用户确认：尚未报名。", store.ReadGroupBackgroundNotes(Groups(Community))[Community]);
-        Assert.Contains("周末公开活动，自由选择参加", store.BuildGroupBackgroundPrompt(Groups(Community), Groups(Community)));
-        store.SaveLearningSettings(store.ReadLearningSnapshot().Settings with { UseLearnedMemory = false });
-        Assert.Contains("周末公开活动，自由选择参加", store.BuildGroupBackgroundPrompt(Groups(Community), Groups(Community)));
+        // Recent activity is shown to the user only; current matters reach the model through the schedule.
+        Assert.DoesNotContain("周末公开活动，自由选择参加", store.BuildGroupBackgroundPrompt(Groups(Community), Groups(Community)) ?? string.Empty);
     }
 
     [Fact]
@@ -117,8 +116,8 @@ public sealed class AcademicGroupRecentContextTests
         Assert.Equal("课程群用于讨论实验进度。", recent.Overview);
         Assert.DoesNotContain("用户不喜欢", recent.Overview);
         Assert.DoesNotContain("确认分流", recent.Overview);
-        var prompt = store.BuildGroupBackgroundPrompt(Groups(Official), Groups(Official));
-        Assert.Contains("课程群用于讨论实验进度", prompt);
+        var prompt = store.BuildGroupBackgroundPrompt(Groups(Official), Groups(Official)) ?? string.Empty;
+        Assert.DoesNotContain("课程群用于讨论实验进度", prompt);
         Assert.DoesNotContain("用户不喜欢", prompt);
         Assert.DoesNotContain("确认分流", prompt);
     }

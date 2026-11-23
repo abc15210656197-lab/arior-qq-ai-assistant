@@ -248,7 +248,12 @@ internal sealed partial class AcademicWorkflowController
             while (!stop.IsCancellationRequested)
             {
                 bool more;
-                try { more = await LearnNextBatchAsync(stop).ConfigureAwait(false); }
+                // The old group memory is taken into knowledge cards one group per pass, between learning batches.
+                var migrating = false;
+                try { migrating = await MigrateNextKnowledgeGroupAsync(stop).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+                catch (Exception) { migrating = false; }
+                try { more = await LearnNextBatchAsync(stop).ConfigureAwait(false) || migrating; }
                 catch (OperationCanceledException) { more = false; }
                 catch (Exception error)
                 {

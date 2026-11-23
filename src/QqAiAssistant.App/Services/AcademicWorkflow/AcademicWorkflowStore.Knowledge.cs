@@ -1,0 +1,283 @@
+using System.Security.Cryptography;
+using System.Text;
+using QqAiAssistant.App.Services.LocalAi;
+
+namespace QqAiAssistant.App.Services.AcademicWorkflow;
+
+/// <summary>The old group memory of one group, as the knowledge migration reads it.</summary>
+internal sealed record AcademicKnowledgeMigrationInput(string GroupId, AcademicGroupBackground? Background,
+    AcademicGroupMemoryRevision? Revision, string? Note, AcademicKnowledgeMigration Stamp);
+
+public sealed partial class AcademicWorkflowStore
+{
+    internal const int MaximumKnowledgeCards = 3000;
+
+    private AcademicKnowledgeCard[] KnowledgeCards => _state.KnowledgeCards ?? [];
+
+    // The switch of 新规则生效方式 also decides whether model-proposed knowledge is used at once.
+    private bool AutoAppliesKnowledge => _state.Learning?.Settings.AutoApplyLearnedRules ?? true;
+
+    /// <summary>Every-group cards and the cards of the given groups; replaced cards only when asked for.</summary>
+    internal IReadOnlyList<AcademicKnowledgeCard> ReadKnowledgeCards(IReadOnlySet<string> visibleGroups, bool includeReplaced = false)
+    {
+        ArgumentNullException.ThrowIfNull(visibleGroups);
+        lock (_sync)
+            return KnowledgeCards.Where(card => (card.GroupId is null || visibleGroups.Contains(card.GroupId)) &&
+                (includeReplaced || card.Status != AcademicKnowledgeStatus.Replaced)).ToArray();
+    }
+
+    /// <summary>Adds a card the user wrote, or saves the user's edit of an existing card (which then counts as theirs).</summary>
+    internal AcademicKnowledgeCard SaveUserKnowledgeCard(string? id, AcademicKnowledgeKind kind, string text, string? key,
+        string? groupId, IReadOnlySet<string> visibleGroups, DateTimeOffset now, AcademicKnowledgeOrigin origin = AcademicKnowledgeOrigin.Manual)
+    {
+        ArgumentNullException.ThrowIfNull(visibleGroups);
+        text = MemoryDisplayText.Clean((text ?? string.Empty).Trim());
+        key = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+        if (!Enum.IsDefined(kind) || !AcademicKnowledgeText.ValidText(text, AcademicKnowledgeCard.MaximumUserTextLength) ||
+            key is not null && (!AcademicKnowledgeText.ValidText(key, AcademicKnowledgeCard.MaximumKeyLength) || key.Contains('\n')) ||
+            now == default)
+            throw new ArgumentException($"知识内容不能为空，最多 {AcademicKnowledgeCard.MaximumUserTextLength} 字；关键词最多 {AcademicKnowledgeCard.MaximumKeyLength} 字。");
+        if (groupId is not null && !visibleGroups.Contains(groupId))
+            throw new InvalidOperationException("此群已隐藏或不在当前可编辑范围中。");
+        lock (_sync)
+        {
+            var cards = KnowledgeCards.ToList();
+            AcademicKnowledgeCard saved;
+            if (id is null)
+            {
+                saved = new AcademicKnowledgeCard(NewId(), kind, text, groupId, origin, AcademicKnowledgeStatus.UserWritten,
+                    now.ToUniversalTime(), now.ToUniversalTime()) { Key = key };
+                cards.Add(saved);
+            }
+            else
+            {
+                var index = cards.FindIndex(card => card.Id == id);
+                if (index < 0) throw new InvalidOperationException("这条知识已不存在，请刷新。");
+                var current = cards[index];
+                if (current.GroupId is { } owner && !visibleGroups.Contains(owner))
+                    throw new InvalidOperationException("此群已隐藏或不在当前可编辑范围中。");
+                saved = current with
+                {
+                    Kind = kind, Text = text, Key = key, GroupId = groupId, Status = AcademicKnowledgeStatus.UserWritten,
+                    ConflictsWithId = null, ReplacedById = null, ReplacedAtUtc = null
+                };
+                cards[index] = saved;
+            }
+            PersistKnowledge(cards);
+            return saved;
+        }
+    }
+
+    /// <summary>
+    /// The user adopts a card: a pending one comes into use, a model-proposed one counts as confirmed. A card the user
+    /// adopts over one of their own, or over another reading of the same thing, replaces it.
+    /// </summary>
+    internal void ConfirmKnowledgeCard(string id, DateTimeOffset now)
+    {
+        lock (_sync)
+        {
+            var cards = KnowledgeCards.ToList();
+            var index = cards.FindIndex(card => card.Id == id);
+            if (index < 0 || cards[index].Status is AcademicKnowledgeStatus.Replaced) return;
+            var adopted = cards[index] with { Status = AcademicKnowledgeStatus.UserConfirmed, ConflictsWithId = null };
+            cards[index] = adopted;
+            for (var other = 0; other < cards.Count; other++)
+                if (other != index && cards[other].IsInUse && SameKnowledgeSubject(cards[other], adopted) &&
+                    !SameKnowledgeText(cards[other], adopted))
+                    cards[other] = cards[other] with
+                        { Status = AcademicKnowledgeStatus.Replaced, ReplacedById = adopted.Id, ReplacedAtUtc = now.ToUniversalTime() };
+            PersistKnowledge(cards);
+        }
+    }
+
+    /// <summary>Removes a card (the user's 删除, or 不要 on a pending card).</summary>
+    internal void DeleteKnowledgeCard(string id)
+    {
+        lock (_sync)
+        {
+            var cards = KnowledgeCards.ToList();
+            if (cards.RemoveAll(card => card.Id == id) == 0) return;
+            PersistKnowledge(cards);
+        }
+    }
+
+    /// <summary>Whether the group's old memory text has been taken into cards, so the old text is no longer used.</summary>
+    private bool IsKnowledgeMigrated(string groupId) =>
+        _state.KnowledgeMigrations?.Any(migration => migration.GroupId == groupId) == true;
+
+    /// <summary>The groups whose old memory (background, the user's text or note) changed since it was last taken into cards.</summary>
+    internal IReadOnlyList<AcademicKnowledgeMigrationInput> ReadKnowledgeMigrationInputs(IReadOnlySet<string> groups)
+    {
+        ArgumentNullException.ThrowIfNull(groups);
+        lock (_sync)
+        {
+            var result = new List<AcademicKnowledgeMigrationInput>();
+            foreach (var group in groups.Order(StringComparer.Ordinal))
+            {
+                var single = new HashSet<string>(StringComparer.Ordinal) { group };
+                var background = ReadGroupBackgrounds(single).FirstOrDefault(item => item.IsComplete);
+                var revision = ReadGroupMemoryRevisions(single).GetValueOrDefault(group);
+                var note = ReadGroupBackgroundNotes(single).GetValueOrDefault(group);
+                if (background is null && revision is null && string.IsNullOrWhiteSpace(note)) continue;
+                var stamp = new AcademicKnowledgeMigration(group, background?.UpdatedAtUtc, revision?.Version, Fingerprint(note));
+                if (_state.KnowledgeMigrations?.FirstOrDefault(migration => migration.GroupId == group) == stamp) continue;
+                result.Add(new AcademicKnowledgeMigrationInput(group, background, revision, note, stamp));
+            }
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Takes one group's old memory into cards: the cards read from its background, and the user's own memory text and
+    /// note kept word for word as the user's cards. Nothing changes if that memory changed meanwhile.
+    /// </summary>
+    internal bool CompleteKnowledgeMigration(AcademicKnowledgeMigrationInput input, IReadOnlyList<AcademicKnowledgeCard> modelCards,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(modelCards);
+        lock (_sync)
+        {
+            if (ReadKnowledgeMigrationInputs(new HashSet<string>(StringComparer.Ordinal) { input.GroupId })
+                    .FirstOrDefault()?.Stamp != input.Stamp) return false;
+            var cards = KnowledgeCards.ToList();
+            var autoApply = AutoAppliesKnowledge;
+            foreach (var card in modelCards.Where(card => card.IsValid)) IntegrateKnowledge(cards, card, autoApply, now);
+            ReplaceMigratedUserCard(cards, input.GroupId, "revision", input.Revision?.Text, input.Revision?.UpdatedAtUtc ?? now);
+            ReplaceMigratedUserCard(cards, input.GroupId, "note", input.Note, now);
+            var migrations = (_state.KnowledgeMigrations ?? []).Where(migration => migration.GroupId != input.GroupId)
+                .Append(input.Stamp).ToArray();
+            PersistKnowledge(cards, migrations);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Adds a model-proposed card. The same reading refreshes the existing card; another reading of the same thing
+    /// replaces a model-proposed card but only waits beside the user's own card; a new card is in use at once or
+    /// waits for the user, as 新规则生效方式 says.
+    /// </summary>
+    private static void IntegrateKnowledge(List<AcademicKnowledgeCard> cards, AcademicKnowledgeCard incoming, bool autoApply,
+        DateTimeOffset now)
+    {
+        var subject = cards.Select((card, index) => (Card: card, Index: index))
+            .Where(entry => entry.Card.Status != AcademicKnowledgeStatus.Replaced && SameKnowledgeSubject(entry.Card, incoming))
+            .ToArray();
+        if (subject.FirstOrDefault(entry => SameKnowledgeText(entry.Card, incoming)) is { Card: not null } same)
+        {
+            cards[same.Index] = same.Card with
+            {
+                LastSeenUtc = same.Card.LastSeenUtc > incoming.LastSeenUtc ? same.Card.LastSeenUtc : incoming.LastSeenUtc,
+                Citations = incoming.Citations.Concat(same.Card.Citations)
+                    .DistinctBy(citation => (citation.GroupId, citation.MessageId, citation.Quote))
+                    .Take(AcademicKnowledgeCard.MaximumCitations).ToArray()
+            };
+            return;
+        }
+        if (subject.FirstOrDefault(entry => entry.Card.IsUsers) is { Card: not null } users)
+        {
+            cards.Add(incoming with { Status = AcademicKnowledgeStatus.Pending, ConflictsWithId = users.Card.Id });
+            return;
+        }
+        if (!autoApply)
+        {
+            cards.Add(incoming with { Status = AcademicKnowledgeStatus.Pending });
+            return;
+        }
+        var added = incoming with { Status = AcademicKnowledgeStatus.ModelProposed };
+        foreach (var entry in subject.Where(entry => entry.Card.Status == AcademicKnowledgeStatus.ModelProposed))
+            cards[entry.Index] = entry.Card with
+                { Status = AcademicKnowledgeStatus.Replaced, ReplacedById = added.Id, ReplacedAtUtc = now.ToUniversalTime() };
+        cards.Add(added);
+    }
+
+    // The same thing: the same scope and key (or, without a key, the same wording).
+    private static bool SameKnowledgeSubject(AcademicKnowledgeCard first, AcademicKnowledgeCard second) =>
+        first.GroupId == second.GroupId && (AcademicKnowledgeText.Normalize(first.Key) is { Length: > 0 } key
+            ? key == AcademicKnowledgeText.Normalize(second.Key)
+            : AcademicKnowledgeText.Normalize(second.Key).Length == 0 && SameKnowledgeText(first, second));
+
+    private static bool SameKnowledgeText(AcademicKnowledgeCard first, AcademicKnowledgeCard second) =>
+        AcademicKnowledgeText.Normalize(first.Text) == AcademicKnowledgeText.Normalize(second.Text);
+
+    private static void ReplaceMigratedUserCard(List<AcademicKnowledgeCard> cards, string groupId, string part, string? text,
+        DateTimeOffset when)
+    {
+        var id = "migration-" + part + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(groupId)))[..24];
+        var index = cards.FindIndex(card => card.Id == id);
+        text = string.IsNullOrWhiteSpace(text) ? null : MemoryDisplayText.Clean(text.Trim());
+        if (text is not null && text.Length > AcademicKnowledgeCard.MaximumUserTextLength)
+            text = text[..AcademicKnowledgeCard.MaximumUserTextLength];
+        if (text is null)
+        {
+            if (index >= 0) cards.RemoveAt(index);
+            return;
+        }
+        var card = new AcademicKnowledgeCard(id, AcademicKnowledgeKind.Convention, text, groupId, AcademicKnowledgeOrigin.Migration,
+            AcademicKnowledgeStatus.UserWritten, index >= 0 ? cards[index].CreatedAtUtc : when.ToUniversalTime(), when.ToUniversalTime());
+        if (index >= 0) cards[index] = card;
+        else cards.Add(card);
+    }
+
+    private static string? Fingerprint(string? text) => string.IsNullOrWhiteSpace(text) ? null :
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.Trim())))[..32];
+
+    private void PersistKnowledge(List<AcademicKnowledgeCard> cards, AcademicKnowledgeMigration[]? migrations = null)
+    {
+        // Past the limit, the oldest replaced cards go first; cards in use are never dropped here.
+        if (cards.Count > MaximumKnowledgeCards)
+        {
+            var excess = cards.Count - MaximumKnowledgeCards;
+            var drop = cards.Where(card => card.Status == AcademicKnowledgeStatus.Replaced)
+                .OrderBy(card => card.ReplacedAtUtc ?? card.CreatedAtUtc).Take(excess).Select(card => card.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            cards.RemoveAll(card => drop.Contains(card.Id));
+            if (cards.Count > MaximumKnowledgeCards) throw new InvalidOperationException("知识卡片已达上限，请先删除不需要的卡片。");
+        }
+        Persist(_state with { KnowledgeCards = cards.ToArray(), KnowledgeMigrations = migrations ?? _state.KnowledgeMigrations });
+    }
+
+    /// <summary>Saved cards that are not well formed are left out on reading rather than failing the whole state.</summary>
+    private static AcademicKnowledgeCard[]? ReadableKnowledge(AcademicKnowledgeCard[]? cards) =>
+        cards?.Where(card => card is not null && card.IsValid).DistinctBy(card => card.Id).ToArray();
+
+    private static string KnowledgeKindName(AcademicKnowledgeKind kind) => kind switch
+    {
+        AcademicKnowledgeKind.Person => "person",
+        AcademicKnowledgeKind.Place => "place",
+        AcademicKnowledgeKind.Convention => "convention",
+        AcademicKnowledgeKind.MyRelation => "my_relation",
+        _ => "wording"
+    };
+
+    /// <summary>
+    /// The cards to hand to the model with the given groups, in the order they keep their place when space runs short:
+    /// the user's own, then those whose key appears in what is being read, then the most recently seen. Where a group
+    /// has its own card for a key, the every-group card for that key is left out.
+    /// </summary>
+    private IReadOnlyList<object> KnowledgePromptRows(IReadOnlySet<string> groups, string? matchText, bool includeGenerated)
+    {
+        var inUse = KnowledgeCards.Where(card => card.IsInUse && (card.GroupId is null || groups.Contains(card.GroupId)) &&
+            (includeGenerated || card.IsUsers)).ToList();
+        var groupKeys = inUse.Where(card => card.GroupId is not null && card.Key is not null)
+            .Select(card => AcademicKnowledgeText.Normalize(card.Key)).ToHashSet(StringComparer.Ordinal);
+        inUse.RemoveAll(card => card.GroupId is null && card.Key is not null &&
+            groupKeys.Contains(AcademicKnowledgeText.Normalize(card.Key)));
+        return inUse
+            .OrderBy(card => card.IsUsers ? 0 : AcademicKnowledgeText.Mentions(matchText, card.Key) ? 1 : 2)
+            .ThenByDescending(card => card.LastSeenUtc).ThenBy(card => card.Id, StringComparer.Ordinal)
+            .Select(card => (object)new
+            {
+                knowledge_card = new
+                {
+                    scope = card.GroupId is null ? "global" : "group",
+                    group_id = card.GroupId is null ? null : AcademicExtractionWire.BackgroundGroupId(card.GroupId),
+                    kind = KnowledgeKindName(card.Kind),
+                    key = card.Key,
+                    text = MemoryDisplayText.Clean(card.Text),
+                    status = card.IsUsers ? "user" : "model",
+                    last_seen = card.IsUsers ? (DateTimeOffset?)null : card.LastSeenUtc
+                }
+            }).ToArray();
+    }
+}

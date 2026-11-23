@@ -522,7 +522,8 @@ public sealed partial class AcademicWorkflowStore
         var names = notices.GroupBy(notice => notice.Source.GroupId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First().Source.GroupName, StringComparer.Ordinal);
         var manualReject = BuildManualRejectRulesPrompt();
-        var background = BuildGroupBackgroundPrompt(authorizedGroups, present, currentGroupNames: names);
+        var background = BuildGroupBackgroundPrompt(authorizedGroups, present, currentGroupNames: names,
+            matchText: string.Join("\n", notices.Select(notice => notice.Text)));
         var clarifications = BuildClarificationPrompt(authorizedGroups, present);
         var remaining = Math.Min(MaximumDynamicMemoryPromptBytes,
             LocalAi.WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes - Encoding.UTF8.GetByteCount(manualReject ?? "") -
@@ -563,7 +564,7 @@ public sealed partial class AcademicWorkflowStore
         // The selected groups' generated backgrounds too (the user chose this on 11-15): they explain what a group's
         // "老地方" or "那张表" refers to. They summarize the group's whole history, not only the selected time, and are
         // labeled as model summaries. Learned relevance rules do not become personal advice.
-        var background = BuildGroupBackgroundPrompt(scope.GroupIds, scope.GroupIds, Math.Max(0, remaining));
+        var background = BuildGroupBackgroundPrompt(scope.GroupIds, scope.GroupIds, Math.Max(0, remaining), matchText: question);
         var parts = new[] { clarifications, background, schedule }.Where(part => !string.IsNullOrWhiteSpace(part)).ToArray();
         return parts.Length == 0 ? null : string.Join("\n", parts);
     }

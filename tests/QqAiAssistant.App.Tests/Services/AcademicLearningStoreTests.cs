@@ -26,7 +26,8 @@ public sealed class AcademicLearningStoreTests
         Assert.Equal(0, store.ReadLearningSnapshot().Pending);
         Assert.Equal("周五提交报告", Assert.Single(Assert.Single(store.ReadGroupRecentContexts(Groups(Official))).RecentUpdates).Text);
         var prompt = store.BuildDynamicMemoryPrompt(Groups(Official), [new(Source("current", Official), "报告")]);
-        Assert.Contains("周五提交报告", prompt); Assert.DoesNotContain("unrefined_record", prompt); Assert.DoesNotContain("review_rule", prompt);
+        prompt ??= string.Empty;
+        Assert.DoesNotContain("周五提交报告", prompt); Assert.DoesNotContain("unrefined_record", prompt); Assert.DoesNotContain("review_rule", prompt);
         Assert.All(f.Records(), record => Assert.Contains(record.Id, f.Processed()));
     }
 
