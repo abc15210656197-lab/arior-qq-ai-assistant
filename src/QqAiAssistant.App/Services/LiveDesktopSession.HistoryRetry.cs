@@ -40,36 +40,102 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
         IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset start, DateTimeOffset end, CancellationToken token,
         bool retryFromCheckpoint)
     {
-        _ = new QueryScope(conversations.Select(item => item.GroupId), start, end);
+        var fullScope = new QueryScope(conversations.Select(item => item.GroupId), start, end);
         var recentStart = ArchiveRangeReadinessPlanner.QuestionFreshStart(start, end);
         var budget = HistoryPageBudget.WithoutPageLimit();
         var readOptions = new HistoryBackfillReadOptions(start, end, StartFromNewest: true,
             RetryFromCheckpoint: retryFromCheckpoint);
+
+        // When live reception has been continuously healthy without gaps and a conversation just
+        // finished syncing moments ago, reuse that fresh receipt instead of re-paging 24h of QQ history.
+        // Explicit user retries (retryFromCheckpoint) never reuse and always re-query the source.
+        var toRefresh = conversations;
+        var reusedCoveredEnds = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var realtimeHealthy = !retryFromCheckpoint && _client is not null && _allInboxRequested &&
+            _receptionRun?.Health is { State: ReceptionHealthState.Receiving, HasPotentialGap: false };
+        if (realtimeHealthy && recentStart < end)
+        {
+            try
+            {
+                var recentScope = new QueryScope(conversations.Select(item => item.GroupId), recentStart, end);
+                var timeline = _archive.ReadCoverageTimeline(recentScope, 1, token);
+                var freshPlan = ArchiveRangeReadinessPlanner.PlanFreshQuestionRefresh(
+                    recentScope, DateTimeOffset.UtcNow, timeline, realtimeReceivingWithoutGap: true);
+                if (freshPlan.ReusedCoveredEndUtc.Count > 0)
+                {
+                    var refreshSet = freshPlan.ScopeKeysToRefresh.ToHashSet(StringComparer.Ordinal);
+                    toRefresh = conversations.Where(item => refreshSet.Contains(item.GroupId)).ToArray();
+                    foreach (var pair in freshPlan.ReusedCoveredEndUtc) reusedCoveredEnds[pair.Key] = pair.Value;
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* Fail closed: fall back to fresh QQ refresh when coverage metadata cannot be read. */ }
+        }
+
         // Successful receipts describe earlier requests, not the current QQ source.
         // Start newest for a new question; the retry of this same question may resume its exact window.
         // Retain all authorized messages on those pages, including late-arriving older ones.
-        var freshStartedUtc = DateTimeOffset.UtcNow;
-        var fresh = await RefreshArchiveRangeCoreAsync(conversations, recentStart, end, token,
-            budget: budget, readOptions: readOptions).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        RecordUnreportedQuestionCoverageIssues(fresh.Issues, recentStart, end, freshStartedUtc);
-        // Storage/identity failures forbid subsequent automatic writes in this question.
-        if (fresh.Issues.Any(item => item.ErrorCode is HistoryFailureCode.MessageIdentityConflict or
-                HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or HistoryFailureCode.AccessDenied or
-                HistoryFailureCode.InvalidData or HistoryFailureCode.SourceIdentityMismatch))
-            return fresh;
+        ArchiveRangeReadiness fresh;
+        if (toRefresh.Count > 0)
+        {
+            var freshStartedUtc = DateTimeOffset.UtcNow;
+            fresh = await RefreshArchiveRangeCoreAsync(toRefresh, recentStart, end, token,
+                budget: budget, readOptions: readOptions).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            RecordUnreportedQuestionCoverageIssues(fresh.Issues, recentStart, end, freshStartedUtc);
+            // Storage/identity failures forbid subsequent automatic writes in this question.
+            if (fresh.Issues.Any(item => item.ErrorCode is HistoryFailureCode.MessageIdentityConflict or
+                    HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or HistoryFailureCode.AccessDenied or
+                    HistoryFailureCode.InvalidData or HistoryFailureCode.SourceIdentityMismatch))
+                return fresh;
+        }
+        else
+        {
+            fresh = ArchiveRangeReadiness.Ready with { ReusedRecentSync = true };
+        }
+
         var unfinished = fresh.Issues.Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
-        var checkedConversations = conversations.Where(item => !unfinished.Contains(item.GroupId)).ToArray();
+        var refreshedChecked = toRefresh.Where(item => !unfinished.Contains(item.GroupId)).ToArray();
         // These operations acquire the range and history locks in the same order. Call them
         // sequentially; holding the range lock here would deadlock their own acquisition.
-        var remaining = checkedConversations.Length == 0 ? ArchiveRangeReadiness.Ready :
-            await EnsureArchiveRangeCoreAsync(checkedConversations, start, end, token, budget,
-                readOptions with { StartFromNewest = false }).ConfigureAwait(false);
-        // A failed fresh request must remain failed even if an older receipt covers it.
-        return new(fresh.RequestsFinished && remaining.RequestsFinished,
-            fresh.Issues.Concat(remaining.Issues).Distinct().ToArray())
+        var remainingFinished = true;
+        var remainingIssues = new List<ArchiveSyncIssue>();
+        var remainingWarnings = new List<ArchiveSyncIssue>();
+        if (refreshedChecked.Length > 0)
         {
-            Warnings = fresh.Warnings.Concat(remaining.Warnings).Distinct().ToArray()
+            var remaining = await EnsureArchiveRangeCoreAsync(refreshedChecked, start, end, token, budget,
+                readOptions with { StartFromNewest = false }).ConfigureAwait(false);
+            remainingFinished &= remaining.RequestsFinished;
+            remainingIssues.AddRange(remaining.Issues);
+            remainingWarnings.AddRange(remaining.Warnings);
+        }
+        if (reusedCoveredEnds.Count > 0)
+        {
+            // For conversations that reused a fresh receipt up to coveredEnd, still check any older
+            // uncovered history in [start, coveredEnd) while avoiding re-paging the live-covered tail.
+            var reusedByEnd = conversations
+                .Where(item => reusedCoveredEnds.TryGetValue(item.GroupId, out var coveredEnd) && start < coveredEnd)
+                .GroupBy(item => reusedCoveredEnds[item.GroupId]);
+            foreach (var group in reusedByEnd)
+            {
+                token.ThrowIfCancellationRequested();
+                var batch = group.ToArray();
+                var remaining = await EnsureArchiveRangeCoreAsync(batch, start, group.Key, token, budget,
+                    readOptions with { StartFromNewest = false }).ConfigureAwait(false);
+                remainingFinished &= remaining.RequestsFinished;
+                remainingIssues.AddRange(remaining.Issues);
+                remainingWarnings.AddRange(remaining.Warnings);
+            }
+            foreach (var conflict in _archive.GetHistoryContentConflictCounts(fullScope))
+                remainingWarnings.Add(new ArchiveSyncIssue(conflict.Key, HistoryFailureCode.MessageIdentityConflict));
+        }
+
+        // A failed fresh request must remain failed even if an older receipt covers it.
+        var allFinished = fresh.RequestsFinished && remainingFinished;
+        return new(allFinished, fresh.Issues.Concat(remainingIssues).Distinct().ToArray())
+        {
+            Warnings = fresh.Warnings.Concat(remainingWarnings).Distinct().ToArray(),
+            ReusedRecentSync = allFinished && toRefresh.Count == 0 && reusedCoveredEnds.Count == conversations.Count
         };
     }
 

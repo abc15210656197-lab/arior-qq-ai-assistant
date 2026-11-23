@@ -20,11 +20,13 @@ public sealed partial class MainWindowViewModel
     private string _autoSyncStatus = "提问或刷新前核对来源请求区段；已归档不等于 QQ 历史完整。";
     private string _autoSyncIssueDetails = string.Empty;
     private bool _questionUsedArchivedOnly;
+    private bool _lastQuestionSyncReusedRecent;
 
     public string AutoSyncStatus { get => _autoSyncStatus; private set => SetProperty(ref _autoSyncStatus, value); }
     public string AutoSyncIssueDetails { get => _autoSyncIssueDetails; private set => SetProperty(ref _autoSyncIssueDetails, value); }
     public bool CanContinueWithArchived => _archivedOnlyDecision is not null && !_disposed;
     public bool QuestionUsedArchivedOnly { get => _questionUsedArchivedOnly; private set => SetProperty(ref _questionUsedArchivedOnly, value); }
+    internal bool LastQuestionSyncReusedRecent => _lastQuestionSyncReusedRecent;
     public RelayCommand ContinueWithArchivedCommand { get; private set; } = null!;
     public RelayCommand RetrySyncFromNoticeCommand { get; private set; } = null!;
     public AsyncRelayCommand RefreshMessagesCommand { get; private set; } = null!;
@@ -72,6 +74,7 @@ public sealed partial class MainWindowViewModel
         cancellationToken.ThrowIfCancellationRequested();
         _automaticSyncPaused = false;
         QuestionUsedArchivedOnly = false;
+        _lastQuestionSyncReusedRecent = false;
         if (!SyncBeforeAsk)
         {
             QuestionUsedArchivedOnly = true;
@@ -102,9 +105,13 @@ public sealed partial class MainWindowViewModel
             }
             if (result.RequestsFinished)
             {
+                _lastQuestionSyncReusedRecent = result.ReusedRecentSync;
                 AutoSyncIssueDetails = DescribeWarnings(result);
-                AutoSyncStatus = result.Warnings.Count == 0 ? "所选区段的来源补查请求已结束；不保证 QQ 保留了完整历史。" :
-                    "来源翻页已结束，但有消息内容冲突；已有原文保留，回答会标明不确定性。";
+                AutoSyncStatus = result.Warnings.Count == 0
+                    ? result.ReusedRecentSync
+                        ? "已复用刚完成的同步结果（实时收件持续在线）；不保证 QQ 保留了完整历史。"
+                        : "所选区段的来源补查请求已结束；不保证 QQ 保留了完整历史。"
+                    : "来源翻页已结束，但有消息内容冲突；已有原文保留，回答会标明不确定性。";
                 SetWorkspaceNotice(result.Warnings.Count == 0 ? string.Empty : AutoSyncStatus, isError: false);
                 return true;
             }

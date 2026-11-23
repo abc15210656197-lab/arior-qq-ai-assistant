@@ -155,19 +155,66 @@ public sealed partial class FullReadMainWindowViewModelTests
     [Theory]
     [InlineData("总结", false)]
     [InlineData("总结内容", false)]
+    [InlineData("总结一下", false)]
+    [InlineData("帮我总结一下", false)]
+    [InlineData("帮我总结一下通知", false)]
     [InlineData("总结所选时间内的通知，并附原文出处。", false)]
     [InlineData("请通读全部群消息。", false)]
     [InlineData("帮我总结一下今天群里发了什么", false)]
+    [InlineData("帮我整理一下群里的通知", false)]
+    [InlineData("整理一下最近的消息", false)]
+    [InlineData("今天群里发了什么", false)]
+    [InlineData("最近有什么重要通知", false)]
+    [InlineData("帮我总结一下今天的重要内容", false)]
     [InlineData("汇总一下这几天的通知", false)]
     [InlineData("梳理一下最近的群消息", false)]
     [InlineData("帮我总结一下你刚才的回答", true)]
     [InlineData("总结一下你刚才的建议，列两条。", true)]
     [InlineData("帮我总结一下下面这段话：群里通知周五交作业", true)]
+    [InlineData("总结一下这段文字：明天放假", true)]
+    [InlineData("帮我整理成待办", true)]
+    [InlineData("把群里说的讲座记到待办", true)]
     [InlineData("总结一下我今天的课表", true)]
+    [InlineData("总结一下我今天的安排", true)]
     [InlineData("概括《论语》主要讲了什么。", true)]
     [InlineData("押金是什么时候退的？", true)]
     public void ExplicitArchiveSummaryAndPreviousAnswerRewritesAreDistinguished(string question, bool classify) =>
         Assert.Equal(classify, !ChatQuestionRouting.RequiresFullRead(question));
+
+    [Fact]
+    public void FormatChatSummaryStageTimingsDescribesParallelCriticalPathAndReusedSync()
+    {
+        var timings = new QqAiAssistant.App.Services.FullReadStageTimings
+        {
+            ReadPhaseMs = 68_000,
+            CriticalExtractionMs = 38_200,
+            CriticalQuoteRepairMs = 4_500,
+            CriticalReviewMs = 25_300,
+            ArrangementMs = 11_400,
+            ExtractionRequests = 4,
+            QuoteRepairRequests = 1,
+            ReviewRequests = 3,
+            ArrangementRequests = 1,
+            UsedParallelBatches = true
+        };
+        var formatted = QqAiAssistant.App.ViewModels.MainWindowViewModel.FormatChatSummaryStageTimings(
+            routingMs: 0, ranAutoRoute: false, archiveSyncMs: 120, ranArchiveSync: true, reusedRecentSync: true,
+            mediaPrepMs: 1_500, planningMs: 250, fullTimings: timings, batchCount: 4);
+
+        Assert.NotNull(formatted);
+        Assert.Contains("补查 0.1s(复用)", formatted!, StringComparison.Ordinal);
+        Assert.Contains("媒体准备 1.5s", formatted!, StringComparison.Ordinal);
+        Assert.Contains("4段并发阅读 1分08秒（关键段：提取 38.2s · 引文修复(1次) 4.5s · 复核 25.3s）", formatted!, StringComparison.Ordinal);
+        Assert.Contains("编排 11.4s", formatted!, StringComparison.Ordinal);
+        Assert.DoesNotContain("路由", formatted!, StringComparison.Ordinal);
+
+        var record = QqAiAssistant.App.Services.AcademicWorkflow.AcademicProcessingLedgerBuilder.BuildChatSummary(
+            Start, Start.AddSeconds(82), "测试群", "gpt-6.1-terra", "medium", "对话全量总结", "总结一下",
+            120, 4, 15, 8, 3, new AiTokenUsage(50_000, 4_000, 54_000) { CachedInputTokens = 20_000, CachedInputReportedRequests = 3 },
+            8, QqAiAssistant.App.Services.AcademicWorkflow.AcademicProcessingRunStatus.Succeeded,
+            plannedBatchCount: 4, stageTimingSummary: formatted);
+        Assert.Equal(formatted, record.StageTimingSummary);
+    }
 
     [Theory]
     [InlineData("""{"route":"direct","answer":"伪造原文[message_id:fake]"}""")]

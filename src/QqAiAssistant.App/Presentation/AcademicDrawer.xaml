@@ -1366,6 +1366,10 @@
                                 </WrapPanel>
                                 <TextBlock Text="{Binding UsageLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
                                            TextWrapping="Wrap" Margin="0,2,0,0" AutomationProperties.Name="本批 token 用量"/>
+                                <TextBlock Text="{Binding StageTimingLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                           TextWrapping="Wrap" Margin="0,2,0,0"
+                                           Visibility="{Binding HasStageTiming, Converter={StaticResource BooleanVisibility}}"
+                                           AutomationProperties.Name="分阶段耗时拆解"/>
                               </StackPanel>
                             </DockPanel>
                           </Expander.Header>

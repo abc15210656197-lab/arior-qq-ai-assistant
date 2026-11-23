@@ -60,24 +60,27 @@ public sealed class FullReadPlanner
     public const int DefaultInputByteBudget = 860_000;
     public const int MaximumFullReadMessages = 100_000;
     public const long MaximumFullReadTextBytes = 64L * 1024 * 1024;
+    /// <summary>Minimum text payload size before parallel group-boundary sharding or text/visual decoupling activates.</summary>
+    public const int ParallelShardMinimumTextBytes = 16 * 1024;
     private readonly ActiveQueryScopeManager _scopeManager;
     private readonly IMessageQueryStore _store;
     private readonly string _recipient;
     private readonly bool _stableMaterialPacking;
     private readonly TimeProvider _timeProvider;
     private readonly ILocalAiVisualBudget? _visualBudget;
+    private readonly int _parallelTextShards;
     public const int StableMaterialFramingReserveBytes = 64 * 1024;
 
     public FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
         int inputByteBudget = DefaultInputByteBudget, string recipient = "OpenAI", bool stableMaterialPacking = false,
         TimeProvider? timeProvider = null)
-        : this(scopeManager, store, inputByteBudget, recipient, stableMaterialPacking, timeProvider, visualBudget: null)
+        : this(scopeManager, store, inputByteBudget, recipient, stableMaterialPacking, timeProvider, visualBudget: null, parallelTextShards: 1)
     {
     }
 
     private FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
         int inputByteBudget, string recipient, bool stableMaterialPacking, TimeProvider? timeProvider,
-        ILocalAiVisualBudget? visualBudget)
+        ILocalAiVisualBudget? visualBudget, int parallelTextShards)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
         _scopeManager = scopeManager ?? throw new ArgumentNullException(nameof(scopeManager));
@@ -89,6 +92,7 @@ public sealed class FullReadPlanner
             throw new ArgumentOutOfRangeException(nameof(inputByteBudget));
         _stableMaterialPacking = stableMaterialPacking;
         _visualBudget = visualBudget;
+        _parallelTextShards = Math.Clamp(parallelTextShards, 1, 4);
         _recipient = recipient is "OpenAI" or "阿里云千问" ? recipient : throw new ArgumentException("Unknown data recipient.", nameof(recipient));
     }
 
@@ -98,7 +102,7 @@ public sealed class FullReadPlanner
     internal Action<long, long>? ObserveWorkForTests { get; set; }
 
     public FullReadPlanner ForProvider(int inputByteBudget, string recipient, bool stableMaterialPacking = false) =>
-        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking, _timeProvider, visualBudget: null);
+        new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking, _timeProvider, visualBudget: null, parallelTextShards: 1);
 
     /// <summary>
     /// The same planner packing to a smaller whole-request budget, for a client whose request carries
@@ -109,12 +113,19 @@ public sealed class FullReadPlanner
         var minimum = InstructionReserveBytes + 1 + (_stableMaterialPacking ? StableMaterialFramingReserveBytes + 1024 : 0);
         var budget = Math.Max(minimum, inputByteBudget);
         return budget >= InputByteBudget ? this :
-            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget) { ObserveWorkForTests = ObserveWorkForTests };
+            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget, _parallelTextShards) { ObserveWorkForTests = ObserveWorkForTests };
     }
 
     internal FullReadPlanner WithVisualBudget(ILocalAiVisualBudget? visualBudget) =>
         ReferenceEquals(_visualBudget, visualBudget) ? this :
-            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, visualBudget) { ObserveWorkForTests = ObserveWorkForTests };
+            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, visualBudget, _parallelTextShards) { ObserveWorkForTests = ObserveWorkForTests };
+
+    internal FullReadPlanner WithParallelSharding(int maxParallelTextShards)
+    {
+        var clamped = Math.Clamp(maxParallelTextShards, 1, 4);
+        return clamped == _parallelTextShards ? this :
+            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget, clamped) { ObserveWorkForTests = ObserveWorkForTests };
+    }
 
     public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null,
@@ -200,6 +211,8 @@ public sealed class FullReadPlanner
         long currentImageTokens = 0;
         var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(dynamicContextMemory);
         var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
+        var messageEntries = new List<(string GroupId, AiEvidence Evidence, int TextBytes)>(unique.Count);
+        long totalTextPayloadBytes = 0;
         foreach (var message in ReadingOrder(unique.Values))
         {
             Check(generation, token);
@@ -214,12 +227,64 @@ public sealed class FullReadPlanner
             var original = new AiEvidence(message.MessageId, text, citation, AiSourceMetadataFactory.Create(message))
             { ReplyToMessageIds = replyTargets.GetValueOrDefault(message.MessageId) ?? [] };
             sources.Add(message.MessageId, original);
-            AddOriginal(original);
+            var textBytes = Encoding.UTF8.GetByteCount(text);
+            totalTextPayloadBytes += textBytes;
+            messageEntries.Add((message.GroupId, original, textBytes));
         }
+
+        var nonVisualAttachments = new List<AiEvidence>();
+        var visualAttachments = new List<AiEvidence>();
+        long totalVisualBytes = 0;
         foreach (var attachment in attachments)
         {
             Check(generation, token);
             sources.Add(attachment.MessageId, attachment);
+            long visualBytes = 0;
+            long visualTokens = 0;
+            if (_visualBudget is not null && _visualBudget.TryGetVisualWeight(attachment.MessageId, out visualBytes, out visualTokens))
+            {
+                visualAttachments.Add(attachment);
+                totalVisualBytes += visualBytes;
+            }
+            else
+            {
+                nonVisualAttachments.Add(attachment);
+                totalTextPayloadBytes += Encoding.UTF8.GetByteCount(attachment.Text);
+            }
+        }
+
+        // Balance large multi-group scopes along strict group boundaries so concurrent turns split
+        // the text critical path without ever breaking intra-group context or ReadingOrder.
+        var shardCuts = ComputeGroupShardCuts(messageEntries, totalTextPayloadBytes, _parallelTextShards);
+        // Decouple visuals into dedicated pure-visual batches whenever visuals or text already require
+        // multiple batches (or text is substantial), keeping pure-text Extraction/Review prefix-cacheable
+        // and letting visuals execute concurrently without slowing the text critical path.
+        var hasTextSide = messageEntries.Count > 0 || nonVisualAttachments.Count > 0;
+        var decoupleVisuals = _visualBudget is not null && hasTextSide && visualAttachments.Count > 0 &&
+            (totalVisualBytes > _visualBudget.MaximumRequestImageBytes ||
+             totalTextPayloadBytes >= ParallelShardMinimumTextBytes ||
+             shardCuts.Count > 0);
+
+        var nextCutCursor = 0;
+        for (var index = 0; index < messageEntries.Count; index++)
+        {
+            Check(generation, token);
+            if (nextCutCursor < shardCuts.Count && index == shardCuts[nextCutCursor])
+            {
+                Flush();
+                nextCutCursor++;
+            }
+            AddOriginal(messageEntries[index].Evidence);
+        }
+        foreach (var attachment in nonVisualAttachments)
+        {
+            Check(generation, token);
+            AddOriginal(attachment);
+        }
+        if (decoupleVisuals && current.Count > 0) Flush();
+        foreach (var attachment in visualAttachments)
+        {
+            Check(generation, token);
             AddOriginal(attachment);
         }
         Flush();
@@ -336,6 +401,90 @@ public sealed class FullReadPlanner
         messages.OrderBy(message => message.GroupId, StringComparer.Ordinal)
             .ThenBy(message => message.ServerTimestampUtc)
             .ThenBy(message => message.MessageId, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Computes deterministic, question-independent cut indices strictly between distinct groups in
+    /// <see cref="ReadingOrder"/> using minimax contiguous partitioning (Painter's Partition).
+    /// Returns empty when fewer than 2 groups exist, text is below threshold, or splitting would not
+    /// shrink the heaviest group shard by at least 20%.
+    /// </summary>
+    private static List<int> ComputeGroupShardCuts(
+        IReadOnlyList<(string GroupId, AiEvidence Evidence, int TextBytes)> orderedEntries,
+        long totalTextPayloadBytes, int maxParallelTextShards)
+    {
+        if (maxParallelTextShards <= 1 || orderedEntries.Count < 2 || totalTextPayloadBytes < ParallelShardMinimumTextBytes)
+            return [];
+
+        var runs = new List<(int StartIndex, long Weight)>();
+        var runStart = 0;
+        long runWeight = 0;
+        var currentGroup = orderedEntries[0].GroupId;
+        for (var index = 0; index < orderedEntries.Count; index++)
+        {
+            var entry = orderedEntries[index];
+            if (!string.Equals(entry.GroupId, currentGroup, StringComparison.Ordinal))
+            {
+                runs.Add((runStart, runWeight));
+                currentGroup = entry.GroupId;
+                runStart = index;
+                runWeight = 0;
+            }
+            // Add small per-message framing weight so dense short-message chats balance fairly against long posts.
+            runWeight += entry.TextBytes + 64L;
+        }
+        runs.Add((runStart, runWeight));
+        if (runs.Count < 2) return [];
+
+        var shardCap = Math.Min(maxParallelTextShards, runs.Count);
+        long low = 0;
+        long totalWeight = 0;
+        foreach (var run in runs)
+        {
+            if (run.Weight > low) low = run.Weight;
+            totalWeight += run.Weight;
+        }
+        long high = totalWeight;
+        while (low < high)
+        {
+            var mid = low + (high - low) / 2;
+            var needed = 1;
+            long acc = 0;
+            foreach (var run in runs)
+            {
+                if (acc + run.Weight > mid)
+                {
+                    needed++;
+                    acc = run.Weight;
+                }
+                else
+                {
+                    acc += run.Weight;
+                }
+            }
+            if (needed <= shardCap) high = mid;
+            else low = mid + 1;
+        }
+
+        // Only pay for cross-batch arrangement when sharding reduces the critical-path shard by >= 20%.
+        if (low > totalWeight * 4 / 5) return [];
+
+        var cuts = new List<int>(shardCap - 1);
+        long currentWeight = 0;
+        for (var index = 0; index < runs.Count; index++)
+        {
+            var run = runs[index];
+            if (index > 0 && currentWeight + run.Weight > low)
+            {
+                cuts.Add(run.StartIndex);
+                currentWeight = run.Weight;
+            }
+            else
+            {
+                currentWeight += run.Weight;
+            }
+        }
+        return cuts;
+    }
 
     internal static AiEvidence[] CaptureAttachmentEvidence(IReadOnlyList<AiEvidence>? evidence)
     {

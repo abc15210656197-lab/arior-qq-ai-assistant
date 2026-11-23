@@ -213,6 +213,32 @@ public sealed class FullReadPlannerTests
         Assert.Null(error.InnerException);
     }
 
+    [Fact]
+    public void ParallelGroupShardingIsDeterministicAcrossQuestionsAndPreservesGroupIntegrity()
+    {
+        var groups = new[] { "g1", "g2", "g3", "g4", "g5", "g6" };
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(groups, Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var messages = groups.SelectMany((group, gi) =>
+            Enumerable.Range(0, 6).Select(i => Message($"m{i}", $"[{group}-{i}] " + new string('课', 350), minute: gi * 10 + i, group: group)))
+            .ToArray();
+        var planner = new FullReadPlanner(manager, new FullStore(messages), stableMaterialPacking: true)
+            .WithParallelSharding(3);
+
+        var first = planner.Build(active.Generation, "总结今天群里发了什么");
+        var second = planner.Build(active.Generation, "作业什么时候截止？",
+            conversationTurns: [new AiConversationTurn("上一轮问题", new string('答', 4000))]);
+
+        Assert.Equal(3, first.Batches.Count);
+        Assert.Equal(3, second.Batches.Count);
+        for (var i = 0; i < first.Batches.Count; i++)
+            Assert.Equal(first.Batches[i].Evidence.Select(e => e.MessageId), second.Batches[i].Evidence.Select(e => e.MessageId));
+        var groupById = messages.ToDictionary(m => m.MessageId, m => m.GroupId, StringComparer.Ordinal);
+        foreach (var group in groups)
+            Assert.Equal(1, first.Batches.Count(b => b.Evidence.Any(e => groupById[e.MessageId] == group)));
+    }
+
     private static ActiveQueryScope Authorize(ActiveQueryScopeManager manager)
     {
         var proposal = manager.Propose(new QueryScope(["group-a"], Start, Start.AddDays(1)));

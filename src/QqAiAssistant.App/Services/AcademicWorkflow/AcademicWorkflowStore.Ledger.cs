@@ -132,6 +132,7 @@ public sealed partial class AcademicWorkflowStore
         run.BatchCount is >= 0 and <= 10_000 &&
         run.PlannedBatchCount is >= 0 and <= 10_000 &&
         run.ReviewRequestCount is >= 0 and <= 1_000 &&
+        (run.StageTimingSummary is null || run.StageTimingSummary.Length <= 320 && !run.StageTimingSummary.Any(char.IsControl)) &&
         run.CreatedCount >= 0 && run.UpdatedCount >= 0 && run.NoticeCount >= 0 && run.SkippedCount >= 0 &&
         (run.ErrorSummary is null || run.ErrorSummary.Length <= 400 && !run.ErrorSummary.Contains('\0')) &&
         (run.RawModelOutput is null || run.RawModelOutput.Length <= AcademicProcessingLedgerBuilder.MaximumRawOutputLength + 80 && !run.RawModelOutput.Contains('\0')) &&

@@ -314,6 +314,13 @@ public sealed partial class MainWindowViewModel
         var fullReadBatchCount = 0;
         var fullReadTriggerReason = "对话全量总结";
         var fullReadRecorded = false;
+        long routingMs = 0;
+        var ranAutoRoute = false;
+        long archiveSyncMs = 0;
+        var ranArchiveSync = false;
+        var reusedRecentSync = false;
+        long mediaPrepMs = 0;
+        long planningMs = 0;
         try
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
@@ -388,7 +395,13 @@ public sealed partial class MainWindowViewModel
                     routingBudget = new(questionBudgetSettings ?? new(), request => sizingClient is ILocalAiRequestInputSizer sizer
                         ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
                 }
+                var routingSw = System.Diagnostics.Stopwatch.StartNew();
                 var routingResponse = await CompleteChatRouteRequestAsync(client, routeRequest, routingBudget, generation, token);
+                routingSw.Stop();
+                ranAutoRoute = true;
+                routingMs = routingSw.ElapsedMilliseconds;
+                DiagnosticEvents.Record(DiagnosticOperation.AskAiRouting, DiagnosticOutcome.Succeeded,
+                    milliseconds: routingMs, tokens: routingResponse.Usage?.TotalTokens ?? 0);
                 var decision = ChatQuestionRouting.Parse(routingResponse);
                 route = decision.Route;
                 searchTerms = decision.SearchTerms;
@@ -425,23 +438,34 @@ public sealed partial class MainWindowViewModel
                 AiLoadingDetail = route == ChatQuestionRoute.Search ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
             }
             else AiLoadingDetail = fullReadService is null ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
+            var archiveSyncSw = System.Diagnostics.Stopwatch.StartNew();
             if (!await EnsureArchiveReadyForQuestionAsync(token))
             {
                 PreserveAiDraft(question);
                 RestoreMentionedAcademicChips(capturedMentionChips);
                 return;
             }
+            archiveSyncSw.Stop();
+            archiveSyncMs = archiveSyncSw.ElapsedMilliseconds;
+            ranArchiveSync = SyncBeforeAsk;
+            reusedRecentSync = LastQuestionSyncReusedRecent;
+            if (ranArchiveSync)
+                DiagnosticEvents.Record(DiagnosticOperation.AskAiArchiveSync, DiagnosticOutcome.Succeeded,
+                    milliseconds: archiveSyncMs, count: reusedRecentSync ? 1 : 0);
             token.ThrowIfCancellationRequested();
             _chatScopeManager!.GetActive(generation);
             SetAiStage(QuestionUsedArchivedOnly ? "使用已有归档 · 准备回答" : "准备材料");
             if (attachedImageIds.Count > 0)
             {
+                var attachImageSw = System.Diagnostics.Stopwatch.StartNew();
                 SetAiStage("准备附加图片");
                 if (_prepareHarnessImages is null)
                     throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
                 imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
                 if (imageAssets.Count != attachedImageIds.Count || !attachedImageIds.SetEquals(imageAssets.Select(image => image.Id)))
                     throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
+                attachImageSw.Stop();
+                mediaPrepMs += attachImageSw.ElapsedMilliseconds;
             }
             if (client is IHarnessQuestionLifecycle lifecycle)
             {
@@ -505,6 +529,7 @@ public sealed partial class MainWindowViewModel
                 var beijing = TimeSpan.FromHours(8);
                 fullReadScopeSummary = $"范围：{string.Join("、", scopeGroupNames.DefaultIfEmpty("当前所选会话"))}\n" +
                     $"时间：{activeScope.StartUtcInclusive.ToOffset(beijing):yyyy-MM-dd HH:mm} 至 {activeScope.EndUtcExclusive.ToOffset(beijing):yyyy-MM-dd HH:mm}";
+                var mediaPrepSw = System.Diagnostics.Stopwatch.StartNew();
                 var attachedEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedAttachmentWorkspace, token);
                 var attachmentEvidence = attachedEvidence;
                 if (client is CodexCliAiClient direct)
@@ -545,6 +570,11 @@ public sealed partial class MainWindowViewModel
                         }
                     }
                 }
+                mediaPrepSw.Stop();
+                mediaPrepMs += mediaPrepSw.ElapsedMilliseconds;
+                if (mediaPrepMs >= 100 || usesMedia)
+                    DiagnosticEvents.Record(DiagnosticOperation.AskAiMediaPrep, DiagnosticOutcome.Succeeded,
+                        milliseconds: mediaPrepMs, count: (scopedMedia?.Images.Count ?? imageAssets.Count) + (scopedMedia?.FileUnits ?? 0));
                 _chatScopeManager!.GetActive(generation);
                 var unitLabel = attachmentEvidence.Count > 0 ? "条消息/附件分段" : "条归档消息";
                 // What the model was actually given, not just the ticked boxes (vision, empty scope).
@@ -611,8 +641,13 @@ public sealed partial class MainWindowViewModel
                 });
                 var conversation = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
                     selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles);
+                var planningSw = System.Diagnostics.Stopwatch.StartNew();
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
                     questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget);
+                planningSw.Stop();
+                planningMs = planningSw.ElapsedMilliseconds;
+                DiagnosticEvents.Record(DiagnosticOperation.AskAiPlanning, DiagnosticOutcome.Succeeded,
+                    milliseconds: planningMs, count: prepared.Plan.EvidenceUnitCount, pages: prepared.Plan.Batches.Count);
                 prepared.EvidenceReview = evidenceReview;
                 fullReadMessageCount = prepared.Plan.EvidenceUnitCount;
                 fullReadBatchCount = prepared.Plan.Batches.Count;
@@ -638,6 +673,9 @@ public sealed partial class MainWindowViewModel
                 if (full.RequestCount > 0 && fullReadStartedUtc is { } startedUtc)
                 {
                     fullReadRecorded = true;
+                    var effectiveBatches = full.OriginalReadParts > 0 ? full.OriginalReadParts : fullReadBatchCount;
+                    var timingSummary = FormatChatSummaryStageTimings(routingMs, ranAutoRoute, archiveSyncMs, ranArchiveSync,
+                        reusedRecentSync, mediaPrepMs, planningMs, full.StageTimings, effectiveBatches);
                     _academicFeedback?.RecordExternalLedgerRun(Services.AcademicWorkflow.AcademicProcessingLedgerBuilder.BuildChatSummary(
                         startedUtc,
                         DateTimeOffset.UtcNow,
@@ -647,7 +685,7 @@ public sealed partial class MainWindowViewModel
                         fullReadTriggerReason,
                         question,
                         full.TotalMessages,
-                        full.OriginalReadParts > 0 ? full.OriginalReadParts : fullReadBatchCount,
+                        effectiveBatches,
                         full.FindingCount ?? 0,
                         _answerModelRequests,
                         full.ReviewRequestCount,
@@ -656,7 +694,8 @@ public sealed partial class MainWindowViewModel
                         Services.AcademicWorkflow.AcademicProcessingRunStatus.Succeeded,
                         answerPreview: answer,
                         scopeSummary: fullReadScopeSummary,
-                        plannedBatchCount: fullReadBatchCount));
+                        plannedBatchCount: fullReadBatchCount,
+                        stageTimingSummary: timingSummary));
                 }
                 if (useDirectCodex && full.RequestCount > 0)
                 {
@@ -783,7 +822,9 @@ public sealed partial class MainWindowViewModel
                     fullReadTriggerReason, question, fullReadMessageCount, fullReadBatchCount, 0,
                     status?.StartedRequests ?? 0, 0, status?.ActualUsage, status?.UsageReportedRequests ?? 0,
                     Services.AcademicWorkflow.AcademicProcessingRunStatus.Failed,
-                    errorSummary: "已取消或范围变更，本次全量总结未完成。", scopeSummary: fullReadScopeSummary));
+                    errorSummary: "已取消或范围变更，本次全量总结未完成。", scopeSummary: fullReadScopeSummary,
+                    stageTimingSummary: FormatChatSummaryStageTimings(routingMs, ranAutoRoute, archiveSyncMs, ranArchiveSync,
+                        reusedRecentSync, mediaPrepMs, planningMs, null, fullReadBatchCount)));
             }
             PreserveAiDraft(question); RestoreMentionedAcademicChips(capturedMentionChips); AiRuntimeStatus = "问题已取消或范围已改变；未展示旧范围回答，可恢复草稿。";
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled); }
@@ -816,7 +857,9 @@ public sealed partial class MainWindowViewModel
                     fullReadTriggerReason, question, fullReadMessageCount, fullReadBatchCount, 0,
                     status?.StartedRequests ?? 0, 0, status?.ActualUsage, status?.UsageReportedRequests ?? 0,
                     Services.AcademicWorkflow.AcademicProcessingRunStatus.Failed,
-                    errorSummary: AiRuntimeStatus, scopeSummary: fullReadScopeSummary));
+                    errorSummary: AiRuntimeStatus, scopeSummary: fullReadScopeSummary,
+                    stageTimingSummary: FormatChatSummaryStageTimings(routingMs, ranAutoRoute, archiveSyncMs, ranArchiveSync,
+                        reusedRecentSync, mediaPrepMs, planningMs, null, fullReadBatchCount)));
             }
             AiEvidenceNotice = AiRuntimeStatus;
             SetWorkspaceNotice(AiRuntimeStatus);
@@ -844,6 +887,39 @@ public sealed partial class MainWindowViewModel
                     milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
             FinishAiOperation();
         }
+    }
+
+    internal static string? FormatChatSummaryStageTimings(long routingMs, bool ranAutoRoute, long archiveSyncMs,
+        bool ranArchiveSync, bool reusedRecentSync, long mediaPrepMs, long planningMs,
+        FullReadStageTimings? fullTimings, int batchCount)
+    {
+        static string FormatMs(long ms) =>
+            Presentation.AcademicDrawer.FormatDuration(TimeSpan.FromMilliseconds(Math.Max(0, ms)));
+        var parts = new List<string>();
+        if (ranAutoRoute) parts.Add($"路由 {FormatMs(routingMs)}");
+        if (ranArchiveSync)
+            parts.Add(reusedRecentSync ? $"补查 {FormatMs(archiveSyncMs)}(复用)" : $"补查 {FormatMs(archiveSyncMs)}");
+        if (mediaPrepMs >= 100) parts.Add($"媒体准备 {FormatMs(mediaPrepMs)}");
+        if (planningMs >= 100) parts.Add($"规划 {FormatMs(planningMs)}");
+        if (fullTimings is not null)
+        {
+            var inner = new List<string>();
+            if (fullTimings.ExtractionRequests > 0) inner.Add($"提取 {FormatMs(fullTimings.CriticalExtractionMs)}");
+            if (fullTimings.QuoteRepairRequests > 0)
+                inner.Add($"引文修复({fullTimings.QuoteRepairRequests}次) {FormatMs(fullTimings.CriticalQuoteRepairMs)}");
+            if (fullTimings.ReviewRequests > 0) inner.Add($"复核 {FormatMs(fullTimings.CriticalReviewMs)}");
+            if (fullTimings.UsedParallelBatches && batchCount > 1)
+            {
+                var detail = inner.Count > 0 ? $"（关键段：{string.Join(" · ", inner)}）" : "";
+                parts.Add($"{batchCount}段并发阅读 {FormatMs(fullTimings.ReadPhaseMs)}{detail}");
+            }
+            else
+            {
+                parts.AddRange(inner);
+            }
+            if (fullTimings.ArrangementRequests > 0) parts.Add($"编排 {FormatMs(fullTimings.ArrangementMs)}");
+        }
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
     }
 
     private static string? ReadWorkspaceMemory(Func<string?> readMemory)

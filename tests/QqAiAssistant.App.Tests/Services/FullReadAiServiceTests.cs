@@ -1277,21 +1277,113 @@ public sealed class FullReadAiServiceTests
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
             attachmentEvidence: imageAttachments);
-        // Batch 1: all 10 texts + 2 images (4.8 MB); Batch 2: 2 images (4.8 MB); Batch 3: 2 images (4.8 MB).
-        Assert.Equal(3, prepared.Preview.OriginalBatchCount);
+        // Decoupled visual packing: Batch 1 = all 10 pure texts (0 images); Batches 2..4 = 2 images each (4.8 MB).
+        Assert.Equal(4, prepared.Preview.OriginalBatchCount);
         Assert.Equal(1, prepared.Preview.KnownReviewRequests);
 
         var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal(3, result.PlannedBatchCount);
-        Assert.Equal(3, result.OriginalReadParts);
+        Assert.Equal(4, result.PlannedBatchCount);
+        Assert.Equal(4, result.OriginalReadParts);
         Assert.Equal(1, result.ReviewRequestCount);
+        Assert.NotNull(result.StageTimings);
+        Assert.True(result.StageTimings!.UsedParallelBatches);
+        Assert.Equal(4, result.StageTimings.ExtractionRequests);
+        Assert.Equal(1, result.StageTimings.ReviewRequests);
+        Assert.Equal(1, result.StageTimings.ArrangementRequests);
         var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
-        Assert.Equal(3, extractions.Length);
+        Assert.Equal(4, extractions.Length);
         var textIds = messages.Select(m => m.MessageId).ToHashSet(StringComparer.Ordinal);
         var textBatch = Assert.Single(extractions, req => req.Evidence.Any(e => textIds.Contains(e.MessageId)));
-        Assert.Equal(10, textBatch.Evidence.Count(e => textIds.Contains(e.MessageId)));
+        Assert.Equal(10, textBatch.Evidence.Count);
+        Assert.All(textBatch.Evidence, e => Assert.Contains(e.MessageId, textIds));
         Assert.Single(client.Requests, req => req.IsEvidenceReview);
         Assert.All(messages, message => Assert.Contains($"文字结论-{message.MessageId}", result.Completion.Answer, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task MultiGroupLargeTextShardsAtGroupBoundariesAndDecouplesVisuals()
+    {
+        var groups = new[] { "group-a", "group-b", "group-c", "group-d", "group-e", "group-f" };
+        var messages = groups.SelectMany((group, groupIndex) =>
+            Enumerable.Range(0, 6).Select(index =>
+            {
+                var at = Start.AddMinutes(groupIndex * 10 + index);
+                return new CanonicalMessage(MessageIdentity.CreateStableNative(group, $"m{index}"), group, $"群{groupIndex + 1}",
+                    "sender", "同学", at, at, at,
+                    [new MessageElement(0, MessageElementKind.Text, $"[{group}-m{index}] " + new string('通', 350))]);
+            })).ToArray();
+        var imageAttachments = Enumerable.Range(0, 2).Select(index =>
+        {
+            var id = $"attachment_{new string((char)('a' + index), 64)}_1";
+            return new AiEvidence(id, "[此 QQ 图片以画面提供；请从附带图像读取内容。]", $"11-23 · 群1 · QQ 图片 {index + 1}");
+        }).ToArray();
+
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(groups, Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var planner = new FullReadPlanner(manager, new SyntheticStore(messages), stableMaterialPacking: true);
+        var client = new VisualBudgetTestClient(imageAttachments.Select(item => item.MessageId).ToArray(),
+            bytesPerImage: 1_000_000, maxRequestImageBytes: 5 * 1024 * 1024);
+
+        var service = new FullReadAiService(client, planner);
+        var prepared = await service.PrepareAsync(active.Generation, Model, "总结", attachmentEvidence: imageAttachments);
+        // 6 balanced groups (~6.3 KB each, ~38 KB total) shard into 3 pure-text batches + 1 pure-visual batch.
+        Assert.Equal(4, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(3, prepared.Preview.KnownReviewRequests);
+
+        var result = await service.ExecutePreparedAsync(prepared);
+        Assert.Equal(4, result.PlannedBatchCount);
+        Assert.Equal(4, result.OriginalReadParts);
+        Assert.Equal(3, result.ReviewRequestCount);
+        Assert.NotNull(result.StageTimings);
+        Assert.True(result.StageTimings!.UsedParallelBatches);
+        Assert.Equal(4, result.StageTimings.ExtractionRequests);
+        Assert.Equal(3, result.StageTimings.ReviewRequests);
+        Assert.Equal(1, result.StageTimings.ArrangementRequests);
+
+        var visualIds = imageAttachments.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+        var messageGroupById = messages.ToDictionary(item => item.MessageId, item => item.GroupId, StringComparer.Ordinal);
+        var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        var textExtractions = extractions.Where(req => req.Evidence.Any(e => !visualIds.Contains(e.MessageId))).ToArray();
+        var visualExtractions = extractions.Where(req => req.Evidence.All(e => visualIds.Contains(e.MessageId))).ToArray();
+        Assert.Equal(3, textExtractions.Length);
+        Assert.Single(visualExtractions);
+        // Pure-text batches carry zero visuals.
+        Assert.All(textExtractions, req => Assert.DoesNotContain(req.Evidence, e => visualIds.Contains(e.MessageId)));
+        // Every single group remains intact inside exactly one text batch (never split across shards).
+        foreach (var group in groups)
+        {
+            var batchesContainingGroup = textExtractions.Count(req =>
+                req.Evidence.Any(e => messageGroupById.TryGetValue(e.MessageId, out var g) && g == group));
+            Assert.Equal(1, batchesContainingGroup);
+        }
+        Assert.All(messages, message => Assert.Contains($"文字结论-{message.MessageId}", result.Completion.Answer, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SmallOrHeavilySkewedMultiGroupScopeStaysInSingleBatch()
+    {
+        var groups = new[] { "group-big", "group-tiny" };
+        var skewed = Enumerable.Range(0, 30).Select(index =>
+        {
+            var at = Start.AddMinutes(index);
+            return new CanonicalMessage(MessageIdentity.CreateStableNative("group-big", $"b{index}"), "group-big", "大群",
+                "sender", "同学", at, at, at,
+                [new MessageElement(0, MessageElementKind.Text, $"big-{index} " + new string('字', 350))]);
+        }).Append(new CanonicalMessage(MessageIdentity.CreateStableNative("group-tiny", "t0"), "group-tiny", "小群",
+            "sender", "同学", Start.AddMinutes(1), Start.AddMinutes(1), Start.AddMinutes(1),
+            [new MessageElement(0, MessageElementKind.Text, "小群一条短通知")])).ToArray();
+
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(groups, Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var planner = new FullReadPlanner(manager, new SyntheticStore(skewed), stableMaterialPacking: true);
+        var client = new VisualBudgetTestClient([], bytesPerImage: 0, maxRequestImageBytes: 5 * 1024 * 1024);
+
+        var service = new FullReadAiService(client, planner);
+        var prepared = await service.PrepareAsync(active.Generation, Model, "总结");
+        // Splitting group-big (~32 KB) vs group-tiny (~20 B) cuts critical path by <20%, so keep 1 batch.
+        Assert.Single(prepared.Plan.Batches);
     }
 
     private sealed class VisualBudgetTestClient : ILocalAiClient, ILocalAiVisualBudget, IConcurrentLocalAiClient

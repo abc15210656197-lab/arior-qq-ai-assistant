@@ -429,6 +429,10 @@ internal partial class AcademicDrawer
             UsageLabel = run.TokenUsage is { } usage
                 ? $"用量：{usage.Describe()}（合计 {usage.InputTokens + usage.OutputTokens:N0} token）"
                 : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
+            StageTimingLabel = string.IsNullOrWhiteSpace(run.StageTimingSummary)
+                ? ""
+                : $"耗时拆解：{run.StageTimingSummary}";
+            HasStageTiming = StageTimingLabel.Length > 0;
 
             RawModelOutput = run.RawModelOutput ?? "";
             HasRawModelOutput = RawModelOutput.Length > 0;
@@ -456,6 +460,8 @@ internal partial class AcademicDrawer
         public bool HasModel { get; }
         public string SummaryLabel { get; }
         public string UsageLabel { get; }
+        public string StageTimingLabel { get; }
+        public bool HasStageTiming { get; }
         public string ErrorSummary { get; }
         public bool HasError { get; }
         public bool CanRetry { get; }

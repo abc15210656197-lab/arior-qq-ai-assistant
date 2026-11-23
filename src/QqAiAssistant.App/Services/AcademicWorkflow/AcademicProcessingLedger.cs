@@ -87,6 +87,8 @@ public sealed record AcademicProcessingRunRecord(
     public int PlannedBatchCount { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public int ReviewRequestCount { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? StageTimingSummary { get; init; }
 }
 
 internal static class AcademicProcessingLedgerBuilder
@@ -304,7 +306,8 @@ internal static class AcademicProcessingLedgerBuilder
         string? errorSummary = null,
         string? answerPreview = null,
         string? scopeSummary = null,
-        int plannedBatchCount = 0)
+        int plannedBatchCount = 0,
+        string? stageTimingSummary = null)
     {
         var start = startedAtUtc.ToUniversalTime();
         var end = finishedAtUtc >= startedAtUtc ? finishedAtUtc.ToUniversalTime() : start;
@@ -344,7 +347,8 @@ internal static class AcademicProcessingLedgerBuilder
             ReasoningEffort = CleanSingleLine(reasoningEffort, 32),
             BatchCount = Math.Clamp(batchCount, 0, 10_000),
             PlannedBatchCount = Math.Clamp(plannedBatchCount, 0, 10_000),
-            ReviewRequestCount = Math.Clamp(reviewRequestCount, 0, 1_000)
+            ReviewRequestCount = Math.Clamp(reviewRequestCount, 0, 1_000),
+            StageTimingSummary = CleanSingleLine(stageTimingSummary, 320)
         };
     }
 

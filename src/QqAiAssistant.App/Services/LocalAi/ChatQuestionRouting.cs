@@ -161,7 +161,18 @@ internal static class ChatQuestionRouting
 
     private static readonly Regex PreviousAnswerOrPastedText = new(
         """
-        (?:你刚才|刚才(?:的)?(?:回答|建议|回复|内容|总结)|上一条|上面(?:的|说的)|下面(?:这段|这些|的)|这段话)
+        (?:你刚才|刚才(?:的)?(?:回答|建议|回复|内容|总结)|上一条|上面(?:的|说的)|下面(?:这段|这些|的)|以下(?:这段|这些|内容|文字)|如下|这段话|这段文字)
+        """,
+        RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex StandaloneSummaryCommand = new(
+        """
+        ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
+        (?:总结|概括|汇总|梳理|归纳|盘点|通读|逐条阅读|全量阅读)(?:一下|下)?
+        (?:\s*(?:(?:全部|所有|重要|关键|主要|最新|近期|最近|今天|昨天|本周|这周|这几天|上周|所选|选定)的?\s*)?
+            (?:内容|信息|消息|通知|事项|要点|重点))?
+        \s*(?:吧|呗|呢|呀|谢谢)?\s*$
         """,
         RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
@@ -169,12 +180,24 @@ internal static class ChatQuestionRouting
     private static readonly Regex NaturalGroupSummary = new(
         """
         ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
-        (?:总结|概括|汇总|梳理)(?:一下)?
-        .{0,30}?
         (?:
-            (?:群里|群聊|群消息|聊天记录|这几个群|所选群|选定群|归档)
-            |(?:(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周).{0,14}?(?:通知|消息|群))
-            |(?:(?:通知|消息).{0,14}?(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周))
+            (?:总结|概括|汇总|梳理|整理|归纳|盘点)(?:一下|下)?
+            .{0,30}?
+            (?:
+                (?:群里|群聊|群消息|聊天记录|这几个群|所选群|选定群|归档)
+                |(?:(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周).{0,14}?(?:通知|消息|群|重要内容))
+                |(?:(?:通知|消息).{0,14}?(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周))
+            )
+            |
+            (?:看看|看下|看一下|查一下|说说|讲讲|列出|罗列)?\s*
+            (?:(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周|所选|选定)的?\s*)?
+            (?:群里|群聊|这几个群|所选群|选定群)\s*
+            (?:(?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周)的?\s*)?
+            (?:发了什么|说了什么|有什么(?:重要|新)?(?:通知|消息|安排|事|内容)|都有什么(?:重要|新)?(?:通知|消息|安排|事|内容))
+            |
+            (?:看看|看下|看一下)?\s*
+            (?:今天|昨天|最近|近期|这几天|本周|这周|上周|近几天|近一周)\s*
+            (?:有什么|都有什么|有哪些)\s*(?:重要|新)?(?:通知|消息)
         )
         """,
         RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
@@ -191,6 +214,8 @@ internal static class ChatQuestionRouting
         var firstLineEnd = command.IndexOfAny(['\r', '\n']);
         var firstLine = firstLineEnd >= 0 ? command[..firstLineEnd].Trim() : command;
         if (ExplicitCreateOrImport.IsMatch(firstLine) || ArchiveImportCommand.IsMatch(firstLine)) return false;
+        if (firstLineEnd < 0 && FindPayloadColonIndex(firstLine) < 0 && StandaloneSummaryCommand.IsMatch(firstLine))
+            return true;
         return NaturalGroupSummary.IsMatch(firstLine);
     }
 
