@@ -54,7 +54,7 @@ internal sealed class QwenWireCachePolicy : IDisposable
     internal static IReadOnlyList<LocalAiRequestSizer.AiWireMessage> BuildMessages(AiRequest request)
     {
         // Structured requests have their own prompts, fields and source IDs.
-        if (request.IsChatRouting || request.IsMemoryEditing || request.IsAcademicMemoryLearning || request.IsAcademicExtraction)
+        if (request.IsChatRouting || request.IsMemoryEditing || request.IsKnowledgeReading || request.IsAcademicMemoryLearning || request.IsAcademicExtraction)
             return LocalAiRequestSizer.BuildMessages(request);
         var structured = request.FullReadResponse != FullReadResponseKind.None;
         var system = structured ? FullReadPrompt.SystemInstructions(request) : LocalAiClient.GetSystemInstructions(request.EvidenceKind);

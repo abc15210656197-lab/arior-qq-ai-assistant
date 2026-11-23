@@ -51,6 +51,7 @@ public sealed partial class AcademicNoticeExtractor
             if (item.ValueKind != JsonValueKind.Object) continue;
             AcademicKnowledgeKind? kind = Member(item, "kind") switch
             {
+                "overview" => AcademicKnowledgeKind.Overview,
                 "person" => AcademicKnowledgeKind.Person,
                 "place" => AcademicKnowledgeKind.Place,
                 "wording" => AcademicKnowledgeKind.Wording,
@@ -63,7 +64,7 @@ public sealed partial class AcademicNoticeExtractor
             var evidence = Member(item, "evidence");
             if (kind is null || !AcademicKnowledgeText.ValidText(text, AcademicKnowledgeCard.MaximumModelTextLength) ||
                 text.Contains('\n') || ContainsCitation(text) || !IsText(evidence, 1200, multiline: true)) continue;
-            if (string.IsNullOrEmpty(key)) key = null;
+            if (string.IsNullOrEmpty(key) || kind == AcademicKnowledgeKind.Overview) key = null;
             else if (!AcademicKnowledgeText.ValidText(key, AcademicKnowledgeCard.MaximumKeyLength) || key.Contains('\n')) continue;
             var found = AcademicQuoteGrounding.Find(notice.Text, evidence, MaximumKnowledgeQuoteLength);
             var grounded = IsText(found, MaximumKnowledgeQuoteLength, multiline: true);
@@ -71,7 +72,8 @@ public sealed partial class AcademicNoticeExtractor
             var quote = grounded ? found! : Bounded(notice.Text.Trim(), MaximumKnowledgeQuoteLength);
             if (quote.Length == 0) continue;
             var passed = grounded && (key is null || AcademicKnowledgeText.Mentions(quote, key)) && !MentionsSpecificDate(text);
-            yield return new(notice.Source, kind.Value, Member(item, "scope") == "global", key, text!, quote, passed);
+            yield return new(notice.Source, kind.Value, kind != AcademicKnowledgeKind.Overview && Member(item, "scope") == "global",
+                key, text!, quote, passed);
             if (++count == MaximumKnowledgePerMessage) yield break;
         }
 

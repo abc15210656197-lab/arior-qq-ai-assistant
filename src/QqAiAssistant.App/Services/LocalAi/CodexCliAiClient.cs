@@ -226,13 +226,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private CodexCliMaterialTools? MaterialsFor(AiRequest request) =>
         _materials is null || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
         request.IsTextOnlyVerification || request.IsChatRouting || request.IsAcademicExtraction ||
-        request.IsAcademicMemoryLearning || request.IsMemoryEditing ? null : _materials;
+        request.IsAcademicMemoryLearning || request.IsMemoryEditing || request.IsKnowledgeReading ? null : _materials;
 
     private HarnessImageAsset[] ImagesFor(AiRequest request)
     {
         if (request.IsAcademicExtraction) return request.AcademicImages?.ToArray() ?? [];
         if (_images.Count == 0 || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
-            request.IsTextOnlyVerification || request.IsChatRouting ||
+            request.IsTextOnlyVerification || request.IsChatRouting || request.IsKnowledgeReading ||
             request.IsAcademicMemoryLearning || request.IsMemoryEditing) return [];
         var evidenceIds = request.Evidence.Where(item => item is not null)
             .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
@@ -312,8 +312,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             return new(publicPrompt, checked(Utf8.GetByteCount(publicPrompt) + 1024), effort, null,
                 validated.ModelId, DetailedAnswer: true, EnablePublicWeb: true);
         }
-        var citations = validated.IsMemoryEditing || validated.IsAcademicExtraction || validated.IsAcademicMemoryLearning || validated.IsChatRouting
-            ? null : CreateCitations(validated);
+        var citations = validated.IsMemoryEditing || validated.IsAcademicExtraction || validated.IsAcademicMemoryLearning || validated.IsChatRouting ||
+            validated.IsKnowledgeReading ? null : CreateCitations(validated);
         var fitted = LocalAiRequestSizer.FitConversationTurns(citations?.WireRequest ?? validated,
             LocalAiRequestSizer.MaximumInputUtf8Bytes, 2048);
         var messages = LocalAiRequestSizer.BuildMessages(fitted, citations is null ? null : CitationAliasTransport.InstructionsFor(fitted));
@@ -335,7 +335,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         var input = prompt.ToString();
         return new(input, checked(Utf8.GetByteCount(input) + 1024), effort, citations, validated.ModelId,
-            DetailedAnswer: !validated.IsChatRouting && !validated.IsMemoryEditing && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning && !validated.IsTextOnlyVerification &&
+            DetailedAnswer: !validated.IsChatRouting && !validated.IsMemoryEditing && !validated.IsKnowledgeReading && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning && !validated.IsTextOnlyVerification &&
                 validated.FullReadResponse != FullReadResponseKind.Arrangement);
     }
 

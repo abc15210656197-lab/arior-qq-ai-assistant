@@ -220,11 +220,12 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 if (captured.EnablePublicWeb != options.EnablePublicWeb) throw Failure("harness_question_changed");
                 if (ReasoningEffortPolicy.Resolve(owner._provider == "qwen", captured.ModelId, captured.ReasoningEffort) != options.ReasoningEffort)
                     throw Failure("harness_question_changed");
-                IReadOnlyList<HarnessImageAsset> selectedImages = captured.IsMemoryEditing ? [] : Images(captured);
-                var citations = captured.IsMemoryEditing || captured.EnablePublicWeb
+                IReadOnlyList<HarnessImageAsset> selectedImages = captured.IsMemoryEditing || captured.IsKnowledgeReading ? [] : Images(captured);
+                var citations = captured.IsMemoryEditing || captured.IsKnowledgeReading || captured.EnablePublicWeb
                     ? null : _citations.CreateCitations(captured, captured.IsTextOnlyVerification ? null : MediaSourceIds);
                 var wire = citations?.WireRequest ?? captured;
-                var textOnly = captured.IsChatRouting || captured.IsMemoryEditing || captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyVerification;
+                var textOnly = captured.IsChatRouting || captured.IsMemoryEditing || captured.IsKnowledgeReading ||
+                    captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyVerification;
                 var imageView = !textOnly && _imageMaterials is not null ? new HarnessImageMaterialView(_imageMaterials, citations!.WireSourceId) : null;
                 // Without an offered page tool the file list must not advertise page images either.
                 var fileView = !textOnly && options.FileMaterials is { Items.Count: > 0 } selectedFiles
@@ -390,7 +391,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
     internal static string BuildText(AiRequest request, string? memory)
     {
         if (request.EnablePublicWeb) return request.Question;
-        if (request.IsMemoryEditing) return LocalAiRequestSizer.BuildUserContent(request);
+        if (request.IsMemoryEditing || request.IsKnowledgeReading) return LocalAiRequestSizer.BuildUserContent(request);
         var body = JsonSerializer.Serialize(new
         {
             current_authorized_material = JsonSerializer.Deserialize<JsonElement>(QwenWireCachePolicy.BuildMaterialContent(request)),
@@ -434,7 +435,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
     private static string SystemInstructions(AiRequest request, HarnessMediaOffer offer) => request.EnablePublicWeb
         ? PublicWebInstructions : request.IsChatRouting
         ? ChatQuestionRouting.Instructions : request.IsMemoryEditing
-        ? MemoryEditService.Instructions :
+        ? MemoryEditService.Instructions : request.IsKnowledgeReading
+        ? LocalAiRequestSizer.KnowledgeReadingInstructions :
         (request.FullReadResponse == FullReadResponseKind.Arrangement || request.IsTextOnlyVerification ? FullReadPrompt.SystemInstructions(request) :
             Instructions(request.EvidenceKind, offer, request.FullReadResponse != FullReadResponseKind.None) +
             (request.FullReadResponse == FullReadResponseKind.Findings ? FullReadPrompt.SystemInstructions(request) : string.Empty)) +

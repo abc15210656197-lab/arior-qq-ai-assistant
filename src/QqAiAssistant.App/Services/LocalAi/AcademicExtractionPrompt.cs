@@ -116,7 +116,7 @@ internal static class AcademicExtractionPrompt
 
     private const string WorkflowKnowledge = """
         10. 留下稳定知识
-        读完一条消息后，如果原文让你知道了以后看懂这个群（或所有群）的消息时有用的稳定知识，可以在该行附 knowledge。只记五类：person 是某人是谁、负责什么；place 是地点，以及“老地方”这类说法或简称所指的地方；wording 是群里简称、术语、口头说法的含义；convention 是长期有效的群约定，例如作业交到哪里、通知以谁为准；my_relation 是用户本人与这个群或课程的关系，只取原文明确的。
+        读完一条消息后，如果原文让你知道了以后看懂这个群（或所有群）的消息时有用的稳定知识，可以在该行附 knowledge。只记五类：person 是某人是谁、负责什么；place 是地点，以及“老地方”这类说法或简称所指的地方；wording 是群里简称、术语、口头说法的含义；convention 是长期有效的群约定，例如作业交到哪里、通知以谁为准；my_relation 是用户本人与这个群或课程的关系，只取原文明确的；overview 是群概况（这是什么群、主要发什么、谁的消息算正式），每个群一张，只在原文表明这些长期改变时返回新的说法。
         事项、安排、截止和任何具体日期属于日程，不写进知识；每周固定的规律可以记。status=user 的 knowledge_card 已讲过的不再返回；本条原文再次印证某条 status=model 的卡片时，可以照原卡的 key 和 text 返回，程序据此记下它仍然成立；原文表明某条卡片已经过时或说错时，返回新的说法并沿用原卡的 key。寒暄、猜测、只问不答，以及只对某一次安排成立的话，不留知识。
         scope：只在这个群成立写 group；对所有群都成立（如学校通用的地名、用户本人的情况）写 global。条数不设上限，只记原文确有依据的。
 
@@ -165,7 +165,7 @@ internal static class AcademicExtractionPrompt
         items 可附 registration:{"activity_title":"报名活动原名","sessions":[{"title":"本场完整题名","title_quote":"该场题名的连续原文","notice_topic":"QQ 通知与本场资料共有的名称或期次","date":"yyyy-MM-dd","date_quote":"原始日期","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"该场举办时间的连续逐字原文"}]}。activity_title 最多80字，须逐字出现在 QQ 通知或该事项所引的可读资料中。sessions 仅用于报名主项，逐项包含举办日已核实的各场。title_quote 引自本场的 QQ 原文或本场 schedule_source 的资料，保留题名的原始换行；原文确无单独题名时可沿用活动名。notice_topic 选 QQ 原文和该场资料逐字共有的具体系列名、场次名或活动名；一条通知覆盖多场时尤其不要用整串活动名强行匹配单篇推文，也不能只写“活动”或“讲座”。schedule_source=null 引当前 QQ 通知，否则写绑定资料编号。每场各自的 date_quote 必填，其他值和对应引文一一对应，未写则留空，地点用本场 location_quote 与 location_source。报名截止照常写在主项的时间字段。
         每行另有可选 questions:[{"topic":"member_role/my_relation/participation/preference之一","subject":"当前sender、self或具体主题","question":"问题","reason":"判断所需的个人信息","evidence":"当前source的连续逐字原文","options":["备选答案一","备选答案二"]}]，最多3问；questions 不放在 items 内，options 可省略。
         每行另有可选 lookup:{"complete":false,"missing":["date","location"],"direction":"search","terms":["活动简称"],"window_minutes":1440,"max_messages":30}，与 questions 同级。complete 为布尔值；missing 最多5项，只用 date/time/location/subject/reference；direction 只用 earlier/later/search；window_minutes、max_messages 可省略，填写时用正整数；terms 最多8个，每个1至200字。信息已够时为 {"complete":true} 或省略。
-        每行另有可选 knowledge:[{"kind":"person/place/wording/convention/my_relation之一","scope":"group或global","key":"被解释的词或说法，没有写null","text":"一句话写清这条知识，最多100字，不含具体日期","evidence":"当前source的连续逐字原文，写了key就须包含key"}]，与 questions 同级；命中 manual_reject_rule 的行不附。
+        每行另有可选 knowledge:[{"kind":"overview/person/place/wording/convention/my_relation之一","scope":"group或global","key":"被解释的词或说法，没有写null","text":"一句话写清这条知识，最多100字，不含具体日期","evidence":"当前source的连续逐字原文，写了key就须包含key"}]，与 questions 同级；命中 manual_reject_rule 的行不附。
         questions 也可包含解决既有问题的行，仅有 resolve_question_id/reason/evidence 三个字符串字段，reason最多160字、evidence最多1200字；每条消息最多64条解决行，不占3个新问题的名额。只有本轮提供的 pending 问题ID可用，其他编号不能替代。
         {"source":"m1","disposition":"actionable","decision_reason":"明确提出本次练习要求。","items":[{"title":"第五章练习题","display_title":"悦读平台第五章练习题","display_title_sources":[{"source":"m1","quote":"请完成悦读平台第五章练习题。"}],"kind":"task","summary":"按通知要求完成练习；保留明确适用条件。","evidence":"请完成悦读平台第五章练习题。","change":"create","relevance":"uncertain","date_role":"unspecified","date":null,"time":null,"end_time":null}]}
         报名类一行的示意。合成原文：“合成讲座报名截止11月20日16:00。上午场11月22日9:00，下午场11月22日14:00。”发信年份为2026年。主项只写报名截止，两个可任选的场次各写一场：

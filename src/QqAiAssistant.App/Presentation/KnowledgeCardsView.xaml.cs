@@ -22,7 +22,7 @@ internal partial class KnowledgeCardsView : UserControl
 {
     private static readonly (AcademicKnowledgeKind Kind, string Label)[] Kinds =
     [
-        (AcademicKnowledgeKind.Person, "人"), (AcademicKnowledgeKind.Place, "地点"), (AcademicKnowledgeKind.Wording, "说法"),
+        (AcademicKnowledgeKind.Overview, "群概况"), (AcademicKnowledgeKind.Person, "人"), (AcademicKnowledgeKind.Place, "地点"), (AcademicKnowledgeKind.Wording, "说法"),
         (AcademicKnowledgeKind.Convention, "群约定"), (AcademicKnowledgeKind.MyRelation, "我的关系")
     ];
 

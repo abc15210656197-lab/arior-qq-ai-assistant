@@ -18,6 +18,13 @@ internal static class AiRequestPolicy
             // A direct answer is the final answer: it uses the profile and confirmed context like any other.
             request.Evidence is not { Count: 0 } || request.WorkspaceFeedback is not null))
             throw error("invalid_input");
+        if (request.IsKnowledgeReading && (request.FullReadResponse != FullReadResponseKind.None || request.IsChatRouting ||
+            request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
+            request.IsAcademicGroupBackground || request.IsMemoryEditing || request.IsQuoteRepair || request.EnablePublicWeb ||
+            request.EvidenceKind != AiEvidenceKind.Original || request.Evidence is not { Count: 0 } ||
+            request.SourceMessageIds is not null || request.WorkspaceMemory is not null || request.DynamicContextMemory is not null ||
+            request.WorkspaceFeedback is not null || request.ConversationTurns is not { Count: 0 }))
+            throw error("invalid_input");
         if (request.IsMemoryEditing && (request.FullReadResponse != FullReadResponseKind.None ||
             request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
             request.IsQuoteRepair || request.EvidenceKind != AiEvidenceKind.DerivedSummary ||
@@ -154,6 +161,7 @@ internal static class AiRequestPolicy
             IsAcademicGroupBackground = request.IsAcademicGroupBackground,
             IsMemoryEditing = request.IsMemoryEditing,
             IsChatRouting = request.IsChatRouting,
+            IsKnowledgeReading = request.IsKnowledgeReading,
             AcademicExistingItems = Array.AsReadOnly(existing),
             AcademicSavedItemComparisons = Array.AsReadOnly(comparison),
             AcademicOpenFragments = Array.AsReadOnly(CaptureOpenFragments(request, error)),

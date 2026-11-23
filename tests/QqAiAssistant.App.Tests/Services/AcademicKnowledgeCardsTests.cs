@@ -154,6 +154,17 @@ public sealed class AcademicKnowledgeCardsTests
             BaseTime, CancellationToken.None);
 
         Assert.Equal(reviewWithAi ? 2 : 1, client.Requests.Count);
+        // The quotes travel in the question of a knowledge reading, never as chat evidence renamed for citation.
+        Assert.All(client.Requests, request =>
+        {
+            Assert.True(request.IsKnowledgeReading);
+            Assert.Empty(request.Evidence);
+            var captured = AiRequestPolicy.ValidateAndCapture(request, _ => true, code => new LocalAiException(code, code));
+            Assert.True(captured.IsKnowledgeReading);
+            Assert.Equal(LocalAiRequestSizer.KnowledgeReadingInstructions, LocalAiRequestSizer.BuildMessages(captured)[0].content);
+        });
+        Assert.Contains("今晚七点老地方集合，就是仙二201", client.Requests[0].Question, StringComparison.Ordinal);
+        Assert.Contains("\"id\":\"c1\"", client.Requests[0].Question, StringComparison.Ordinal);
         var place = Assert.Single(cards, card => card.Key == "老地方");
         Assert.Equal(Group, place.GroupId);
         Assert.Equal(AcademicKnowledgeOrigin.Migration, place.Origin);

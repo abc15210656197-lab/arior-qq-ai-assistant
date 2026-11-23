@@ -41,7 +41,7 @@ internal static class AcademicKnowledgeReview
                 original = claim.Original.Length > MaximumOriginalLength ? claim.Original[..MaximumOriginalLength] : claim.Original
             }, WireOptions));
             var completion = await client.CompleteAsync(new AiRequest(modelId, Instruction + "\n" + string.Join("\n", lines), [])
-                { ReasoningEffort = reasoningEffort, MaximumOutputTokens = 2048 }, token).ConfigureAwait(false);
+                { IsKnowledgeReading = true, ReasoningEffort = reasoningEffort, MaximumOutputTokens = 2048 }, token).ConfigureAwait(false);
             usage = AcademicRunTokenUsage.Sum(usage, AcademicRunTokenUsage.From(completion.Usage));
             if (completion.Status != AiCompletionStatus.Completed) continue;
             foreach (var index in ReadVerdicts(completion.Answer, chunk.Length)) approved.Add(start + index);

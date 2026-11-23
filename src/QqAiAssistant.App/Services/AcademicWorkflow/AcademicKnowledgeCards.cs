@@ -5,7 +5,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 /// <summary>What a knowledge card is about.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<AcademicKnowledgeKind>))]
-internal enum AcademicKnowledgeKind { Wording, Person, Place, Convention, MyRelation }
+internal enum AcademicKnowledgeKind { Wording, Person, Place, Convention, MyRelation, Overview }
 
 /// <summary>
 /// Where a card stands. Model-proposed, user-written and user-confirmed cards are in use; a pending card waits for the
@@ -24,7 +24,15 @@ internal enum AcademicKnowledgeOrigin { Organizing, Chat, Correction, History, A
 /// memory text version and supplementary note. A later change to any of them takes the group through again.
 /// </summary>
 internal sealed record AcademicKnowledgeMigration(string GroupId, DateTimeOffset? BackgroundUpdatedAtUtc,
-    string? RevisionVersion, string? NoteFingerprint);
+    string? RevisionVersion, string? NoteFingerprint)
+{
+    /// <summary>
+    /// Raised when the way old memory is read changes, so groups taken through by an earlier way are read again.
+    /// 2: the reading no longer goes through the chat path that dropped every card, and every group gets 群概况.
+    /// </summary>
+    internal const int CurrentReading = 2;
+    public int Reading { get; init; }
+}
 
 /// <summary>One verbatim quote of an original QQ message a card rests on.</summary>
 internal sealed record AcademicKnowledgeCitation(string GroupId, string MessageId, string Quote, DateTimeOffset SentAtUtc);

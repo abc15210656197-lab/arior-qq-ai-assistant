@@ -262,7 +262,8 @@ public sealed partial class AcademicWorkflowStore
                 var revision = ReadGroupMemoryRevisions(single).GetValueOrDefault(group);
                 var note = ReadGroupBackgroundNotes(single).GetValueOrDefault(group);
                 if (background is null && revision is null && string.IsNullOrWhiteSpace(note)) continue;
-                var stamp = new AcademicKnowledgeMigration(group, background?.UpdatedAtUtc, revision?.Version, Fingerprint(note));
+                var stamp = new AcademicKnowledgeMigration(group, background?.UpdatedAtUtc, revision?.Version, Fingerprint(note))
+                    { Reading = AcademicKnowledgeMigration.CurrentReading };
                 if (_state.KnowledgeMigrations?.FirstOrDefault(migration => migration.GroupId == group) == stamp) continue;
                 result.Add(new AcademicKnowledgeMigrationInput(group, background, revision, note, stamp));
             }
@@ -355,8 +356,10 @@ public sealed partial class AcademicWorkflowStore
     }
 
     // The same thing: the same scope and key (or, without a key, the same wording).
+    // A group has one overview, whatever its wording.
     private static bool SameKnowledgeSubject(AcademicKnowledgeCard first, AcademicKnowledgeCard second) =>
-        first.GroupId == second.GroupId && (AcademicKnowledgeText.Normalize(first.Key) is { Length: > 0 } key
+        first.GroupId == second.GroupId && (first.Kind == AcademicKnowledgeKind.Overview || second.Kind == AcademicKnowledgeKind.Overview
+            ? first.Kind == second.Kind :AcademicKnowledgeText.Normalize(first.Key) is { Length: > 0 } key
             ? key == AcademicKnowledgeText.Normalize(second.Key)
             : AcademicKnowledgeText.Normalize(second.Key).Length == 0 && SameKnowledgeText(first, second));
 
@@ -410,6 +413,7 @@ public sealed partial class AcademicWorkflowStore
         AcademicKnowledgeKind.Place => "place",
         AcademicKnowledgeKind.Convention => "convention",
         AcademicKnowledgeKind.MyRelation => "my_relation",
+        AcademicKnowledgeKind.Overview => "overview",
         _ => "wording"
     };
 
