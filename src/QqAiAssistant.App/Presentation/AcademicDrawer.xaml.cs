@@ -63,7 +63,8 @@ internal partial class AcademicDrawer : UserControl
         ItemList.ItemTemplateSelector = new ConfirmationTemplateSelector(
             (DataTemplate)ItemList.Resources["ChecklistItemTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"],
-            (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"]);
+            (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"],
+            (DataTemplate)ItemList.Resources["ChecklistProposalGroupTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
         DrawerRoot.Children.Clear();
@@ -266,7 +267,8 @@ internal partial class AcademicDrawer : UserControl
         var proposals = PendingProposalRows(items);
         var ordinaryReviewedItems = proposals.Where(row => !row.Proposal.IsRegistrationSession)
             .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
-        var review = counts[AcademicItemDisposition.Pending].Count(item => !ordinaryReviewedItems.Contains(item.Id)) + proposals.Length +
+        var review = counts[AcademicItemDisposition.Pending].Count(item => !ordinaryReviewedItems.Contains(item.Id)) +
+            ProposalTimelineRows(proposals).Count() +
             VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending);
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
         var held = counts[AcademicItemDisposition.Held].Count(IsHeldFolderItem);
@@ -367,10 +369,20 @@ internal partial class AcademicDrawer : UserControl
                     .Concat(_clarificationRows).ToArray()
                 : BuildFolderRows(items, today, time);
         ReconcileRows(_rows, rows,
-            row => row switch { AcademicDrawerRow item => item.Item.Id, ProposalRow proposal => proposal.Key, _ => row },
-            (left, right) => left is ProposalRow p && right is ProposalRow q ? p.Proposal == q.Proposal && p.Kind == q.Kind :
-                left is AcademicDrawerRow a && right is AcademicDrawerRow b
-                ? a.SameContent(b) : ReferenceEquals(left, right));
+            row => row switch
+            {
+                AcademicDrawerRow item => item.Item.Id,
+                ProposalRow proposal => proposal.Key,
+                ProposalGroupRow group => group.Key,
+                _ => row
+            },
+            (left, right) => (left, right) switch
+            {
+                (ProposalRow p, ProposalRow q) => p.Proposal == q.Proposal && p.Kind == q.Kind,
+                (ProposalGroupRow p, ProposalGroupRow q) => p.SameContent(q),
+                (AcademicDrawerRow a, AcademicDrawerRow b) => a.SameContent(b),
+                _ => ReferenceEquals(left, right)
+            });
         ItemList.Visibility = Visible(rows.Length > 0);
         EmptyItems.Visibility = Visible(rows.Length == 0);
         EmptyItems.Text = _page switch
@@ -945,10 +957,11 @@ internal partial class AcademicDrawer : UserControl
     private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger }
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
-    private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal) : DataTemplateSelector
+    private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
+        DataTemplate proposalGroup) : DataTemplateSelector
     {
         public override DataTemplate SelectTemplate(object entry, DependencyObject container) =>
-            entry switch { ProposalRow => proposal, ClarificationRow => clarification, _ => item };
+            entry switch { ProposalRow => proposal, ProposalGroupRow => proposalGroup, ClarificationRow => clarification, _ => item };
     }
 
     internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,

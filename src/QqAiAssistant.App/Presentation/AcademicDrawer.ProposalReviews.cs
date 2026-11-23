@@ -16,7 +16,25 @@ internal partial class AcademicDrawer
         items.Where(item => !item.RemovedFromUnrelated && item.Status is (AcademicItemStatus.Active or AcademicItemStatus.Review))
             .SelectMany(item => item.PendingScheduleProposals.Select(proposal =>
             new ProposalRow(item.Id, proposal.IsRegistrationSession ? AcademicItemKind.Event : item.Value.Kind,
-                proposal, _resolvingProposals.Contains((item.Id, proposal.Id))))).ToArray();
+                proposal, _resolvingProposals.Contains((item.Id, proposal.Id)), item.Value.Registration?.ActivityTitle))).ToArray();
+
+    private static IEnumerable<object> ProposalTimelineRows(IReadOnlyList<ProposalRow> proposals)
+    {
+        foreach (var group in proposals.GroupBy(row => row.ItemId, StringComparer.Ordinal))
+        {
+            var rows = group.ToArray();
+            if (rows.Length > 1 && rows[0].RegistrationTitle is { } title &&
+                rows.Any(row => row.Proposal.IsRegistrationSession))
+            {
+                yield return new ProposalGroupRow(title, rows.OrderBy(row => row.Proposal.IsRegistrationSession)
+                    .ThenBy(row => PendingTimelineTime(row.Proposal.Date, row.Proposal.Time, row.Proposal.Evidence.Source))
+                    .Select(row => row.ForRegistrationGroup()).ToArray());
+                continue;
+            }
+
+            foreach (var row in rows) yield return row;
+        }
+    }
 
     internal static IEnumerable<object> MergePendingTimelineRows(IEnumerable<AcademicDrawerRow> items, IReadOnlyList<ProposalRow> proposals)
     {
@@ -25,9 +43,12 @@ internal partial class AcademicDrawer
         return items.Where(row => !replaced.Contains(row.PersistedItemId)).Select(row =>
                 (Row: (object)row, When: PendingTimelineTime(row.Item.Value.Date, row.Item.Value.Time, PublicationSource(row.Item)),
                     SourceTime: LatestSourceTime(row.Item), row.IsCompleted, row.Title))
-            .Concat(proposals.Select(row =>
-                (Row: (object)row, When: PendingTimelineTime(row.Proposal.Date, row.Proposal.Time, row.Proposal.Evidence.Source),
-                    SourceTime: row.Proposal.Evidence.Source.SentAtUtc, IsCompleted: false, row.Title)))
+            .Concat(ProposalTimelineRows(proposals).Select(entry =>
+            {
+                var row = entry is ProposalGroupRow group ? group.Rows[0] : (ProposalRow)entry;
+                return (Row: entry, When: PendingTimelineTime(row.Proposal.Date, row.Proposal.Time, row.Proposal.Evidence.Source),
+                    SourceTime: row.Proposal.Evidence.Source.SentAtUtc, IsCompleted: false, row.Title);
+            }))
             .OrderBy(entry => entry.When)
             .ThenBy(entry => entry.IsCompleted)
             .ThenByDescending(entry => entry.SourceTime)
@@ -81,12 +102,29 @@ internal partial class AcademicDrawer
         {
             _resolvingProposals.Remove(row.Key);
             row.SetSaving(false);
-            foreach (var current in _rows.OfType<ProposalRow>().Where(current => current.Key == row.Key))
+            foreach (var current in _rows.SelectMany(entry => entry switch
+            {
+                ProposalRow proposal => [proposal],
+                ProposalGroupRow group => group.Rows,
+                _ => Array.Empty<ProposalRow>()
+            }).Where(current => current.Key == row.Key))
                 current.SetSaving(false);
         }
     }
 
-    internal sealed class ProposalRow(string itemId, AcademicItemKind kind, AcademicScheduleProposal proposal, bool saving)
+    internal sealed class ProposalGroupRow(string title, ProposalRow[] rows)
+    {
+        public string Title { get; } = title;
+        public ProposalRow[] Rows { get; } = rows;
+        public (string, string) Key => (Rows[0].ItemId, "");
+
+        internal bool SameContent(ProposalGroupRow other) =>
+            Title == other.Title && Rows.Length == other.Rows.Length &&
+            Rows.Zip(other.Rows, (left, right) => left.Proposal == right.Proposal && left.Kind == right.Kind).All(equal => equal);
+    }
+
+    internal sealed class ProposalRow(string itemId, AcademicItemKind kind, AcademicScheduleProposal proposal, bool saving,
+        string? registrationTitle = null, string? groupedHeading = null)
         : INotifyPropertyChanged
     {
         public string ItemId => itemId;
@@ -99,6 +137,11 @@ internal partial class AcademicDrawer
         public string SourceLabel => string.Join(" · ", new[] { "模型建议待核实", proposal.Evidence.Source.GroupName,
             proposal.Evidence.LinkedMaterial?.Title }.Where(value => !string.IsNullOrWhiteSpace(value)));
         public string Title => proposal.Title;
+        public string Heading => groupedHeading ?? Title;
+        internal string? RegistrationTitle => registrationTitle;
+        internal ProposalRow ForRegistrationGroup() => new(ItemId, Kind, Proposal, !CanResolve, RegistrationTitle,
+            proposal.IsRegistrationSession ? (proposal.Title == RegistrationTitle ? "活动场次" : proposal.Title) :
+            proposal.DateRole == AcademicDateRole.Deadline ? "报名截止" : proposal.Title);
         public string Reason => proposal.Reason;
         public string EvidenceText => proposal.Evidence.Quote;
         public AcademicDrawerEvidence SourceLink => new(proposal.Evidence.Source);

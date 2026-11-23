@@ -931,7 +931,7 @@
                                  FontSize="11" Margin="0,3,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="0,0,7,0">
-                      <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding Heading}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
                       <TextBlock Text="{Binding SourceLabel}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
                                  TextWrapping="Wrap" Margin="0,3,0,0"/>
                       <TextBlock Text="{Binding Location}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
@@ -976,6 +976,15 @@
                       </StackPanel>
                     </Expander>
                   </Grid>
+                </Border>
+              </DataTemplate>
+              <DataTemplate x:Key="ChecklistProposalGroupTemplate">
+                <Border Style="{StaticResource AcademicPaperCard}" Margin="13,9,13,1" Padding="0">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Margin="13,10,13,3"/>
+                    <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource ChecklistProposalTemplate}"/>
+                  </StackPanel>
                 </Border>
               </DataTemplate>
               <DataTemplate x:Key="ChecklistClarificationTemplate">

@@ -40,6 +40,47 @@ public sealed class AcademicDrawerProposalReviewTests
     }
 
     [Fact]
+    public void RegistrationDeadlineAndSessionsShareOneCardWithSeparateEvidenceAndActions()
+    {
+        var day = new DateOnly(2026, 12, 8);
+        var deadlineSource = new AcademicSource("signup", "group", "通知群", DateTimeOffset.UnixEpoch);
+        var sessionSource = deadlineSource with { MessageId = "session-notice" };
+        var signupEvidence = new AcademicScheduleEvidence(deadlineSource, "报名于周二中午截止。");
+        var sessionEvidence = new AcademicScheduleEvidence(sessionSource, "活动有周四上午场和周五下午场。");
+        var registration = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("visit", new("实验室开放日报名", AcademicItemKind.Task, signupEvidence.Quote)
+            {
+                Registration = new("实验室开放日")
+            }, AcademicItemStatus.Review, [deadlineSource, sessionSource]), null);
+        var deadline = new AcademicDrawer.ProposalRow("visit", AcademicItemKind.Task,
+            new(false, "实验室开放日报名", day, new(12, 0), null, null, signupEvidence, "核对截止时刻")
+            { DateRole = AcademicDateRole.Deadline }, false, "实验室开放日");
+        var morning = new AcademicDrawer.ProposalRow("visit", AcademicItemKind.Event,
+            new(true, "上午场", day.AddDays(2), new(9, 0), null, null, sessionEvidence, "核对活动时刻"),
+            false, "实验室开放日");
+        var afternoon = new AcademicDrawer.ProposalRow("visit", AcademicItemKind.Event,
+            new(true, "下午场", day.AddDays(3), new(14, 0), null, null, sessionEvidence, "核对活动时刻"),
+            false, "实验室开放日");
+        var other = new AcademicDrawer.ProposalRow("other", AcademicItemKind.Event,
+            afternoon.Proposal with { Date = day.AddDays(4) }, false, "另一开放日");
+
+        var rows = AcademicDrawer.MergePendingTimelineRows([registration], [afternoon, morning, deadline, other]);
+
+        Assert.Collection(rows,
+            row =>
+            {
+                var card = Assert.IsType<AcademicDrawer.ProposalGroupRow>(row);
+                Assert.Equal("实验室开放日", card.Title);
+                Assert.Equal(new[] { "报名截止", "上午场", "下午场" }, card.Rows.Select(proposal => proposal.Heading));
+                Assert.Equal(new[] { deadline.Key, morning.Key, afternoon.Key }, card.Rows.Select(proposal => proposal.Key));
+                Assert.Equal(new[] { signupEvidence, sessionEvidence, sessionEvidence },
+                    card.Rows.Select(proposal => proposal.Proposal.Evidence));
+                Assert.All(card.Rows, proposal => Assert.True(proposal.CanResolve));
+            },
+            row => Assert.Same(other, row));
+    }
+
+    [Fact]
     public void RepeatedPosterExcerptIsShownOnceForTheSessionsItSupports()
     {
         var day = new DateOnly(2026, 11, 25);
