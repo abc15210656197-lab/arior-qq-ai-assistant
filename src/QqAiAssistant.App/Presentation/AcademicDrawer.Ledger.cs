@@ -231,10 +231,13 @@ internal partial class AcademicDrawer
         LedgerUsageTotalText.Visibility = Visible(matchedRuns.Length > 0 && (total is not null || totalDuration.TotalSeconds >= 0.2));
         var durationNote = totalDuration.TotalSeconds >= 0.2 ? $"累计耗时 {FormatDuration(totalDuration)}" : null;
         var usageNote = total is null ? null : $"{total.Describe()}（合计 {total.InputTokens + total.OutputTokens:N0} token）";
+        var composition = matchedRuns.Aggregate((AcademicRequestComposition?)null, (sum, run) => AcademicRequestComposition.Sum(sum, run.InputComposition));
+        var compositionNote = composition is { TotalCharacters: > 0 } ? composition.DescribeShares() : null;
         var scopeLabel = _ledgerFilter == LedgerFilter.All ? $"已保存的 {matchedRuns.Length} 条记录" : $"当前筛选 {matchedRuns.Length} 条记录";
         LedgerUsageTotalText.Text = matchedRuns.Length == 0 ? "" :
             $"{scopeLabel}（{reported.Length} 条有用量记录）：" +
-            string.Join(" · ", new[] { durationNote, usageNote }.Where(part => !string.IsNullOrWhiteSpace(part)));
+            string.Join(" · ", new[] { durationNote, usageNote }.Where(part => !string.IsNullOrWhiteSpace(part))) +
+            (compositionNote is null ? "" : "\n" + compositionNote);
 
         LedgerEmptyText.Visibility = Visible(filtered.Length == 0);
         LedgerEmptyText.Text = all.Count == 0
@@ -453,6 +456,8 @@ internal partial class AcademicDrawer
             UsageLabel = run.TokenUsage is { } usage
                 ? $"用量：{usage.Describe()}（合计 {usage.InputTokens + usage.OutputTokens:N0} token）"
                 : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
+            CompositionLabel = run.InputComposition is { TotalCharacters: > 0 } sent ? sent.Describe() : "";
+            HasComposition = CompositionLabel.Length > 0;
             StageTimingLabel = string.IsNullOrWhiteSpace(run.StageTimingSummary)
                 ? ""
                 : $"耗时拆解：{run.StageTimingSummary}";
@@ -484,6 +489,8 @@ internal partial class AcademicDrawer
         public bool HasModel { get; }
         public string SummaryLabel { get; }
         public string UsageLabel { get; }
+        public string CompositionLabel { get; }
+        public bool HasComposition { get; }
         public string StageTimingLabel { get; }
         public bool HasStageTiming { get; }
         public string ErrorSummary { get; }

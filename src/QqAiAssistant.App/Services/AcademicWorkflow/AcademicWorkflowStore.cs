@@ -1019,6 +1019,7 @@ public sealed partial class AcademicWorkflowStore
         return state with
         {
             Items = RestoreLegacyAdoptions(state), Timetables = ReadTimetables(state.Timetables),
+            Learning = WithCurrentSettingsDefaults(state.Learning),
             KnowledgeCards = ReadableKnowledge(state.KnowledgeCards),
             KnowledgeMigrations = state.KnowledgeMigrations?.Where(migration => migration is not null && ValidGroupId(migration.GroupId))
                 .DistinctBy(migration => migration.GroupId, StringComparer.Ordinal).ToArray()

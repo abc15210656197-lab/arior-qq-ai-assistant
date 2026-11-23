@@ -10,9 +10,11 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     bool LearnFromFeedback = true, bool UseLearnedMemory = true, string ModelId = "gpt-6-astra",
     string ReasoningEffort = "high")
 {
-    internal const int DefaultOfficialGroupQuietWindowMinutes = 3;
+    // Each batch also sends the organizing instructions, the background and the saved items, so a longer wait groups
+    // a trickle of messages into fewer, fuller batches. Before revision 1 the defaults were 3 and 10 minutes.
+    internal const int DefaultOfficialGroupQuietWindowMinutes = 15;
     internal const int MaximumOfficialGroupQuietWindowMinutes = 60;
-    internal const int DefaultOfficialGroupMaxAgeMinutes = 10;
+    internal const int DefaultOfficialGroupMaxAgeMinutes = 20;
     internal const int MinimumOfficialGroupMaxAgeMinutes = 1;
     internal const int MaximumOfficialGroupMaxAgeMinutes = 60;
 
@@ -26,6 +28,15 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     public bool AutoApplyLearnedRules { get; init; } = true;
     /// <summary>Choices from the alignment review, shown under 高级选项; missing in an older state means the defaults.</summary>
     public AcademicAdvancedOptions Advanced { get; init; } = AcademicAdvancedOptions.Default;
+    /// <summary>
+    /// The earlier default waits (3 and 10 minutes) moved to the current ones; any other value the user chose stays.
+    /// The store applies this once, to settings saved before the defaults changed.
+    /// </summary>
+    internal AcademicLearningSettings WithCurrentDefaultWaits() => this with
+    {
+        OfficialGroupQuietWindowMinutes = OfficialGroupQuietWindowMinutes == 3 ? DefaultOfficialGroupQuietWindowMinutes : OfficialGroupQuietWindowMinutes,
+        OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes == 10 ? DefaultOfficialGroupMaxAgeMinutes : OfficialGroupMaxAgeMinutes
+    };
 
     internal AcademicLearningSettings WithInterval(AcademicLearningInterval interval, int minutes) => interval switch
     {

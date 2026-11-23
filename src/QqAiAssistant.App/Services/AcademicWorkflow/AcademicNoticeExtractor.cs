@@ -269,6 +269,7 @@ public sealed partial class AcademicNoticeExtractor
             evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "待提取原文")));
         }
         if (evidence.Count == 0) return result;
+        if (!recheckExisting && !repairRound && AnswerSmallTalkLocally(result, notices)) return result;
         var remainingCharacters = MaximumBatchCharacters - anchorCharacters;
         var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byId.Values, cancellationToken).ConfigureAwait(false),
             byId.Values);
@@ -307,7 +308,7 @@ public sealed partial class AcademicNoticeExtractor
         var question = recheckExisting ? Question + AcademicExtractionPrompt.RecheckExisting : Question;
         var academicImages = CollectAcademicImages(byId, contextByAnchor.Values.SelectMany(items => items));
         var fragments = OpenFragmentAliases(byId.Values);
-        var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
             // One batch is one group, so its name is stated once for the whole request.
@@ -322,7 +323,9 @@ public sealed partial class AcademicNoticeExtractor
             DynamicContextMemory = dynamicContextMemory,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = 16384
-        }, cancellationToken).ConfigureAwait(false);
+        };
+        result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
+        var completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         result.TokenUsage = BeginVerifyingReply(completion);
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);

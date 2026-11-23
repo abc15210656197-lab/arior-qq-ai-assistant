@@ -92,6 +92,9 @@ public sealed record AcademicProcessingRunRecord(
     public int ReviewRequestCount { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? StageTimingSummary { get; init; }
+    /// <summary>What the batch's organizing requests sent, measured locally; null for runs recorded before this.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicRequestComposition? InputComposition { get; init; }
 }
 
 internal static class AcademicProcessingLedgerBuilder
@@ -218,6 +221,7 @@ internal static class AcademicProcessingLedgerBuilder
             RawModelOutput = TruncateRawOutput(AcademicExtractionResult.RawOutput(extracted)),
             LookupRounds = AcademicExtractionResult.TotalLookupRounds(extracted),
             TokenUsage = AcademicExtractionResult.Usage(extracted),
+            InputComposition = AcademicExtractionResult.InputComposition(extracted) is { IsValid: true } composition ? composition : null,
             RepairRequested = Math.Min(AcademicExtractionResult.Repairs(extracted).Requested, MaximumEntriesPerRun * 4),
             RepairFixed = Math.Min(AcademicExtractionResult.Repairs(extracted).Fixed, MaximumEntriesPerRun * 4),
             TriggerReason = CleanSingleLine(triggerReason, 120),

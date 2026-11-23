@@ -114,6 +114,23 @@ public sealed partial class AcademicNoticeExtractor
         }
     }
 
+    internal const string SmallTalkReason = "本机判定整批都是闲聊（如“收到”“哈哈”、表情），未调用模型。";
+
+    /// <summary>
+    /// A batch of nothing but small talk gives the model nothing to organize, so it is recorded as background here
+    /// without a model call. One message that is not small talk sends the whole batch as before.
+    /// </summary>
+    private static bool AnswerSmallTalkLocally(AcademicExtractionResult result, IReadOnlyList<AcademicNotice> notices)
+    {
+        if (notices.Count == 0 || !notices.All(AcademicSmallTalk.IsSmallTalk)) return false;
+        foreach (var notice in notices)
+        {
+            result[notice.Source.MessageId] = [];
+            result.DecisionReasons[notice.Source.MessageId] = SmallTalkReason;
+        }
+        return true;
+    }
+
     private static string Bounded(string text, int maximumLength)
     {
         if (text.Length <= maximumLength) return text;

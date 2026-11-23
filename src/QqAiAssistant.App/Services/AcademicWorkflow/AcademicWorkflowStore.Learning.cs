@@ -341,7 +341,7 @@ public sealed partial class AcademicWorkflowStore
         {
             var state = _state.Learning ?? new();
             if (state.Settings == settings) return;
-            Persist(_state with { Learning = state with { Settings = settings, Version = state.Version + 1, Status = null } });
+            Persist(_state with { Learning = state with { Settings = settings, SettingsRevision = CurrentSettingsRevision, Version = state.Version + 1, Status = null } });
         }
     }
 
@@ -364,7 +364,7 @@ public sealed partial class AcademicWorkflowStore
             var state = _state.Learning ?? new();
             var settings = state.Settings with { Advanced = options };
             // Like the intervals, these choices take effect from the next decision; learning is not restarted.
-            if (settings != state.Settings) Persist(_state with { Learning = state with { Settings = settings } });
+            if (settings != state.Settings) Persist(_state with { Learning = state with { Settings = settings, SettingsRevision = CurrentSettingsRevision } });
             return settings;
         }
     }
@@ -387,7 +387,7 @@ public sealed partial class AcademicWorkflowStore
             var settings = state.Settings.WithInterval(interval, minutes);
             if (!ValidLearningSettings(settings)) throw new ArgumentOutOfRangeException(nameof(minutes));
             // Only the next scheduling decision changes. The current learning batch still has the same instructions.
-            if (settings != state.Settings) Persist(_state with { Learning = state with { Settings = settings } });
+            if (settings != state.Settings) Persist(_state with { Learning = state with { Settings = settings, SettingsRevision = CurrentSettingsRevision } });
             return settings;
         }
     }
@@ -931,10 +931,22 @@ public sealed partial class AcademicWorkflowStore
         (replay.CompletedAtUtc is not null || replay.AddedProposalCount == 0 && replay.RetiredProposalCount == 0) &&
         replay.RecordIds.Concat(replay.ComparisonIds).Distinct(StringComparer.Ordinal).Count() == replay.RecordIds.Length + replay.ComparisonIds.Length;
 
+    /// <summary>1: the default waits of the quiet window became 15 and 20 minutes.</summary>
+    private const int CurrentSettingsRevision = 1;
+
+    /// <summary>Settings saved before the current defaults get the earlier default waits moved once.</summary>
+    private static AcademicLearningState? WithCurrentSettingsDefaults(AcademicLearningState? learning) =>
+        learning is null || learning.SettingsRevision >= CurrentSettingsRevision ? learning : learning with
+        {
+            Settings = learning.Settings.WithCurrentDefaultWaits(), SettingsRevision = CurrentSettingsRevision
+        };
+
     private sealed record AcademicLearningState
     {
         public long Version { get; init; }
         public AcademicLearningSettings Settings { get; init; } = new();
+        /// <summary>Which defaults the settings were last brought up to; 0 for a state saved before revisions.</summary>
+        public int SettingsRevision { get; init; }
         public AcademicLearningRecord[] Records { get; init; } = [];
         public string[] ProcessedIds { get; init; } = [];
         public AcademicLearnedMemory[] Memories { get; init; } = [];

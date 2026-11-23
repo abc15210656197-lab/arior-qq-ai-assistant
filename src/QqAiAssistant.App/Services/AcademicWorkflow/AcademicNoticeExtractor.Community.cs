@@ -35,6 +35,7 @@ public sealed partial class AcademicNoticeExtractor
             var byAlias = rows.ToDictionary(item => aliases[item.Source.MessageId], StringComparer.Ordinal);
             var result = new AcademicExtractionResult();
             foreach (var notice in notices) result.Add(notice.Source.MessageId, []);
+            if (AnswerSmallTalkLocally(result, notices)) return result;
             var evidence = rows.Select(item => BuildEvidence(aliases[item.Source.MessageId], item, AnchorRole(item, "同群原文")) with
             {
                 AcademicCommunityGroup = group,
@@ -69,6 +70,7 @@ public sealed partial class AcademicNoticeExtractor
                 ReasoningEffort = reasoningEffort,
                 MaximumOutputTokens = 8192
             };
+            result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
             var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             result.TokenUsage = BeginVerifyingReply(completion);
@@ -214,6 +216,7 @@ public sealed partial class AcademicNoticeExtractor
             evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "普通群消息")) with { AcademicCommunityGroup = group });
         }
         if (evidence.Count == 0) return result;
+        if (!recheckExisting && AnswerSmallTalkLocally(result, notices)) return result;
         var remainingCharacters = MaximumCommunityBatchCharacters - notices.Sum(notice => (long)notice.Text.Length);
         var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byAlias.Values, token).ConfigureAwait(false), byAlias.Values);
         var remainingMaterials = (int)Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
@@ -248,7 +251,7 @@ public sealed partial class AcademicNoticeExtractor
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
         var question = recheckExisting ? CommunityQuestion + AcademicExtractionPrompt.RecheckExisting : CommunityQuestion;
         var academicImages = CollectAcademicImages(byAlias, contextByAnchor.Values.SelectMany(items => items));
-        var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
             IsAcademicCommunityExtraction = true,
@@ -259,7 +262,9 @@ public sealed partial class AcademicNoticeExtractor
             DynamicContextMemory = dynamicContextMemory,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = 8192
-        }, token).ConfigureAwait(false);
+        };
+        result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
+        var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         result.TokenUsage = BeginVerifyingReply(completion);
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);

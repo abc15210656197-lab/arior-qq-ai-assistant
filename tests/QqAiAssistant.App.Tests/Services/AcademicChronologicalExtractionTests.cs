@@ -11,7 +11,7 @@ public sealed class AcademicChronologicalExtractionTests
     [Fact]
     public async Task FiveHundredShortMessagesFitInOneRequestAndAllRemainAccountedFor()
     {
-        var notices = Enumerable.Range(1, 500).Select(index => Notice($"archive-{index}", "收到", Sent.AddSeconds(index))).ToArray();
+        var notices = Enumerable.Range(1, 500).Select(index => Notice($"archive-{index}", "群消息", Sent.AddSeconds(index))).ToArray();
         var batch = Assert.Single(AcademicCommunityReadBatch.Plan(notices, Sent, new HashSet<string>()));
         var client = new Stub("""[{"source":"m500","disposition":"background","items":[]}]""");
 
@@ -25,7 +25,7 @@ public sealed class AcademicChronologicalExtractionTests
     [Fact]
     public async Task TruncatedChronologicalOutputCanRetryWithSmallerBatches()
     {
-        var notices = new[] { Notice("first", "收到", Sent), Notice("second", "知道了", Sent.AddSeconds(1)) };
+        var notices = new[] { Notice("first", "第一条群消息", Sent), Notice("second", "第二条群消息", Sent.AddSeconds(1)) };
         var client = new Stub("[", AiCompletionStatus.Incomplete, "length");
 
         var error = await Assert.ThrowsAsync<LocalAiException>(() => Extract(client, notices, []));
@@ -90,7 +90,7 @@ public sealed class AcademicChronologicalExtractionTests
     {
         var client = new Stub("""[{"source":"m1","items":[]}]""");
         await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => Extract(client,
-            [Notice("new", "收到", Sent)], [Notice("old", "旧通知", Sent.AddDays(-1))]));
+            [Notice("new", "新消息", Sent)], [Notice("old", "旧通知", Sent.AddDays(-1))]));
     }
 
     [Theory]

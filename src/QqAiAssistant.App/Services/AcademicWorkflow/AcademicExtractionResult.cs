@@ -20,6 +20,11 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal int LookupRounds { get; set; }
     /// <summary>Provider-reported tokens of every reply merged into this result, including rejected ones.</summary>
     internal AcademicRunTokenUsage? TokenUsage { get; set; }
+    /// <summary>What every organizing request merged into this result sent, measured locally.</summary>
+    internal AcademicRequestComposition? Composition { get; set; }
+
+    internal static AcademicRequestComposition? InputComposition(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.Composition : null;
 
     internal static AcademicRunTokenUsage? Usage(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.TokenUsage : null;
@@ -88,6 +93,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal void ApplyRepair(AcademicExtractionResult repaired)
     {
         TokenUsage = AcademicRunTokenUsage.Sum(TokenUsage, repaired.TokenUsage);
+        Composition = AcademicRequestComposition.Sum(Composition, repaired.Composition);
         foreach (var messageId in Failures.Keys.ToArray())
         {
             if (!repaired.ContainsKey(messageId)) continue;
@@ -159,6 +165,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
             RawModelOutput = RawOutput(second) ?? RawOutput(first),
             LookupRounds = TotalLookupRounds(first) + (second.Count == 0 ? TotalLookupRounds(second) : Math.Max(1, TotalLookupRounds(second))),
             TokenUsage = AcademicRunTokenUsage.Sum(Usage(first), Usage(second)),
+            Composition = AcademicRequestComposition.Sum(InputComposition(first), InputComposition(second)),
             RepairRequested = Repairs(first).Requested + Repairs(second).Requested,
             RepairFixed = Repairs(first).Fixed + Repairs(second).Fixed
         };

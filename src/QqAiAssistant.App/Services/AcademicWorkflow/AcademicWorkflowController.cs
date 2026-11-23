@@ -1161,6 +1161,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var questions = new List<AcademicClarificationProposal>();
         var resolutions = new List<AcademicClarificationResolution>();
         var knowledge = new List<AcademicKnowledgeProposal>();
+        AcademicRequestComposition? composition = null;
+        AcademicRunTokenUsage? usage = null;
         const int chunkLength = AcademicNoticeExtractor.MaximumBatchCharacters / 2;
         for (var start = 0; start < notice.Text.Length;)
         {
@@ -1174,9 +1176,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             questions.AddRange(AcademicExtractionResult.Questions(parts));
             resolutions.AddRange(AcademicExtractionResult.Resolutions(parts));
             knowledge.AddRange(AcademicExtractionResult.ProposedKnowledge(parts));
+            composition = AcademicRequestComposition.Sum(composition, AcademicExtractionResult.InputComposition(parts));
+            usage = AcademicRunTokenUsage.Sum(usage, AcademicExtractionResult.Usage(parts));
             start += length;
         }
-        var result = new AcademicExtractionResult { [notice.Source.MessageId] = results.Distinct().ToArray() };
+        var result = new AcademicExtractionResult
+        {
+            [notice.Source.MessageId] = results.Distinct().ToArray(), Composition = composition, TokenUsage = usage
+        };
         result.Clarifications.AddRange(questions);
         result.ClarificationResolutions.AddRange(resolutions);
         result.Knowledge.AddRange(knowledge);
