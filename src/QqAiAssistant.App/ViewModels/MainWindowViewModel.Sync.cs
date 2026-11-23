@@ -88,7 +88,13 @@ public sealed partial class MainWindowViewModel
         var retryFromCheckpoint = false;
         while (!_disposed && version == _readinessVersion && IsCurrentGeneration(active.Generation))
         {
-            if (_aiBusy) SetAiStage("发送前补查");
+            if (_aiBusy)
+            {
+                SetAiStage("发送前补查");
+                EnterAiLoadingStep("sync", AiLoadingStepKind.Sync,
+                    $"正在核对 {active.Scope.GroupIds.Count} 个会话的近期归档…",
+                    $"已完成 {active.Scope.GroupIds.Count} 个会话的发送前补查");
+            }
             var result = await CheckQuestionHistoryAsync(readiness, active.Scope, cancellationToken, retryFromCheckpoint);
             cancellationToken.ThrowIfCancellationRequested();
             if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
@@ -101,6 +107,7 @@ public sealed partial class MainWindowViewModel
             {
                 AutoSyncIssueDetails = string.Empty;
                 AutoSyncStatus = "所选时段尚未到来，没有可向来源补查的区段；本次按已有归档回答。";
+                if (_aiBusy) CompleteAiLoadingStep("sync", "所选时段尚未到来，按已有归档继续");
                 return true;
             }
             if (result.RequestsFinished)
@@ -113,6 +120,10 @@ public sealed partial class MainWindowViewModel
                         : "所选区段的来源补查请求已结束；不保证 QQ 保留了完整历史。"
                     : "来源翻页已结束，但有消息内容冲突；已有原文保留，回答会标明不确定性。";
                 SetWorkspaceNotice(result.Warnings.Count == 0 ? string.Empty : AutoSyncStatus, isError: false);
+                if (_aiBusy)
+                    CompleteAiLoadingStep("sync", result.ReusedRecentSync
+                        ? $"已复用 {active.Scope.GroupIds.Count} 个会话的近期同步"
+                        : $"已完成 {active.Scope.GroupIds.Count} 个会话的发送前补查");
                 return true;
             }
 
@@ -122,7 +133,11 @@ public sealed partial class MainWindowViewModel
                 result.BackgroundBusy ? "后台仍在补查，部分历史尚未核对。" :
                 result.Issues.Count == 0 ? "部分历史尚未核对。" : unfinished;
             AutoSyncStatus = reason + " 请重试同步、仅按已有归档继续或取消本次提问。";
-            if (_aiBusy) SetAiStage("等待补查选择");
+            if (_aiBusy)
+            {
+                SetAiStage("等待补查选择");
+                UpdateAiLoadingStep("部分历史尚未核对，等待你的选择…", reason);
+            }
             var useArchive = await WaitForArchiveDecisionAsync(active.Generation, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
@@ -136,6 +151,7 @@ public sealed partial class MainWindowViewModel
 
             QuestionUsedArchivedOnly = true;
             AutoSyncStatus = "本次按你确认的已有归档回答，部分历史尚未核对。";
+            if (_aiBusy) CompleteAiLoadingStep("sync", "按确认的已有本地归档继续");
             return true;
         }
         return false;

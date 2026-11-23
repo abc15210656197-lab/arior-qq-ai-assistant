@@ -56,8 +56,11 @@ public sealed partial class MainWindowViewModel
         if (older.Length != 0)
         {
             SetAiStage("压缩较早对话");
+            EnterAiLoadingStep("compact", AiLoadingStepKind.Memory,
+                $"正在整理 {older.Length} 轮较早对话上下文…", $"已整理 {older.Length} 轮较早对话上下文");
             AiRuntimeStatus = "正在压缩同一对话内较早的问答；原始历史保留在本机，用量计入本题统计。";
             await question.CompactHistoryAsync(older, token);
+            CompleteAiLoadingStep("compact");
         }
         ConversationContextNotice = older.Length == 0
             ? $"参考最近 {recent.Count} 轮对话；旧回答不作为原文证据。"

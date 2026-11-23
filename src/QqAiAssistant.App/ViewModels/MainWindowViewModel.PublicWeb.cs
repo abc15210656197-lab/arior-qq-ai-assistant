@@ -42,8 +42,10 @@ public sealed partial class MainWindowViewModel
         AiAnswer = string.Empty;
         AiCitations = string.Empty;
         AiEvidenceNotice = string.Empty;
+        AiLoadingHeadline = "正在联网检索与回答";
         SetAiStage("准备联网回答");
         AiLoadingDetail = "仅发送当前问题。";
+        EnterAiLoadingStep("web_prep", AiLoadingStepKind.Web, "正在连接公开网页检索…", "已连接公开网页检索", "仅发送当前问题");
         IHarnessQuestionSession? session = null;
         AiQuestionBudgetLedger? budget = null;
         try
@@ -80,11 +82,21 @@ public sealed partial class MainWindowViewModel
                 if (update.HasContent)
                 {
                     SetAiStage("正在组织联网回答");
+                    EnterAiLoadingStep("web_answer", AiLoadingStepKind.Render,
+                        "正在组织联网回答…", "已完成联网回答",
+                        update.ReceivedCharacters > 0 ? $"已接收 {update.ReceivedCharacters:N0} 字符" : null);
                     AiStreamingText = update.Text;
                 }
-                else if (update.Stage is { Length: > 0 } stage) SetAiStage(stage);
+                else if (update.Stage is { Length: > 0 } stage)
+                {
+                    SetAiStage(stage);
+                    var stepKey = stage.Contains("读取网页", StringComparison.Ordinal) ? "web_open" : "web_search";
+                    var completed = stepKey == "web_open" ? "已读取相关公开网页" : "已完成公开网页搜索";
+                    EnterAiLoadingStep(stepKey, AiLoadingStepKind.Web, stage + "…", completed);
+                }
             });
             SetAiStage("正在联网回答");
+            EnterAiLoadingStep("web_search", AiLoadingStepKind.Web, "正在搜索公开网页…", "已完成公开网页搜索");
             var response = await CompleteChatRouteRequestAsync(client, webRequest, budget, null, token, progress);
             if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
                 throw new LocalAiException("incomplete", "联网回答没有完整返回，可恢复问题后重试。");

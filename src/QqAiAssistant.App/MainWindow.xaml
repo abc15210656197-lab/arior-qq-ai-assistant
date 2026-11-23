@@ -943,17 +943,131 @@
               <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
                 <TextBox Text="{Binding AiPendingQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
               </Border>
-              <StackPanel Orientation="Horizontal">
-                <p:BrandLoadingView Width="30" Height="30" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <TextBlock Text="{Binding AiStageLabel}" FontSize="13" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center"/>
-                <TextBlock Text="{Binding AiElapsedText}" FontSize="12" Foreground="{StaticResource MutedInkBrush}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+              <StackPanel Margin="2,0,0,0" MaxWidth="680" HorizontalAlignment="Left">
+                <ToggleButton IsChecked="{Binding IsAiLoadingStepsExpanded, Mode=TwoWay}"
+                              Cursor="Hand" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Padding="0,2"
+                              FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}"
+                              AutomationProperties.Name="展开或收起处理足迹">
+                  <ToggleButton.Template>
+                    <ControlTemplate TargetType="ToggleButton">
+                      <Border x:Name="HeaderSurface" Background="Transparent" CornerRadius="8" Padding="2,3,8,3">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                          <p:BrandLoadingView Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                          <TextBlock Text="{Binding AiLoadingHeadline}" FontSize="13.5" FontWeight="SemiBold"
+                                     Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                          <TextBlock x:Name="HeaderChevron" Text="&#xE76C;" FontFamily="Segoe Fluent Icons" FontSize="9"
+                                     Foreground="{StaticResource MutedInkBrush}" Margin="6,1,0,0" VerticalAlignment="Center"/>
+                          <TextBlock Text="{Binding AiElapsedText}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
+                                     Margin="10,1,0,0" VerticalAlignment="Center" Opacity="0.82"/>
+                        </StackPanel>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="HeaderChevron" Property="Text" Value="&#xE70D;"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="HeaderSurface" Property="Background" Value="{StaticResource MemoryPaper}"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </ToggleButton.Template>
+                </ToggleButton>
+                <TextBlock Text="{Binding AiStageLabel}" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
+                           Margin="33,2,0,0" TextWrapping="Wrap">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsAiLoadingStepsExpanded}" Value="False">
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding HasAiLoadingSteps}" Value="False">
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+                <ItemsControl ItemsSource="{Binding AiLoadingSteps}" Margin="2,10,0,0" Focusable="False"
+                              Visibility="{Binding IsAiLoadingStepsExpanded, Converter={StaticResource BooleanVisibility}}"
+                              AutomationProperties.Name="提问处理足迹">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="22"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Column="0">
+                          <Grid.RowDefinitions>
+                            <RowDefinition Height="22"/>
+                            <RowDefinition Height="*"/>
+                          </Grid.RowDefinitions>
+                          <Border Grid.Row="0" Width="1.2" Height="3" HorizontalAlignment="Center" VerticalAlignment="Top"
+                                  Background="{StaticResource AcademicGoldLine}" Opacity="0.82"
+                                  Visibility="{Binding ShowTopLine, Converter={StaticResource BooleanVisibility}}"/>
+                          <Border Grid.Row="0" Width="22" Height="22" CornerRadius="11" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Background="{StaticResource AccentSoftBrush}" BorderBrush="#336A005E" BorderThickness="1"
+                                  Visibility="{Binding IsActive, Converter={StaticResource BooleanVisibility}}"/>
+                          <Viewbox Grid.Row="0" Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Opacity="{Binding StepOpacity}">
+                            <Canvas Width="16" Height="16">
+                              <Path Data="{Binding IconGeometry}" StrokeThickness="1.4"
+                                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round">
+                                <Path.Style>
+                                  <Style TargetType="Path">
+                                    <Setter Property="Stroke" Value="{StaticResource AcademicGoldFrame}"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                        <Setter Property="Stroke" Value="{StaticResource AccentBrush}"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </Path.Style>
+                              </Path>
+                            </Canvas>
+                          </Viewbox>
+                          <Border Grid.Row="1" Width="1.2" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                                  Margin="0,2,0,0" Background="{StaticResource AcademicGoldLine}" Opacity="0.82"
+                                  Visibility="{Binding ShowBottomLine, Converter={StaticResource BooleanVisibility}}"/>
+                          <Border Grid.Row="1" Width="1.2" Height="18" HorizontalAlignment="Center" VerticalAlignment="Top"
+                                  Margin="0,3,0,0"
+                                  Visibility="{Binding ShowActiveTail, Converter={StaticResource BooleanVisibility}}">
+                            <Border.Background>
+                              <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#C9B7A0" Offset="0"/>
+                                <GradientStop Color="#00C9B7A0" Offset="1"/>
+                              </LinearGradientBrush>
+                            </Border.Background>
+                          </Border>
+                        </Grid>
+                        <StackPanel Grid.Column="1" Margin="10,1,0,12" Opacity="{Binding StepOpacity}">
+                          <TextBlock TextWrapping="Wrap" LineHeight="20">
+                            <TextBlock.Style>
+                              <Style TargetType="TextBlock">
+                                <Setter Property="FontSize" Value="13.2"/>
+                                <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+                                <Setter Property="FontWeight" Value="Normal"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                    <Setter Property="FontSize" Value="13.5"/>
+                                    <Setter Property="FontWeight" Value="Medium"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </TextBlock.Style>
+                            <Run Text="{Binding DisplayText, Mode=OneWay}"/><Run Text="{Binding ElapsedBadge, Mode=OneWay}" FontSize="11.5" FontWeight="Normal" Foreground="{StaticResource MutedInkBrush}"/>
+                          </TextBlock>
+                          <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
+                                     Margin="0,2,0,0" TextWrapping="Wrap"
+                                     Visibility="{Binding HasDetail, Converter={StaticResource BooleanVisibility}}"/>
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
               </StackPanel>
-              <TextBlock Text="{Binding AiLoadingDetail}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="40,2,0,0" TextWrapping="Wrap">
-                <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
-                  <DataTrigger Binding="{Binding AiLoadingDetail}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-                </Style.Triggers></Style></TextBlock.Style>
-              </TextBlock>
-              <ContentControl Loaded="StreamingAnswerHost_OnLoaded" HorizontalContentAlignment="Stretch" Margin="0,18,0,0"/>
+              <ContentControl Loaded="StreamingAnswerHost_OnLoaded" HorizontalContentAlignment="Stretch" Margin="0,16,0,0"/>
             </StackPanel>
           </StackPanel>
         </ScrollViewer>

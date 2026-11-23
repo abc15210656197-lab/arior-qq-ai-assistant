@@ -15,6 +15,9 @@ public sealed partial class MainWindowViewModel
     private bool _syncBeforeAsk = true;
     private Action<bool>? _saveAutoReceive;
     private Stopwatch? _aiStopwatch;
+    private readonly AiLoadingTrail _aiLoadingTrail = new();
+    private bool _isAiLoadingStepsExpanded = true;
+    private string _aiLoadingHeadline = "正在整理回答";
     private AiTokenUsage? _answerTokenUsage;
     private int _answerModelRequests;
     private int _answerUsageRequests;
@@ -171,11 +174,25 @@ public sealed partial class MainWindowViewModel
         HistoryProgress.Phase is DesktopHistoryPhase.Starting or DesktopHistoryPhase.Reading ? $"同步中 · {HistoryProgress.Processed} 条" :
         ReceptionHealthText;
     public string AiStageLabel { get; private set; } = "准备中";
+    public ObservableCollection<AiLoadingStepViewModel> AiLoadingSteps => _aiLoadingTrail.Steps;
+    public bool HasAiLoadingSteps => _aiLoadingTrail.Steps.Count > 0;
+    public string AiLoadingHeadline
+    {
+        get => _aiLoadingHeadline;
+        private set => SetProperty(ref _aiLoadingHeadline, value);
+    }
+    public bool IsAiLoadingStepsExpanded
+    {
+        get => _isAiLoadingStepsExpanded;
+        set => SetProperty(ref _isAiLoadingStepsExpanded, value);
+    }
+    public RelayCommand ToggleAiLoadingStepsCommand { get; private set; } = null!;
     public string ReferenceTimeLabel => $"{TimeRange.StartLocalText} — {(TimeRange.FollowNow ? "现在" : TimeRange.EndLocalText)}";
 
     private void InitializeWorkspace()
     {
         InitializeMemoryManagement();
+        ToggleAiLoadingStepsCommand = new RelayCommand(() => IsAiLoadingStepsExpanded = !IsAiLoadingStepsExpanded);
         OpenSettingsCommand = new RelayCommand(() => NavigateToWorkspaceOwner().IsSettingsVisible = true);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsVisible = false);
         DismissWorkspaceNoticeCommand = new RelayCommand(() =>
@@ -377,6 +394,34 @@ public sealed partial class MainWindowViewModel
         AiStageLabel = label;
         RefreshWorkspaceStatus();
     }
+
+    private void ResetAiLoadingTrail(string headline = "正在整理回答", string? placeholderTitle = "正在准备本次请求")
+    {
+        AiLoadingHeadline = headline;
+        IsAiLoadingStepsExpanded = true;
+        _aiLoadingTrail.Reset(placeholderTitle);
+        OnPropertyChanged(nameof(HasAiLoadingSteps));
+    }
+
+    private void ClearAiLoadingTrail()
+    {
+        _aiLoadingTrail.Clear();
+        OnPropertyChanged(nameof(HasAiLoadingSteps));
+    }
+
+    private void EnterAiLoadingStep(string key, AiLoadingStepKind kind, string activeTitle, string completedTitle,
+        string? detail = null)
+    {
+        _aiLoadingTrail.EnterStep(key, kind, activeTitle, completedTitle, detail);
+        OnPropertyChanged(nameof(HasAiLoadingSteps));
+    }
+
+    private void UpdateAiLoadingStep(string? activeTitle = null, string? detail = null, string? completedTitle = null) =>
+        _aiLoadingTrail.UpdateActive(activeTitle, detail, completedTitle);
+
+    private void CompleteAiLoadingStep(string key, string? completedTitleOverride = null, string? completedDetail = null,
+        TimeSpan? elapsedOverride = null) =>
+        _aiLoadingTrail.CompleteStep(key, completedTitleOverride, completedDetail, elapsedOverride);
     internal void AddApplicationNotice(string text)
     {
         if (_disposed) return;

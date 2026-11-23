@@ -104,6 +104,7 @@ public sealed partial class MainWindowViewModel
             _aiOperation?.Cancel();
             AiStreamingText = string.Empty;
             SetAiStage("已取消，正在收尾");
+            EnterAiLoadingStep("cancel", AiLoadingStepKind.General, "已取消，正在收尾…", "已取消本次提问");
         }, () => _aiBusy);
         RestoreAiDraftCommand = new RelayCommand(() =>
         {
@@ -146,6 +147,7 @@ public sealed partial class MainWindowViewModel
         _answerTokenUsage = null;
         _answerModelRequests = _answerUsageRequests = 0;
         AiStreamingText = string.Empty;
+        ResetAiLoadingTrail(question ? "正在整理回答" : "正在处理", "正在准备本次请求");
         SetAiStage("准备中");
         var wasBusy = _aiBusy;
         _aiBusy = true;
@@ -158,6 +160,7 @@ public sealed partial class MainWindowViewModel
     {
         _aiStopwatch?.Stop();
         AiStreamingText = string.Empty;
+        ClearAiLoadingTrail();
         var wasBusy = _aiBusy;
         _aiBusy = false;
         _aiOperation?.Dispose();
@@ -373,6 +376,17 @@ public sealed partial class MainWindowViewModel
                 dynamicContextMemory = string.IsNullOrWhiteSpace(dynamicContextMemory)
                     ? mentionContext
                     : mentionContext + "\n\n" + dynamicContextMemory;
+            if (!string.IsNullOrWhiteSpace(workspaceMemory) || !string.IsNullOrWhiteSpace(dynamicContextMemory))
+            {
+                var memoryNote = (!string.IsNullOrWhiteSpace(workspaceMemory), !string.IsNullOrWhiteSpace(dynamicContextMemory)) switch
+                {
+                    (true, true) => "已载入个人资料与群聊知识背景",
+                    (true, false) => "已载入个人资料与回答偏好",
+                    _ => "已载入相关群聊知识与提及背景"
+                };
+                EnterAiLoadingStep("memory", AiLoadingStepKind.Memory, memoryNote, memoryNote);
+                CompleteAiLoadingStep("memory", memoryNote, elapsedOverride: TimeSpan.Zero);
+            }
             _chatScopeManager!.GetActive(generation);
             if (autoRoute)
             {
@@ -388,6 +402,7 @@ public sealed partial class MainWindowViewModel
                 };
                 SetAiStage("判断需要哪些材料");
                 AiLoadingDetail = "正在根据问题选择回答方式，尚未读取新的群聊原文。";
+                EnterAiLoadingStep("route", AiLoadingStepKind.Route, "正在判断需要查阅哪些材料…", "已确定阅读方式", "尚未读取新的群聊原文");
                 if (client is IHarnessQuestionLifecycle routingLifecycle)
                 {
                     if (ensureRuntime is not null) await ensureRuntime(token);
@@ -444,6 +459,9 @@ public sealed partial class MainWindowViewModel
                     return;
                 }
                 AiLoadingDetail = route == ChatQuestionRoute.Search ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
+                CompleteAiLoadingStep("route",
+                    route == ChatQuestionRoute.Search ? "已确定路径：定向查找相关原文" : "已确定路径：全量通读所选范围",
+                    elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
             }
             else AiLoadingDetail = fullReadService is null ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
             var archiveSyncSw = System.Diagnostics.Stopwatch.StartNew();
@@ -467,6 +485,8 @@ public sealed partial class MainWindowViewModel
             {
                 var attachImageSw = System.Diagnostics.Stopwatch.StartNew();
                 SetAiStage("准备附加图片");
+                EnterAiLoadingStep("attach_images", AiLoadingStepKind.Media,
+                    $"正在读取 {attachedImageIds.Count} 张附加图片…", $"已读取 {attachedImageIds.Count} 张附加图片");
                 if (_prepareHarnessImages is null)
                     throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
                 imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
@@ -474,6 +494,8 @@ public sealed partial class MainWindowViewModel
                     throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
                 attachImageSw.Stop();
                 mediaPrepMs += attachImageSw.ElapsedMilliseconds;
+                CompleteAiLoadingStep("attach_images", $"已读取 {imageAssets.Count} 张附加图片",
+                    elapsedOverride: attachImageSw.Elapsed);
             }
             if (client is IHarnessQuestionLifecycle lifecycle)
             {
@@ -506,6 +528,7 @@ public sealed partial class MainWindowViewModel
             if (route == ChatQuestionRoute.Search || fullReadService is null)
             {
                 SetAiStage("查找相关原文");
+                EnterAiLoadingStep("search", AiLoadingStepKind.Read, "正在本机检索相关原文片段…", "已完成相关原文检索");
                 // InputByteBudget covers the whole request. Leave room for the instruction, workspace and dynamic
                 // memory and the conversation turns; evidence that does not fit falls back to the full read.
                 var evidenceBytes = fullReadService is null ? LocalAiEvidenceBuilder.DefaultEvidenceBytes :
@@ -519,6 +542,13 @@ public sealed partial class MainWindowViewModel
                     AiLoadingDetail = targetedEvidence.ExceedsBudget
                         ? "相关原文较多，一次请求放不下；改为逐段读取所选范围内的全部归档文本。"
                         : "未找到相关片段，改为逐段读取所选范围内的归档文本。";
+                    CompleteAiLoadingStep("search", targetedEvidence.ExceedsBudget
+                        ? "命中片段较多，自动转为全量通读"
+                        : "未命中关键词片段，自动转为全量通读");
+                }
+                else
+                {
+                    CompleteAiLoadingStep("search", $"已检索到 {targetedEvidence.Entries.Count} 条相关原文片段");
                 }
             }
             if (fullReadService is not null && route != ChatQuestionRoute.Search)
@@ -546,6 +576,8 @@ public sealed partial class MainWindowViewModel
                     if (attachScoped || selectedPdfs.Any(pdf => pdf.IsStatusOnly))
                     {
                         SetAiStage("准备所选群聊的图片和文件");
+                        EnterAiLoadingStep("media", AiLoadingStepKind.Media,
+                            "正在准备所选群聊的图片和文件…", "已准备所选群聊的图片和文件");
                         var scopedImages = attachScoped && _prepareHarnessImageMaterials is { } readImages
                             ? await readImages(generation, attachAllGroupIds, token) : null;
                         var scannedPdfs = selectedPdfs.Where(pdf => pdf.IsStatusOnly).ToArray();
@@ -556,6 +588,13 @@ public sealed partial class MainWindowViewModel
                         scopedMedia = await CodexCliScopedMedia.PrepareAsync(generation, scopedImages, scopedFiles, imageAssets,
                             attachedEvidence, token, question);
                         attachmentEvidence = scopedMedia.Evidence;
+                        var mediaSummaryParts = new List<string>();
+                        var scopedImageCount = scopedMedia.Images.Count - imageAssets.Count;
+                        if (scopedImageCount > 0) mediaSummaryParts.Add($"{scopedImageCount} 张图片");
+                        if (scopedMedia.FileUnits > 0) mediaSummaryParts.Add($"{scopedMedia.FileUnits} 段文件文字");
+                        CompleteAiLoadingStep("media", mediaSummaryParts.Count > 0
+                            ? $"已准备所选群聊的 {string.Join("、", mediaSummaryParts)}"
+                            : "已检查所选群聊媒体（范围内暂无额外图片或文件）");
                     }
                     var directImages = scopedMedia?.Images ?? imageAssets;
                     if (directImages.Count > 0)
@@ -567,6 +606,8 @@ public sealed partial class MainWindowViewModel
                         _prepareHarnessImageMaterials is { } listImages && _prepareHarnessFileMaterials is { } listFiles)
                     {
                         SetAiStage("准备按需读取的图片和文件");
+                        EnterAiLoadingStep("media_tools", AiLoadingStepKind.Media,
+                            "正在准备按需读取的图片和文件目录…", "已准备按需读取的媒体目录");
                         var onDemandImages = await listImages(generation, onDemandGroupIds, token);
                         var onDemandFiles = await listFiles(generation, onDemandGroupIds, [], token);
                         if (onDemandImages.Items.Count > 0 || onDemandFiles.Items.Count > 0)
@@ -575,6 +616,14 @@ public sealed partial class MainWindowViewModel
                                 onDemandFiles.Items.Count > 0 ? onDemandFiles : null, token);
                             directImageClient = (directImageClient ?? direct).WithMaterialTools(codexMaterials.Tools);
                             fullReadService = fullReadService.WithClient(directImageClient);
+                            var catalogParts = new List<string>();
+                            if (onDemandImages.Items.Count > 0) catalogParts.Add($"{onDemandImages.Items.Count} 张图片");
+                            if (onDemandFiles.Items.Count > 0) catalogParts.Add($"{onDemandFiles.Items.Count} 份文件");
+                            CompleteAiLoadingStep("media_tools", $"已挂载按需媒体目录（{string.Join("、", catalogParts)}）");
+                        }
+                        else
+                        {
+                            CompleteAiLoadingStep("media_tools", "已检查按需媒体目录（范围内暂无图片或文件）");
                         }
                     }
                 }
@@ -641,6 +690,62 @@ public sealed partial class MainWindowViewModel
                             "complete" => "整理最终回答",
                             _ => $"准备第 {update.BatchIndex}/{update.BatchCount} 段"
                         });
+                        if (update.Stage == "connecting")
+                        {
+                            EnterAiLoadingStep("connect", AiLoadingStepKind.General, "正在连接模型服务…", "已连接模型服务");
+                        }
+                        else if (update.Stage == "reducing")
+                        {
+                            EnterAiLoadingStep("arrange", AiLoadingStepKind.Arrange,
+                                "正在跨段归类主题并排序…", "已完成跨段主题归类与排序",
+                                $"已读 {update.ProcessedMessages:N0}/{update.TotalMessages:N0} {unitLabel}");
+                        }
+                        else if (update.Stage == "complete")
+                        {
+                            EnterAiLoadingStep("render", AiLoadingStepKind.Render,
+                                "正在整理并核对最终回答…", "已完成最终回答整理");
+                        }
+                        else if (update.BatchCount > 1)
+                        {
+                            var liveAction = update.Stage switch
+                            {
+                                "waiting_review" => $"复核第 {update.BatchIndex}/{update.BatchCount} 段",
+                                "review_streaming" => $"接收复核 · 已收 {update.ReceivedCharacters:N0} 字符",
+                                "repairing_quote" => $"核对第 {update.BatchIndex}/{update.BatchCount} 段逐字引文",
+                                "streaming" => $"接收提取 · 已收 {update.ReceivedCharacters:N0} 字符",
+                                "waiting_model" => $"提取第 {update.BatchIndex}/{update.BatchCount} 段",
+                                _ => $"处理第 {update.BatchIndex}/{update.BatchCount} 段"
+                            };
+                            EnterAiLoadingStep("read_parallel", AiLoadingStepKind.Read,
+                                evidenceReview
+                                    ? $"正在并发阅读与复核 {update.BatchCount} 个原文分段…"
+                                    : $"正在并发阅读 {update.BatchCount} 个原文分段…",
+                                evidenceReview
+                                    ? $"已完成 {update.BatchCount} 个分段阅读与复核（{update.TotalMessages:N0} 条）"
+                                    : $"已完成 {update.BatchCount} 个分段阅读（{update.TotalMessages:N0} 条）",
+                                $"已处理 {update.ProcessedMessages:N0}/{update.TotalMessages:N0} · {liveAction}");
+                        }
+                        else if (update.Stage is "waiting_review" or "review_streaming")
+                        {
+                            EnterAiLoadingStep("review", AiLoadingStepKind.Review,
+                                "正在对照原文复核遗漏与引文…", "已完成同范围文字复核",
+                                update.ReceivedCharacters > 0
+                                    ? $"已接收复核 {update.ReceivedCharacters:N0} 字符"
+                                    : "逐项核查遗漏、引文与主题");
+                        }
+                        else if (update.Stage == "repairing_quote")
+                        {
+                            EnterAiLoadingStep("repair", AiLoadingStepKind.Repair,
+                                "正在核对并修正逐字引文…", "已完成逐字引文核对");
+                        }
+                        else if (update.Stage != "loading")
+                        {
+                            EnterAiLoadingStep("extract", AiLoadingStepKind.Read,
+                                "正在通读所选原文并提取要点…", "已完成原文要点提取",
+                                update.ReceivedCharacters > 0
+                                    ? $"已接收 {update.ReceivedCharacters:N0} 字符"
+                                    : $"范围 {update.TotalMessages:N0} {unitLabel}");
+                        }
                         if (update.Stage is "waiting_model" or "waiting_review" or "review_streaming" or
                             "repairing_quote" or "reducing") AiStreamingText = string.Empty;
                         else if (update.Stage == "streaming")
@@ -650,10 +755,17 @@ public sealed partial class MainWindowViewModel
                 var conversation = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
                     selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles);
                 var planningSw = System.Diagnostics.Stopwatch.StartNew();
+                EnterAiLoadingStep("plan", AiLoadingStepKind.Plan,
+                    "正在整理所选范围的归档与分段…", "已完成原文分段规划");
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
                     questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget);
                 planningSw.Stop();
                 planningMs = planningSw.ElapsedMilliseconds;
+                CompleteAiLoadingStep("plan",
+                    prepared.Plan.Batches.Count > 1
+                        ? $"已归集 {prepared.Plan.EvidenceUnitCount:N0} {unitLabel}，分为 {prepared.Plan.Batches.Count} 段并发阅读"
+                        : $"已归集 {prepared.Plan.EvidenceUnitCount:N0} {unitLabel}，整段通读",
+                    elapsedOverride: planningSw.Elapsed);
                 DiagnosticEvents.Record(DiagnosticOperation.AskAiPlanning, DiagnosticOutcome.Succeeded,
                     milliseconds: planningMs, count: prepared.Plan.EvidenceUnitCount, pages: prepared.Plan.Batches.Count);
                 prepared.EvidenceReview = evidenceReview;
@@ -785,6 +897,9 @@ public sealed partial class MainWindowViewModel
             AiRuntimeStatus = $"正在请求{recipient}回答；仅发送当前检索片段。";
             SetAiStage("正在回答 · 定向查找");
             AiLoadingDetail = $"已找到 {evidence.Entries.Count} 条参考片段 · 仅核对当前问题";
+            EnterAiLoadingStep("answer", AiLoadingStepKind.Render,
+                "正在结合相关原文组织回答…", "已生成回答",
+                $"参考 {evidence.Entries.Count} 条命中片段");
             var response = await CompleteChatRouteRequestAsync(client, request, routingBudget, generation, token);
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
@@ -958,6 +1073,7 @@ public sealed partial class MainWindowViewModel
 
         AiRuntimeStatus = "模型已返回，正在显示回答。";
         SetAiStage("显示回答");
+        EnterAiLoadingStep("render", AiLoadingStepKind.Render, "正在呈现最终回答…", "已完成回答");
         var steps = Math.Min(remaining, Math.Clamp(remaining / 45, 3, 12));
         for (var step = 1; step <= steps; step++)
         {

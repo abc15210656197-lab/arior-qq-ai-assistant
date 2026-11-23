@@ -419,6 +419,7 @@ public sealed partial class MainWindowViewModel
         IReadOnlyList<AiEvidence>? archiveEvidence = null)
     {
         var workflow = _academicFeedback ?? throw new InvalidOperationException("Academic workflow is not configured.");
+        AiLoadingHeadline = "正在整理学业事项";
         SetAiStage("正在解析为学业事项预览");
         AiLoadingDetail = "只生成待确认预览卡片，点击确认前不会改动日程。";
         if (ensureRuntime is not null) await ensureRuntime(token);
@@ -431,22 +432,31 @@ public sealed partial class MainWindowViewModel
             if (attachedImageIds.Count > 0)
             {
                 SetAiStage("正在读取附加图片");
+                EnterAiLoadingStep("academic_images", AiLoadingStepKind.Media,
+                    $"正在读取 {attachedImageIds.Count} 张附加图片…", $"已读取 {attachedImageIds.Count} 张附加图片");
                 if (_prepareHarnessImages is null)
                     throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
                 imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+                CompleteAiLoadingStep("academic_images");
             }
 
             IReadOnlyList<AiEvidence> attachmentEvidence = [];
             if (capturedAttachments.Count > 0 && capturedWorkspace is not null)
             {
                 SetAiStage("正在读取附加文档内容");
+                EnterAiLoadingStep("academic_docs", AiLoadingStepKind.Media,
+                    "正在读取附加文档内容…", "已读取附加文档内容");
                 attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedWorkspace, token);
+                CompleteAiLoadingStep("academic_docs");
             }
             // Group-chat messages an answer was built on, each with its own citation (group, time, sender).
             if (archiveEvidence is { Count: > 0 }) attachmentEvidence = [.. archiveEvidence, .. attachmentEvidence];
 
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
             SetAiStage("正在整理学业事项预览卡片");
+            EnterAiLoadingStep("academic_parse", AiLoadingStepKind.Arrange,
+                "正在提取并生成待确认预览卡片…", "已生成学业事项预览卡片",
+                "点击确认前不会改动日程");
             var parsed = await AcademicChatImportService.ParseAsync(
                 client, model, reasoningEffort, rawInput, attachmentEvidence, imageAssets,
                 mentionedItems, workspaceMemory, token, recentTurns);
@@ -605,12 +615,24 @@ public sealed partial class MainWindowViewModel
                 AcademicImages = imageAssets,
                 MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
             };
+            AiLoadingHeadline = "正在结合提及事项回答";
             SetAiStage("正在结合 @ 提及的事项回答");
+            EnterAiLoadingStep("mentioned_answer", AiLoadingStepKind.Memory,
+                $"正在结合 @ 提及的 {mentionedItems.Count} 条学业事项组织回答…",
+                $"已结合 @ 提及的 {mentionedItems.Count} 条事项完成回答");
             var progress = new Progress<AiStreamingProgress>(update =>
             {
                 if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
-                if (update.HasContent) AiStreamingText = update.Text;
-                else if (update.Stage is { Length: > 0 } stage) SetAiStage(stage);
+                if (update.HasContent)
+                {
+                    AiStreamingText = update.Text;
+                    UpdateAiLoadingStep(detail: update.ReceivedCharacters > 0 ? $"已接收 {update.ReceivedCharacters:N0} 字符" : null);
+                }
+                else if (update.Stage is { Length: > 0 } stage)
+                {
+                    SetAiStage(stage);
+                    UpdateAiLoadingStep(activeTitle: stage + "…");
+                }
             });
             var response = effectiveClient is IStreamingLocalAiClient streaming
                 ? await streaming.CompleteStreamingAsync(request, progress, token)
