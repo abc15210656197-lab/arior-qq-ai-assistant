@@ -1069,6 +1069,40 @@
               </StackPanel>
               <ContentControl Loaded="StreamingAnswerHost_OnLoaded" HorizontalContentAlignment="Stretch" Margin="0,16,0,0"/>
             </StackPanel>
+            <StackPanel Visibility="{Binding HasLastAiFailure, Converter={StaticResource BooleanVisibility}}" Margin="0,0,0,24">
+              <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,16"
+                      Visibility="{Binding HasLastAiFailureQuestion, Converter={StaticResource BooleanVisibility}}">
+                <TextBox Text="{Binding LastAiFailureQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
+              </Border>
+              <Border Background="#FDF6F4" BorderBrush="#E5C5BC" BorderThickness="1" CornerRadius="10" Padding="15,12"
+                      MaxWidth="680" HorizontalAlignment="Left" AutomationProperties.Name="上次提问未完成提示">
+                <StackPanel>
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="关闭" Command="{Binding DismissLastAiFailureCommand}"
+                            Style="{StaticResource QuietButton}" FontSize="11.5" MinHeight="24" Padding="6,2"
+                            Foreground="{StaticResource MutedInkBrush}"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                      <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE783;" FontSize="14" Foreground="#B24229"
+                                 VerticalAlignment="Center" Margin="0,1,7,0"/>
+                      <TextBlock Text="{Binding LastAiFailureHeading}" FontSize="13.5" FontWeight="SemiBold" Foreground="#9B3B24"
+                                 VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <TextBox Text="{Binding LastAiFailureMessage, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                           FontSize="13" Foreground="{StaticResource InkBrush}" Margin="0,7,0,0"/>
+                  <TextBlock Text="{Binding LastAiFailureMeta}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                             Margin="0,6,0,0" TextWrapping="Wrap"
+                             Visibility="{Binding HasLastAiFailureMeta, Converter={StaticResource BooleanVisibility}}"/>
+                  <WrapPanel Margin="0,10,0,0">
+                    <Button Content="立即重试" Command="{Binding RetryLastAiFailureCommand}"
+                            Style="{StaticResource SecondaryButton}" MinHeight="29" Padding="12,4" Margin="0,0,8,0"/>
+                    <Button Content="恢复到输入框" Command="{Binding RestoreAiDraftCommand}"
+                            Style="{StaticResource QuietButton}" MinHeight="29" Padding="9,4"
+                            Visibility="{Binding HasRecoverableAiDraft, Converter={StaticResource BooleanVisibility}}"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+            </StackPanel>
           </StackPanel>
         </ScrollViewer>
         <Grid IsHitTestVisible="False" Focusable="False" ClipToBounds="True">

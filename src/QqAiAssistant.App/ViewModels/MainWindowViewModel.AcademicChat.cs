@@ -384,6 +384,7 @@ public sealed partial class MainWindowViewModel
             PreserveAiDraft(rawInput);
             RestoreMentionedAcademicChips(capturedMentionChips);
             AiRuntimeStatus = "已取消整理，可恢复输入内容。";
+            RecordAiFailure(displayQuestion, AiRuntimeStatus, cancelled: true);
         }
         catch (Exception error)
         {
@@ -393,6 +394,7 @@ public sealed partial class MainWindowViewModel
                 ? error.Message
                 : "未能完成事项解析，可恢复输入后重试。";
             AiEvidenceNotice = AiRuntimeStatus;
+            RecordAiFailure(displayQuestion, AiRuntimeStatus, cancelled: false);
             SetWorkspaceNotice(AiRuntimeStatus);
         }
         finally

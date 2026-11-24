@@ -118,6 +118,7 @@ public sealed partial class MainWindowViewModel
             if (error is IAiQuestionBudgetFailure failure) ReportAiBudgetFailure(failure);
             PreserveAiDraft(question);
             AiRuntimeStatus = "联网回答已取消，可恢复问题。";
+            RecordAiFailure(question, AiRuntimeStatus, cancelled: true);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled);
         }
         catch (Exception error)
@@ -129,6 +130,7 @@ public sealed partial class MainWindowViewModel
             AiRuntimeStatus = harnessFailure?.Message ?? (error is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException
                 ? error.Message : "联网请求未完成，可恢复问题后重试。");
             AiEvidenceNotice = AiRuntimeStatus;
+            RecordAiFailure(question, AiRuntimeStatus, cancelled: false);
             SetWorkspaceNotice(AiRuntimeStatus);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error));
         }

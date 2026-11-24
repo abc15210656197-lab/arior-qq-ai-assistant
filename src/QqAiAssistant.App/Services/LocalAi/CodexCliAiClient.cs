@@ -227,7 +227,18 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             throw Error("provider_error");
         }
         RecordLoginVerified(executable.Path);
-        var completion = turn.Citations?.Restore(result.Output) ?? result.Output;
+        AiCompletion completion;
+        try
+        {
+            completion = turn.Citations?.Restore(result.Output) ?? result.Output;
+        }
+        catch (Exception error)
+        {
+            if (audit is not null)
+                TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, result.Output?.Usage);
+            throw;
+        }
         if (audit is not null)
             TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                 DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, completion.Usage);

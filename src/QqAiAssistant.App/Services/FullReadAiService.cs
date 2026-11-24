@@ -457,6 +457,32 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             return (completion, sw.ElapsedMilliseconds);
         }
 
+        // A single segment's transient citation-alias formatting or out-of-whitelist hiccup should not
+        // cancel all other in-flight parallel segments and throw away prior work. Retry that segment once
+        // while keeping strict citation validation and scope/budget checks intact.
+        async Task<(AiCompletion Completion, long ElapsedMs, int Attempts)> CompleteExtractionTimedAsync(AiRequest request,
+            int batchIndex, int batchCount, CancellationToken localToken)
+        {
+            var sw = Stopwatch.StartNew();
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    var completion = await CompleteCheckedAsync(request, batchIndex, batchCount, localToken).ConfigureAwait(false);
+                    sw.Stop();
+                    return (completion, sw.ElapsedMilliseconds, attempt);
+                }
+                catch (LocalAiException exception) when (attempt == 1 &&
+                    exception.Code is "full_read_citation_unknown" or "full_read_citation_format_invalid")
+                {
+                    EnsureCurrent(plan, localToken);
+                    int currentProcessed;
+                    lock (stateGate) currentProcessed = processedMessages;
+                    progress?.Report(new FullReadProgress(currentProcessed, totalUnits, batchIndex, batchCount, "retrying_citation"));
+                }
+            }
+        }
+
         async Task<BatchReadResult> ReadOriginalIsolatedAsync(int index, IReadOnlyList<AiEvidence> evidence,
             int depth, bool wholeRange, CancellationToken localToken)
         {
@@ -464,9 +490,10 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort);
             AiCompletion response;
             long extractionMs;
+            int extractionAttempts;
             try
             {
-                (response, extractionMs) = await CompleteTimedAsync(request, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
             }
             catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
                 depth < MaximumOutputSplitDepth && evidence.Count >= 2)
@@ -515,7 +542,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
                 extractionMs, quoteRepairMs, reviewMs,
                 extractionMs, quoteRepairMs, reviewMs,
-                1, quoteRepairRequests,
+                extractionAttempts, quoteRepairRequests,
                 extractionTokens, quoteRepairTokens, reviewTokens);
             if (!prepared.EvidenceReview)
                 return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0, MakeTiming());
@@ -561,9 +588,10 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort);
             AiCompletion response;
             long extractionMs;
+            int extractionAttempts;
             try
             {
-                (response, extractionMs) = await CompleteTimedAsync(request, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
+                (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
             }
             catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
                 depth < MaximumOutputSplitDepth && evidence.Count >= 2)
@@ -633,7 +661,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
                 extractionMs, quoteRepairMs, reviewMs,
                 extractionMs, quoteRepairMs, reviewMs,
-                1, quoteRepairRequests,
+                extractionAttempts, quoteRepairRequests,
                 extractionTokens, quoteRepairTokens, reviewTokens);
             // The review pass costs one more request per segment; the user can turn it off per question.
             if (!prepared.EvidenceReview) return (parsed.Findings, parsed.Sections, 1, MakeTiming());
@@ -1084,8 +1112,8 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         "incomplete" => "全量阅读未完成：模型输出被截断或未正常结束；没有把部分结果当作完整总结。",
         "output_limit" => "全量阅读未完成：本次输出空间不足（含思考），模型的正文未完整生成；未采纳为完整结果。这不等同于上下文超限。阅读原文时超出的分段会自动拆小重读；复核、引用校正和整理这几步不会拆分，任何一步输出过长都会使本次提问失败。可缩小范围或降低思考强度后重新提问。",
         "unknown_citation" => "全量阅读未完成：模型引用了当前材料中不存在的原文编号；结果未被采纳。",
-        "citation_unknown" => "全量阅读未完成：模型引用了本次允许来源以外的编号；结果未被采纳，没有猜测编号或自动重试。",
-        "citation_format_invalid" => "全量阅读未完成：模型引用编号格式无效；结果未被采纳，没有猜测编号或自动重试。",
+        "citation_unknown" => "全量阅读未完成：模型引用了本次允许来源以外的编号；单段重试后仍未通过校验，未采纳结果或猜测编号。",
+        "citation_format_invalid" => "全量阅读未完成：模型引用编号格式无效；单段重试后仍未通过校验，未采纳结果或猜测编号。",
         "citation_input_invalid" => "全量阅读未完成：本次引用输入未通过来源白名单校验；未发送该次请求，没有扩大参考范围。",
         "input_too_large" => "全量阅读未完成：某次输入超过保守预算；未发送过大请求，也没有丢弃消息。",
         "resource_limit" => "全量阅读未完成：原文分段或整理请求超过本次资源上限（开启文字复核时每段多一次请求）；请主动缩小时间范围或关闭复核后重试。",

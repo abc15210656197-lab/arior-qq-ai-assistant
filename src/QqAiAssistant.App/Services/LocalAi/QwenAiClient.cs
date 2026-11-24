@@ -104,6 +104,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_requestTimeout);
         using var message = CreateMessage(payload, streaming: false);
+        AiTokenUsage? recordedUsage = null;
         try
         {
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
@@ -122,6 +123,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             }
             using var document = JsonDocument.Parse(output.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
             var completion = AiCompletionParser.Parse(document.RootElement, cancellationToken, Error);
+            recordedUsage = completion.Usage;
             cancellationToken.ThrowIfCancellationRequested();
             var restored = citations?.Restore(completion) ?? completion;
             if (audit is not null)
@@ -133,35 +135,35 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw new OperationCanceledException(cancellationToken);
         }
         catch (OperationCanceledException)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw Error("timeout");
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw Error("connection_failed");
         }
         catch (JsonException)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw Error("invalid_response");
         }
         catch (Exception error)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
             throw;
         }
     }
@@ -184,6 +186,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_requestTimeout);
         using var message = CreateMessage(payload, streaming: true);
+        AiTokenUsage? recordedUsage = null;
         try
         {
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
@@ -195,6 +198,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
             var completion = await SseCompletionReader.ReadAsync(input, progress, timeout.Token, Error,
                 discardReasoning: ReasoningEffortPolicy.Resolve(true, request.ModelId, request.ReasoningEffort) != "none");
+            recordedUsage = completion.Usage;
             cancellationToken.ThrowIfCancellationRequested();
             var restored = citations?.Restore(completion) ?? completion;
             if (audit is not null)
@@ -206,35 +210,35 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw new OperationCanceledException(cancellationToken);
         }
         catch (OperationCanceledException)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw Error("timeout");
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw Error("connection_failed");
         }
         catch (Exception exception) when (exception is JsonException or DecoderFallbackException)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw Error("invalid_response");
         }
         catch (Exception error)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
             throw;
         }
     }

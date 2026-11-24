@@ -458,6 +458,46 @@ public sealed class LocalAiMainWindowViewModelTests
         Assert.Contains("取消", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task FailedQuestionShowsVisibleFailureCardAndCanRetryOrDismiss()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        test.Client.CompletionHandler = (_, _) =>
+            Task.FromException<AiCompletion>(new LocalAiException("citation_unknown", "模型引用了本次允许来源以外的编号。"));
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.True(test.ViewModel.HasLastAiFailure);
+        Assert.False(test.ViewModel.IsChatEmpty);
+        Assert.Equal("本次提问未完成", test.ViewModel.LastAiFailureHeading);
+        Assert.Equal("课程", test.ViewModel.LastAiFailureQuestion);
+        Assert.Contains("允许来源以外", test.ViewModel.LastAiFailureMessage, StringComparison.Ordinal);
+        Assert.True(test.ViewModel.RetryLastAiFailureCommand.CanExecute(null));
+        Assert.True(test.ViewModel.DismissLastAiFailureCommand.CanExecute(null));
+
+        // Dismissing clears the failure card and returns an empty chat to its welcome state.
+        test.ViewModel.DismissLastAiFailureCommand.Execute(null);
+        Assert.False(test.ViewModel.HasLastAiFailure);
+        Assert.True(test.ViewModel.IsChatEmpty);
+
+        // Run again and verify 1-click retry succeeds and clears the failure card.
+        test.ViewModel.RestoreAiDraftCommand.Execute(null);
+        Assert.Equal("课程", test.ViewModel.AiQuestion);
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        Assert.True(test.ViewModel.HasLastAiFailure);
+
+        test.Client.CompletionHandler = (_, _) =>
+            Task.FromResult(new AiCompletion("重试后成功回答", AiCompletionStatus.Completed, "stop"));
+        test.ViewModel.RetryLastAiFailureCommand.Execute(null);
+        await test.ViewModel.WaitForActiveQuestionAsync(CancellationToken.None);
+        await test.ViewModel.ChatHistorySaveTask;
+
+        Assert.False(test.ViewModel.HasLastAiFailure);
+        Assert.False(test.ViewModel.HasRecoverableAiDraft);
+        Assert.Equal("重试后成功回答", Assert.Single(test.ViewModel.ChatTurns).Answer);
+    }
+
     private static async Task PrepareAsync(Fixture test)
     {
         test.ViewModel.Groups[0].IsSelected = true;

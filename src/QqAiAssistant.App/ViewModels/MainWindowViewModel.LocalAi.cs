@@ -137,7 +137,11 @@ public sealed partial class MainWindowViewModel
 
     private CancellationToken StartAiOperation(bool question = false)
     {
-        if (question) Volatile.Write(ref _activeQuestion, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (question)
+        {
+            ClearLastAiFailure();
+            Volatile.Write(ref _activeQuestion, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
         ClearAiBudgetPreview();
         AiLoadingDetail = string.Empty;
         _aiOperation?.Dispose();
@@ -177,6 +181,7 @@ public sealed partial class MainWindowViewModel
         ApplyAiProviderAfterOperation();
         RefreshLocalAiAvailability();
         if (wasBusy) OnPropertyChanged(nameof(IsAiBusy));
+        NotifyLastAiFailureChanged();
         RefreshWorkspaceStatus();
     }
 
@@ -679,6 +684,7 @@ public sealed partial class MainWindowViewModel
                             "waiting_review" => $"正在对照同批原文复核遗漏、证据和主题：第 {update.BatchIndex}/{update.BatchCount} 段。复核完成后才显示回答。",
                             "review_streaming" => $"正在接收文字复核结果：已接收 {update.ReceivedCharacters} 字符，尚未完成。",
                             "repairing_quote" => "正在重新核对引文是否与原文一致。",
+                            "retrying_citation" => $"第 {update.BatchIndex}/{update.BatchCount} 段引用编号未通过校验，正在单段重试 1 次。",
                             "streaming" => $"正在生成：本段 {update.BatchIndex}/{update.BatchCount}，已接收 {update.ReceivedCharacters} 字符；完成后核对引用。",
                             _ => $"正在全量阅读：已处理 {update.ProcessedMessages} / {update.TotalMessages} 条，第 {update.BatchIndex} / {update.BatchCount} 段。"
                         };
@@ -690,6 +696,7 @@ public sealed partial class MainWindowViewModel
                             "waiting_review" => $"复核原文与初稿 · {update.BatchIndex}/{update.BatchCount} 段",
                             "review_streaming" => $"正在复核 · 已接收 {update.ReceivedCharacters} 字符",
                             "repairing_quote" => $"核对逐字引文 · {update.BatchIndex}/{update.BatchCount} 段",
+                            "retrying_citation" => $"单段重试引用校验 · {update.BatchIndex}/{update.BatchCount} 段",
                             "streaming" => $"正在生成 · 已接收 {update.ReceivedCharacters} 字符",
                             "reducing" => "整理主题",
                             "complete" => "整理最终回答",
@@ -717,6 +724,7 @@ public sealed partial class MainWindowViewModel
                                 "waiting_review" => $"复核第 {update.BatchIndex}/{update.BatchCount} 段",
                                 "review_streaming" => $"接收复核 · 已收 {update.ReceivedCharacters:N0} 字符",
                                 "repairing_quote" => $"核对第 {update.BatchIndex}/{update.BatchCount} 段逐字引文",
+                                "retrying_citation" => $"重试第 {update.BatchIndex}/{update.BatchCount} 段引用校验",
                                 "streaming" => $"接收提取 · 已收 {update.ReceivedCharacters:N0} 字符",
                                 "waiting_model" => $"提取第 {update.BatchIndex}/{update.BatchCount} 段",
                                 _ => $"处理第 {update.BatchIndex}/{update.BatchCount} 段"
@@ -956,9 +964,10 @@ public sealed partial class MainWindowViewModel
                         reusedRecentSync, mediaPrepMs, planningMs, null, fullReadBatchCount)));
             }
             PreserveAiDraft(question); RestoreMentionedAcademicChips(capturedMentionChips); AiRuntimeStatus = "问题已取消或范围已改变；未展示旧范围回答，可恢复草稿。";
+            RecordAiFailure(question, AiRuntimeStatus, cancelled: true);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled); }
         catch (Exception exception) when (exception is NoActiveScopeException or StaleScopeException)
-        { PreserveAiDraft(question); RestoreMentionedAcademicChips(capturedMentionChips); AiRuntimeStatus = "授权范围已变化，请按当前群和时间重新提问，可恢复草稿。"; }
+        { PreserveAiDraft(question); RestoreMentionedAcademicChips(capturedMentionChips); AiRuntimeStatus = "授权范围已变化，请按当前群和时间重新提问，可恢复草稿。"; RecordAiFailure(question, AiRuntimeStatus, cancelled: true); }
         catch (Exception exception)
         {
             var harnessFailure = CaptureHarnessBudgetFailure(harnessQuestion);
@@ -991,6 +1000,7 @@ public sealed partial class MainWindowViewModel
                         reusedRecentSync, mediaPrepMs, planningMs, null, fullReadBatchCount)));
             }
             AiEvidenceNotice = AiRuntimeStatus;
+            RecordAiFailure(question, AiRuntimeStatus, cancelled: false);
             SetWorkspaceNotice(AiRuntimeStatus);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(exception));
         }

@@ -18,6 +18,10 @@ public sealed partial class MainWindowViewModel
     private string _archiveAvailabilityDetail = "本地归档不会自动变成今天的新消息。";
     private string _archivedRangeText = string.Empty;
     private string _aiPendingQuestion = string.Empty;
+    private string _lastAiFailureQuestion = string.Empty;
+    private string _lastAiFailureHeading = string.Empty;
+    private string _lastAiFailureMessage = string.Empty;
+    private string _lastAiFailureMeta = string.Empty;
     private static readonly HashSet<string> CapabilityQuestions = new(StringComparer.Ordinal)
     {
         "你都能看到什么", "你能看到什么", "你可以看到什么", "你能看什么", "能看到什么",
@@ -43,7 +47,16 @@ public sealed partial class MainWindowViewModel
     public ObservableCollection<ChatTurnViewModel> ChatTurns { get; } = [];
     public bool HasChatTurns => ChatTurns.Count != 0;
     public bool IsAiBusy => _aiBusy;
-    public bool IsChatEmpty => !HasChatTurns && !_aiBusy;
+    public bool HasLastAiFailure => !_aiBusy && !string.IsNullOrEmpty(_lastAiFailureMessage);
+    public string LastAiFailureQuestion => _lastAiFailureQuestion;
+    public bool HasLastAiFailureQuestion => !string.IsNullOrWhiteSpace(_lastAiFailureQuestion);
+    public string LastAiFailureHeading => _lastAiFailureHeading;
+    public string LastAiFailureMessage => _lastAiFailureMessage;
+    public string LastAiFailureMeta => _lastAiFailureMeta;
+    public bool HasLastAiFailureMeta => !string.IsNullOrWhiteSpace(_lastAiFailureMeta);
+    public RelayCommand DismissLastAiFailureCommand { get; private set; } = null!;
+    public RelayCommand RetryLastAiFailureCommand { get; private set; } = null!;
+    public bool IsChatEmpty => !HasChatTurns && !_aiBusy && !HasLastAiFailure;
     public string AiEffortLabel => SelectedAiReasoningOption?.Label ?? (IsQwenProvider ? "关闭思考" : "低");
     public string AiPendingQuestion { get => _aiPendingQuestion; private set => SetProperty(ref _aiPendingQuestion, value); }
     public string ArchiveAvailabilityText { get => _archiveAvailabilityText; private set => SetProperty(ref _archiveAvailabilityText, value); }
@@ -91,12 +104,76 @@ public sealed partial class MainWindowViewModel
         }, () => IsAiAvailable && !_aiBusy && !_disposed);
         SendSummaryQuestionCommand = CreateQuickQuestionCommand(SummaryQuickQuestion);
         SendUnusualQuestionCommand = CreateQuickQuestionCommand(UnusualQuickQuestion);
+        DismissLastAiFailureCommand = new RelayCommand(ClearLastAiFailure, () => !_disposed && HasLastAiFailure);
+        RetryLastAiFailureCommand = new RelayCommand(() =>
+        {
+            if (_disposed || _aiBusy || !HasLastAiFailure || string.IsNullOrWhiteSpace(_lastAiFailureQuestion)) return;
+            var question = _lastAiFailureQuestion;
+            if (!string.IsNullOrEmpty(AiQuestion) && !string.Equals(AiQuestion, question, StringComparison.Ordinal)) return;
+            AiQuestion = question;
+            if (string.Equals(_failedAiDraft, question, StringComparison.Ordinal))
+            {
+                _failedAiDraft = string.Empty;
+                OnPropertyChanged(nameof(HasRecoverableAiDraft));
+            }
+            ClearLastAiFailure();
+            RefreshLocalAiAvailability();
+            if (AskAiCommand.CanExecute(null)) AskAiCommand.Execute(null);
+        }, () => !_disposed && !_aiBusy && HasLastAiFailure &&
+            !string.IsNullOrWhiteSpace(_lastAiFailureQuestion) &&
+            (string.IsNullOrEmpty(AiQuestion) || string.Equals(AiQuestion, _lastAiFailureQuestion, StringComparison.Ordinal)) &&
+            CanSubmitAiQuestion(_lastAiFailureQuestion));
         AskAiCommand.CanExecuteChanged += (_, _) =>
         {
             SendSummaryQuestionCommand.NotifyCanExecuteChanged();
             SendUnusualQuestionCommand.NotifyCanExecuteChanged();
+            RetryLastAiFailureCommand?.NotifyCanExecuteChanged();
         };
         RefreshArchiveAvailability();
+    }
+
+    private void RecordAiFailure(string question, string message, bool cancelled = false)
+    {
+        var elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero;
+        _lastAiFailureQuestion = question ?? string.Empty;
+        _lastAiFailureHeading = cancelled ? "本次提问已中断" : "本次提问未完成";
+        _lastAiFailureMessage = string.IsNullOrWhiteSpace(message)
+            ? (cancelled ? "问题已取消或范围已改变；未展示旧范围回答。" : "本次 AI 请求未完成，请重试。")
+            : message;
+        var elapsedText = elapsed.TotalSeconds >= 1
+            ? $"耗时 {Presentation.AcademicDrawer.FormatDuration(elapsed)}"
+            : string.Empty;
+        _lastAiFailureMeta = string.Join(" · ", new[]
+        {
+            $"{TimeZoneInfo.ConvertTime(TimeRange.CaptureUtcNow(), _displayTimeZone):HH:mm:ss}",
+            elapsedText,
+            "原问题已保留，可重试或恢复到输入框"
+        }.Where(part => !string.IsNullOrWhiteSpace(part)));
+        NotifyLastAiFailureChanged();
+    }
+
+    private void ClearLastAiFailure()
+    {
+        if (string.IsNullOrEmpty(_lastAiFailureMessage) && string.IsNullOrEmpty(_lastAiFailureQuestion)) return;
+        _lastAiFailureQuestion = string.Empty;
+        _lastAiFailureHeading = string.Empty;
+        _lastAiFailureMessage = string.Empty;
+        _lastAiFailureMeta = string.Empty;
+        NotifyLastAiFailureChanged();
+    }
+
+    private void NotifyLastAiFailureChanged()
+    {
+        OnPropertyChanged(nameof(HasLastAiFailure));
+        OnPropertyChanged(nameof(LastAiFailureQuestion));
+        OnPropertyChanged(nameof(HasLastAiFailureQuestion));
+        OnPropertyChanged(nameof(LastAiFailureHeading));
+        OnPropertyChanged(nameof(LastAiFailureMessage));
+        OnPropertyChanged(nameof(LastAiFailureMeta));
+        OnPropertyChanged(nameof(HasLastAiFailureMeta));
+        OnPropertyChanged(nameof(IsChatEmpty));
+        DismissLastAiFailureCommand?.NotifyCanExecuteChanged();
+        RetryLastAiFailureCommand?.NotifyCanExecuteChanged();
     }
 
     private RelayCommand CreateQuickQuestionCommand(string caption) => new(() =>
@@ -112,6 +189,8 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(IsChatEmpty));
         UseArchivedRangeCommand?.NotifyCanExecuteChanged();
         ShowScopeCommand?.NotifyCanExecuteChanged();
+        DismissLastAiFailureCommand?.NotifyCanExecuteChanged();
+        RetryLastAiFailureCommand?.NotifyCanExecuteChanged();
     }
 
     private void RefreshArchiveAvailability(bool force = false)
@@ -279,6 +358,7 @@ public sealed partial class MainWindowViewModel
             UsageReportedRequests = _answerUsageRequests
         };
         completed.RequestCompletionEntrance();
+        ClearLastAiFailure();
         ChatTurns.Add(completed);
         RecordCompletedChatTurn(completed);
         AddApplicationNotice($"回答完成 · {_aiStopwatch?.Elapsed.TotalSeconds ?? 0:F1} 秒");

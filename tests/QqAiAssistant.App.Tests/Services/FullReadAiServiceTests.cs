@@ -1386,6 +1386,80 @@ public sealed class FullReadAiServiceTests
         Assert.Single(prepared.Plan.Batches);
     }
 
+    [Theory]
+    [InlineData("citation_unknown")]
+    [InlineData("citation_format_invalid")]
+    public async Task TransientCitationRejectionRetriesThatSingleSegmentOnceWithoutFailingParallelSiblings(string transientCode)
+    {
+        var messages = Enumerable.Range(0, 12)
+            .Select(index => Message($"m{index}", $"notice-{index}:" + new string('a', 1800), index))
+            .ToArray();
+        var fixture = Create(messages, 26_000);
+        var failedSegmentOnce = 0;
+        var targetCalls = 0;
+        var siblingCalls = 0;
+        var retriedBatchTargetId = messages[^1].MessageId;
+        var client = new CitationRetryConcurrentClient(request =>
+        {
+            if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Arrangement(request);
+            if (request.IsEvidenceReview) return FullReadReviewTestReply.NoChanges(request);
+            if (request.Evidence.Any(item => item.MessageId == retriedBatchTargetId))
+            {
+                Interlocked.Increment(ref targetCalls);
+                if (Interlocked.Exchange(ref failedSegmentOnce, 1) == 0)
+                    throw new LocalAiException(transientCode, "transient model citation hiccup");
+            }
+            else
+            {
+                Interlocked.Increment(ref siblingCalls);
+            }
+            return Findings(request.Evidence.Select(item => Finding($"要点-{item.MessageId}。", item)).ToArray());
+        });
+        var progress = new List<FullReadProgress>();
+
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
+
+        Assert.Equal(1, failedSegmentOnce);
+        Assert.Equal(2, targetCalls);
+        Assert.True(result.PlannedBatchCount >= 2, $"Expected multiple batches, got {result.PlannedBatchCount}.");
+        Assert.Equal(result.PlannedBatchCount - 1, siblingCalls);
+        Assert.Contains(progress, item => item.Stage == "retrying_citation");
+        Assert.Contains($"要点-{retriedBatchTargetId}。", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Equal(messages.Length, result.ProcessedMessages);
+    }
+
+    [Fact]
+    public async Task RepeatedCitationRejectionStopsAfterExactlyOneSegmentRetry()
+    {
+        var fixture = Create([Message("one", "课程")]);
+        var client = new RecordingClient(_ => throw new LocalAiException("citation_format_invalid", "bad format"));
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+
+        Assert.Equal("full_read_citation_format_invalid", error.Code);
+        Assert.Equal(2, client.Requests.Count);
+    }
+
+    private sealed class CitationRetryConcurrentClient(Func<AiRequest, AiCompletion> handler)
+        : ILocalAiClient, IConcurrentLocalAiClient
+    {
+        private readonly Lock _gate = new();
+        public List<AiRequest> Requests { get; } = [];
+        public int MaxConcurrentTurns => 3;
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new AiModel(Model)]);
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_gate) Requests.Add(request);
+            return Task.FromResult(handler(request));
+        }
+    }
+
     private sealed class VisualBudgetTestClient : ILocalAiClient, ILocalAiVisualBudget, IConcurrentLocalAiClient
     {
         private readonly HashSet<string> _visualIds;
