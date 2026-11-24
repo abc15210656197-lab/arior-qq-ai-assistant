@@ -388,11 +388,21 @@ public sealed class AcademicDrawerLayoutTests
             (string?)element.Attribute(Xaml + "Name") == "WeekCalendarBody");
         Assert.Equal("True", (string?)weekBody.Attribute("AllowDrop"));
         Assert.Equal("HeldWeek_OnPreviewDrop", (string?)weekBody.Attribute("PreviewDrop"));
-        var heldScroll = Assert.Single(layout.Descendants(Ui + "ScrollViewer"), element =>
-            (string?)element.Attribute(Xaml + "Name") == "HeldWeekScroll");
-        Assert.Equal("Auto", (string?)heldScroll.Attribute("HorizontalScrollBarVisibility"));
-        var heldTray = Assert.Single(layout.Descendants(Ui + "ItemsControl"), element =>
+        var navigation = Assert.Single(layout.Descendants(Ui + "Grid"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "AcademicSidebarVisual");
+        var weekNavigation = Assert.Single(layout.Descendants(Ui + "Border"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "WeekNavigation");
+        Assert.DoesNotContain(weekNavigation.Descendants(Ui + "ItemsControl"), element =>
             (string?)element.Attribute(Xaml + "Name") == "HeldWeekTray");
+        var heldScroll = Assert.Single(navigation.Descendants(Ui + "ScrollViewer"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "HeldWeekScroll");
+        Assert.Equal("Auto", (string?)heldScroll.Attribute("VerticalScrollBarVisibility"));
+        Assert.Equal("Disabled", (string?)heldScroll.Attribute("HorizontalScrollBarVisibility"));
+        var heldTray = Assert.Single(navigation.Descendants(Ui + "ItemsControl"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "HeldWeekTray");
+        var heldPanel = Assert.Single(heldTray.Descendants(Ui + "StackPanel"), element =>
+            element.Attribute("Orientation") is not null);
+        Assert.Equal("Vertical", (string?)heldPanel.Attribute("Orientation"));
         var heldTrayItem = Assert.Single(heldTray.Descendants(Ui + "Button"));
         Assert.Equal("HeldWeekItem_OnPreviewMouseLeftButtonDown", (string?)heldTrayItem.Attribute("PreviewMouseLeftButtonDown"));
         Assert.Equal("HeldWeekItem_OnPreviewMouseMove", (string?)heldTrayItem.Attribute("PreviewMouseMove"));
@@ -416,8 +426,11 @@ public sealed class AcademicDrawerLayoutTests
     public void Academic_navigation_keeps_unrelated_notices_and_clarifications_without_duplicate_memory_entries()
     {
         var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
-        var navigation = Assert.Single(layout.Descendants(Ui + "ScrollViewer"), element =>
+        var sidebarRoot = Assert.Single(layout.Descendants(Ui + "Grid"), element =>
             (string?)element.Attribute(Xaml + "Name") == "AcademicSidebarVisual");
+        Assert.Equal("学业日程", (string?)sidebarRoot.Elements(Ui + "TextBlock").Single().Attribute("Text"));
+        var navigation = Assert.Single(sidebarRoot.Descendants(Ui + "ScrollViewer"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "AcademicSidebarNavScroll");
         Assert.DoesNotContain(navigation.Descendants(Ui + "ToggleButton"), element =>
             (string?)element.Attribute("Content") is "个人资料与背景" or "群聊背景");
         Assert.DoesNotContain(navigation.Descendants(Ui + "ToggleButton"), element =>
@@ -434,7 +447,6 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Empty(navigation.Descendants(Ui + "Button"));
         var sidebar = Assert.Single(navigation.Elements(Ui + "StackPanel"));
         var glance = Assert.Single(sidebar.Elements(Ui + "StackPanel"));
-        Assert.Equal("学业日程", (string?)glance.ElementsBeforeSelf().Single().Attribute("Text"));
         Assert.Equal("WorkflowStatus", (string?)glance.ElementsAfterSelf().First().Attribute(Xaml + "Name"));
         Assert.Collection(glance.Elements(),
             clock => Assert.Equal("AcademicFlipClock", clock.Name.LocalName),

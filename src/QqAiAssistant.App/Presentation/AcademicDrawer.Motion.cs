@@ -22,6 +22,9 @@ internal partial class AcademicDrawer
     private const int DialogExitMilliseconds = 240;
 
     private (DrawerPage Page, bool Week) _shownView;
+    private bool _weekSidebarOpen;
+    private FrameworkElement? _sidebarActiveSurface;
+    private MainWindow.SidebarSweep? _sidebarSweep;
     private bool _weekDetailsOpen;
     private bool _weekDetailsClosing;
     private FrameworkElement? _weekDetailsSourceVisual;
@@ -451,6 +454,69 @@ internal partial class AcademicDrawer
         });
     }
 
+    internal MainWindow.SidebarSweep? ActiveWeekSidebarSweepForTest => _sidebarSweep;
+
+    private void SetWeekSidebarOpen(bool open, bool animate = true)
+    {
+        if (animate && _weekSidebarOpen == open && _sidebarSweep is null) return;
+        var changed = _weekSidebarOpen != open;
+        _weekSidebarOpen = open;
+        var target = open ? (FrameworkElement)HeldWeekTraySurface : AcademicSidebarNavScroll;
+        var shown = _sidebarActiveSurface ?? AcademicSidebarNavScroll;
+        if (changed && open) HeldWeekScroll.ScrollToTop();
+
+        if (!animate || !SystemParameters.ClientAreaAnimation ||
+            !AcademicSidebarStage.IsVisible || AcademicSidebarStage.ActualHeight < 1)
+        {
+            SettleWeekSidebar(target);
+            return;
+        }
+
+        if (_sidebarSweep is null)
+        {
+            if (ReferenceEquals(shown, target)) return;
+            if (shown.IsKeyboardFocusWithin) Keyboard.ClearFocus();
+            SetSidebarSurfaceInteraction(AcademicSidebarNavScroll, false);
+            SetSidebarSurfaceInteraction(HeldWeekTraySurface, false);
+            _sidebarSweep = new MainWindow.SidebarSweep(shown, target, AcademicSidebarStage.ActualHeight);
+        }
+
+        var sweep = _sidebarSweep;
+        sweep.AnimateTo(target, () => SettleWeekSidebar(target));
+    }
+
+    private void AcademicSidebarStage_OnSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.HeightChanged) _sidebarSweep?.SetHeight(args.NewSize.Height);
+    }
+
+    private void ResetWeekSidebarSweep()
+    {
+        var target = _weekSidebarOpen ? (FrameworkElement)HeldWeekTraySurface : AcademicSidebarNavScroll;
+        SettleWeekSidebar(target);
+    }
+
+    private void SettleWeekSidebar(FrameworkElement target)
+    {
+        SetSidebarSurface(AcademicSidebarNavScroll, ReferenceEquals(AcademicSidebarNavScroll, target));
+        SetSidebarSurface(HeldWeekTraySurface, ReferenceEquals(HeldWeekTraySurface, target));
+        _sidebarSweep?.Detach();
+        _sidebarSweep = null;
+        _sidebarActiveSurface = target;
+    }
+
+    private static void SetSidebarSurface(FrameworkElement surface, bool show)
+    {
+        surface.Visibility = show ? Visibility.Visible : Visibility.Hidden;
+        SetSidebarSurfaceInteraction(surface, show);
+    }
+
+    private static void SetSidebarSurfaceInteraction(FrameworkElement surface, bool enabled)
+    {
+        surface.IsHitTestVisible = enabled;
+        if (enabled) surface.ClearValue(KeyboardNavigation.TabNavigationProperty);
+        else KeyboardNavigation.SetTabNavigation(surface, KeyboardNavigationMode.None);
+    }
 }
 
 /// <summary>Lets the clicked item keep its layout slot even when the week regenerates its cards.</summary>

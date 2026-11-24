@@ -32,28 +32,20 @@
     <Style x:Key="KeyboardFocusOutline" TargetType="Control">
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="Control">
-            <Border BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="7"
-                    Margin="1" SnapsToDevicePixels="True" IsHitTestVisible="False" />
-          </ControlTemplate>
+          <ControlTemplate TargetType="Control" />
         </Setter.Value>
       </Setter>
     </Style>
     <Style x:Key="{x:Static SystemParameters.FocusVisualStyleKey}" TargetType="Control"
            BasedOn="{StaticResource KeyboardFocusOutline}"/>
-    <!-- A scrolling area that takes focus (after a focused button hides, or on a key press) would otherwise be framed
-         whole in the accent colour. The controls inside keep their own focus outline, and keys still scroll it. -->
+    <!-- Keep focus visual styles empty across controls and containers so no overlay frame covers buttons or pages. -->
     <Style TargetType="ScrollViewer">
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     </Style>
     <Style x:Key="DisclosureKeyboardFocus" TargetType="Control">
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="Control">
-            <Border Background="{DynamicResource AcademicGoldFrame}" Width="2" Height="12" CornerRadius="1"
-                    HorizontalAlignment="Left" VerticalAlignment="Center"
-                    SnapsToDevicePixels="True" IsHitTestVisible="False"/>
-          </ControlTemplate>
+          <ControlTemplate TargetType="Control" />
         </Setter.Value>
       </Setter>
     </Style>

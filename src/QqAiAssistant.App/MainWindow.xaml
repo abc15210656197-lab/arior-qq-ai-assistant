@@ -1277,10 +1277,7 @@
         <Border x:Name="QuestionComposerEditor" BorderThickness="0" CornerRadius="18" Margin="14,27,14,26" Padding="12,12,12,12" Background="#FCFAFC" Panel.ZIndex="1">
           <Border.Resources>
             <Style x:Key="ComposerMenuFocus" TargetType="Control">
-              <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
-                <Border Margin="1" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource AccentBrush}"
-                        SnapsToDevicePixels="True" IsHitTestVisible="False"/>
-              </ControlTemplate></Setter.Value></Setter>
+              <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control"/></Setter.Value></Setter>
             </Style>
             <Style x:Key="ComposerMenuToggle" TargetType="ToggleButton">
               <Setter Property="FocusVisualStyle" Value="{StaticResource ComposerMenuFocus}"/>

@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services.AcademicWorkflow;
@@ -11,8 +12,70 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed partial class GroupMemoryManagementRenderTests
 {
+    private static Grid HostDrawerWithSidebar(AcademicDrawer drawer)
+    {
+        var shell = new Grid();
+        shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+        shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var rail = new Border { Background = new SolidColorBrush(Color.FromRgb(0x5C, 0x1B, 0x5B)), Padding = new Thickness(18, 6, 14, 14), Child = drawer.SidebarContent };
+        Grid.SetColumn(rail, 0);
+        Grid.SetColumn(drawer, 1);
+        shell.Children.Add(rail);
+        shell.Children.Add(drawer);
+        return shell;
+    }
+
+    private static void WaitForWeekSidebarSweep(AcademicDrawer drawer)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (drawer.ActiveWeekSidebarSweepForTest is not null && DateTime.UtcNow < deadline)
+        {
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            Thread.Sleep(15);
+        }
+        Assert.Null(drawer.ActiveWeekSidebarSweepForTest);
+    }
+
     private static void AssertHorizontalScrollBarIsSlimInHeldTray()
     {
+        // Global horizontal ScrollBar must stay slim (<= 7.5 px) and never inflate to 24 px.
+        var wideContent = new Border { Width = 1400, Height = 28 };
+        var scroller = new ScrollViewer
+        {
+            Width = 360,
+            Height = 40,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = wideContent
+        };
+        using var scrollHost = new HwndSource(new HwndSourceParameters("Horizontal scrollbar check", 420, 120)
+        {
+            PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
+        });
+        try
+        {
+            AsInApplication(() =>
+            {
+                scrollHost.RootVisual = scroller;
+                Layout(scroller, 360, 40);
+                var bar = Assert.IsType<ScrollBar>(scroller.Template.FindName("PART_HorizontalScrollBar", scroller));
+                Assert.Equal(Orientation.Horizontal, bar.Orientation);
+                Assert.Equal(Visibility.Visible, bar.Visibility);
+                Assert.InRange(bar.ActualHeight, 5.0, 7.5);
+                var thumb = Assert.IsType<Thumb>(bar.Template.FindName("PART_Thumb", bar));
+                Assert.InRange(thumb.ActualHeight, 4.0, 5.5);
+
+                wideContent.Width = 120;
+                Layout(scroller, 360, 40);
+                Assert.Equal(Visibility.Collapsed, bar.Visibility);
+            });
+        }
+        finally
+        {
+            scrollHost.RootVisual = null;
+        }
+
+        // Entering Week View sweeps the left purple sidebar below "学业日程" to a vertical stack of draggable cards.
         var now = DateTimeOffset.UtcNow;
         var items = Enumerable.Range(0, 8).Select(index => new AcademicItem("held-" + index,
             new($"基础学术英语听说：预习与课堂讨论作业安排第 {index + 1} 项", AcademicItemKind.Task, "请在课前完成预习。"),
@@ -21,9 +84,9 @@ public sealed partial class GroupMemoryManagementRenderTests
             Disposition = AcademicItemDisposition.Held
         }).ToArray();
         var workflow = new AcademicWorkflowSnapshot(true, now, [], items, 0, 0, true, true, null, 1);
-        var provider = new SyntheticSource(workflow, []);
-        var drawer = new AcademicDrawer(provider);
-        using var host = new HwndSource(new HwndSourceParameters("Held scrollbar check", 900, 680)
+        var drawer = new AcademicDrawer(new SyntheticSource(workflow, []));
+        var shell = HostDrawerWithSidebar(drawer);
+        using var host = new HwndSource(new HwndSourceParameters("Sidebar vertical tray check", 1120, 700)
         {
             PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
         });
@@ -31,54 +94,50 @@ public sealed partial class GroupMemoryManagementRenderTests
         {
             AsInApplication(() =>
             {
-                host.RootVisual = drawer;
+                host.RootVisual = shell;
+                Layout(shell, 1120, 700);
+                var navScroll = Assert.IsType<ScrollViewer>(drawer.FindName("AcademicSidebarNavScroll"));
+                var traySurface = Assert.IsType<Grid>(drawer.FindName("HeldWeekTraySurface"));
+                var trayScroll = Assert.IsType<ScrollViewer>(drawer.FindName("HeldWeekScroll"));
+                var tray = Assert.IsType<ItemsControl>(drawer.FindName("HeldWeekTray"));
+                var trayCount = Assert.IsType<TextBlock>(drawer.FindName("HeldWeekTrayCount"));
+                Assert.Equal(Visibility.Visible, navScroll.Visibility);
+                Assert.Equal(Visibility.Hidden, traySurface.Visibility);
+
                 var weekly = Assert.IsType<ToggleButton>(drawer.FindName("WeeklyViewButton"));
                 weekly.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, weekly));
-                Layout(drawer, 900, 680);
+                Layout(shell, 1120, 700);
+                if (SystemParameters.ClientAreaAnimation)
+                    Assert.NotNull(drawer.ActiveWeekSidebarSweepForTest);
+                WaitForWeekSidebarSweep(drawer);
+                Layout(shell, 1120, 700);
 
-                var scroll = Assert.IsType<ScrollViewer>(drawer.FindName("HeldWeekScroll"));
-                Assert.Equal(ScrollBarVisibility.Auto, scroll.HorizontalScrollBarVisibility);
-                var bar = Assert.IsType<ScrollBar>(scroll.Template.FindName("PART_HorizontalScrollBar", scroll));
-                Assert.Equal(Orientation.Horizontal, bar.Orientation);
-                Assert.Equal(Visibility.Visible, bar.Visibility);
-                Assert.InRange(bar.ActualHeight, 5.0, 7.5);
-                var thumb = Assert.IsType<Thumb>(bar.Template.FindName("PART_Thumb", bar));
-                Assert.InRange(thumb.ActualHeight, 4.0, 5.5);
+                Assert.Equal(Visibility.Visible, traySurface.Visibility);
+                Assert.Equal(Visibility.Hidden, navScroll.Visibility);
+                Assert.Equal(ScrollBarVisibility.Auto, trayScroll.VerticalScrollBarVisibility);
+                Assert.Equal(ScrollBarVisibility.Disabled, trayScroll.HorizontalScrollBarVisibility);
+                Assert.Equal("8 项", trayCount.Text);
+                Assert.Equal(8, tray.Items.Count);
+
+                var cards = Descendants(tray).OfType<Button>().ToArray();
+                Assert.Equal(8, cards.Length);
+                var firstTop = cards[0].TransformToVisual(tray).Transform(new Point(0, 0)).Y;
+                var secondTop = cards[1].TransformToVisual(tray).Transform(new Point(0, 0)).Y;
+                Assert.True(secondTop > firstTop + 20, "Sidebar held cards must stack vertically.");
+
+                // Returning to pending list sweeps the left purple sidebar back to clock/weather/tabs.
+                var timeline = Assert.IsType<ToggleButton>(drawer.FindName("TimelineViewButton"));
+                timeline.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, timeline));
+                Layout(shell, 1120, 700);
+                WaitForWeekSidebarSweep(drawer);
+                Assert.Equal(Visibility.Visible, navScroll.Visibility);
+                Assert.Equal(Visibility.Hidden, traySurface.Visibility);
             });
         }
         finally
         {
             drawer.Detach();
             host.RootVisual = null;
-        }
-
-        // With a single short item that fits, Auto hides the horizontal scrollbar completely.
-        var singleWorkflow = new AcademicWorkflowSnapshot(true, now, [], [items[0] with
-        {
-            Value = items[0].Value with { Title = "短事项" }
-        }], 0, 0, true, true, null, 1);
-        var singleDrawer = new AcademicDrawer(new SyntheticSource(singleWorkflow, []));
-        using var singleHost = new HwndSource(new HwndSourceParameters("Held scrollbar auto-hide", 900, 680)
-        {
-            PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
-        });
-        try
-        {
-            AsInApplication(() =>
-            {
-                singleHost.RootVisual = singleDrawer;
-                var weekly = Assert.IsType<ToggleButton>(singleDrawer.FindName("WeeklyViewButton"));
-                weekly.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, weekly));
-                Layout(singleDrawer, 900, 680);
-                var scroll = Assert.IsType<ScrollViewer>(singleDrawer.FindName("HeldWeekScroll"));
-                var bar = Assert.IsType<ScrollBar>(scroll.Template.FindName("PART_HorizontalScrollBar", scroll));
-                Assert.Equal(Visibility.Collapsed, bar.Visibility);
-            });
-        }
-        finally
-        {
-            singleDrawer.Detach();
-            singleHost.RootVisual = null;
         }
     }
 
@@ -94,7 +153,8 @@ public sealed partial class GroupMemoryManagementRenderTests
         var workflow = new AcademicWorkflowSnapshot(true, now, [], [heldItem], 0, 0, true, true, null, 1);
         var provider = new SyntheticSource(workflow, []);
         var drawer = new AcademicDrawer(provider);
-        using var host = new HwndSource(new HwndSourceParameters("Held tray zoom check", 960, 700)
+        var shell = HostDrawerWithSidebar(drawer);
+        using var host = new HwndSource(new HwndSourceParameters("Held tray zoom check", 1160, 700)
         {
             PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
         });
@@ -102,23 +162,25 @@ public sealed partial class GroupMemoryManagementRenderTests
         {
             AsInApplication(() =>
             {
-                host.RootVisual = drawer;
+                host.RootVisual = shell;
                 var weekly = Assert.IsType<ToggleButton>(drawer.FindName("WeeklyViewButton"));
                 weekly.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, weekly));
-                Layout(drawer, 960, 700);
+                Layout(shell, 1160, 700);
+                WaitForWeekSidebarSweep(drawer);
                 Drain(drawer.SnapshotRefreshTask);
+                Layout(shell, 1160, 700);
 
                 var tray = Assert.IsType<ItemsControl>(drawer.FindName("HeldWeekTray"));
-                var pill = Assert.Single(Descendants(tray).OfType<Button>());
+                var card = Assert.Single(Descendants(tray).OfType<Button>());
                 var detailsDialog = Assert.IsType<Grid>(drawer.FindName("WeekDetailsDialog"));
                 var detailsForm = Assert.IsType<StackPanel>(drawer.FindName("WeekDetailsForm"));
 
-                pill.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, pill));
-                Layout(drawer, 960, 700);
+                card.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, card));
+                Layout(shell, 1160, 700);
 
-                var origin = drawer.VisibleWeekDetailsOriginForTest(pill);
+                var origin = drawer.VisibleWeekDetailsOriginForTest(card);
                 Assert.NotNull(origin);
-                Assert.True(origin!.Value.Width > 10 && origin.Value.Height > 10);
+                Assert.True(origin!.Value.Width > 50 && origin.Value.Height > 20);
                 Assert.Equal(Visibility.Visible, detailsDialog.Visibility);
                 var shown = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(detailsForm.DataContext);
                 Assert.Equal(heldItem.Id, shown.Item.Id);
@@ -131,7 +193,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                 provider.NotifyChanged();
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
                 Drain(drawer.SnapshotRefreshTask);
-                Layout(drawer, 960, 700);
+                Layout(shell, 1160, 700);
                 Assert.Equal(Visibility.Visible, detailsDialog.Visibility);
 
                 var closeButton = Assert.IsType<Button>(drawer.FindName("WeekDetailsCloseButton"));

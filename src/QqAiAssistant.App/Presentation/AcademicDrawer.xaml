@@ -262,6 +262,63 @@
       <Setter Property="TextElement.Foreground" Value="#FBE3AC"/>
       <Setter Property="TextElement.FontSize" Value="10"/>
     </Style>
+    <Style x:Key="HeldWeekSidebarCard" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+      <Setter Property="Background" Value="#20E6AACB"/>
+      <Setter Property="BorderBrush" Value="#4CE9C4A3"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#FFF6ED"/>
+      <Setter Property="Padding" Value="10,8,9,8"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="CardSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}"
+                    SnapsToDevicePixels="True">
+              <Border.RenderTransform><TranslateTransform X="0"/></Border.RenderTransform>
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="CardSurface" Property="Background" Value="#34E6AACB"/>
+                <Setter TargetName="CardSurface" Property="BorderBrush" Value="#A4F3D0A8"/>
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="CardSurface"
+                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                       To="3" Duration="0:0:0.15">
+                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard>
+                      <DoubleAnimation Storyboard.TargetName="CardSurface"
+                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                       To="0" Duration="0:0:0.14">
+                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="CardSurface" Property="Opacity" Value="0.86"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.45"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="AcademicFieldLabel" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
       <Setter Property="Margin" Value="0,8,0,4"/>
     </Style>
@@ -270,7 +327,22 @@
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="MinHeight" Value="24"/>
       <Setter Property="Padding" Value="7,3"/>
-      <Setter Property="Template" Value="{StaticResource AcademicButtonChrome}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid SnapsToDevicePixels="True">
+              <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="6"/>
+              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#1FB9914D"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#32B9914D"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="AcademicCompactLinkCard" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
@@ -490,17 +562,23 @@
   </UserControl.Resources>
 
   <Grid x:Name="DrawerRoot">
-    <ScrollViewer x:Name="AcademicSidebarVisual" VerticalScrollBarVisibility="Visible"
-                  HorizontalScrollBarVisibility="Disabled" PreviewKeyDown="AcademicSidebarVisual_OnPreviewKeyDown"
-                  AutomationProperties.Name="学业日程导航">
-      <ScrollViewer.Resources>
+    <Grid x:Name="AcademicSidebarVisual" PreviewKeyDown="AcademicSidebarVisual_OnPreviewKeyDown"
+          AutomationProperties.Name="学业日程侧栏">
+      <Grid.Resources>
         <Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}">
           <Setter Property="Foreground" Value="#99FFFFFF"/>
         </Style>
-      </ScrollViewer.Resources>
-      <StackPanel Margin="0,6,4,12">
-        <TextBlock Text="学业日程" Foreground="White" FontSize="21" FontWeight="SemiBold"
-                   AutomationProperties.HeadingLevel="Level1"/>
+      </Grid.Resources>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <TextBlock Text="学业日程" Foreground="White" FontSize="21" FontWeight="SemiBold" Margin="0,6,4,0"
+                 AutomationProperties.HeadingLevel="Level1"/>
+      <Grid x:Name="AcademicSidebarStage" Grid.Row="1" ClipToBounds="True">
+        <ScrollViewer x:Name="AcademicSidebarNavScroll" VerticalScrollBarVisibility="Visible"
+                      HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="学业日程导航">
+          <StackPanel Margin="0,0,4,12">
         <StackPanel Margin="0,9,6,5">
           <p:AcademicFlipClock x:Name="SidebarFlipClock"/>
           <p:AcademicWeatherCard x:Name="SidebarWeatherCard" Margin="0,10,0,0"/>
@@ -554,7 +632,86 @@
         <ToggleButton x:Name="PreviewTab" Style="{StaticResource AcademicNav}" Click="PreviewTab_OnClick" Content="首次导入预览"
                       Tag="M1,8 C4,3 10,3 13,8 C10,13 4,13 1,8 Z M7,7 A1,1 0 1 0 7,9 A1,1 0 1 0 7,7"/>
       </StackPanel>
-    </ScrollViewer>
+        </ScrollViewer>
+        <Grid x:Name="HeldWeekTraySurface" Visibility="Hidden" IsHitTestVisible="False">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel Margin="0,9,6,6">
+            <DockPanel>
+              <Border x:Name="HeldWeekTrayCountBadge" Style="{StaticResource AcademicNavCount}" Visibility="Collapsed">
+                <TextBlock x:Name="HeldWeekTrayCount"/>
+              </Border>
+              <TextBlock Text="待安排" FontSize="12.5" FontWeight="SemiBold" Foreground="#FBE3AC" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock Text="向右拖入周历排期，点击查看详情" FontSize="10.5" Foreground="#DFC4DC" Margin="0,3,0,0" TextWrapping="Wrap"/>
+            <Border Height="1" Background="#29FFFFFF" Margin="0,8,0,0"/>
+          </StackPanel>
+          <ScrollViewer x:Name="HeldWeekScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="周历待安排事项列表">
+            <Grid Margin="0,2,6,12">
+              <TextBlock x:Name="HeldWeekEmptyHint" Text="暂无待安排事项&#10;可将通知移入「挂起」，或点右上角「+」手动添加。"
+                         Foreground="#DFC4DC" FontSize="11.5" LineHeight="18" TextWrapping="Wrap" Margin="2,8,4,0"
+                         Visibility="Collapsed"/>
+              <ItemsControl x:Name="HeldWeekTray" AutomationProperties.Name="周历待安排事项">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Vertical"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border x:Name="HeldWeekItemVisual" Margin="0,0,0,8">
+                      <Border.Opacity>
+                        <MultiBinding Converter="{StaticResource WeekDetailsSourceOpacity}">
+                          <Binding Path="Item.Id"/>
+                          <Binding Path="(p:WeekDetailsSource.HiddenItem)" RelativeSource="{RelativeSource Self}"/>
+                        </MultiBinding>
+                      </Border.Opacity>
+                      <Button Style="{StaticResource HeldWeekSidebarCard}"
+                              PreviewMouseLeftButtonDown="HeldWeekItem_OnPreviewMouseLeftButtonDown"
+                              PreviewMouseMove="HeldWeekItem_OnPreviewMouseMove" Click="HeldWeekItem_OnClick"
+                              ToolTip="{Binding HeldTrayToolTip}" AutomationProperties.Name="{Binding Title}">
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                          </Grid.ColumnDefinitions>
+                          <Border Width="2.5" CornerRadius="1.25" Margin="0,2,8,2">
+                            <Border.Style>
+                              <Style TargetType="Border">
+                                <Setter Property="Background" Value="#F7D69B"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding ShowsRegistrationChoices}" Value="True">
+                                    <Setter Property="Background" Value="#E3B3E5"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </Border.Style>
+                          </Border>
+                          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding WeekDetailsTitle}" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="#FFF6ED" LineHeight="17" LineStackingStrategy="BlockLineHeight"
+                                       TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding HeldTraySubtitle}" FontSize="10.5" Foreground="#EBD3E8"
+                                       Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                          </StackPanel>
+                          <Path Grid.Column="2" Width="7" Height="13" Stretch="Uniform" Margin="7,0,0,0" VerticalAlignment="Center"
+                                Fill="#99F7D69B" IsHitTestVisible="False"
+                                Visibility="{Binding CanPlaceInWeek, Converter={StaticResource BooleanVisibility}}"
+                                Data="M0,1 A1,1 0 1,0 2,1 A1,1 0 1,0 0,1 M4,1 A1,1 0 1,0 6,1 A1,1 0 1,0 4,1 M0,6 A1,1 0 1,0 2,6 A1,1 0 1,0 0,6 M4,6 A1,1 0 1,0 6,6 A1,1 0 1,0 4,6 M0,11 A1,1 0 1,0 2,11 A1,1 0 1,0 0,11 M4,11 A1,1 0 1,0 6,11 A1,1 0 1,0 4,11"/>
+                          <TextBlock Grid.Column="2" Text="›" FontSize="14" Foreground="#C8F0CF9F" Margin="6,0,0,0"
+                                     VerticalAlignment="Center" IsHitTestVisible="False"
+                                     Visibility="{Binding ShowsRegistrationChoices, Converter={StaticResource BooleanVisibility}}"/>
+                        </Grid>
+                      </Button>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Grid>
+          </ScrollViewer>
+        </Grid>
+      </Grid>
+    </Grid>
 
     <Border x:Name="RightChecklistSurface" ClipToBounds="True">
       <Grid>
@@ -614,7 +771,6 @@
             <Border x:Name="WeekNavigation" Grid.Row="1" Visibility="Collapsed"
                     Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
                     BorderThickness="0,0,0,1" Padding="13,6">
-              <StackPanel>
               <DockPanel LastChildFill="True">
                 <Button x:Name="TimetableVisibilityButton" Content="隐藏课表" Click="TimetableVisibility_OnClick"
                         Style="{StaticResource WeekNavigationButton}" DockPanel.Dock="Right" Margin="10,0,0,0"/>
@@ -637,34 +793,6 @@
                            FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0,0,0"
                            TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
               </DockPanel>
-              <DockPanel x:Name="HeldWeekTraySurface" Visibility="Collapsed" Margin="0,5,0,0">
-                <TextBlock DockPanel.Dock="Left" Text="待安排" FontSize="11" FontWeight="SemiBold"
-                           Foreground="{StaticResource AcademicGoldInk}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                <ScrollViewer x:Name="HeldWeekScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                  <ItemsControl x:Name="HeldWeekTray" AutomationProperties.Name="周历待安排事项">
-                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate>
-                        <Border x:Name="HeldWeekItemVisual" Margin="0,0,4,0">
-                          <Border.Opacity>
-                            <MultiBinding Converter="{StaticResource WeekDetailsSourceOpacity}">
-                              <Binding Path="Item.Id"/>
-                              <Binding Path="(p:WeekDetailsSource.HiddenItem)" RelativeSource="{RelativeSource Self}"/>
-                            </MultiBinding>
-                          </Border.Opacity>
-                          <Button Style="{StaticResource ChecklistAction}" Margin="0" MaxWidth="220"
-                                  PreviewMouseLeftButtonDown="HeldWeekItem_OnPreviewMouseLeftButtonDown"
-                                  PreviewMouseMove="HeldWeekItem_OnPreviewMouseMove" Click="HeldWeekItem_OnClick"
-                                  ToolTip="点击查看详情；未定日期的事项也可拖到周历" AutomationProperties.Name="{Binding Title}">
-                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
-                          </Button>
-                        </Border>
-                      </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                </ScrollViewer>
-              </DockPanel>
-              </StackPanel>
             </Border>
           <TextBlock x:Name="EmptyItems" Grid.Row="2" Style="{StaticResource Caption}" Margin="13,17,13,0"
                      HorizontalAlignment="Center" VerticalAlignment="Top" TextAlignment="Center"/>

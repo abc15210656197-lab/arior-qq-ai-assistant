@@ -547,7 +547,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             var title = Assert.IsType<TextBox>(drawer.FindName("TitleInput"));
             var frozen = Assert.IsType<Border>(drawer.FindName("DialogBackdrop"));
             var frozenImage = Assert.IsType<Image>(drawer.FindName("DialogBackdropImage"));
-            var sidebar = Assert.IsType<ScrollViewer>(drawer.FindName("AcademicSidebarVisual"));
+            var sidebar = Assert.IsType<Grid>(drawer.FindName("AcademicSidebarVisual"));
             var navigation = new[] { "AllAgendaTab", "UnrelatedTab", "HeldTab", "ReadTab" }
                 .Select(name => Assert.IsType<ToggleButton>(drawer.FindName(name))).ToArray();
             Assert.False(scrim.IsHitTestVisible);

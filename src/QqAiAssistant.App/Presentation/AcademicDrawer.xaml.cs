@@ -61,7 +61,7 @@ internal partial class AcademicDrawer : UserControl
         InitializeComponent();
         if (chatWindowOnly) AcademicSettingsButton.Visibility = Visibility.Collapsed;
         WeekCalendar.SizeChanged += WeekCalendar_OnSizeChanged;
-        HeldWeekScroll.PreviewMouseWheel += HeldWeekScroll_OnPreviewMouseWheel;
+        AcademicSidebarStage.SizeChanged += AcademicSidebarStage_OnSizeChanged;
         ItemList.ItemsSource = _rows;
         ItemList.ItemTemplateSelector = new ConfirmationTemplateSelector(
             (DataTemplate)ItemList.Resources["ChecklistItemTemplate"],
@@ -94,6 +94,7 @@ internal partial class AcademicDrawer : UserControl
                 _clock.Stop();
                 StopLedgerTick();
                 HideDialog();
+                ResetWeekSidebarSweep();
             }
         };
         _source.Changed += OnSourceChanged;
@@ -150,6 +151,7 @@ internal partial class AcademicDrawer : UserControl
         _folderSaveSnapshot?.TrySetResult(false);
         _folderSaveSnapshot = null;
         HideDialog();
+        ResetWeekSidebarSweep();
         _clock.Stop();
         StopLedgerTick();
         _source.Changed -= OnSourceChanged;
@@ -334,6 +336,7 @@ internal partial class AcademicDrawer : UserControl
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals);
+        SetWeekSidebarOpen(calendar, animate: _viewInitialized && IsVisible);
         QueueDialogBackdropRefresh();
         if (_pendingFocusItemId is { } pendingFocusId &&
             items.Any(candidate => candidate.Id == pendingFocusId))
@@ -432,7 +435,9 @@ internal partial class AcademicDrawer : UserControl
         var end = DateOnly.FromDayNumber(Math.Min(start.DayNumber + 6, DateOnly.MaxValue.DayNumber));
         _weekLaneLimit = WeekLaneLimit(WeekCalendar.ActualWidth);
         var week = BuildWeekLayout(start, today, now, agenda, _showTimetable, _weekLaneLimit) with { HasDropCandidates = tray.Length > 0 };
-        HeldWeekTraySurface.Visibility = Visible(tray.Length > 0);
+        HeldWeekTrayCount.Text = $"{tray.Length} 项";
+        HeldWeekTrayCountBadge.Visibility = Visible(tray.Length > 0);
+        HeldWeekEmptyHint.Visibility = Visible(tray.Length == 0);
         ReconcileRows(_heldWeekRows, tray, row => row.Item.Id,
             (left, right) => left.SameContent(right));
         ReconcileRows(_weekDays, week.Days, day => day.Date,
@@ -1020,6 +1025,27 @@ internal partial class AcademicDrawer : UserControl
         public bool CanDeleteUnrelated => Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
         public bool CanPlaceInWeek => Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;
+        public string HeldTraySubtitle
+        {
+            get
+            {
+                var kind = ShowsRegistrationChoices ? "可选场次" : Item.Value.Kind switch
+                {
+                    AcademicItemKind.Task => "待办",
+                    AcademicItemKind.Notice => "通知",
+                    _ => "日程"
+                };
+                var timing = Item.Value.Date is { } date
+                    ? date.ToString("M月d日", CultureInfo.InvariantCulture)
+                    : PublicationSource(Item) is { } source
+                        ? BeijingTime.Of(source.SentAtUtc).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)
+                        : TimeLabel;
+                return string.IsNullOrWhiteSpace(timing) ? kind : $"{kind} · {timing}";
+            }
+        }
+        public string HeldTrayToolTip => ShowsRegistrationChoices
+            ? "点击查看详情并选择活动场次"
+            : "向右拖入周历选择日期和时间，点击查看详情";
         public string? ReviewReason => Folder == AcademicItemDisposition.Pending ? ReviewReasonText(Item) : null;
         public bool HasReviewReason => ReviewReason is not null;
         public string Title => AcademicItemSynopsis.Display(Item);

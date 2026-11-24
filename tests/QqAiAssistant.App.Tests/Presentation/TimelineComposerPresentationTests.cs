@@ -495,7 +495,7 @@ public sealed class TimelineComposerPresentationTests
     }
 
     [Fact]
-    public void ComposerPlusKeyboardFocusUsesARoundedRing()
+    public void ComposerPlusKeyboardFocusDrawsNoOverlayFrame()
     {
         var layout = ReadLayout();
         var plus = NamedMarkup(layout, "ComposerPlusToggle");
@@ -504,10 +504,8 @@ public sealed class TimelineComposerPresentationTests
         var toggle = styles.Single(style => (string?)style.Attribute(Xaml + "Key") == "ComposerMenuToggle");
         var focus = toggle.Elements(Ui + "Setter").Single(node => (string?)node.Attribute("Property") == "FocusVisualStyle");
         Assert.Equal("{StaticResource ComposerMenuFocus}", (string?)focus.Attribute("Value"));
-        var border = styles.Single(style => (string?)style.Attribute(Xaml + "Key") == "ComposerMenuFocus")
-            .Descendants(Ui + "Border").Single();
-        Assert.Equal("1", (string?)border.Attribute("BorderThickness"));
-        Assert.Equal("16", (string?)border.Attribute("CornerRadius"));
+        Assert.Empty(styles.Single(style => (string?)style.Attribute(Xaml + "Key") == "ComposerMenuFocus")
+            .Descendants(Ui + "Border"));
     }
     private static void InSta(Action action)
     {

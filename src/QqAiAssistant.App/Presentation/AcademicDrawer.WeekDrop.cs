@@ -44,9 +44,11 @@ internal partial class AcademicDrawer
         _heldWeekDragItemId = row.Item.Id;
         args.Handled = true;
         start.Element.ReleaseMouseCapture();
+        start.Element.Opacity = 0.38;
         try { DragDrop.DoDragDrop(start.Element, new DataObject(HeldWeekDragFormat, true), DragDropEffects.Move); }
         finally
         {
+            start.Element.ClearValue(OpacityProperty);
             _heldWeekDragItemId = null;
             StopHeldWeekPreview();
         }
@@ -155,15 +157,6 @@ internal partial class AcademicDrawer
         _heldWeekPreviewLayer = null;
     }
 
-    private void HeldWeekScroll_OnPreviewMouseWheel(object sender, MouseWheelEventArgs args)
-    {
-        if (sender is not ScrollViewer scroll || scroll.ScrollableWidth <= 0 || args.Delta == 0) return;
-        var target = Math.Clamp(scroll.HorizontalOffset - args.Delta * 0.45, 0, scroll.ScrollableWidth);
-        if (Math.Abs(target - scroll.HorizontalOffset) < 0.1) return;
-        scroll.ScrollToHorizontalOffset(target);
-        args.Handled = true;
-    }
-
     private void HeldWeekItem_OnClick(object sender, RoutedEventArgs args)
     {
         if (_busy || _detached || _heldWeekDragItemId is not null ||
@@ -229,8 +222,18 @@ internal partial class AcademicDrawer
 
     private sealed class HeldWeekDropAdorner(UIElement element, Brush frame) : Adorner(element)
     {
+        private static readonly Brush SoftHighlight = CreateFrozenBrush(Color.FromArgb(0x28, 0xC8, 0x9B, 0x54));
+        private static readonly Brush BadgeBackground = CreateFrozenBrush(Color.FromRgb(0x80, 0x5B, 0x24));
+        private static readonly Brush BadgeForeground = CreateFrozenBrush(Color.FromRgb(0xFF, 0xF6, 0xE0));
         private readonly Pen _outline = new(frame, 2);
         private HeldWeekTarget? _target;
+
+        private static SolidColorBrush CreateFrozenBrush(Color color)
+        {
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
 
         internal void SetTarget(HeldWeekTarget? target)
         {
@@ -246,15 +249,18 @@ internal partial class AcademicDrawer
             var area = target.Bounds;
             if (target.Time is { } time)
             {
-                drawing.DrawLine(_outline, area.TopLeft, area.TopRight);
+                var band = new Rect(area.Left + 2, area.Top, Math.Max(0, area.Width - 4), 30);
+                drawing.DrawRoundedRectangle(SoftHighlight, null, band, 6, 6);
+                drawing.DrawLine(_outline, new Point(area.Left + 2, area.Top), new Point(area.Right - 2, area.Top));
+                drawing.DrawEllipse(_outline.Brush, null, new Point(area.Left + 4, area.Top), 3.5, 3.5);
                 var label = new FormattedText(time.ToString("HH:mm", CultureInfo.InvariantCulture),
                     CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 11,
-                    _outline.Brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-                drawing.DrawRectangle(Brushes.White, null,
-                    new Rect(new Point(area.Left + 3, area.Top + 2), new Size(label.Width + 8, label.Height + 2)));
-                drawing.DrawText(label, new Point(area.Left + 7, area.Top + 3));
+                    BadgeForeground, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                var badge = new Rect(new Point(area.Left + 6, area.Top + 4), new Size(label.Width + 12, label.Height + 4));
+                drawing.DrawRoundedRectangle(BadgeBackground, null, badge, 5, 5);
+                drawing.DrawText(label, new Point(badge.Left + 6, badge.Top + 2));
             }
-            else drawing.DrawRectangle(null, _outline, area);
+            else drawing.DrawRoundedRectangle(SoftHighlight, _outline, area, 7, 7);
         }
     }
 }
