@@ -141,6 +141,22 @@ public sealed class SnowLumaDialectTests
     }
 
     [Fact]
+    public void ServerRequestSpacingCanBeUpdatedDynamicallyWithinBounds()
+    {
+        var handler = new MediaHandler("[]");
+        using var client = new LoopbackOneBotClient(new LoopbackOneBotOptions(new Uri("http://127.0.0.1:3000/"),
+            new Uri("ws://127.0.0.1:3001/"), "synthetic-token", dialect: OneBotSourceDialect.SnowLuma)
+            { ServerRequestSpacing = TimeSpan.FromMilliseconds(1500) }, handler);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), client.CurrentServerRequestSpacing);
+
+        client.SetServerRequestSpacing(TimeSpan.FromMilliseconds(400));
+        Assert.Equal(TimeSpan.FromMilliseconds(400), client.CurrentServerRequestSpacing);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => client.SetServerRequestSpacing(TimeSpan.FromMilliseconds(-1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => client.SetServerRequestSpacing(TimeSpan.FromSeconds(31)));
+    }
+
+    [Fact]
     public async Task UnanchoredEmptyGroupPageIsMissingAnchorNotASourceEnd()
     {
         var handler = new Handler(Messages());

@@ -76,6 +76,53 @@
       <Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,20,0,12"/>
       <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
     </Style>
+    <Style x:Key="SettingsIntensitySlider" TargetType="Slider">
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="IsMoveToPointEnabled" Value="True"/>
+      <Setter Property="IsSnapToTickEnabled" Value="True"/>
+      <Setter Property="TickFrequency" Value="1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Slider">
+            <Grid Margin="7,0">
+              <Border Height="5" CornerRadius="2.5" VerticalAlignment="Center">
+                <Border.Background>
+                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                    <GradientStop Color="#E8D8E8" Offset="0"/>
+                    <GradientStop Color="#B774B2" Offset="0.5"/>
+                    <GradientStop Color="#6A005E" Offset="1"/>
+                  </LinearGradientBrush>
+                </Border.Background>
+              </Border>
+              <Track x:Name="PART_Track" Orientation="Horizontal" IsDirectionReversed="False">
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                    <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template>
+                  </RepeatButton>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                  <Thumb Width="17" Height="17">
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Border Background="White" BorderBrush="{StaticResource AccentBrush}" BorderThickness="2" CornerRadius="9"/>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                    <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template>
+                  </RepeatButton>
+                </Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <!-- 时间与补查 board: category cards, their fold chevron, and captions that vanish when empty. -->
     <!-- 存储管理 sub-pages: quiet tabs, the chosen one tinted. -->
     <Style x:Key="StorageSubPageTab" TargetType="RadioButton">
@@ -1727,6 +1774,28 @@
                 <TextBlock Text="QQ 内核" Style="{StaticResource SettingsHeading}"/>
                 <ComboBox ItemsSource="{Binding QqKernelOptions}" SelectedItem="{Binding SelectedQqKernel, Mode=TwoWay}" HorizontalAlignment="Left" MinWidth="230" AutomationProperties.Name="QQ 内核"/>
                 <TextBlock Text="{Binding QqKernelStatus}" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+                <TextBlock Text="QQ 服务器请求强度" Style="{StaticResource SettingsHeading}" Margin="0,16,0,6"/>
+                <StackPanel MaxWidth="340" HorizontalAlignment="Left">
+                  <DockPanel Margin="0,0,0,2">
+                    <TextBlock Text="极低（最稳）" Style="{StaticResource Caption}" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                    <TextBlock Text="最高（极速）" Style="{StaticResource Caption}" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding QqRequestIntensityLabel}" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <Slider x:Name="QqRequestIntensitySlider" Style="{StaticResource SettingsIntensitySlider}"
+                          Minimum="{Binding QqRequestIntensityMin}" Maximum="{Binding QqRequestIntensityMax}"
+                          Value="{Binding QqRequestIntensityLevel, Mode=TwoWay}"
+                          IsEnabled="{Binding CanManageWorkspace}"
+                          AutomationProperties.Name="QQ 服务器请求强度"/>
+                  <TextBlock Text="{Binding QqRequestIntensitySummary}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                  <TextBlock Text="{Binding QqRequestIntensityStatus}" Foreground="{StaticResource WarningBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Visible"/>
+                        <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </StackPanel>
                 <TextBlock Text="本地诊断" Style="{StaticResource SettingsHeading}"/>
                 <CheckBox Content="记录脱敏运行日志" IsChecked="{Binding DiagnosticsEnabled, Mode=TwoWay}" IsEnabled="{Binding IsDiagnosticsAvailable}"
                           ToolTip="只记录操作、计数与错误码。日志保存在本机。"/>
@@ -1826,6 +1895,18 @@
               </DockPanel>
             </Border>
             <StackPanel Grid.Row="4" Margin="0,10,0,0">
+              <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+                <TextBlock Text="QQ 请求强度" FontSize="12" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock Text="最稳" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                <Slider x:Name="CoverageBoardRequestIntensitySlider" Width="150" Style="{StaticResource SettingsIntensitySlider}" VerticalAlignment="Center"
+                        Minimum="{Binding QqRequestIntensityMin}" Maximum="{Binding QqRequestIntensityMax}"
+                        Value="{Binding QqRequestIntensityLevel, Mode=TwoWay}"
+                        IsEnabled="{Binding CanManageWorkspace}"
+                        ToolTip="{Binding QqRequestIntensitySummary}"
+                        AutomationProperties.Name="时间与补查 QQ 请求强度"/>
+                <TextBlock Text="极速" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="4,0,10,0"/>
+                <TextBlock Text="{Binding QqRequestIntensityCompactSummary}" FontSize="12" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              </WrapPanel>
               <WrapPanel>
                 <Button Content="补查所选时段" Command="{Binding SynchronizeCommand}" Margin="0,0,8,6"/>
                 <Button Content="同步新消息" Command="{Binding RefreshMessagesCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,6"/>

@@ -381,6 +381,7 @@ public partial class App : Application
         timeRange.FollowNow = true;
         var aiDefaults = await Task.Run(AiScopeDefaultPolicy.Load, cancellationToken);
         var clientPreferences = _clientPreferences = await Task.Run(ClientPreferences.Load, cancellationToken);
+        _liveSession.SetQqRequestIntensity(clientPreferences.QqRequestIntensity);
         var memoryDocument = new AriorMemoryDocument();
         try { await Task.Run(() => memoryDocument.EnsureCreated(AriorMemoryDocument.DefaultTemplate), cancellationToken); }
         catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
@@ -434,6 +435,8 @@ public partial class App : Application
         viewModel.ConfigureQwenKeyState(IsQwenChatConfigured);
         ConfigureChatAiProvider(viewModel, clientPreferences);
         viewModel.ConfigureReceptionPreference(clientPreferences.AutoReceiveEnabled, clientPreferences.SaveAutoReceive);
+        viewModel.ConfigureQqRequestIntensity(clientPreferences.QqRequestIntensity, clientPreferences.SaveQqRequestIntensity,
+            _liveSession.SetQqRequestIntensity);
         viewModel.ConfigureDisplayName(clientPreferences.DisplayName, clientPreferences.SaveDisplayName);
         viewModel.ConfigureQuestionDefaults(clientPreferences.QuestionDefaults, clientPreferences.SaveQuestionDefaults);
         viewModel.ConfigureWorkspaceMemory(memoryDocument.Read);

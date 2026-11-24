@@ -34,6 +34,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _serverRequestSpacingTicks = options.ServerRequestSpacing.Ticks;
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -44,6 +45,18 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     public int PreferredHistoryPageSize => SnowLuma ? 30 : 50;
     private readonly SemaphoreSlim _serverPacer = new(1, 1);
     private long _lastServerRequestTimestamp;
+    private long _serverRequestSpacingTicks;
+
+    public TimeSpan CurrentServerRequestSpacing =>
+        TimeSpan.FromTicks(Interlocked.Read(ref _serverRequestSpacingTicks));
+
+    /// <summary>Updates the minimum pacing between requests that contact QQ servers, taking effect immediately.</summary>
+    public void SetServerRequestSpacing(TimeSpan spacing)
+    {
+        if (spacing < TimeSpan.Zero || spacing > TimeSpan.FromSeconds(30))
+            throw new ArgumentOutOfRangeException(nameof(spacing));
+        Interlocked.Exchange(ref _serverRequestSpacingTicks, spacing.Ticks);
+    }
     private MessageSourceType BackfillSource => SnowLuma ? MessageSourceType.SnowLumaBackfill : MessageSourceType.NapCatBackfill;
     private MessageSourceType RealtimeSource => SnowLuma ? MessageSourceType.SnowLumaRealtime : MessageSourceType.NapCatRealtime;
 
@@ -908,13 +921,15 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
 
     private async Task PaceServerRequestAsync(ReadAction action, CancellationToken cancellationToken, bool forceServerPacing)
     {
-        if (_options.ServerRequestSpacing <= TimeSpan.Zero || !(forceServerPacing || ReachesQqServer(action))) return;
+        var spacing = CurrentServerRequestSpacing;
+        if (spacing <= TimeSpan.Zero || !(forceServerPacing || ReachesQqServer(action))) return;
         await _serverPacer.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_lastServerRequestTimestamp != 0)
+            var activeSpacing = CurrentServerRequestSpacing;
+            if (_lastServerRequestTimestamp != 0 && activeSpacing > TimeSpan.Zero)
             {
-                var wait = _options.ServerRequestSpacing - _timeProvider.GetElapsedTime(_lastServerRequestTimestamp);
+                var wait = activeSpacing - _timeProvider.GetElapsedTime(_lastServerRequestTimestamp);
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, _timeProvider, cancellationToken).ConfigureAwait(false);
             }
             _lastServerRequestTimestamp = _timeProvider.GetTimestamp();

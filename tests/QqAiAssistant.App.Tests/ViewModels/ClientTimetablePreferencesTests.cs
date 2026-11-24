@@ -87,4 +87,16 @@ public sealed class ClientTimetablePreferencesTests
     {
         Assert.Equal(expected, ClientPreferences.ParseGlobalAiProvider(Encoding.UTF8.GetBytes(json)));
     }
+
+    [Theory]
+    [InlineData("{}", 3)]
+    [InlineData("{\"qqRequestIntensity\":1}", 1)]
+    [InlineData("{\"qqRequestIntensity\":5}", 5)]
+    [InlineData("{\"qqRequestIntensity\":0}", 3)]
+    [InlineData("{\"qqRequestIntensity\":6}", 3)]
+    [InlineData("{\"qqRequestIntensity\":\"fast\"}", 3)]
+    public void QqRequestIntensityRestoresValidValuesAndDefaultsForOlderFiles(string json, int expected)
+    {
+        Assert.Equal(expected, ClientPreferences.ParseQqRequestIntensity(Encoding.UTF8.GetBytes(json)));
+    }
 }

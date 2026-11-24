@@ -29,7 +29,7 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
     private DateTimeOffset _lastCatalogRefreshUtc = DateTimeOffset.UtcNow;
     private DateTimeOffset _lastGroupNameNetworkRefreshUtc;
     private IReadOnlyDictionary<string, string> _realtimeGroupNames = new Dictionary<string, string>(StringComparer.Ordinal);
-    internal static readonly TimeSpan SourceBackoffDuration = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan SourceBackoffDuration = QqRequestIntensityPolicy.Default.SourceBackoffDuration;
     private DateTimeOffset? _sourceBackoffUntil;
     private readonly UnknownConversationRefreshGate _unknownConversationRefreshGate = new();
 
@@ -439,7 +439,7 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                 if (update.RequestFinished || update.ErrorCode is not (HistoryFailureCode.None or HistoryFailureCode.MessageIdentityConflict))
                     PublishCatalog(force: false);
             }, storeWithReport: StoreHistoryPageWithReport,
-                sourceBackoff: () => _sourceBackoffUntil = DateTimeOffset.UtcNow + SourceBackoffDuration, budget: budget,
+                sourceBackoff: () => _sourceBackoffUntil = DateTimeOffset.UtcNow + CurrentQqRequestIntensity.SourceBackoffDuration, budget: budget,
                 readOptions: readOptions, readRetentionCutoff: _archive.GetManuallyClearedBefore);
             var result = await backfill.RunAsync(selected, start, end, cancellationToken);
             if (result.Paused) run.MarkUnvisitedIncomplete();

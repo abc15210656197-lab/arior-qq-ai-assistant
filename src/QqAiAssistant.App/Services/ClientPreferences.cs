@@ -19,6 +19,7 @@ public sealed class ClientPreferences
     public QuestionMaterialDefaults QuestionDefaults { get; private set; } = new();
     internal int GroupMemoryParallelism { get; private set; } = DefaultGroupMemoryParallelism;
     internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
+    internal int QqRequestIntensity { get; private set; } = QqRequestIntensityPolicy.DefaultLevel;
 
     public static bool ParseAutoReceive(ReadOnlyMemory<byte> bytes) => Parse(bytes).AutoReceive;
 
@@ -86,6 +87,15 @@ public sealed class ClientPreferences
             ? MainWindowViewModel.QwenProvider : MainWindowViewModel.CodexProvider;
     }
 
+    internal static int ParseQqRequestIntensity(ReadOnlyMemory<byte> bytes)
+    {
+        using var json = JsonDocument.Parse(bytes);
+        return json.RootElement.TryGetProperty("qqRequestIntensity", out var saved) &&
+            saved.ValueKind == JsonValueKind.Number && saved.TryGetInt32(out var level) &&
+            level is >= QqRequestIntensityPolicy.MinimumLevel and <= QqRequestIntensityPolicy.MaximumLevel
+            ? level : QqRequestIntensityPolicy.DefaultLevel;
+    }
+
     public static ClientPreferences Load()
     {
         var preferences = new ClientPreferences();
@@ -103,6 +113,7 @@ public sealed class ClientPreferences
                 preferences.QuestionDefaults = ParseQuestionDefaults(bytes);
                 preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(bytes);
                 preferences.GlobalAiProvider = ParseGlobalAiProvider(bytes);
+                preferences.QqRequestIntensity = ParseQqRequestIntensity(bytes);
             }
         }
         catch { preferences.AutoReceiveEnabled = false; }
@@ -133,18 +144,27 @@ public sealed class ClientPreferences
         Save(AutoReceiveEnabled, DisplayName, ShowTimetable, globalAiProvider: provider);
     }
 
+    internal void SaveQqRequestIntensity(int level)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(level, QqRequestIntensityPolicy.MinimumLevel);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(level, QqRequestIntensityPolicy.MaximumLevel);
+        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, qqRequestIntensity: level);
+    }
+
     private void Save(bool enabled, string displayName, bool showTimetable, QuestionMaterialDefaults? questionDefaults = null,
-        int? groupMemoryParallelism = null, string? globalAiProvider = null)
+        int? groupMemoryParallelism = null, string? globalAiProvider = null, int? qqRequestIntensity = null)
     {
         var material = questionDefaults ?? QuestionDefaults;
         var parallelism = groupMemoryParallelism ?? GroupMemoryParallelism;
         var provider = globalAiProvider ?? GlobalAiProvider;
+        var intensity = qqRequestIntensity ?? QqRequestIntensity;
         Check(State);
         if (File.Exists(PathName)) Check(PathName);
         var pending = System.IO.Path.Combine(State, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { schema = "qq-ai-client-preferences/v1", autoReceive = enabled, displayName, showTimetable,
             groupMemoryParallelism = parallelism,
             globalAiProvider = provider == MainWindowViewModel.QwenProvider ? "qwen" : "codex",
+            qqRequestIntensity = intensity,
             questionDefaults = new { officialImages = material.OfficialImages, officialFiles = material.OfficialFiles,
                 officialReview = material.OfficialReview, otherImages = material.OtherImages, otherFiles = material.OtherFiles,
                 otherReview = material.OtherReview, officialSave = material.OfficialSave, otherSave = material.OtherSave } });
@@ -160,7 +180,8 @@ public sealed class ClientPreferences
             var saved = new byte[(int)readback.Length];
             readback.ReadExactly(saved);
             if (ParseState(saved) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(saved) != material ||
-                ParseGroupMemoryParallelism(saved) != parallelism || ParseGlobalAiProvider(saved) != provider)
+                ParseGroupMemoryParallelism(saved) != parallelism || ParseGlobalAiProvider(saved) != provider ||
+                ParseQqRequestIntensity(saved) != intensity)
                 throw new IOException("Preference readback failed.");
         }
         AutoReceiveEnabled = enabled;
@@ -169,6 +190,7 @@ public sealed class ClientPreferences
         QuestionDefaults = material;
         GroupMemoryParallelism = parallelism;
         GlobalAiProvider = provider;
+        QqRequestIntensity = intensity;
     }
 
     private static void Check(string path)

@@ -28,6 +28,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     private readonly Lock _statusLock = new();
     private readonly Dictionary<string, McpSyncState> _syncStates = new(StringComparer.Ordinal);
     private LoopbackOneBotClient? _client;
+    private int _qqRequestIntensityLevel = QqRequestIntensityPolicy.DefaultLevel;
     private CancellationTokenSource? _collectionCancellation;
     private Task _realtimeTask = Task.CompletedTask;
     private Task _pipeTask = Task.CompletedTask;
@@ -297,6 +298,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
 
     private LoopbackOneBotClient CreateApprovedClient()
     {
+        var spacing = CurrentQqRequestIntensity.ServerRequestSpacing;
         if (_kernel == QqKernel.SnowLuma)
         {
             // SnowLuma is admitted by the user's own consent in its web UI, recorded by SnowLuma itself.
@@ -304,7 +306,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
                 throw new InvalidDataException("The SnowLuma agreement has not been accepted by the user.");
             return new LoopbackOneBotClient(new LoopbackOneBotOptions(
                 new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), LocalOneBotCredentials.ReadToken(_runtime),
-                dialect: OneBotSourceDialect.SnowLuma) { ServerRequestSpacing = ServerRequestSpacing });
+                dialect: OneBotSourceDialect.SnowLuma) { ServerRequestSpacing = spacing });
         }
         // A token alone is not permission to access the main account. The marker
         // is created only after the separate real login-path acceptance checkpoint.
@@ -319,11 +321,26 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             throw new InvalidDataException("The approved NapCat login-path checkpoint is missing or invalid.");
         return new LoopbackOneBotClient(new LoopbackOneBotOptions(
             new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), LocalOneBotCredentials.ReadToken(_runtime))
-            { ServerRequestSpacing = ServerRequestSpacing });
+            { ServerRequestSpacing = spacing });
     }
 
-    // Spreads requests that reach QQ servers instead of bursting them (startup read 95 pages in minutes).
-    internal static readonly TimeSpan ServerRequestSpacing = TimeSpan.FromSeconds(1.5);
+    // Spreads requests that reach QQ servers instead of bursting them; adjustable via QqRequestIntensityPolicy.
+    internal static readonly TimeSpan ServerRequestSpacing = QqRequestIntensityPolicy.Default.ServerRequestSpacing;
+
+    internal QqRequestIntensityProfile CurrentQqRequestIntensity =>
+        QqRequestIntensityPolicy.ForLevel(Volatile.Read(ref _qqRequestIntensityLevel));
+
+    public void SetQqRequestIntensity(int level)
+    {
+        var profile = QqRequestIntensityPolicy.ForLevel(level);
+        Volatile.Write(ref _qqRequestIntensityLevel, profile.Level);
+        try { _client?.SetServerRequestSpacing(profile.ServerRequestSpacing); }
+        catch (ObjectDisposedException) { }
+        lock (_historyRetryLock) _historyRetryCircuit?.SetCooldown(profile.RetryCircuitCooldown);
+        var maxBackoffUntil = DateTimeOffset.UtcNow + profile.SourceBackoffDuration;
+        if (_sourceBackoffUntil is { } backoff && backoff > maxBackoffUntil)
+            _sourceBackoffUntil = maxBackoffUntil;
+    }
 
     private static bool IsPlainDDirectory(string path)
     {

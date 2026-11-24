@@ -114,6 +114,29 @@ public sealed class HistoryRetryCircuitTests
         Assert.DoesNotContain("http", payload); Assert.DoesNotContain("token", payload);
     }
 
+    [Fact]
+    public void CustomCooldownAndDynamicShorteningApplyImmediately()
+    {
+        var clock = new Clock();
+        var state = new State();
+        var circuit = new HistoryRetryCircuit("synthetic-account", () => state.Json, value => state.Json = value,
+            clock, cooldown: TimeSpan.FromMinutes(10));
+        circuit.ObserveFailure("group-a", HistoryFailureCode.SourceUnsupported);
+        Assert.NotNull(circuit.CoolingIssue("group-a"));
+
+        // Lowering cooldown immediately trims active entries so a faster intensity slider takes effect right away.
+        circuit.SetCooldown(TimeSpan.FromMinutes(3));
+        clock.Now += TimeSpan.FromMinutes(3);
+        Assert.Null(circuit.CoolingIssue("group-a"));
+
+        // Subsequent failures use the new 3-minute cooldown.
+        circuit.ObserveFailure("group-b", HistoryFailureCode.SourceUnsupported);
+        clock.Now += TimeSpan.FromMinutes(2);
+        Assert.NotNull(circuit.CoolingIssue("group-b"));
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.Null(circuit.CoolingIssue("group-b"));
+    }
+
     private static HistoryRetryCircuit Circuit(State state, Clock clock) => new("synthetic-account", () => state.Json, value => state.Json = value, clock);
     private sealed class State { public string? Json; }
     private sealed class Clock : TimeProvider

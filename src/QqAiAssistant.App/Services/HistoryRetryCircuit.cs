@@ -8,16 +8,20 @@ public sealed class HistoryRetryCircuit
 {
     public const string StateKey = "history-auto-retry-circuit-v1";
     public static readonly TimeSpan Cooldown = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan MaximumPersistedCooldown = TimeSpan.FromMinutes(60);
     private const int MaximumEntries = 2048;
     private readonly Lock _sync = new();
     private readonly string _account;
     private readonly Action<string> _save;
     private readonly TimeProvider _clock;
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private TimeSpan _cooldown;
 
-    public HistoryRetryCircuit(string account, Func<string?> read, Action<string> save, TimeProvider? clock = null)
+    public HistoryRetryCircuit(string account, Func<string?> read, Action<string> save, TimeProvider? clock = null,
+        TimeSpan? cooldown = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(account); _account = account; _save = save; _clock = clock ?? TimeProvider.System;
+        _cooldown = ValidateCooldown(cooldown ?? Cooldown);
         try
         {
             var text = read(); if (text is null || text.Length > 512 * 1024) return;
@@ -25,10 +29,34 @@ public sealed class HistoryRetryCircuit
             if (state?.Version != 1 || state.Account != account || state.Entries is null || state.Entries.Length > MaximumEntries) return;
             foreach (var item in state.Entries)
                 if (ValidKey(item.ScopeKey) && item.Failures is >= 1 and <= 100 && Retryable(item.Code) &&
-                    item.LastFailureUtc <= _clock.GetUtcNow().AddMinutes(1) && item.RetryAfterUtc <= item.LastFailureUtc + Cooldown)
+                    item.LastFailureUtc <= _clock.GetUtcNow().AddMinutes(1) && item.RetryAfterUtc <= item.LastFailureUtc + MaximumPersistedCooldown)
                     _entries.TryAdd(item.ScopeKey, item);
         }
         catch { /* A damaged optional retry ledger cannot create success or expand source authorization. */ }
+    }
+
+    public TimeSpan CurrentCooldown { get { lock (_sync) return _cooldown; } }
+
+    /// <summary>Updates cooldown for future failures and shortens any active cooldown that exceeds the new limit.</summary>
+    public void SetCooldown(TimeSpan cooldown)
+    {
+        var validated = ValidateCooldown(cooldown);
+        lock (_sync)
+        {
+            _cooldown = validated;
+            var maxRetryAfter = _clock.GetUtcNow() + validated;
+            var changed = false;
+            foreach (var key in _entries.Keys.ToArray())
+            {
+                var entry = _entries[key];
+                if (entry.RetryAfterUtc > maxRetryAfter)
+                {
+                    _entries[key] = entry with { RetryAfterUtc = maxRetryAfter };
+                    changed = true;
+                }
+            }
+            if (changed) Persist();
+        }
     }
 
     public ArchiveSyncIssue? CoolingIssue(string scopeKey)
@@ -48,10 +76,14 @@ public sealed class HistoryRetryCircuit
             var cooling = failures >= 3 || stableRepetition || code == HistoryFailureCode.SourceUnsupported;
             if (_entries.Count >= MaximumEntries && old is null)
                 _entries.Remove(_entries.Values.MinBy(item => item.LastFailureUtc)!.ScopeKey);
-            _entries[scopeKey] = new(scopeKey, failures, code, now, cooling ? now + Cooldown : now);
+            _entries[scopeKey] = new(scopeKey, failures, code, now, cooling ? now + _cooldown : now);
             Persist();
         }
     }
+
+    private static TimeSpan ValidateCooldown(TimeSpan value) =>
+        value >= TimeSpan.FromSeconds(1) && value <= MaximumPersistedCooldown
+            ? value : throw new ArgumentOutOfRangeException(nameof(value));
 
     public void ObserveProgress(string scopeKey) => Reset([scopeKey]);
     public async Task<ArchiveRangeReadiness> RunAsync(IReadOnlyList<string> scopeKeys,

@@ -14,7 +14,9 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
         {
             lock (_historyRetryLock)
                 return _historyRetryCircuit ??= _archive.BoundAccountId is { } account
-                    ? new(account, () => _archive.GetState(HistoryRetryCircuit.StateKey), value => _archive.SetState(HistoryRetryCircuit.StateKey, value)) : null;
+                    ? new(account, () => _archive.GetState(HistoryRetryCircuit.StateKey),
+                        value => _archive.SetState(HistoryRetryCircuit.StateKey, value),
+                        cooldown: CurrentQqRequestIntensity.RetryCircuitCooldown) : null;
         }
     }
     public Task ResetHistoryRetryAsync(IReadOnlyList<string> conversationIds, CancellationToken token)
