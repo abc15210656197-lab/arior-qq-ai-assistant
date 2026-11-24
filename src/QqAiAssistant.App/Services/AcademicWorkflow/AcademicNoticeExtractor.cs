@@ -106,6 +106,7 @@ public sealed partial class AcademicNoticeExtractor
     private const string ShorthandDeadline = @"最晚|[dD][dD][lL]|[dD]eadline|DEADLINE";
     private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻)?|截至|最迟|" + ShorthandDeadline);
     internal const string UngroundedDateReviewReason = "未能从原文核实这项安排的日期。";
+    internal const string UngroundedUpdateReviewReason = "原文不足以核实具体变更内容或新的时间安排。";
     private static readonly Regex DateListSeparator = Pattern(@"^\s*(?:[、，,／/]|或(?:者)?|和|及|以及|与)\s*$");
     private static readonly Regex DateAnnotation = Pattern(
         @"[（(](?:(?:本|这|下|上)?周|星期)[一二三四五六日天][）)]|[（(](?<relative>今天|今日|今晚|明天|明日|明晚|大?后天)[）)]");
@@ -774,10 +775,20 @@ public sealed partial class AcademicNoticeExtractor
         var contextClaimed = item.ScheduleSource is not null || item.ScheduleEvidence is not null;
         var invalidScheduleReference = contextClaimed && FindScheduleContext(item, context) is null;
         var update = change == AcademicChange.Update ? Reschedule.Match(quote) : Match.Empty;
+        var restated = change == AcademicChange.Update && !contextClaimed
+            ? ReadRestatedOccurrence(quote, notice.Text, localDate, target?.Item.Value) : default;
+        if (restated.Date is not null &&
+            (UseInferredDate(item.Date, item.DateQuote, restated) != restated.Date ||
+             UseInferredTime(item.Time, item.TimeQuote, restated.Time, restated.TimeSource) != restated.Time ||
+             item.EndTime is not null && (restated.EndTime is null ||
+                UseInferredTime(item.EndTime, item.EndTimeQuote, restated.EndTime, restated.EndTimeSource) != restated.EndTime)))
+            restated = default;
+        if (restated.Date is not null) update = Match.Empty;
         var supplement = change == AcademicChange.Update && !update.Success &&
-            target?.Source is { IsExplicitReplyContext: true, IsBackgroundOnlyContext: false } && titleGrounded;
+            (restated.Date is not null || target?.Source is { IsExplicitReplyContext: true, IsBackgroundOnlyContext: false }) && titleGrounded;
         var newTiming = update.Success ? source with { Offset = source.Offset + update.Index + update.Length } : source;
-        var inferred = ReadSchedule(quote, notice.Text, kind, supplement ? AcademicChange.Create : change, localDate, item.Title);
+        var inferred = restated.Date is not null ? restated :
+            ReadSchedule(quote, notice.Text, kind, supplement ? AcademicChange.Create : change, localDate, item.Title);
         if (supplement && inferred.UnrepresentableRange is null && target?.Item.Value.Date is { } oldDate && inferred.Date != oldDate)
             inferred = default;
         var unrepresentableRange = inferred.UnrepresentableRange;
@@ -788,7 +799,7 @@ public sealed partial class AcademicNoticeExtractor
         var verifiedDayEnd = IsVerifiedEndOfDayDeadline(item, inferred, newTiming.Clause);
         var groundedDate = verifiedDayEnd ? inferred.Date : GroundedDate(item.Date, item.DateQuote, newTiming, localDate);
         var date = groundedDate;
-        if (!item.DateWasLeftBlank)
+        if (!item.DateWasLeftBlank || restated.Date is not null)
             date ??= contextClaimed ? inferred.Date : UseInferredDate(item.Date, item.DateQuote, inferred);
         // Where the local reading finds no date at all, a date the model cites verbatim is accepted pending an independent
         // review of the claim: a wording the reader does not know ("周天，22号") is not a failed verification. Where the
@@ -816,7 +827,7 @@ public sealed partial class AcademicNoticeExtractor
         if ((change == AcademicChange.Create || update.Success || supplement) &&
             time is not null && date == inferred.Date && time != inferred.Time)
             time = null;
-        if (time is null && !item.TimeWasLeftBlank && date is not null && date == inferred.Date)
+        if (time is null && (!item.TimeWasLeftBlank || restated.Time is not null) && date is not null && date == inferred.Date)
             time = contextClaimed ? inferred.Time : UseInferredTime(item.Time, item.TimeQuote, inferred.Time, inferred.TimeSource);
         var endTime = time is null ? null : GroundedTime(item.EndTime, item.EndTimeQuote, newTiming);
         if ((change == AcademicChange.Create || update.Success || supplement) &&
@@ -894,6 +905,7 @@ public sealed partial class AcademicNoticeExtractor
         var role = kind == AcademicItemKind.Notice || unrepresentableRange is not null ? AcademicDateRole.Unspecified :
             time == AcademicClockTime.EndOfDay ? AcademicDateRole.Deadline :
             ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote);
+        if (restated.Date is not null && role == AcademicDateRole.Unspecified) role = AcademicDateRole.Start;
         // Where the local wording rules see no cutoff or start word, the model's stated role goes to the review too.
         if (awaitsScheduleReview && role == AcademicDateRole.Unspecified && kind != AcademicItemKind.Notice && date is not null)
             role = item.DateRole switch { "deadline" => AcademicDateRole.Deadline, "start" => AcademicDateRole.Start, _ => role };
@@ -922,7 +934,7 @@ public sealed partial class AcademicNoticeExtractor
             AcademicChange.Update => ProposedChange.IsMatch(source.Clause) || (update.Success
                 ? date is null || ScheduleDateTokens(newSchedule).Length != 1 ||
                     (time is null && TimeToken.IsMatch(source.Clause.AsSpan(0, newTiming.Offset)))
-                : !addsGroundedSupplement || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)),
+                : !addsGroundedSupplement || restated.Date is null && Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)),
             AcademicChange.Cancel => !Cancellation.IsMatch(quote) || CancellationReversed.IsMatch(source.Clause) ||
                 Reschedule.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause),
             _ => kind != AcademicItemKind.Notice && (Cancellation.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause) ||
@@ -943,7 +955,7 @@ public sealed partial class AcademicNoticeExtractor
         else if (changeNeedsReview)
             reviewRule = change switch
             {
-                AcademicChange.Update => "原文不足以核实具体变更内容或新的时间安排。",
+                AcademicChange.Update => UngroundedUpdateReviewReason,
                 AcademicChange.Cancel => "原文不足以确认这项安排已经取消。",
                 _ when PriorSchedule.IsMatch(source.Clause) || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause) =>
                     AcademicCandidate.UnresolvedScheduleChangeReviewReason,
@@ -990,7 +1002,7 @@ public sealed partial class AcademicNoticeExtractor
         var evidence = options?.Evidence ?? (inferred.UnrepresentableRange is not null || date == inferred.Date && (date is not null || wording is not null)
             ? inferred.Evidence : null) ?? quote;
         var displayTitle = modelDisplayTitle ?? item.Title;
-        var scheduleEvidence = contextEvidence ?? (time is not null && item.TimeQuote is not null
+        var scheduleEvidence = contextEvidence ?? (time is not null && (item.TimeQuote is not null || restated.Time is not null)
             ? new AcademicScheduleEvidence(notice.Source, evidence) : null);
         var candidate = new AcademicCandidate(title, kind, evidence, IsText(item.Course, 64) ? item.Course.Trim() : null, date,
             time, location, item.NeedsReview, change, details, endTime, IsText(item.Audience, 96) ? item.Audience.Trim() : null,
@@ -1481,14 +1493,45 @@ public sealed partial class AcademicNoticeExtractor
             .UnrepresentableRange is not null;
     }
 
+    // A supplement may restate the saved start while adding a venue. Read only a passage
+    // naming that occurrence. Another activity in the same notice cannot supply its clock.
+    private static ScheduleEvidence ReadRestatedOccurrence(string quote, string message, DateOnly localDate, AcademicCandidate? previous)
+    {
+        if (previous is not { Kind: AcademicItemKind.Event, Date: { } date, Time: { } time } ||
+            previous.DateOptions is not null || previous.UnrepresentableRange is not null) return default;
+        var clause = FindQuoteContext(quote, message, 0).Clause;
+        if (PriorSchedule.IsMatch(clause) || Reschedule.IsMatch(VenueChange.Replace(clause, "")) || Cancellation.IsMatch(clause) ||
+            ProposedChange.IsMatch(clause) || HasDoubtfulSchedule(clause) || SeparateItem.IsMatch(clause)) return default;
+        var schedule = ReadSchedule(quote, message, AcademicItemKind.Event, AcademicChange.Create, localDate, previous.Title);
+        if (schedule.Date != date || schedule.Time != time || schedule.UnrepresentableRange is not null ||
+            schedule.DateSource is null || schedule.TimeSource is null ||
+            schedule.EndTime is { } end && previous.EndTime is { } oldEnd && end != oldEnd) return default;
+        foreach (var segment in quote.Split(SegmentBreaks, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            if ((ContainsTopic(segment, previous.Title) || previous.DisplayTitle is { Length: > 0 } display && ContainsTopic(segment, display)) &&
+                segment.Contains(schedule.DateSource, StringComparison.Ordinal) && segment.Contains(schedule.TimeSource, StringComparison.Ordinal))
+                return schedule with { Evidence = quote };
+        return default;
+    }
+
     /// <summary>Recovers scheduling data from the original notice. The caller protects user decisions.</summary>
-    public static AcademicCandidate RecoverGroundedSchedule(AcademicCandidate candidate, AcademicNotice notice)
+    public static AcademicCandidate RecoverGroundedSchedule(AcademicCandidate candidate, AcademicNotice notice) =>
+        RecoverGroundedSchedule(candidate, notice, null);
+
+    internal static AcademicCandidate RecoverGroundedSchedule(AcademicCandidate candidate, AcademicNotice notice,
+        AcademicCandidate? previous)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(notice);
         if (!IsText(candidate.Evidence, 1200, multiline: true) || candidate.Change == AcademicChange.Cancel ||
             !notice.Text.Contains(candidate.Evidence, StringComparison.Ordinal)) return candidate;
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        if (candidate is { Kind: AcademicItemKind.Event, Change: AcademicChange.Update, Time: null,
+            ReviewReasonOrigin: AcademicReviewReasonOrigin.Rule, ReviewReason: UngroundedUpdateReviewReason } &&
+            ReadRestatedOccurrence(candidate.Evidence, notice.Text, localDate, previous) is { Date: { } day, Time: { } start } restated &&
+            (candidate.Date is null || candidate.Date == day) && candidate.DateOptions is null && candidate.UnrepresentableRange is null)
+            return candidate with { Date = day, Time = start, EndTime = restated.EndTime, DateRole = AcademicDateRole.Start,
+                ScheduleWording = null, ScheduleEvidence = new(notice.Source, candidate.Evidence),
+                ReviewReason = "本条通知重申了原事项的开始时间，请核对补充内容。" };
         var schedule = ReadSchedule(candidate.Evidence, notice.Text, candidate.Kind, candidate.Change, localDate, candidate.Title);
         if (schedule.UnrepresentableRange is { } range)
         {

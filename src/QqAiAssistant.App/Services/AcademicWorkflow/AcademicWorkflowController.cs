@@ -688,7 +688,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         $"待处理通知已保留，未计入失败次数；约 {Math.Max(1, (int)Math.Round(pause.TotalMinutes))} 分钟后自动重试，也可在学业页手动重试。";
 
     private AcademicCandidate RecoverStoredSchedule(string account, Dictionary<string, string> allowed,
-        AcademicItem item, CancellationToken token)
+        AcademicItem item, CancellationToken token, AcademicCandidate? previous = null)
     {
         AcademicCandidate? recovered = null;
         foreach (var source in item.Sources)
@@ -698,7 +698,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var text = AcademicNoticeContextSelector.PlainText(_session.ReadAcademicSource(account, source));
             if (text.Length == 0 && item.Sources.Count == 1) text = item.Value.Evidence;
             if (!text.Contains(item.Value.Evidence, StringComparison.Ordinal)) continue;
-            var candidate = AcademicNoticeExtractor.RecoverGroundedSchedule(item.Value, new(source, text));
+            var candidate = AcademicNoticeExtractor.RecoverGroundedSchedule(item.Value, new(source, text), previous);
             if (candidate == item.Value) continue;
             if (recovered is not null && ((candidate.Date, candidate.Time, candidate.EndTime, candidate.Title, candidate.DisplayTitle) !=
                 (recovered.Date, recovered.Time, recovered.EndTime, recovered.Title, recovered.DisplayTitle) ||
@@ -745,7 +745,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var repairs = new List<(AcademicItem Original, AcademicCandidate Value)>();
                 foreach (var item in legacyItems)
                 {
-                    var recovered = RecoverStoredSchedule(account, allowed, item, token);
+                    var previous = item.TargetItemId is { } id ? snapshot.Items.FirstOrDefault(saved => saved.Id == id &&
+                        saved.Sources.Any(old => !old.IsCommunity && item.Sources.Any(source =>
+                            source.GroupId == old.GroupId && source.SentAtUtc > old.SentAtUtc)))?.Value : null;
+                    var recovered = RecoverStoredSchedule(account, allowed, item, token, previous);
                     if (recovered != item.Value) repairs.Add((item, recovered));
                 }
                 bool changed;

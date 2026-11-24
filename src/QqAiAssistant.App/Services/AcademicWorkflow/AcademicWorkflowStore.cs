@@ -13,7 +13,7 @@ public sealed partial class AcademicWorkflowStore
     private const string CodexRecipient = "openai-codex";
     private const string QwenRecipient = "aliyun-qwen";
     private const int SourceScheduleRepairVersion = 7;
-    private const int CurrentScheduleRepairVersion = 11;
+    private const int CurrentScheduleRepairVersion = 12;
     public const int MaximumPreviewSources = 20000;
     public const int MaximumPendingJobs = 25000;
     private const int MaximumProcessedJobs = 30000;
@@ -457,9 +457,16 @@ public sealed partial class AcademicWorkflowStore
     }
 
     private static bool CanRecoverRejectedClock(AcademicItem item) => !item.IsAdopted &&
-        item.GetDisposition() is AcademicItemDisposition.Pending or AcademicItemDisposition.Held &&
-        item.Value is { Time: null, ReviewReasonOrigin: AcademicReviewReasonOrigin.Rule,
-            ReviewReason: AcademicCandidate.UngroundedTimeReviewReason };
+        item.Value is { Time: null, ReviewReasonOrigin: AcademicReviewReasonOrigin.Rule } &&
+        item.Value.ReviewReason switch
+        {
+            AcademicCandidate.UngroundedTimeReviewReason =>
+                item.GetDisposition() is AcademicItemDisposition.Pending or AcademicItemDisposition.Held,
+            AcademicNoticeExtractor.UngroundedUpdateReviewReason => item.TargetItemId is not null &&
+                item.GetDisposition() == AcademicItemDisposition.Pending &&
+                item.Value is { Kind: AcademicItemKind.Event, Change: AcademicChange.Update },
+            _ => false
+        };
 
     internal bool ApplyScheduleRepairs(string[] groups, IReadOnlyList<(AcademicItem Original, AcademicCandidate Value)> repairs)
     {
@@ -826,7 +833,7 @@ public sealed partial class AcademicWorkflowStore
         Date = change.UnrepresentableRange is null && change.DateOptions is null ? change.Date ?? previous.Date : null,
         Time = change.UnrepresentableRange is null && change.DateOptions is null && change.ScheduleWording is null ? change.Time ?? previous.Time : null,
         EndTime = change.UnrepresentableRange is null && change.DateOptions is null && change.ScheduleWording is null
-            ? change.EndTime ?? (change.Time is null ? previous.EndTime : null) : null,
+            ? change.EndTime ?? (change.Time is null || change.Time == previous.Time && change.Date == previous.Date ? previous.EndTime : null) : null,
         DateOptions = change.UnrepresentableRange is null && change.Date is null ? change.DateOptions ?? previous.DateOptions : null,
         DateRole = change.UnrepresentableRange is null ? change.DateRole ?? previous.DateRole : null,
         DisplayTitle = change.DisplayTitle ?? previous.DisplayTitle,

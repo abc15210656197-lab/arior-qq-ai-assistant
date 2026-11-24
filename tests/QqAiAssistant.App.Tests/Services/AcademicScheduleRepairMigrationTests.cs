@@ -39,7 +39,7 @@ public sealed class AcademicScheduleRepairMigrationTests
 
         var placement = followsSource is { } follows ? new AcademicCalendarPlacement(before.Value.Date!.Value,
             follows ? null : new TimeOnly(9, 30)) { PreserveSourceTiming = follows } : null;
-        store = fixture.ReopenAfterVersionTen(id, placement);
+        store = fixture.ReopenAfterVersion(id, placement, 10);
         var selected = Assert.Single(store.GetScheduleRepairItems([Group])!);
         Assert.Equal(before.Id, selected.Id);
         var recovered = AcademicNoticeExtractor.RecoverGroundedSchedule(selected.Value, notice);
@@ -124,6 +124,48 @@ public sealed class AcademicScheduleRepairMigrationTests
     }
 
     [Fact]
+    public void RestatedStartRepairsThePendingSupplementAndPreservesEarlierUserFiling()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Store;
+        var original = new AcademicCandidate("档案导览", AcademicItemKind.Event, "档案导览定于11月11日16:10开始。",
+            Date: new DateOnly(2026, 11, 11), Time: new TimeOnly(16, 10), EndTime: new TimeOnly(17, 0));
+        Assert.True(store.Enqueue(Source));
+        store.Apply(Assert.Single(store.GetDueJobs(Sent, 1)), [original], Sent);
+        var prior = Assert.Single(store.Snapshot(false).Items);
+        store.SetItemDisposition(prior.Id, AcademicItemDisposition.Read);
+        var supplement = Source with { MessageId = "later-venue", SentAtUtc = Sent.AddDays(2) };
+        const string quote = "本周三下午16:10的档案导览在西楼进行。";
+        var legacy = new AcademicCandidate("档案导览", AcademicItemKind.Event, quote, Location: "西楼",
+            Change: AcademicChange.Update) { TargetItemId = prior.Id, LocationEvidence = new(supplement, "在西楼进行") };
+        Assert.True(store.Enqueue(supplement));
+        var job = Assert.Single(store.GetDueJobs(supplement.SentAtUtc, 1));
+        store.ApplyBatch([(job, [legacy.RequireReview(AcademicNoticeExtractor.UngroundedUpdateReviewReason)])],
+            supplement.SentAtUtc, new Dictionary<string, IReadOnlyList<AcademicItem>> { [supplement.MessageId] = [prior] });
+
+        var pending = store.Snapshot(false).Items.Single(item => item.Id != prior.Id);
+        Assert.Equal(prior.Id, pending.TargetItemId);
+        store = fixture.ReopenAfterVersion(pending.Id, null, 11);
+        var selected = Assert.Single(store.GetScheduleRepairItems([Group])!);
+        var message = new AcademicNotice(supplement, quote);
+        Assert.Equal(selected.Value, AcademicNoticeExtractor.RecoverGroundedSchedule(selected.Value, message,
+            original with { Time = new TimeOnly(17, 10) }));
+        var repaired = AcademicNoticeExtractor.RecoverGroundedSchedule(selected.Value, message, original);
+        Assert.True(store.ApplyScheduleRepairs([Group], [(selected, repaired)]));
+        var after = fixture.Reopen();
+        var cards = after.Snapshot(false).Items;
+        Assert.Equal(2, cards.Count);
+        Assert.Equal(AcademicItemDisposition.Read, cards.Single(i => i.Id == prior.Id).GetDisposition());
+        var visible = cards.Single(i => i.Id == pending.Id);
+        Assert.Equal(original.Date, visible.Value.Date);
+        Assert.Equal(original.Time, visible.Value.Time);
+        Assert.Equal(supplement, visible.Value.ScheduleEvidence?.Source);
+        Assert.Equal("西楼", visible.Value.Location);
+        Assert.Equal(AcademicItemDisposition.Pending, visible.GetDisposition());
+        Assert.Null(after.GetScheduleRepairItems([Group]));
+    }
+
+    [Fact]
     public void RecordedUserAdoptionIsNotRewrittenByScheduleMigration()
     {
         using var fixture = new Fixture();
@@ -203,11 +245,11 @@ public sealed class AcademicScheduleRepairMigrationTests
         private readonly EncryptedMessageArchive _archive;
         internal AcademicWorkflowStore Store { get; }
         internal AcademicWorkflowStore Reopen() => new(_archive, Account);
-        internal AcademicWorkflowStore ReopenAfterVersionTen(string itemId, AcademicCalendarPlacement? placement)
+        internal AcademicWorkflowStore ReopenAfterVersion(string itemId, AcademicCalendarPlacement? placement, int version)
         {
             var (payload, _) = _archive.ReadAcademicWorkflowState(Account);
             var state = JsonNode.Parse(payload!)!.AsObject();
-            state["ScheduleRepairVersion"] = 10;
+            state["ScheduleRepairVersion"] = version;
             state["ScheduleRepairGroups"] = new JsonArray(Group);
             if (placement is not null)
                 state["Items"]!.AsArray().Single(item => (string?)item!["Id"] == itemId)!["CalendarPlacement"] = JsonSerializer.SerializeToNode(placement);

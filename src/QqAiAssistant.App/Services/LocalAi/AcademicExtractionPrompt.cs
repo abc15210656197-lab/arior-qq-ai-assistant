@@ -131,7 +131,7 @@ internal static class AcademicExtractionPrompt
         本轮来源模式：通知与学业
         - 本批消息都来自顶层 group_name 这一个群。kind=notice 的每条原文恰好返回一行，没有事项也返回 background 与空 items；kind=context 不单独返回，只服务于它的 notice_message_id，不能借给别的通知。
         - “同群背景（仅供理解）”帮助理解主体和前情，不能单独确认新的时间、证明变更或判定两件事相同。
-        - saved_items_for_comparison 中未标 other_group=true 且未完成的本群旧事项（以及如提供的 existing_items）均可用于确定变更目标。新通知明确补充或更正同一本群事项用 update，明确取消用 cancel；target_item 填写对应的 item_id（或 existing_items 候选编号），title、kind 沿用旧值，未变字段为 null；若对指代存疑，先用 lookup.expand_items 展开旧卡详情后再定。create 或跨群同一事项（other_group=true）的 target_item 为 null（跨群提醒/补充用 change=create 配合 same_saved_item）。传闻或冲突不对旧事项做确定改动；这类消息有具体相关线索时按第 7 节判断。
+        - saved_items_for_comparison 中未标 other_group=true 且未完成的本群旧事项（以及如提供的 existing_items）均可用于确定变更目标。新通知明确补充或更正同一本群事项用 update，明确取消用 cancel。target_item 填写对应的 item_id（或 existing_items 候选编号），title、kind 沿用旧值。更新时，填入本条明确给出的日期、时刻和地点，并分别引用原话，即使这些值与旧卡相同。相对日期按原消息发送日换算。只在旧卡出现的字段留空，summary 说明这次实际补充或更改的内容。若对指代存疑，先用 lookup.expand_items 展开旧卡详情后再定。create 或跨群同一事项（other_group=true）的 target_item 为 null（跨群提醒/补充用 change=create 配合 same_saved_item）。传闻或冲突不对旧事项做确定改动；这类消息有具体相关线索时按第 7 节判断。
         - 本条没有时间时，只可借用与当前通知绑定且明确属于同一事项的原文或关联网页、图片文字：schedule_source 写该资料编号，schedule_evidence 逐字摘出时间原文。上下文的相对日期按它自己的发信时间解释。关联无法证明、只说“截止一样”却找不到日期、或彼此冲突时不借。
         - 程序可能补查同群历史，提供“历史安排”。当前消息说“和之前一样”“照旧”或缺项时，先确认当前与历史原文是同一完整事项（名称对应，不是另一场次），只沿用其中固定的时刻和地点；本次日期从当前通知计算，不搬用旧日期、临时调课或取消。schedule_evidence 引用对应场次的完整原话，location 可取这段历史原话，display_title_sources 同时列出当前答复与关联问句。场次无法对应或有冲突时，保留具体的待核实原因。
 

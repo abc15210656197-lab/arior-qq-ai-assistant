@@ -1024,6 +1024,44 @@ public sealed class AcademicNoticeExtractorTests
         Assert.False(result.NeedsReview);
     }
 
+    [Theory]
+    [InlineData("本周三下午16:10的档案导览在西楼进行。", null, null, true)]
+    [InlineData("本周三下午16:10的档案导览在西楼进行。", "2026-11-25", "16:10", true)]
+    [InlineData("本周三下午16:10的档案导览地点改为西楼。", null, null, true)]
+    [InlineData("本周三下午16:10的档案导览地点改为西楼，时间改为下周一。", null, null, false)]
+    [InlineData("档案导览在西楼进行。", null, null, false)]
+    [InlineData("本周四下午16:10的档案导览在西楼进行。", null, null, false)]
+    [InlineData("原定本周三下午16:10的档案导览延期，地点为西楼。", null, null, false)]
+    [InlineData("本周三下午16:10资料交接，档案导览在西楼进行。", null, null, false)]
+    public async Task VenueSupplementKeepsTheRestatedOccurrence(string text, string? date, string? time, bool restated)
+    {
+        var sent = new DateTimeOffset(2026, 11, 24, 3, 22, 31, TimeSpan.Zero);
+        var old = AsPublisher(Notice("old", "档案导览定于11月25日16:10举行。", sent.AddDays(-3)));
+        var previous = new AcademicItem("saved", new("档案导览", AcademicItemKind.Event, old.Text,
+            Date: new DateOnly(2026, 11, 25), Time: new TimeOnly(16, 10)), AcademicItemStatus.Active, [old.Source]);
+        var current = AsPublisher(Notice("new", text, sent)) with { ExistingItems = [previous], Context = [old] };
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = "档案导览", kind = "event", evidence = text, change = "update", target_item = "t1",
+            date_role = "start", date, time, date_quote = date is null ? null : "本周三",
+            time_quote = time is null ? null : "16:10", location = "西楼", location_quote = "西楼"
+        } } } });
+        var output = await new AcademicNoticeExtractor(new FakeClient(Completed(reply))).ExtractAsync([current]);
+        var result = Assert.Single(output[current.Source.MessageId]);
+        Assert.Equal("saved", result.TargetItemId);
+        if (!restated)
+        {
+            Assert.Null(result.Time);
+            return;
+        }
+        Assert.Equal(previous.Value.Date, result.Date);
+        Assert.Equal(previous.Value.Time, result.Time);
+        Assert.Equal(AcademicDateRole.Start, result.DateRole);
+        Assert.Equal(current.Source, result.ScheduleEvidence?.Source);
+        Assert.Contains("16:10", result.ScheduleEvidence!.Quote);
+        Assert.False(result.NeedsReview, result.ReviewReason);
+    }
+
     [Fact]
     public async Task ExplicitReplyCanUpdateKnownItemWithOptionalMethodAndNoNewDate()
     {
