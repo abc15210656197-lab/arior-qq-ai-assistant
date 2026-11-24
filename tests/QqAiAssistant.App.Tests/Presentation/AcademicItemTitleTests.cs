@@ -129,6 +129,26 @@ public sealed class AcademicItemTitleTests
     }
 
     [Fact]
+    public void Dated_event_without_a_clock_shows_its_date_in_the_existing_statement()
+    {
+        var item = Item("借阅培训", null);
+        item = item with { Value = item.Value with { Kind = AcademicItemKind.Event, Date = new(2026, 12, 8),
+            Evidence = "12月8号举办借阅培训。", Details = "借阅培训的场地待通知。" } };
+
+        Assert.Equal("12月8日 · 借阅培训的场地待通知。", AcademicItemSynopsis.Display(item));
+        Assert.Equal("借阅培训", item.Value.Title);
+        Assert.Null(item.Value.Time);
+        Assert.Equal("12 月 08 号的借阅培训", AcademicItemSynopsis.Display(item with
+        {
+            Value = item.Value with { Details = "12 月 08 号的借阅培训" }
+        }));
+        Assert.Equal("借阅培训的场地待通知。", AcademicItemSynopsis.Display(item with
+        {
+            Value = item.Value with { Time = new(14, 30) }
+        }));
+    }
+
+    [Fact]
     public void Week_details_show_verbatim_repeated_text_once_without_changing_the_model_summary()
     {
         const string detail = "需要自带计算器。";
