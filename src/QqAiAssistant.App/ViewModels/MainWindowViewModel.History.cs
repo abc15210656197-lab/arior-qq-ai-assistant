@@ -290,7 +290,8 @@ public sealed partial class MainWindowViewModel
             MediaScope = turn.MediaScope,
             MediaReceipt = turn.MediaReceipt,
             PublicWebSources = turn.PublicWebSources,
-            IsAcademicChatContext = turn.IsAcademicChatContext
+            IsAcademicChatContext = turn.IsAcademicChatContext,
+            ProcessingSteps = turn.ProcessingSteps is { Count: > 0 } steps ? steps.ToArray() : null
         };
         ChatHistorySaveTask = PersistChatTurnAsync(session, stored);
     }
@@ -442,7 +443,8 @@ public sealed partial class MainWindowViewModel
         PublicWebSources = turn.PublicWebSources,
         IsAcademicChatContext = turn.IsAcademicChatContext,
         Elapsed = TimeSpan.FromTicks(turn.ElapsedTicks), TokenUsage = turn.TokenUsage,
-        ModelRequests = turn.ModelRequests, UsageReportedRequests = turn.UsageReportedRequests
+        ModelRequests = turn.ModelRequests, UsageReportedRequests = turn.UsageReportedRequests,
+        ProcessingSteps = turn.ProcessingSteps
     };
 
     private void RefreshHistoryCommands()

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Windows.Media;
+using QqAiAssistant.App.Services;
 
 namespace QqAiAssistant.App.ViewModels;
 
@@ -54,6 +55,7 @@ public sealed class AiLoadingStepViewModel : ObservableObject
     public AiLoadingStepKind Kind { get; }
     internal long StartedTimestamp { get; }
     internal bool IsPlaceholder { get; }
+    internal string CompletedTitle => _completedTitle;
 
     public string DisplayText => _isActive ? _activeTitle : _completedTitle;
 
@@ -125,6 +127,12 @@ public sealed class AiLoadingStepViewModel : ObservableObject
     private static readonly Dictionary<AiLoadingStepKind, Geometry> CachedIcons = BuildIconCache();
 
     public Geometry IconGeometry => CachedIcons[Kind];
+
+    internal static Geometry ResolveIcon(string? kindName) =>
+        Enum.TryParse<AiLoadingStepKind>(kindName, ignoreCase: false, out var kind) &&
+        CachedIcons.TryGetValue(kind, out var geometry)
+            ? geometry
+            : CachedIcons[AiLoadingStepKind.General];
 
     private static Dictionary<AiLoadingStepKind, Geometry> BuildIconCache()
     {
@@ -253,6 +261,49 @@ internal sealed class AiLoadingTrail
         var elapsed = elapsedOverride ?? _getElapsed(current.StartedTimestamp, _getTimestamp());
         current.MarkCompleted(completedTitleOverride, completedDetail, FormatElapsed(elapsed));
         RecalculateVisuals();
+    }
+
+    public ChatHistoryProcessingStep[] CaptureCompletedSnapshot(TimeSpan totalElapsed, string? fallbackTitle = null)
+    {
+        var now = _getTimestamp();
+        var result = new List<ChatHistoryProcessingStep>(Math.Max(1, Steps.Count));
+        foreach (var step in Steps)
+        {
+            if (step.IsPlaceholder) continue;
+            var rawTitle = step.IsActive
+                ? (string.IsNullOrWhiteSpace(step.CompletedTitle) ? step.DisplayText : step.CompletedTitle)
+                : step.DisplayText;
+            var title = SanitizeText(rawTitle, 256);
+            if (string.IsNullOrWhiteSpace(title)) continue;
+            var detail = SanitizeOptionalText(step.Detail, 512);
+            var rawElapsed = step.IsActive
+                ? FormatElapsed(_getElapsed(step.StartedTimestamp, now))
+                : step.ElapsedText;
+            var elapsed = SanitizeOptionalText(rawElapsed, 32);
+            result.Add(new ChatHistoryProcessingStep(step.Kind.ToString(), title, detail, elapsed));
+        }
+
+        if (result.Count == 0)
+        {
+            var title = SanitizeText(string.IsNullOrWhiteSpace(fallbackTitle) ? "已完成本次处理" : fallbackTitle, 256);
+            var elapsed = SanitizeOptionalText(FormatElapsed(totalElapsed), 32);
+            result.Add(new ChatHistoryProcessingStep(nameof(AiLoadingStepKind.General), title, null, elapsed));
+        }
+
+        return result.Count <= 24 ? [.. result] : [.. result.TakeLast(24)];
+    }
+
+    private static string SanitizeText(string value, int maxLength)
+    {
+        var clean = value.Replace("\0", string.Empty, StringComparison.Ordinal).Trim();
+        return clean.Length <= maxLength ? clean : clean[..maxLength];
+    }
+
+    private static string? SanitizeOptionalText(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var clean = SanitizeText(value, maxLength);
+        return clean.Length == 0 ? null : clean;
     }
 
     internal static string FormatElapsed(TimeSpan elapsed)

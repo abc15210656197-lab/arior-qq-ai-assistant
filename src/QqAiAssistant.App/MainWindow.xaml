@@ -836,6 +836,84 @@
                     <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
                       <TextBox Text="{Binding Question, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
                     </Border>
+                    <StackPanel Margin="0,0,0,10" MaxWidth="680" HorizontalAlignment="Left"
+                                Visibility="{Binding HasProcessingSteps, Converter={StaticResource BooleanVisibility}}">
+                      <ToggleButton x:Name="TurnStepsToggle" IsChecked="False"
+                                    Cursor="Hand" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Padding="0,1"
+                                    FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}"
+                                    AutomationProperties.Name="展开或收起处理步骤">
+                        <ToggleButton.Template>
+                          <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="StepsHeaderSurface" Background="Transparent" CornerRadius="7" Padding="2,3,8,3">
+                              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,7,0">
+                                  <Canvas Width="16" Height="16">
+                                    <Path Data="M8,2.2 C8.5,5.6 10.4,7.5 13.8,8 C10.4,8.5 8.5,10.4 8,13.8 C7.5,10.4 5.6,8.5 2.2,8 C5.6,7.5 7.5,5.6 8,2.2 Z"
+                                          Stroke="{StaticResource AcademicGoldFrame}" StrokeThickness="1.35"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                  </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="{Binding ProcessingStepsHeaderText}" FontSize="12" FontWeight="Medium"
+                                           Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="StepsChevron" Text="&#xE76C;" FontFamily="Segoe Fluent Icons" FontSize="8.5"
+                                           Foreground="{StaticResource MutedInkBrush}" Margin="5,1,0,0" VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding ProcessingStepsElapsedText}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
+                                           Margin="8,1,0,0" VerticalAlignment="Center" Opacity="0.78"
+                                           Visibility="{Binding HasProcessingStepsElapsed, Converter={StaticResource BooleanVisibility}}"/>
+                              </StackPanel>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="StepsChevron" Property="Text" Value="&#xE70D;"/>
+                              </Trigger>
+                              <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="StepsHeaderSurface" Property="Background" Value="{StaticResource MemoryPaper}"/>
+                              </Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </ToggleButton.Template>
+                      </ToggleButton>
+                      <ItemsControl ItemsSource="{Binding ProcessingStepItems}" Margin="2,6,0,2" Focusable="False"
+                                    Visibility="{Binding IsChecked, ElementName=TurnStepsToggle, Converter={StaticResource BooleanVisibility}}"
+                                    AutomationProperties.Name="已完成的处理步骤">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Grid>
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="22"/>
+                                <ColumnDefinition Width="*"/>
+                              </Grid.ColumnDefinitions>
+                              <Grid Grid.Column="0">
+                                <Grid.RowDefinitions>
+                                  <RowDefinition Height="20"/>
+                                  <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Width="1.2" Height="3" HorizontalAlignment="Center" VerticalAlignment="Top"
+                                        Background="{StaticResource AcademicGoldLine}" Opacity="0.82"
+                                        Visibility="{Binding ShowTopLine, Converter={StaticResource BooleanVisibility}}"/>
+                                <Viewbox Grid.Row="0" Width="12.5" Height="12.5" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.86">
+                                  <Canvas Width="16" Height="16">
+                                    <Path Data="{Binding IconGeometry}" Stroke="{StaticResource AcademicGoldFrame}" StrokeThickness="1.35"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                  </Canvas>
+                                </Viewbox>
+                                <Border Grid.Row="1" Width="1.2" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                                        Margin="0,2,0,0" Background="{StaticResource AcademicGoldLine}" Opacity="0.82"
+                                        Visibility="{Binding ShowBottomLine, Converter={StaticResource BooleanVisibility}}"/>
+                              </Grid>
+                              <StackPanel Grid.Column="1" Margin="9,0,0,9">
+                                <TextBlock TextWrapping="Wrap" LineHeight="19" FontSize="12.5" Foreground="{StaticResource InkBrush}" Opacity="0.86">
+                                  <Run Text="{Binding Title, Mode=OneWay}"/><Run Text="{Binding ElapsedBadge, Mode=OneWay}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
+                                </TextBlock>
+                                <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
+                                           Margin="0,2,0,0" TextWrapping="Wrap"
+                                           Visibility="{Binding HasDetail, Converter={StaticResource BooleanVisibility}}"/>
+                              </StackPanel>
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
                     <TextBlock Text="{Binding SourceWarning}" Visibility="{Binding HasSourceWarning, Converter={StaticResource BooleanVisibility}}"
                                Margin="0,0,0,12" Foreground="#9B4A24" FontSize="12" TextWrapping="Wrap"/>
                     <ContentControl Loaded="AnswerHost_OnLoaded" DataContextChanged="AnswerHost_OnDataContextChanged" HorizontalContentAlignment="Stretch"/>

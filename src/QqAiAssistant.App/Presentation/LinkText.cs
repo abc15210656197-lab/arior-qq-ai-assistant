@@ -23,13 +23,7 @@ public static class LinkText
     private static readonly Brush CardInk = FrozenBrush("#201A20");
     private static readonly Brush CardMuted = FrozenBrush("#776D78");
     private static readonly Brush CardAccent = FrozenBrush("#6A005E");
-    private static readonly Brush WebBadgeBg = FrozenBrush("#F3EBF6");
-    private static readonly Brush FileBadgeBg = FrozenBrush("#F5EFE6");
-    private static readonly Brush FileBadgeInk = FrozenBrush("#8A6228");
-    private static readonly Brush PdfBadgeBg = FrozenBrush("#FBECEB");
-    private static readonly Brush PdfBadgeInk = FrozenBrush("#A8322D");
-    private static readonly Brush ImageBadgeBg = FrozenBrush("#EAF3EE");
-    private static readonly Brush ImageBadgeInk = FrozenBrush("#2F6E4E");
+    private static readonly Brush ChatBadgeBg = FrozenBrush("#F3EBF6");
 
     // Warm academic card palette (used inside AcademicDrawer).
     private static readonly Brush AcademicCardSurface = FrozenBrush("#FFFCF6");
@@ -211,14 +205,16 @@ public static class LinkText
         bool academicPalette = false,
         Action? onClick = null)
     {
-        var (badgeBg, badgeInk, iconData) = iconKind switch
+        var iconData = iconKind switch
         {
-            CompactCardIconKind.Pdf => (PdfBadgeBg, PdfBadgeInk, FileIconData),
-            CompactCardIconKind.File => (FileBadgeBg, FileBadgeInk, FileIconData),
-            CompactCardIconKind.Image => (ImageBadgeBg, ImageBadgeInk, ImageIconData),
-            CompactCardIconKind.Media => (WebBadgeBg, CardAccent, MediaIconData),
-            _ => academicPalette ? (AcademicBadgeBg, AcademicAccent, GlobeIconData) : (WebBadgeBg, CardAccent, GlobeIconData)
+            CompactCardIconKind.Pdf => FileIconData,
+            CompactCardIconKind.File => FileIconData,
+            CompactCardIconKind.Image => ImageIconData,
+            CompactCardIconKind.Media => MediaIconData,
+            _ => GlobeIconData
         };
+        var badgeBg = academicPalette ? AcademicBadgeBg : ChatBadgeBg;
+        var badgeInk = academicPalette ? AcademicAccent : CardAccent;
         var accent = academicPalette ? AcademicAccent : CardAccent;
         var surface = academicPalette ? AcademicCardSurface : CardSurface;
         var hoverSurface = academicPalette ? AcademicCardHover : CardHoverSurface;

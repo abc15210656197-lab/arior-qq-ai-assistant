@@ -335,6 +335,9 @@ public sealed partial class MainWindowViewModel
         string? account = null;
         try { account = _chatHistoryStore?.AccountId; }
         catch { ReportHistoryFailure(); }
+        var elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero;
+        var processingSteps = _aiLoadingTrail.CaptureCompletedSnapshot(elapsed,
+            string.IsNullOrWhiteSpace(modelLabel) ? "已完成本次处理" : $"已完成：{modelLabel}");
         var completed = new ChatTurnViewModel(question, AiAnswer, AiCitations, AiEvidenceNotice, modelLabel, sources)
         {
             TurnId = _pendingHistoryTurn?.TurnId ?? Guid.NewGuid().ToString("N"),
@@ -352,10 +355,11 @@ public sealed partial class MainWindowViewModel
             KnowledgeProposals = knowledgeProposals,
             ReferencedAcademicItems = referencedAcademicItems,
             CompletedAtUtc = now,
-            Elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero,
+            Elapsed = elapsed,
             TokenUsage = _answerTokenUsage,
             ModelRequests = _answerModelRequests,
-            UsageReportedRequests = _answerUsageRequests
+            UsageReportedRequests = _answerUsageRequests,
+            ProcessingSteps = processingSteps
         };
         completed.RequestCompletionEntrance();
         ClearLastAiFailure();

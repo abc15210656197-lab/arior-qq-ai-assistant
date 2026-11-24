@@ -72,4 +72,29 @@ public sealed class ChatHistoryCodecTests
         };
         Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(turn, "10001"));
     }
+
+    [Fact]
+    public void Processing_steps_round_trip_and_invalid_steps_are_rejected()
+    {
+        var steps = new[]
+        {
+            new ChatHistoryProcessingStep("Memory", "已载入个人资料与群聊知识背景"),
+            new ChatHistoryProcessingStep("Route", "已确定路径：全量通读所选范围", "按所选群聊读取", "24.3s"),
+            new ChatHistoryProcessingStep("Render", "已完成回答", null, "1.2s")
+        };
+        var withSteps = Turn() with { ProcessingSteps = steps };
+        var restored = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(withSteps, "10001"), "10001");
+        Assert.NotNull(restored.ProcessingSteps);
+        Assert.Equal(steps, restored.ProcessingSteps);
+
+        Assert.Null(ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(Turn(), "10001"), "10001").ProcessingSteps);
+        Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(Turn() with
+        {
+            ProcessingSteps = [new ChatHistoryProcessingStep("UnknownKind", "非法类型")]
+        }, "10001"));
+        Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(Turn() with
+        {
+            ProcessingSteps = [new ChatHistoryProcessingStep("Route", "   ")]
+        }, "10001"));
+    }
 }

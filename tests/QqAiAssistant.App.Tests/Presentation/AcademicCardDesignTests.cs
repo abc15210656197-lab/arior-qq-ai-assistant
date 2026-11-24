@@ -222,6 +222,14 @@ public sealed class AcademicCardDesignTests
         Assert.DoesNotContain("AccentBrush", loadingXml, StringComparison.Ordinal);
         Assert.DoesNotContain("6A005E", loadingXml, StringComparison.OrdinalIgnoreCase);
 
+        // Completed chat turns display a collapsed-by-default processing steps toggle right above the answer.
+        var turnStepsToggle = Assert.Single(mainLayout.Descendants(Ui + "ToggleButton"),
+            e => (string?)e.Attribute(Xaml + "Name") == "TurnStepsToggle");
+        Assert.Equal("False", (string?)turnStepsToggle.Attribute("IsChecked"));
+        var turnStepsList = Assert.Single(mainLayout.Descendants(Ui + "ItemsControl"),
+            e => (string?)e.Attribute("ItemsSource") == "{Binding ProcessingStepItems}");
+        Assert.NotNull(turnStepsList);
+
         // ProposalGroup renders a single unbroken outer S-curve across all sub-rows.
         var groupTemplate = Assert.Single(resources.Elements(Ui + "DataTemplate"),
             e => (string?)e.Attribute(Xaml + "Key") == "ChecklistProposalGroupTemplate");
@@ -237,6 +245,54 @@ public sealed class AcademicCardDesignTests
             e => (string?)e.Attribute("Grid.Column") == "2");
         Assert.Equal("Center", (string?)rightColumn.Attribute("VerticalAlignment"));
     }
+
+    [Fact]
+    public void MainChatCompactAttachmentCardsUseUnifiedPurpleBadgeAndCompletedTrailSnapshotFinalizesActiveStep() => InSta(() =>
+    {
+        foreach (var kind in Enum.GetValues<LinkText.CompactCardIconKind>())
+        {
+            var button = LinkText.CreateCompactIconCard("附件示例", "图片", kind, showExternalArrow: false,
+                toolTip: "tip", automationName: "name", academicPalette: false);
+            var grid = Assert.IsType<Grid>(button.Content);
+            var badge = Assert.IsType<Border>(grid.Children[0]);
+            var path = Assert.IsType<System.Windows.Shapes.Path>(badge.Child);
+            Assert.Equal("#FFF3EBF6", Assert.IsType<System.Windows.Media.SolidColorBrush>(badge.Background).Color.ToString());
+            Assert.Equal("#FF6A005E", Assert.IsType<System.Windows.Media.SolidColorBrush>(path.Stroke).Color.ToString());
+        }
+
+        long ticks = 0;
+        var trail = new QqAiAssistant.App.ViewModels.AiLoadingTrail(
+            () => ticks,
+            (start, end) => TimeSpan.FromSeconds(end - start));
+        trail.Reset("正在准备本次请求");
+        ticks = 1;
+        trail.EnterStep("memory", QqAiAssistant.App.ViewModels.AiLoadingStepKind.Memory, "正在载入背景…", "已载入背景");
+        ticks = 4;
+        trail.EnterStep("render", QqAiAssistant.App.ViewModels.AiLoadingStepKind.Render, "正在呈现最终回答…", "已完成回答");
+        ticks = 6;
+
+        var snapshot = trail.CaptureCompletedSnapshot(TimeSpan.FromSeconds(6), "已完成");
+        Assert.Equal(2, snapshot.Length);
+        Assert.Equal("Memory", snapshot[0].Kind);
+        Assert.Equal("已载入背景", snapshot[0].Title);
+        Assert.Equal("3.0s", snapshot[0].Elapsed);
+        Assert.Equal("Render", snapshot[1].Kind);
+        Assert.Equal("已完成回答", snapshot[1].Title);
+        Assert.Equal("2.0s", snapshot[1].Elapsed);
+
+        var turn = new QqAiAssistant.App.ViewModels.ChatTurnViewModel("问题", "回答", "", "", "model")
+        {
+            Elapsed = TimeSpan.FromSeconds(6),
+            ProcessingSteps = snapshot
+        };
+        Assert.True(turn.HasProcessingSteps);
+        Assert.Equal("处理步骤（2 步）", turn.ProcessingStepsHeaderText);
+        Assert.Equal(2, turn.ProcessingStepItems.Count);
+        Assert.False(turn.ProcessingStepItems[0].ShowTopLine);
+        Assert.True(turn.ProcessingStepItems[0].ShowBottomLine);
+        Assert.True(turn.ProcessingStepItems[1].ShowTopLine);
+        Assert.False(turn.ProcessingStepItems[1].ShowBottomLine);
+    });
 
     private static void InSta(Action action)
     {

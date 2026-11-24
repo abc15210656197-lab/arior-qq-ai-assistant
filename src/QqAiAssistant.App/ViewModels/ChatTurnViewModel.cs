@@ -1,10 +1,22 @@
 using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
+using System.Windows.Media;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Services;
 
 namespace QqAiAssistant.App.ViewModels;
+
+public sealed record ChatTurnProcessingStepItem(
+    Geometry IconGeometry,
+    string Title,
+    string Detail,
+    string ElapsedBadge,
+    bool ShowTopLine,
+    bool ShowBottomLine)
+{
+    public bool HasDetail => !string.IsNullOrWhiteSpace(Detail);
+}
 
 /// <summary>A completed or interrupted local transcript entry; permission to display is not permission to resend.</summary>
 public sealed record ChatTurnViewModel(string Question, string Answer, string Citations,
@@ -35,6 +47,15 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     public AiTokenUsage? TokenUsage { get; init; }
     public int ModelRequests { get; init; }
     public int UsageReportedRequests { get; init; }
+    public IReadOnlyList<ChatHistoryProcessingStep>? ProcessingSteps { get; init; }
+    public bool HasProcessingSteps => ProcessingSteps is { Count: > 0 };
+    public string ProcessingStepsHeaderText => ProcessingSteps is { Count: > 0 } steps
+        ? $"处理步骤（{steps.Count} 步）"
+        : string.Empty;
+    public string ProcessingStepsElapsedText => Elapsed >= TimeSpan.FromMilliseconds(100)
+        ? AiLoadingTrail.FormatElapsed(Elapsed)
+        : string.Empty;
+    public bool HasProcessingStepsElapsed => ProcessingStepsElapsedText.Length > 0;
     public string SourceWarning => EvidenceNotice.Contains("处引用编号不属于本次材料", StringComparison.Ordinal)
         ? "部分结论的出处未核实。请打开原文核对。"
         : EvidenceNotice.Contains(ExamScheduleEvidence.UnverifiedDateNotice, StringComparison.Ordinal)
@@ -65,6 +86,7 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
 
     // Keep the presentation out of value equality, and avoid carrying a stale cache through `with` clones.
     private static readonly ConditionalWeakTable<ChatTurnViewModel, PresentationDocument> PresentationCache = new();
+    private static readonly ConditionalWeakTable<ChatTurnViewModel, IReadOnlyList<ChatTurnProcessingStepItem>> ProcessingStepItemsCache = new();
 
     // Only newly completed turns opt in. This transient marker is not persisted, compared,
     // or copied by record clones, and a remounted view cannot consume it a second time.
@@ -75,4 +97,25 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
 
     public PresentationDocument Presentation => PresentationCache.GetValue(this,
         static turn => AnswerPresentationBuilder.Build(turn.Answer, turn.Sources, turn.PublicWebSources));
+
+    public IReadOnlyList<ChatTurnProcessingStepItem> ProcessingStepItems => ProcessingStepItemsCache.GetValue(this,
+        static turn =>
+        {
+            if (turn.ProcessingSteps is not { Count: > 0 } steps)
+                return [];
+            var items = new ChatTurnProcessingStepItem[steps.Count];
+            for (var i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                var elapsedBadge = string.IsNullOrWhiteSpace(step.Elapsed) ? string.Empty : $"  ·  {step.Elapsed}";
+                items[i] = new ChatTurnProcessingStepItem(
+                    AiLoadingStepViewModel.ResolveIcon(step.Kind),
+                    step.Title,
+                    step.Detail ?? string.Empty,
+                    elapsedBadge,
+                    ShowTopLine: i > 0,
+                    ShowBottomLine: i < steps.Count - 1);
+            }
+            return items;
+        });
 }

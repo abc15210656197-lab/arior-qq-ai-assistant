@@ -25,6 +25,12 @@ public sealed record ChatHistorySession(string SessionId, string Title, DateTime
     public string Summary => $"{UpdatedAtUtc.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm} · {TurnCount} 条问答";
 }
 
+public sealed record ChatHistoryProcessingStep(
+    string Kind,
+    string Title,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Detail = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elapsed = null);
+
 public sealed record ChatHistoryTurn(string TurnId, string Question, string Answer, string Citations,
     string EvidenceNotice, string ModelLabel, AiEvidence[] Sources, ChatHistoryScope? Scope,
     DateTimeOffset StartedAtUtc, DateTimeOffset? CompletedAtUtc, long ElapsedTicks, AiTokenUsage? TokenUsage,
@@ -38,6 +44,8 @@ public sealed record ChatHistoryTurn(string TurnId, string Question, string Answ
     public AiPublicWebSource[]? PublicWebSources { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsAcademicChatContext { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChatHistoryProcessingStep[]? ProcessingSteps { get; init; }
 }
 
 public sealed record ChatHistoryMediaScope(string[] AttachmentIds, bool QqImages, bool QqFiles)
@@ -153,6 +161,11 @@ internal static class ChatHistoryCodec
         Validate(turn, accountId);
         return turn;
     }
+    private static readonly HashSet<string> AllowedProcessingStepKinds = new(StringComparer.Ordinal)
+    {
+        "General", "Memory", "Route", "Sync", "Media", "Plan", "Read", "Repair", "Review", "Arrange", "Web", "Render"
+    };
+
     private static void Validate(ChatHistoryTurn turn, string accountId)
     {
         if (!Guid.TryParseExact(turn.TurnId, "N", out _) || !Enum.IsDefined(turn.Status) ||
@@ -198,5 +211,13 @@ internal static class ChatHistoryCodec
              receipt.CandidateFiles < 0 || receipt.ReturnedFileTextPages < 0 ||
              receipt.SentPdfPages < 0 || receipt.SentAttachedImages < 0 || receipt.SentAttachedTextUnits < 0))
             throw new InvalidDataException("Invalid chat history media receipt.");
+        if (turn.ProcessingSteps is { } steps &&
+            (steps.Length > 24 || steps.Any(step =>
+                step is null ||
+                string.IsNullOrWhiteSpace(step.Kind) || !AllowedProcessingStepKinds.Contains(step.Kind) ||
+                string.IsNullOrWhiteSpace(step.Title) || step.Title.Length > 256 || step.Title.Contains('\0') ||
+                (step.Detail is not null && (step.Detail.Length > 512 || step.Detail.Contains('\0'))) ||
+                (step.Elapsed is not null && (step.Elapsed.Length > 32 || step.Elapsed.Contains('\0'))))))
+            throw new InvalidDataException("Invalid chat history processing steps.");
     }
 }
