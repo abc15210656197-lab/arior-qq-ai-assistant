@@ -788,7 +788,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var jobs = store.GetDueJobsWithQuietWindow(DateTimeOffset.UtcNow, AcademicNoticeExtractor.MaximumBatchSize,
                 allowed.Keys.ToHashSet(StringComparer.Ordinal), TimeSpan.FromMinutes(quietMinutes),
                 TimeSpan.FromMinutes(maxAgeMinutes), bypassQuiet,
-                out var nextQuietWake, out var quietWaiting, out var waitingGroups);
+                out var nextQuietWake, out var quietWaiting, out var waitingGroups,
+                isShortLowUrgencyJob: job => IsShortLowUrgencyOfficialJob(account, job));
             var quietStatusChanged = false;
             lock (_gate)
             {
@@ -1344,6 +1345,57 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             saved = store.ApplyChatImportProposal(proposal, targetDisposition, DateTimeOffset.UtcNow, modelId, rawModelOutput, contextSummary);
         }).ConfigureAwait(false);
         return saved!;
+    }
+
+    private const int ShortLowUrgencyMaximumChars = 120;
+    private static readonly string[] UrgentOfficialMessageKeywords =
+    [
+        "今天", "今日", "今晚", "今早", "明天", "明日", "马上", "立刻", "立即", "尽快",
+        "紧急", "特急", "速看", "抓紧", "即将", "截止", "ddl", "改期", "取消", "延期",
+        "提前", "调课", "停课", "补课", "换教室", "变更", "考试", "测验", "答辩", "面试",
+        "签到", "打卡", "点名", "报名", "选课", "退课", "提交", "上交", "缴纳", "填报", "问卷"
+    ];
+
+    private bool IsShortLowUrgencyOfficialJob(string account, AcademicJob job)
+    {
+        try
+        {
+            var message = _session.ReadAcademicSource(account, job.Source);
+            if (message is null) return false;
+            var text = AcademicNoticeContextSelector.PlainText(message);
+            var hasMedia = AcademicNoticeContextSelector.MediaOf(message, job.Source).Count > 0;
+            var hasLinks = AcademicNoticeMaterialReader.ArchivedUrls(message).Count > 0;
+            return IsShortLowUrgencyOfficialMessage(text, hasMedia, hasLinks);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsShortLowUrgencyOfficialMessage(string? plainText, bool hasMedia, bool hasLinks)
+    {
+        if (hasMedia || hasLinks) return false;
+        var trimmed = (plainText ?? string.Empty).Trim();
+        if (trimmed.Length > ShortLowUrgencyMaximumChars) return false;
+        if (ContainsClockTime(trimmed)) return false;
+        foreach (var keyword in UrgentOfficialMessageKeywords)
+            if (trimmed.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return false;
+        return true;
+    }
+
+    private static bool ContainsClockTime(string text)
+    {
+        for (var index = 1; index < text.Length - 2; index++)
+        {
+            if (text[index] is not (':' or '：')) continue;
+            if (char.IsAsciiDigit(text[index - 1]) &&
+                char.IsAsciiDigit(text[index + 1]) &&
+                char.IsAsciiDigit(text[index + 2]))
+                return true;
+        }
+        return false;
     }
 
     private void SetNotice(string? notice, bool refresh = false)

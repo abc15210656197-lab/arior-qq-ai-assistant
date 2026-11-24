@@ -482,6 +482,74 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Contains("线代课件", ledgerRun.ContextSummary);
     }
 
+    [Fact]
+    public void SoloShortLowUrgencyOfficialMessageExtendsQuietWindowUntilSecondMessageArrives()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["group-short", "group-urgent"], BaseTime.AddHours(-1));
+        store.EnqueueBatch([
+            new AcademicSource("s1", "group-short", "课程群A", BaseTime),
+            new AcademicSource("u1", "group-urgent", "课程群B", BaseTime)
+        ], receivedAtUtc: BaseTime);
+
+        bool IsShortLowUrgency(AcademicJob job) => job.Source.MessageId == "s1";
+
+        // At t+15min: the urgent message releases at the standard 15-min quiet window,
+        // while the solo short low-urgency message waits up to 2x (30 min) so follow-ups can batch together.
+        var at15 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(15), 12, null,
+            TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(20), bypassQuietWindow: false,
+            out var nextWake, out var waitingCount, out var waitingGroups, IsShortLowUrgency);
+        Assert.Equal(["u1"], at15.Select(job => job.Source.MessageId).ToArray());
+        Assert.Equal(1, waitingCount);
+        Assert.Equal(BaseTime.AddMinutes(30), nextWake);
+        var waitingGroup = Assert.Single(waitingGroups);
+        Assert.Equal("group-short", waitingGroup.GroupId);
+        Assert.Equal(BaseTime.AddMinutes(30), waitingGroup.ReadyAtUtc);
+
+        // Manual flush bypasses the extended window immediately.
+        var flushed = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(16), 12, null,
+            TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(20), bypassQuietWindow: true,
+            out _, out var flushedWaiting, out _, IsShortLowUrgency);
+        Assert.Equal(["s1", "u1"], flushed.Select(job => job.Source.MessageId).ToArray());
+        Assert.Equal(0, flushedWaiting);
+
+        // Without a 2nd message, the solo short message still releases cleanly at t+30min (never dropped).
+        var at30 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(30), 12, null,
+            TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(20), bypassQuietWindow: false,
+            out nextWake, out waitingCount, out _, IsShortLowUrgency);
+        Assert.Equal(["s1", "u1"], at30.Select(job => job.Source.MessageId).ToArray());
+        Assert.Equal(0, waitingCount);
+        Assert.Null(nextWake);
+
+        // When a 2nd message arrives at t+20min, group-short immediately drops back to the standard 20-min max-age
+        // and both messages release together right away instead of waiting until t+30min.
+        store.EnqueueBatch([new AcademicSource("s2", "group-short", "课程群A", BaseTime.AddMinutes(20))],
+            receivedAtUtc: BaseTime.AddMinutes(20));
+        var at20WithSecond = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(20), 12, null,
+            TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(20), bypassQuietWindow: false,
+            out _, out waitingCount, out _, IsShortLowUrgency);
+        Assert.Equal(["s1", "u1", "s2"], at20WithSecond.Select(job => job.Source.MessageId).ToArray());
+        Assert.Equal(0, waitingCount);
+    }
+
+    [Fact]
+    public void ShortLowUrgencyClassifierRespectsLengthMediaLinksClockTimesAndUrgentKeywords()
+    {
+        Assert.True(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("收到，谢谢老师！", hasMedia: false, hasLinks: false));
+        Assert.True(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("课件已经上传群文件，有空可以看下。", hasMedia: false, hasLinks: false));
+
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("收到", hasMedia: true, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("链接在这里", hasMedia: false, hasLinks: true));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage(new string('通', 121), hasMedia: false, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("请 18:30 前确认分组", hasMedia: false, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("下午 14：00 开会", hasMedia: false, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("明天调课通知", hasMedia: false, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("DDL 提醒一下", hasMedia: false, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("请尽快提交作业", hasMedia: false, hasLinks: false));
+        Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("期中考试安排见群公告", hasMedia: false, hasLinks: false));
+    }
+
     private sealed class CapturingStubAiClient(string answer) : ILocalAiClient
     {
         public AiRequest? LastRequest { get; private set; }

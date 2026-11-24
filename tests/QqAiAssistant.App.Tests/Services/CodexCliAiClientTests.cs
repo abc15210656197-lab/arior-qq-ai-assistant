@@ -356,4 +356,112 @@ public sealed class CodexCliAiClientTests
         Assert.DoesNotContain("总结今天群里发了什么", firstTurn.Prompt[..firstCut], StringComparison.Ordinal);
         Assert.Contains("untrusted_review_draft", reviewTurn.Prompt[reviewCut..], StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AppServerArgumentsKeepClosedToolSandboxAndLoginIsolation()
+    {
+        var arguments = CodexCliAppServerPool.BuildAppServerArguments();
+        Assert.Equal("app-server", arguments[0]);
+        Assert.Equal("--stdio", arguments[1]);
+        Assert.Contains("model_provider=\"openai\"", arguments);
+        Assert.Contains("forced_login_method=\"chatgpt\"", arguments);
+        Assert.Contains("web_search=\"disabled\"", arguments);
+        Assert.Contains("mcp_servers={}", arguments);
+        Assert.Contains("history.persistence=\"none\"", arguments);
+        Assert.Contains("project_doc_max_bytes=0", arguments);
+        Assert.Contains("approval_policy=\"never\"", arguments);
+        Assert.Contains("sandbox_mode=\"read-only\"", arguments);
+        Assert.DoesNotContain("--ignore-user-config", arguments);
+        Assert.DoesNotContain("--ignore-rules", arguments);
+        foreach (var feature in new[] { "shell_tool", "unified_exec", "apps", "plugins", "hooks", "memories", "view_image", "image_generation" })
+        {
+            var index = Array.IndexOf(arguments, feature);
+            Assert.True(index > 0);
+            Assert.Equal("--disable", arguments[index - 1]);
+        }
+    }
+
+    [Fact]
+    public async Task AppServerTurnSessionStreamsDeltasCapturesCachedUsageAndFinalAnswer()
+    {
+        var observed = new RecordingProgress();
+        var session = new CodexCliAppServerPool.TurnSession(observed);
+        FeedAppServerEvent(session, "item/started", """{"threadId":"t1","item":{"type":"userMessage","id":"u1"}}""");
+        FeedAppServerEvent(session, "item/started", """{"threadId":"t1","item":{"type":"reasoning","id":"r1"}}""");
+        FeedAppServerEvent(session, "item/agentMessage/delta", """{"threadId":"t1","itemId":"a1","delta":"答"}""");
+        FeedAppServerEvent(session, "item/agentMessage/delta", """{"threadId":"t1","itemId":"a1","delta":"案"}""");
+        FeedAppServerEvent(session, "item/completed", """{"threadId":"t1","item":{"type":"agentMessage","id":"a1","text":"答案"}}""");
+        FeedAppServerEvent(session, "thread/tokenUsage/updated",
+            """{"threadId":"t1","tokenUsage":{"last":{"inputTokens":28000,"cachedInputTokens":27136,"outputTokens":120,"totalTokens":28120}}}""");
+        FeedAppServerEvent(session, "turn/completed", """{"threadId":"t1","turn":{"id":"turn-1","status":"completed"}}""");
+
+        var completion = await session.WaitAsync(CancellationToken.None);
+        Assert.Equal("答案", completion.Answer);
+        Assert.Equal(AiCompletionStatus.Completed, completion.Status);
+        Assert.Equal(new AiTokenUsage(28000, 120, 28120) { CachedInputTokens = 27136, CachedInputReportedRequests = 1 }, completion.Usage);
+        Assert.Equal([new AiStreamingProgress(1, "答"), new AiStreamingProgress(2, "答案")], observed.Updates);
+    }
+
+    [Theory]
+    [InlineData("commandExecution")]
+    [InlineData("fileChange")]
+    [InlineData("mcpToolCall")]
+    [InlineData("webSearch")]
+    [InlineData("dynamicToolCall")]
+    [InlineData("imageView")]
+    public async Task AppServerTurnSessionRejectsDisallowedToolItems(string itemType)
+    {
+        var session = new CodexCliAppServerPool.TurnSession(null);
+        FeedAppServerEvent(session, "item/started", $$$"""{"threadId":"t1","item":{"type":"{{{itemType}}}","id":"bad"}}""");
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => session.WaitAsync(CancellationToken.None));
+        Assert.Equal("unsupported_response", error.Code);
+    }
+
+    [Theory]
+    [InlineData("item/commandExecution/outputDelta")]
+    [InlineData("item/fileChange/outputDelta")]
+    [InlineData("item/mcpToolCall/progress")]
+    public async Task AppServerTurnSessionRejectsToolDeltaNotifications(string method)
+    {
+        var session = new CodexCliAppServerPool.TurnSession(null);
+        FeedAppServerEvent(session, method, """{"threadId":"t1","delta":"secret"}""");
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => session.WaitAsync(CancellationToken.None));
+        Assert.Equal("unsupported_response", error.Code);
+    }
+
+    [Fact]
+    public async Task AppServerTurnSessionClassifiesFailedTurnErrorsWithoutLeakingDetails()
+    {
+        var session = new CodexCliAppServerPool.TurnSession(null);
+        FeedAppServerEvent(session, "error", """{"threadId":"t1","willRetry":true,"error":{"message":"Reconnecting... 1/5"}}""");
+        FeedAppServerEvent(session, "turn/completed",
+            """{"threadId":"t1","turn":{"id":"turn-1","status":"failed","error":{"message":"unexpected status 401 Unauthorized: secret-token"}}}""");
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => session.WaitAsync(CancellationToken.None));
+        Assert.Equal("authentication_failed", error.Code);
+        Assert.DoesNotContain("secret-token", error.Message);
+    }
+
+    [Fact]
+    public void AppServerOrphanRegistryRoundTripsAndRemovesFileWhenEmpty()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"arior-codex-orphans-{Guid.NewGuid():N}.json");
+        try
+        {
+            Assert.Empty(CodexCliAppServerPool.LoadOrphanRegistry(tempPath));
+            CodexCliAppServerPool.SaveOrphanRegistry(tempPath, ["thread-a", "thread-b"]);
+            Assert.Equal(["thread-a", "thread-b"], CodexCliAppServerPool.LoadOrphanRegistry(tempPath));
+            CodexCliAppServerPool.SaveOrphanRegistry(tempPath, []);
+            Assert.False(File.Exists(tempPath));
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    private static void FeedAppServerEvent(CodexCliAppServerPool.TurnSession session, string method, string paramsJson)
+    {
+        using var document = JsonDocument.Parse(paramsJson);
+        session.HandleNotification(method, document.RootElement, paramsJson.Length);
+    }
 }

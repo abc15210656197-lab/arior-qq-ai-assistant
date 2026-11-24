@@ -22,18 +22,18 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     // selected ID all the way to --model; an unavailable choice is never silently replaced.
     public static IReadOnlyList<string> SupportedModelIds { get; } = Array.AsReadOnly(new[]
         { "gpt-6-astra", ModelId, "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna" });
-    private const int MaximumEventCharacters = 4 * 1024 * 1024;
-    private const int MaximumEventStreamCharacters = 16 * 1024 * 1024;
+    internal const int MaximumEventCharacters = 4 * 1024 * 1024;
+    internal const int MaximumEventStreamCharacters = 16 * 1024 * 1024;
     private const int MaximumStatusCharacters = 16 * 1024;
-    private const string ManagedTemp = CliProxyRuntimePolicy.Root + @"\Temp";
+    internal const string ManagedTemp = CliProxyRuntimePolicy.Root + @"\Temp";
     private const string WorkingDirectory = ManagedTemp + @"\codex-cli-empty";
     private const string VerifiedSignerMarker = "arior-official-openai-codex";
     // Large authorized inputs and reasoning can remain quiet for several minutes.
     // Keep a bounded turn deadline; the caller can still cancel immediately.
-    private static readonly TimeSpan TurnTimeout = LocalAiClient.DefaultRequestTimeout;
-    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan TurnTimeout = LocalAiClient.DefaultRequestTimeout;
+    internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan LoginStatusCacheTtl = TimeSpan.FromMinutes(2);
-    private static readonly UTF8Encoding Utf8 = new(false, true);
+    internal static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions PromptJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     // Process-scoped random key for stable citation aliases on identical original batches (enables OpenAI prompt caching).
     private static readonly byte[] PromptCacheKey = RandomNumberGenerator.GetBytes(32);
@@ -48,7 +48,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     internal const string MaterialServerName = "qqai";
     private const string MaterialTokenVariable = "ARIOR_QQAI_MATERIALS_TOKEN";
     private readonly HashSet<string> _deliveredVisualIds = new(StringComparer.Ordinal);
-    private static readonly string[] DisabledFeatures =
+    internal static readonly string[] DisabledFeatures =
     [
         "shell_tool", "unified_exec", "shell_snapshot", "view_image", "image_generation",
         "hooks", "memories", "apps", "plugins", "remote_plugin", "plugin_discovery_prefetch",
@@ -180,22 +180,33 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         using var executable = await FindVerifiedExecutableAsync(work, cancellationToken).ConfigureAwait(false);
         await RequireChatGptLoginAsync(executable.Path, work, cancellationToken, allowCached: true).ConfigureAwait(false);
         using var visualInputs = await StageImagesAsync(images, cancellationToken).ConfigureAwait(false);
-        var start = CreateProcessInfo(executable.Path, work,
-            BuildTurnArguments(turn.Effort, turn.ModelId, turn.DetailedAnswer, visualInputs?.Paths, turn.EnablePublicWeb, materials?.Url));
-        if (materials is not null) start.Environment[MaterialTokenVariable] = materials.BearerToken;
         var stopwatch = Stopwatch.StartNew();
         var audit = TokenAuditEvents.Current is { Enabled: true }
             ? TokenAuditEvents.Measure(request, Math.Max(0L, turn.InputBytes - 1024L),
                 turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
                 hasMaterialTools: materials is not null, streaming: progress is not null)
             : null;
-        (int ExitCode, AiCompletion Output, string Status) result;
+        AiCompletion rawOutput;
         try
         {
-            result = await RunAsync(start, turn.Prompt, (reader, token) => ReadTurnAsync(reader, token, progress, turn.EnablePublicWeb,
-                    allowMaterialTools: materials is not null),
-                TurnTimeout, captureStatus: false,
-                cancellationToken).ConfigureAwait(false);
+            if (!turn.EnablePublicWeb && materials is null)
+            {
+                try
+                {
+                    rawOutput = await CodexCliAppServerPool.Shared.CompleteTurnAsync(
+                        executable.Path, work, turn, visualInputs?.Paths, progress, cancellationToken).ConfigureAwait(false);
+                }
+                catch (CodexCliAppServerPool.AppServerTransportException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
+                        progress, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
+                    progress, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -212,6 +223,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
             throw;
         }
+        catch (ExecProviderFailureException error)
+        {
+            if (audit is not null)
+                TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelProviderError, stopwatch.ElapsedMilliseconds, error.Usage);
+            throw Error("provider_error");
+        }
         catch (Exception error)
         {
             if (audit is not null)
@@ -219,24 +237,17 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
             throw;
         }
-        if (result.ExitCode != 0)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelProviderError, stopwatch.ElapsedMilliseconds, result.Output?.Usage);
-            throw Error("provider_error");
-        }
         RecordLoginVerified(executable.Path);
         AiCompletion completion;
         try
         {
-            completion = turn.Citations?.Restore(result.Output) ?? result.Output;
+            completion = turn.Citations?.Restore(rawOutput) ?? rawOutput;
         }
         catch (Exception error)
         {
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, result.Output?.Usage);
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, rawOutput?.Usage);
             throw;
         }
         if (audit is not null)
@@ -245,6 +256,26 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         if (completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" } && images.Length != 0)
             lock (_deliveredVisualIds) _deliveredVisualIds.UnionWith(images.Select(image => image.SourceEvidenceId));
         return completion;
+    }
+
+    private static async Task<AiCompletion> CompleteViaExecAsync(string executablePath, string work, PreparedTurn turn,
+        IReadOnlyList<string>? imagePaths, CodexCliMaterialTools? materials, IProgress<AiStreamingProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var start = CreateProcessInfo(executablePath, work,
+            BuildTurnArguments(turn.Effort, turn.ModelId, turn.DetailedAnswer, imagePaths, turn.EnablePublicWeb, materials?.Url));
+        if (materials is not null) start.Environment[MaterialTokenVariable] = materials.BearerToken;
+        var result = await RunAsync(start, turn.Prompt, (reader, token) => ReadTurnAsync(reader, token, progress, turn.EnablePublicWeb,
+                allowMaterialTools: materials is not null),
+            TurnTimeout, captureStatus: false,
+            cancellationToken).ConfigureAwait(false);
+        if (result.ExitCode != 0) throw new ExecProviderFailureException(result.Output?.Usage);
+        return result.Output;
+    }
+
+    private sealed class ExecProviderFailureException(AiTokenUsage? usage) : Exception
+    {
+        public AiTokenUsage? Usage { get; } = usage;
     }
 
     public long GetInputUtf8ByteUpperBound(AiRequest request)
@@ -764,6 +795,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private static void InvalidateLoginCache()
     {
         lock (LoginCacheGate) _cachedLogin = null;
+        _ = CodexCliAppServerPool.Shared.ShutdownAsync();
     }
 
     internal static bool HasChatGptLoginMarker(string standardOutput, string standardError) =>
@@ -1152,7 +1184,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         string ModelId = CodexCliAiClient.ModelId, bool DetailedAnswer = false, bool EnablePublicWeb = false,
         int SystemInstructionBytes = 0, int SystemInstructionChars = 0);
 
-    private static LocalAiException Error(string code) => new(code, code switch
+    internal static LocalAiException Error(string code) => new(code, code switch
     {
         "cli_unavailable" => "未找到可验证为 OpenAI 发布的 Codex CLI。",
         "cli_work_directory" => "无法准备独立的 Codex CLI 工作目录，请检查本地存储。",
