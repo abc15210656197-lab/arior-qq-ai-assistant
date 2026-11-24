@@ -72,7 +72,9 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Click(Assert.IsType<ToggleButton>(drawer.FindName("AllAgendaTab")));
                 Layout(drawer);
                 Drain(drawer.SnapshotRefreshTask);
-                Assert.Equal(3, rows.Items.Count);
+                var grouped = Assert.IsType<AcademicDrawer.ProposalGroupRow>(Assert.Single(rows.Items));
+                Assert.Equal("工作坊", grouped.Title);
+                Assert.Equal(3, ProposalCount());
                 var firstRow = Row(first.Title);
                 var expand = Assert.Single(Descendants(firstRow).OfType<Expander>(), e => Equals(e.Header, "对照原文"));
                 expand.IsExpanded = true;
@@ -82,7 +84,8 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Assert.Equal(first.Evidence.Source, openedSource);
                 Drain(drawer.SnapshotRefreshTask);
                 Click(Action(Row(first.Title), "采用"));
-                WaitForRows(2);
+                WaitForProposals(2);
+                Assert.Equal(2, Assert.IsType<AcademicDrawer.ProposalGroupRow>(Assert.Single(rows.Items)).Rows.Length);
 
                 Click(Action(Row(edit.Title), "修改"));
                 Layout(drawer);
@@ -98,35 +101,44 @@ public sealed partial class GroupMemoryManagementRenderTests
                 end.SelectedTime = new(16, 0);
                 Assert.IsType<TextBox>(drawer.FindName("LocationInput")).Text = "丁室";
                 Click(Assert.IsType<Button>(drawer.FindName("SaveItemButton")));
-                WaitForRows(1);
+                WaitForProposals(1);
+                Assert.Equal(decline.Title, Assert.IsType<AcademicDrawer.ProposalRow>(Assert.Single(rows.Items)).Title);
                 Click(Action(Row(decline.Title), "舍弃"));
-                WaitForRows(0);
+                WaitForProposals(0);
+                Assert.Empty(rows.Items);
                 Assert.Equal(true, Assert.IsType<ToggleButton>(drawer.FindName("AllAgendaTab")).IsChecked);
 
-                ListBoxItem Row(string label) => Assert.Single(Descendants(rows).OfType<ListBoxItem>(), row =>
-                    Descendants(row).OfType<TextBlock>().Any(text => text.Text == label));
-                void WaitForRows(int count)
+                int ProposalCount() => rows.Items.Cast<object>().Sum(entry => entry switch
+                {
+                    AcademicDrawer.ProposalGroupRow group => group.Rows.Length,
+                    AcademicDrawer.ProposalRow => 1,
+                    _ => 0
+                });
+                ContentPresenter Row(string label) => Assert.Single(Descendants(rows).OfType<ContentPresenter>(), presenter =>
+                    presenter.Content is AcademicDrawer.ProposalRow proposal && proposal.Title == label);
+                void WaitForProposals(int count)
                 {
                     var frame = new DispatcherFrame();
                     var until = DateTime.UtcNow.AddSeconds(12);
                     var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
                     timer.Tick += (_, _) =>
                     {
-                        if ((rows.Items.Count == count && ((Grid)drawer.FindName("DrawerDialog")).Visibility != Visibility.Visible) ||
+                        if ((ProposalCount() == count && ((Grid)drawer.FindName("DrawerDialog")).Visibility != Visibility.Visible) ||
                             DateTime.UtcNow >= until) frame.Continue = false;
                     };
                     timer.Start();
                     try { Dispatcher.PushFrame(frame); }
                     finally { timer.Stop(); }
+                    Drain(drawer.SnapshotRefreshTask);
                     Layout(drawer);
-                    Assert.Equal(count, rows.Items.Count);
+                    Assert.Equal(count, ProposalCount());
                     Assert.Equal(AcademicItemDisposition.Read, Assert.Single(replay.GetSnapshot().Workflow!.Items).GetDisposition());
                 }
             }
             finally { drawer.Detach(); host.RootVisual = null; }
         }
 
-        static Button Action(ListBoxItem row, string label) => Assert.Single(Descendants(row).OfType<Button>(),
+        static Button Action(DependencyObject row, string label) => Assert.Single(Descendants(row).OfType<Button>(),
             button => Equals(button.Content, label));
         static void Click(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
     }
