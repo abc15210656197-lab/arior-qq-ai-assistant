@@ -81,9 +81,10 @@ public static class TokenAuditEvents
         var dynamicBreakdown = SplitDynamicMemoryBytes(dynamicText);
 
         var comparisons = request.AcademicSavedItemComparisons;
+        var expanded = request.AcademicExpandedSavedItems;
         var existing = request.AcademicExistingItems;
-        var comparisonCount = comparisons.Count + existing.Count;
-        var comparisonBytes = MeasureJsonBytes(comparisons) + MeasureJsonBytes(existing);
+        var comparisonCount = comparisons.Count + expanded.Count + existing.Count;
+        var comparisonBytes = AcademicExtractionWire.MeasureComparisonWireBytes(request, MeasureJsonOptions);
 
         var fragments = request.AcademicOpenFragments;
         var fragmentCount = fragments.Count;
@@ -289,7 +290,8 @@ public static class TokenAuditEvents
             if (request.Question.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, StringComparison.Ordinal))
                 return TokenAuditCallKind.AcademicScheduleReview;
             var hasRepair = request.Evidence.Any(e => e?.AcademicRepairFeedback is not null);
-            var hasLookup = request.Evidence.Any(e => e?.AcademicLookupStatus is not null);
+            var hasLookup = request.Evidence.Any(e => e?.AcademicLookupStatus is not null) ||
+                request.AcademicExpandedSavedItems.Count > 0;
             var hasRecheck = request.Evidence.Any(e => e?.AcademicRecheckTarget is not null);
             if (request.IsAcademicChronologicalRead)
                 return hasRepair ? TokenAuditCallKind.AcademicCommunityRepair

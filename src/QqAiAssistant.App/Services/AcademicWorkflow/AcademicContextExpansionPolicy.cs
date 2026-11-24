@@ -10,9 +10,11 @@ internal enum AcademicInformationGap { None = 0, Subject = 1, Date = 2, Time = 4
 /// many more context messages the notice may take.
 /// </summary>
 internal sealed record AcademicContextExpansionRequest(AcademicInformationGap MissingFields, IReadOnlyList<string> QueryTerms,
-    AcademicLookupDirection Direction = AcademicLookupDirection.Search, int Round = 1, int RemainingMessages = int.MaxValue, int? WindowMinutes = null)
+    AcademicLookupDirection Direction = AcademicLookupDirection.Search, int Round = 1, int RemainingMessages = int.MaxValue,
+    int? WindowMinutes = null, IReadOnlyList<string>? ExpandItemIds = null, bool HasMessageLookup = true)
 {
-    internal bool ShouldExpand => MissingFields != AcademicInformationGap.None;
+    internal bool ShouldExpand => MissingFields != AcademicInformationGap.None || ExpandItemIds is { Count: > 0 };
+    internal IReadOnlyList<string> RequestedExpandItemIds => ExpandItemIds ?? [];
 }
 
 /// <summary>Identifies a reason for one bounded evidence search; it never supplies or confirms a missing value.</summary>

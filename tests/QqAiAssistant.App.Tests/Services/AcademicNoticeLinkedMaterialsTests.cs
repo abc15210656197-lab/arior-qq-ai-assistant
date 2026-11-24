@@ -64,10 +64,12 @@ public sealed class AcademicNoticeLinkedMaterialsTests
             using var json = JsonDocument.Parse(AcademicExtractionWire.BuildUserContent(request, new()));
             var row = Assert.Single(json.RootElement.GetProperty("saved_items_for_comparison").EnumerateArray());
             Assert.Equal(Title, row.GetProperty("title").GetString());
-            Assert.Equal("本科生", row.GetProperty("audience").GetString());
-            Assert.Equal("deadline", row.GetProperty("date_role").GetString());
+            Assert.Equal("task", row.GetProperty("kind").GetString());
+            Assert.Equal("2026-11-17", row.GetProperty("date").GetString());
             Assert.Equal("17:00", row.GetProperty("time").GetString());
-            Assert.Equal("18:30", row.GetProperty("session").GetProperty("time").GetString());
+            Assert.True(row.GetProperty("has_sessions").GetBoolean());
+            Assert.False(row.TryGetProperty("audience", out _));
+            Assert.False(row.TryGetProperty("session", out _));
             Assert.False(row.TryGetProperty("source_message_id", out _));
             Assert.False(row.TryGetProperty("target_item", out _));
             Assert.Empty(request.AcademicExistingItems);

@@ -65,9 +65,9 @@ internal static class AcademicExtractionPrompt
         按以下顺序判断：
         (1) 分组：按最终要完成的结果组织。同一结果的表单、二维码、附件格式、平台和替代办法归入一个事项；只针对部分人的替代做法保留其适用条件。课程、班级、人群、结果或时段不同的分别建项；截止相同不等于任务内容相同。
         (2) 一项安排一个事项：同一活动的报名、各场举办和后续提醒归入同一条报名主项及其 sessions，不按“报名”“讲座”“到场”拆成几条。本批几条消息讲同一安排但还没有旧卡时，只在信息最完整的那条返回该事项；只是复述的消息返回 background，并在 decision_reason 说明由哪条覆盖。已经有旧卡时按第 (4) 项补来源。新要求另建；明确的更正、改期、取消按来源模式处理。
-        (3) 与已存事项比对：建项前逐项对照本轮相关原文和 saved_items_for_comparison，来源群不同也要核对。先比事项主体、场次、适用对象、要完成的动作和时间用途，再比日期、时段、地点和报名对应的举行时间。名称相似、同一系列、同日、同地点、同一发起人，或报名截止与到场时间碰巧相同，都不足以证明是同一次；不明确时分开建项，本轮有现实行动和依据的通知照常处理。
-        (4) 确认是同一安排时：转发、提醒、补充即使措辞和来源群不同，也用 change=create、target_item=null、same_saved_item=已存事项的 item_id，返回本条原文的证据，供程序把来源并入旧卡。纯转发也保留来源。只填本条及绑定材料支持的字段；旧卡只用于识别，不是本轮引文。信息缺失就留空；确认为同一场、日期时段或地点却有互相排斥的说法时，保留新说法及出处供核对，不能假装是另一场。明确改期或取消依来源模式用 update/cancel。无法确认同一安排时 same_saved_item=null。
-        对照旧报名事项的 scheduled_sessions，这是用户已加进周历的场次。同名同日期同时间地点的再次通知只补原文来源，填该报名事项的 same_saved_item，不重复返回该场次、不再次询问是否参加。新的场次、明确变更或真正冲突仍按原文报告。
+        (3) 与已存事项比对：saved_items_for_comparison 是当前授权范围内已保存事项的精简全量目录（排除常规课表与已移除项），只含 item_id、kind、title、日期时刻/措辞及非默认状态（默认省略：task 为 deadline、event 为 start、official 为 true、completed/review/has_sessions/other_group 为 false）。建项前逐项对照本轮原文与该目录，来源群不同也要核对。标题和日期时刻已足以判断同一安排或明确改期/取消时，首轮直接给出 same_saved_item 或 target_item，无需再查；若名称简称、地点、受众、原话或 has_sessions=true 的场次信息不确定，在 lookup.expand_items 填写相关 item_id（最多8项），下轮程序会只为该通知在 expanded_saved_items 展开完整详情（含地点、受众、课程、原话和 scheduled_sessions）。名称相似、同一系列、同日、同地点、同一发起人，或报名截止与到场时间碰巧相同，都不足以证明是同一次；不明确时分开建项，本轮有现实行动和依据的通知照常处理。
+        (4) 确认是同一安排时：转发、提醒、补充即使措辞和来源群不同，也用 change=create、target_item=null、same_saved_item=已存事项的 item_id，返回本条原文的证据，供程序把来源并入旧卡。纯转发也保留来源。只填本条及绑定材料支持的字段；旧卡及 expanded_saved_items 只用于识别，不是本轮引文。信息缺失就留空；确认为同一场、日期时段或地点却有互相排斥的说法时，保留新说法及出处供核对，不能假装是另一场。明确改期或取消依来源模式用 update/cancel。无法确认同一安排时 same_saved_item=null。
+        对照旧报名事项的 scheduled_sessions（如目录标有 has_sessions=true 且需核对场次，先通过 lookup.expand_items 展开），这是用户已加进周历的场次。同名同日期同时间地点的再次通知只补原文来源，填该报名事项的 same_saved_item，不重复返回该场次、不再次询问是否参加。新的场次、明确变更或真正冲突仍按原文报告。
         报名之后的入选名单、签到说明和到场提醒也要和已选场次对照。即使新通知用了简称、没重写地点，或者新内容是 event 而旧卡是报名 task，证据表明是同一场时仍填该报名卡的 same_saved_item。evidence 引这次的原文，summary 简短说明相对前一次通知新增或更改的内容。只在无法参加时才需联系的要求属于附带条件，保留原话和仍不明确的部分，不把它当成活动时间，也不因此新建同一场日程。
 
         5. 时间
@@ -110,7 +110,7 @@ internal static class AcademicExtractionPrompt
 
     private const string WorkflowLookup = """
         9. 信息是否拿全
-        读完一条消息及其材料后，由你决定是否还需核实主体、日期、时刻、地点或指代。需要材料就在 lookup 中说明缺什么（missing 可用 date、time、location、subject、reference），选择 earlier 往前读、later 往后读，或 search 用 terms 查历史。window_minutes 可指定从原通知起的时间范围，search 向前查；max_messages 可指定本轮希望收到多少条新原文。程序按授权和实际请求容量返回材料。检索词可用简称或同义说法，命中后以实际原文为据。
+        读完一条消息及其材料后，由你决定是否还需核实主体、日期、时刻、地点或指代。需要群聊材料就在 lookup 中说明缺什么（missing 可用 date、time、location、subject、reference），选择 earlier 往前读、later 往后读，或 search 用 terms 查历史；window_minutes 可指定从原通知起的时间范围，search 向前查；max_messages 可指定本轮希望收到多少条新原文。若只需核对 saved_items_for_comparison 中某些已存事项的完整详情（地点、受众、场次、原话），可单独或配合使用 expand_items:["item_id"]（最多8项），无需同时填 direction/terms；程序只为该通知展开并重跑，已明确的通知不会重跑。程序按授权和实际请求容量返回材料。检索词可用简称或同义说法，命中后以实际原文为据。
         程序会按规则组的授权范围取回原文。lookup_status 描述上轮实际查到的情况；没有命中时，你可以换词、换方向、放宽时间范围，也可以结束。使用新增原文前核对它对应的事项和场次。信息已够或须由本人决定时，写 {"complete":true} 或省略 lookup。来源仍有不同说法时保留原话，列明需要本人核实的差异。
         repair_feedback 出现时，表示你上一次对这些消息的回答没有通过本地核验，值是原因。只针对列出的消息重新作答，修正所指问题；引文仍须逐字摘自原文，其余规则不变。确实无法给出合规答案时，可以不提取事项，并在 decision_reason 写明原因。
 
@@ -131,7 +131,7 @@ internal static class AcademicExtractionPrompt
         本轮来源模式：通知与学业
         - 本批消息都来自顶层 group_name 这一个群。kind=notice 的每条原文恰好返回一行，没有事项也返回 background 与空 items；kind=context 不单独返回，只服务于它的 notice_message_id，不能借给别的通知。
         - “同群背景（仅供理解）”帮助理解主体和前情，不能单独确认新的时间、证明变更或判定两件事相同。
-        - existing_items 是候选旧事项，只比较属于当前通知的条目，并回看其原文。新通知明确补充或更正同一事项用 update，明确取消用 cancel；target_item 复制候选编号，title、kind 沿用旧值，未变字段为 null。create 的 target_item 为 null。传闻或冲突不对旧事项做确定改动；这类消息有具体相关线索时按第 7 节判断。
+        - saved_items_for_comparison 中未标 other_group=true 且未完成的本群旧事项（以及如提供的 existing_items）均可用于确定变更目标。新通知明确补充或更正同一本群事项用 update，明确取消用 cancel；target_item 填写对应的 item_id（或 existing_items 候选编号），title、kind 沿用旧值，未变字段为 null；若对指代存疑，先用 lookup.expand_items 展开旧卡详情后再定。create 或跨群同一事项（other_group=true）的 target_item 为 null（跨群提醒/补充用 change=create 配合 same_saved_item）。传闻或冲突不对旧事项做确定改动；这类消息有具体相关线索时按第 7 节判断。
         - 本条没有时间时，只可借用与当前通知绑定且明确属于同一事项的原文或关联网页、图片文字：schedule_source 写该资料编号，schedule_evidence 逐字摘出时间原文。上下文的相对日期按它自己的发信时间解释。关联无法证明、只说“截止一样”却找不到日期、或彼此冲突时不借。
         - 程序可能补查同群历史，提供“历史安排”。当前消息说“和之前一样”“照旧”或缺项时，先确认当前与历史原文是同一完整事项（名称对应，不是另一场次），只沿用其中固定的时刻和地点；本次日期从当前通知计算，不搬用旧日期、临时调课或取消。schedule_evidence 引用对应场次的完整原话，location 可取这段历史原话，display_title_sources 同时列出当前答复与关联问句。场次无法对应或有冲突时，保留具体的待核实原因。
 
@@ -161,14 +161,14 @@ internal static class AcademicExtractionPrompt
     private const string OutputContract = """
         JSON 契约
         一条通知含多个实质不同的事项时，逐项返回，每条消息的保存容量为128项。items 中 kind 只能是 "task"、"event" 或 "notice"。行级可附可选 rejected_rule_id（仅在命中 manual_reject_rule 判为 background 时填写该规则的 id，否则省略或填 null）。只使用下列字段；不要返回思考过程。items 中值为 null 或 false 的字段直接省略，省略与 null 含义相同（例如省略 schedule_source 即引当前 QQ 通知）。只有 date、time、end_time 例外：原文没有可用的值时写 null，表示有意留空。registration 的 sessions 仍按下面的完整格式填写。
-        source/schedule_source/location_source/display_title_sources.source 是本轮 message_id 裸值，target_item 来自 existing_items，same_saved_item 来自 saved_items_for_comparison。各编号不能混用，也不写进 evidence、quote、标题或摘要。
+        source/schedule_source/location_source/display_title_sources.source 是本轮 message_id 裸值，target_item 来自 saved_items_for_comparison 中本群未完成旧事项的 item_id（或 existing_items 的候选编号），same_saved_item 与 lookup.expand_items 来自 saved_items_for_comparison 的 item_id。各编号不能混用，也不写进 evidence、quote、标题或摘要。
         时间和地点各取自己的出处。地点已知时填写 location、location_quote（最多320字，连续原话且包含 location）、location_source（本条原文填 null，其他填绑定资料编号）。场次对象同样支持这三个字段。只有时间没有地点就让地点留空，只有地点没有时间也可以保留事项。地点不必与时间出现在同一段。
         场次的举办日还未公布时，把已经明确的场次信息留在摘要，等日期落实后再建可加入周历的场次。只因日期、时刻、地点尚未公布，不问用户，也不标 needs_review。
         字数上限：title96、display_title80、evidence/schedule_evidence1200、course/group_course64、audience/location96、details240；decision_reason/review_reason/relevance_reason160；audience_quote96、memory_quote120。summary 简洁且不超过240字。date_options 最多12个，display_title_sources 最多4条、每条quote最多240字。
         items 可附 learned_relevance:{"rule_id":"本轮 kind=relevance_rule 的 id","quote":"当前项 evidence 内连续逐字原话","reason":"当前通知符合规则的具体原因"}。reason 最多160字，quote 最多1200字；未明确命中时省略。
         items 可附 registration:{"activity_title":"报名活动原名","sessions":[{"title":"本场完整题名","title_quote":"该场题名的连续原文","notice_topic":"QQ 通知与本场资料共有的名称或期次","date":"yyyy-MM-dd","date_quote":"原始日期","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"该场举办时间的连续逐字原文"}]}。activity_title 最多80字，须逐字出现在 QQ 通知或该事项所引的可读资料中。sessions 仅用于报名主项，逐项包含举办日已核实的各场。title_quote 引自本场的 QQ 原文或本场 schedule_source 的资料，保留题名的原始换行；原文确无单独题名时可沿用活动名。notice_topic 选 QQ 原文和该场资料逐字共有的具体系列名、场次名或活动名；一条通知覆盖多场时尤其不要用整串活动名强行匹配单篇推文，也不能只写“活动”或“讲座”。schedule_source=null 引当前 QQ 通知，否则写绑定资料编号。每场各自的 date_quote 必填，其他值和对应引文一一对应，未写则留空，地点用本场 location_quote 与 location_source。报名截止照常写在主项的时间字段。
         每行另有可选 questions:[{"topic":"member_role/my_relation/participation/preference之一","subject":"当前sender、self或具体主题","question":"问题","reason":"判断所需的个人信息","evidence":"当前source的连续逐字原文","options":["备选答案一","备选答案二"]}]，最多3问；questions 不放在 items 内，options 可省略。
-        每行另有可选 lookup:{"complete":false,"missing":["date","location"],"direction":"search","terms":["活动简称"],"window_minutes":1440,"max_messages":30}，与 questions 同级。complete 为布尔值；missing 最多5项，只用 date/time/location/subject/reference；direction 只用 earlier/later/search；window_minutes、max_messages 可省略，填写时用正整数；terms 最多8个，每个1至200字。信息已够时为 {"complete":true} 或省略。
+        每行另有可选 lookup:{"complete":false,"missing":["date","location"],"direction":"search","terms":["活动简称"],"window_minutes":1440,"max_messages":30,"expand_items":["item_id"]}，与 questions 同级。complete 为布尔值；missing 最多5项，只用 date/time/location/subject/reference；direction 只用 earlier/later/search；window_minutes、max_messages 可省略，填写时用正整数；terms 最多8个，每个1至200字；expand_items 最多8个，填 saved_items_for_comparison 中的 item_id（可单独使用，不要求同时填 direction/terms）。信息已够时为 {"complete":true} 或省略。
         每行另有可选 knowledge:[{"kind":"overview/person/place/wording/convention/my_relation之一","scope":"group或global","key":"被解释的词或说法，没有写null","text":"一句话写清这条知识，最多100字，不含具体日期","evidence":"当前source的连续逐字原文，写了key就须包含key"}]，与 questions 同级；命中 manual_reject_rule 的行不附。
         questions 也可包含解决既有问题的行，仅有 resolve_question_id/reason/evidence 三个字符串字段，reason最多160字、evidence最多1200字；每条消息最多64条解决行，不占3个新问题的名额。只有本轮提供的 pending 问题ID可用，其他编号不能替代。
         {"source":"m1","disposition":"actionable","decision_reason":"明确提出本次练习要求。","items":[{"title":"第五章练习题","display_title":"悦读平台第五章练习题","display_title_sources":[{"source":"m1","quote":"请完成悦读平台第五章练习题。"}],"kind":"task","summary":"按通知要求完成练习；保留明确适用条件。","evidence":"请完成悦读平台第五章练习题。","change":"create","relevance":"uncertain","date_role":"unspecified","date":null,"time":null,"end_time":null}]}

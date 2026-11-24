@@ -53,6 +53,9 @@ internal sealed record AiAcademicMessageOrigin(string MessageId, string Role, st
 internal sealed record AiAcademicExistingItem(string NoticeMessageId, string TargetItem, string SourceMessageId,
     string Title, string Kind, string? Course, DateOnly? Date, TimeOnly? Time);
 
+/// <summary>Round 2 on-demand full details of an authorized saved item, attached only to the requesting notice.</summary>
+internal sealed record AiAcademicExpandedSavedItem(string NoticeMessageId, AcademicSavedItemDetail Item);
+
 /// <summary>An earlier message's verbatim fragment awaiting completion, under a request-local alias such as f1.</summary>
 internal sealed record AiAcademicOpenFragment(string Id, string SentAtLabel, string Quote, string Missing);
 
@@ -111,6 +114,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal bool IsKnowledgeReading { get; init; }
     internal IReadOnlyList<AiAcademicExistingItem> AcademicExistingItems { get; init; } = [];
     internal IReadOnlyList<AcademicSavedItemComparison> AcademicSavedItemComparisons { get; init; } = [];
+    internal IReadOnlyList<AiAcademicExpandedSavedItem> AcademicExpandedSavedItems { get; init; } = [];
     internal IReadOnlyList<AiAcademicOpenFragment> AcademicOpenFragments { get; init; } = [];
     internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> AcademicImages { get; init; } = [];
     /// <summary>Name of the one group an official extraction batch comes from. Community batches name the group per message.</summary>

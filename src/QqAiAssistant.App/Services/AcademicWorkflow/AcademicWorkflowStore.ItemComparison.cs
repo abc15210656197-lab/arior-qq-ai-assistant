@@ -4,18 +4,29 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
 {
-    private const int MaximumComparisonItemsPerNotice = 6;
+    /// <summary>Recently expired items kept in the compact catalog so late follow-ups, corrections, or reposts still match.</summary>
+    internal const int RecentlyExpiredCatalogDays = 30;
+    private const int MaximumExpandedEvidenceLength = 400;
+    private const int MaximumExpandedSessions = 24;
 
-    internal void AttachSavedItemComparisons(List<AcademicNotice> notices, IReadOnlySet<string> visibleAuthorizedGroups)
+    internal void AttachSavedItemComparisons(List<AcademicNotice> notices, IReadOnlySet<string> visibleAuthorizedGroups,
+        DateTimeOffset? referenceUtc = null)
     {
         for (var index = 0; index < notices.Count; index++)
         {
             var notice = notices[index];
-            if (notice.SavedItemsForComparison.Count != 0 || notice.AttachedMaterials.Any(IsSavedWebExcerpt))
-                notices[index] = notice with { SavedItemsForComparison = [],
-                    AttachedMaterials = notice.AttachedMaterials.Where(material => !IsSavedWebExcerpt(material)).ToArray() };
+            if (notice.SavedItemsForComparison.Count != 0 || notice.CatalogSavedItems.Count != 0 ||
+                notice.ExpandedSavedItems.Count != 0 || notice.AttachedMaterials.Any(IsSavedWebExcerpt))
+                notices[index] = notice with
+                {
+                    SavedItemsForComparison = [],
+                    CatalogSavedItems = [],
+                    ExpandedSavedItems = [],
+                    AttachedMaterials = notice.AttachedMaterials.Where(material => !IsSavedWebExcerpt(material)).ToArray()
+                };
         }
-        (AcademicSavedItemComparison Value, string[] SearchTerms, DateTimeOffset SentAt)[] pool;
+        AcademicSavedItemComparison[] catalog;
+        AcademicItem[] snapshotItems;
         HashSet<string> authorized;
         lock (_sync)
         {
@@ -24,37 +35,181 @@ public sealed partial class AcademicWorkflowStore
             authorized.IntersectWith(visibleAuthorizedGroups);
             if (authorized.Count == 0 || notices.Count == 0) return;
             AttachReplyWebExcerpts(notices, authorized);
+            var referenceInstant = referenceUtc ?? notices.Max(notice => notice.Source.SentAtUtc);
+            var cutoffDate = BeijingDate(referenceInstant).AddDays(-RecentlyExpiredCatalogDays);
             // A merged item's chosen title and time can derive from any contributing source. Require
             // the whole current derivation to be in scope rather than sending a hidden group's words.
-            pool = _state.Items.Where(item => IsSavedComparisonItem(item, authorized))
-                .Select(item => (Value: ComparisonValue(item), SearchTerms: ComparisonSearchTerms(item.Value),
-                    SentAt: item.Sources.Max(source => source.SentAtUtc)))
-                .Where(row => row.Value is not null).Select(row => (row.Value!, row.SearchTerms, row.SentAt)).ToArray();
+            var eligible = _state.Items
+                .Where(item => IsSavedComparisonItem(item, authorized) &&
+                    IsWithinCatalogWindow(item, cutoffDate) &&
+                    AcademicExtractionWire.CleanName(item.Value.DisplayTitle ?? item.Value.Title, 96) is not null)
+                .ToArray();
+            if (eligible.Length == 0) return;
+            if (eligible.Length > AcademicExtractionWire.MaximumSavedItemComparisons)
+            {
+                eligible = eligible
+                    .OrderByDescending(item => LatestRelevantDate(item) ?? DateOnly.MaxValue)
+                    .ThenByDescending(item => item.Sources.Max(source => source.SentAtUtc))
+                    .ThenBy(item => item.Id, StringComparer.Ordinal)
+                    .Take(AcademicExtractionWire.MaximumSavedItemComparisons)
+                    .ToArray();
+            }
+            // Stable ItemId order keeps the prompt-cache prefix byte-identical across batches and rounds.
+            Array.Sort(eligible, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
+            var wireIds = BuildCatalogWireIds(eligible);
+            var officialBatchGroupId = notices.All(notice => !notice.Source.IsCommunity) &&
+                notices.Select(notice => notice.Source.GroupId).Distinct(StringComparer.Ordinal).Count() == 1
+                ? notices[0].Source.GroupId : null;
+            catalog = eligible.Select(item => CompactComparisonValue(item, wireIds.GetValueOrDefault(item.Id), officialBatchGroupId)!)
+                .ToArray();
+            snapshotItems = eligible.Select(CopyItem).ToArray();
         }
-        if (pool.Length == 0) return;
+        if (catalog.Length == 0) return;
 
-        var byTerm = pool.SelectMany((row, index) => row.SearchTerms.Select(term => (Term: term, Index: index)))
-            .ToLookup(entry => entry.Term, entry => entry.Index, StringComparer.Ordinal);
         for (var index = 0; index < notices.Count; index++)
         {
             var notice = notices[index];
-            if (!authorized.Contains(notice.Source.GroupId) || string.IsNullOrWhiteSpace(notice.Text)) continue;
-            var scores = new Dictionary<int, int>();
-            foreach (var term in ComparisonTerms(Normalize(notice.Text)).Distinct(StringComparer.Ordinal))
-                foreach (var match in byTerm[term]) scores[match] = scores.GetValueOrDefault(match) + 1;
-            var matched = scores.OrderByDescending(entry => entry.Value)
-                .ThenBy(entry => (pool[entry.Key].SentAt - notice.Source.SentAtUtc).Duration())
-                .Select(entry => pool[entry.Key].Value).Distinct().Take(MaximumComparisonItemsPerNotice).ToArray();
-            if (matched.Length == 0)
+            if (!authorized.Contains(notice.Source.GroupId)) continue;
+            notices[index] = notice with
             {
-                // A publisher may paraphrase the entire title. A small recent fallback still gives
-                // the model a chance to recognize it without sending the user's backlog.
-                matched = pool.Where(entry => (entry.SentAt - notice.Source.SentAtUtc).Duration() <= TimeSpan.FromDays(3))
-                    .OrderBy(entry => (entry.SentAt - notice.Source.SentAtUtc).Duration())
-                    .Select(entry => entry.Value).Distinct().Take(2).ToArray();
-            }
-            notices[index] = notice with { SavedItemsForComparison = matched };
+                SavedItemsForComparison = catalog,
+                CatalogSavedItems = snapshotItems
+            };
         }
+    }
+
+    /// <summary>
+    /// Resolves full details for specific saved item IDs requested by the model in Round 2 (lookup.expand_items).
+    /// Re-verifies live authorization under lock so revoked or unauthorized items are never expanded or disclosed.
+    /// </summary>
+    internal AcademicSavedItemDetail[] ResolveSavedItemDetails(AcademicNotice notice,
+        IReadOnlyList<string> requestedItemIds, IReadOnlySet<string> visibleAuthorizedGroups, out int rejectedCount)
+    {
+        ArgumentNullException.ThrowIfNull(notice);
+        ArgumentNullException.ThrowIfNull(requestedItemIds);
+        ArgumentNullException.ThrowIfNull(visibleAuthorizedGroups);
+        rejectedCount = 0;
+        if (requestedItemIds.Count == 0) return [];
+
+        var aliasToFullId = new Dictionary<string, string>(StringComparer.Ordinal);
+        var wireByFullId = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in notice.SavedItemsForComparison)
+        {
+            if (string.IsNullOrWhiteSpace(entry.ItemId)) continue;
+            aliasToFullId.TryAdd(entry.ItemId, entry.ItemId);
+            if (!string.IsNullOrWhiteSpace(entry.WireId))
+            {
+                aliasToFullId.TryAdd(entry.WireId, entry.ItemId);
+                wireByFullId.TryAdd(entry.ItemId, entry.WireId);
+            }
+        }
+
+        lock (_sync)
+        {
+            if (!CanSendToCurrentRecipient)
+            {
+                rejectedCount = requestedItemIds.Count;
+                return [];
+            }
+            var authorized = LearningGroups(_state);
+            authorized.IntersectWith(visibleAuthorizedGroups);
+            if (authorized.Count == 0 || !authorized.Contains(notice.Source.GroupId))
+            {
+                rejectedCount = requestedItemIds.Count;
+                return [];
+            }
+
+            var eligible = _state.Items.Where(item => IsSavedComparisonItem(item, authorized)).ToArray();
+            var byId = eligible.ToDictionary(item => item.Id, StringComparer.Ordinal);
+            var fallbackWireIds = BuildCatalogWireIds(eligible);
+            var results = new List<AcademicSavedItemDetail>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var enabledAt = _state.EnabledAtUtc;
+            foreach (var raw in requestedItemIds.Take(AcademicLookupReply.MaximumExpandItems))
+            {
+                var trimmed = raw?.Trim();
+                if (string.IsNullOrEmpty(trimmed)) continue;
+                var fullId = aliasToFullId.GetValueOrDefault(trimmed) ?? trimmed;
+                if (!seen.Add(fullId)) continue;
+                if (!byId.TryGetValue(fullId, out var stored))
+                {
+                    rejectedCount++;
+                    continue;
+                }
+                var wireId = wireByFullId.GetValueOrDefault(stored.Id) ?? fallbackWireIds.GetValueOrDefault(stored.Id);
+                var detail = BuildSavedItemDetail(stored, notice, enabledAt, wireId);
+                if (detail is null)
+                {
+                    rejectedCount++;
+                    continue;
+                }
+                results.Add(detail);
+            }
+            return results.ToArray();
+        }
+    }
+
+    internal static AcademicSavedItemDetail? BuildSavedItemDetail(AcademicItem item, AcademicNotice notice,
+        DateTimeOffset? enabledAtUtc = null, string? wireId = null)
+    {
+        var value = item.Value;
+        var title = AcademicExtractionWire.CleanName(value.DisplayTitle ?? value.Title, 96);
+        if (title is null) return null;
+        var registration = value.Registration;
+        var session = registration?.Session is { } original ? new AcademicSavedSessionComparison(original.Date, original.Time,
+            original.EndTime, AcademicExtractionWire.CleanName(original.Location, 96)) : null;
+        var allSessions = item.GetRegistrationSessions()
+            .Take(MaximumExpandedSessions)
+            .Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime,
+                AcademicExtractionWire.CleanName(slot.Location, 96))
+            {
+                Title = AcademicExtractionWire.CleanName(slot.Title ?? registration?.ActivityTitle, 160)
+            }).ToArray();
+        var scheduled = item.GetDisposition() == AcademicItemDisposition.Held
+            ? item.GetRegistrationSessions().Where(item.IsRegistrationSessionSelected)
+                .Take(MaximumExpandedSessions)
+                .Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime,
+                    AcademicExtractionWire.CleanName(slot.Location, 96))
+                {
+                    Title = AcademicExtractionWire.CleanName(slot.Title ?? registration?.ActivityTitle, 160)
+                }).ToArray()
+            : [];
+        var primarySource = item.Sources
+            .OrderByDescending(source => !source.IsCommunity && source.GroupId == notice.Source.GroupId)
+            .ThenByDescending(source => !source.IsCommunity)
+            .ThenBy(source => source.SentAtUtc)
+            .FirstOrDefault();
+        var canUpdateTarget = !notice.Source.IsCommunity && IsModelContextItem(item) &&
+            item.Sources.Any(source => !source.IsCommunity && source.GroupId == notice.Source.GroupId &&
+                (enabledAtUtc is null || source.SentAtUtc >= enabledAtUtc.Value.AddDays(-7)) &&
+                (source.SentAtUtc < notice.Source.SentAtUtc ||
+                    source.SentAtUtc == notice.Source.SentAtUtc && StringComparer.Ordinal.Compare(source.MessageId, notice.Source.MessageId) < 0));
+        return new AcademicSavedItemDetail(
+            ItemId: item.Id,
+            Title: title,
+            Kind: value.Kind,
+            Course: AcademicExtractionWire.CleanName(value.Course ?? value.GroupCourse, 64),
+            Audience: AcademicExtractionWire.CleanName(value.Audience, 96),
+            DateRole: value.DateRole,
+            Date: value.Date,
+            Time: value.Time,
+            EndTime: value.EndTime,
+            Location: AcademicExtractionWire.CleanName(value.Location, 96),
+            TimeWording: AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
+            Details: CleanMultilineDetail(value.Details, 240),
+            Evidence: CleanMultilineDetail(value.Evidence, MaximumExpandedEvidenceLength),
+            ActivityTitle: AcademicExtractionWire.CleanName(registration?.ActivityTitle, 80),
+            Session: session,
+            IsOfficial: item.Sources.Any(source => !source.IsCommunity),
+            IsCompleted: item.IsCompleted,
+            IsReview: item.Status == AcademicItemStatus.Review)
+        {
+            WireId = wireId,
+            SourceGroupName = AcademicExtractionWire.CleanName(primarySource?.GroupName, 256),
+            CanUpdateTarget = canUpdateTarget,
+            Sessions = allSessions,
+            ScheduledSessions = scheduled
+        };
     }
 
     private static bool IsSavedWebExcerpt(AcademicNotice material) =>
@@ -96,35 +251,86 @@ public sealed partial class AcademicWorkflowStore
             (source.GroupId, source.MessageId, source.SentAtUtc);
     }
 
-    private static AcademicSavedItemComparison? ComparisonValue(AcademicItem item)
+    internal static bool IsWithinCatalogWindow(AcademicItem item, DateOnly cutoffDate) =>
+        LatestRelevantDate(item) is not { } latest || latest >= cutoffDate;
+
+    private static DateOnly? LatestRelevantDate(AcademicItem item)
+    {
+        DateOnly? latest = null;
+        void Consider(DateOnly? candidate)
+        {
+            if (candidate is { } date && date != default && (latest is null || date > latest.Value))
+                latest = date;
+        }
+
+        var value = item.Value;
+        Consider(value.Date);
+        if (value.DateOptions is { IsDefaultOrEmpty: false } options)
+            foreach (var option in options) Consider(option);
+        if (value.UnrepresentableRange?.EndsAtUtc is { } endsAtUtc)
+            Consider(BeijingDate(endsAtUtc));
+        foreach (var session in item.GetRegistrationSessions())
+            Consider(session.Date);
+        Consider(item.CalendarPlacement?.Date);
+        return latest;
+    }
+
+    private static DateOnly BeijingDate(DateTimeOffset instant) =>
+        DateOnly.FromDateTime(BeijingTime.Of(instant).DateTime);
+
+    private static AcademicSavedItemComparison? CompactComparisonValue(AcademicItem item, string? wireId, string? officialBatchGroupId)
     {
         var value = item.Value;
         var title = AcademicExtractionWire.CleanName(value.DisplayTitle ?? value.Title, 96);
         if (title is null) return null;
-        var registration = value.Registration;
-        var session = registration?.Session is { } original ? new AcademicSavedSessionComparison(original.Date, original.Time,
-            original.EndTime, AcademicExtractionWire.CleanName(original.Location, 96)) : null;
-        var scheduled = item.GetDisposition() == AcademicItemDisposition.Held
-            ? item.GetRegistrationSessions().Where(item.IsRegistrationSessionSelected)
-                .Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime,
-                    AcademicExtractionWire.CleanName(slot.Location, 96))
-                    { Title = AcademicExtractionWire.CleanName(slot.Title ?? registration?.ActivityTitle, 160) }).ToArray()
-            : [];
-        return new(title, value.Kind, AcademicExtractionWire.CleanName(value.Course ?? value.GroupCourse, 64),
-            AcademicExtractionWire.CleanName(value.Audience, 96), value.DateRole, value.Date, value.Time, value.EndTime,
-            AcademicExtractionWire.CleanName(value.Location, 96), AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
-            AcademicExtractionWire.CleanName(registration?.ActivityTitle, 80), session,
-            item.Sources.Any(source => !source.IsCommunity), item.IsCompleted)
-            { ItemId = item.Id, ScheduledSessions = scheduled };
+        var isOfficial = item.Sources.Any(source => !source.IsCommunity);
+        var hasSessions = item.GetRegistrationSessions().Count > 0;
+        var isOtherGroup = officialBatchGroupId is not null &&
+            !item.Sources.Any(source => !source.IsCommunity && source.GroupId == officialBatchGroupId);
+        return new(title, value.Kind, Course: null, Audience: null, value.DateRole, value.Date, value.Time, value.EndTime,
+            Location: null, AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
+            ActivityTitle: null, Session: null, isOfficial, item.IsCompleted)
+        {
+            ItemId = item.Id,
+            WireId = wireId,
+            IsReview = item.Status == AcademicItemStatus.Review,
+            HasSessions = hasSessions,
+            IsOtherGroup = isOtherGroup
+        };
     }
 
-    private static string[] ComparisonSearchTerms(AcademicCandidate value) =>
-        new[] { value.Title, value.DisplayTitle, value.Registration?.ActivityTitle }.Select(Normalize)
-            .SelectMany(ComparisonTerms).Distinct(StringComparer.Ordinal).ToArray();
-
-    private static IEnumerable<string> ComparisonTerms(string text)
+    private static Dictionary<string, string> BuildCatalogWireIds(IReadOnlyList<AcademicItem> items)
     {
-        const int termLength = 4;
-        for (var index = 0; index <= text.Length - termLength; index++) yield return text.Substring(index, termLength);
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (!IsCompactableHexGuid(item.Id)) continue;
+            var prefix = item.Id[..8];
+            counts[prefix] = counts.GetValueOrDefault(prefix) + 1;
+        }
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (!IsCompactableHexGuid(item.Id)) continue;
+            var prefix = item.Id[..8];
+            if (counts.GetValueOrDefault(prefix) == 1) map[item.Id] = prefix;
+        }
+        return map;
+    }
+
+    private static bool IsCompactableHexGuid(string? id) =>
+        id is { Length: 32 } && !id.AsSpan().ContainsAnyExcept("0123456789abcdef");
+
+    private static string? CleanMultilineDetail(string? value, int maximumLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var cleaned = string.Concat(value.Where(character => character != '\0' &&
+            (!char.IsControl(character) || character is '\r' or '\n' or '\t'))).Trim();
+        if (cleaned.Length > maximumLength)
+        {
+            var cut = char.IsHighSurrogate(cleaned[maximumLength - 1]) ? maximumLength - 1 : maximumLength;
+            cleaned = cleaned[..cut].TrimEnd();
+        }
+        return cleaned.Length == 0 ? null : cleaned;
     }
 }

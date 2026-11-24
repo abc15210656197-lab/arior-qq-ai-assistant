@@ -29,20 +29,22 @@ public sealed record AcademicRequestComposition(int Calls, long InstructionChara
         var background = (long)(request.WorkspaceMemory?.Length ?? 0) + (request.WorkspaceFeedback?.Length ?? 0) +
             (request.DynamicContextMemory?.Length ?? 0) +
             request.AcademicOpenFragments.Sum(fragment => (long)fragment.Quote.Length + fragment.Missing.Length);
-        var comparison = Measure(request.AcademicSavedItemComparisons) + Measure(request.AcademicExistingItems);
+        var comparison = MeasureComparison(request);
         var messages = request.Evidence.Sum(evidence => (long)evidence.Text.Length + (evidence.SourceLabel?.Length ?? 0) +
             (evidence.AcademicLearningContext?.Length ?? 0));
         return new(1, request.Question.Length, background, comparison, messages, request.AcademicImages.Count);
     }
 
     // Measuring must never stop a batch: a list that cannot be written out counts as a rough size per entry.
-    private static long Measure<T>(IReadOnlyList<T> items)
+    private static long MeasureComparison(AiRequest request)
     {
-        if (items.Count == 0) return 0;
-        try { return JsonSerializer.Serialize(items, MeasureOptions).Length; }
+        var count = request.AcademicSavedItemComparisons.Count + request.AcademicExpandedSavedItems.Count +
+            request.AcademicExistingItems.Count;
+        if (count == 0) return 0;
+        try { return AcademicExtractionWire.MeasureComparisonWireChars(request, MeasureOptions); }
         catch (Exception error) when (error is NotSupportedException or InvalidOperationException or JsonException)
         {
-            return items.Count * 200L;
+            return count * 120L;
         }
     }
 

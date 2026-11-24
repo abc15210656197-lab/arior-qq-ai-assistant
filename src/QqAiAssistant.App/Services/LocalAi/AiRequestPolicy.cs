@@ -30,7 +30,8 @@ internal static class AiRequestPolicy
             request.IsQuoteRepair || request.EvidenceKind != AiEvidenceKind.DerivedSummary ||
             request.SourceMessageIds is not { Count: 0 } || request.WorkspaceMemory is not null || request.DynamicContextMemory is not null ||
             request.WorkspaceFeedback is not null || request.ConversationTurns is not { Count: 0 } ||
-            request.AcademicExistingItems is not { Count: 0 } || request.Evidence is not { Count: 1 } ||
+            request.AcademicExistingItems is not { Count: 0 } ||
+            request.AcademicExpandedSavedItems is not { Count: 0 } || request.Evidence is not { Count: 1 } ||
             request.Evidence[0] is not { MessageId: "memory-draft", SourceLabel: null, Metadata: null, LocalAttachment: null } ||
             request.Evidence[0].ReplyToMessageIds is not { Count: 0 } || request.Evidence[0].AcademicRelatedGroupName is not null))
             throw error("invalid_input");
@@ -127,6 +128,7 @@ internal static class AiRequestPolicy
         }
         var existing = request.AcademicExistingItems?.ToArray() ?? throw error("invalid_input");
         var comparison = request.AcademicSavedItemComparisons?.ToArray() ?? throw error("invalid_input");
+        var expanded = request.AcademicExpandedSavedItems?.ToArray() ?? throw error("invalid_input");
         var academicImages = request.AcademicImages?.ToArray() ?? throw error("invalid_input");
         if (academicImages.Length > 0 && (!request.IsAcademicExtraction || academicImages.Length > 24 ||
             academicImages.Any(image => image is null || string.IsNullOrWhiteSpace(image.AcademicEvidenceAlias) ||
@@ -135,9 +137,9 @@ internal static class AiRequestPolicy
         if (request.IsAcademicGroupBackground && !request.IsAcademicMemoryLearning ||
             request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
             !request.IsAcademicChronologicalRead && evidence.Any(item => item.AcademicTranscriptOnly) ||
-            (comparison.Length > 0 && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning)) ||
+            ((comparison.Length > 0 || expanded.Length > 0) && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning)) ||
             (request.IsAcademicMemoryLearning ? !AcademicMemoryWire.IsValid(request, evidence, existing) :
-            request.IsAcademicExtraction ? !AcademicExtractionWire.IsValid(request, evidence, existing, comparison) :
+            request.IsAcademicExtraction ? !AcademicExtractionWire.IsValid(request, evidence, existing, comparison, expanded) :
             request.IsAcademicCommunityExtraction || request.WorkspaceFeedback is not null || existing.Length != 0 ||
             request.AcademicGroupName is not null || evidence.Any(item =>
                 item.AcademicContextFor is not null || item.AcademicBackgroundOnly || item.AcademicExplicitReplyContext ||
@@ -164,6 +166,7 @@ internal static class AiRequestPolicy
             IsKnowledgeReading = request.IsKnowledgeReading,
             AcademicExistingItems = Array.AsReadOnly(existing),
             AcademicSavedItemComparisons = Array.AsReadOnly(comparison),
+            AcademicExpandedSavedItems = Array.AsReadOnly(expanded),
             AcademicOpenFragments = Array.AsReadOnly(CaptureOpenFragments(request, error)),
             AcademicImages = Array.AsReadOnly(academicImages),
             AcademicGroupName = request.AcademicGroupName,
@@ -198,6 +201,7 @@ internal static class AiRequestPolicy
         request.FullReadResponse == FullReadResponseKind.None &&
         request.QuoteRepairTargets is { Count: 0 } && request.ReviewFindings is { Count: 0 } &&
         request.AcademicExistingItems is { Count: 0 } && request.AcademicSavedItemComparisons is { Count: 0 } &&
+        request.AcademicExpandedSavedItems is { Count: 0 } &&
         request.AcademicImages is { Count: 0 } &&
         request.AcademicGroupName is null &&
         !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicCommunityExtraction &&

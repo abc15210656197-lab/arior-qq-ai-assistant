@@ -509,9 +509,14 @@ public sealed partial class AcademicNoticeExtractor
         static string? Day(DateOnly? value) => value?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         static string? Clock(TimeOnly? value) => value is null ? null :
             value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (candidate.Change is AcademicChange.Update or AcademicChange.Cancel && candidate.TargetItemId is { } targetId &&
-            notice.ExistingItems?.FirstOrDefault(item => item.Id == targetId) is { } target)
-            return new(target.Value.DisplayTitle ?? target.Value.Title, Day(target.Value.Date), Clock(target.Value.Time));
+        if (candidate.Change is AcademicChange.Update or AcademicChange.Cancel && candidate.TargetItemId is { } targetId)
+        {
+            if ((notice.ExistingItems ?? []).Concat(notice.CatalogSavedItems)
+                .FirstOrDefault(item => item.Id == targetId) is { } target)
+                return new(target.Value.DisplayTitle ?? target.Value.Title, Day(target.Value.Date), Clock(target.Value.Time));
+            if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == targetId) is { } catalogTarget)
+                return new(catalogTarget.Title, Day(catalogTarget.Date), Clock(catalogTarget.Time));
+        }
         if (candidate.Change == AcademicChange.Create && candidate.SameSavedItemId is { } savedId &&
             notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == savedId) is { } saved &&
             (saved.Date != candidate.Date || saved.Time != candidate.Time))

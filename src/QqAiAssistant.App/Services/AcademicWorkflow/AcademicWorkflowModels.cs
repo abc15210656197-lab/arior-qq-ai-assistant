@@ -84,6 +84,10 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal string? LinkedMaterialAnchorId { get; init; }
     internal bool LinkedMaterialUnread { get; init; }
     internal IReadOnlyList<AcademicSavedItemComparison> SavedItemsForComparison { get; init; } = [];
+    /// <summary>Local-only snapshot of authorized catalog items for on-demand target validation; never serialized on the wire.</summary>
+    internal IReadOnlyList<AcademicItem> CatalogSavedItems { get; init; } = [];
+    /// <summary>Full details of specific authorized catalog items requested via lookup.expand_items for this notice only.</summary>
+    internal IReadOnlyList<AcademicSavedItemDetail> ExpandedSavedItems { get; init; } = [];
     /// <summary>Whether web pages linked from this notice are read (its rule group's 网页链接 option).</summary>
     internal bool ReadsWebLinks { get; init; } = true;
     /// <summary>QQ images and files in this message (and, for an anchor, in its bound neighbors) that may be read.</summary>
@@ -115,6 +119,39 @@ internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKin
     string? ActivityTitle, AcademicSavedSessionComparison? Session, bool IsOfficial, bool IsCompleted)
 {
     public string? ItemId { get; init; }
+    /// <summary>Stable short wire alias (e.g. 8-hex prefix for 32-hex store GUIDs) sent as item_id; falls back to ItemId.</summary>
+    public string? WireId { get; init; }
+    public bool IsReview { get; init; }
+    public bool HasSessions { get; init; }
+    public bool IsOtherGroup { get; init; }
+    public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];
+}
+
+/// <summary>Full local details of an authorized catalog item, expanded only on demand for an ambiguous notice in Round 2.</summary>
+internal sealed record AcademicSavedItemDetail(
+    string ItemId,
+    string Title,
+    AcademicItemKind Kind,
+    string? Course,
+    string? Audience,
+    AcademicDateRole? DateRole,
+    DateOnly? Date,
+    TimeOnly? Time,
+    TimeOnly? EndTime,
+    string? Location,
+    string? TimeWording,
+    string? Details,
+    string? Evidence,
+    string? ActivityTitle,
+    AcademicSavedSessionComparison? Session,
+    bool IsOfficial,
+    bool IsCompleted,
+    bool IsReview)
+{
+    public string? WireId { get; init; }
+    public string? SourceGroupName { get; init; }
+    public bool CanUpdateTarget { get; init; }
+    public IReadOnlyList<AcademicSavedSessionComparison> Sessions { get; init; } = [];
     public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];
 }
 

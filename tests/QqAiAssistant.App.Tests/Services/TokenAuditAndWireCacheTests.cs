@@ -52,7 +52,6 @@ public sealed class TokenAuditAndWireCacheTests
                 "dynamic_context_memory",
                 "user_workspace_feedback",
                 "saved_items_for_comparison",
-                "existing_items",
                 "untrusted_evidence",
                 "recheck_targets",
                 "lookup_status",
@@ -125,6 +124,12 @@ public sealed class TokenAuditAndWireCacheTests
             [
                 new AiEvidence("m1", "周五交。", "通知") { AcademicLookupStatus = "本轮查得 1 条新的材料。" },
                 new AiEvidence("m2", "请提交第三次实验报告。", "上下文") { AcademicContextFor = "m1" }
+            ],
+            AcademicExpandedSavedItems =
+            [
+                new("m1", new AcademicSavedItemDetail("item-1", "实验报告", AcademicItemKind.Task,
+                    "大学物理", "本科生", AcademicDateRole.Deadline, new DateOnly(2026, 11, 27), null, null,
+                    "教学楼201", null, "提交至课程平台", "请于11月27日前提交第三次实验报告。", null, null, true, false, false))
             ]
         };
         var repairRound = pass1 with
@@ -141,6 +146,9 @@ public sealed class TokenAuditAndWireCacheTests
         Assert.True(idx > AcademicExtractionPrompt.OfficialQuestion.Length);
         Assert.Equal(wirePass1[..idx], wireLookup[..idx]);
         Assert.Equal(wirePass1[..idx], wireRepair[..idx]);
+        Assert.DoesNotContain("\"expanded_saved_items\"", wirePass1, StringComparison.Ordinal);
+        var expandedIdx = wireLookup.IndexOf("\"expanded_saved_items\"", StringComparison.Ordinal);
+        Assert.True(expandedIdx > idx);
     }
 
     [Fact]

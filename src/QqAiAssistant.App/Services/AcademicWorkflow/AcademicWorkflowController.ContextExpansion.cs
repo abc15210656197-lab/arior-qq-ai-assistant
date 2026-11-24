@@ -1,4 +1,5 @@
 using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
 
@@ -9,6 +10,7 @@ internal sealed partial class AcademicWorkflowController
     private const string LookupProgressWithRelated = "信息还不完整，正在补查同群历史及已授权相关群…";
     private const string LookupProgressSameGroup = "正在补查这个群的更早消息…";
     private const string LookupProgressLater = "正在查看这条通知之后的补充或更正…";
+    private const string LookupProgressSavedItems = "正在按需展开已存日程的详细内容…";
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractWithContextExpansionAsync(
         string account, AcademicWorkflowStore store, List<AcademicNotice> notices,
@@ -36,7 +38,7 @@ internal sealed partial class AcademicWorkflowController
         finally
         {
             // The lookup progress is the main status while it runs; once the extraction ends it must not linger.
-            lock (_gate) if (_notice is LookupProgressWithRelated or LookupProgressSameGroup or LookupProgressLater) _notice = null;
+            lock (_gate) if (_notice is LookupProgressWithRelated or LookupProgressSameGroup or LookupProgressLater or LookupProgressSavedItems) _notice = null;
             // Closed counts only: messages added (count) over lookup rounds (pages).
             if (counters.Rounds > 0)
                 DiagnosticEvents.Record(DiagnosticOperation.AcademicExtraction, DiagnosticOutcome.FinishedAttempt,
@@ -75,13 +77,39 @@ internal sealed partial class AcademicWorkflowController
         }
         if (notice.Source.SentAtUtc < start)
             throw new OperationCanceledException("The academic notice is outside the current authorization.", token);
-        var options = ReadingOptionsFor(notice.Source);
+
+        var updatedNotice = notice;
+        string? itemCoverage = null;
+        if (request.RequestedExpandItemIds.Count > 0)
+        {
+            SetNotice(LookupProgressSavedItems, true);
+            var existingIds = notice.ExpandedSavedItems.Select(item => item.ItemId).ToHashSet(StringComparer.Ordinal);
+            var resolved = store.ResolveSavedItemDetails(notice, request.RequestedExpandItemIds, allowed, out var rejectedCount);
+            var mergedDetails = notice.ExpandedSavedItems.Concat(resolved)
+                .DistinctBy(item => item.ItemId, StringComparer.Ordinal)
+                .Take(AcademicExtractionWire.MaximumExpandedSavedItemsPerNotice)
+                .ToArray();
+            var newlyExpanded = mergedDetails.Count(item => !existingIds.Contains(item.ItemId));
+            itemCoverage = newlyExpanded > 0
+                ? $"本轮已展开 {newlyExpanded} 项已存事项的完整详情（见 expanded_saved_items）。"
+                : resolved.Length > 0
+                    ? "所请求的已存事项详情此前已展开（见 expanded_saved_items）。"
+                    : "未找到可展开的已存事项详情。";
+            if (rejectedCount > 0)
+                itemCoverage += $"另有 {rejectedCount} 个请求的事项编号未在当前授权目录中找到。";
+            updatedNotice = notice with { ExpandedSavedItems = mergedDetails };
+        }
+
+        if (!request.HasMessageLookup)
+            return updatedNotice with { LookupStatus = itemCoverage };
+
+        var options = ReadingOptionsFor(updatedNotice.Source);
         var allowance = request.RemainingMessages;
-        if (allowance <= 0) return null;
+        if (allowance <= 0) return itemCoverage is null ? null : updatedNotice with { LookupStatus = itemCoverage };
         // The authorized start is a floor no rule group setting can lower.
-        var earliest = options.EarliestLookup(notice.Source.SentAtUtc, start);
+        var earliest = options.EarliestLookup(updatedNotice.Source.SentAtUtc, start);
         var now = DateTimeOffset.UtcNow;
-        var sent = notice.Source.SentAtUtc;
+        var sent = updatedNotice.Source.SentAtUtc;
         var bounds = request.Direction switch
         {
             AcademicLookupDirection.Later => AcademicLookupWindow.Later(options, sent, request.Round, now, request.WindowMinutes),
@@ -90,10 +118,10 @@ internal sealed partial class AcademicWorkflowController
             _ => AcademicLookupWindow.Earlier(options, sent, request.Round, earliest, request.WindowMinutes)
         };
         var localOffset = TimeSpan.FromHours(8);
-        var coverage = bounds is { } scope
+        var coverage = (itemCoverage ?? string.Empty) + (bounds is { } scope
             ? $"本轮允许查询 {scope.Start.ToOffset(localOffset):yyyy-MM-dd HH:mm zzz} 至 {scope.End.ToOffset(localOffset):yyyy-MM-dd HH:mm zzz}，最多返回 {allowance} 条新消息。"
-            : "所请求方向在授权时间内没有可查询的区间。";
-        var existing = (notice.Context ?? []).Concat(notice.RelatedContext ?? [])
+            : "所请求方向在授权时间内没有可查询的区间。");
+        var existing = (updatedNotice.Context ?? []).Concat(updatedNotice.RelatedContext ?? [])
             .Select(item => item.Source.MessageId).ToHashSet(StringComparer.Ordinal);
         SetNotice(request.Direction == AcademicLookupDirection.Later ? LookupProgressLater :
             includeRelatedGroups && request.Direction == AcademicLookupDirection.Search ? LookupProgressWithRelated : LookupProgressSameGroup, true);
@@ -101,19 +129,19 @@ internal sealed partial class AcademicWorkflowController
         {
             token.ThrowIfCancellationRequested();
             if (bounds is not { } interval) return null;
-            var anchor = _session.ReadAcademicSource(account, notice.Source);
+            var anchor = _session.ReadAcademicSource(account, updatedNotice.Source);
             if (anchor is null)
             {
-                coverage = "本机未找到这条通知的原始归档，未取到所请求的材料。";
+                coverage = (itemCoverage ?? string.Empty) + "本机未找到这条通知的原始归档，未取到所请求的材料。";
                 return null;
             }
             if (request.Direction != AcademicLookupDirection.Search)
             {
-                var window = WindowAdditions(account, anchor, notice, request, interval, allowance, existing, token);
+                var window = WindowAdditions(account, anchor, updatedNotice, request, interval, allowance, existing, token);
                 if (window.Length == allowance) coverage += "已取到本轮允许的条数，所选时段可能还有新消息。";
                 return window;
             }
-            var matches = SearchAdditions(account, anchor, notice, request, groups, community, interval.Start, now,
+            var matches = SearchAdditions(account, anchor, updatedNotice, request, groups, community, interval.Start, now,
                 includeRelatedGroups, allowance, existing, token, out var truncated);
             if (truncated) coverage += "受本轮条数或材料大小限制，可能还有未取回的匹配记录。";
             return matches;
@@ -127,19 +155,19 @@ internal sealed partial class AcademicWorkflowController
                 current.AuthorizationVersion != officialVersion || current.CommunityAuthorizationVersion != communityVersion)
                 throw new OperationCanceledException("The academic search authorization changed.", token);
         }
-        if (additions is not { Length: > 0 }) return notice with { LookupStatus = coverage };
+        if (additions is not { Length: > 0 }) return updatedNotice with { LookupStatus = coverage };
         var fresh = additions.Where(item => !existing.Contains(item.Source.MessageId) && !string.IsNullOrWhiteSpace(item.Text))
             .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal).Take(allowance).ToArray();
-        if (fresh.Length == 0) return notice with { LookupStatus = coverage };
-        var context = (notice.Context ?? []).Where(item => !item.IsBackgroundOnlyContext)
-            .Concat(fresh.Where(item => item.Source.GroupId == notice.Source.GroupId))
-            .Concat(notice.Context ?? []).DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal)
+        if (fresh.Length == 0) return updatedNotice with { LookupStatus = coverage };
+        var context = (updatedNotice.Context ?? []).Where(item => !item.IsBackgroundOnlyContext)
+            .Concat(fresh.Where(item => item.Source.GroupId == updatedNotice.Source.GroupId))
+            .Concat(updatedNotice.Context ?? []).DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal)
             .Take(AcademicReadingOptions.UnlimitedContextCap).ToArray();
-        var related = (notice.RelatedContext ?? [])
-            .Concat(fresh.Where(item => item.Source.GroupId != notice.Source.GroupId).Select(item => item with
+        var related = (updatedNotice.RelatedContext ?? [])
+            .Concat(fresh.Where(item => item.Source.GroupId != updatedNotice.Source.GroupId).Select(item => item with
                 { IsBackgroundOnlyContext = true, IsHistoricalReferenceContext = false, IsExpandedContext = false }))
             .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal).ToArray();
-        return notice with { Context = context, RelatedContext = related, LookupStatus = coverage };
+        return updatedNotice with { Context = context, RelatedContext = related, LookupStatus = coverage };
     }
 
     // A keyword search of the authorized history before the notice, no earlier than the rule group's lookup limit.

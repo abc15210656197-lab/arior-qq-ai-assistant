@@ -12,7 +12,9 @@ internal static class AcademicExtractionWire
     internal const string CommunityInstructions = AcademicExtractionPrompt.SystemInstructions;
 
     internal const int MaximumExistingItemsPerNotice = 12;
-    internal const int MaximumSavedItemComparisons = 96;
+    internal const int MaximumSavedItemComparisons = 512;
+    internal const int MaximumExpandedSavedItemsPerNotice = 16;
+    internal const int MaximumExpandedSavedItemsTotal = 128;
     internal const int MaximumSenderLength = 40;
 
     /// <summary>
@@ -43,12 +45,15 @@ internal static class AcademicExtractionWire
     }
 
     internal static bool IsValid(AiRequest request, IReadOnlyList<AiEvidence> evidence, IReadOnlyList<AiAcademicExistingItem> existing,
-        IReadOnlyList<AcademicSavedItemComparison>? comparisons = null)
+        IReadOnlyList<AcademicSavedItemComparison>? comparisons = null,
+        IReadOnlyList<AiAcademicExpandedSavedItem>? expanded = null)
     {
         comparisons ??= request.AcademicSavedItemComparisons;
+        expanded ??= request.AcademicExpandedSavedItems;
         if (comparisons.Count > MaximumSavedItemComparisons || comparisons.Any(item => item is null ||
             !IsLabel(item.Title, 96) || !Enum.IsDefined(item.Kind) ||
             item.ItemId is { } id && !IsLabel(id, 160) ||
+            item.WireId is { } wireId && !IsLabel(wireId, 160) ||
             item.DateRole is { } role && !Enum.IsDefined(role) ||
             item.Course is { } course && !IsLabel(course, 64) || item.Audience is { } audience && !IsLabel(audience, 96) ||
             item.Location is { } location && !IsLabel(location, 96) ||
@@ -69,8 +74,16 @@ internal static class AcademicExtractionWire
                 !IsLabel(material.Title, 240) || !IsMaterialAddress(material)) ||
             item.AcademicLinkedMaterial is null && item.AcademicLinkedMaterialUnread)) return false;
         if (request.IsAcademicCommunityExtraction)
-            return existing.Count == 0 && request.AcademicGroupName is null && IsValidCommunity(evidence) &&
-                (!request.IsAcademicChronologicalRead || IsValidChronologicalRead(evidence));
+        {
+            if (existing.Count != 0 || request.AcademicGroupName is not null || !IsValidCommunity(evidence, out var communityNotices) ||
+                request.IsAcademicChronologicalRead && !IsValidChronologicalRead(evidence))
+                return false;
+            var validTargets = request.IsAcademicChronologicalRead
+                ? evidence.Where(item => !item.AcademicTranscriptOnly && item.AcademicContextFor is null)
+                    .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal)
+                : communityNotices;
+            return AreValidExpandedSavedItems(expanded, validTargets);
+        }
         if (request.AcademicGroupName is { } groupName && !IsLabel(groupName, 256)) return false;
         var notices = new HashSet<string>(StringComparer.Ordinal);
         var contextById = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -100,6 +113,43 @@ internal static class AcademicExtractionWire
             if (index > MaximumExistingItemsPerNotice || item.TargetItem != TargetId(index)) return false;
             nextTarget[item.NoticeMessageId] = index;
         }
+        return AreValidExpandedSavedItems(expanded, notices);
+    }
+
+    private static bool AreValidExpandedSavedItems(IReadOnlyList<AiAcademicExpandedSavedItem> expanded,
+        HashSet<string> noticeMessageIds)
+    {
+        if (expanded.Count == 0) return true;
+        if (expanded.Count > MaximumExpandedSavedItemsTotal ||
+            expanded.Count > noticeMessageIds.Count * MaximumExpandedSavedItemsPerNotice)
+            return false;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var seen = new HashSet<(string NoticeId, string ItemId)>();
+        foreach (var entry in expanded)
+        {
+            if (entry is null || entry.NoticeMessageId is null || !noticeMessageIds.Contains(entry.NoticeMessageId) ||
+                entry.Item is not { } item || !IsLabel(item.ItemId, 160) || !IsLabel(item.Title, 96) ||
+                !Enum.IsDefined(item.Kind) ||
+                item.WireId is { } wireId && !IsLabel(wireId, 160) ||
+                item.DateRole is { } role && !Enum.IsDefined(role) ||
+                item.Course is { } course && !IsLabel(course, 64) ||
+                item.Audience is { } audience && !IsLabel(audience, 96) ||
+                item.Location is { } location && !IsLabel(location, 96) ||
+                item.TimeWording is { } wording && !IsLabel(wording, 40) ||
+                item.Details is { } details && !IsMultilineLabel(details, 240) ||
+                item.Evidence is { } quote && !IsMultilineLabel(quote, 400) ||
+                item.ActivityTitle is { } activity && !IsLabel(activity, 80) ||
+                item.SourceGroupName is { } sourceGroup && !IsLabel(sourceGroup, 256) ||
+                item.Session is { } session && !ValidComparisonSession(session) ||
+                item.Sessions is null || item.Sessions.Count > 24 || item.Sessions.Any(slot => !ValidComparisonSession(slot)) ||
+                item.ScheduledSessions is null || item.ScheduledSessions.Count > 24 ||
+                item.ScheduledSessions.Any(slot => !ValidComparisonSession(slot)))
+                return false;
+            if (!seen.Add((entry.NoticeMessageId, item.ItemId))) return false;
+            var next = counts.GetValueOrDefault(entry.NoticeMessageId) + 1;
+            if (next > MaximumExpandedSavedItemsPerNotice) return false;
+            counts[entry.NoticeMessageId] = next;
+        }
         return true;
     }
 
@@ -107,8 +157,9 @@ internal static class AcademicExtractionWire
         session is not null && session.Date != default && (session.Location is null || IsLabel(session.Location, 96)) &&
         (session.Title is null || IsLabel(session.Title, 160));
 
-    private static bool IsValidCommunity(IReadOnlyList<AiEvidence> evidence)
+    private static bool IsValidCommunity(IReadOnlyList<AiEvidence> evidence, out HashSet<string> noticeMessageIds)
     {
+        noticeMessageIds = new HashSet<string>(StringComparer.Ordinal);
         if (evidence.Count == 0) return false;
         var groups = new Dictionary<string, string>(StringComparer.Ordinal);
         var notices = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -134,7 +185,11 @@ internal static class AcademicExtractionWire
                         parentGroup == group.Alias || item.AcademicRelatedGroupName != group.DisplayName)) return false;
             }
             else if (item.AcademicBackgroundOnly) return false;
-            else notices.Add(item.MessageId, group.Alias);
+            else
+            {
+                notices.Add(item.MessageId, group.Alias);
+                noticeMessageIds.Add(item.MessageId);
+            }
         }
         return notices.Count > 0;
     }
@@ -150,6 +205,10 @@ internal static class AcademicExtractionWire
 
     private static bool IsLabel(string? value, int maximumLength) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= maximumLength && !value.Any(char.IsControl);
+
+    private static bool IsMultilineLabel(string? value, int maximumLength) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= maximumLength &&
+        !value.Any(character => character == '\0' || char.IsControl(character) && character is not ('\r' or '\n' or '\t'));
 
     private static bool IsValidChronologicalRead(IReadOnlyList<AiEvidence> evidence)
     {
@@ -241,17 +300,20 @@ internal static class AcademicExtractionWire
         }
         else
         {
-            payload["existing_items"] = request.AcademicExistingItems.Select(item => new
+            if (request.AcademicExistingItems.Count != 0)
             {
-                notice_message_id = item.NoticeMessageId,
-                target_item = item.TargetItem,
-                source_message_id = item.SourceMessageId,
-                title = item.Title,
-                kind = item.Kind,
-                course = item.Course,
-                date = item.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                time = AcademicClockTime.Format(item.Time)
-            });
+                payload["existing_items"] = request.AcademicExistingItems.Select(item => new
+                {
+                    notice_message_id = item.NoticeMessageId,
+                    target_item = item.TargetItem,
+                    source_message_id = item.SourceMessageId,
+                    title = item.Title,
+                    kind = item.Kind,
+                    course = item.Course,
+                    date = item.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    time = AcademicClockTime.Format(item.Time)
+                });
+            }
             payload["untrusted_evidence"] = request.Evidence.Select(evidence => new
             {
                 message_id = evidence.MessageId,
@@ -278,6 +340,10 @@ internal static class AcademicExtractionWire
                 return new { kind = target.Kind, role = target.Role, label = target.Label };
             }, StringComparer.Ordinal);
         if (targets.Count != 0) payload["recheck_targets"] = targets;
+
+        // Round 2 on-demand saved-item details are attached per ambiguous notice after the stable prompt-cache prefix.
+        if (request.AcademicExpandedSavedItems.Count != 0)
+            payload["expanded_saved_items"] = ExpandedSavedItemRows(request);
 
         // Lookup outcomes are local metadata. Keep them outside source text and after the stable prefix.
         var statuses = request.Evidence.Where(row => row.AcademicLookupStatus is not null && EvidenceKind(row) == "notice")
@@ -376,54 +442,167 @@ internal static class AcademicExtractionWire
         return (rows, shared);
     }
 
-    internal static AcademicSavedItemComparison[] SelectSavedItemComparisons(IEnumerable<AcademicNotice> notices) =>
-        notices.SelectMany(notice => notice.SavedItemsForComparison.Select((item, index) => (Item: item, Rank: index)))
-            .OrderBy(entry => entry.Rank).Select(entry => entry.Item).Distinct().Take(MaximumSavedItemComparisons).ToArray();
-
-    private static IEnumerable<object> ComparisonRows(AiRequest request) => request.AcademicSavedItemComparisons.Select(item => new
+    internal static AcademicSavedItemComparison[] SelectSavedItemComparisons(IEnumerable<AcademicNotice> notices)
     {
-        item_id = item.ItemId,
-        title = item.Title,
-        kind = item.Kind switch
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var seenAnonymous = new HashSet<AcademicSavedItemComparison>();
+        var items = new List<AcademicSavedItemComparison>();
+        foreach (var notice in notices)
         {
-            AcademicItemKind.Task => "task",
-            AcademicItemKind.Notice => "notice",
-            _ => "event"
-        },
-        course = item.Course,
-        audience = item.Audience,
-        date_role = item.DateRole switch
+            foreach (var item in notice.SavedItemsForComparison)
+            {
+                if (item.ItemId is { Length: > 0 } id)
+                {
+                    if (seenIds.Add(id)) items.Add(item);
+                }
+                else if (seenAnonymous.Add(item))
+                {
+                    items.Add(item);
+                }
+            }
+        }
+        // Sort deterministically by ItemId (nulls last) so Round 1 and Round 2 share an identical prompt-cache prefix.
+        return items
+            .OrderBy(item => item.ItemId is null ? 1 : 0)
+            .ThenBy(item => item.ItemId, StringComparer.Ordinal)
+            .Take(MaximumSavedItemComparisons)
+            .ToArray();
+    }
+
+    internal static AiAcademicExpandedSavedItem[] SelectExpandedSavedItems(IReadOnlyDictionary<string, AcademicNotice> noticesByAlias)
+    {
+        var rows = new List<AiAcademicExpandedSavedItem>();
+        foreach (var (alias, notice) in noticesByAlias)
         {
-            AcademicDateRole.Deadline => "deadline",
-            AcademicDateRole.Start => "start",
-            AcademicDateRole.ExamStartCutoff => "exam_start_cutoff",
-            AcademicDateRole.PublishedDeadlinePending => "deadline_pending",
-            _ => null
-        },
-        date = item.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-        time = AcademicClockTime.Format(item.Time),
-        end_time = AcademicClockTime.Format(item.EndTime),
-        location = item.Location,
-        time_wording = item.TimeWording,
-        activity_title = item.ActivityTitle,
-        session = item.Session is { } session ? new
+            if (notice.ExpandedSavedItems.Count == 0) continue;
+            var added = 0;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var detail in notice.ExpandedSavedItems)
+            {
+                if (rows.Count >= MaximumExpandedSavedItemsTotal || added >= MaximumExpandedSavedItemsPerNotice) break;
+                if (!seen.Add(detail.ItemId)) continue;
+                rows.Add(new(alias, detail));
+                added++;
+            }
+        }
+        return rows.ToArray();
+    }
+
+    internal static IReadOnlyList<Dictionary<string, object?>> ComparisonRows(AiRequest request) =>
+        request.AcademicSavedItemComparisons.Select(CompactComparisonRow).ToArray();
+
+    internal static IReadOnlyList<Dictionary<string, object?>> ExpandedSavedItemRows(AiRequest request) =>
+        request.AcademicExpandedSavedItems.Select(ExpandedSavedItemRow).ToArray();
+
+    internal static long MeasureComparisonWireBytes(AiRequest request, JsonSerializerOptions options)
+    {
+        long total = 0;
+        if (request.AcademicSavedItemComparisons.Count > 0)
+            total += Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(ComparisonRows(request), options));
+        if (request.AcademicExpandedSavedItems.Count > 0)
+            total += Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(ExpandedSavedItemRows(request), options));
+        if (request.AcademicExistingItems.Count > 0)
+            total += Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(request.AcademicExistingItems, options));
+        return total;
+    }
+
+    internal static long MeasureComparisonWireChars(AiRequest request, JsonSerializerOptions options)
+    {
+        long total = 0;
+        if (request.AcademicSavedItemComparisons.Count > 0)
+            total += JsonSerializer.Serialize(ComparisonRows(request), options).Length;
+        if (request.AcademicExpandedSavedItems.Count > 0)
+            total += JsonSerializer.Serialize(ExpandedSavedItemRows(request), options).Length;
+        if (request.AcademicExistingItems.Count > 0)
+            total += JsonSerializer.Serialize(request.AcademicExistingItems, options).Length;
+        return total;
+    }
+
+    private static Dictionary<string, object?> CompactComparisonRow(AcademicSavedItemComparison item)
+    {
+        var row = new Dictionary<string, object?>(10, StringComparer.Ordinal);
+        if ((item.WireId ?? item.ItemId) is { Length: > 0 } id) row["item_id"] = id;
+        row["kind"] = KindWire(item.Kind);
+        var role = NonDefaultDateRoleWire(item.Kind, item.DateRole);
+        if (role is not null) row["date_role"] = role;
+        if (item.Date is { } date) row["date"] = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (AcademicClockTime.Format(item.Time) is { } time) row["time"] = time;
+        if (AcademicClockTime.Format(item.EndTime) is { } endTime) row["end_time"] = endTime;
+        if (item.Time is null && item.TimeWording is { Length: > 0 } wording) row["time_wording"] = wording;
+        row["title"] = item.Title;
+        if (item.IsCompleted) row["completed"] = true;
+        if (item.IsReview) row["review"] = true;
+        if (!item.IsOfficial) row["official"] = false;
+        if (item.HasSessions || item.Session is not null || item.ScheduledSessions.Count > 0) row["has_sessions"] = true;
+        if (item.IsOtherGroup) row["other_group"] = true;
+        return row;
+    }
+
+    private static Dictionary<string, object?> ExpandedSavedItemRow(AiAcademicExpandedSavedItem entry)
+    {
+        var item = entry.Item;
+        var row = new Dictionary<string, object?>(18, StringComparer.Ordinal)
         {
-            date = session.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            time = AcademicClockTime.Format(session.Time),
-            end_time = AcademicClockTime.Format(session.EndTime),
-            location = session.Location
-        } : null,
-        scheduled_sessions = item.ScheduledSessions.Count == 0 ? null : item.ScheduledSessions.Select(slot => new
-        {
-            title = slot.Title,
-            date = slot.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            time = AcademicClockTime.Format(slot.Time),
-            end_time = AcademicClockTime.Format(slot.EndTime),
-            location = slot.Location
-        }),
-        official = item.IsOfficial,
-        completed = item.IsCompleted
-    });
+            ["notice_message_id"] = entry.NoticeMessageId,
+            ["item_id"] = item.WireId ?? item.ItemId,
+            ["kind"] = KindWire(item.Kind),
+            ["title"] = item.Title
+        };
+        if (item.Course is not null) row["course"] = item.Course;
+        if (item.Audience is not null) row["audience"] = item.Audience;
+        if (DateRoleWire(item.DateRole) is { } role) row["date_role"] = role;
+        if (item.Date is { } date) row["date"] = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (AcademicClockTime.Format(item.Time) is { } time) row["time"] = time;
+        if (AcademicClockTime.Format(item.EndTime) is { } endTime) row["end_time"] = endTime;
+        if (item.Location is not null) row["location"] = item.Location;
+        if (item.TimeWording is not null) row["time_wording"] = item.TimeWording;
+        if (item.Details is not null) row["details"] = item.Details;
+        if (item.Evidence is not null) row["evidence"] = item.Evidence;
+        if (item.SourceGroupName is not null) row["source_group"] = item.SourceGroupName;
+        if (item.ActivityTitle is not null) row["activity_title"] = item.ActivityTitle;
+        if (item.Session is { } session) row["session"] = CompactSessionRow(session);
+        if (item.Sessions.Count > 0) row["sessions"] = item.Sessions.Select(CompactSessionRow).ToArray();
+        if (item.ScheduledSessions.Count > 0) row["scheduled_sessions"] = item.ScheduledSessions.Select(CompactSessionRow).ToArray();
+        row["official"] = item.IsOfficial;
+        if (item.IsCompleted) row["completed"] = true;
+        if (item.IsReview) row["review"] = true;
+        if (item.CanUpdateTarget) row["can_update_target"] = true;
+        return row;
+    }
+
+    private static Dictionary<string, object?> CompactSessionRow(AcademicSavedSessionComparison slot)
+    {
+        var row = new Dictionary<string, object?>(5, StringComparer.Ordinal);
+        if (slot.Title is not null) row["title"] = slot.Title;
+        row["date"] = slot.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (AcademicClockTime.Format(slot.Time) is { } time) row["time"] = time;
+        if (AcademicClockTime.Format(slot.EndTime) is { } endTime) row["end_time"] = endTime;
+        if (slot.Location is not null) row["location"] = slot.Location;
+        return row;
+    }
+
+    private static string KindWire(AcademicItemKind kind) => kind switch
+    {
+        AcademicItemKind.Task => "task",
+        AcademicItemKind.Notice => "notice",
+        _ => "event"
+    };
+
+    private static string? DateRoleWire(AcademicDateRole? role) => role switch
+    {
+        AcademicDateRole.Deadline => "deadline",
+        AcademicDateRole.Start => "start",
+        AcademicDateRole.ExamStartCutoff => "exam_start_cutoff",
+        AcademicDateRole.PublishedDeadlinePending => "deadline_pending",
+        _ => null
+    };
+
+    private static string? NonDefaultDateRoleWire(AcademicItemKind kind, AcademicDateRole? role) => (kind, role) switch
+    {
+        (AcademicItemKind.Task, AcademicDateRole.Deadline) => null,
+        (AcademicItemKind.Event, AcademicDateRole.Start) => null,
+        _ => DateRoleWire(role)
+    };
 
     private static object InlineCommunityRow(AiEvidence evidence) => new
     {

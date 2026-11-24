@@ -24,40 +24,60 @@ internal static class AcademicContextExpansion
                 if (AcademicExtractionResult.RequestedLookup(accepted, id) is not { Complete: false } request) continue;
                 var limit = limits?.Invoke(notice) ?? AcademicLookupLimits.SinglePass;
                 var remaining = limit.MaxTotalMessages - (notice.Context?.Count ?? 0) - (notice.RelatedContext?.Count ?? 0);
-                if (round > limit.Rounds || remaining <= 0)
+                var expandIds = request.RequestedExpandItems;
+                var hasItemExpansion = expandIds.Count > 0;
+                var direction = request.Direction ?? (request.Terms.Count > 0 ? AcademicLookupDirection.Search : (AcademicLookupDirection?)null);
+                var hasMessageLookup = direction is not null && !(direction == AcademicLookupDirection.Search && request.Terms.Count == 0);
+                if (round > limit.Rounds || (!hasItemExpansion && remaining <= 0))
                 {
                     MarkUnfinished(id, remaining <= 0 ? "已用完规则组允许的补查消息条数，模型仍有信息需要核对。" :
                         "已达到规则组的补查轮数，模型仍有信息需要核对。");
                     continue;
                 }
 
-                var direction = request.Direction ?? (request.Terms.Count > 0 ? AcademicLookupDirection.Search : (AcademicLookupDirection?)null);
                 var expanded = notice;
                 string feedback;
-                if (direction is null || direction == AcademicLookupDirection.Search && request.Terms.Count == 0)
+                if (!hasMessageLookup && !hasItemExpansion)
                 {
-                    feedback = "尚未取到新材料。请指定 earlier 或 later；也可以用 search 并给出检索词。";
+                    feedback = "尚未取到新材料。请指定 earlier 或 later；也可以用 search 并给出检索词，或用 expand_items 展开指定已存事项详情。";
                 }
                 else
                 {
+                    var canFetchMessages = hasMessageLookup && remaining > 0;
                     try
                     {
-                        var allowance = Math.Min(remaining, request.MaxMessages ?? remaining);
-                        expanded = await expand(notice with { LookupStatus = null }, new(request.Missing, request.Terms, direction.Value, round,
-                            allowance, request.WindowMinutes), token).ConfigureAwait(false) ?? notice with { LookupStatus = null };
+                        var allowance = canFetchMessages ? Math.Min(remaining, request.MaxMessages ?? remaining) : 0;
+                        expanded = await expand(notice with { LookupStatus = null }, new(request.Missing, request.Terms,
+                            direction ?? AcademicLookupDirection.Search, round, allowance, request.WindowMinutes,
+                            hasItemExpansion ? expandIds : null, canFetchMessages), token).ConfigureAwait(false)
+                            ?? notice with { LookupStatus = null };
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception)
                     {
                         expanded = notice with { LookupStatus = "本轮未能读取归档，无法判断是否存在匹配材料。" };
                     }
-                    var fresh = NewEvidence(notice, expanded);
-                    feedback = fresh == 0 ? "本轮未取回新的材料。" : $"本轮查得 {fresh} 条新的材料。";
-                    if (expanded.LookupStatus is { } coverage) feedback += coverage;
-                    if (counters is not null) counters.MessagesAdded += fresh;
+                    var freshMessages = NewEvidence(notice, expanded);
+                    var freshItems = NewExpandedItems(notice, expanded);
+                    if (canFetchMessages)
+                    {
+                        feedback = freshMessages == 0 ? "本轮未取回新的材料。" : $"本轮查得 {freshMessages} 条新的材料。";
+                        if (hasItemExpansion && freshItems > 0) feedback += $"已展开 {freshItems} 项已存事项详情。";
+                        if (expanded.LookupStatus is { } coverage) feedback += coverage;
+                        if (counters is not null) counters.MessagesAdded += freshMessages;
+                    }
+                    else
+                    {
+                        feedback = expanded.LookupStatus ?? (freshItems == 0
+                            ? "本轮未展开新的已存事项详情。"
+                            : $"本轮已展开 {freshItems} 项已存事项详情。");
+                        if (hasMessageLookup && remaining <= 0)
+                            feedback += "已用完规则组允许的补查消息条数，本次仅展开了请求的已存事项详情。";
+                    }
                 }
                 var left = limit.MaxTotalMessages - (expanded.Context?.Count ?? 0) - (expanded.RelatedContext?.Count ?? 0);
-                feedback += round >= limit.Rounds || left <= 0 ? "已用完本条消息的补查额度，请基于已有材料作答。" :
+                feedback += round >= limit.Rounds ? "已用完本条消息的补查轮数，请基于已有材料作答。" :
+                    left <= 0 ? $"还可补查 {limit.Rounds - round} 轮（仅可按需展开已存事项详情，已无额外消息额度）。" :
                     $"还可补查 {limit.Rounds - round} 轮，最多再取 {left} 条消息。";
                 supplemental.Add(expanded with { LookupStatus = feedback });
             }
@@ -107,6 +127,12 @@ internal static class AcademicContextExpansion
             .Select(item => (item.Source.GroupId, item.Source.MessageId, item.Text)).ToHashSet();
         return (after.Context ?? []).Concat(after.RelatedContext ?? [])
             .Count(item => !known.Contains((item.Source.GroupId, item.Source.MessageId, item.Text)));
+    }
+
+    private static int NewExpandedItems(AcademicNotice before, AcademicNotice after)
+    {
+        var known = before.ExpandedSavedItems.Select(item => item.ItemId).ToHashSet(StringComparer.Ordinal);
+        return after.ExpandedSavedItems.Count(item => !known.Contains(item.ItemId));
     }
 
     // A later read may add, remove or rename activities. Preserve its answer. Only flag a

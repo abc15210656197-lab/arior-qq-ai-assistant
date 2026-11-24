@@ -45,13 +45,23 @@ public sealed class AcademicWorkflowScheduleProposalTests : IDisposable
             "开放日的矿物测绘交流在理科楼举行。") };
         store.AttachSavedItemComparisons(reminders, Visible);
         var comparison = Assert.Single(reminders[0].SavedItemsForComparison);
-        var slot = Assert.Single(comparison.ScheduledSessions);
-        Assert.Equal((selected.Title, selected.Date, selected.Time), (slot.Title, slot.Date, slot.Time));
         Assert.Equal(item.Id, comparison.ItemId);
-        var request = new AiRequest("gpt-6.1-terra", "整理通知", [])
+        Assert.True(comparison.HasSessions);
+        Assert.Empty(comparison.ScheduledSessions);
+        var round1Request = new AiRequest("gpt-6.1-terra", "整理通知", [new("m1", reminders[0].Text)])
             { IsAcademicExtraction = true, AcademicSavedItemComparisons = [comparison] };
-        var wire = AcademicExtractionWire.BuildUserContent(request, new());
-        Assert.Contains("\"scheduled_sessions\"", wire, StringComparison.Ordinal);
+        var round1Wire = AcademicExtractionWire.BuildUserContent(round1Request, new());
+        Assert.Contains("\"has_sessions\":true", round1Wire, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"scheduled_sessions\"", round1Wire, StringComparison.Ordinal);
+
+        var detail = Assert.Single(store.ResolveSavedItemDetails(reminders[0], [comparison.WireId ?? comparison.ItemId!], Visible, out var rejected));
+        Assert.Equal(0, rejected);
+        var slot = Assert.Single(detail.ScheduledSessions);
+        Assert.Equal((selected.Title, selected.Date, selected.Time), (slot.Title, slot.Date, slot.Time));
+        var round2Request = round1Request with { AcademicExpandedSavedItems = [new("m1", detail)] };
+        var round2Wire = AcademicExtractionWire.BuildUserContent(round2Request, new());
+        Assert.Contains("\"expanded_saved_items\"", round2Wire, StringComparison.Ordinal);
+        Assert.Contains("\"scheduled_sessions\"", round2Wire, StringComparison.Ordinal);
     }
 
     [Theory]

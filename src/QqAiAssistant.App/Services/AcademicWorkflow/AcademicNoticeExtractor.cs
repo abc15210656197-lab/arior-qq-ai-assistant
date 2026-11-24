@@ -297,8 +297,7 @@ public sealed partial class AcademicNoticeExtractor
             }
             AppendRelatedContext(notice, noticeId, evidence, ref remainingCharacters);
             ReportLookupCoverage(notice, noticeId, evidence);
-            if (context.Count == 0) continue;
-            contextByAnchor.Add(noticeId, context);
+            if (context.Count > 0) contextByAnchor.Add(noticeId, context);
             var targets = AddExistingTargets(noticeId, notice, context, existingItems);
             if (targets.Count > 0) targetsByAnchor.Add(noticeId, targets);
         }
@@ -316,6 +315,7 @@ public sealed partial class AcademicNoticeExtractor
             AcademicGroupName = AcademicExtractionWire.CleanName(byId.Values.First().Source.GroupName, 256),
             AcademicExistingItems = existingItems,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byId.Values),
+            AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(byId),
             AcademicOpenFragments = fragments.Select(pair => new AiAcademicOpenFragment(pair.Key, SentAtLabel(pair.Value.Source),
                 pair.Value.Quote, pair.Value.Missing)).ToArray(),
             AcademicImages = academicImages,
@@ -517,7 +517,7 @@ public sealed partial class AcademicNoticeExtractor
         DiagnosticFailure.ExtractionQuoteNotFound => "引文无法在原文中逐字找到。evidence 和各引文字段必须逐字复制原文片段，不得改写或拼接。",
         DiagnosticFailure.ExtractionItemText => "事项标题或文字字段为空、过长，或不是从原文得来的说法。",
         DiagnosticFailure.ExtractionFieldValue => "有字段的取值不在允许范围内，例如 kind、change、date_role，或日期、时刻的格式。",
-        DiagnosticFailure.ExtractionTargetItem => "target_item 指向的已保存事项不存在，或不属于这条消息。",
+        DiagnosticFailure.ExtractionTargetItem => "target_item 指向的已保存事项不存在，或不属于本群更早的未完成同源事项；跨群同一事项请用 change=create 并填写 same_saved_item。",
         DiagnosticFailure.ExtractionItemCount => "items 缺失，或事项数超过上限。",
         DiagnosticFailure.ExtractionDisposition => "disposition 与 items 不一致，或 decision_reason 过长。",
         DiagnosticFailure.ExtractionUnknownSource => "上次没有收到这条消息可用的回答：回答使用了不存在的消息编号，或同一条消息回答了两次。source 必须使用这里给出的编号，每条一行。",
@@ -535,8 +535,17 @@ public sealed partial class AcademicNoticeExtractor
             {
                 var lookup = value.Deserialize<LookupReply>(JsonOptions);
                 if (lookup is not null && AcademicLookupReply.Read(lookup.Complete, lookup.Missing, lookup.Direction, lookup.Terms,
-                    () => Rejected(DiagnosticFailure.ExtractionFieldValue), lookup.WindowMinutes, lookup.MaxMessages) is { } request)
+                    () => Rejected(DiagnosticFailure.ExtractionFieldValue), lookup.WindowMinutes, lookup.MaxMessages,
+                    lookup.ExpandItems) is { } request)
+                {
+                    if (request.ExpandItems is { Count: > 0 } rawIds)
+                    {
+                        var normalized = rawIds.Select(raw => ResolveCatalogItemId(notice, raw) ?? raw)
+                            .Distinct(StringComparer.Ordinal).ToArray();
+                        request = request with { ExpandItems = normalized };
+                    }
                     result.Lookups[id] = request;
+                }
             }
             catch (Exception error) when (error is JsonException or InvalidDataException)
             {
@@ -579,9 +588,10 @@ public sealed partial class AcademicNoticeExtractor
         Dictionary<string, AcademicNotice> context, List<AiAcademicExistingItem> evidence)
     {
         var targets = new Dictionary<string, ExistingTarget>(StringComparer.Ordinal);
+        var legacyCount = 0;
         foreach (var item in (notice.ExistingItems ?? []).DistinctBy(item => item.Id))
         {
-            if (targets.Count == AcademicExtractionWire.MaximumExistingItemsPerNotice) break;
+            if (legacyCount == AcademicExtractionWire.MaximumExistingItemsPerNotice) break;
             if (item.IsManual || item.IsCompleted || item.Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled ||
                 !IsText(item.Value.Title, 96) || item.Value.Course is { } course && !IsText(course, 64)) continue;
             var source = context.Where(pair => pair.Value.Source.SentAtUtc <= notice.Source.SentAtUtc &&
@@ -590,7 +600,7 @@ public sealed partial class AcademicNoticeExtractor
                 .OrderBy(pair => pair.Value.IsBackgroundOnlyContext).ThenByDescending(pair => pair.Value.IsExplicitReplyContext)
                 .FirstOrDefault();
             if (source.Value is null) continue;
-            var alias = AcademicExtractionWire.TargetId(targets.Count + 1);
+            var alias = AcademicExtractionWire.TargetId(++legacyCount);
             targets.Add(alias, new(item, source.Value));
             evidence.Add(new(noticeId, alias, source.Key, item.Value.Title,
                 item.Value.Kind switch
@@ -600,10 +610,67 @@ public sealed partial class AcademicNoticeExtractor
                     _ => "event"
                 }, item.Value.Course, item.Value.Date, item.Value.Time));
         }
+
+        // Unified catalog targeting: any authorized earlier same-group official item shown in saved_items_for_comparison
+        // can be targeted directly by its catalog item_id (or short WireId) without pre-loading its old message in Round 1.
+        if (!notice.Source.IsCommunity && notice.SavedItemsForComparison.Count > 0)
+        {
+            var wireByItemId = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var entry in notice.SavedItemsForComparison)
+                if (entry.ItemId is { Length: > 0 } entryId)
+                    wireByItemId.TryAdd(entryId, entry.WireId);
+
+            foreach (var item in notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).DistinctBy(item => item.Id, StringComparer.Ordinal))
+            {
+                if (!wireByItemId.TryGetValue(item.Id, out var wireId)) continue;
+                if (item.IsManual || item.IsCompleted ||
+                    item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) ||
+                    item.Value.Change != AcademicChange.Create ||
+                    !IsText(item.Value.DisplayTitle ?? item.Value.Title, 96))
+                    continue;
+                var hasEarlierSameGroupOfficialSource = item.Sources.Any(saved =>
+                    !saved.IsCommunity && saved.GroupId == notice.Source.GroupId &&
+                    (saved.SentAtUtc < notice.Source.SentAtUtc ||
+                        saved.SentAtUtc == notice.Source.SentAtUtc &&
+                        StringComparer.Ordinal.Compare(saved.MessageId, notice.Source.MessageId) < 0));
+                if (!hasEarlierSameGroupOfficialSource) continue;
+                var matchedContext = context.Where(pair => pair.Value.Source.SentAtUtc <= notice.Source.SentAtUtc &&
+                        item.Sources.Any(saved => saved.MessageId == pair.Value.Source.MessageId &&
+                            saved.GroupId == notice.Source.GroupId && saved.SentAtUtc == pair.Value.Source.SentAtUtc))
+                    .OrderBy(pair => pair.Value.IsBackgroundOnlyContext)
+                    .ThenByDescending(pair => pair.Value.IsExplicitReplyContext)
+                    .Select(pair => pair.Value)
+                    .FirstOrDefault();
+                var target = new ExistingTarget(item, matchedContext);
+                targets.TryAdd(item.Id, target);
+                if (!string.IsNullOrEmpty(wireId)) targets.TryAdd(wireId, target);
+            }
+        }
         return targets;
     }
 
-    private sealed record ExistingTarget(AcademicItem Item, AcademicNotice Source);
+    private sealed record ExistingTarget(AcademicItem Item, AcademicNotice? Source);
+
+    private static bool MatchesTargetTitle(AcademicItem targetItem, string candidateTitle) =>
+        string.Equals(targetItem.Value.Title, candidateTitle, StringComparison.Ordinal) ||
+        AcademicExtractionWire.CleanName(targetItem.Value.Title, 96) is { } cleanedTitle &&
+            string.Equals(cleanedTitle, candidateTitle, StringComparison.Ordinal) ||
+        AcademicExtractionWire.CleanName(targetItem.Value.DisplayTitle, 96) is { } cleanedDisplay &&
+            string.Equals(cleanedDisplay, candidateTitle, StringComparison.Ordinal);
+
+    private static string? ResolveCatalogItemId(AcademicNotice notice, string? rawId)
+    {
+        if (string.IsNullOrWhiteSpace(rawId)) return null;
+        var id = rawId.Trim();
+        foreach (var saved in notice.SavedItemsForComparison)
+        {
+            if (saved.ItemId is null) continue;
+            if (string.Equals(saved.WireId, id, StringComparison.Ordinal) ||
+                string.Equals(saved.ItemId, id, StringComparison.Ordinal))
+                return saved.ItemId;
+        }
+        return null;
+    }
 
     private static AiEvidence BuildEvidence(string alias, AcademicNotice notice, string role)
     {
@@ -679,7 +746,7 @@ public sealed partial class AcademicNoticeExtractor
             throw Rejected(DiagnosticFailure.ExtractionFieldValue);
         var target = item.TargetItem is { } alias ? targets?.GetValueOrDefault(alias) : null;
         if (item.TargetItem is not null &&
-            (target is null || change == AcademicChange.Create || target.Item.Value.Kind != kind || target.Item.Value.Title != item.Title))
+            (target is null || change == AcademicChange.Create || target.Item.Value.Kind != kind || !MatchesTargetTitle(target.Item, item.Title)))
             throw Rejected(DiagnosticFailure.ExtractionTargetItem);
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         var source = FindQuoteContext(quote, notice.Text, 0);
@@ -699,8 +766,10 @@ public sealed partial class AcademicNoticeExtractor
             approximatePeriod is not null && item.Title == occurrenceSubject ||
             !GenericTitle.IsMatch(item.Title) && !ProceduralTitle.IsMatch(item.Title) && context is not null &&
                 AcademicHistoricalReference.HasSubject(notice, HistoricalSubject(item), context.Values) ||
-            target is not null && (target.Source.Text.Contains(item.Title, StringComparison.Ordinal) ||
-                target.Item.Value.Evidence is { Length: > 0 } oldQuote && target.Source.Text.Contains(oldQuote, StringComparison.Ordinal)));
+            target is not null && (target.Source is null
+                ? !string.IsNullOrWhiteSpace(target.Item.Value.Evidence)
+                : target.Source.Text.Contains(item.Title, StringComparison.Ordinal) ||
+                  target.Item.Value.Evidence is { Length: > 0 } oldQuote && target.Source.Text.Contains(oldQuote, StringComparison.Ordinal)));
         var registration = ReadRegistrationReply(item, notice, context, sourceAlias);
         var contextClaimed = item.ScheduleSource is not null || item.ScheduleEvidence is not null;
         var invalidScheduleReference = contextClaimed && FindScheduleContext(item, context) is null;
@@ -844,9 +913,9 @@ public sealed partial class AcademicNoticeExtractor
         var reviewedCancel = change == AcademicChange.Cancel && target is not null && titleGrounded &&
             advanced.Cancellation == AcademicCancellationJudgement.ModelThenReview && !Cancellation.IsMatch(quote) &&
             !CancellationReversed.IsMatch(source.Clause) && !Reschedule.IsMatch(source.Clause) && !ProposedChange.IsMatch(source.Clause);
+        var resolvedSameSavedItemId = ResolveCatalogItemId(notice, item.SameSavedItem);
         var explicitCorrection = notice.Source.IsCommunity && item.ScheduleCorrection && date is not null &&
-            item.SameSavedItem is { } correctionTarget &&
-            notice.SavedItemsForComparison.Any(saved => saved.ItemId == correctionTarget) &&
+            resolvedSameSavedItemId is not null &&
             (contextEvidence is null || contextEvidence.Source == notice.Source);
         var changeNeedsReview = !reviewedChange && !reviewedCancel && change switch
         {
@@ -868,7 +937,7 @@ public sealed partial class AcademicNoticeExtractor
             reviewRule = UnrepresentableRangeReviewReason;
         else if (!titleGrounded)
             reviewRule = UngroundedTitleReviewReason;
-        else if ((target?.Source.IsBackgroundOnlyContext == true && !titleInNotice) ||
+        else if ((target?.Source?.IsBackgroundOnlyContext == true && !titleInNotice) ||
             (change != AcademicChange.Create && target is null && course is null && GenericTitle.IsMatch(item.Title)))
             reviewRule = "这条消息没有明确说明要变更的是哪一项安排。";
         else if (changeNeedsReview)
@@ -929,8 +998,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             SubjectEvidence = replySubject?.Evidence,
             LocationEvidence = locationEvidence,
-            SameSavedItemId = change == AcademicChange.Create && item.SameSavedItem is { } savedId &&
-                notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId) ? savedId : null,
+            SameSavedItemId = change == AcademicChange.Create ? resolvedSameSavedItemId : null,
             ExplicitScheduleCorrection = explicitCorrection,
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
@@ -994,7 +1062,7 @@ public sealed partial class AcademicNoticeExtractor
         };
         var target = !communityOnly && change != AcademicChange.Create && item.TargetItem is { } targetAlias
             ? targets?.GetValueOrDefault(targetAlias) : null;
-        if (target is not null && (target.Item.Value.Kind != kind || target.Item.Value.Title != title)) target = null;
+        if (target is not null && (target.Item.Value.Kind != kind || !MatchesTargetTitle(target.Item, title))) target = null;
 
         var groundedEvidence = IsText(item.Evidence, 1200, multiline: true)
             ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ??
@@ -1099,8 +1167,7 @@ public sealed partial class AcademicNoticeExtractor
             target is not null && date is null ? null : role, dateOptions)
         {
             LocationEvidence = locationEvidence,
-            SameSavedItemId = change == AcademicChange.Create && item.SameSavedItem is { } savedId &&
-                notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId) ? savedId : null,
+            SameSavedItemId = change == AcademicChange.Create ? ResolveCatalogItemId(notice, item.SameSavedItem) : null,
             ExplicitScheduleCorrection = communityOnly && item.Change == "update" && item.TargetItem is null &&
                 date is not null && groundedEvidence is not null && (scheduleEvidence is null || scheduleEvidence.Source == notice.Source),
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
@@ -2231,7 +2298,7 @@ public sealed partial class AcademicNoticeExtractor
         public string? Missing { get; init; }
     }
 
-    /// <summary>{"complete":false,"missing":["date"],"direction":"earlier","terms":["…"]}; every member is optional.</summary>
+    /// <summary>{"complete":false,"missing":["date"],"direction":"earlier","terms":["…"],"expand_items":["…"]}; every member is optional.</summary>
     private sealed class LookupReply
     {
         public bool? Complete { get; init; }
@@ -2240,6 +2307,7 @@ public sealed partial class AcademicNoticeExtractor
         public int? MaxMessages { get; init; }
         public string? Direction { get; init; }
         public string?[]? Terms { get; init; }
+        public string?[]? ExpandItems { get; init; }
     }
 
     private static bool ValidDisposition(Reply row) => row.Disposition switch

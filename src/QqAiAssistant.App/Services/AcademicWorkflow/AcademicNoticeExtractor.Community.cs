@@ -58,12 +58,15 @@ public sealed partial class AcademicNoticeExtractor
             var fingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
             var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
             var academicImages = CollectAcademicImages(byAlias, materialContext.Values.SelectMany(items => items));
+            var noticeByAlias = byAlias.Where(pair => result.ContainsKey(pair.Value.Source.MessageId))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
             var request = new AiRequest(modelId, AcademicExtractionPrompt.CommunityChronologicalQuestion, evidence)
             {
                 IsAcademicExtraction = true,
                 IsAcademicCommunityExtraction = true,
                 IsAcademicChronologicalRead = true,
                 AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(notices),
+                AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(noticeByAlias),
                 AcademicImages = academicImages,
                 WorkspaceMemory = memory,
                 DynamicContextMemory = dynamicContextMemory,
@@ -256,6 +259,7 @@ public sealed partial class AcademicNoticeExtractor
             IsAcademicExtraction = true,
             IsAcademicCommunityExtraction = true,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byAlias.Values),
+            AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(byAlias),
             AcademicImages = academicImages,
             WorkspaceMemory = memory,
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),

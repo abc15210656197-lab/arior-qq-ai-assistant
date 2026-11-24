@@ -913,8 +913,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 token.ThrowIfCancellationRequested();
                 AttachContext(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
-                    AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token,
-                    store, selected);
+                    AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token);
                 await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token);
                 // Fragments left on earlier messages of this group, so a new message can complete one.
                 var openFragments = store.ReadOpenFragments(batchGroupId, DateTimeOffset.UtcNow);
@@ -976,8 +975,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             finally { SetBusy(false); }
             lock (_gate) _modelOutageStreak = 0;
-            var modelItems = notices.Where(notice => notice.ExistingItems is { Count: > 0 }).ToDictionary(
-                notice => notice.Source.MessageId, notice => notice.ExistingItems!, StringComparer.Ordinal);
+            var modelItems = notices
+                .Select(notice => (Id: notice.Source.MessageId,
+                    Items: (IReadOnlyList<AcademicItem>)(notice.ExistingItems ?? [])
+                        .Concat(notice.CatalogSavedItems)
+                        .DistinctBy(item => item.Id, StringComparer.Ordinal)
+                        .ToArray()))
+                .Where(entry => entry.Items.Count > 0)
+                .ToDictionary(entry => entry.Id, entry => entry.Items, StringComparer.Ordinal);
             // Notices whose answers failed verification even after the repair re-read were not read: they go back to
             // the queue like a failed batch, while the verified answers of the rest are applied.
             var failedNotices = AcademicExtractionResult.FailedNotices(extracted);
@@ -1008,8 +1013,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     }
 
     private void AttachContext(string account, DateTimeOffset enabledAtUtc, List<AcademicNotice> notices,
-        IReadOnlyList<CanonicalMessage?> anchors, IReadOnlyList<bool> preview, int budget, CancellationToken token,
-        AcademicWorkflowStore? store = null, IReadOnlyList<AcademicJob>? jobs = null)
+        IReadOnlyList<CanonicalMessage?> anchors, IReadOnlyList<bool> preview, int budget, CancellationToken token)
     {
         var now = DateTimeOffset.UtcNow;
         var start = enabledAtUtc.AddDays(-7);
@@ -1031,12 +1035,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var share = budget / (notices.Count - index);
             var context = _session.SelectAcademicContext(account, anchor, notices[index].Source.GroupName,
                 candidates, start, end, share, token, window);
-            if (store is not null && jobs is not null && !preview[index])
-            {
-                var (combined, prior) = AttachExistingItems(account, start, store, jobs[index], context, share, token, window.MaxMessages);
-                context = combined;
-                if (prior.Count != 0) notices[index] = notices[index] with { ExistingItems = prior };
-            }
             // Image- or file-only neighbors bound to the notice have no text to select; their media may still be read.
             if (reading.ReadImages || reading.ReadFiles)
             {
@@ -1051,47 +1049,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             notices[index] = notices[index] with { Context = context };
             budget -= context.Sum(notice => notice.Text.Length);
         }
-    }
-
-    private (IReadOnlyList<AcademicNotice> Context, IReadOnlyList<AcademicItem> Items) AttachExistingItems(
-        string account, DateTimeOffset start, AcademicWorkflowStore store, AcademicJob job,
-        IReadOnlyList<AcademicNotice> context, int budget, CancellationToken token,
-        int maximum = AcademicNoticeContextSelector.MaximumPerNotice)
-    {
-        var byId = context.ToDictionary(notice => notice.Source.MessageId, StringComparer.Ordinal);
-        var matched = store.GetModelContextItems(job, byId.Keys.ToHashSet(StringComparer.Ordinal), maximum: 6);
-        var prior = new List<AcademicItem>();
-        var selected = context.Where(notice => !notice.IsBackgroundOnlyContext)
-            .ToDictionary(notice => notice.Source.MessageId, StringComparer.Ordinal);
-        var remaining = budget - selected.Values.Sum(notice => notice.Text.Length);
-        foreach (var item in matched)
-        {
-            token.ThrowIfCancellationRequested();
-            var sameGroupSources = item.Sources.Where(source => source.GroupId == job.Source.GroupId &&
-                source.SentAtUtc >= start && source.SentAtUtc < job.Source.SentAtUtc).ToArray();
-            var source = sameGroupSources.OrderByDescending(source => byId.ContainsKey(source.MessageId))
-                .ThenByDescending(source => source.SentAtUtc).FirstOrDefault();
-            if (source is null) continue;
-            if (!selected.ContainsKey(source.MessageId))
-            {
-                if (selected.Count >= maximum || remaining <= 0) continue;
-                var earlier = byId.TryGetValue(source.MessageId, out var nearby) ? null : _session.ReadAcademicSource(account, source);
-                var text = nearby?.Text ?? AcademicNoticeContextSelector.PlainText(earlier);
-                if (string.IsNullOrWhiteSpace(text) || text.Length > remaining) continue;
-                selected.Add(source.MessageId, nearby ??
-                    new AcademicNotice(source, text, earlier?.SenderDisplayName, IsBackgroundOnlyContext: true));
-                remaining -= text.Length;
-            }
-            prior.Add(item);
-        }
-        foreach (var notice in context)
-        {
-            if (selected.Count >= maximum || remaining <= 0) break;
-            if (notice.Text.Length <= remaining && selected.TryAdd(notice.Source.MessageId, notice))
-                remaining -= notice.Text.Length;
-        }
-        return (selected.Values.OrderBy(notice => notice.Source.SentAtUtc)
-            .ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal).ToArray(), prior);
     }
 
     private async Task<bool> PrepareModelAsync(AcademicSummaryModel model, CancellationToken token)

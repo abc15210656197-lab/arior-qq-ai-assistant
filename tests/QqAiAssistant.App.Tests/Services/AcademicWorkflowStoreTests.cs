@@ -38,9 +38,17 @@ public sealed class AcademicWorkflowStoreTests
         store.AttachSavedItemComparisons(rows, new HashSet<string> { Group, OtherGroup });
         var item = Assert.Single(Assert.Single(rows).SavedItemsForComparison);
         Assert.Equal("校园古籍工作坊报名", item.Title);
-        Assert.Equal("本科生", item.Audience);
+        Assert.Null(item.Audience);
         Assert.Equal(AcademicDateRole.Deadline, item.DateRole);
         Assert.Equal(new TimeOnly(16, 30), item.Time);
+        var expanded = Assert.Single(store.ResolveSavedItemDetails(rows[0], [item.WireId ?? item.ItemId!],
+            new HashSet<string> { Group, OtherGroup }, out var rejected));
+        Assert.Equal(0, rejected);
+        Assert.Equal("本科生", expanded.Audience);
+        var hiddenId = Assert.Single(store.Snapshot().Items, saved => saved.Value.Title == "校园古籍工作坊隐藏场次").Id;
+        Assert.Empty(store.ResolveSavedItemDetails(rows[0], [hiddenId],
+            new HashSet<string> { Group, OtherGroup }, out var hiddenRejected));
+        Assert.Equal(1, hiddenRejected);
 
         store.AttachSavedItemComparisons(rows, new HashSet<string> { Group });
         Assert.Empty(Assert.Single(rows).SavedItemsForComparison);
