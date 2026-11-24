@@ -107,7 +107,8 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻)?|截至|最迟|" + ShorthandDeadline);
     internal const string UngroundedDateReviewReason = "未能从原文核实这项安排的日期。";
     private static readonly Regex DateListSeparator = Pattern(@"^\s*(?:[、，,／/]|或(?:者)?|和|及|以及|与)\s*$");
-    private static readonly Regex DateAnnotation = Pattern(@"[（(](?:(?:本|这|下|上)?周|星期)[一二三四五六日天][）)]");
+    private static readonly Regex DateAnnotation = Pattern(
+        @"[（(](?:(?:本|这|下|上)?周|星期)[一二三四五六日天][）)]|[（(](?<relative>今天|今日|今晚|明天|明日|明晚|大?后天)[）)]");
     private static readonly Regex SeparateItem = Pattern("另[：:]|另有|另外|此外|还有|至于|分别|第[一二三四五六七八九十][、：:]");
     private const string FieldDecoration = @"(?:[\p{So}\p{Sk}\p{M}\p{Cs}•·-]\s*)*";
     private const string ScheduleField =
@@ -1551,7 +1552,17 @@ public sealed partial class AcademicNoticeExtractor
             quote.IndexOf(topic, subject + topic.Length, StringComparison.Ordinal) < 0)
         {
             var offset = context.Offset + subject;
-            context = context with { Offset = offset, EndOffset = offset + topic.Length, AbsoluteStart = context.AbsoluteStart + subject };
+            var narrowed = context with { Offset = offset, EndOffset = offset + topic.Length, AbsoluteStart = context.AbsoluteStart + subject };
+            // A multi-sentence signup notice often puts the event title + event date in sentence 1 and an explicit
+            // "报名截止到..." deadline in a later sentence of the same quote. Do not narrow onto the title when doing
+            // so drops the quote's only explicit deadline statement.
+            var keepMultiSentenceDeadline = kind == AcademicItemKind.Task &&
+                DeadlineStatement.IsMatch(quote) &&
+                quote.IndexOfAny(['。', '！', '!', '；', ';', '\r', '\n']) >= 0 &&
+                !allDates.Any(match => IsDateConnectedToQuote(clause, narrowed, match) && IsTaskDeadline(clause, match)) &&
+                allDates.Where(match => IsWithin(match, context.Offset, context.EndOffset) && IsTaskDeadline(clause, match))
+                    .Select(match => ParseDate(match.Value, localDate)).OfType<DateOnly>().Distinct().Take(2).Count() == 1;
+            if (!keepMultiSentenceDeadline) context = narrowed;
         }
         var canWiden = !repeated && clause.Length <= 1200 && !SeparateItem.IsMatch(clause);
         var from = update.Success ? context.Offset + update.Index + update.Length : canWiden ? 0 : context.Offset;
@@ -1588,6 +1599,7 @@ public sealed partial class AcademicNoticeExtractor
         if (dates.Select(item => item.Date).Distinct().Skip(1).Any()) return default;
         var selected = dates.FirstOrDefault(item => IsWithin(item.Match, context.Offset, context.EndOffset));
         if (selected.Match is null) selected = dates[0];
+        if (HasConflictingDateAnnotation(clause, selected.Match, selected.Date!.Value, localDate)) return default;
 
         var otherDates = allDates.Where(match => IsWithin(match, from, to) && ParseDate(match.Value, localDate) != selected.Date)
             .ToArray();
@@ -1926,9 +1938,26 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static DateOnly? UseInferredDate(string? value, string? quote, ScheduleEvidence inferred) =>
-        (quote is null || quote == inferred.DateSource || quote == inferred.Wording) &&
+        (quote is null || MatchesDateQuote(quote, inferred.DateSource, inferred.Wording)) &&
         (value is null || DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expected) &&
             expected == inferred.Date) ? inferred.Date : null;
+
+    private static bool MatchesDateQuote(string quote, string? source, string? wording)
+    {
+        if (quote == source || quote == wording) return true;
+        if (source is null || !quote.StartsWith(source, StringComparison.Ordinal)) return false;
+        var rest = quote[source.Length..].Trim();
+        return rest.Length > 0 && DateAnnotation.Match(rest) is { Success: true, Index: 0 } match && match.Length == rest.Length;
+    }
+
+    private static bool HasConflictingDateAnnotation(string clause, Match dateToken, DateOnly date, DateOnly localDate)
+    {
+        var after = dateToken.Index + dateToken.Length;
+        var annotation = DateAnnotation.Match(clause, after);
+        if (!IsAdjacent(clause, after, annotation) || !annotation.Groups["relative"].Success) return false;
+        var relative = ParseDate(annotation.Groups["relative"].Value, localDate);
+        return relative is { } annotatedDay && annotatedDay != date;
+    }
 
     private static TimeOnly? UseInferredTime(string? value, string? quote, TimeOnly? time, string? source) =>
         (quote is null || MatchesInferredClockQuote(quote, source)) &&
@@ -1953,10 +1982,13 @@ public sealed partial class AcademicNoticeExtractor
     private static DateOnly? GroundedDate(string? value, string? dateQuote, QuoteContext context, DateOnly localDate)
     {
         if (!DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expected) ||
-            !IsText(dateQuote, 24) || !ScheduleDateTokens(context.Clause).Any(match =>
-                match.Value == dateQuote && IsWithin(match, context.Offset, context.EndOffset)))
-            return null;
-        return ParseDate(dateQuote, localDate) == expected ? expected : null;
+            !IsText(dateQuote, 24)) return null;
+        var matched = ScheduleDateTokens(context.Clause).FirstOrDefault(match =>
+            IsWithin(match, context.Offset, context.EndOffset) &&
+            MatchesDateQuote(dateQuote, match.Value, null) &&
+            context.Clause.AsSpan(match.Index).StartsWith(dateQuote, StringComparison.Ordinal));
+        if (matched is null || ParseDate(matched.Value, localDate) != expected) return null;
+        return HasConflictingDateAnnotation(context.Clause, matched, expected, localDate) ? null : expected;
     }
 
     private static DateOnly? ParseDate(string source, DateOnly localDate)

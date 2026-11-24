@@ -150,7 +150,7 @@ public sealed partial class AcademicNoticeExtractor
             UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, interval.EndTime, interval.EndTimeSource) is not null);
         if (UseInferredDate(proposed.Date, proposed.DateQuote, schedule) is not { } date || date < sentDay ||
             schedule.UnrepresentableRange is not null ||
-            ScheduleDateTokens(quote).Any(match => match.Value == proposed.DateQuote && IsTaskDeadline(quote, match)) ||
+            ScheduleDateTokens(quote).Any(match => MatchesDateQuote(proposed.DateQuote, match.Value, null) && IsTaskDeadline(quote, match)) ||
             IsDoubtfulScheduleQuote(quote, source.Text)) return null;
 
         var time = proposed.TimeQuote is not null && proposed.Time is not null

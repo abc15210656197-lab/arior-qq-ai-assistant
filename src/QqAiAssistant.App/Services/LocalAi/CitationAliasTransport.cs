@@ -193,15 +193,7 @@ internal sealed class CitationAliasTransport
     {
         try
         {
-            var text = completion.Answer.Trim();
-            if (text.StartsWith("```", StringComparison.Ordinal))
-            {
-                var line = text.IndexOf('\n');
-                if (line < 0 || !text.EndsWith("```", StringComparison.Ordinal)) throw Error("citation_format_invalid");
-                var fence = text[..line].Trim();
-                if (fence != "```" && !fence.Equals("```json", StringComparison.OrdinalIgnoreCase)) throw Error("citation_format_invalid");
-                text = text[(line + 1)..^3].Trim();
-            }
+            var text = ExtractFindingsJson(completion.Answer);
             var root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { MaxDepth = 24 }) as JsonObject;
             if (root?["findings"] is not JsonArray findings) throw Error("citation_format_invalid");
             foreach (var item in findings)
@@ -225,6 +217,63 @@ internal sealed class CitationAliasTransport
         catch (JsonException) { throw Error("citation_format_invalid"); }
         catch (InvalidOperationException) { throw Error("citation_format_invalid"); }
         catch (ArgumentException) { throw Error("citation_format_invalid"); }
+    }
+
+    private static string ExtractFindingsJson(string answer)
+    {
+        var text = answer.Trim();
+        if (text.Length == 0) throw Error("citation_format_invalid");
+        if (text.StartsWith('{') && text.EndsWith('}')) return text;
+
+        var fenceStart = text.IndexOf("```", StringComparison.Ordinal);
+        if (fenceStart >= 0)
+        {
+            var line = text.IndexOf('\n', fenceStart);
+            if (line < 0) throw Error("citation_format_invalid");
+            var fence = text[fenceStart..line].Trim();
+            if (fence != "```" && !fence.Equals("```json", StringComparison.OrdinalIgnoreCase))
+                throw Error("citation_format_invalid");
+            var fenceEnd = text.IndexOf("```", line + 1, StringComparison.Ordinal);
+            if (fenceEnd < 0) throw Error("citation_format_invalid");
+            // Reject ambiguous multiple fenced blocks.
+            if (text.IndexOf("```", fenceEnd + 3, StringComparison.Ordinal) >= 0)
+                throw Error("citation_format_invalid");
+            return text[(line + 1)..fenceEnd].Trim();
+        }
+
+        // Tolerate brief leading/trailing prose around a single balanced top-level JSON object.
+        var objectStart = text.IndexOf('{');
+        if (objectStart < 0) throw Error("citation_format_invalid");
+        var objectEnd = FindBalancedObjectEnd(text, objectStart);
+        if (objectEnd < 0) throw Error("citation_format_invalid");
+        if (text.IndexOf('{', objectEnd + 1) >= 0) throw Error("citation_format_invalid");
+        return text[objectStart..(objectEnd + 1)];
+    }
+
+    private static int FindBalancedObjectEnd(string text, int start)
+    {
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        for (var i = start; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inString)
+            {
+                if (escaped) { escaped = false; continue; }
+                if (ch == '\\') { escaped = true; continue; }
+                if (ch == '"') inString = false;
+                continue;
+            }
+            if (ch == '"') { inString = true; continue; }
+            if (ch == '{') depth++;
+            else if (ch == '}')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
     }
 
     private string RestoreCore(string text, ref int dropped)

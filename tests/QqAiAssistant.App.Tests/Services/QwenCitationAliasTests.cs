@@ -261,6 +261,57 @@ public sealed class QwenCitationAliasTests
         Assert.Equal(request.Evidence[0].Text, wire.Evidence[0].Text);
     }
 
+    [Theory]
+    [InlineData("以下是提取结果：\n```json\n{0}\n```\n请查收。")]
+    [InlineData("提取完成：\n{0}\n（以上为全部要点）")]
+    public async Task FindingsJsonWrappedWithBriefProseRestoresExactAliasAndStillRejectsUnknownIds(string template)
+    {
+        var request = Request("活动通知：周五下午三点开会。") with { FullReadResponse = FullReadResponseKind.Findings };
+        var okHandler = new Handler((wire, _) =>
+        {
+            var alias = wire.GetProperty("untrusted_evidence")[0].GetProperty("message_id").GetString()!;
+            var json = JsonSerializer.Serialize(new
+            {
+                findings = new[] { new { text = "周五下午三点开会。", sources = new[] { new { message_id = alias, quote = "周五下午三点开会。" } } } }
+            });
+            return Answer(string.Format(template, json));
+        });
+        using var okClient = new QwenAiClient(() => FakeKey, okHandler);
+        var restored = await okClient.CompleteAsync(request);
+        Assert.Contains(NativeA, restored.Answer, StringComparison.Ordinal);
+
+        // Unknown alias inside wrapped JSON must still be rejected with citation_unknown.
+        var badHandler = new Handler((_, _) =>
+        {
+            var json = JsonSerializer.Serialize(new
+            {
+                findings = new[] { new { text = "编造。", sources = new[] { new { message_id = "q000000000000_99", quote = "编造。" } } } }
+            });
+            return Answer(string.Format(template, json));
+        });
+        using var badClient = new QwenAiClient(() => FakeKey, badHandler);
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => badClient.CompleteAsync(request));
+        Assert.Equal("citation_unknown", error.Code);
+    }
+
+    [Fact]
+    public async Task MultipleFencedJsonBlocksInFindingsReplyAreRejectedAsInvalidFormat()
+    {
+        var request = Request("活动通知。") with { FullReadResponse = FullReadResponseKind.Findings };
+        var handler = new Handler((wire, _) =>
+        {
+            var alias = wire.GetProperty("untrusted_evidence")[0].GetProperty("message_id").GetString()!;
+            var json = JsonSerializer.Serialize(new
+            {
+                findings = new[] { new { text = "要点。", sources = new[] { new { message_id = alias, quote = "活动通知。" } } } }
+            });
+            return Answer($"```json\n{json}\n```\n```json\n{json}\n```");
+        });
+        using var client = new QwenAiClient(() => FakeKey, handler);
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(request));
+        Assert.Equal("citation_format_invalid", error.Code);
+    }
+
     private static AiRequest CreateWithNonce(AiRequest request, Func<string> nonce)
     {
         // Exercise the internal pure codec deterministically without adding a public

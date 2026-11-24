@@ -387,6 +387,85 @@ public sealed class AcademicScheduleReviewTests
         Assert.Contains("\"previous\":{\"title\":\"第五章练习\",\"date\":\"2026-11-20\"", client.Requests[1].Question, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Independent_review_adopts_both_registration_deadline_and_session_proposals_in_one_pass(bool sessionAgrees)
+    {
+        // Sent 2026-11-18: local reader disputes BOTH the signup deadline (sees "11月20日", model picks "19号" = 2026-11-19)
+        // AND the registration session (sees "11月22日", model picks "21号" = 2026-11-21), producing 2 proposals on one item.
+        const string sessionExcerpt = "星海学术讲座于21号下午四点在大礼堂举行（11月22日发布回顾）";
+        const string noticeText = sessionExcerpt + "；请于19号下午四点前完成报名（11月20日公示名单）。";
+        var extraction = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                source = "m1",
+                items = new[]
+                {
+                    new
+                    {
+                        title = "星海学术讲座",
+                        kind = "task",
+                        change = "create",
+                        evidence = noticeText,
+                        date_role = "deadline",
+                        date = "2026-11-19",
+                        date_quote = "19号",
+                        time = "16:00",
+                        time_quote = "下午四点",
+                        registration = new
+                        {
+                            activity_title = "星海学术讲座",
+                            session = new
+                            {
+                                title = "星海学术讲座",
+                                date = "2026-11-21",
+                                date_quote = "21号",
+                                time = "16:00",
+                                time_quote = "下午四点",
+                                location = "大礼堂",
+                                location_quote = "大礼堂",
+                                schedule_evidence = sessionExcerpt
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        var verdicts = sessionAgrees
+            ? """[{"id":"r1","consistent":true,"reason":""},{"id":"r2","consistent":true,"reason":""}]"""
+            : """[{"id":"r1","consistent":true,"reason":""},{"id":"r2","consistent":false,"reason":"周六时间尚未最终敲定。"}]""";
+        var client = new ScriptedClient(Reply(extraction, 1_000, 100), Reply(verdicts, 400, 30));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, noticeText)]))["m-post"]);
+
+        // Both the deadline proposal and the registration-session proposal were reviewed in ONE AI review pass.
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Contains("\"id\":\"r1\"", client.Requests[1].Question, StringComparison.Ordinal);
+        Assert.Contains("\"id\":\"r2\"", client.Requests[1].Question, StringComparison.Ordinal);
+        Assert.False(candidate.NeedsReview);
+        Assert.Equal(new DateOnly(2026, 11, 19), candidate.Date);
+        Assert.Equal(new TimeOnly(16, 0), candidate.Time);
+
+        if (sessionAgrees)
+        {
+            Assert.Empty(candidate.ScheduleProposals ?? []);
+            var session = Assert.Single(Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions());
+            Assert.Equal(new DateOnly(2026, 11, 21), session.Date);
+            Assert.Equal(new TimeOnly(16, 0), session.Time);
+            Assert.Equal("大礼堂", session.Location);
+        }
+        else
+        {
+            Assert.Empty(Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions());
+            var remaining = Assert.Single(candidate.ScheduleProposals ?? []);
+            Assert.True(remaining.IsRegistrationSession);
+            Assert.StartsWith(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix, remaining.Reason, StringComparison.Ordinal);
+            Assert.Contains("周六时间尚未最终敲定", remaining.Reason, StringComparison.Ordinal);
+        }
+    }
+
     private static AcademicNoticeExtractor Extractor(ILocalAiClient client) => new(client, null, reviewSchedules: true);
 
     private sealed class FuncClient(Func<AiRequest, AiCompletion> answer) : ILocalAiClient

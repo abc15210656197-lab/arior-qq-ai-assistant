@@ -141,6 +141,112 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
     private sealed record Proposal(string Title, string? TitleQuote, string Date, string DateQuote, string Time,
         string EndTime, string Location, string Evidence, string? SourceOverride = null);
 
+    [Fact]
+    public async Task SameNoticeWithRelativeDateAnnotationsAndCrossSentenceDeadlineVerifiesWithoutProposals()
+    {
+        const string noticeText =
+            "各位同学，11月25日（明天）下午16：00在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。" +
+            "现面向新生学院各书院同学开放名额，欢迎感兴趣的同学报名参加！报名截止到11月24日（今天）下午16:00！";
+        const string sessionQuote = "11月25日（明天）下午16：00在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。";
+        const string title = "星海科学馆揭牌捐赠仪式暨学术报告会";
+        var source = new AcademicSource("notice-rel", "group-1", "书院通知群",
+            new DateTimeOffset(2026, 11, 24, 2, 10, 0, TimeSpan.Zero));
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                source = "m1",
+                items = new[]
+                {
+                    new
+                    {
+                        title,
+                        kind = "task",
+                        change = "create",
+                        evidence = noticeText,
+                        date_role = "deadline",
+                        date = "2026-11-24",
+                        date_quote = "11月24日（今天）",
+                        time = "16:00",
+                        time_quote = "下午16:00",
+                        registration = new
+                        {
+                            activity_title = title,
+                            session = new
+                            {
+                                title,
+                                date = "2026-11-25",
+                                date_quote = "11月25日（明天）",
+                                time = "16:00",
+                                time_quote = "下午16：00",
+                                location = "鼓楼校区大礼堂",
+                                location_quote = "鼓楼校区大礼堂",
+                                schedule_evidence = sessionQuote
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        var result = await new AcademicNoticeExtractor(new StaticReplyClient(reply)).ExtractAsync([new AcademicNotice(source, noticeText)]);
+        var candidate = Assert.Single(result[source.MessageId]);
+
+        Assert.False(candidate.NeedsReview);
+        Assert.Null(candidate.ReviewReason);
+        Assert.Equal(AcademicDateRole.Deadline, candidate.DateRole);
+        Assert.Equal(new DateOnly(2026, 11, 24), candidate.Date);
+        Assert.Equal(new TimeOnly(16, 0), candidate.Time);
+        Assert.Empty(candidate.ScheduleProposals ?? []);
+        var session = Assert.Single(Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions());
+        Assert.Equal(new DateOnly(2026, 11, 25), session.Date);
+        Assert.Equal(new TimeOnly(16, 0), session.Time);
+        Assert.Equal("鼓楼校区大礼堂", session.Location);
+    }
+
+    [Fact]
+    public async Task ContradictoryRelativeDateAnnotationStillRequiresReview()
+    {
+        // Sent on 2026-11-24, so "11月25日（今天）" contradicts itself and must not silently verify.
+        const string noticeText = "请于11月25日（今天）下午16:00前完成讲座报名。";
+        var source = new AcademicSource("notice-bad-rel", "group-1", "书院通知群",
+            new DateTimeOffset(2026, 11, 24, 2, 10, 0, TimeSpan.Zero));
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                source = "m1",
+                items = new[]
+                {
+                    new
+                    {
+                        title = "完成讲座报名",
+                        kind = "task",
+                        change = "create",
+                        evidence = noticeText,
+                        date_role = "deadline",
+                        date = "2026-11-25",
+                        date_quote = "11月25日（今天）",
+                        time = "16:00",
+                        time_quote = "下午16:00"
+                    }
+                }
+            }
+        });
+        var result = await new AcademicNoticeExtractor(new StaticReplyClient(reply)).ExtractAsync([new AcademicNotice(source, noticeText)]);
+        var candidate = Assert.Single(result[source.MessageId]);
+
+        Assert.True(candidate.NeedsReview);
+        Assert.Equal(AcademicNoticeExtractor.PendingScheduleReviewReason, candidate.ReviewReason);
+    }
+
+    private sealed class StaticReplyClient(string reply) : ILocalAiClient
+    {
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
+    }
+
     private static Proposal FirstSession(string from, string to) =>
         new(FirstTitle, PrintedTitle, "2026-09-15", "9月15日", from, to, "西园楼206", FirstSchedule);
 
