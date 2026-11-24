@@ -322,7 +322,7 @@ internal partial class AcademicDrawer
             }
         }
 
-        public bool IsDarkCardHeader => CardTone == AcademicCardTone.Official;
+        public bool IsDarkCardHeader => false;
         public string CardToneKey => CardTone.ToString();
 
         public string CardEventDateLabel
@@ -504,7 +504,7 @@ internal partial class AcademicDrawer
             ? AcademicCardTone.Community
             : AcademicCardTone.Official;
 
-        public bool IsDarkCardHeader => CardTone == AcademicCardTone.Official;
+        public bool IsDarkCardHeader => false;
         public string CardToneKey => CardTone.ToString();
 
         public string CardEventDateLabel => Proposal.Date is { } day
@@ -543,7 +543,7 @@ internal partial class AcademicDrawer
             ? AcademicCardTone.Official
             : AcademicCardTone.Community;
 
-        public bool IsDarkCardHeader => CardTone == AcademicCardTone.Official;
+        public bool IsDarkCardHeader => false;
         public string CardToneKey => CardTone.ToString();
 
         public string GroupCountLabel => $"模型建议合卡 · {Rows.Length} 项";
@@ -569,7 +569,7 @@ internal partial class AcademicDrawer
             ? AcademicCardTone.Archive
             : Source.IsCommunity ? AcademicCardTone.Community : AcademicCardTone.Official;
 
-        public bool IsDarkCardHeader => CardTone == AcademicCardTone.Official;
+        public bool IsDarkCardHeader => false;
         public string CardToneKey => CardTone.ToString();
 
         public string CardLeftTitle => IsProcessed ? StatusLabel : "待你补充";

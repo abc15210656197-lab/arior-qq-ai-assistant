@@ -105,7 +105,7 @@ internal partial class AcademicDrawer
                 return $"{group.GroupName} {group.MessageCount} 条（{countdown}）";
             }).ToArray();
             var more = live.QuietWaitingGroups.Count > 3 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "";
-            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x6B, 0x4E, 0x71));
+            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x8A, 0x60, 0x2B));
             LedgerHeroTitle.Text = "静默打包等待中";
             LedgerHeroMeta.Text = $"缓冲 {totalWaiting} 条新消息";
             LedgerHeroSubtitle.Text = JoinLedgerStatus(string.Join("；", parts) + more, live.ArchiveStatus);

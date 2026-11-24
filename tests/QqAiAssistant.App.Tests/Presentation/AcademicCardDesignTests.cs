@@ -136,7 +136,7 @@ public sealed class AcademicCardDesignTests
             new AcademicItem("off-1", new("预习 Session 2.3", AcademicItemKind.Task, "请看 https://table.nju.edu.cn/forms/abc"),
                 AcademicItemStatus.Review, [official]), null);
         Assert.Equal(AcademicCardTone.Official, officialUndated.CardTone);
-        Assert.True(officialUndated.IsDarkCardHeader);
+        Assert.False(officialUndated.IsDarkCardHeader);
         Assert.Equal("未设截止", officialUndated.CardEventDateLabel);
         Assert.Equal("11-09 13:42", officialUndated.CardMessageTimeLabel);
         Assert.Single(officialUndated.CardAttachments.Items);
@@ -154,7 +154,7 @@ public sealed class AcademicCardDesignTests
             new AcademicItem("dual-1", new("C语言上机改期", AcademicItemKind.Event, "改至周四", Date: new(2026, 11, 26), Time: new(18, 30)),
                 AcademicItemStatus.Review, [community, official]), null);
         Assert.Equal(AcademicCardTone.Official, dualSource.CardTone);
-        Assert.True(dualSource.IsDarkCardHeader);
+        Assert.False(dualSource.IsDarkCardHeader);
 
         var archived = new AcademicDrawer.AcademicDrawerRow(
             new AcademicItem("read-1", new("已完成问卷", AcademicItemKind.Task, "原文"),
@@ -190,10 +190,37 @@ public sealed class AcademicCardDesignTests
         Assert.DoesNotContain(resources.Descendants(Ui + "Button"),
             b => (string?)b.Attribute("Click") == "CompleteItem_OnClick" || (string?)b.Attribute("Style") == "{StaticResource ChecklistCompletion}");
 
-        // No purple hues inside ItemList card templates.
+        // No purple hues inside ItemList card templates, and AcademicDrawer right surface uses zero AccentBrush purple text.
         var xmlText = resources.ToString();
-        foreach (var forbidden in new[] { "#610C58", "#6A005E", "#542B6E", "#E9E2F5", "#F0DFEE", "#EAD8E7" })
+        foreach (var forbidden in new[] { "#610C58", "#6A005E", "#542B6E", "#E9E2F5", "#F0DFEE", "#EAD8E7", "#8E24AA" })
             Assert.DoesNotContain(forbidden, xmlText, StringComparison.OrdinalIgnoreCase);
+
+        var academicAction = Assert.Single(layout.Descendants(Ui + "Style"),
+            e => (string?)e.Attribute(Xaml + "Key") == "AcademicAction");
+        Assert.Contains(academicAction.Elements(Ui + "Setter"),
+            s => (string?)s.Attribute("Property") == "Foreground" &&
+                 (string?)s.Attribute("Value") == "{StaticResource AcademicGoldInk}");
+        var checkBoxStyle = Assert.Single(layout.Descendants(Ui + "Style"),
+            e => (string?)e.Attribute("TargetType") == "CheckBox" && e.Attribute(Xaml + "Key") is null);
+        Assert.Contains(checkBoxStyle.Elements(Ui + "Setter"),
+            s => (string?)s.Attribute("Property") == "Foreground" &&
+                 (string?)s.Attribute("Value") == "{StaticResource InkBrush}");
+        foreach (var primaryName in new[] { "SaveProfileButton", "SaveItemButton" })
+        {
+            var button = Assert.Single(layout.Descendants(Ui + "Button"), e => (string?)e.Attribute(Xaml + "Name") == primaryName);
+            Assert.Equal("{StaticResource AcademicPrimaryAction}", (string?)button.Attribute("Style"));
+        }
+        Assert.DoesNotContain("AccentBrush", layout.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("#8E24AA", layout.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        // Main chat "正在整理回答" active step indicator uses warm gold/yellow instead of purple.
+        var mainLayout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var loadingSteps = Assert.Single(mainLayout.Descendants(Ui + "ItemsControl"),
+            e => (string?)e.Attribute("ItemsSource") == "{Binding AiLoadingSteps}");
+        var loadingXml = loadingSteps.ToString();
+        Assert.DoesNotContain("AccentSoftBrush", loadingXml, StringComparison.Ordinal);
+        Assert.DoesNotContain("AccentBrush", loadingXml, StringComparison.Ordinal);
+        Assert.DoesNotContain("6A005E", loadingXml, StringComparison.OrdinalIgnoreCase);
 
         // ProposalGroup renders a single unbroken outer S-curve across all sub-rows.
         var groupTemplate = Assert.Single(resources.Elements(Ui + "DataTemplate"),

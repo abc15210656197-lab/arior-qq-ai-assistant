@@ -59,38 +59,39 @@ internal sealed class AcademicRoundedClipHost : Decorator
 }
 
 /// <summary>
-/// Card shell background implementing the chord-offset true-circle radial halo centered on the left side:
-/// horizontal gradient span D = 190 px stays constant on every card, while the circle center shifts left
-/// (x_c &lt;= 0) when H/2 &gt; L = 118 px so top/bottom boundary lightness stays constrained at any height.
+/// Card shell background implementing Scheme A's unified warm cream-beige (#F6ECDC) upper-left surface
+/// with a chord-offset true-circle left halo differentiating Official (amber-gold) vs Community (toasted malt):
+/// horizontal gradient span D = 110 px stays constant on every card, while the circle center shifts left
+/// (x_c &lt;= 0) when H/2 &gt; L = 68 px so top/bottom boundary lightness stays constrained at any height.
 /// </summary>
 internal sealed class AcademicCardHaloSurface : Border
 {
-    internal const double DefaultHorizontalSpan = 190.0;
-    internal const double DefaultVerticalBound = 118.0;
+    internal const double DefaultHorizontalSpan = 110.0;
+    internal const double DefaultVerticalBound = 68.0;
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) OfficialPalette = (
-        Color.FromRgb(0x47, 0x2D, 0x0D),
-        Color.FromRgb(0x62, 0x42, 0x17),
-        Color.FromRgb(0x7D, 0x5B, 0x2B),
-        Color.FromRgb(0x92, 0x6D, 0x37));
+        Color.FromRgb(0xB7, 0x83, 0x3A),
+        Color.FromRgb(0xD0, 0xA6, 0x66),
+        Color.FromRgb(0xE7, 0xCE, 0xA1),
+        Color.FromRgb(0xF6, 0xEC, 0xDC));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) CommunityPalette = (
-        Color.FromRgb(0xCC, 0xAF, 0x7A),
+        Color.FromRgb(0xCF, 0xB1, 0x7B),
         Color.FromRgb(0xDF, 0xC8, 0x9C),
-        Color.FromRgb(0xED, 0xE0, 0xC2),
-        Color.FromRgb(0xF6, 0xEC, 0xDA));
+        Color.FromRgb(0xED, 0xE0, 0xC3),
+        Color.FromRgb(0xF6, 0xEC, 0xDC));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) NeutralPalette = (
-        Color.FromRgb(0xC3, 0xB5, 0x9E),
-        Color.FromRgb(0xD7, 0xCD, 0xBA),
-        Color.FromRgb(0xE7, 0xE0, 0xD3),
-        Color.FromRgb(0xF1, 0xEC, 0xE2));
+        Color.FromRgb(0xD8, 0xCE, 0xBC),
+        Color.FromRgb(0xE6, 0xDE, 0xD0),
+        Color.FromRgb(0xEF, 0xEA, 0xE0),
+        Color.FromRgb(0xF6, 0xF1, 0xE6));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) ArchivePalette = (
-        Color.FromRgb(0xC9, 0xBF, 0xAE),
-        Color.FromRgb(0xDC, 0xD4, 0xC6),
-        Color.FromRgb(0xEA, 0xE4, 0xDA),
-        Color.FromRgb(0xF2, 0xEE, 0xE6));
+        Color.FromRgb(0xDC, 0xD6, 0xCA),
+        Color.FromRgb(0xE8, 0xE3, 0xD9),
+        Color.FromRgb(0xF0, 0xEC, 0xE4),
+        Color.FromRgb(0xF5, 0xF2, 0xEB));
 
     public static readonly DependencyProperty ToneProperty = DependencyProperty.Register(
         nameof(Tone), typeof(AcademicCardTone), typeof(AcademicCardHaloSurface),
@@ -153,8 +154,8 @@ internal sealed class AcademicCardHaloSurface : Border
             SpreadMethod = GradientSpreadMethod.Pad
         };
         brush.GradientStops.Add(new GradientStop(core, r0 / rEnd));
-        brush.GradientStops.Add(new GradientStop(mid1, (r0 + DefaultHorizontalSpan * 0.42) / rEnd));
-        brush.GradientStops.Add(new GradientStop(mid2, (r0 + DefaultHorizontalSpan * 0.76) / rEnd));
+        brush.GradientStops.Add(new GradientStop(mid1, (r0 + DefaultHorizontalSpan * 0.38) / rEnd));
+        brush.GradientStops.Add(new GradientStop(mid2, (r0 + DefaultHorizontalSpan * 0.72) / rEnd));
         brush.GradientStops.Add(new GradientStop(outer, 1.0));
         brush.Freeze();
         Background = brush;
@@ -168,9 +169,10 @@ internal sealed class AcademicCardHaloSurface : Border
 internal sealed class AcademicCardLightBackdrop : FrameworkElement
 {
     private static readonly SolidColorBrush LightFill = FrozenSolid(0xFF, 0xFC, 0xF6);
-    private static readonly Pen CommunitySeamPen = FrozenPen(Color.FromArgb(0x4D, 0xA8, 0x83, 0x4A), 1.0);
-    private static readonly Pen NeutralSeamPen = FrozenPen(Color.FromArgb(0x47, 0x91, 0x82, 0x6C), 1.0);
-    private static readonly Pen ArchiveSeamPen = FrozenPen(Color.FromArgb(0x42, 0x96, 0x8C, 0x7E), 1.0);
+    private static readonly Pen OfficialSeamPen = FrozenPen(Color.FromArgb(0x4D, 0xA8, 0x83, 0x4A), 1.0);
+    private static readonly Pen CommunitySeamPen = FrozenPen(Color.FromArgb(0x42, 0xA8, 0x83, 0x4A), 1.0);
+    private static readonly Pen NeutralSeamPen = FrozenPen(Color.FromArgb(0x3D, 0x91, 0x82, 0x6C), 1.0);
+    private static readonly Pen ArchiveSeamPen = FrozenPen(Color.FromArgb(0x38, 0x96, 0x8C, 0x7E), 1.0);
 
     public static readonly DependencyProperty ToneProperty = DependencyProperty.Register(
         nameof(Tone), typeof(AcademicCardTone), typeof(AcademicCardLightBackdrop),
@@ -261,7 +263,7 @@ internal sealed class AcademicCardLightBackdrop : FrameworkElement
 
         var seamPen = Tone switch
         {
-            AcademicCardTone.Official => null,
+            AcademicCardTone.Official => OfficialSeamPen,
             AcademicCardTone.Neutral => NeutralSeamPen,
             AcademicCardTone.Archive => ArchiveSeamPen,
             _ => CommunitySeamPen

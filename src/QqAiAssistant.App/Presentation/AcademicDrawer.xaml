@@ -13,9 +13,13 @@
     <SolidColorBrush x:Key="WeekAxisBrush" Color="#F1E8DA"/>
     <SolidColorBrush x:Key="WeekHeadingPaper" Color="#FAF4E9"/>
     <SolidColorBrush x:Key="WeekTodayPaper" Color="#F1E4CB"/>
-    <SolidColorBrush x:Key="WeekHeadingInk" Color="#493646"/>
+    <SolidColorBrush x:Key="WeekHeadingInk" Color="#3D2E1D"/>
     <SolidColorBrush x:Key="WeekHeadingGold" Color="#8B6A3E"/>
     <SolidColorBrush x:Key="WeekGridLineBrush" Color="#E8DED0"/>
+    <SolidColorBrush x:Key="AcademicOfficialSourceFill" Color="#805B24"/>
+    <SolidColorBrush x:Key="AcademicOfficialSourceInk" Color="#FFF6E0"/>
+    <SolidColorBrush x:Key="AcademicCommunitySourceFill" Color="#F4E4BC"/>
+    <SolidColorBrush x:Key="AcademicCommunitySourceInk" Color="#5E471E"/>
     <p:WeekDetailsSource x:Key="WeekDetailsSourceOpacity"/>
     <Style x:Key="AcademicCard" TargetType="Border">
       <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
@@ -67,12 +71,19 @@
     </ControlTemplate>
     <Style x:Key="AcademicAction" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
       <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Padding" Value="11,5"/>
       <Setter Property="Margin" Value="0,0,7,4"/>
       <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
       <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
       <Setter Property="Template" Value="{StaticResource AcademicButtonChrome}"/>
+    </Style>
+    <Style x:Key="AcademicPrimaryAction" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
+      <Setter Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource AcademicOfficialSourceFill}"/>
+      <Setter Property="Foreground" Value="{StaticResource AcademicOfficialSourceInk}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style x:Key="AcademicChoiceChip" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
       <Setter Property="FontWeight" Value="Normal"/>
@@ -88,6 +99,8 @@
     <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
       <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
       <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
+      <Setter Property="SelectionBrush" Value="{StaticResource AcademicGoldFrame}"/>
+      <Setter Property="CaretBrush" Value="{StaticResource BrandGoldInkBrush}"/>
       <Style.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLineStrong}"/></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{StaticResource AcademicGoldFrame}"/></Trigger>
@@ -97,11 +110,29 @@
       <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
       <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
     </Style>
+    <Style TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Option" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="{StaticResource AcademicGoldTint}"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Option" Property="Background" Value="{StaticResource AcademicGoldTint}"/>
+                <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <!-- The global lilac-grey thumb sits oddly on paper; the drawer's lists scroll with a soft gold one. -->
     <Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}">
       <Setter Property="Foreground" Value="#C8B38C"/>
     </Style>
     <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
@@ -117,8 +148,8 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckBorder" Property="BorderBrush" Value="{StaticResource AcademicGoldFrame}"/></Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="CheckBorder" Property="Background" Value="{StaticResource AccentBrush}"/>
-                <Setter TargetName="CheckBorder" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                <Setter TargetName="CheckBorder" Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
+                <Setter TargetName="CheckBorder" Property="BorderBrush" Value="{StaticResource AcademicOfficialSourceFill}"/>
                 <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
@@ -182,10 +213,6 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <SolidColorBrush x:Key="AcademicOfficialSourceFill" Color="#805B24"/>
-    <SolidColorBrush x:Key="AcademicOfficialSourceInk" Color="#FFF6E0"/>
-    <SolidColorBrush x:Key="AcademicCommunitySourceFill" Color="#F4E4BC"/>
-    <SolidColorBrush x:Key="AcademicCommunitySourceInk" Color="#5E471E"/>
     <Style x:Key="AcademicSourceBadge" TargetType="Border">
       <Setter Property="HorizontalAlignment" Value="Left"/>
       <Setter Property="CornerRadius" Value="4"/>
@@ -404,16 +431,16 @@
       <Setter Property="SnapsToDevicePixels" Value="True"/>
       <Style.Triggers>
         <DataTrigger Binding="{Binding CardToneKey}" Value="Official">
-          <Setter Property="BorderBrush" Value="#5E411A"/>
+          <Setter Property="BorderBrush" Value="#D1B382"/>
         </DataTrigger>
         <DataTrigger Binding="{Binding CardToneKey}" Value="Community">
-          <Setter Property="BorderBrush" Value="#CEB68B"/>
+          <Setter Property="BorderBrush" Value="#D5BE95"/>
         </DataTrigger>
         <DataTrigger Binding="{Binding CardToneKey}" Value="Neutral">
-          <Setter Property="BorderBrush" Value="#C4B7A1"/>
+          <Setter Property="BorderBrush" Value="#D6CBB8"/>
         </DataTrigger>
         <DataTrigger Binding="{Binding CardToneKey}" Value="Archive">
-          <Setter Property="BorderBrush" Value="#D2C8B7"/>
+          <Setter Property="BorderBrush" Value="#DCD4C6"/>
         </DataTrigger>
       </Style.Triggers>
     </Style>
@@ -562,9 +589,9 @@
                 <Setter Property="Foreground" Value="#FFFFFF"/>
               </MultiDataTrigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="PillSurface" Property="Background" Value="#FFFCF6"/>
-                <Setter TargetName="PillSurface" Property="BorderBrush" Value="#A8834A"/>
-                <Setter Property="Foreground" Value="#5E4118"/>
+                <Setter TargetName="PillSurface" Property="Background" Value="#805B24"/>
+                <Setter TargetName="PillSurface" Property="BorderBrush" Value="#805B24"/>
+                <Setter Property="Foreground" Value="#FFFBF2"/>
                 <Trigger.EnterActions>
                   <BeginStoryboard>
                     <Storyboard>
@@ -2271,7 +2298,7 @@
                 <CheckBox x:Name="ProfileCompleteInput" Content="我已核对，本学期课程都已填入" Margin="0,6,0,8"
                           ToolTip="勾选后，明确只面向其他课程的通知可以分开显示。"/>
                 <WrapPanel Margin="0,5,0,1">
-                  <Button x:Name="SaveProfileButton" Content="保存档案" Click="SaveProfile_OnClick" Margin="0,0,7,4"/>
+                  <Button x:Name="SaveProfileButton" Content="保存档案" Click="SaveProfile_OnClick" Style="{StaticResource AcademicPrimaryAction}"/>
                   <Button x:Name="DiscoverProfileButton" Content="检查本机资料" Click="DiscoverProfile_OnClick" Style="{StaticResource AcademicAction}"/>
                 </WrapPanel>
                 <StackPanel x:Name="ProfileSuggestionsPanel" Visibility="Collapsed" Margin="0,10,0,0">
@@ -2448,7 +2475,7 @@
                                                 <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
                                                 <Style.Triggers>
                                                   <DataTrigger Binding="{Binding IsFailed}" Value="True"><Setter Property="Foreground" Value="#B71C1C"/></DataTrigger>
-                                                  <DataTrigger Binding="{Binding IsRejectedByRule}" Value="True"><Setter Property="Foreground" Value="#8E24AA"/></DataTrigger>
+                                                  <DataTrigger Binding="{Binding IsRejectedByRule}" Value="True"><Setter Property="Foreground" Value="#9A5518"/></DataTrigger>
                                                 </Style.Triggers>
                                               </Style>
                                             </TextBlock.Style>
@@ -2459,7 +2486,7 @@
                                         </WrapPanel>
                                         <TextBlock Text="{Binding TextPreview}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource InkBrush}" Margin="0,3,0,0"/>
                                         <TextBlock Text="{Binding ItemsLabel}" TextWrapping="Wrap" FontSize="11" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource AccentBrush}" Margin="0,3,0,0"
+                                                   Foreground="{StaticResource BrandGoldInkBrush}" Margin="0,3,0,0"
                                                    Visibility="{Binding HasItems, Converter={StaticResource BooleanVisibility}}"/>
                                         <TextBlock Text="{Binding DecisionReason, StringFormat=说明：{0}}" TextWrapping="Wrap" FontSize="11"
                                                    Foreground="{StaticResource MutedInkBrush}" Margin="0,2,0,0"
@@ -2707,7 +2734,7 @@
                 <TextBlock x:Name="EditError" Style="{StaticResource Caption}" Foreground="#9B4328" Margin="0,7,0,0"
                            AutomationProperties.LiveSetting="Polite"/>
                 <WrapPanel Margin="0,8,0,0">
-                  <Button x:Name="SaveItemButton" Content="保存" Click="SaveItem_OnClick" Margin="0,0,7,4"/>
+                  <Button x:Name="SaveItemButton" Content="保存" Click="SaveItem_OnClick" Style="{StaticResource AcademicPrimaryAction}"/>
                   <Button x:Name="CancelEditorButton" Content="取消" Click="CancelDialog_OnClick" Style="{StaticResource AcademicAction}"/>
                 </WrapPanel>
               </StackPanel>
@@ -2762,12 +2789,12 @@
                     </WrapPanel>
                   </DockPanel>
                 </Border>
-                <TextBlock p:LinkText.Text="{Binding Summary}" Foreground="{StaticResource MutedInkBrush}" FontSize="12" TextWrapping="Wrap"/>
-                <TextBlock p:LinkText.Text="{Binding WeekDetailsBody}" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"
+                <TextBlock p:LinkText.Text="{Binding Summary}" p:LinkText.LinkForeground="#8A602B" Foreground="{StaticResource MutedInkBrush}" FontSize="12" TextWrapping="Wrap"/>
+                <TextBlock p:LinkText.Text="{Binding WeekDetailsBody}" p:LinkText.LinkForeground="#8A602B" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"
                            Visibility="{Binding HasDistinctWeekDetails, Converter={StaticResource BooleanVisibility}}"/>
                 <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="6" Padding="9,6" Margin="0,9,0,0"
                         Visibility="{Binding HasReviewReason, Converter={StaticResource BooleanVisibility}}">
-                  <TextBlock p:LinkText.Text="{Binding ReviewReason}" Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap"/>
+                  <TextBlock p:LinkText.Text="{Binding ReviewReason}" p:LinkText.LinkForeground="#8A602B" Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap"/>
                 </Border>
                 <Border BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="2,0,0,0" Padding="11,0,0,0"
                         Margin="0,15,0,0" Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
@@ -2781,7 +2808,7 @@
                         <TextBlock Text="未核对" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
                       </Border>
                     </WrapPanel>
-                    <TextBlock p:LinkText.Text="{Binding Evidence}" TextWrapping="Wrap" LineHeight="20"/>
+                    <TextBlock p:LinkText.Text="{Binding Evidence}" p:LinkText.LinkForeground="#8A602B" TextWrapping="Wrap" LineHeight="20"/>
                     <ItemsControl x:Name="WeekDetailsPictures" Margin="0,6,0,2" Visibility="Collapsed" Focusable="False">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -2804,7 +2831,7 @@
                         Margin="0,15,0,0" Visibility="{Binding HasScheduleEvidence, Converter={StaticResource BooleanVisibility}}">
                   <StackPanel>
                     <TextBlock Text="{Binding ScheduleEvidenceHeading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
-                    <TextBlock p:LinkText.Text="{Binding ScheduleEvidence.RawQuote}" TextWrapping="Wrap" LineHeight="20"/>
+                    <TextBlock p:LinkText.Text="{Binding ScheduleEvidence.RawQuote}" p:LinkText.LinkForeground="#8A602B" TextWrapping="Wrap" LineHeight="20"/>
                       <Button Click="OpenEvidence_OnClick" DataContext="{Binding ScheduleEvidence}" Style="{StaticResource WeekDetailsSourceAction}"
                               ToolTip="打开时间依据的原消息" AutomationProperties.Name="{Binding Label, StringFormat=打开时间依据 {0}}">
                         <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
@@ -2817,10 +2844,10 @@
                     <ItemsControl.ItemTemplate><DataTemplate>
                       <StackPanel Margin="0,0,0,6">
                         <TextBlock Text="{Binding Heading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
-                        <TextBlock p:LinkText.Text="{Binding Annotation}" TextWrapping="Wrap"
+                        <TextBlock p:LinkText.Text="{Binding Annotation}" p:LinkText.LinkForeground="#8A602B" TextWrapping="Wrap"
                                    Margin="0,0,0,3" Foreground="{StaticResource MutedInkBrush}"
                                    Visibility="{Binding HasAnnotation, Converter={StaticResource BooleanVisibility}}"/>
-                        <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" LineHeight="20"/>
+                        <TextBlock p:LinkText.Text="{Binding Quote}" p:LinkText.LinkForeground="#8A602B" TextWrapping="Wrap" LineHeight="20"/>
                         <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
                                 ToolTip="{Binding LinkToolTip}"
                                 AutomationProperties.Name="{Binding LinkLabel}"
