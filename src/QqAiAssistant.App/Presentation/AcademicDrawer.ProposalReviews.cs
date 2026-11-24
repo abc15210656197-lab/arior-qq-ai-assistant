@@ -151,7 +151,7 @@ internal partial class AcademicDrawer
         }
     }
 
-    internal sealed class ProposalGroupRow(string title, ProposalRow[] rows)
+    internal sealed partial class ProposalGroupRow(string title, ProposalRow[] rows)
     {
         public string Title { get; } = title;
         public ProposalRow[] Rows { get; } = rows;
@@ -162,7 +162,7 @@ internal partial class AcademicDrawer
             Rows.Zip(other.Rows, (left, right) => left.SameContent(right)).All(equal => equal);
     }
 
-    internal sealed class ProposalRow(string itemId, AcademicItemKind kind, AcademicScheduleProposal proposal, bool saving,
+    internal sealed partial class ProposalRow(string itemId, AcademicItemKind kind, AcademicScheduleProposal proposal, bool saving,
         string? registrationTitle = null, string? groupedHeading = null, string? modelReason = null)
         : INotifyPropertyChanged
     {

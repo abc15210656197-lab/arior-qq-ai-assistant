@@ -15,6 +15,17 @@ internal sealed record AcademicEvidenceImages(IReadOnlyList<byte[]> Jpegs, bool 
     internal static readonly AcademicEvidenceImages None = new([], false, null);
 }
 
+/// <summary>
+/// Lightweight metadata for a QQ image or file element in an archived evidence message, used to display compact
+/// attachment chips on collapsed cards without triggering network downloads or image decoding.
+/// </summary>
+internal sealed record AcademicEvidenceMediaItem(
+    AcademicSource Source,
+    int Position,
+    AcademicMediaKind Kind,
+    string? FileName,
+    long? SizeBytes);
+
 public sealed partial class LiveDesktopSession
 {
     internal const int MaximumAcademicEvidenceImages = 4;
@@ -71,5 +82,28 @@ public sealed partial class LiveDesktopSession
                 throw QqAttachmentFailures.Create("outside_scope");
             return ReadAcademicSource(accountId, academicSource) ?? throw QqAttachmentFailures.Create("outside_scope");
         }
+    }
+
+    /// <summary>
+    /// Reads only lightweight local archive metadata (file name, size, image presence) for one authorized evidence
+    /// message. Pure local lookup: never performs network requests, downloads, or model calls.
+    /// </summary>
+    internal IReadOnlyList<AcademicEvidenceMediaItem> ReadAcademicEvidenceAttachments(string accountId, AcademicSource academicSource)
+    {
+        var source = ReadAcademicSource(accountId, academicSource);
+        if (source is null || source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
+            source.Conversation is { } conversation && (conversation.Kind != ConversationKind.Group || conversation.AccountId != accountId))
+            return [];
+        var media = AcademicNoticeContextSelector.MediaOf(source, academicSource);
+        if (media.Count == 0) return [];
+        var results = new List<AcademicEvidenceMediaItem>(media.Count);
+        foreach (var reference in media)
+        {
+            var fileName = reference.Kind == AcademicMediaKind.File
+                ? reference.FileName ?? FileDisplayName(source.Elements.FirstOrDefault(element => element.Position == reference.Position)!)
+                : null;
+            results.Add(new AcademicEvidenceMediaItem(academicSource, reference.Position, reference.Kind, fileName, reference.Size));
+        }
+        return results;
     }
 }

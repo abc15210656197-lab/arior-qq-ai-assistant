@@ -1,0 +1,227 @@
+using System.Collections.ObjectModel;
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Xml.Linq;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Tests.Presentation;
+
+public sealed class AcademicCardDesignTests
+{
+    private static readonly XNamespace Ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+    private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+    [Theory]
+    [InlineData(68)]
+    [InlineData(108)]
+    [InlineData(236)]
+    [InlineData(320)]
+    [InlineData(620)]
+    public void ChordOffsetHaloKeepsConstantHorizontalSpanAndConstrainedVerticalBoundaryLightness(double height)
+    {
+        const double d = AcademicCardHaloSurface.DefaultHorizontalSpan;
+        const double l = AcademicCardHaloSurface.DefaultVerticalBound;
+
+        var (cx, cy, r0, rEnd) = AcademicCardHaloSurface.ComputeHaloGeometry(height, d, l);
+
+        Assert.Equal(height * 0.5, cy, precision: 8);
+        Assert.Equal(d, rEnd - r0, precision: 8);
+        Assert.True(cx <= 0);
+        Assert.Equal(-cx, r0, precision: 8);
+
+        var halfH = height * 0.5;
+        var distToTopLeft = Math.Sqrt(cx * cx + halfH * halfH);
+        if (halfH <= l)
+        {
+            Assert.Equal(0.0, cx, precision: 8);
+            Assert.Equal(halfH, distToTopLeft - r0, precision: 8);
+        }
+        else
+        {
+            Assert.True(cx < 0);
+            Assert.Equal(l, distToTopLeft - r0, precision: 8);
+        }
+    }
+
+    [Theory]
+    [InlineData(68, false)]
+    [InlineData(112, false)]
+    [InlineData(210, false)]
+    [InlineData(320, true)]
+    [InlineData(620, true)]
+    public void SingleStrokeSCurveMaintainsHorizontalTangentsAndSafeLeftClearance(double height, bool isGroup)
+    {
+        var leftWidth = isGroup ? 120.0 : 116.0;
+        var baseSpan = isGroup ? 64.0 : 60.0;
+        var minLeft = isGroup ? 102.0 : 98.0;
+
+        var (p0, p1, p2, p3) = AcademicCardLightBackdrop.ComputeSCurve(height, leftWidth, baseSpan, isGroup);
+
+        Assert.Equal(height, p0.Y, precision: 6);
+        Assert.Equal(height, p1.Y, precision: 6); // Bottom tangent strictly horizontal
+        Assert.Equal(0.5, p2.Y, precision: 6);    // Top tangent strictly horizontal
+        Assert.Equal(0.5, p3.Y, precision: 6);
+        Assert.True(p0.X >= minLeft - 1e-6);
+        Assert.Equal(leftWidth + baseSpan, p3.X, precision: 6);
+        Assert.True(p1.X > p0.X && p2.X < p3.X);
+    }
+
+    [Fact]
+    public void LightBackdropReturnsZeroDesiredSizeAndDividerSpansFullHeight() => InSta(() =>
+    {
+        var backdrop = new AcademicCardLightBackdrop { Tone = AcademicCardTone.Official };
+        backdrop.Measure(new Size(860, 500));
+        Assert.Equal(new Size(0, 0), backdrop.DesiredSize);
+
+        var divider = new AcademicSlantedDivider { Width = 16, TopInset = 4, BottomInset = 4 };
+        var (top, bottom) = divider.ComputeEndpoints(16, 180);
+        Assert.Equal(4, top.Y, precision: 6);
+        Assert.Equal(176, bottom.Y, precision: 6);
+        Assert.True(top.X > bottom.X);
+    });
+
+    [Fact]
+    public void AttachmentStripKeepsSingleRowPagersAndSlantedEdgeFadesSynchronized() => InSta(() =>
+    {
+        var attachments = new ObservableCollection<AcademicCardAttachment>(
+            Enumerable.Range(1, 5).Select(i => new AcademicCardAttachment(
+                AcademicCardAttachmentKind.Pdf,
+                $"讲义附件_{i:00}.pdf",
+                $"PDF · {i}.2 MB")));
+
+        var strip = new AcademicAttachmentStrip { Width = 360, ItemsSource = attachments };
+        strip.Measure(new Size(360, 46));
+        strip.Arrange(new Rect(0, 0, 360, 46));
+        strip.UpdateLayout();
+
+        Assert.True(strip.HasOverflowForTest);
+        Assert.False(strip.CanScrollLeftForTest);
+        Assert.True(strip.CanScrollRightForTest);
+        Assert.Equal(0.0, strip.LeftFadeOpacityForTest, precision: 6);
+        Assert.Equal(1.0, strip.RightFadeOpacityForTest, precision: 6);
+
+        strip.PageNextForTest();
+        Assert.True(strip.ScrollOffsetForTest > 0);
+        Assert.True(strip.CanScrollLeftForTest);
+        Assert.Equal(1.0, strip.LeftFadeOpacityForTest, precision: 6);
+
+        for (var step = 0; step < 8 && strip.CanScrollRightForTest; step++)
+            strip.PageNextForTest();
+        Assert.False(strip.CanScrollRightForTest);
+        Assert.Equal(0.0, strip.RightFadeOpacityForTest, precision: 6);
+        Assert.Equal(1.0, strip.LeftFadeOpacityForTest, precision: 6);
+
+        // Recycling to a single-item collection resets scroll and hides pagers/fades.
+        strip.ItemsSource = new ObservableCollection<AcademicCardAttachment> { attachments[0] };
+        strip.Measure(new Size(360, 46));
+        strip.Arrange(new Rect(0, 0, 360, 46));
+        strip.UpdateLayout();
+        Assert.False(strip.HasOverflowForTest);
+        Assert.Equal(0.0, strip.ScrollOffsetForTest, precision: 6);
+        Assert.Equal(0.0, strip.LeftFadeOpacityForTest, precision: 6);
+        Assert.Equal(0.0, strip.RightFadeOpacityForTest, precision: 6);
+    });
+
+    [Fact]
+    public void CardViewModelDistinguishesOfficialAndCommunityTonesAndSeparatesEventFromMessageTime()
+    {
+        var sentUtc = DateTimeOffset.Parse("2026-11-09T05:42:00Z"); // 13:42 Beijing
+        var official = new AcademicSource("m1", "g-off", "微积分1通知群", sentUtc, IsCommunity: false);
+        var community = new AcademicSource("m2", "g-com", "同学水群", sentUtc.AddHours(1), IsCommunity: true);
+
+        var officialUndated = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("off-1", new("预习 Session 2.3", AcademicItemKind.Task, "请看 https://table.nju.edu.cn/forms/abc"),
+                AcademicItemStatus.Review, [official]), null);
+        Assert.Equal(AcademicCardTone.Official, officialUndated.CardTone);
+        Assert.True(officialUndated.IsDarkCardHeader);
+        Assert.Equal("未设截止", officialUndated.CardEventDateLabel);
+        Assert.Equal("11-09 13:42", officialUndated.CardMessageTimeLabel);
+        Assert.Single(officialUndated.CardAttachments.Items);
+        Assert.Equal(AcademicCardAttachmentKind.Link, officialUndated.CardAttachments.Items[0].Kind);
+
+        var communityOnly = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("com-1", new("听说教202空调坏了", AcademicItemKind.Notice, "刚回来"),
+                AcademicItemStatus.Review, [community]), null);
+        Assert.Equal(AcademicCardTone.Community, communityOnly.CardTone);
+        Assert.False(communityOnly.IsDarkCardHeader);
+        Assert.Empty(communityOnly.CardAttachments.Items);
+        Assert.Contains(communityOnly.CardContextPills, pill => pill.IsWarn && pill.Text.Contains("未获官方确认"));
+
+        var dualSource = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("dual-1", new("C语言上机改期", AcademicItemKind.Event, "改至周四", Date: new(2026, 11, 26), Time: new(18, 30)),
+                AcademicItemStatus.Review, [community, official]), null);
+        Assert.Equal(AcademicCardTone.Official, dualSource.CardTone);
+        Assert.True(dualSource.IsDarkCardHeader);
+
+        var archived = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("read-1", new("已完成问卷", AcademicItemKind.Task, "原文"),
+                AcademicItemStatus.Active, [official], IsCompleted: true)
+            { Disposition = AcademicItemDisposition.Read }, null);
+        Assert.Equal(AcademicCardTone.Archive, archived.CardTone);
+        Assert.False(archived.IsDarkCardHeader);
+
+        var manual = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("man-1", new("手动事项", AcademicItemKind.Task, ""),
+                AcademicItemStatus.Active, [], IsManual: true), null);
+        Assert.Equal(AcademicCardTone.Neutral, manual.CardTone);
+        Assert.Equal("手动添加", manual.CardMessageTimeLabel);
+
+        // Merging local QQ archive PDF + image metadata appends without duplicates.
+        officialUndated.CardAttachments.MergeArchiveMedia([
+            new AcademicEvidenceMediaItem(official, 1, AcademicMediaKind.File, "讲义第3章.pdf", 1_536_000),
+            new AcademicEvidenceMediaItem(official, 2, AcademicMediaKind.Image, null, null)
+        ]);
+        Assert.Equal(3, officialUndated.CardAttachments.Items.Count);
+        Assert.Equal(AcademicCardAttachmentKind.Pdf, officialUndated.CardAttachments.Items[1].Kind);
+        Assert.Equal(AcademicCardAttachmentKind.Image, officialUndated.CardAttachments.Items[2].Kind);
+    }
+
+    [Fact]
+    public void ItemListTemplatesOmitCheckboxesAndPurpleAndUseUnifiedSingleStrokeGroupAndCenteredClarification()
+    {
+        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
+        var list = Assert.Single(layout.Descendants(Ui + "ListBox"), e => (string?)e.Attribute(Xaml + "Name") == "ItemList");
+        var resources = Assert.Single(list.Elements(Ui + "ListBox.Resources"));
+
+        // No completion checkboxes inside ItemList card templates.
+        Assert.DoesNotContain(resources.Descendants(Ui + "Button"),
+            b => (string?)b.Attribute("Click") == "CompleteItem_OnClick" || (string?)b.Attribute("Style") == "{StaticResource ChecklistCompletion}");
+
+        // No purple hues inside ItemList card templates.
+        var xmlText = resources.ToString();
+        foreach (var forbidden in new[] { "#610C58", "#6A005E", "#542B6E", "#E9E2F5", "#F0DFEE", "#EAD8E7" })
+            Assert.DoesNotContain(forbidden, xmlText, StringComparison.OrdinalIgnoreCase);
+
+        // ProposalGroup renders a single unbroken outer S-curve across all sub-rows.
+        var groupTemplate = Assert.Single(resources.Elements(Ui + "DataTemplate"),
+            e => (string?)e.Attribute(Xaml + "Key") == "ChecklistProposalGroupTemplate");
+        var groupBackdrop = Assert.Single(groupTemplate.Descendants(), e => e.Name.LocalName == "AcademicCardLightBackdrop");
+        Assert.Equal("True", (string?)groupBackdrop.Attribute("IsGroupStroke"));
+
+        // Clarification uses a full-height slanted divider and vertically centered right metadata.
+        var clarification = Assert.Single(resources.Elements(Ui + "DataTemplate"),
+            e => (string?)e.Attribute(Xaml + "Key") == "ChecklistClarificationTemplate");
+        var clarifyDivider = Assert.Single(clarification.Descendants(), e => e.Name.LocalName == "AcademicSlantedDivider");
+        Assert.Equal("Stretch", (string?)clarifyDivider.Attribute("VerticalAlignment"));
+        var rightColumn = Assert.Single(clarification.Descendants(Ui + "StackPanel"),
+            e => (string?)e.Attribute("Grid.Column") == "2");
+        Assert.Equal("Center", (string?)rightColumn.Attribute("VerticalAlignment"));
+    }
+
+    private static void InSta(Action action)
+    {
+        ExceptionDispatchInfo? error = null;
+        var thread = new Thread(() =>
+        {
+            try { action(); }
+            catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
+        error?.Throw();
+    }
+}

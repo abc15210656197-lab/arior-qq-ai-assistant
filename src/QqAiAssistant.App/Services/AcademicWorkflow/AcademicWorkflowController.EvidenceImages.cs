@@ -19,4 +19,24 @@ internal sealed partial class AcademicWorkflowController
         if (!store.IsEvidenceSourceAuthorized(source)) return AcademicEvidenceImages.None;
         return await _session.ReadAcademicEvidenceImagesAsync(account, source, CancellationToken.None).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Lightweight local archive attachment metadata (QQ files and images) for collapsed card display.
+    /// </summary>
+    public Task<IReadOnlyList<AcademicEvidenceMediaItem>> ReadEvidenceAttachmentsAsync(AcademicSource source)
+    {
+        string account;
+        AcademicWorkflowStore store;
+        lock (_gate)
+        {
+            if (_disposed || _account is null || _store is null)
+                return Task.FromResult<IReadOnlyList<AcademicEvidenceMediaItem>>([]);
+            if (!_groups.Concat(_communityGroups).Any(group => group.Id == source.GroupId))
+                return Task.FromResult<IReadOnlyList<AcademicEvidenceMediaItem>>([]);
+            (account, store) = (_account, _store);
+        }
+        if (!store.IsEvidenceSourceAuthorized(source))
+            return Task.FromResult<IReadOnlyList<AcademicEvidenceMediaItem>>([]);
+        return Task.FromResult(_session.ReadAcademicEvidenceAttachments(account, source));
+    }
 }

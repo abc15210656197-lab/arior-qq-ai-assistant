@@ -97,7 +97,7 @@ internal partial class AcademicDrawer
         ReconcileRows(rows, next, row => row.Id, ReferenceEquals);
     }
 
-    internal sealed class ClarificationRow : INotifyPropertyChanged
+    internal sealed partial class ClarificationRow : INotifyPropertyChanged
     {
         private AcademicClarificationQuestion _question;
         private string _answer;
@@ -168,7 +168,8 @@ internal partial class AcademicDrawer
             _answerMessage = null;
             foreach (var property in new[] { nameof(Question), nameof(Reason), nameof(HasReason), nameof(Source), nameof(SourceLabel),
                 nameof(Quote), nameof(QuoteDisplay), nameof(HasQuote), nameof(StatusLabel), nameof(IsProcessed), nameof(CanDismiss), nameof(SaveAnswerLabel),
-                nameof(Options), nameof(HasOptions), nameof(AnswerPrompt) }) Notify(property);
+                nameof(Options), nameof(HasOptions), nameof(AnswerPrompt), nameof(CardTone), nameof(CardToneKey), nameof(IsDarkCardHeader),
+                nameof(CardLeftTitle), nameof(CardLeftSub), nameof(CardKindLabel), nameof(CardMessageTimeLabel) }) Notify(property);
             NotifyAnswerState();
         }
 

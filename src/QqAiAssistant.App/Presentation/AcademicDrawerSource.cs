@@ -50,6 +50,9 @@ internal interface IAcademicDrawerSource
     /// <summary>Local preview pictures of an evidence message; none where this source cannot read them.</summary>
     Task<QqAiAssistant.App.Services.AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
         Task.FromResult(QqAiAssistant.App.Services.AcademicEvidenceImages.None);
+    /// <summary>Lightweight local archive file/image metadata for collapsed card attachment chips.</summary>
+    Task<IReadOnlyList<QqAiAssistant.App.Services.AcademicEvidenceMediaItem>> ReadEvidenceAttachmentsAsync(AcademicSource source) =>
+        Task.FromResult<IReadOnlyList<QqAiAssistant.App.Services.AcademicEvidenceMediaItem>>([]);
     Task<AcademicProfileDiscovery?> DiscoverProfileAsync();
     Task SaveProfileAsync(AcademicProfile profile);
     Task KeepItemAsync(string itemId);
