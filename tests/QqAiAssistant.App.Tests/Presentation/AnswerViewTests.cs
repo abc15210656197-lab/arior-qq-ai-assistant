@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -81,15 +82,20 @@ public sealed class AnswerViewTests
         var original = Descendants<TextBox>(view).Single(box => box.Text == SourceText);
         var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
         Assert.Equal(Visibility.Collapsed, card.Visibility);
-        var chip = Descendants<Button>(view).Single(button => Equals(button.Content, "[1]"));
-        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.Equal(Visibility.Visible, card.Visibility);
-        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.Equal(Visibility.Collapsed, card.Visibility);
+        // Inline [1] is already clickable in the body, so no redundant bottom [1] index bar is shown.
+        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
+        Assert.DoesNotContain("原文依据", DisplayedText(view));
         var inlineCitation = Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
             .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).Single();
         inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
         Assert.Equal(Visibility.Visible, card.Visibility);
+        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal(Visibility.Collapsed, card.Visibility);
+        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal(Visibility.Visible, card.Visibility);
+        var close = Descendants<Button>(card).Single(button => Equals(button.Content, "收起"));
+        close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(Visibility.Collapsed, card.Visibility);
     });
 
     [Fact]
@@ -104,8 +110,10 @@ public sealed class AnswerViewTests
         });
         Layout(view);
         Assert.DoesNotContain(Descendants<TextBox>(view), box => box.Text == SourceText);
-        var chip = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
-        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
+        var inlineCitation = Assert.Single(Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
+            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()));
+        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
         Assert.Equal(NativeId, opened?.MessageId);
     });
 
@@ -134,14 +142,15 @@ public sealed class AnswerViewTests
         var original = Assert.Single(Descendants<TextBox>(view), box => box.Text == excerpt);
         var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
         Assert.Equal(Visibility.Collapsed, card.Visibility);
-        var inline = Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
-            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).First();
-        inline.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]") || Equals(button.Content, "[2]"));
+        var inlines = Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
+            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).ToArray();
+        Assert.Equal(2, inlines.Length);
+        inlines[0].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
         Assert.Equal(Visibility.Visible, card.Visibility);
         Assert.Null(opened);
 
-        var qq = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "[2]"));
-        qq.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        inlines[1].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
         Assert.Equal(NativeId, opened?.MessageId);
         if (hasAttachmentMetadata)
             Assert.Equal(documentId, Assert.Single(document.Sections.Single().Resources,
@@ -175,22 +184,26 @@ public sealed class AnswerViewTests
         });
         Layout(view);
         var displayed = DisplayedText(view);
-        Assert.Contains("相关资料", displayed);
+        Assert.Contains("课程主页", displayed);
         Assert.Contains("example.com", displayed);
         Assert.Contains("群文件 · 查看原消息", displayed);
         Assert.Contains("其余资料请查看原文", displayed);
+        Assert.DoesNotContain("原文 [1]", displayed);
         Assert.Empty(Descendants<Image>(view));
         Assert.Empty(Descendants<Frame>(view));
         Assert.Empty(Descendants<WebBrowser>(view));
         Assert.DoesNotContain("file:///", displayed);
-        Assert.Contains(Descendants<Button>(view), button =>
-            button.Content is TextBlock title && title.Text == "课程主页  ↗");
-        Assert.DoesNotContain(Descendants<Button>(view), button =>
-            button.Content is TextBlock title && title.Text == "不得打开  ↗");
+        var webCard = Assert.Single(Descendants<Button>(view), button => ButtonHasText(button, "课程主页"));
+        Assert.True(ButtonHasText(webCard, "example.com"));
+        Assert.True(ButtonHasText(webCard, "↗"));
+        var blockedCard = Assert.Single(Descendants<Button>(view), button => ButtonHasText(button, "不得打开"));
+        Assert.False(ButtonHasText(blockedCard, "↗"));
+        Assert.True(ButtonHasText(blockedCard, "群文件 · 查看原消息"));
         Assert.Null(opened);
         Assert.Null(shownInFolder);
-        var openFile = Assert.Single(Descendants<Button>(view), button => button.Content is TextBlock title && title.Text == "课程讲义.pdf");
-        var openFolder = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "打开所在文件夹"));
+        var openFile = Assert.Single(Descendants<Button>(view), button => ButtonHasText(button, "课程讲义.pdf"));
+        var openFolder = Assert.Single(Descendants<Button>(view),
+            button => AutomationProperties.GetName(button) == "打开所在文件夹：课程讲义.pdf");
         openFile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(attachment, opened);
         Assert.Null(shownInFolder);
@@ -319,8 +332,9 @@ public sealed class AnswerViewTests
         Assert.True(body.IsDocumentEnabled);
         var original = Descendants<TextBox>(view).Single(box => box.Text == SourceText);
         var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
-        var chip = Descendants<Button>(view).Single(button => Equals(button.Content, "[1]"));
-        chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var inlineCitation = body.Document.Blocks.OfType<Paragraph>()
+            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).Single();
+        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
         Assert.Equal(Visibility.Visible, card.Visibility);
     });
 
@@ -395,27 +409,24 @@ public sealed class AnswerViewTests
         cellLinks[2].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
         Assert.Equal(Visibility.Visible, card.Visibility);
 
-        // 12 originals: one folded index line, not twelve chips in view.
-        var toggle = Descendants<Button>(view).Single(button => Equals(button.Content, "原文依据 12 条 · 展开"));
-        var chips = Descendants<WrapPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed);
-        Assert.Equal(12, chips.Children.Count);
-        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.Equal(Visibility.Visible, chips.Visibility);
+        // All 12 originals are already linked inline inside the table, so no redundant bottom index bar is rendered.
+        Assert.DoesNotContain(Descendants<Button>(view), button => button.Content is string text && text.StartsWith("原文依据", StringComparison.Ordinal));
 
-        // Ten images become one summary line; six files show four rows and fold the rest.
+        // Ten images become one summary line; six files show four compact cards and fold the rest.
         var displayed = DisplayedText(view);
-        Assert.Contains("图片 10 张（未在此加载）· 所在原文", displayed);
+        Assert.Contains("图片 10 张（未在此加载）", displayed);
         Assert.DoesNotContain("[图片]", displayed);
-        // The verified image links stay reachable behind one toggle, as before (opened only on click).
+        // The verified image links stay reachable behind one toggle as compact icon cards (opened only on click).
         var imageToggle = Descendants<Button>(view).Single(button => Equals(button.Content, "查看图片附件（10）"));
-        var imageLinks = Descendants<StackPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
+        var imageLinks = Descendants<WrapPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
             panel.Children.Count == 10);
         imageToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(view);
         Assert.Equal(Visibility.Visible, imageLinks.Visibility);
-        Assert.Contains(Descendants<Button>(imageLinks), button => button.Content is TextBlock title && title.Text == "图片 1");
+        Assert.Contains(Descendants<Button>(imageLinks), button => ButtonHasText(button, "图片 1"));
         Assert.Empty(Descendants<Image>(view));
-        var more = Descendants<Button>(view).Single(button => Equals(button.Content, "展开其余 2 项"));
-        var hidden = Descendants<StackPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
+        var more = Descendants<Button>(view).Single(button => Equals(button.Content, "+ 其余 2 项"));
+        var hidden = Descendants<WrapPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
             panel.Children.Count == 2);
         more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(Visibility.Visible, hidden.Visibility);
@@ -487,6 +498,9 @@ public sealed class AnswerViewTests
         for (var parent = VisualTreeHelper.GetParent(child); parent is not null; parent = VisualTreeHelper.GetParent(parent))
             if (parent is T matched) yield return matched;
     }
+
+    private static bool ButtonHasText(Button button, string text) =>
+        Descendants<TextBlock>(button).Any(block => block.Text == text);
 
     private static string DisplayedText(DependencyObject root) => string.Join("\n",
         Descendants<TextBlock>(root).Select(block => block.Text)

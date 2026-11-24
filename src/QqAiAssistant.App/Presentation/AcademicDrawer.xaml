@@ -272,6 +272,34 @@
       <Setter Property="Padding" Value="7,3"/>
       <Setter Property="Template" Value="{StaticResource AcademicButtonChrome}"/>
     </Style>
+    <Style x:Key="AcademicCompactLinkCard" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+      <Setter Property="Background" Value="#FFFCF6"/>
+      <Setter Property="BorderBrush" Value="#DFCBA8"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="Margin" Value="0,4,6,2"/>
+      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#F8EFE0"/>
+          <Setter Property="BorderBrush" Value="#B9914D"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="AcademicViewToggle" TargetType="ToggleButton">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
       <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
@@ -715,7 +743,7 @@
                             ToolTip="{Binding CompletionAction}" AutomationProperties.Name="{Binding CompletionAutomationName}"
                             Visibility="{Binding CanComplete, Converter={StaticResource BooleanVisibility}}"/>
                     <StackPanel Grid.Column="2" Margin="0,0,7,0">
-                      <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold">
+                      <TextBlock p:LinkText.Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold">
                         <TextBlock.Style>
                           <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
@@ -728,9 +756,9 @@
                           </Style>
                         </TextBlock.Style>
                       </TextBlock>
-                      <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                      <TextBlock p:LinkText.Text="{Binding Summary}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
                                  Margin="0,3,0,0"/>
-                      <TextBlock Text="{Binding ReviewReason}" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0"
+                      <TextBlock p:LinkText.Text="{Binding ReviewReason}" TextWrapping="Wrap" FontSize="11" Margin="0,4,0,0"
                                  Foreground="{StaticResource AcademicGoldInk}"
                                  Visibility="{Binding HasReviewReason, Converter={StaticResource BooleanVisibility}}"/>
                       <Grid Margin="0,3,0,0">
@@ -823,7 +851,7 @@
                         <Button Content="删除事项" Click="DeleteUnrelatedItem_OnClick" Style="{StaticResource ChecklistAction}"
                                 HorizontalAlignment="Left" Margin="0,0,0,6" ToolTip="删除这条事项，QQ 原消息仍可查看"
                                 Visibility="{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}"/>
-                        <TextBlock Text="{Binding Details}" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,6"
+                        <TextBlock p:LinkText.Text="{Binding Details}" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,6"
                                    Visibility="{Binding HasDetails, Converter={StaticResource BooleanVisibility}}"/>
                         <StackPanel Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
                           <WrapPanel Margin="0,0,0,3">
@@ -847,12 +875,13 @@
                           </ItemsControl>
                           <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
                                      Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
-                          <TextBox Text="{Binding Evidence, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                          <TextBox Text="{Binding EvidenceDisplay, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                    FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"
                                    Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
+                          <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding Evidence}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
                           <Expander Header="本机识别的图片文字（可能有错）" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
                                     Visibility="{Binding Pictures.HidesText, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
-                            <TextBox Text="{Binding Evidence, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" Margin="12,3,0,0"
+                            <TextBox Text="{Binding EvidenceDisplay, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" Margin="12,3,0,0"
                                      FontSize="11" MaxHeight="170" VerticalScrollBarVisibility="Auto"/>
                           </Expander>
                           <ItemsControl ItemsSource="{Binding Sources}" Margin="0,4,0,0">
@@ -871,6 +900,7 @@
                           <TextBox Text="{Binding ScheduleEvidence.Quote, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                    FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"
                                    Visibility="{Binding ScheduleTextVisible, Converter={StaticResource BooleanVisibility}}"/>
+                          <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding ScheduleEvidence.RawQuote}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
                           <TextBlock Text="见上方原图。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
                                      Visibility="{Binding ScheduleShownByPicture, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                           <Button DataContext="{Binding ScheduleEvidence}" Content="{Binding Label}" Click="OpenEvidence_OnClick"
@@ -881,14 +911,41 @@
                           <ItemsControl.ItemTemplate><DataTemplate>
                             <StackPanel Margin="0,6,0,0">
                               <TextBlock Text="{Binding Heading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="12" FontWeight="SemiBold"/>
-                              <TextBlock Text="{Binding Annotation}" TextWrapping="Wrap" FontSize="12"
+                              <TextBlock p:LinkText.Text="{Binding Annotation}" TextWrapping="Wrap" FontSize="12"
                                          Margin="0,3,0,1" Foreground="{StaticResource MutedInkBrush}"
                                          Visibility="{Binding HasAnnotation, Converter={StaticResource BooleanVisibility}}"/>
-                              <TextBlock Text="{Binding Quote}" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,4"/>
-                              <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource AcademicEvidenceAction}"
-                                      HorizontalAlignment="Left" HorizontalContentAlignment="Left" MaxWidth="400"
+                              <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,4"/>
+                              <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
+                                      ToolTip="{Binding LinkToolTip}"
+                                      AutomationProperties.Name="{Binding LinkLabel}"
                                       Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}">
-                                <TextBlock Text="{Binding LinkLabel}" TextWrapping="Wrap"/>
+                                <Grid>
+                                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                  <Border Width="24" Height="24" CornerRadius="6" Background="#F5EBD8" Margin="0,0,7,0" VerticalAlignment="Center">
+                                    <Path Width="13" Height="13" Stretch="Uniform" Stroke="#805B24" StrokeThickness="1.25"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                                      <Path.Style>
+                                        <Style TargetType="Path">
+                                          <Setter Property="Data" Value="M8,1.5 A6.5,6.5 0 1,0 8,14.5 A6.5,6.5 0 1,0 8,1.5 M1.8,8 L14.2,8 M8,1.5 C10,3.3 10.7,5.6 10.7,8 C10.7,10.4 10,12.7 8,14.5 C6,12.7 5.3,10.4 5.3,8 C5.3,5.6 6,3.3 8,1.5"/>
+                                          <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsImageMaterial}" Value="True">
+                                              <Setter Property="Data" Value="M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M5.5,6 A1,1 0 1,0 5.5,8 A1,1 0 1,0 5.5,6 M3,12 L6.5,8.6 L9,11 L10.8,9.3 L13,11.6"/>
+                                            </DataTrigger>
+                                          </Style.Triggers>
+                                        </Style>
+                                      </Path.Style>
+                                    </Path>
+                                  </Border>
+                                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding ShortTitle}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="200"/>
+                                    <TextBlock Text="{Binding LinkSubtitle}" FontSize="10.5" Foreground="{StaticResource MutedInkBrush}"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="200" Margin="0,1,0,0"/>
+                                  </StackPanel>
+                                  <TextBlock Grid.Column="2" Text="↗" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
+                                             VerticalAlignment="Top" Margin="6,1,0,0"/>
+                                </Grid>
                               </Button>
                               <ContentControl Visibility="{Binding HasOriginal, Converter={StaticResource BooleanVisibility}}">
                                 <Button Click="OpenEvidence_OnClick" DataContext="{Binding Original}" Content="{Binding Label}"
@@ -906,8 +963,8 @@
                               <StackPanel Margin="0,0,0,8">
                                 <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="12"
                                            Foreground="{StaticResource MutedInkBrush}"/>
-                                <TextBlock Text="{Binding PreviousArrangement}" TextWrapping="Wrap" FontSize="12"/>
-                                <TextBlock Text="{Binding PreviousEvidence}" TextWrapping="Wrap" FontSize="12"/>
+                                <TextBlock p:LinkText.Text="{Binding PreviousArrangement}" TextWrapping="Wrap" FontSize="12"/>
+                                <TextBlock p:LinkText.Text="{Binding PreviousEvidence}" TextWrapping="Wrap" FontSize="12"/>
                                 <Button Content="查看旧通知" Click="OpenEvidence_OnClick" Style="{StaticResource AcademicAction}"
                                         Margin="0,3,0,0" HorizontalAlignment="Left"
                                         Visibility="{Binding HasSource, Converter={StaticResource BooleanVisibility}}"/>
@@ -934,13 +991,13 @@
                                  FontSize="11" Margin="0,3,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Margin="0,0,7,0">
-                      <TextBlock Text="{Binding Heading}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                      <TextBlock p:LinkText.Text="{Binding Heading}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
                       <TextBlock Text="{Binding SourceLabel}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
                                  TextWrapping="Wrap" Margin="0,3,0,0"/>
-                      <TextBlock Text="{Binding Location}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
+                      <TextBlock p:LinkText.Text="{Binding Location}" Foreground="{StaticResource MutedInkBrush}" FontSize="11"
                                  TextWrapping="Wrap" Margin="0,3,0,0"
                                  Visibility="{Binding HasLocation, Converter={StaticResource BooleanVisibility}}"/>
-                      <TextBlock Text="{Binding Reason}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"
+                      <TextBlock p:LinkText.Text="{Binding Reason}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"
                                  TextWrapping="Wrap" Margin="0,4,0,0"/>
                     </StackPanel>
                     <WrapPanel Grid.Column="2" VerticalAlignment="Top" HorizontalAlignment="Right" MaxWidth="188"
@@ -966,12 +1023,13 @@
                           </ItemsControl>
                           <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
                                      Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
-                        <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                        <TextBox Text="{Binding EvidenceDisplayText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                  MaxHeight="165" VerticalScrollBarVisibility="Auto"
                                  Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
+                        <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding EvidenceText}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
                         <Expander Header="本机识别的图片文字（可能有错）" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
                                   Visibility="{Binding Pictures.HidesText, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
-                          <TextBox Text="{Binding EvidenceText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" Margin="12,3,0,0"
+                          <TextBox Text="{Binding EvidenceDisplayText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" Margin="12,3,0,0"
                                    FontSize="11" MaxHeight="165" VerticalScrollBarVisibility="Auto"/>
                         </Expander>
                         <Button Content="打开 QQ 原消息" DataContext="{Binding SourceLink}" Click="OpenEvidence_OnClick"
@@ -1001,15 +1059,16 @@
                       </Border>
                       <TextBlock Text="{Binding SourceLabel}" TextWrapping="Wrap" Style="{StaticResource Caption}"/>
                     </DockPanel>
-                    <TextBlock Text="{Binding Question}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="22"/>
-                    <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" FontSize="12" LineHeight="18"
+                    <TextBlock p:LinkText.Text="{Binding Question}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="22"/>
+                    <TextBlock p:LinkText.Text="{Binding Reason}" TextWrapping="Wrap" FontSize="12" LineHeight="18"
                                Foreground="{StaticResource MutedInkBrush}" Margin="0,5,0,0"
                                Visibility="{Binding HasReason, Converter={StaticResource BooleanVisibility}}"/>
                     <Expander Header="相关原文" IsExpanded="False" FontSize="12" Foreground="{StaticResource AcademicGoldInk}" Margin="0,8,0,0"
                               Visibility="{Binding HasQuote, Converter={StaticResource BooleanVisibility}}">
                       <StackPanel Margin="12,5,0,0">
-                        <TextBox Text="{Binding Quote, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="12"
+                        <TextBox Text="{Binding QuoteDisplay, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="12"
                                  MaxHeight="180" VerticalScrollBarVisibility="Auto"/>
+                        <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding Quote}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
                         <Button Content="查看原消息" Click="OpenClarificationEvidence_OnClick" Style="{StaticResource ChecklistAction}"
                                 HorizontalAlignment="Left" Padding="0,5"/>
                       </StackPanel>
@@ -1740,12 +1799,12 @@
                     </WrapPanel>
                   </DockPanel>
                 </Border>
-                <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedInkBrush}" FontSize="12" TextWrapping="Wrap"/>
-                <TextBlock Text="{Binding WeekDetailsBody}" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"
+                <TextBlock p:LinkText.Text="{Binding Summary}" Foreground="{StaticResource MutedInkBrush}" FontSize="12" TextWrapping="Wrap"/>
+                <TextBlock p:LinkText.Text="{Binding WeekDetailsBody}" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"
                            Visibility="{Binding HasDistinctWeekDetails, Converter={StaticResource BooleanVisibility}}"/>
                 <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="6" Padding="9,6" Margin="0,9,0,0"
                         Visibility="{Binding HasReviewReason, Converter={StaticResource BooleanVisibility}}">
-                  <TextBlock Text="{Binding ReviewReason}" Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap"/>
+                  <TextBlock p:LinkText.Text="{Binding ReviewReason}" Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap"/>
                 </Border>
                 <Border BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="2,0,0,0" Padding="11,0,0,0"
                         Margin="0,15,0,0" Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
@@ -1759,7 +1818,7 @@
                         <TextBlock Text="未核对" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
                       </Border>
                     </WrapPanel>
-                    <TextBlock Text="{Binding Evidence}" TextWrapping="Wrap" LineHeight="20"/>
+                    <TextBlock p:LinkText.Text="{Binding Evidence}" TextWrapping="Wrap" LineHeight="20"/>
                     <ItemsControl x:Name="WeekDetailsPictures" Margin="0,6,0,2" Visibility="Collapsed" Focusable="False">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -1782,7 +1841,7 @@
                         Margin="0,15,0,0" Visibility="{Binding HasScheduleEvidence, Converter={StaticResource BooleanVisibility}}">
                   <StackPanel>
                     <TextBlock Text="{Binding ScheduleEvidenceHeading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
-                    <TextBlock Text="{Binding ScheduleEvidence.Quote}" TextWrapping="Wrap" LineHeight="20"/>
+                    <TextBlock p:LinkText.Text="{Binding ScheduleEvidence.RawQuote}" TextWrapping="Wrap" LineHeight="20"/>
                       <Button Click="OpenEvidence_OnClick" DataContext="{Binding ScheduleEvidence}" Style="{StaticResource WeekDetailsSourceAction}"
                               ToolTip="打开时间依据的原消息" AutomationProperties.Name="{Binding Label, StringFormat=打开时间依据 {0}}">
                         <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
@@ -1795,13 +1854,41 @@
                     <ItemsControl.ItemTemplate><DataTemplate>
                       <StackPanel Margin="0,0,0,6">
                         <TextBlock Text="{Binding Heading}" Style="{StaticResource AcademicSectionLabel}" Margin="0,0,0,4"/>
-                        <TextBlock Text="{Binding Annotation}" TextWrapping="Wrap"
+                        <TextBlock p:LinkText.Text="{Binding Annotation}" TextWrapping="Wrap"
                                    Margin="0,0,0,3" Foreground="{StaticResource MutedInkBrush}"
                                    Visibility="{Binding HasAnnotation, Converter={StaticResource BooleanVisibility}}"/>
-                        <TextBlock Text="{Binding Quote}" TextWrapping="Wrap" LineHeight="20"/>
-                        <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource WeekDetailsSourceAction}"
+                        <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" LineHeight="20"/>
+                        <Button Click="OpenScheduleMaterial_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
+                                ToolTip="{Binding LinkToolTip}"
+                                AutomationProperties.Name="{Binding LinkLabel}"
                                 Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}">
-                          <TextBlock Text="{Binding LinkLabel}" TextWrapping="Wrap"/>
+                          <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Border Width="24" Height="24" CornerRadius="6" Background="#F5EBD8" Margin="0,0,7,0" VerticalAlignment="Center">
+                              <Path Width="13" Height="13" Stretch="Uniform" Stroke="#805B24" StrokeThickness="1.25"
+                                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path.Style>
+                                  <Style TargetType="Path">
+                                    <Setter Property="Data" Value="M8,1.5 A6.5,6.5 0 1,0 8,14.5 A6.5,6.5 0 1,0 8,1.5 M1.8,8 L14.2,8 M8,1.5 C10,3.3 10.7,5.6 10.7,8 C10.7,10.4 10,12.7 8,14.5 C6,12.7 5.3,10.4 5.3,8 C5.3,5.6 6,3.3 8,1.5"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsImageMaterial}" Value="True">
+                                        <Setter Property="Data" Value="M2.5,3 L13.5,3 L13.5,13 L2.5,13 Z M5.5,6 A1,1 0 1,0 5.5,8 A1,1 0 1,0 5.5,6 M3,12 L6.5,8.6 L9,11 L10.8,9.3 L13,11.6"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </Path.Style>
+                              </Path>
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                              <TextBlock Text="{Binding ShortTitle}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                                         TextTrimming="CharacterEllipsis" MaxWidth="200"/>
+                              <TextBlock Text="{Binding LinkSubtitle}" FontSize="10.5" Foreground="{StaticResource MutedInkBrush}"
+                                         TextTrimming="CharacterEllipsis" MaxWidth="200" Margin="0,1,0,0"/>
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="↗" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
+                                       VerticalAlignment="Top" Margin="6,1,0,0"/>
+                          </Grid>
                         </Button>
                         <ContentControl Visibility="{Binding HasOriginal, Converter={StaticResource BooleanVisibility}}"
                                         HorizontalContentAlignment="Stretch">

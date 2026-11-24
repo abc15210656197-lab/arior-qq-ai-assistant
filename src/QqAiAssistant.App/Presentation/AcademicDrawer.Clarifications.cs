@@ -120,6 +120,7 @@ internal partial class AcademicDrawer
         public AcademicSource Source => _question.Source;
         public string SourceLabel => "来源群 · " + Source.GroupName;
         public string Quote => MemoryDisplayText.Clean(_question.Quote);
+        public string QuoteDisplay => LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(Quote);
         public bool HasQuote => !string.IsNullOrWhiteSpace(Quote);
         public string StatusLabel => _question.Status switch
         {
@@ -164,7 +165,7 @@ internal partial class AcademicDrawer
             if (!editing) { _answer = _savedAnswer; Notify(nameof(Answer)); }
             _answerMessage = null;
             foreach (var property in new[] { nameof(Question), nameof(Reason), nameof(HasReason), nameof(Source), nameof(SourceLabel),
-                nameof(Quote), nameof(HasQuote), nameof(StatusLabel), nameof(IsProcessed), nameof(CanDismiss), nameof(SaveAnswerLabel),
+                nameof(Quote), nameof(QuoteDisplay), nameof(HasQuote), nameof(StatusLabel), nameof(IsProcessed), nameof(CanDismiss), nameof(SaveAnswerLabel),
                 nameof(Options), nameof(HasOptions), nameof(AnswerPrompt) }) Notify(property);
             NotifyAnswerState();
         }

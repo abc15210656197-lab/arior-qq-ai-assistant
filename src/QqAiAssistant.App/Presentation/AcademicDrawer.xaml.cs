@@ -1021,6 +1021,7 @@ internal partial class AcademicDrawer : UserControl
                 return original + "\n\n活动名称依据\n" + subject.Quote;
             }
         }
+        public string EvidenceDisplay => LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(Evidence);
         public bool HasEvidence => Item.Sources.Count > 0 || !string.IsNullOrWhiteSpace(Evidence);
         /// <summary>The quote is the model's and was not found verbatim in the message; the group's rule turned the program check off.</summary>
         public bool EvidenceUnverified => Item.Value.EvidenceUnverified;
@@ -1208,17 +1209,24 @@ internal partial class AcademicDrawer : UserControl
     {
         public string? Annotation { get; init; }
         public bool HasAnnotation => !string.IsNullOrEmpty(Annotation);
-        public string? LinkLabel => Material is { } material ? (material.IsImage ? "查看海报" : "查看网页") + " · " + material.Title : null;
         public Uri? Uri => Material is { } material && AnswerLinkPolicy.TryGetWebUri(material.Url, out var uri) ? uri : null;
+        public string? ShortTitle => Material is { } material ? LinkDisplayFormatter.FormatCardTitle(material.Title, Uri, maxLength: 24) : null;
+        public string? HostLabel => Uri is not null ? LinkDisplayFormatter.ShortHost(Uri) : null;
+        public string? LinkSubtitle => Material is not { } material ? null
+            : (material.IsImage ? "活动海报" : "网页") + (HostLabel is { Length: > 0 } h ? " · " + h : "");
+        public string? LinkToolTip => Uri is not null && ShortTitle is not null ? $"{ShortTitle}\n{Uri.AbsoluteUri}" : null;
+        public string? LinkLabel => Material is { } material ? (material.IsImage ? "查看海报" : "查看网页") + " · " + ShortTitle : null;
+        public bool IsImageMaterial => Material?.IsImage == true;
         public bool HasLink => Uri is not null;
         public bool HasOriginal => !HasLink;
         public AcademicDrawerEvidence Original => new(Source, Quote);
     }
 
-    internal sealed record AcademicDrawerEvidence(AcademicSource Source, string? Quote = null)
+    internal sealed record AcademicDrawerEvidence(AcademicSource Source, string? RawQuote = null)
     {
         public bool IsCommunity => Source.IsCommunity;
         public bool IsSubjectEvidence { get; init; }
+        public string? Quote => RawQuote is null ? null : LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(RawQuote);
         public string Label => (IsSubjectEvidence ? "活动名称依据 · " : "") + (IsCommunity ? "其他群聊" : "官方通知") + " · " + Source.GroupName + " · " +
             BeijingTime.DateTimeWithWeekday(Source.SentAtUtc);
     }

@@ -853,7 +853,7 @@
                                   <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
                                     <TextBlock Text="{Binding ActionBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
                                   </Border>
-                                  <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
+                                  <TextBlock p:LinkText.Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
                                 </WrapPanel>
                               </DockPanel>
                               <TextBlock Text="{Binding TargetLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Margin="0,4,0,0"
@@ -864,7 +864,7 @@
                                       Visibility="{Binding HasChangeSummary, Converter={StaticResource BooleanVisibility}}">
                                 <TextBlock Text="{Binding ChangeSummary, StringFormat=变更对比：{0}}" FontSize="12" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
                               </Border>
-                              <TextBlock Text="{Binding Details}" FontSize="12" Foreground="{StaticResource MutedInkBrush}" Margin="0,5,0,0"
+                              <TextBlock p:LinkText.Text="{Binding Details}" FontSize="12" Foreground="{StaticResource MutedInkBrush}" Margin="0,5,0,0"
                                          Visibility="{Binding HasDetails, Converter={StaticResource BooleanVisibility}}" TextWrapping="Wrap"/>
                               <WrapPanel Margin="0,9,0,0" Visibility="{Binding IsPending, Converter={StaticResource BooleanVisibility}}">
                                 <Button Content="存入待确认" Command="{Binding SaveToPendingCommand}" Style="{StaticResource SecondaryButton}"
@@ -1204,6 +1204,7 @@
             <StackPanel>
             <TextBlock Text="{Binding Header}" Foreground="{StaticResource MutedInkBrush}" FontSize="11" Margin="0,0,0,7" TextWrapping="Wrap"/>
             <TextBox Text="{Binding OriginalText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14" Visibility="{Binding HasBodyText, Converter={StaticResource BooleanVisibility}}"/>
+            <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding OriginalText}" Margin="0,5,0,0"/>
             <TextBlock Text="{Binding AttachmentHint}" Foreground="{StaticResource MutedInkBrush}" FontSize="11" Margin="0,5,0,0" TextWrapping="Wrap"/>
             <ItemsControl ItemsSource="{Binding AttachmentOptions}"><ItemsControl.ItemTemplate><DataTemplate>
               <StackPanel Margin="0,6,0,0">

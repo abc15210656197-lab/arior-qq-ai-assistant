@@ -112,6 +112,12 @@ public static class AnswerPresentationBuilder
 
             var allowedLinks = new HashSet<string>(publicSources.SelectMany(source =>
                 new[] { source.Url, AnswerLinkPolicy.PublicSourceIdentity(source.Url) }), StringComparer.Ordinal);
+            var linkTitles = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var publicSource in publicSources)
+            {
+                if (AnswerLinkPolicy.TryGetWebUri(publicSource.Url, out var pubUri) && pubUri is not null)
+                    linkTitles.TryAdd(pubUri.AbsoluteUri, LinkDisplayFormatter.FormatCardTitle(publicSource.Title, pubUri, maxLength: 36));
+            }
             var resources = new List<PresentationResource>();
             var seenResources = new HashSet<string>(StringComparer.Ordinal);
             var attachmentUrls = sectionSources.SelectMany(source => source.Metadata?.Resources ?? [])
@@ -144,8 +150,17 @@ public static class AnswerPresentationBuilder
                             continue;
                         }
                         var safe = TryGetResourceWebUri(resource.Url, out var uri);
-                        if (safe) allowedLinks.Add(resource.Url!);
-                        AddResource(title, safe ? uri!.AbsoluteUri : null, kind, number);
+                        if (safe)
+                        {
+                            allowedLinks.Add(resource.Url!);
+                            var cleanTitle = LinkDisplayFormatter.FormatCardTitle(title, uri, maxLength: 36);
+                            if (cleanTitle.Length > 0) linkTitles.TryAdd(uri!.AbsoluteUri, cleanTitle);
+                            AddResource(cleanTitle, uri!.AbsoluteUri, kind, number);
+                        }
+                        else
+                        {
+                            AddResource(title, null, kind, number);
+                        }
                     }
                 }
                 foreach (Match match in SourceUrlPattern.Matches(source.Text ?? string.Empty))
@@ -153,7 +168,9 @@ public static class AnswerPresentationBuilder
                     var raw = TrimUrlPunctuation(match.Value);
                     if (!TryGetResourceWebUri(raw, out var uri)) continue;
                     allowedLinks.Add(raw);
-                    AddResource(uri!.IdnHost, uri.AbsoluteUri, "web", number);
+                    var friendly = LinkDisplayFormatter.FriendlySiteName(uri!);
+                    linkTitles.TryAdd(uri!.AbsoluteUri, friendly);
+                    AddResource(friendly, uri.AbsoluteUri, "web", number);
                     if (omittedResources) break;
                 }
             }
@@ -188,23 +205,23 @@ public static class AnswerPresentationBuilder
                     var tableLines = new List<string>();
                     while (lineIndex < pending.Count && IsTableLine(pending[lineIndex])) tableLines.Add(pending[lineIndex++]);
                     lineIndex--;
-                    if (TryBuildTable(tableLines, citations, allowedLinks, attachmentUrls) is { } table)
+                    if (TryBuildTable(tableLines, citations, allowedLinks, attachmentUrls, linkTitles) is { } table)
                     {
                         blocks.Add(table);
                         continue;
                     }
                     // Not a table (e.g. "|x - 1| < 2" or a "||" code line): every line verbatim.
                     foreach (var literal in tableLines)
-                        blocks.Add(new PresentationBlock(ParseInlines(literal, citations, allowedLinks, attachmentUrls)));
+                        blocks.Add(new PresentationBlock(ParseInlines(literal, citations, allowedLinks, attachmentUrls, linkTitles)));
                     continue;
                 }
                 var content = line;
                 var trimmed = line.TrimStart();
                 var bullet = trimmed.Length >= 2 && trimmed[0] is '-' or '*' or '•' && char.IsWhiteSpace(trimmed[1]);
                 if (bullet) content = trimmed[2..];
-                blocks.Add(new PresentationBlock(ParseInlines(content, citations, allowedLinks, attachmentUrls), bullet));
+                blocks.Add(new PresentationBlock(ParseInlines(content, citations, allowedLinks, attachmentUrls, linkTitles), bullet));
             }
-            var headingInlines = heading is null ? null : ParseInlines(heading, citations, allowedLinks, attachmentUrls);
+            var headingInlines = heading is null ? null : ParseInlines(heading, citations, allowedLinks, attachmentUrls, linkTitles);
             var cleanHeading = headingInlines is null ? null : string.Concat(headingInlines.Select(value => value.Text));
             sections.Add(new PresentationSection(cleanHeading, blocks, sectionCitations, resources,
                 omittedResources ? "资料较多，部分入口未展开；可从本章原文查看完整列表。" : string.Empty)
@@ -234,8 +251,12 @@ public static class AnswerPresentationBuilder
                 .ToHashSet(StringComparer.Ordinal);
             var selected = publicSources.Where(source => source.WasOpened || referenced.Contains(AnswerLinkPolicy.PublicSourceIdentity(source.Url))).ToArray();
             var resources = selected.Length == 0 ? publicSources.Take(4) : selected;
-            sections.Add(new(null, [], [], resources.Select(source => new PresentationResource(source.Title, source.Url,
-                source.WasOpened ? "web" : "搜索出处", 0)).ToArray()));
+            sections.Add(new(null, [], [], resources.Select(source =>
+            {
+                var parsed = AnswerLinkPolicy.TryGetWebUri(source.Url, out var pubUri) ? pubUri : null;
+                return new PresentationResource(LinkDisplayFormatter.FormatCardTitle(source.Title, parsed, maxLength: 36),
+                    source.Url, source.WasOpened ? "web" : "搜索出处", 0);
+            }).ToArray()));
         }
         var resultCitations = citations.Values.OrderBy(value => value.Number).ToArray();
         return new PresentationDocument(sections, resultCitations, BuildCopyText(sections, resultCitations))
@@ -262,7 +283,8 @@ public static class AnswerPresentationBuilder
     }
 
     private static IReadOnlyList<PresentationInline> ParseInlines(string text,
-        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks, HashSet<string> attachmentUrls)
+        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks, HashSet<string> attachmentUrls,
+        IReadOnlyDictionary<string, string> linkTitles)
     {
         var result = new List<PresentationInline>();
         var plain = new StringBuilder();
@@ -292,7 +314,10 @@ public static class AnswerPresentationBuilder
                 var valid = AnswerLinkPolicy.TryGetWebUri(link, out var uri);
                 var attachment = valid && IsAttachmentLink(uri!, attachmentUrls);
                 var safe = valid && !attachment && allowedLinks.Contains(link);
-                result.Add(new PresentationInline(safe || attachment ? label : $"{label}（{link}）", bold, false,
+                var displayLabel = safe
+                    ? LinkDisplayFormatter.FormatInlineLinkLabel(label, uri!)
+                    : attachment ? label : $"{label}（{link}）";
+                result.Add(new PresentationInline(displayLabel, bold, false,
                     Url: safe ? uri!.AbsoluteUri : null));
                 index = end;
                 continue;
@@ -318,7 +343,9 @@ public static class AnswerPresentationBuilder
                     if (attachment || allowedLinks.Contains(raw))
                     {
                         Flush();
-                        result.Add(new PresentationInline(attachment ? "QQ 附件" : raw, bold, false,
+                        var knownTitle = !attachment && linkTitles.TryGetValue(uri!.AbsoluteUri, out var found) ? found : null;
+                        var displayText = attachment ? "QQ 附件" : LinkDisplayFormatter.FormatInlineLinkLabel(knownTitle, uri!);
+                        result.Add(new PresentationInline(displayText, bold, false,
                             Url: attachment ? null : uri!.AbsoluteUri));
                         index += raw.Length;
                         continue;
@@ -345,7 +372,8 @@ public static class AnswerPresentationBuilder
     /// A later "---" row carries no text and is skipped; a data row of single "-" cells stays data.
     /// </summary>
     private static PresentationBlock? TryBuildTable(IReadOnlyList<string> lines,
-        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks, HashSet<string> attachmentUrls)
+        IReadOnlyDictionary<string, PresentationCitation> citations, HashSet<string> allowedLinks, HashSet<string> attachmentUrls,
+        IReadOnlyDictionary<string, string> linkTitles)
     {
         if (lines.Count < 2) return null;
         var rows = lines.Select(SplitTableRow).ToList();
@@ -363,7 +391,7 @@ public static class AnswerPresentationBuilder
                 .Select(column => column < row.Count
                     // Cells beyond the column cap are kept in the last column, never dropped.
                     ? ParseInlines(column == columns - 1 && row.Count > columns ? string.Join(" | ", row.Skip(column)) : row[column],
-                        citations, allowedLinks, attachmentUrls)
+                        citations, allowedLinks, attachmentUrls, linkTitles)
                     : (IReadOnlyList<PresentationInline>)[])
                 .ToArray()).ToArray()
         };

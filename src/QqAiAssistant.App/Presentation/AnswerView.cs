@@ -6,8 +6,10 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Shapes;
 
 namespace QqAiAssistant.App.Presentation;
 
@@ -212,42 +214,47 @@ public sealed class AnswerView : ContentControl
 
         if (distinct.Length > 0)
         {
-            // The body's inline [n] links already open each original; this row is only an index.
-            // A long index is folded behind one line instead of filling several rows with chips.
-            var chips = new WrapPanel();
-            foreach (var citation in distinct)
+            // Inline [n] hyperlinks in the heading/body already open each cited original directly.
+            // Only show fallback index chips for citations that did not appear inline.
+            var inlineCited = CollectInlineCitationNumbers(section);
+            var unlinked = distinct.Where(citation => !inlineCited.Contains(citation.Number)).ToArray();
+            if (unlinked.Length > 0)
             {
-                var number = citation.Number;
-                var button = MakeChip($"[{number}]");
-                button.ToolTip = citation.Label;
-                AutomationProperties.SetName(button, $"查看原文 {number}：{citation.Label}");
-                button.Click += (_, _) => ToggleSource(number);
-                chips.Children.Add(button);
-            }
-            var references = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-            if (distinct.Length <= FoldedCitationThreshold)
-            {
-                var label = Caption("原文依据");
-                label.VerticalAlignment = VerticalAlignment.Center;
-                label.Margin = new Thickness(0, 0, 6, 4);
-                references.Children.Add(label);
-                references.Children.Add(chips);
-                body.Children.Add(references);
-            }
-            else
-            {
-                chips.Visibility = Visibility.Collapsed;
-                chips.Margin = new Thickness(0, 4, 0, 0);
-                var toggle = MakeChip($"原文依据 {distinct.Length} 条 · 展开");
-                toggle.Background = Brushes.Transparent;
-                toggle.Click += (_, _) =>
+                var chips = new WrapPanel();
+                foreach (var citation in unlinked)
                 {
-                    chips.Visibility = chips.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                    toggle.Content = $"原文依据 {distinct.Length} 条 · {(chips.Visibility == Visibility.Visible ? "收起" : "展开")}";
-                };
-                references.Children.Add(toggle);
-                body.Children.Add(references);
-                body.Children.Add(chips);
+                    var number = citation.Number;
+                    var button = MakeChip($"[{number}]");
+                    button.ToolTip = citation.Label;
+                    AutomationProperties.SetName(button, $"查看原文 {number}：{citation.Label}");
+                    button.Click += (_, _) => ToggleSource(number);
+                    chips.Children.Add(button);
+                }
+                var references = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+                if (unlinked.Length <= FoldedCitationThreshold)
+                {
+                    var label = Caption("原文依据");
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    label.Margin = new Thickness(0, 0, 6, 4);
+                    references.Children.Add(label);
+                    references.Children.Add(chips);
+                    body.Children.Add(references);
+                }
+                else
+                {
+                    chips.Visibility = Visibility.Collapsed;
+                    chips.Margin = new Thickness(0, 4, 0, 0);
+                    var toggle = MakeChip($"原文依据 {unlinked.Length} 条 · 展开");
+                    toggle.Background = Brushes.Transparent;
+                    toggle.Click += (_, _) =>
+                    {
+                        chips.Visibility = chips.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                        toggle.Content = $"原文依据 {unlinked.Length} 条 · {(chips.Visibility == Visibility.Visible ? "收起" : "展开")}";
+                    };
+                    references.Children.Add(toggle);
+                    body.Children.Add(references);
+                    body.Children.Add(chips);
+                }
             }
             if (cards.Count > 0) body.Children.Add(sourceDetails);
         }
@@ -379,11 +386,18 @@ public sealed class AnswerView : ContentControl
             }
             else if (AnswerLinkPolicy.TryGetWebUri(inline.Url, out var uri) && uri is not null)
             {
-                var link = new Hyperlink(run)
+                var shortText = LinkDisplayFormatter.FormatInlineLinkLabel(inline.Text, uri);
+                var linkRun = new Run(shortText + " ↗")
+                {
+                    FontWeight = inline.Bold || bold ? FontWeights.SemiBold : FontWeights.Normal
+                };
+                var link = new Hyperlink(linkRun)
                 {
                     Foreground = Accent,
                     NavigateUri = uri,
-                    ToolTip = $"打开原文链接 · {uri.Host}"
+                    TextDecorations = null,
+                    Cursor = Cursors.Hand,
+                    ToolTip = $"打开链接 · {LinkDisplayFormatter.ShortHost(uri)}\n{uri.AbsoluteUri}"
                 };
                 link.RequestNavigate += (_, args) => { args.Handled = true; OpenWebLink(uri); };
                 target.Add(link);
@@ -490,142 +504,91 @@ public sealed class AnswerView : ContentControl
         return card;
     }
 
-    // Images are titled "[图片]" and are never loaded here, so one line per image only repeated the same
-    // card. They are summarised on one line with their originals; files and web pages become compact rows,
-    // and a long list is folded after the first few.
+    // Referenced websites, files and attachments render as compact icon cards directly beneath the
+    // section text, without repeating inline [n] original links. Long lists fold cleanly after the first few.
     private FrameworkElement CreateResources(IReadOnlyList<PresentationResource> resources, Action<int> toggleSource)
     {
-        var panel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "相关资料",
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 12,
-            Foreground = Muted,
-            Margin = new Thickness(0, 0, 0, 4)
-        });
+        var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
         var images = resources.Where(resource => ResourceKind(resource.Kind) == "图片").ToArray();
         var others = resources.Where(resource => ResourceKind(resource.Kind) != "图片").ToArray();
-        var hidden = new StackPanel { Visibility = Visibility.Collapsed };
-        for (var index = 0; index < others.Length; index++)
-            (index < FoldedResourceThreshold ? panel : hidden).Children.Add(CreateResourceRow(others[index], toggleSource));
-        if (hidden.Children.Count > 0)
+        if (others.Length > 0)
         {
-            var more = MakeChip($"展开其余 {hidden.Children.Count} 项");
-            more.Background = Brushes.Transparent;
-            more.HorizontalAlignment = HorizontalAlignment.Left;
-            more.Click += (_, _) =>
+            var visibleCards = new WrapPanel();
+            var hiddenCards = new WrapPanel { Visibility = Visibility.Collapsed };
+            for (var index = 0; index < others.Length; index++)
+                (index < FoldedResourceThreshold ? visibleCards : hiddenCards).Children.Add(CreateResourceCard(others[index], toggleSource));
+            panel.Children.Add(visibleCards);
+            if (hiddenCards.Children.Count > 0)
             {
-                hidden.Visibility = hidden.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                more.Content = hidden.Visibility == Visibility.Visible ? "收起" : $"展开其余 {hidden.Children.Count} 项";
-            };
-            panel.Children.Add(hidden);
-            panel.Children.Add(more);
+                var more = MakeChip($"+ 其余 {hiddenCards.Children.Count} 项");
+                more.Background = Brushes.Transparent;
+                more.HorizontalAlignment = HorizontalAlignment.Left;
+                more.Click += (_, _) =>
+                {
+                    hiddenCards.Visibility = hiddenCards.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                    more.Content = hiddenCards.Visibility == Visibility.Visible ? "收起" : $"+ 其余 {hiddenCards.Children.Count} 项";
+                };
+                panel.Children.Add(hiddenCards);
+                panel.Children.Add(more);
+            }
         }
         if (images.Length > 0)
         {
-            var line = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
-            var label = Caption($"图片 {images.Length} 张（未在此加载）· 所在原文");
+            var line = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+            var label = Caption($"图片 {images.Length} 张（未在此加载）");
             label.VerticalAlignment = VerticalAlignment.Center;
             label.Margin = new Thickness(0, 0, 6, 4);
             line.Children.Add(label);
-            foreach (var number in images.Select(image => image.CitationNumber).Where(number => number > 0).Distinct())
-            {
-                var reference = MakeChip($"[{number}]");
-                reference.Click += (_, _) => toggleSource(number);
-                AutomationProperties.SetName(reference, $"查看含图片的原文 {number}");
-                line.Children.Add(reference);
-            }
             var openable = images.Where(image => image.Attachment is not null).ToArray();
-            var links = new StackPanel { Visibility = Visibility.Collapsed };
+            var imageCards = new WrapPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 2, 0, 0) };
             for (var index = 0; index < openable.Length; index++)
-                links.Children.Add(CreateResourceRow(openable[index] with { Title = $"图片 {index + 1}" }, toggleSource));
+                imageCards.Children.Add(CreateResourceCard(openable[index] with { Title = $"图片 {index + 1}" }, toggleSource));
             if (openable.Length > 0)
             {
                 var show = MakeChip($"查看图片附件（{openable.Length}）");
                 show.Background = Brushes.Transparent;
                 show.Click += (_, _) =>
                 {
-                    links.Visibility = links.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                    show.Content = links.Visibility == Visibility.Visible ? "收起图片附件" : $"查看图片附件（{openable.Length}）";
+                    imageCards.Visibility = imageCards.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                    show.Content = imageCards.Visibility == Visibility.Visible ? "收起图片附件" : $"查看图片附件（{openable.Length}）";
                 };
                 line.Children.Add(show);
             }
             panel.Children.Add(line);
-            if (openable.Length > 0) panel.Children.Add(links);
+            if (openable.Length > 0) panel.Children.Add(imageCards);
         }
         return panel;
     }
 
-    private FrameworkElement CreateResourceRow(PresentationResource resource, Action<int> toggleSource)
+    private FrameworkElement CreateResourceCard(PresentationResource resource, Action<int> toggleSource)
     {
-        var row = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
         var attachment = resource.Attachment;
         var kind = ResourceKind(resource.Kind);
-        Button? open = null;
-        Button? folder = null;
+        var uri = attachment is null && kind is not ("群文件" or "图片") &&
+            AnswerLinkPolicy.TryGetWebUri(resource.Url, out var parsedUri) && !AnswerLinkPolicy.IsQqAttachmentHost(parsedUri!) ? parsedUri : null;
+        var cleanTitle = LinkDisplayFormatter.FormatCardTitle(resource.Title, uri, maxLength: 24);
+        var subtitle = attachment is { DocumentId: not null, IsImage: false } ? "本地文件"
+            : attachment is not null ? kind
+            : uri is not null ? LinkDisplayFormatter.ShortHost(uri)
+            : $"{kind} · 查看原消息";
+        var iconKind = uri is not null ? LinkText.CompactCardIconKind.Web
+            : kind == "图片" ? LinkText.CompactCardIconKind.Image
+            : kind is "视频" or "音频" ? LinkText.CompactCardIconKind.Media
+            : LinkDisplayFormatter.FileExtensionBadge(cleanTitle) == "PDF" ? LinkText.CompactCardIconKind.Pdf
+            : LinkText.CompactCardIconKind.File;
+        var toolTip = uri is not null
+            ? $"{cleanTitle}\n{uri.AbsoluteUri}"
+            : attachment?.IsImage == true ? $"预览图片：{cleanTitle}"
+            : attachment is not null ? $"打开文件：{cleanTitle}"
+            : $"{cleanTitle}（点击查看原消息）";
+
         var status = Caption(string.Empty);
         status.Visibility = Visibility.Collapsed;
         status.VerticalAlignment = VerticalAlignment.Center;
-        status.Margin = new Thickness(6, 0, 0, 0);
-        var uri = attachment is null && kind is not ("群文件" or "图片") &&
-            AnswerLinkPolicy.TryGetWebUri(resource.Url, out var parsedUri) && !AnswerLinkPolicy.IsQqAttachmentHost(parsedUri!) ? parsedUri : null;
-        if (attachment is not null || uri is not null)
-        {
-            var label = uri is null ? resource.Title : resource.Title + "  ↗";
-            open = MakeQuietButton(label);
-            open.HorizontalContentAlignment = HorizontalAlignment.Left;
-            open.Padding = new Thickness(0, 0, 8, 0);
-            open.MinHeight = 22;
-            open.FontSize = 13;
-            open.Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
-            open.ToolTip = uri is not null ? $"在浏览器打开 · {uri.Host}" :
-                attachment?.IsImage == true ? "在 Arior 预览图片" : "打开本地文件";
-            AutomationProperties.SetName(open, $"打开相关资料：{resource.Title}");
-            open.Click += async (_, _) =>
-            {
-                if (attachment is not null && _openAttachment is not null)
-                    await RunAttachmentActionAsync(attachment, _openAttachment);
-                else if (uri is not null) OpenWebLink(uri);
-                else toggleSource(resource.CitationNumber);
-            };
-            row.Children.Add(open);
-            if (attachment is not null && _openAttachmentFolder is not null)
-            {
-                folder = MakeChip("打开所在文件夹");
-                folder.Background = Brushes.Transparent;
-                folder.Margin = new Thickness(0, 0, 6, 0);
-                AutomationProperties.SetName(folder, $"打开所在文件夹：{resource.Title}");
-                folder.Click += async (_, _) => await RunAttachmentActionAsync(attachment, _openAttachmentFolder);
-                row.Children.Add(folder);
-            }
-        }
-        else
-            row.Children.Add(new TextBlock
-            {
-                Text = resource.Title,
-                FontSize = 13,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = Ink,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
-            });
-        var detail = Caption(attachment is { DocumentId: not null, IsImage: false } ? "本地文件" :
-            attachment is not null ? kind : uri is not null ? $"{kind} · {uri.Host}" :
-            $"{kind} · 查看原消息");
-        detail.VerticalAlignment = VerticalAlignment.Center;
-        detail.Margin = new Thickness(0, 0, 6, 0);
-        row.Children.Add(detail);
-        if (resource.CitationNumber > 0)
-        {
-            var reference = MakeChip($"原文 [{resource.CitationNumber}]");
-            reference.Background = Brushes.Transparent;
-            reference.Margin = new Thickness(0);
-            reference.Click += (_, _) => toggleSource(resource.CitationNumber);
-            row.Children.Add(reference);
-        }
-        if (attachment is not null) row.Children.Add(status);
-        return row;
+        status.Margin = new Thickness(0, 2, 0, 4);
+
+        Button? open = null;
+        Button? folder = null;
 
         async Task RunAttachmentActionAsync(PresentationAttachment item, Func<PresentationAttachment, Task<string?>> action)
         {
@@ -644,6 +607,87 @@ public sealed class AnswerView : ContentControl
                 if (folder is not null) folder.IsEnabled = true;
             }
         }
+
+        open = LinkText.CreateCompactIconCard(
+            title: cleanTitle,
+            subtitle: subtitle,
+            iconKind: iconKind,
+            showExternalArrow: uri is not null,
+            toolTip: toolTip,
+            automationName: $"打开相关资料：{cleanTitle}",
+            academicPalette: false,
+            onClick: async () =>
+            {
+                if (attachment is not null && _openAttachment is not null)
+                    await RunAttachmentActionAsync(attachment, _openAttachment);
+                else if (uri is not null)
+                    OpenWebLink(uri);
+                else if (resource.CitationNumber > 0)
+                    toggleSource(resource.CitationNumber);
+            });
+
+        if (attachment is null) return open;
+
+        var container = new StackPanel { Margin = new Thickness(0, 0, 7, 6) };
+        open.Margin = new Thickness(0);
+        if (_openAttachmentFolder is not null)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(open);
+            folder = new Button
+            {
+                Width = 28,
+                Height = 36,
+                Margin = new Thickness(3, 0, 0, 0),
+                ToolTip = "打开所在文件夹",
+                Cursor = Cursors.Hand,
+                Style = LinkText.CreateCardButtonStyle(FrozenBrush("#FBF8FB"), Soft, Line, FrozenBrush("#CBB2C8")),
+                Padding = new Thickness(0),
+                Content = new Path
+                {
+                    Width = 13,
+                    Height = 13,
+                    Stretch = Stretch.Uniform,
+                    Stroke = Muted,
+                    StrokeThickness = 1.25,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    Data = Geometry.Parse(LinkText.FolderIconData),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            AutomationProperties.SetName(folder, $"打开所在文件夹：{cleanTitle}");
+            folder.Click += async (_, _) => await RunAttachmentActionAsync(attachment, _openAttachmentFolder);
+            row.Children.Add(folder);
+            container.Children.Add(row);
+        }
+        else
+        {
+            container.Children.Add(open);
+        }
+        container.Children.Add(status);
+        return container;
+    }
+
+    private static HashSet<int> CollectInlineCitationNumbers(PresentationSection section)
+    {
+        var numbers = new HashSet<int>();
+        if (section.HeadingInlines is not null)
+            foreach (var inline in section.HeadingInlines)
+                if (inline.CitationNumber is int n) numbers.Add(n);
+        foreach (var block in section.Blocks)
+        {
+            foreach (var inline in block.Inlines)
+                if (inline.CitationNumber is int n) numbers.Add(n);
+            if (block.TableRows is not null)
+                foreach (var row in block.TableRows)
+                    foreach (var cell in row)
+                        foreach (var inline in cell)
+                            if (inline.CitationNumber is int n) numbers.Add(n);
+        }
+        return numbers;
     }
 
     private const int FoldedCitationThreshold = 8;

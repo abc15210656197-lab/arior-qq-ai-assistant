@@ -135,7 +135,9 @@ internal partial class AcademicDrawer
             ? "消息发布于 " + BeijingTime.Of(proposal.Evidence.Source.SentAtUtc).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)
             : "未定日期";
         public string SourceLabel => string.Join(" · ", new[] { "模型建议待核实", proposal.Evidence.Source.GroupName,
-            proposal.Evidence.LinkedMaterial?.Title }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            proposal.Evidence.LinkedMaterial is { } mat
+                ? LinkDisplayFormatter.FormatCardTitle(mat.Title, AnswerLinkPolicy.TryGetWebUri(mat.Url, out var matUri) ? matUri : null, maxLength: 24)
+                : null }.Where(value => !string.IsNullOrWhiteSpace(value)));
         public string Title => proposal.Title;
         public string Heading => groupedHeading ?? Title;
         internal string? RegistrationTitle => registrationTitle;
@@ -144,6 +146,7 @@ internal partial class AcademicDrawer
             proposal.DateRole == AcademicDateRole.Deadline ? "报名截止" : proposal.Title);
         public string Reason => proposal.Reason;
         public string EvidenceText => proposal.Evidence.Quote;
+        public string EvidenceDisplayText => LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(proposal.Evidence.Quote);
         public AcademicDrawerEvidence SourceLink => new(proposal.Evidence.Source);
         public AcademicEvidencePictures Pictures { get; } = new(proposal.Evidence.Source);
         public string? Location => proposal.Location;
