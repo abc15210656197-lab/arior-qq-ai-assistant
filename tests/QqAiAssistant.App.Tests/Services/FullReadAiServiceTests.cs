@@ -1301,7 +1301,7 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task MultiGroupLargeTextShardsAtGroupBoundariesAndDecouplesVisuals()
+    public async Task MultiGroupTextStaysSingleBatchWhenFittingAndDecouplesVisuals()
     {
         var groups = new[] { "group-a", "group-b", "group-c", "group-d", "group-e", "group-f" };
         var messages = groups.SelectMany((group, groupIndex) =>
@@ -1327,18 +1327,18 @@ public sealed class FullReadAiServiceTests
 
         var service = new FullReadAiService(client, planner);
         var prepared = await service.PrepareAsync(active.Generation, Model, "总结", attachmentEvidence: imageAttachments);
-        // 6 balanced groups (~6.3 KB each, ~38 KB total) shard into 3 pure-text batches + 1 pure-visual batch.
-        Assert.Equal(4, prepared.Preview.OriginalBatchCount);
-        Assert.Equal(3, prepared.Preview.KnownReviewRequests);
+        // Single-batch-first: all 6 groups (~38 KB total text) stay in 1 pure-text batch + 1 decoupled pure-visual batch.
+        Assert.Equal(2, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(1, prepared.Preview.KnownReviewRequests);
 
         var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal(4, result.PlannedBatchCount);
-        Assert.Equal(4, result.OriginalReadParts);
-        Assert.Equal(3, result.ReviewRequestCount);
+        Assert.Equal(2, result.PlannedBatchCount);
+        Assert.Equal(2, result.OriginalReadParts);
+        Assert.Equal(1, result.ReviewRequestCount);
         Assert.NotNull(result.StageTimings);
         Assert.True(result.StageTimings!.UsedParallelBatches);
-        Assert.Equal(4, result.StageTimings.ExtractionRequests);
-        Assert.Equal(3, result.StageTimings.ReviewRequests);
+        Assert.Equal(2, result.StageTimings.ExtractionRequests);
+        Assert.Equal(1, result.StageTimings.ReviewRequests);
         Assert.Equal(1, result.StageTimings.ArrangementRequests);
 
         var visualIds = imageAttachments.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
@@ -1346,11 +1346,11 @@ public sealed class FullReadAiServiceTests
         var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
         var textExtractions = extractions.Where(req => req.Evidence.Any(e => !visualIds.Contains(e.MessageId))).ToArray();
         var visualExtractions = extractions.Where(req => req.Evidence.All(e => visualIds.Contains(e.MessageId))).ToArray();
-        Assert.Equal(3, textExtractions.Length);
+        Assert.Single(textExtractions);
         Assert.Single(visualExtractions);
-        // Pure-text batches carry zero visuals.
+        // Pure-text batch carries zero visuals.
         Assert.All(textExtractions, req => Assert.DoesNotContain(req.Evidence, e => visualIds.Contains(e.MessageId)));
-        // Every single group remains intact inside exactly one text batch (never split across shards).
+        // Every single group remains intact inside the single text batch.
         foreach (var group in groups)
         {
             var batchesContainingGroup = textExtractions.Count(req =>

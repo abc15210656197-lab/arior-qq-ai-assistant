@@ -81,11 +81,14 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         // Leave room for the bounded first response when it accompanies the same originals in
         // review. Exact sizing still runs before transmission; nothing is truncated to make it fit.
         const int maximumReviewPlanningBytes = 640 * 1024;
-        var parallelShards = allowConcurrency && client is IConcurrentLocalAiClient concurrent
-            ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
+        // Single-batch-first: keep all authorized text in one request whenever it fits safely inside
+        // the context window (avoids repeating fixed prompt/base/memory overhead and triggering an extra
+        // Arrangement pass). Multi-batch scopes (exceeding capacity or decoupled visuals) still run in parallel.
+        _ = allowConcurrency;
         return fitted.WithInputByteBudget(Math.Min(fitted.InputByteBudget, maximumReviewPlanningBytes))
             .WithVisualBudget(client as ILocalAiVisualBudget)
-            .WithParallelSharding(parallelShards);
+            .WithTokenBudget(client as ILocalAiTokenBudget)
+            .WithParallelSharding(1);
     }
 
     public FullReadAiService WithClient(ILocalAiClient questionClient) => new(questionClient, _planner, _beforeModelRequest);
@@ -117,13 +120,16 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         CancellationToken cancellationToken = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         AiQuestionBudgetSettings? budgetSettings = null, string? reasoningEffort = null,
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
-        AiQuestionBudgetLedger? questionBudget = null)
+        AiQuestionBudgetLedger? questionBudget = null, bool evidenceReview = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         // Freeze the caller's material selection before the first asynchronous archive read.
         var capturedAttachments = FullReadPlanner.CaptureAttachmentEvidence(attachmentEvidence);
         var capturedConversation = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns);
-        var plan = await Task.Run(() => _planner.Build(generation, question, cancellationToken, capturedConversation,
+        var activePlanner = _client is ILocalAiTokenBudget tokenBudget
+            ? _planner.WithTokenBudget(tokenBudget, model, evidenceReview)
+            : _planner;
+        var plan = await Task.Run(() => activePlanner.Build(generation, question, cancellationToken, capturedConversation,
                 capturedAttachments, workspaceMemory, dynamicContextMemory),
             cancellationToken).ConfigureAwait(false);
         EnsureCurrent(plan, cancellationToken);
@@ -189,6 +195,11 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         ? provider.GetInputUtf8ByteUpperBound(request)
         : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request);
 
+    private int ConversationFitByteBudget(string model) =>
+        _client is ILocalAiTokenBudget tokenBudget
+            ? (int)Math.Min(int.MaxValue, tokenBudget.GetMaxWireUtf8Bytes(model))
+            : _planner.InputByteBudget;
+
     private AiRequest OriginalRequest(FullReadPlan plan, string model, int index, string? reasoningEffort) =>
         OriginalRequest(plan, model, index, plan.Batches[index].Evidence, plan.Batches.Count, reasoningEffort);
 
@@ -199,7 +210,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 directMaterial: _client is CodexCliAiClient && !Media.Any), evidence)
             { ConversationTurns = plan.ConversationTurns, ReasoningEffort = reasoningEffort, WorkspaceMemory = plan.WorkspaceMemory,
                 DynamicContextMemory = plan.DynamicContextMemory,
-                FullReadResponse = FullReadResponseKind.Findings }, _planner.InputByteBudget);
+                FullReadResponse = FullReadResponseKind.Findings }, ConversationFitByteBudget(model));
 
     private async Task<FullReadAiResult> ExecutePreparedCoreAsync(PreparedFullReadAnswer prepared,
         IProgress<FullReadProgress>? progress, CancellationToken cancellationToken)
@@ -946,6 +957,13 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
 
     private bool Fits(AiRequest request)
     {
+        if (_client is ILocalAiTokenBudget tokenBudget)
+        {
+            if (tokenBudget.GetInputTokenUpperBound(request) > tokenBudget.GetInputTokenLimit(request))
+                return false;
+            return _client is not ILocalAiRequestInputSizer tokenSizer ||
+                tokenSizer.GetInputUtf8ByteUpperBound(request) <= tokenBudget.GetMaxWireUtf8Bytes(request.ModelId);
+        }
         // The planner's smaller target reserves space for this stage's draft. It is not
         // the transport limit: otherwise the reserved room could never be used by review.
         var genericLimit = request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes
@@ -998,7 +1016,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             WorkspaceMemory = plan.WorkspaceMemory,
             DynamicContextMemory = plan.DynamicContextMemory,
             FullReadResponse = FullReadResponseKind.Arrangement
-        }, _planner.InputByteBudget);
+        }, ConversationFitByteBudget(model));
 
     /// <summary>Shown with an answer whose out-of-range citation markers were removed; empty when none were.</summary>
     public static string DroppedCitationNotice(int count) => count <= 0 ? string.Empty :

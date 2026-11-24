@@ -45,20 +45,31 @@ public static class ArchiveRangeReadinessPlanner
     public const string FinishedRequestStatus = "来源请求已翻至起点或来源末尾；不代表QQ历史完整。";
     /// <summary>Maximum age of a finished sync receipt that may be reused under healthy, gap-free realtime reception.</summary>
     internal static readonly TimeSpan QuestionFreshReuseWindow = TimeSpan.FromSeconds(90);
+    /// <summary>Safety overlap into an already-finished recent prefix when narrowing question preflight to a delta tail refresh.</summary>
+    internal static readonly TimeSpan QuestionTailRefreshOverlap = TimeSpan.FromMinutes(5);
 
     internal static DateTimeOffset QuestionFreshStart(DateTimeOffset start, DateTimeOffset end) =>
         end - start > TimeSpan.FromHours(24) ? end.AddHours(-24) : start;
 
     internal sealed record QuestionFreshRefreshPlan(
         IReadOnlyList<string> ScopeKeysToRefresh,
-        IReadOnlyDictionary<string, DateTimeOffset> ReusedCoveredEndUtc);
+        IReadOnlyDictionary<string, DateTimeOffset> ReusedCoveredEndUtc)
+    {
+        /// <summary>
+        /// Per-conversation narrowed refresh start when the prefix of <c>recentScope</c> is already
+        /// contiguously covered by valid Finished receipts with zero newer failures/pauses.
+        /// Always keeps a 5-minute safety overlap into the finished prefix and stays inside [recentStart, end).
+        /// </summary>
+        public IReadOnlyDictionary<string, DateTimeOffset> TailRefreshStartUtc { get; init; } =
+            new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+    }
 
     /// <summary>
-    /// Decides per conversation whether a question preflight can skip re-paging the recent 24h window.
-    /// Fail-closed: reuse is permitted only when live reception is continuously Receiving with no gap,
-    /// a Finished receipt was observed within <paramref name="reuseWindow"/> covering up to within
-    /// <paramref name="reuseWindow"/> of the requested end, no newer Failed/Paused outcome exists,
-    /// and zero uncovered gaps exist before that covered end.
+    /// Decides per conversation whether a question preflight can skip re-paging the recent 24h window
+    /// or narrow the refresh to only the uncovered tail plus a 5-minute overlap.
+    /// Fail-closed: full 0-page reuse requires healthy gap-free realtime reception and a Finished receipt
+    /// within <paramref name="reuseWindow"/>; delta tail narrowing requires a contiguous Finished prefix
+    /// starting at <c>recentScope.StartUtcInclusive</c> with zero newer Failed/Paused receipts.
     /// </summary>
     internal static QuestionFreshRefreshPlan PlanFreshQuestionRefresh(
         QueryScope recentScope,
@@ -71,54 +82,96 @@ public static class ArchiveRangeReadinessPlanner
         ArgumentNullException.ThrowIfNull(timeline);
         var orderedKeys = recentScope.GroupIds.Order(StringComparer.Ordinal).ToArray();
         var window = reuseWindow ?? QuestionFreshReuseWindow;
-        if (!realtimeReceivingWithoutGap || window <= TimeSpan.Zero || orderedKeys.Length == 0)
+        if (orderedKeys.Length == 0)
             return new(orderedKeys, new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal));
 
         var allMissing = StartupHistoryReusePolicy.Missing(recentScope, recentScope.EndUtcExclusive, timeline, recheckConflicts: false)
             .ToLookup(gap => gap.ScopeKey, StringComparer.Ordinal);
         var receiptsByKey = timeline.Receipts.ToLookup(receipt => receipt.ScopeKey, StringComparer.Ordinal);
         var clockSkewAllowance = TimeSpan.FromSeconds(5);
-        var minCoveredEnd = recentScope.EndUtcExclusive - window;
+        var minCoveredEnd = window > TimeSpan.Zero ? recentScope.EndUtcExclusive - window : DateTimeOffset.MaxValue;
 
         var toRefresh = new List<string>();
         var reused = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var tailStarts = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var key in orderedKeys)
         {
-            DateTimeOffset? freshestObserved = null;
-            DateTimeOffset? coveredEnd = null;
-            foreach (var receipt in receiptsByKey[key])
+            var keyReceipts = receiptsByKey[key];
+            if (realtimeReceivingWithoutGap && window > TimeSpan.Zero)
+            {
+                DateTimeOffset? freshestObserved = null;
+                DateTimeOffset? coveredEnd = null;
+                foreach (var receipt in keyReceipts)
+                {
+                    if (receipt.State != ArchiveTimelineReceiptState.Finished || receipt.ObservedUtc is not { } observed)
+                        continue;
+                    if (observed > nowUtc + clockSkewAllowance || nowUtc - observed > window)
+                        continue;
+                    if (receipt.EndUtc < minCoveredEnd)
+                        continue;
+                    var clampedEnd = receipt.EndUtc > recentScope.EndUtcExclusive ? recentScope.EndUtcExclusive : receipt.EndUtc;
+                    if (clampedEnd <= recentScope.StartUtcInclusive)
+                        continue;
+                    if (freshestObserved is null || observed > freshestObserved.Value)
+                        freshestObserved = observed;
+                    if (coveredEnd is null || clampedEnd > coveredEnd.Value)
+                        coveredEnd = clampedEnd;
+                }
+                if (freshestObserved is { } freshObserved && coveredEnd is { } freshEnd)
+                {
+                    var hasNewerReuseFailure = keyReceipts.Any(receipt =>
+                        receipt.State is ArchiveTimelineReceiptState.Failed or ArchiveTimelineReceiptState.Paused &&
+                        receipt.EndUtc > recentScope.StartUtcInclusive && receipt.StartUtc < recentScope.EndUtcExclusive &&
+                        (!receipt.ObservedUtc.HasValue || receipt.ObservedUtc.Value >= freshObserved));
+                    if (!hasNewerReuseFailure && !allMissing[key].Any(gap => gap.StartUtc < freshEnd))
+                    {
+                        reused[key] = freshEnd;
+                        continue;
+                    }
+                }
+            }
+
+            toRefresh.Add(key);
+
+            // Delta tail refresh: if [recentStart, firstGapStart) is already contiguously covered by valid
+            // Finished receipts with no newer failure/pause in this window, refresh only [firstGapStart - 5m, end)
+            // instead of re-walking up to 24 hours of already-archived QQ history.
+            DateTimeOffset? latestFinishedObserved = null;
+            foreach (var receipt in keyReceipts)
             {
                 if (receipt.State != ArchiveTimelineReceiptState.Finished || receipt.ObservedUtc is not { } observed)
                     continue;
-                if (observed > nowUtc + clockSkewAllowance || nowUtc - observed > window)
+                if (receipt.EndUtc <= recentScope.StartUtcInclusive || receipt.StartUtc >= recentScope.EndUtcExclusive)
                     continue;
-                if (receipt.EndUtc < minCoveredEnd)
-                    continue;
-                var clampedEnd = receipt.EndUtc > recentScope.EndUtcExclusive ? recentScope.EndUtcExclusive : receipt.EndUtc;
-                if (clampedEnd <= recentScope.StartUtcInclusive)
-                    continue;
-                if (freshestObserved is null || observed > freshestObserved.Value)
-                    freshestObserved = observed;
-                if (coveredEnd is null || clampedEnd > coveredEnd.Value)
-                    coveredEnd = clampedEnd;
+                if (latestFinishedObserved is null || observed > latestFinishedObserved.Value)
+                    latestFinishedObserved = observed;
             }
-            if (freshestObserved is not { } freshObserved || coveredEnd is not { } freshEnd)
-            {
-                toRefresh.Add(key);
+            if (latestFinishedObserved is not { } lastFinished)
                 continue;
-            }
-            var hasNewerFailure = receiptsByKey[key].Any(receipt =>
+            var hasNewerFailure = keyReceipts.Any(receipt =>
                 receipt.State is ArchiveTimelineReceiptState.Failed or ArchiveTimelineReceiptState.Paused &&
                 receipt.EndUtc > recentScope.StartUtcInclusive && receipt.StartUtc < recentScope.EndUtcExclusive &&
-                (!receipt.ObservedUtc.HasValue || receipt.ObservedUtc.Value >= freshObserved));
-            if (hasNewerFailure || allMissing[key].Any(gap => gap.StartUtc < freshEnd))
-            {
-                toRefresh.Add(key);
+                (!receipt.ObservedUtc.HasValue || receipt.ObservedUtc.Value >= lastFinished));
+            if (hasNewerFailure)
                 continue;
+
+            var firstGapStart = recentScope.EndUtcExclusive;
+            foreach (var gap in allMissing[key])
+            {
+                if (gap.StartUtc < firstGapStart) firstGapStart = gap.StartUtc;
             }
-            reused[key] = freshEnd;
+            if (firstGapStart <= recentScope.StartUtcInclusive)
+                continue;
+
+            var narrowed = firstGapStart - QuestionTailRefreshOverlap;
+            if (narrowed < recentScope.StartUtcInclusive) narrowed = recentScope.StartUtcInclusive;
+            // Round down to whole minute so groups synced near the same time share a single refresh batch.
+            var floored = new DateTimeOffset(narrowed.UtcTicks - (narrowed.UtcTicks % TimeSpan.TicksPerMinute), TimeSpan.Zero);
+            if (floored < recentScope.StartUtcInclusive) floored = recentScope.StartUtcInclusive;
+            if (floored > recentScope.StartUtcInclusive && floored < recentScope.EndUtcExclusive)
+                tailStarts[key] = floored;
         }
-        return new(toRefresh, reused);
+        return new(toRefresh, reused) { TailRefreshStartUtc = tailStarts };
     }
 
     public static IReadOnlyList<ArchiveRequestedInterval> MissingIntervals(QueryScope scope,

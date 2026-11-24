@@ -394,9 +394,14 @@ public sealed partial class MainWindowViewModel
                 // two turns within 6 KiB left it without any long answer to explain.
                 var context = GetConversationContext(capturedScope.Scope, selectedAttachmentIds,
                     mediaScope.QqImages, mediaScope.QqFiles);
+                // Direct Codex / non-harness channels can run lightweight routing at "low" effort while keeping
+                // the user's selected effort for full reading. Harness locks one effort across the whole question.
+                var routingEffort = client is IHarnessQuestionLifecycle || string.IsNullOrWhiteSpace(model)
+                    ? reasoningEffort
+                    : ReasoningEffortPolicy.ChatRoutingEffort(IsQwenProvider, model, reasoningEffort);
                 var routeRequest = new AiRequest(model, question, [])
                 {
-                    IsChatRouting = true, ReasoningEffort = reasoningEffort,
+                    IsChatRouting = true, ReasoningEffort = routingEffort,
                     MaximumOutputTokens = questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
                     ConversationTurns = context, WorkspaceMemory = workspaceMemory, DynamicContextMemory = dynamicContextMemory
                 };
@@ -758,7 +763,8 @@ public sealed partial class MainWindowViewModel
                 EnterAiLoadingStep("plan", AiLoadingStepKind.Plan,
                     "正在整理所选范围的归档与分段…", "已完成原文分段规划");
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
-                    questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget);
+                    questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget,
+                    evidenceReview: evidenceReview);
                 planningSw.Stop();
                 planningMs = planningSw.ElapsedMilliseconds;
                 CompleteAiLoadingStep("plan",

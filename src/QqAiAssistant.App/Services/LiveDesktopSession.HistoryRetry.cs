@@ -48,28 +48,32 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
 
         // When live reception has been continuously healthy without gaps and a conversation just
         // finished syncing moments ago, reuse that fresh receipt instead of re-paging 24h of QQ history.
-        // Explicit user retries (retryFromCheckpoint) never reuse and always re-query the source.
+        // For conversations whose earlier prefix already has valid Finished receipts, narrow the refresh
+        // to the uncovered tail + 5-minute safety overlap rather than re-walking all 24 hours.
+        // Explicit user retries (retryFromCheckpoint) never reuse or narrow and always re-query the full window.
         var toRefresh = conversations;
         var reusedCoveredEnds = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var tailRefreshStarts = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         var realtimeHealthy = !retryFromCheckpoint && _client is not null && _allInboxRequested &&
             _receptionRun?.Health is { State: ReceptionHealthState.Receiving, HasPotentialGap: false };
-        if (realtimeHealthy && recentStart < end)
+        if (!retryFromCheckpoint && _client is not null && recentStart < end)
         {
             try
             {
                 var recentScope = new QueryScope(conversations.Select(item => item.GroupId), recentStart, end);
                 var timeline = _archive.ReadCoverageTimeline(recentScope, 1, token);
                 var freshPlan = ArchiveRangeReadinessPlanner.PlanFreshQuestionRefresh(
-                    recentScope, DateTimeOffset.UtcNow, timeline, realtimeReceivingWithoutGap: true);
+                    recentScope, DateTimeOffset.UtcNow, timeline, realtimeReceivingWithoutGap: realtimeHealthy);
                 if (freshPlan.ReusedCoveredEndUtc.Count > 0)
                 {
                     var refreshSet = freshPlan.ScopeKeysToRefresh.ToHashSet(StringComparer.Ordinal);
                     toRefresh = conversations.Where(item => refreshSet.Contains(item.GroupId)).ToArray();
                     foreach (var pair in freshPlan.ReusedCoveredEndUtc) reusedCoveredEnds[pair.Key] = pair.Value;
                 }
+                foreach (var pair in freshPlan.TailRefreshStartUtc) tailRefreshStarts[pair.Key] = pair.Value;
             }
             catch (OperationCanceledException) { throw; }
-            catch { /* Fail closed: fall back to fresh QQ refresh when coverage metadata cannot be read. */ }
+            catch { /* Fail closed: fall back to full 24h QQ refresh when coverage metadata cannot be read. */ }
         }
 
         // Successful receipts describe earlier requests, not the current QQ source.
@@ -78,16 +82,40 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
         ArchiveRangeReadiness fresh;
         if (toRefresh.Count > 0)
         {
-            var freshStartedUtc = DateTimeOffset.UtcNow;
-            fresh = await RefreshArchiveRangeCoreAsync(toRefresh, recentStart, end, token,
-                budget: budget, readOptions: readOptions).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            RecordUnreportedQuestionCoverageIssues(fresh.Issues, recentStart, end, freshStartedUtc);
-            // Storage/identity failures forbid subsequent automatic writes in this question.
-            if (fresh.Issues.Any(item => item.ErrorCode is HistoryFailureCode.MessageIdentityConflict or
-                    HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or HistoryFailureCode.AccessDenied or
-                    HistoryFailureCode.InvalidData or HistoryFailureCode.SourceIdentityMismatch))
-                return fresh;
+            var freshFinished = true;
+            var freshIssues = new List<ArchiveSyncIssue>();
+            var freshWarnings = new List<ArchiveSyncIssue>();
+            var refreshBuckets = toRefresh
+                .GroupBy(item => tailRefreshStarts.TryGetValue(item.GroupId, out var narrowed) &&
+                    narrowed > recentStart && narrowed < end ? narrowed : recentStart)
+                .OrderByDescending(group => group.Key);
+            foreach (var bucket in refreshBuckets)
+            {
+                token.ThrowIfCancellationRequested();
+                var batch = bucket.ToArray();
+                var freshStartedUtc = DateTimeOffset.UtcNow;
+                var part = await RefreshArchiveRangeCoreAsync(batch, bucket.Key, end, token,
+                    budget: budget, readOptions: readOptions).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                RecordUnreportedQuestionCoverageIssues(part.Issues, bucket.Key, end, freshStartedUtc);
+                freshFinished &= part.RequestsFinished;
+                freshIssues.AddRange(part.Issues);
+                freshWarnings.AddRange(part.Warnings);
+                // Storage/identity failures forbid subsequent automatic writes in this question.
+                if (part.Issues.Any(item => item.ErrorCode is HistoryFailureCode.MessageIdentityConflict or
+                        HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or HistoryFailureCode.AccessDenied or
+                        HistoryFailureCode.InvalidData or HistoryFailureCode.SourceIdentityMismatch))
+                {
+                    return new(false, freshIssues.Distinct().ToArray())
+                    {
+                        Warnings = freshWarnings.Distinct().ToArray()
+                    };
+                }
+            }
+            fresh = new(freshFinished, freshIssues.Distinct().ToArray())
+            {
+                Warnings = freshWarnings.Distinct().ToArray()
+            };
         }
         else
         {

@@ -72,10 +72,12 @@ internal static class CompactEvidenceTransport
             BeijingTime.Clock(data.ServerTimestampUtc), note);
     }
 
-    /// <summary>Incremental upper bound: a group header is paid when a run starts, every original character exactly.</summary>
+    /// <summary>Incremental upper bound: a group header and background binding header are paid once per group, every original character exactly.</summary>
     internal sealed class PackingSizer(bool includeBackgroundBindings = false)
     {
+        private const string ShortAliasSample = "q0123456789ab_999";
         private Group? _last;
+        private readonly HashSet<string>? _seenBackgroundGroups = includeBackgroundBindings ? new(StringComparer.Ordinal) : null;
 
         internal int Measure(AiEvidence evidence)
         {
@@ -88,16 +90,68 @@ internal static class CompactEvidenceTransport
                 row = Math.Max(row, legacy);
             }
             row = checked(row + ReplyEvidenceTransport.PackingBytes(evidence));
-            if (includeBackgroundBindings) row = checked(row + BackgroundGroupBindingTransport.PackingBytes(evidence));
+            if (_seenBackgroundGroups is not null && evidence.Metadata?.GroupId is { Length: > 0 } groupId)
+            {
+                var bindingBytes = _seenBackgroundGroups.Contains(groupId)
+                    ? BackgroundGroupBindingTransport.PackingAdditionalInGroupBytes(evidence)
+                    : BackgroundGroupBindingTransport.PackingFirstInGroupBytes(evidence);
+                row = checked(row + bindingBytes);
+            }
             return _last is not null && _last.Accepts(metadata)
                 ? row
                 : checked(row + Bytes(new { conversation = metadata?.Conversation, date = metadata?.Date, rows = Array.Empty<object>() }) + 1);
+        }
+
+        /// <summary>
+        /// Pure conservative upper-bound token estimate for adding <paramref name="evidence"/> to the current batch.
+        /// Never mutates internal state so binary-search prefix probes remain idempotent.
+        /// </summary>
+        internal long MeasureTokensUpperBound(AiEvidence evidence, bool useShortCitationAlias = false)
+        {
+            var metadata = Metadata(evidence);
+            var wireId = useShortCitationAlias ? ShortAliasSample : evidence.MessageId;
+            // Base JSON framing for one compact row: ["id","HH:mm:ss","sender","text",null],
+            long tokens = RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan()) +
+                RequestTokenEstimator.EstimateUpperTokens(evidence.Text.AsSpan()) + 16;
+            if (metadata is not null)
+            {
+                tokens += RequestTokenEstimator.EstimateUpperTokens(metadata.Sender.AsSpan());
+                if (!string.IsNullOrEmpty(metadata.Note))
+                    tokens += RequestTokenEstimator.EstimateUpperTokens(metadata.Note.AsSpan());
+            }
+            else if (!string.IsNullOrEmpty(evidence.SourceLabel))
+            {
+                tokens += RequestTokenEstimator.EstimateUpperTokens(evidence.SourceLabel.AsSpan()) + 12;
+            }
+            if (evidence.ReplyToMessageIds.Count > 0)
+            {
+                tokens += RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan()) + 12;
+                foreach (var replyId in evidence.ReplyToMessageIds)
+                    tokens += RequestTokenEstimator.EstimateUpperTokens((useShortCitationAlias ? ShortAliasSample : replyId).AsSpan()) + 3;
+            }
+            if (_seenBackgroundGroups is not null && evidence.Metadata?.GroupId is { Length: > 0 } groupId)
+            {
+                // First occurrence pays {"background_group_id":"bg_<64hex>","message_ids":["id"]}, (~52 tokens);
+                // subsequent messages in the same group only append ,"id".
+                tokens += _seenBackgroundGroups.Contains(groupId)
+                    ? RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan()) + 3
+                    : 52 + RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan());
+            }
+            if (_last is null || !_last.Accepts(metadata))
+            {
+                tokens += 18 +
+                    RequestTokenEstimator.EstimateUpperTokens((metadata?.Conversation ?? string.Empty).AsSpan()) +
+                    RequestTokenEstimator.EstimateUpperTokens((metadata?.Date ?? string.Empty).AsSpan());
+            }
+            return tokens;
         }
 
         internal void Accept(AiEvidence evidence)
         {
             var metadata = Metadata(evidence);
             if (_last is null || !_last.Accepts(metadata)) _last = new Group(metadata?.Conversation, metadata?.Date);
+            if (_seenBackgroundGroups is not null && evidence.Metadata?.GroupId is { Length: > 0 } groupId)
+                _seenBackgroundGroups.Add(groupId);
         }
     }
 

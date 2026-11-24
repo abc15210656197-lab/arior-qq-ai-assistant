@@ -52,6 +52,17 @@ public static class ReasoningEffortPolicy
         isQwen && !(QwenAiDefaults.IsApprovedModel(model) && model is QwenAiDefaults.FlashModelId) ? "none" :
         model == LocalAiDefaults.PreferredModelId ? LocalAiDefaults.ReasoningEffort : "low";
 
+    /// <summary>
+    /// Fast reasoning tier for lightweight chat-routing classification decisions: clamps medium/high/xhigh/max
+    /// down to "low" when supported by the model, while keeping "none" if the user explicitly disabled thinking.
+    /// </summary>
+    internal static string ChatRoutingEffort(bool isQwen, string model, string? requestedEffort)
+    {
+        var resolved = Resolve(isQwen, model, requestedEffort);
+        if (resolved is "none" or "low") return resolved;
+        return GetOptions(isQwen, model).Any(option => option.Value == "low") ? "low" : resolved;
+    }
+
     internal static bool IsCapturedValue(string? value) => value is null or "none" or "low" or "medium" or "high" or "xhigh" or "max";
 
     private static bool IsVerifiedCodexModel(string model, string family)

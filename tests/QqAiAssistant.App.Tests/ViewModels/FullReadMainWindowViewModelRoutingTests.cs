@@ -168,6 +168,11 @@ public sealed partial class FullReadMainWindowViewModelTests
     [InlineData("帮我总结一下今天的重要内容", false)]
     [InlineData("汇总一下这几天的通知", false)]
     [InlineData("梳理一下最近的群消息", false)]
+    [InlineData("把这几个群总结一下", false)]
+    [InlineData("把今天的群消息汇总一下", false)]
+    [InlineData("这周群里聊了啥", false)]
+    [InlineData("看看群里最近有啥事", false)]
+    [InlineData("总结一下这周的情况", false)]
     [InlineData("帮我总结一下你刚才的回答", true)]
     [InlineData("总结一下你刚才的建议，列两条。", true)]
     [InlineData("帮我总结一下下面这段话：群里通知周五交作业", true)]
@@ -258,5 +263,26 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(3, Assert.Single(test.ViewModel.ChatTurns).ModelRequests);
         Assert.Equal(generation, test.Session.ScopeManager.GetCurrent()!.Generation);
         AssertNoQqOperations(test);
+    }
+
+    [Fact]
+    public async Task DirectRoutingUsesLowReasoningEffortWhilePreservingUserEffortForFullRead()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.SelectedAiReasoningOption = test.ViewModel.AiReasoningOptions.First(option => option.Value == "medium");
+        test.ViewModel.AiQuestion = "这条通知有提到退款吗？";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult((request.IsChatRouting
+            ? new AiCompletion("""{"route":"full"}""", AiCompletionStatus.Completed, "stop") : CompletionFor(request))
+            with { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var requests = test.Client.Requests.ToArray();
+        var routing = Assert.Single(requests, r => r.IsChatRouting);
+        var extraction = Assert.Single(requests, r => r.FullReadResponse == FullReadResponseKind.Findings);
+        Assert.Equal("low", routing.ReasoningEffort);
+        Assert.Equal("medium", extraction.ReasoningEffort);
     }
 }

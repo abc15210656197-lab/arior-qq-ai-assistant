@@ -14,7 +14,7 @@ using QqAiAssistant.Platform.Windows.Storage;
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Uses the installed official CLI and its own ChatGPT session for one isolated turn.</summary>
-public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, ILocalAiVisualBudget
+public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, ILocalAiVisualBudget, ILocalAiTokenBudget
 {
     public const string ModelId = LocalAiDefaults.PreferredModelId;
     public int MaxConcurrentTurns => 3;
@@ -173,7 +173,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var images = ImagesFor(request);
         var materials = MaterialsFor(request);
         var turn = Prepare(request, images, hasMaterialTools: materials is not null);
-        if (InputSize(turn, images) > LocalAiRequestSizer.MaximumInputUtf8Bytes) throw Error("input_too_large");
+        if (InputSize(turn, images) > GetMaxWireUtf8Bytes(turn.ModelId) ||
+            EstimateTurnTokensUpperBound(turn, images) > GetInputTokenLimit(request))
+            throw Error("input_too_large");
         var work = EnsureEmptyWorkDirectory();
         using var executable = await FindVerifiedExecutableAsync(work, cancellationToken).ConfigureAwait(false);
         await RequireChatGptLoginAsync(executable.Path, work, cancellationToken, allowCached: true).ConfigureAwait(false);
@@ -240,7 +242,22 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         return InputSize(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), images);
     }
 
-    public long GetInputUtf8ByteLimit(AiRequest request) => LocalAiRequestSizer.MaximumInputUtf8Bytes;
+    public long GetInputUtf8ByteLimit(AiRequest request) => GetMaxWireUtf8Bytes(request.ModelId);
+
+    public int GetPlanningInputTokenBudget(string modelId, bool evidenceReview) =>
+        RequestTokenEstimator.PlanningInputTokenBudgetForCodex(modelId, evidenceReview);
+
+    public long GetInputTokenLimit(AiRequest request) =>
+        RequestTokenEstimator.HardInputTokenLimitForCodex(request.ModelId);
+
+    public long GetInputTokenUpperBound(AiRequest request)
+    {
+        var images = ImagesFor(request);
+        return EstimateTurnTokensUpperBound(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), images);
+    }
+
+    public long GetMaxWireUtf8Bytes(string modelId) =>
+        RequestTokenEstimator.MaxWireUtf8BytesForCodex(modelId);
 
     public int GetPlanningInputByteBudget(int requestedBudget)
     {
@@ -274,8 +291,15 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private static long InputSize(PreparedTurn turn, IReadOnlyList<HarnessImageAsset> images) =>
         images.Sum(image => (long)image.EncodedBytes.Length) > MaximumRequestImageBytes
-            ? LocalAiRequestSizer.MaximumInputUtf8Bytes + 1L
+            ? RequestTokenEstimator.MaxWireUtf8BytesForCodex(turn.ModelId) + 1L
             : turn.InputBytes + images.Sum(image => image.InputTokenUpperBound);
+
+    private static long EstimateTurnTokensUpperBound(PreparedTurn turn, IReadOnlyList<HarnessImageAsset> images) =>
+        images.Sum(image => (long)image.EncodedBytes.Length) > MaximumRequestImageBytes
+            ? RequestTokenEstimator.HardInputTokenLimitForCodex(turn.ModelId) + 1L
+            : checked(RequestTokenEstimator.CodexCliBasePromptTokenReserve +
+                RequestTokenEstimator.EstimateUpperTokens(turn.Prompt) +
+                images.Sum(image => image.InputTokenUpperBound));
 
     internal static string[] BuildTurnArguments(string effort, string modelId = ModelId, bool detailedAnswer = false,
         IReadOnlyList<string>? imagePaths = null, bool enablePublicWeb = false, Uri? materialUrl = null)
@@ -350,8 +374,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         var citations = validated.IsMemoryEditing || validated.IsAcademicExtraction || validated.IsAcademicMemoryLearning || validated.IsChatRouting ||
             validated.IsKnowledgeReading ? null : CreateCitations(validated);
+        var maxWireBytes = (int)Math.Min(int.MaxValue, RequestTokenEstimator.MaxWireUtf8BytesForCodex(validated.ModelId));
         var fitted = LocalAiRequestSizer.FitConversationTurns(citations?.WireRequest ?? validated,
-            LocalAiRequestSizer.MaximumInputUtf8Bytes, 2048);
+            maxWireBytes, 2048);
         var messages = LocalAiRequestSizer.BuildMessages(fitted, citations is null ? null : CitationAliasTransport.InstructionsFor(fitted));
         var prompt = new StringBuilder();
         if (UsesStableMaterialPrefix(fitted))
@@ -1040,12 +1065,17 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
     }
 
-    private static string? ClassifyProviderError(string? value)
+    internal static string? ClassifyProviderError(string? value)
     {
         // codex exec emits message-only errors. Match the CLI's stable prefixes and immediately
         // collapse the diagnostic to a closed code. The text may contain credentials or URLs.
         var message = value.AsSpan().Trim();
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        if (message.Contains("context_length_exceeded".AsSpan(), comparison) ||
+            message.Contains("exceeds the context window".AsSpan(), comparison) ||
+            message.Contains("maximum context length".AsSpan(), comparison))
+            return "input_too_large";
+
         if (message.StartsWith("rate limit exceeded:", comparison) ||
             message.StartsWith("You’ve hit your usage limit", comparison) ||
             message.StartsWith("You've hit your usage limit", comparison) ||

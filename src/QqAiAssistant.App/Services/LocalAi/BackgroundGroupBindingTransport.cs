@@ -32,9 +32,15 @@ internal static class BackgroundGroupBindingTransport
             JsonSerializer.Serialize(bindings, Options) + "}";
     }
 
-    // A singleton per original is a conservative incremental bound; the actual wire groups IDs once.
-    internal static int PackingBytes(AiEvidence evidence) => string.IsNullOrWhiteSpace(evidence.Metadata?.GroupId) ? 0 :
+    // A singleton per original is a conservative incremental bound; callers that track seen groups in a batch
+    // can pay the full group binding once and only the message ID delta for subsequent messages of the same group.
+    internal static int PackingBytes(AiEvidence evidence) => PackingFirstInGroupBytes(evidence);
+
+    internal static int PackingFirstInGroupBytes(AiEvidence evidence) => string.IsNullOrWhiteSpace(evidence.Metadata?.GroupId) ? 0 :
         checked(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(Binding(evidence.Metadata.GroupId, [evidence.MessageId]), Options)) + 1);
+
+    internal static int PackingAdditionalInGroupBytes(AiEvidence evidence) => string.IsNullOrWhiteSpace(evidence.Metadata?.GroupId) ? 0 :
+        checked(Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(evidence.MessageId, Options)) + 1);
 
     private static object Binding(string groupId, string[] messages) => new
     {
