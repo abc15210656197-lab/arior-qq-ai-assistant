@@ -1026,6 +1026,8 @@ public sealed class AcademicNoticeExtractorTests
 
     [Theory]
     [InlineData("本周三下午16:10的档案导览在西楼进行。", null, null, true)]
+    [InlineData("本周三下午16:10的档案导览在西楼1-304进行。", null, null, true)]
+    [InlineData("11/25下午16:10的档案导览在西楼１-３０４进行。", null, null, true)]
     [InlineData("本周三下午16:10的档案导览在西楼进行。", "2026-11-25", "16:10", true)]
     [InlineData("本周三下午16:10的档案导览地点改为西楼。", null, null, true)]
     [InlineData("本周三下午16:10的档案导览地点改为西楼，时间改为下周一。", null, null, false)]

@@ -135,9 +135,9 @@ public sealed class AcademicScheduleRepairMigrationTests
         var prior = Assert.Single(store.Snapshot(false).Items);
         store.SetItemDisposition(prior.Id, AcademicItemDisposition.Read);
         var supplement = Source with { MessageId = "later-venue", SentAtUtc = Sent.AddDays(2) };
-        const string quote = "本周三下午16:10的档案导览在西楼进行。";
-        var legacy = new AcademicCandidate("档案导览", AcademicItemKind.Event, quote, Location: "西楼",
-            Change: AcademicChange.Update) { TargetItemId = prior.Id, LocationEvidence = new(supplement, "在西楼进行") };
+        const string quote = "本周三下午16:10的档案导览在馆2-305进行。";
+        var legacy = new AcademicCandidate("档案导览", AcademicItemKind.Event, quote, Location: "馆2-305",
+            Change: AcademicChange.Update) { TargetItemId = prior.Id, LocationEvidence = new(supplement, "在馆2-305进行") };
         Assert.True(store.Enqueue(supplement));
         var job = Assert.Single(store.GetDueJobs(supplement.SentAtUtc, 1));
         store.ApplyBatch([(job, [legacy.RequireReview(AcademicNoticeExtractor.UngroundedUpdateReviewReason)])],
@@ -145,7 +145,7 @@ public sealed class AcademicScheduleRepairMigrationTests
 
         var pending = store.Snapshot(false).Items.Single(item => item.Id != prior.Id);
         Assert.Equal(prior.Id, pending.TargetItemId);
-        store = fixture.ReopenAfterVersion(pending.Id, null, 11);
+        store = fixture.ReopenAfterVersion(pending.Id, null, 12);
         var selected = Assert.Single(store.GetScheduleRepairItems([Group])!);
         var message = new AcademicNotice(supplement, quote);
         Assert.Equal(selected.Value, AcademicNoticeExtractor.RecoverGroundedSchedule(selected.Value, message,
@@ -160,7 +160,7 @@ public sealed class AcademicScheduleRepairMigrationTests
         Assert.Equal(original.Date, visible.Value.Date);
         Assert.Equal(original.Time, visible.Value.Time);
         Assert.Equal(supplement, visible.Value.ScheduleEvidence?.Source);
-        Assert.Equal("西楼", visible.Value.Location);
+        Assert.Equal("馆2-305", visible.Value.Location);
         Assert.Equal(AcademicItemDisposition.Pending, visible.GetDisposition());
         Assert.Null(after.GetScheduleRepairItems([Group]));
     }

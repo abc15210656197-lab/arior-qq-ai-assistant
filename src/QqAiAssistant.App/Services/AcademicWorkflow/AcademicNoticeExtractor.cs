@@ -139,12 +139,20 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex OccurrenceVerbEnding = Pattern(
         @"^(?:\s*活动)?\s*(?:还|会|照常|如期)*(?:举行|举办|开展|进行)\s*(?:吗|嘛|么|呢)?$");
     private static readonly Regex AlternativeQuestion = Pattern("还是|或者|或是|哪(?:天|个|场)|挪到|不(?:会|办|举行|举办)");
-    private const string AbsoluteDatePattern =
-        @"(?:(?<year>[0-9０-９]{4})[ \t]*年[ \t]*|(?<relativeYear>今年|明年|来年|后年)[ \t]*)?(?<month>[0-9０-９]{1,2})[ \t]*月[ \t]*(?<day>[0-9０-９]{1,2})(?:[ \t]*[日号])?|(?<year>[0-9０-９]{4})[-/.．](?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})|(?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})";
+    private const string WrittenDatePattern =
+        @"(?:(?<year>[0-9０-９]{4})[ \t]*年[ \t]*|(?<relativeYear>今年|明年|来年|后年)[ \t]*)?(?<month>[0-9０-９]{1,2})[ \t]*月[ \t]*(?<day>[0-9０-９]{1,2})(?:[ \t]*[日号])?";
+    private const string NumericDatePattern =
+        @"(?:(?<year>[0-9０-９]{4})[-/.．])?(?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})";
+    private const string AbsoluteDatePattern = WrittenDatePattern + "|" + NumericDatePattern;
     private static readonly Regex AbsoluteDate = Pattern("^(?:" + AbsoluteDatePattern + ")$");
     private const string RelativeDatePattern = "今天|今日|今晚|明天|明日|明晚|大?后天|(?:上上|下下|上|本|这|下)?(?:周|星期)[一二三四五六日天]";
-    private static readonly Regex DateToken = Pattern(AbsoluteDatePattern + "|" + RelativeDatePattern);
-    private static readonly Regex OptionDateToken = Pattern(AbsoluteDatePattern + "|" + RelativeDatePattern + @"|(?<listDay>[0-9０-９]{1,2})[日号]");
+    // Bound numeric components when scanning prose. A room like 1-304 must never supply January 30.
+    // The fixed-width lookarounds require the standard regex engine; all numeric components are bounded.
+    private const string InTextDatePattern = WrittenDatePattern + @"|(?<![0-9０-９])(?:" +
+        NumericDatePattern + @")(?![0-9０-９])|" + RelativeDatePattern;
+    private static readonly Regex DateToken = new(InTextDatePattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex OptionDateToken = new(InTextDatePattern + @"|(?<![0-9０-９])(?<listDay>[0-9０-９]{1,2})[日号]",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex WeekDate = Pattern(@"^(?<week>上上|下下|上|本|这|下)?(?:周|星期)(?<day>[一二三四五六日天])$");
     private const string ClockTimePattern =
         // Also "7pm", "7:30 p.m.", "19点一刻" and the day periods 清晨/早晨/午后/晚间/夜间/夜里.

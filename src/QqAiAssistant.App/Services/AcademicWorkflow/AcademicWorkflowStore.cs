@@ -13,7 +13,7 @@ public sealed partial class AcademicWorkflowStore
     private const string CodexRecipient = "openai-codex";
     private const string QwenRecipient = "aliyun-qwen";
     private const int SourceScheduleRepairVersion = 7;
-    private const int CurrentScheduleRepairVersion = 12;
+    private const int CurrentScheduleRepairVersion = 13;
     public const int MaximumPreviewSources = 20000;
     public const int MaximumPendingJobs = 25000;
     private const int MaximumProcessedJobs = 30000;
