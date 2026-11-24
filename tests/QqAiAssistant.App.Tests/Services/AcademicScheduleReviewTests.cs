@@ -395,6 +395,40 @@ public sealed class AcademicScheduleReviewTests
         Assert.Equal(new DateOnly(2026, 11, 22), change.Date);
         Assert.Equal(!agrees, change.NeedsReview);
         Assert.Contains("\"previous\":{\"title\":\"第五章练习\",\"date\":\"2026-11-20\"", client.Requests[1].Question, StringComparison.Ordinal);
+        Assert.Contains(earlier.Text, client.Requests[1].Question, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReviewConfirmedSupplementUsesTheSavedItemCitationPath()
+    {
+        const string earlier = "观星活动11月21日上午10:00开始。";
+        const string post = "观星活动11月21日上午10:00开始，请在9:40前完成登记，带证件。";
+        var oldSource = Source with { MessageId = "previous", SentAtUtc = Source.SentAtUtc.AddDays(-1) };
+        var saved = new AcademicItem("saved-observation", new("观星活动", AcademicItemKind.Event, earlier,
+            Date: new(2026, 11, 21), Time: new(10, 0), DateRole: AcademicDateRole.Start),
+            AcademicItemStatus.Active, [oldSource]);
+        var extraction = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "观星活动", kind = "event", evidence = post,
+                change = "update", target_item = "saved-observation", date_role = "start", date = "2026-11-21",
+                date_quote = "11月21日", time = "10:00", time_quote = "10:00" } } }
+        });
+        var client = new ScriptedClient(Reply(extraction), Reply("""[{"id":"r1","consistent":true,"supplement":true}]"""));
+        var notice = new AcademicNotice(Source, post)
+        {
+            CatalogSavedItems = [saved],
+            SavedItemsForComparison = [new("观星活动", AcademicItemKind.Event, null, null, AcademicDateRole.Start,
+                saved.Value.Date, saved.Value.Time, EndTime: null, Location: null, TimeWording: null,
+                ActivityTitle: null, Session: null, IsOfficial: true, IsCompleted: false) { ItemId = saved.Id }]
+        };
+
+        var citation = Assert.Single((await Extractor(client).ExtractAsync([notice], verifyWithProgram: false,
+            verifyWithAi: true))[Source.MessageId]);
+        Assert.Equal(AcademicChange.Create, citation.Change);
+        Assert.Equal(saved.Id, citation.SameSavedItemId);
+        Assert.Null(citation.TargetItemId);
+        Assert.Equal(new TimeOnly(10, 0), citation.Time);
+        Assert.Contains(earlier, client.Requests[1].Question, StringComparison.Ordinal);
     }
 
     [Theory]

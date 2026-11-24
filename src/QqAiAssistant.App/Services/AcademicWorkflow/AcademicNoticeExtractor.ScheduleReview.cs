@@ -81,15 +81,15 @@ public sealed partial class AcademicNoticeExtractor
         "你是日程核对员。下面是群消息原文（m1、m2……，含北京时间发信时间，以及归属该消息的上下文、网页/群文件正文和图片画面），" +
         "以及另一个模型提取的事项。提取结果未经核实，不要假定它正确。\n" +
         "请结合该消息的原文、图片画面（有图时以画面为准，本机识别文字可能有错）及附带的上下文和资料，自行判断每条事项的标题、日期、时刻以及开始或截止是否与原意一致。" +
-        "带 previous 的事项还要判断消息是否确实在说同一场安排，并结合发布顺序判断新时段是否明确取代旧时段。" +
-        "发布方在当前消息或绑定原文中明确更正时，旧时间与新时间不同是改期的结果。若只是另一个时段的转述、传闻或另一场次，不能用来确认改期。\n" +
+        "带 previous 的事项要结合旧卡留存的原文摘录判断是否同一场。摘录是对照资料，不是当前通知的引文。比较同一用途的时间：开场与报到、签到、入座、领票、报名或联系截止分别处理。先核对原文各自指什么，再判断是否冲突。" +
+        "如果是同一场、只是重申安排或补充资料，确认可并入旧卡时返回 consistent:true、supplement:true。活动时间已有依据时保留；如需更正提取字段，按下方格式引用当前材料。只有发布方确实用新安排取代旧安排时才确认改期。转述、传闻、其他场次不能确认改期。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
-        "材料不足或冲突仍无法消解则返回 consistent:false，reason 简要说明。不要猜。\n";
+        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用80字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n";
 
     // The rules the user chose under 高级选项, written after the fixed head of the review question.
     internal const string TentativeRule = "原文表明这个日期或时刻只是初定、暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响。";
@@ -369,7 +369,7 @@ public sealed partial class AcademicNoticeExtractor
             candidate.Change switch { AcademicChange.Update => "update", AcademicChange.Cancel => "cancel", _ => null },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
-            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice), candidate.ReviewReason, candidate.ExtractionClaim,
+            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice, includeMatching: true), candidate.ReviewReason, candidate.ExtractionClaim,
             proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course,
             ModelConcern: candidate.ModelReason);
     }
@@ -395,7 +395,11 @@ public sealed partial class AcademicNoticeExtractor
         if (verdict.Consistent == true)
         {
             // Shown the saved item, the review agrees this message is its new schedule: the store may apply it.
-            if (previous is not null && candidate.Change == AcademicChange.Create) candidate = candidate with { ConfirmedScheduleChange = true };
+            if (verdict.Supplement == true && candidate is { Change: AcademicChange.Update, TargetItemId: { } targetId } &&
+                previous is not null)
+                candidate = candidate with { Change = AcademicChange.Create, TargetItemId = null, SameSavedItemId = targetId };
+            else if (verdict.Supplement != true && previous is not null && candidate.Change == AcademicChange.Create)
+                candidate = candidate with { ConfirmedScheduleChange = true };
             var proposal = AdoptableProposal(candidate);
             if (proposal is not null && advanced?.ConflictResolution == AcademicConflictResolution.SuggestOnly)
             {
@@ -424,7 +428,7 @@ public sealed partial class AcademicNoticeExtractor
 
         var said = verdict.Reason?.Trim();
         var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
-            ? said : "标题、日期或时刻与原文说法不一致，请核对。");
+            ? said : "复核模型未给出具体疑点，请对照来源。");
         if (AdoptableProposal(candidate) is { } disagreed)
             candidate = candidate with { ScheduleProposals = candidate.ScheduleProposals!.Value.Replace(disagreed,
                 disagreed with { Reason = reason }) };
@@ -531,27 +535,56 @@ public sealed partial class AcademicNoticeExtractor
         item.Date, item.Time, item.EndTime, item.DateRole, item.Location, item.Course, item.Audience,
         item.Summary ?? item.Details, item.Evidence);
 
-    private sealed record PreviousWire(string Title, string? Date, string? Time);
+    private sealed record PreviousEvidenceWire(string SentAt, string Quote);
+    private sealed record PreviousWire(string Title, string? Date, string? Time, string? EndTime,
+        string? DateRole, string? Location, IReadOnlyList<PreviousEvidenceWire>? Evidence = null);
 
     // The saved item the model said this message changes or repeats, as the review is shown it.
-    private static PreviousWire? PreviousOf(AcademicCandidate candidate, AcademicNotice notice)
+    private static PreviousWire? PreviousOf(AcademicCandidate candidate, AcademicNotice notice, bool includeMatching = false)
     {
         static string? Day(DateOnly? value) => value?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        static string? Clock(TimeOnly? value) => value is null ? null :
-            value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (candidate.Change is AcademicChange.Update or AcademicChange.Cancel && candidate.TargetItemId is { } targetId)
+        static string? Role(AcademicDateRole? value) => value switch
         {
-            if ((notice.ExistingItems ?? []).Concat(notice.CatalogSavedItems)
-                .FirstOrDefault(item => item.Id == targetId) is { } target)
-                return new(target.Value.DisplayTitle ?? target.Value.Title, Day(target.Value.Date), Clock(target.Value.Time));
-            if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == targetId) is { } catalogTarget)
-                return new(catalogTarget.Title, Day(catalogTarget.Date), Clock(catalogTarget.Time));
+            AcademicDateRole.Start => "start",
+            AcademicDateRole.Deadline => "deadline",
+            _ => null
+        };
+        var id = candidate.Change is AcademicChange.Update or AcademicChange.Cancel ? candidate.TargetItemId : candidate.SameSavedItemId;
+        if (id is null) return null;
+        var target = notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).FirstOrDefault(item => item.Id == id);
+        if (target is not null)
+        {
+            var value = target.Value;
+            if (!includeMatching && candidate.Change == AcademicChange.Create &&
+                value.Date == candidate.Date && value.Time == candidate.Time) return null;
+            var evidence = EarlierEvidence(target, notice);
+            return new(value.DisplayTitle ?? value.Title, Day(value.Date), FormatReviewClock(value.Time),
+                FormatReviewClock(value.EndTime), Role(value.DateRole), value.Location, evidence.Length == 0 ? null : evidence);
         }
-        if (candidate.Change == AcademicChange.Create && candidate.SameSavedItemId is { } savedId &&
-            notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == savedId) is { } saved &&
-            (saved.Date != candidate.Date || saved.Time != candidate.Time))
-            return new(saved.Title, Day(saved.Date), Clock(saved.Time));
+        if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == id) is { } saved &&
+            (includeMatching || candidate.Change != AcademicChange.Create || saved.Date != candidate.Date || saved.Time != candidate.Time))
+            return new(saved.Title, Day(saved.Date), FormatReviewClock(saved.Time), FormatReviewClock(saved.EndTime),
+                Role(saved.DateRole), saved.Location);
         return null;
+    }
+
+    private static PreviousEvidenceWire[] EarlierEvidence(AcademicItem target, AcademicNotice notice)
+    {
+        var evidence = new[] { (target.Value, target.Sources.FirstOrDefault()) }
+            .Concat((target.PreviousValues ?? []).Select(revision => (revision.Value, revision.Source)))
+            .SelectMany(entry => new AcademicScheduleEvidence?[]
+            {
+                entry.Item1.ScheduleEvidence,
+                entry.Item2 is { } source ? new(source, entry.Item1.Evidence) : null
+            });
+        return evidence.OfType<AcademicScheduleEvidence>()
+            .Where(entry => entry.Source.GroupId == notice.Source.GroupId &&
+                entry.Source.SentAtUtc <= notice.Source.SentAtUtc && entry.Source.MessageId != notice.Source.MessageId &&
+                !string.IsNullOrWhiteSpace(entry.Quote))
+            .DistinctBy(entry => entry.Quote, StringComparer.Ordinal).Take(3)
+            .Select(entry => new PreviousEvidenceWire(entry.Source.SentAtUtc.ToOffset(BeijingOffset)
+                .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                entry.Quote.Length <= 220 ? entry.Quote : entry.Quote[..220])).ToArray();
     }
 
     /// <summary>The model's clock, cited verbatim as a clock, when the local reader could not confirm it.</summary>
@@ -567,6 +600,7 @@ public sealed partial class AcademicNoticeExtractor
         public string? Id { get; init; }
         public bool? Consistent { get; init; }
         public bool? ModelConcernResolved { get; init; }
+        public bool? Supplement { get; init; }
         public string? Reason { get; init; }
         public ReviewedSchedule? Schedule { get; init; }
         public ReviewedFields? Fields { get; init; }

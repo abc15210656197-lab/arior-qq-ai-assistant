@@ -345,7 +345,9 @@ internal partial class AcademicDrawer
                 var baseTime = hasDate ? ScheduleTimeLabel(Item.Value) : (CanPlaceInWeek ? "可排入周历" : "");
                 var suffix = Item.Status == AcademicItemStatus.Cancelled || Item.Value.Change == AcademicChange.Cancel
                     ? "取消"
-                    : Item.Value.Change == AcademicChange.Update ? "已改期" : null;
+                    : Item.Value.Change == AcademicChange.Update
+                        ? Item.Status == AcademicItemStatus.Review ? "更新待核对" : "已改期"
+                        : null;
                 if (string.IsNullOrWhiteSpace(baseTime)) return suffix ?? "";
                 return suffix is null ? baseTime : $"{baseTime} · {suffix}";
             }
@@ -391,7 +393,7 @@ internal partial class AcademicDrawer
                 if (AsksParticipation)
                     return $"{kind} · 报名";
                 if (Item.Value.Change == AcademicChange.Update)
-                    return $"{kind} · 改期";
+                    return Item.Status == AcademicItemStatus.Review ? kind : $"{kind} · 改期";
                 if (IsCompleted)
                     return $"{kind} · 已完成";
                 return kind;

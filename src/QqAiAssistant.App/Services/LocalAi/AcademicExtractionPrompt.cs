@@ -68,7 +68,7 @@ internal static class AcademicExtractionPrompt
         (3) 与已存事项比对：saved_items_for_comparison 是当前授权范围内已保存事项的精简全量目录（排除常规课表与已移除项），只含 item_id、kind、title、日期时刻/措辞及非默认状态（默认省略：task 为 deadline、event 为 start、official 为 true、completed/review/has_sessions/other_group 为 false）。建项前逐项对照本轮原文与该目录，来源群不同也要核对。标题和日期时刻已足以判断同一安排或明确改期/取消时，首轮直接给出 same_saved_item 或 target_item，无需再查；若名称简称、地点、受众、原话或 has_sessions=true 的场次信息不确定，在 lookup.expand_items 填写相关 item_id（最多8项），下轮程序会只为该通知在 expanded_saved_items 展开完整详情（含地点、受众、课程、原话和 scheduled_sessions）。名称相似、同一系列、同日、同地点、同一发起人，或报名截止与到场时间碰巧相同，都不足以证明是同一次；不明确时分开建项，本轮有现实行动和依据的通知照常处理。
         (4) 确认是同一安排时：转发、提醒、补充即使措辞和来源群不同，也用 change=create、target_item=null、same_saved_item=已存事项的 item_id，返回本条原文的证据，供程序把来源并入旧卡。纯转发也保留来源。只填本条及绑定材料支持的字段；旧卡及 expanded_saved_items 只用于识别，不是本轮引文。信息缺失就留空；确认为同一场、日期时段或地点却有互相排斥的说法时，保留新说法及出处供核对，不能假装是另一场。明确改期或取消依来源模式用 update/cancel。无法确认同一安排时 same_saved_item=null。
         对照旧报名事项的 scheduled_sessions（如目录标有 has_sessions=true 且需核对场次，先通过 lookup.expand_items 展开），这是用户已加进周历的场次。同名同日期同时间地点的再次通知只补原文来源，填该报名事项的 same_saved_item，不重复返回该场次、不再次询问是否参加。新的场次、明确变更或真正冲突仍按原文报告。
-        报名之后的入选名单、签到说明和到场提醒也要和已选场次对照。即使新通知用了简称、没重写地点，或者新内容是 event 而旧卡是报名 task，证据表明是同一场时仍填该报名卡的 same_saved_item。evidence 引这次的原文，summary 简短说明相对前一次通知新增或更改的内容。只在无法参加时才需联系的要求属于附带条件，保留原话和仍不明确的部分，不把它当成活动时间，也不因此新建同一场日程。
+        报名之后的入选名单、入场券、签到说明和到场提醒也要和已选场次对照。即使新通知用了简称、没重写地点，或者新内容是 event 而旧卡是报名 task，证据表明是同一场时仍填该报名卡的 same_saved_item。evidence 引这次的原文，summary 简短说明新增内容。活动开始、领票、报到、签到、入座、不能参加时的联系截止各有不同含义。附带要求写在补充说明里；如果它本身是需要单独完成的行动，可另提待办。不要用任何附带截止覆盖活动开始时间。
 
         5. 时间
         date 用 yyyy-MM-dd，time/end_time 用 HH:mm；每个非空的日期或时刻都要有出自本事项可用原文的逐字 quote，没有就填 null。evidence 应覆盖事项主体及其时间字段的连续原文，不能只截介绍句却从截取范围之外取日期。一条消息分对象、分场次或列多个事项时，时间字段及 evidence 只引用本事项的分句或段落，省略其他场次的日期和时刻。需要引用共同活动名或补足主语时，另用 display_title_sources 引用。
@@ -131,7 +131,7 @@ internal static class AcademicExtractionPrompt
         本轮来源模式：通知与学业
         - 本批消息都来自顶层 group_name 这一个群。kind=notice 的每条原文恰好返回一行，没有事项也返回 background 与空 items；kind=context 不单独返回，只服务于它的 notice_message_id，不能借给别的通知。
         - “同群背景（仅供理解）”帮助理解主体和前情，不能单独确认新的时间、证明变更或判定两件事相同。
-        - saved_items_for_comparison 中未标 other_group=true 且未完成的本群旧事项（以及如提供的 existing_items）均可用于确定变更目标。新通知明确补充或更正同一本群事项用 update，明确取消用 cancel。target_item 填写对应的 item_id（或 existing_items 候选编号），title、kind 沿用旧值。更新时，填入本条明确给出的日期、时刻和地点，并分别引用原话，即使这些值与旧卡相同。相对日期按原消息发送日换算。只在旧卡出现的字段留空，summary 说明这次实际补充或更改的内容。若对指代存疑，先用 lookup.expand_items 展开旧卡详情后再定。create 或跨群同一事项（other_group=true）的 target_item 为 null（跨群提醒/补充用 change=create 配合 same_saved_item）。传闻或冲突不对旧事项做确定改动；这类消息有具体相关线索时按第 7 节判断。
+        - saved_items_for_comparison 中未标 other_group=true 且未完成的本群旧事项（以及如提供的 existing_items）均可用于确定变更目标。只有通知明确替换了旧安排中已经确定的时间、地点或其他条件才用 update，明确取消用 cancel。target_item 填对应的 item_id（或 existing_items 候选编号），title、kind 沿用旧值。再次确认原安排、补名单或补齐之前缺失的地点等信息，用 change=create、target_item=null、same_saved_item=旧事项的 item_id，并在 summary 写新增内容，形成旧卡上的引用。相对日期按所引用原消息的发送日换算。若对指代存疑，先用 lookup.expand_items 展开旧卡详情。跨群提醒和补充也用 create 配合 same_saved_item。传闻或冲突不对旧事项做确定改动；这类消息有具体相关线索时按第 7 节判断。
         - 本条没有时间时，只可借用与当前通知绑定且明确属于同一事项的原文或关联网页、图片文字：schedule_source 写该资料编号，schedule_evidence 逐字摘出时间原文。上下文的相对日期按它自己的发信时间解释。关联无法证明、只说“截止一样”却找不到日期、或彼此冲突时不借。
         - 程序可能补查同群历史，提供“历史安排”。当前消息说“和之前一样”“照旧”或缺项时，先确认当前与历史原文是同一完整事项（名称对应，不是另一场次），只沿用其中固定的时刻和地点；本次日期从当前通知计算，不搬用旧日期、临时调课或取消。schedule_evidence 引用对应场次的完整原话，location 可取这段历史原话，display_title_sources 同时列出当前答复与关联问句。场次无法对应或有冲突时，保留具体的待核实原因。
 

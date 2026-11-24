@@ -57,6 +57,29 @@ public sealed class AcademicSavedSourceIntegrationTests
         Assert.Empty(scoped.PreviousValues ?? []);
     }
 
+    [Fact]
+    public void AModelMatchedImageKeepsTheOriginalLinkWithoutQuotingUnverifiedOcr()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.AddFirst();
+        var notice = fixture.Notice("[图片]");
+        fixture.Receive(notice, new("低碳建筑分享", AcademicItemKind.Event, "尚未核实的识别文字",
+            Details: "图片补充了入场说明。")
+        {
+            SameSavedItemId = original.Id,
+            EvidenceUnverified = true
+        });
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(original.Value.Time, saved.Value.Time);
+        var row = new AcademicDrawer.AcademicDrawerRow(saved, null);
+        var reference = Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "本次更新");
+        Assert.Equal(notice.Source, reference.Source);
+        Assert.True(reference.HasOriginal);
+        Assert.Empty(reference.Quote);
+        Assert.Equal("图片补充了入场说明。", reference.Annotation);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

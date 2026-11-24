@@ -120,13 +120,16 @@ public sealed partial class AcademicWorkflowStore
             .Take(MaximumSourcesPerItem).ToArray();
         var updated = UpdateValue(stored, value, sources, now);
         var next = incoming.Value;
-        if (next.EvidenceUnverified || stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId))
+        if (stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId))
             return updated;
 
         earlier ??= new(original, stored.Value.Evidence);
+        // An image with imperfect OCR can still be opened as an original source.
+        // Never display the model's unverified transcription as a direct quotation.
+        var current = new AcademicScheduleEvidence(source, next.EvidenceUnverified ? string.Empty : next.Evidence);
         var revision = new AcademicRevision(stored.Value, earlier.Source, now)
         {
-            FollowUp = new(earlier, new(source, next.Evidence), next.Details, next.ReviewReason, sessionId)
+            FollowUp = new(earlier, current, next.Details, next.ReviewReason, sessionId)
         };
         return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])
             .Take(MaximumRevisionsPerItem).ToArray() };
