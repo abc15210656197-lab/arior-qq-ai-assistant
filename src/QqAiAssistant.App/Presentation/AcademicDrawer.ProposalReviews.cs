@@ -16,7 +16,9 @@ internal partial class AcademicDrawer
         items.Where(item => !item.RemovedFromUnrelated && item.Status is (AcademicItemStatus.Active or AcademicItemStatus.Review))
             .SelectMany(item => item.PendingScheduleProposals.Select(proposal =>
             new ProposalRow(item.Id, proposal.IsRegistrationSession ? AcademicItemKind.Event : item.Value.Kind,
-                proposal, _resolvingProposals.Contains((item.Id, proposal.Id)), item.Value.Registration?.ActivityTitle))).ToArray();
+                proposal, _resolvingProposals.Contains((item.Id, proposal.Id)), item.Value.Registration?.ActivityTitle,
+                modelReason: !proposal.IsRegistrationSession && proposal.Reason == item.Value.ReviewReason
+                    ? item.Value.ModelReason : null))).ToArray();
 
     private static IEnumerable<object> ProposalTimelineRows(IReadOnlyList<ProposalRow> proposals)
     {
@@ -120,11 +122,11 @@ internal partial class AcademicDrawer
 
         internal bool SameContent(ProposalGroupRow other) =>
             Title == other.Title && Rows.Length == other.Rows.Length &&
-            Rows.Zip(other.Rows, (left, right) => left.Proposal == right.Proposal && left.Kind == right.Kind).All(equal => equal);
+            Rows.Zip(other.Rows, (left, right) => left.SameContent(right)).All(equal => equal);
     }
 
     internal sealed class ProposalRow(string itemId, AcademicItemKind kind, AcademicScheduleProposal proposal, bool saving,
-        string? registrationTitle = null, string? groupedHeading = null)
+        string? registrationTitle = null, string? groupedHeading = null, string? modelReason = null)
         : INotifyPropertyChanged
     {
         public string ItemId => itemId;
@@ -143,8 +145,9 @@ internal partial class AcademicDrawer
         internal string? RegistrationTitle => registrationTitle;
         internal ProposalRow ForRegistrationGroup() => new(ItemId, Kind, Proposal, !CanResolve, RegistrationTitle,
             proposal.IsRegistrationSession ? (proposal.Title == RegistrationTitle ? "活动场次" : proposal.Title) :
-            proposal.DateRole == AcademicDateRole.Deadline ? "报名截止" : proposal.Title);
-        public string Reason => proposal.Reason;
+            proposal.DateRole == AcademicDateRole.Deadline ? "报名截止" : proposal.Title, modelReason);
+        public string Reason => modelReason ?? proposal.Reason;
+        internal bool SameContent(ProposalRow other) => Proposal == other.Proposal && Kind == other.Kind && Reason == other.Reason;
         public string EvidenceText => proposal.Evidence.Quote;
         public string EvidenceDisplayText => LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(proposal.Evidence.Quote);
         public AcademicDrawerEvidence SourceLink => new(proposal.Evidence.Source);

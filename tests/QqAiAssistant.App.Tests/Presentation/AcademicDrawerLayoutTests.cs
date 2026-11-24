@@ -212,15 +212,17 @@ public sealed class AcademicDrawerLayoutTests
     }
 
     [Theory]
-    [InlineData(AcademicReviewReasonOrigin.Model, "通知没有明确适用班级。", "模型判断 · 通知没有明确适用班级。")]
-    [InlineData(AcademicReviewReasonOrigin.Rule, "原文没有写明日程日期。", "系统核对 · 原文没有写明日程日期。")]
-    [InlineData(null, null, "待确认原因 · 这条记录未保存具体原因。")]
+    [InlineData(AcademicReviewReasonOrigin.Model, "通知没有明确适用班级。", null, "模型判断 · 通知没有明确适用班级。")]
+    [InlineData(AcademicReviewReasonOrigin.Rule, "原文没有写明日程日期。", null, "系统核对 · 原文没有写明日程日期。")]
+    [InlineData(AcademicReviewReasonOrigin.Rule, "模型给出的日期无法核实。", "两组分别有自己的场次。", "模型判断 · 两组分别有自己的场次。")]
+    [InlineData(AcademicReviewReasonOrigin.Rule, "独立复核认为与原文不符：通知只写了报名日期。", null, "模型复核 · 通知只写了报名日期。")]
+    [InlineData(null, null, null, "待确认原因 · 这条记录未保存具体原因。")]
     public void PendingReasonDistinguishesModelJudgmentFromSystemChecks(AcademicReviewReasonOrigin? origin,
-        string? reason, string expected)
+        string? reason, string? modelReason, string expected)
     {
         var item = new AcademicItem("pending", new("活动", AcademicItemKind.Event, "测试原文", NeedsReview: true)
         {
-            ReviewReason = reason, ReviewReasonOrigin = origin
+            ReviewReason = reason, ReviewReasonOrigin = origin, PendingModelReason = modelReason
         }, AcademicItemStatus.Review, []);
 
         Assert.Equal(expected, AcademicDrawer.ReviewReasonText(item));

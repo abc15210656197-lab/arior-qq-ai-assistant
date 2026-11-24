@@ -1033,7 +1033,7 @@ public sealed class AcademicWorkflowStoreTests
         store.SetItemDisposition(item.Id, AcademicItemDisposition.Held, unrelatedReason);
         var held = Assert.Single(store.Snapshot().Items);
         Assert.Equal(AcademicItemDisposition.Held, held.GetDisposition(autoUnrelated));
-        Assert.Null(held.GetCalendarItem());
+        Assert.Equal((notice.Date, notice.Time), (held.GetCalendarItem()!.Value.Date, held.GetCalendarItem()!.Value.Time));
         Assert.Empty(store.ReadFeedback());
         Assert.Null(store.GetLearningBatch());
     }
@@ -1067,7 +1067,7 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
-    public void HeldItemsRequireCalendarPlacementAndPreserveOriginalEvidenceThroughReadAndRestore()
+    public void HeldItemsFollowTheirSourceScheduleUntilManuallyPlacedAndPreserveTheOverrideThroughReadAndRestore()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -1085,7 +1085,7 @@ public sealed class AcademicWorkflowStoreTests
         var held = Assert.Single(store.Snapshot().Items);
         Assert.Equal(AcademicItemDisposition.Held, held.GetDisposition());
         Assert.Null(held.CalendarPlacement);
-        Assert.Null(held.GetCalendarItem());
+        Assert.Equal(held.Value, Assert.IsType<AcademicItem>(held.GetCalendarItem()).Value);
 
         var placedDate = new DateOnly(2026, 11, 13);
         var placedTime = new TimeOnly(10, 15);

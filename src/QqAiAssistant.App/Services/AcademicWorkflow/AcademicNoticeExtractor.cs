@@ -724,7 +724,7 @@ public sealed partial class AcademicNoticeExtractor
                 proposal = proposal?.RequireReview(AnchorQuoteReviewReason(notice));
             }
             if (proposal is null) throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
-            return proposal with { ExtractionClaim = OriginalClaim(item) };
+            return proposal with { ExtractionClaim = OriginalClaim(item), PendingModelReason = ExtractionModelReason(item) };
         }
 
         string? linkedQuote = null;
@@ -1057,13 +1057,21 @@ public sealed partial class AcademicNoticeExtractor
             candidate = candidate with { AwaitsScheduleReview = true, OnlyClockAwaitsReview = onlyClockAwaitsReview };
             if (reviewRule is null && !item.NeedsReview) return candidate.RequireReview(PendingScheduleReviewReason);
         }
-        var modelReason = item.ReviewReason?.Trim();
-        if (reviewRule is null && item.NeedsReview && IsText(modelReason, AcademicCandidate.MaximumReviewReasonLength) && !ContainsCitation(modelReason) &&
-            modelReason.TrimEnd('。', '！', '!', '.') is not ("待确认" or "需要确认" or "需确认" or "需要核对" or "不确定")
-            && candidate.ReviewReasonOrigin is null)
-            return candidate with { ReviewReason = modelReason, ReviewReasonOrigin = AcademicReviewReasonOrigin.Model };
+        if (ExtractionModelReason(item) is { } modelReason)
+            candidate = candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule
+                ? candidate with { PendingModelReason = modelReason }
+                : candidate.RequireModelReview(modelReason);
         if (reviewRule is not null) return candidate.RequireReview(reviewRule) with { ExtractionClaim = OriginalClaim(item) };
+        if (candidate.ReviewReason is not null) return candidate;
         return item.NeedsReview ? candidate.RequireReview("模型将这项安排标为待确认，但没有给出可用的具体原因，请核对原文。") : candidate;
+    }
+
+    private static string? ExtractionModelReason(ReplyItem item)
+    {
+        var reason = item.ReviewReason?.Trim();
+        return item.NeedsReview && IsText(reason, AcademicCandidate.MaximumReviewReasonLength) && !ContainsCitation(reason) &&
+            reason.TrimEnd('。', '！', '!', '.') is not ("待确认" or "需要确认" or "需确认" or "需要核对" or "不确定")
+            ? reason : null;
     }
 
     /// <summary>

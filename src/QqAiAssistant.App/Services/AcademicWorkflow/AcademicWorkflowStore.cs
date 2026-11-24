@@ -786,7 +786,9 @@ public sealed partial class AcademicWorkflowStore
         var merged = MergeDuplicateRelevance(existing, incoming.Value);
         if (merged.ReviewReason is null && merged.Evidence == incoming.Value.Evidence)
             merged = merged with { NeedsReview = true, ReviewReason = incoming.Value.ReviewReason,
-                ReviewReasonOrigin = incoming.Value.ReviewReasonOrigin };
+                ReviewReasonOrigin = incoming.Value.ReviewReasonOrigin, PendingModelReason = incoming.Value.PendingModelReason };
+        else if (merged.ModelReason is null && incoming.Value.ModelReason is { } reason)
+            merged = merged with { PendingModelReason = reason, NeedsReview = true };
         items[index] = existing with { Value = merged,
             Sources = MergeSources(existing.Sources, incoming.Sources) };
     }
@@ -1086,6 +1088,9 @@ public sealed partial class AcademicWorkflowStore
             candidate.ReviewReason is { } reviewReason && (!candidate.NeedsReview ||
                 string.IsNullOrWhiteSpace(reviewReason) || reviewReason.Length > AcademicCandidate.MaximumReviewReasonLength ||
                 reviewReason.Any(char.IsControl) || !Enum.IsDefined(candidate.ReviewReasonOrigin!.Value)) ||
+            candidate.PendingModelReason is { } modelReason && (!candidate.NeedsReview ||
+                string.IsNullOrWhiteSpace(modelReason) || modelReason.Length > AcademicCandidate.MaximumReviewReasonLength ||
+                modelReason.Any(char.IsControl)) ||
             candidate.Course is { Length: > 150 } || candidate.Location is { Length: > 200 } ||
             candidate.LocationEvidence is { } venueEvidence && (candidate.Location is not { Length: > 0 } venue ||
                 !venueEvidence.Quote.Contains(venue, StringComparison.Ordinal) && !venueEvidence.IsUserCorrected) ||

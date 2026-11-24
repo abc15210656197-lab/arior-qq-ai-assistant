@@ -378,7 +378,7 @@ internal partial class AcademicDrawer : UserControl
             },
             (left, right) => (left, right) switch
             {
-                (ProposalRow p, ProposalRow q) => p.Proposal == q.Proposal && p.Kind == q.Kind,
+                (ProposalRow p, ProposalRow q) => p.SameContent(q),
                 (ProposalGroupRow p, ProposalGroupRow q) => p.SameContent(q),
                 (AcademicDrawerRow a, AcademicDrawerRow b) => a.SameContent(b),
                 _ => ReferenceEquals(left, right)
@@ -811,7 +811,8 @@ internal partial class AcademicDrawer : UserControl
     // A grounded time can be displayed with its review label, but a change proposal
     // must not become a second live appointment before it is accepted.
     private static bool CanProjectInCalendar(AcademicItem item) => item.CalendarPlacement is { PreserveSourceTiming: false } ||
-        item.Value.HasSingleDayCalendarSchedule && item.Value.Change != AcademicChange.Cancel && !IsPendingScheduleChange(item);
+        item.Value.HasSingleDayCalendarSchedule && item.Value.Change != AcademicChange.Cancel &&
+        (item.Disposition == AcademicItemDisposition.Held || !IsPendingScheduleChange(item));
 
     private static bool IsAgendaItem(AcademicItem item) => item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
 
@@ -944,13 +945,12 @@ internal partial class AcademicDrawer : UserControl
     {
         if (item.Status != AcademicItemStatus.Review &&
             (item.Status != AcademicItemStatus.Preview || !item.Value.NeedsReview)) return null;
+        if (item.Value.ModelReason is { } modelReason)
+            return modelReason.StartsWith(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix, StringComparison.Ordinal)
+                ? "模型复核 · " + modelReason[AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix.Length..]
+                : "模型判断 · " + modelReason;
         if (string.IsNullOrWhiteSpace(item.Value.ReviewReason)) return "待确认原因 · 这条记录未保存具体原因。";
-        var label = item.Value.ReviewReasonOrigin switch
-        {
-            AcademicReviewReasonOrigin.Model => "模型判断",
-            AcademicReviewReasonOrigin.Rule => "系统核对",
-            _ => "待确认原因"
-        };
+        var label = item.Value.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule ? "系统核对" : "待确认原因";
         return label + " · " + item.Value.ReviewReason;
     }
 

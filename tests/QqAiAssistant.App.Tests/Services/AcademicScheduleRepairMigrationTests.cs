@@ -55,6 +55,7 @@ public sealed class AcademicScheduleRepairMigrationTests
         Assert.Equal(before.GetDisposition(), after.GetDisposition());
         if (followsSource is { } usesOriginal)
             Assert.Equal(usesOriginal ? new TimeOnly(15, 45) : placement!.Time, after.GetCalendarItem()!.Value.Time);
+        else if (held) Assert.Equal(new TimeOnly(15, 45), after.GetCalendarItem()!.Value.Time);
         else Assert.Null(after.GetCalendarItem());
         Assert.Null(reopened.GetScheduleRepairItems([Group]));
     }

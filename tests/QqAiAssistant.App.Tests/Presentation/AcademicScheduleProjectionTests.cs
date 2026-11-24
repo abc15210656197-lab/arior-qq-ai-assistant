@@ -48,7 +48,7 @@ public sealed class AcademicScheduleProjectionTests
     }
 
     [Fact]
-    public void PeekAndWeekSharePlacedItemsAndKeepAutomaticNoticesOutOfTheCalendar()
+    public void PeekAndWeekShareHeldItemsAndKeepPendingItemsOutOfTheCalendar()
     {
         var date = new DateOnly(2027, 2, 3);
         var confirmed = Item("confirmed", date, new(10, 0)) with { IsAdopted = true };
@@ -60,6 +60,8 @@ public sealed class AcademicScheduleProjectionTests
             Value = new("合成材料截止", AcademicItemKind.Task, "2月3日截止", Date: date, DateRole: AcademicDateRole.Deadline)
         };
         var held = Item("held", date, new(8, 45)) with { Disposition = AcademicItemDisposition.Held };
+        var heldUpdate = Item("held-update", date, new(11, 30), AcademicItemStatus.Review, AcademicChange.Update)
+            with { Disposition = AcademicItemDisposition.Held };
         var placed = held with { Id = "placed", CalendarPlacement = new(date.AddDays(1), new(15, 30)) };
         var placedAllDay = Item("placed-all-day", date, null) with
         {
@@ -68,7 +70,7 @@ public sealed class AcademicScheduleProjectionTests
         };
         var items = new[]
         {
-            confirmed, pending, automatic, deadline, held, placed, placedAllDay,
+            confirmed, pending, automatic, deadline, held, placed, placedAllDay, heldUpdate,
             Item("update", date, new(11, 0), AcademicItemStatus.Review, AcademicChange.Update),
             Item("cancel-proposal", date, new(12, 0), AcademicItemStatus.Review, AcademicChange.Cancel),
             Item("cancelled", date, new(13, 0), AcademicItemStatus.Cancelled),
@@ -84,9 +86,10 @@ public sealed class AcademicScheduleProjectionTests
         var current = AcademicDrawer.WeekCalendarItems(scheduled, date, date.AddDays(6), date, new(8, 0)).ToArray();
         var peek = MainWindow.BuildAcademicSchedulePeekRows(snapshot, Local(date, new(8, 0)));
 
-        Assert.Equal(new[] { "confirmed", "deadline", "placed", "placed-all-day", "no-time" }, current.Select(item => item.Id));
-        Assert.Equal("4项", peek[0].ItemCountLabel);
-        Assert.Equal(AcademicItemTitle.Display(confirmed), peek[0].Summary);
+        Assert.Equal(new[] { "confirmed", "deadline", "held", "placed", "placed-all-day", "held-update", "no-time" },
+            current.Select(item => item.Id));
+        Assert.Equal("6项", peek[0].ItemCountLabel);
+        Assert.Equal(AcademicItemTitle.Display(held), peek[0].Summary);
         Assert.Equal("1项", peek[1].ItemCountLabel);
         Assert.Equal(AcademicItemTitle.Display(placed), peek[1].Summary);
         Assert.All(peek.Skip(2), row => Assert.Equal("—", row.ItemCountLabel));

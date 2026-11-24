@@ -210,6 +210,16 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     public string? ReviewReason { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicReviewReasonOrigin? ReviewReasonOrigin { get; init; }
+
+    // Keep the model's reason when a local check still needs to be sent for adjudication.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [System.Text.Json.Serialization.JsonInclude]
+    internal string? PendingModelReason { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? ModelReason => ReviewReasonOrigin == AcademicReviewReasonOrigin.Model ||
+        ReviewReason?.StartsWith(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix, StringComparison.Ordinal) == true
+            ? ReviewReason : PendingModelReason;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ScheduleWording { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -236,14 +246,24 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     {
         NeedsReview = true,
         ReviewReason = reason,
-        ReviewReasonOrigin = AcademicReviewReasonOrigin.Rule
+        ReviewReasonOrigin = AcademicReviewReasonOrigin.Rule,
+        PendingModelReason = ModelReason
+    };
+
+    internal AcademicCandidate RequireModelReview(string reason) => this with
+    {
+        NeedsReview = true,
+        ReviewReason = reason,
+        ReviewReasonOrigin = AcademicReviewReasonOrigin.Model,
+        PendingModelReason = null
     };
 
     internal AcademicCandidate ClearReview() => this with
     {
         NeedsReview = false,
         ReviewReason = null,
-        ReviewReasonOrigin = null
+        ReviewReasonOrigin = null,
+        PendingModelReason = null
     };
 }
 
@@ -360,7 +380,7 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
                 CalendarPlacement = new(date, Value.Time) { PreserveSourceTiming = true } };
         }
         if (CalendarPlacement is not { } placement)
-            return Disposition is null && Value.Date is not null ? this : null;
+            return Value.Change != AcademicChange.Cancel && Value.HasSingleDayCalendarSchedule ? this : null;
         if (placement.PreserveSourceTiming && Value.Date == placement.Date && Value.Time == placement.Time)
             return this with { Status = AcademicItemStatus.Active };
 

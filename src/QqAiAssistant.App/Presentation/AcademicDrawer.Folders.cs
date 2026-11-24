@@ -115,9 +115,9 @@ internal partial class AcademicDrawer
     }
 
     private AcademicDrawerRow[] HeldWeekRows(IReadOnlyList<AcademicItem> items) => InAgendaOrder(items.Where(item =>
-            InboxFolder(_snapshot, item) == AcademicItemDisposition.Held && IsHeldFolderItem(item) && item.GetCalendarItem() is null))
+            InboxFolder(_snapshot, item) == AcademicItemDisposition.Held && IsHeldFolderItem(item) && !item.GetCalendarItems().Any()))
         .Select(item => new AcademicDrawerRow(item, null, folder: AcademicItemDisposition.Held))
-        .Where(row => row.CanPlaceInWeek).ToArray();
+        .ToArray();
 
     private void HeldTab_OnClick(object sender, RoutedEventArgs args) => SelectPage(DrawerPage.Held);
 

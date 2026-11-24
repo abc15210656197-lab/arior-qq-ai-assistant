@@ -88,7 +88,8 @@ public sealed partial class AcademicNoticeExtractor
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
-        "consistent:true 表示核实当前事项或已给出有依据的订正，材料不足或冲突仍无法消解则返回 consistent:false，reason 简要说明。不要猜。\n";
+        "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
+        "材料不足或冲突仍无法消解则返回 consistent:false，reason 简要说明。不要猜。\n";
 
     // The rules the user chose under 高级选项, written after the fixed head of the review question.
     internal const string TentativeRule = "原文表明这个日期或时刻只是初定、暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响。";
@@ -369,7 +370,8 @@ public sealed partial class AcademicNoticeExtractor
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
             candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice), candidate.ReviewReason, candidate.ExtractionClaim,
-            proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course);
+            proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course,
+            ModelConcern: candidate.ModelReason);
     }
 
     private static ReviewClaimWire ReviewSessionClaim(string id, string source, AcademicScheduleProposal proposal) =>
@@ -385,6 +387,7 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null, AcademicAdvancedOptions? advanced = null)
     {
         var resolvable = candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule;
+        var modelReason = verdict.ModelConcernResolved == true ? null : candidate.ModelReason;
         var waiting = candidate.AwaitsScheduleReview;
         var onlyClock = candidate.OnlyClockAwaitsReview;
         var previous = PreviousOf(candidate, notice);
@@ -395,7 +398,11 @@ public sealed partial class AcademicNoticeExtractor
             if (previous is not null && candidate.Change == AcademicChange.Create) candidate = candidate with { ConfirmedScheduleChange = true };
             var proposal = AdoptableProposal(candidate);
             if (proposal is not null && advanced?.ConflictResolution == AcademicConflictResolution.SuggestOnly)
-                return candidate;
+            {
+                const string verified = "复核模型已确认这项安排，按设置保留为建议。";
+                return (candidate with { ScheduleProposals = candidate.ScheduleProposals!.Value.Replace(proposal,
+                    proposal with { Reason = verified }) }).RequireModelReview(modelReason ?? verified);
+            }
             if (verdict.Schedule is { CitedEvidence: not null } schedule)
             {
                 if (proposal is not null) candidate = AdoptReviewedProposal(candidate, proposal);
@@ -409,7 +416,8 @@ public sealed partial class AcademicNoticeExtractor
                     Details = fields.Summary ?? candidate.Details, Course = fields.Course ?? candidate.Course,
                     Audience = fields.Audience ?? candidate.Audience, Location = fields.Location ?? candidate.Location,
                     LocationEvidence = fields.Location is null ? candidate.LocationEvidence : fields.CitedEvidence };
-            if (resolvable) return candidate.ClearReview();
+            if (resolvable || verdict.ModelConcernResolved == true && candidate.ModelReason is not null)
+                return modelReason is null ? candidate.ClearReview() : candidate.RequireModelReview(modelReason);
             return waiting && candidate.ReviewReason is PendingScheduleReviewReason or PendingCancellationReviewReason
                 ? candidate.ClearReview() : candidate;
         }
@@ -417,7 +425,12 @@ public sealed partial class AcademicNoticeExtractor
         var said = verdict.Reason?.Trim();
         var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
             ? said : "标题、日期或时刻与原文说法不一致，请核对。");
-        if (!waiting || candidate.Change != AcademicChange.Create) return candidate.RequireReview(reason);
+        if (AdoptableProposal(candidate) is { } disagreed)
+            candidate = candidate with { ScheduleProposals = candidate.ScheduleProposals!.Value.Replace(disagreed,
+                disagreed with { Reason = reason }) };
+        if (candidate.HasUnresolvedScheduleChange)
+            return candidate with { PendingModelReason = reason };
+        if (!waiting || candidate.Change != AcademicChange.Create) return candidate.RequireModelReview(reason);
         // A claim resting only on the model's citation becomes a suggestion beside the original, not a scheduled date.
         var suggestion = new AcademicScheduleProposal(false, candidate.DisplayTitle ?? candidate.Title, candidate.Date,
             candidate.Time, candidate.EndTime, candidate.Location,
@@ -432,7 +445,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             Date = null, Time = null, EndTime = null, DateRole = null, ScheduleEvidence = null,
             ScheduleProposals = (candidate.ScheduleProposals ?? System.Collections.Immutable.ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion)
-        }).RequireReview(reason);
+        }).RequireModelReview(reason);
     }
 
     // The review saw the same message and pictures and agrees with the model's reading: the reading the hold had set
@@ -475,7 +488,8 @@ public sealed partial class AcademicNoticeExtractor
             proposal = proposal with { Date = schedule.Day, Time = schedule.Start, EndTime = schedule.End,
                 Evidence = schedule.CitedEvidence, UnparsedModelTiming = null };
         if (verdict.Consistent == true && advanced.ConflictResolution == AcademicConflictResolution.SuggestOnly)
-            return candidate with { ScheduleProposals = proposals.SetItem(index, proposal) };
+            return candidate with { ScheduleProposals = proposals.SetItem(index,
+                proposal with { Reason = "复核模型已确认这个场次，按设置保留为建议。" }) };
         if (verdict.Consistent == true && proposal.UnparsedModelTiming is null && proposal.Date is { } day)
         {
             var promoted = new AcademicRegistrationSession(day, proposal.Time, proposal.EndTime, proposal.Location, null, proposal.Evidence)
@@ -511,7 +525,7 @@ public sealed partial class AcademicNoticeExtractor
     private sealed record ReviewClaimWire(string Id, string Source, string Title, string Kind, string? Change, string? DateRole, string? Date,
         string? Time, string? EndTime, string Evidence, PreviousWire? Previous, string? Concern,
         AcademicExtractionClaim? Original = null, string? Location = null, string? Summary = null, string? Audience = null,
-        string? Course = null, string? OriginalTiming = null);
+        string? Course = null, string? OriginalTiming = null, string? ModelConcern = null);
 
     private static AcademicExtractionClaim OriginalClaim(ReplyItem item) => new(item.DisplayTitle ?? item.Title,
         item.Date, item.Time, item.EndTime, item.DateRole, item.Location, item.Course, item.Audience,
@@ -552,6 +566,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         public string? Id { get; init; }
         public bool? Consistent { get; init; }
+        public bool? ModelConcernResolved { get; init; }
         public string? Reason { get; init; }
         public ReviewedSchedule? Schedule { get; init; }
         public ReviewedFields? Fields { get; init; }

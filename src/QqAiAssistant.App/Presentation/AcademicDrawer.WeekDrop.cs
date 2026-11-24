@@ -157,7 +157,13 @@ internal partial class AcademicDrawer
 
     private async void HeldWeekItem_OnClick(object sender, RoutedEventArgs args)
     {
-        if (_busy || _detached || sender is not FrameworkElement { DataContext: AcademicDrawerRow { CanPlaceInWeek: true } row }) return;
+        if (_busy || _detached || sender is not FrameworkElement { DataContext: AcademicDrawerRow row }) return;
+        if (row.ShowsRegistrationChoices)
+        {
+            SelectPage(DrawerPage.Held, expandItemId: row.PersistedItemId);
+            return;
+        }
+        if (!row.CanPlaceInWeek) return;
         var today = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today;
         var suggested = row.Item.Value.Date ?? (_weekLayout is { } week && !week.Days.Any(column => column.Date == today)
             ? week.Days[0].Date : today);

@@ -514,6 +514,33 @@ public sealed class AcademicScheduleReviewTests
         Assert.All(batches, batch => Assert.InRange(batch.Count, 1, AcademicNoticeExtractor.MaximumReviewItemsPerCall));
     }
 
+    [Theory]
+    [InlineData(true, false, "通知未说明哪个班需要参加。")]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, "独立复核认为与原文不符：原文中的时间是签到截止。")]
+    public async Task A_model_explanation_survives_local_disagreement_and_can_be_superseded_by_review(
+        bool agrees, bool resolvesConcern, string? expected)
+    {
+        const string post = "室内音乐会请在11月22日14:15前到西楼签到。";
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new {
+            title = "室内音乐会", kind = "event", change = "create", evidence = post, date = "2026-11-22",
+            date_quote = "11月22日", time = "14:45", time_quote = "14:45",
+            needs_review = true, review_reason = "通知未说明哪个班需要参加。" } } } });
+        var verdict = agrees
+            ? """[{"id":"r1","consistent":true,"schedule":{"source":"m1","quote":"11月22日14:15","date":"2026-11-22","time":"14:15","date_role":"start"}}]"""
+            : """[{"id":"r1","consistent":false,"reason":"原文中的时间是签到截止。"}]""";
+        if (resolvesConcern) verdict = verdict.Replace("\"consistent\":true", "\"consistent\":true,\"model_concern_resolved\":true", StringComparison.Ordinal);
+        var client = new ScriptedClient(Reply(reply), Reply(verdict));
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+
+        Assert.Equal(expected, candidate.ReviewReason);
+        Assert.Equal(expected is not null, candidate.NeedsReview);
+        Assert.Equal(expected is null ? (AcademicReviewReasonOrigin?)null : AcademicReviewReasonOrigin.Model, candidate.ReviewReasonOrigin);
+        Assert.Contains("通知未说明哪个班需要参加。", client.Requests[1].Question, StringComparison.Ordinal);
+        if (!agrees)
+            Assert.Equal(expected, Assert.Single(candidate.ScheduleProposals ?? []).Reason);
+    }
+
     [AcademicReviewLiveFact]
     public async Task Independent_model_reads_the_same_unlabelled_sources_as_the_control()
     {

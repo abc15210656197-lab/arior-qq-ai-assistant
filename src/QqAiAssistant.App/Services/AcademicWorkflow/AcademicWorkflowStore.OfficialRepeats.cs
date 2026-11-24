@@ -137,7 +137,8 @@ public sealed partial class AcademicWorkflowStore
                     {
                         NeedsReview = item.Value.NeedsReview,
                         ReviewReason = item.Value.ReviewReason,
-                        ReviewReasonOrigin = item.Value.ReviewReasonOrigin
+                        ReviewReasonOrigin = item.Value.ReviewReasonOrigin,
+                        PendingModelReason = item.Value.PendingModelReason
                     } };
                 items[canonical] = merged;
                 removed.Add(item.Id);

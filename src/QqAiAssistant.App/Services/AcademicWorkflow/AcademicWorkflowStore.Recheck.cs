@@ -203,6 +203,7 @@ public sealed partial class AcademicWorkflowStore
                 !CompletesMissingRegistrationDeadline(item, candidate),
             ReviewReason = candidate.ReviewReason,
             ReviewReasonOrigin = candidate.ReviewReasonOrigin,
+            PendingModelReason = candidate.PendingModelReason,
             MemoryRelevance = null
         };
         return merged with
