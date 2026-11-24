@@ -140,6 +140,16 @@ public sealed class ConversationHistoryBackfill(
                         }
                         persisting = false;
                     }
+                    if (page.NewerMessagesMayRemain)
+                    {
+                        // Keep the recovered messages and restart at the newer
+                        // anchor next time, before claiming the window was checked.
+                        cursor = null;
+                        Save(false, "已保存从 QQ 补回的新消息，仍可能有更新的记录，下次补查继续从最新消息核对。",
+                            HistoryFailureCode.Incomplete);
+                        failed++;
+                        break;
+                    }
                     // The start boundary is inclusive: several pages can share
                     // the same second, so equality alone must not stop paging.
                     var reachedStart = page.Messages.Any(item => item.Message.ServerTimestampUtc < start);

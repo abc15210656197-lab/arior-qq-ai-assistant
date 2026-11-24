@@ -156,6 +156,7 @@ public sealed class SnowLumaDialectTests
     {
         var handler = new Handler(
             Messages(GroupEvent("30", "103"), GroupEvent("10", "101"), GroupEvent("20", "102")),
+            Messages(GroupEvent("30", "103")),
             Messages(GroupEvent("10", "101"), GroupEvent("9", "100")),
             Messages(GroupEvent("9", "100")));
         using var client = Client(handler);
@@ -167,7 +168,26 @@ public sealed class SnowLumaDialectTests
         // The anchored read echoing only its anchor is the source's earliest record.
         var last = await client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group), second.OlderCursor);
         Assert.True(last.SourceEarliestReached);
-        Assert.Equal(new[] { "0", "10", "9" }, handler.Anchors);
+        Assert.Equal(new[] { "0", "30", "10", "9" }, handler.Anchors);
+        Assert.Equal(new[] { true, false, true, true }, handler.ReverseOrders);
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public async Task NewestGroupPageRecoversMessagesPastTheLocalAnchor(int count, bool newerMessagesMayRemain)
+    {
+        var handler = new Handler(
+            Messages(GroupEvent("10", "101"), GroupEvent("20", "102")),
+            Messages(GroupEvent("20", "102"), GroupEvent("30", "103")));
+        using var client = Client(handler);
+        var page = await client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group), count: count);
+        Assert.Equal(new[] { "sl:10:101", "sl:20:102", "sl:30:103" },
+            page.Messages.Select(message => message.Observation.ExternalId));
+        Assert.Equal("sl:10:101", page.OlderCursor);
+        Assert.Equal(new[] { "0", "20" }, handler.Anchors);
+        Assert.Equal(new[] { true, false }, handler.ReverseOrders);
+        Assert.Equal(newerMessagesMayRemain, page.NewerMessagesMayRemain);
     }
 
     [Theory]
@@ -251,6 +271,7 @@ public sealed class SnowLumaDialectTests
     {
         private readonly Queue<string> _responses = new(responses);
         internal List<string> Anchors { get; } = [];
+        internal List<bool> ReverseOrders { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Contains(request.RequestUri!.AbsolutePath, new[] { "/get_group_msg_history", "/get_friend_msg_history" });
@@ -258,6 +279,7 @@ public sealed class SnowLumaDialectTests
             // SnowLuma anchors by message_id; NapCat's message_seq parameter must not be sent.
             Assert.False(body.RootElement.TryGetProperty("message_seq", out _));
             Anchors.Add(body.RootElement.GetProperty("message_id").GetString()!);
+            ReverseOrders.Add(body.RootElement.GetProperty("reverse_order").GetBoolean());
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("{\"status\":\"ok\",\"retcode\":0,\"data\":" + _responses.Dequeue() + "}", Encoding.UTF8, "application/json")

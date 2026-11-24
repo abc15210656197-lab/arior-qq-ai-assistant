@@ -168,6 +168,31 @@ public sealed class ConversationHistoryBackfillTests
     }
 
     [Fact]
+    public async Task FullForwardReadPersistsRecoveredMessagesWithoutClosingTheWindow()
+    {
+        var client = new Client();
+        var recovered = Message(Group, "recovered", Start.AddHours(1));
+        client.Pages.Enqueue(new([Message(Group, "before", Start.AddSeconds(-1)), recovered], "older")
+            { NewerMessagesMayRemain = true });
+        client.Pages.Enqueue(new([Message(Group, "before", Start.AddSeconds(-1))], "older"));
+        var stored = new List<SourceMessageEnvelope>();
+        ConversationBackfillCheckpoint? checkpoint = null;
+        var service = new ConversationHistoryBackfill(client, _ => checkpoint, (_, saved) => checkpoint = saved,
+            batch => stored.AddRange(batch));
+
+        var first = await service.RunAsync([Group], Start, End, CancellationToken.None);
+        Assert.Same(recovered, Assert.Single(stored));
+        Assert.Equal(1, first.Failed);
+        Assert.False(checkpoint!.Completed);
+        Assert.Null(checkpoint.OlderCursor);
+
+        var second = await service.RunAsync([Group], Start, End, CancellationToken.None);
+        Assert.Null(client.Cursors[1]);
+        Assert.Equal(0, second.Failed);
+        Assert.True(checkpoint.Completed);
+    }
+
+    [Fact]
     public async Task HalfOpenTimeFilterStoresStartButNotEndOrOlderMessages()
     {
         var client = new Client();

@@ -21,6 +21,9 @@ public sealed record OneBotHistoryPage(IReadOnlyList<SourceMessageEnvelope> Mess
     /// anchor is its form of "no older source records"; never a completeness claim.
     /// </summary>
     public bool SourceEarliestReached { get; init; }
+
+    /// <summary>The newest-page check filled its forward read, so the next check must start from the newest anchor again.</summary>
+    public bool NewerMessagesMayRemain { get; init; }
 }
 
 public sealed record OneBotHistoryRead(

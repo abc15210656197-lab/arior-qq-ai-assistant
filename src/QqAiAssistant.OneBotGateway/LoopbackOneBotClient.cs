@@ -142,13 +142,34 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         ArgumentNullException.ThrowIfNull(conversation);
         if (conversation.Identity.Kind == ConversationKind.Group)
         {
-            return await GetGroupHistoryPageCoreAsync(conversation.Identity.PeerId, conversation.DisplayName,
+            var page = await GetGroupHistoryPageCoreAsync(conversation.Identity.PeerId, conversation.DisplayName,
                 olderCursor, count, conversation.Identity, cancellationToken);
+            return SnowLuma && olderCursor is null
+                ? await CheckForNewerGroupMessagesAsync(conversation, page, count, cancellationToken)
+                : page;
         }
         var envelopes = await ReadPrivateHistoryMessagesAsync(conversation, olderCursor, count, cancellationToken);
         var (cursor, probedEarliest) = await ChooseOlderCursorAsync(envelopes, olderCursor,
             (candidate, token) => ReadPrivateHistoryMessagesAsync(conversation, candidate, count, token, SourceReadPhase.CursorProbe), cancellationToken);
         return new OneBotHistoryPage(envelopes, cursor) { SourceEarliestReached = probedEarliest || IsAnchorOnly(envelopes, olderCursor) };
+    }
+
+    private async Task<OneBotHistoryPage> CheckForNewerGroupMessagesAsync(ConversationDescriptor conversation,
+        OneBotHistoryPage page, int count, CancellationToken cancellationToken)
+    {
+        // SnowLuma starts an unanchored group read at its latest *locally known*
+        // sequence. After a disconnect, the server may have newer messages.
+        var newest = page.Messages.MaxBy(SnowLumaSequence)!;
+        var newestSequence = SnowLumaSequence(newest);
+        var forwardCount = Math.Max(2, count);
+        var forward = await ReadGroupHistoryMessagesAsync(conversation.Identity.PeerId, conversation.DisplayName,
+            newest.Observation.ExternalId, forwardCount, conversation.Identity, cancellationToken, reverseOrder: false);
+        var newer = forward.Where(item => SnowLumaSequence(item) > newestSequence).ToArray();
+        return page with
+        {
+            Messages = page.Messages.Concat(newer).ToArray(),
+            NewerMessagesMayRemain = newer.Length != 0 && forward.Count == forwardCount
+        };
     }
 
     private async Task<IReadOnlyList<SourceMessageEnvelope>> ReadPrivateHistoryMessagesAsync(
