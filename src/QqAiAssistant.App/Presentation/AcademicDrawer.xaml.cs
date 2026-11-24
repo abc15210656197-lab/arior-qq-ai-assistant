@@ -916,7 +916,7 @@ internal partial class AcademicDrawer : UserControl
         if (candidate.Date is null) return candidate.Kind == AcademicItemKind.Notice ? "知晓通知" : role == AcademicDateRole.Deadline ? "未设截止" : "时间待定";
         if (candidate.Time is not { } time)
             return candidate.DateRole == AcademicDateRole.Deadline ? "当日截止" :
-                role == AcademicDateRole.Deadline ? "截止时刻未注明" : "具体时刻未注明";
+                role == AcademicDateRole.Deadline ? "截止时刻未注明" : "当天几点未注明";
         var start = FormatInputTime(time);
         if (candidate.EndTime is { } end)
         {
