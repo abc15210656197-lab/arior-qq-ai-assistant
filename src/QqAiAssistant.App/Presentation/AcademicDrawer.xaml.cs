@@ -38,6 +38,8 @@ internal partial class AcademicDrawer : UserControl
     private bool _busy;
     private bool _detached;
     private int _refreshQueued;
+    private int _sourceChangeGeneration;
+    private int _observedChangeGeneration;
     private int _snapshotRevision;
     private int _requiredSnapshotRevision;
     private TaskCompletionSource<bool>? _folderSaveSnapshot;
@@ -59,6 +61,7 @@ internal partial class AcademicDrawer : UserControl
         InitializeComponent();
         if (chatWindowOnly) AcademicSettingsButton.Visibility = Visibility.Collapsed;
         WeekCalendar.SizeChanged += WeekCalendar_OnSizeChanged;
+        HeldWeekScroll.PreviewMouseWheel += HeldWeekScroll_OnPreviewMouseWheel;
         ItemList.ItemsSource = _rows;
         ItemList.ItemTemplateSelector = new ConfirmationTemplateSelector(
             (DataTemplate)ItemList.Resources["ChecklistItemTemplate"],
@@ -154,11 +157,13 @@ internal partial class AcademicDrawer : UserControl
 
     private void OnSourceChanged()
     {
+        Interlocked.Increment(ref _sourceChangeGeneration);
         if (Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
         _ = Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref _refreshQueued, 0);
-            if (!_detached && IsVisible) QueueSnapshotRefresh(backgroundUpdate: true);
+            if (!_detached && IsVisible && Volatile.Read(ref _sourceChangeGeneration) != _observedChangeGeneration)
+                QueueSnapshotRefresh(backgroundUpdate: true);
         }, DispatcherPriority.Background);
     }
 
@@ -186,7 +191,7 @@ internal partial class AcademicDrawer : UserControl
         _snapshotRevision++;
         // A completed write requires a read started after the commit. Routine progress
         // notifications request a follow-up, but must not starve the current result.
-        if (!backgroundUpdate) _requiredSnapshotRevision = _snapshotRevision;
+        if (!backgroundUpdate) Volatile.Write(ref _requiredSnapshotRevision, _snapshotRevision);
         if (_snapshotReadPending) return;
         _snapshotRefreshTask = ReadSnapshotAsync();
     }
@@ -200,11 +205,15 @@ internal partial class AcademicDrawer : UserControl
             do
             {
                 revision = _snapshotRevision;
+                _observedChangeGeneration = Volatile.Read(ref _sourceChangeGeneration);
                 Func<AcademicDrawerSnapshot> read = _page == DrawerPage.GroupBackgrounds
                     ? _source.GetSnapshot : _source.GetScheduleSnapshot;
-                var snapshot = await new OffDispatcherRead<AcademicDrawerSnapshot>(read, Dispatcher);
+                var currentRevision = revision;
+                var snapshot = await new OffDispatcherRead<AcademicDrawerSnapshot>(read, Dispatcher,
+                    () => Volatile.Read(ref _requiredSnapshotRevision) >= currentRevision
+                        ? DispatcherPriority.Normal : DispatcherPriority.Background);
                 if (_detached) return;
-                if (revision < _requiredSnapshotRevision) continue;
+                if (revision < Volatile.Read(ref _requiredSnapshotRevision)) continue;
                 // A failed read keeps the last usable snapshot. The next change or clock tick retries.
                 if (snapshot is null) return;
                 if (_dialogMoving)
@@ -214,6 +223,7 @@ internal partial class AcademicDrawer : UserControl
                     return;
                 }
                 _committedFolderDepartures.Clear();
+                _committedProposalResolutions.Clear();
                 ApplySnapshot(snapshot);
                 _folderSaveSnapshot?.TrySetResult(true);
                 _folderSaveSnapshot = null;
@@ -365,8 +375,7 @@ internal partial class AcademicDrawer : UserControl
         var rows = _page == DrawerPage.Agenda && _showProcessedClarifications
             ? _clarificationRows.Cast<object>().ToArray()
             : _page == DrawerPage.Agenda
-                ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals)
-                    .Concat(_clarificationRows).ToArray()
+                ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals, _clarificationRows).ToArray()
                 : BuildFolderRows(items, today, time);
         ReconcileRows(_rows, rows,
             row => row switch
@@ -435,7 +444,8 @@ internal partial class AcademicDrawer : UserControl
         }
         if (_weekDetailsOpen && WeekDetailsForm.DataContext is AcademicDrawerRow shown)
         {
-            var current = _weekDays.SelectMany(day => day.Items).FirstOrDefault(row => row.Item.Id == shown.Item.Id);
+            var current = _weekDays.SelectMany(day => day.Items).Concat(_heldWeekRows)
+                .FirstOrDefault(row => row.Item.Id == shown.Item.Id);
             if (current is null && !_busy) CloseWeekDetails();
             else if (current is not null && !shown.SameContent(current)) WeekDetailsForm.DataContext = current;
         }
@@ -556,7 +566,13 @@ internal partial class AcademicDrawer : UserControl
 
     private void WeekItemDetails_OnClick(object sender, RoutedEventArgs args)
     {
-        if (_busy || IsDrawerDialogOpen || sender is not Control { DataContext: AcademicDrawerRow row } control) return;
+        if (sender is Control { DataContext: AcademicDrawerRow row } control)
+            OpenWeekDetails(row, control);
+    }
+
+    private void OpenWeekDetails(AcademicDrawerRow row, Control control)
+    {
+        if (_busy || IsDrawerDialogOpen) return;
         _weekDetailsAnchor = new(control);
         WeekDetailsForm.DataContext = row;
         ShowDialog(WeekDetailsForm, WeekDetailsCloseButton);
@@ -841,6 +857,14 @@ internal partial class AcademicDrawer : UserControl
             .ThenByDescending(LatestSourceTime)
             .ThenBy(AcademicItemTitle.Display, StringComparer.CurrentCulture);
 
+    internal static IOrderedEnumerable<AcademicItem> InLatestSentOrder(IEnumerable<AcademicItem> items) =>
+        items.OrderByDescending(DisplaySentTime)
+            .ThenByDescending(LatestSourceTime)
+            .ThenBy(item => item.IsCompleted)
+            .ThenBy(item => item.Value.Date ?? DateOnly.MaxValue)
+            .ThenBy(item => item.Value.Time ?? TimeOnly.MaxValue)
+            .ThenBy(AcademicItemTitle.Display, StringComparer.CurrentCulture);
+
     internal static IEnumerable<(AcademicItem Item, string? Heading)> InConfirmationOrder(
         IEnumerable<AcademicItem> items, DateOnly today, TimeOnly now, string? calendarItemToExpand = null) => items
         // Opening a row does not keep it visible after its schedule expires.
@@ -909,6 +933,11 @@ internal partial class AcademicDrawer : UserControl
     private static DateTimeOffset LatestSourceTime(AcademicItem item) =>
         item.Sources.Select(source => source.SentAtUtc).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
 
+    internal static DateTimeOffset DisplaySentTime(AcademicItem item) =>
+        PublicationSource(item)?.SentAtUtc is { } published && published != default
+            ? published
+            : LatestSourceTime(item);
+
     internal static string ScheduleDateLabel(AcademicItem item)
     {
         if (item.Value.DateOptions is { IsDefaultOrEmpty: false } options) return FormatDateOptions(options);
@@ -923,6 +952,7 @@ internal partial class AcademicDrawer : UserControl
     internal static AcademicSource? PublicationSource(AcademicItem item) => item.Sources
         .Where(source => source.SentAtUtc != default)
         .OrderBy(source => source.IsCommunity)
+        .ThenByDescending(source => source.SentAtUtc)
         .FirstOrDefault();
 
     private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
@@ -1250,9 +1280,14 @@ internal sealed class OffDispatcherRead<T> : INotifyCompletion where T : class
 {
     private readonly Task<T> _read;
     private readonly Dispatcher _dispatcher;
-    private readonly DispatcherPriority _priority;
+    private readonly Func<DispatcherPriority> _priority;
 
     internal OffDispatcherRead(Func<T> read, Dispatcher dispatcher, DispatcherPriority priority = DispatcherPriority.Background)
+        : this(read, dispatcher, () => priority)
+    {
+    }
+
+    internal OffDispatcherRead(Func<T> read, Dispatcher dispatcher, Func<DispatcherPriority> priority)
     {
         _dispatcher = dispatcher;
         _priority = priority;
@@ -1276,5 +1311,5 @@ internal sealed class OffDispatcherRead<T> : INotifyCompletion where T : class
         return null;
     }
 
-    private void Resume(Action continuation) => _ = _dispatcher.InvokeAsync(continuation, _priority);
+    private void Resume(Action continuation) => _ = _dispatcher.InvokeAsync(continuation, _priority());
 }

@@ -88,7 +88,7 @@ internal partial class AcademicDrawer
         if (_page == DrawerPage.Preview)
             return items.Where(item => IsCurrentPreviewItem(item, today, time))
                 .GroupBy(item => GetSection(item, today, time)).OrderBy(group => group.Key)
-                .SelectMany(group => InAgendaOrder(group).Select((item, index) => new AcademicDrawerRow(item,
+                .SelectMany(group => InLatestSentOrder(group).Select((item, index) => new AcademicDrawerRow(item,
                     index == 0 ? SectionHeading(group.Key) : null, unrelatedReason: _snapshot.UnrelatedReason(item)))).ToArray();
 
         var folder = _page switch
@@ -101,7 +101,7 @@ internal partial class AcademicDrawer
         var selected = items.Where(item => InboxFolder(_snapshot, item) == folder &&
             (!_committedFolderDepartures.TryGetValue(item.Id, out var departed) || departed != folder) &&
             (folder != AcademicItemDisposition.Held || IsHeldFolderItem(item)));
-        return InAgendaOrder(selected).Select(item =>
+        return InLatestSentOrder(selected).Select(item =>
         {
             var unrelatedReason = folder == AcademicItemDisposition.Unrelated
                 ? _snapshot.UnrelatedReason(item) ?? "你已移到与我无关。" : null;
@@ -114,7 +114,7 @@ internal partial class AcademicDrawer
         }).ToArray();
     }
 
-    private AcademicDrawerRow[] HeldWeekRows(IReadOnlyList<AcademicItem> items) => InAgendaOrder(items.Where(item =>
+    private AcademicDrawerRow[] HeldWeekRows(IReadOnlyList<AcademicItem> items) => InLatestSentOrder(items.Where(item =>
             InboxFolder(_snapshot, item) == AcademicItemDisposition.Held && IsHeldFolderItem(item) && !item.GetCalendarItems().Any()))
         .Select(item => new AcademicDrawerRow(item, null, folder: AcademicItemDisposition.Held))
         .ToArray();

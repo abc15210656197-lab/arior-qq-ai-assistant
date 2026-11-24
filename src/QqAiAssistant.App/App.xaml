@@ -326,14 +326,30 @@
         <Grid Background="Transparent" Margin="1">
           <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="{TemplateBinding Orientation}" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" ViewportSize="{TemplateBinding ViewportSize}" Value="{Binding Value, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
             <Track.DecreaseRepeatButton><RepeatButton x:Name="DecreasePage" Command="{x:Static ScrollBar.PageUpCommand}" Style="{StaticResource QuietScrollPage}"/></Track.DecreaseRepeatButton>
-            <Track.Thumb><Thumb MinHeight="24"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ScrollBar}}" CornerRadius="3" Opacity="0.75"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+            <Track.Thumb><Thumb x:Name="PART_Thumb" Width="5" MinHeight="24"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ScrollBar}}" CornerRadius="2.5" Opacity="0.72"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
             <Track.IncreaseRepeatButton><RepeatButton x:Name="IncreasePage" Command="{x:Static ScrollBar.PageDownCommand}" Style="{StaticResource QuietScrollPage}"/></Track.IncreaseRepeatButton>
           </Track>
         </Grid>
-        <ControlTemplate.Triggers><Trigger Property="Orientation" Value="Horizontal"><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/><Setter TargetName="DecreasePage" Property="Command" Value="{x:Static ScrollBar.PageLeftCommand}"/><Setter TargetName="IncreasePage" Property="Command" Value="{x:Static ScrollBar.PageRightCommand}"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers>
+          <Trigger Property="Orientation" Value="Horizontal">
+            <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+            <Setter TargetName="DecreasePage" Property="Command" Value="{x:Static ScrollBar.PageLeftCommand}"/>
+            <Setter TargetName="IncreasePage" Property="Command" Value="{x:Static ScrollBar.PageRightCommand}"/>
+            <Setter TargetName="PART_Thumb" Property="Width" Value="Auto"/>
+            <Setter TargetName="PART_Thumb" Property="Height" Value="5"/>
+            <Setter TargetName="PART_Thumb" Property="MinHeight" Value="0"/>
+            <Setter TargetName="PART_Thumb" Property="MinWidth" Value="24"/>
+          </Trigger>
+        </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
-        <Trigger Property="Orientation" Value="Horizontal"><Setter Property="Width" Value="Auto"/><Setter Property="MinWidth" Value="0"/><Setter Property="Height" Value="7"/></Trigger>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto"/>
+          <Setter Property="MinWidth" Value="0"/>
+          <Setter Property="Height" Value="7"/>
+          <Setter Property="MinHeight" Value="7"/>
+          <Setter Property="MaxHeight" Value="7"/>
+        </Trigger>
         <!-- An empty scrollbar keeps its layout space but has no visible or interactive track. -->
         <Trigger Property="Maximum" Value="0">
           <Setter Property="Opacity" Value="0"/>

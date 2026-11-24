@@ -230,6 +230,20 @@ public sealed class AcademicClarificationPresentationTests
             .Select(element => (string?)element.Attribute("Content")));
     }
 
+    [Fact]
+    public void Clarifications_sort_newest_source_message_first()
+    {
+        var older = Question("older") with { Source = new("m-old", "visible", "旧群名", Time.AddHours(-3)), CreatedAtUtc = Time.AddHours(-3) };
+        var newer = Question("newer") with { Source = new("m-new", "visible", "旧群名", Time.AddHours(2)), CreatedAtUtc = Time.AddHours(2) };
+        var snapshot = Snapshot(older, newer);
+        ObservableCollection<AcademicDrawer.ClarificationRow> rows = [];
+        Dictionary<string, AcademicDrawer.ClarificationRow> editors = [];
+
+        AcademicDrawer.SynchronizeClarificationRows(rows, editors, snapshot, processed: false);
+
+        Assert.Equal(new[] { "newer", "older" }, rows.Select(row => row.Id));
+    }
+
     private static AcademicDrawerSnapshot Snapshot(params AcademicClarificationQuestion[] questions) =>
         new(null, [], "", false) { AllVisibleGroups = [new("visible", "当前群名")], Clarifications = questions };
 

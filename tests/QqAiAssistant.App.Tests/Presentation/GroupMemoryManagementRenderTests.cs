@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.ExceptionServices;
 using System.Diagnostics;
 using System.Windows;
@@ -90,6 +91,9 @@ public sealed partial class GroupMemoryManagementRenderTests
         try
         {
             application.Resources = LoadApplicationResources();
+            AssertHorizontalScrollBarIsSlimInHeldTray();
+            AssertHeldTrayItemClicksIntoZoomingWeekDetailsAndSurvivesRefresh();
+            AssertProposalResolutionRemovesRowImmediatelyWithoutDoubleSnapshotRead();
             AssertRestoringReadItemsLeavesTheFolderInteractive();
             AssertPendingDispositionLeavesOtherRowsInteractive();
             AssertActionsInPendingFolder();
@@ -1289,6 +1293,7 @@ public sealed partial class GroupMemoryManagementRenderTests
         public (string ItemId, AcademicItemDisposition Disposition) LastDisposition { get; private set; }
         public Func<string, Task>? BeforeDisposition { get; init; }
         public Func<string, Task>? BeforeRestore { get; init; }
+        public Func<string, string, bool, Task>? BeforeResolveProposal { get; init; }
         public (string ItemId, bool Participates) LastParticipation { get; private set; }
         public AcademicRegistration? RecheckedRegistration { get; init; }
         public int ActiveGroupCount { get; set; } = 3;
@@ -1352,6 +1357,26 @@ public sealed partial class GroupMemoryManagementRenderTests
         }
         public Task SetCompletedAsync(string itemId, bool completed) => Task.CompletedTask;
         public Task ResolveReviewAsync(string itemId, bool accept) => Task.CompletedTask;
+        public async Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null)
+        {
+            if (BeforeResolveProposal is not null) await BeforeResolveProposal(itemId, proposalId, accept);
+            if (workflow is not null)
+                workflow = workflow with
+                {
+                    Items = workflow.Items.Select(item =>
+                    {
+                        if (item.Id != itemId) return item;
+                        var remaining = (item.Value.ScheduleProposals ?? []).Where(entry => entry.Id != proposalId).ToImmutableArray();
+                        var reviewed = (item.ReviewedScheduleProposalIds ?? []).Add(proposalId);
+                        return item with
+                        {
+                            Value = item.Value with { ScheduleProposals = remaining.IsEmpty ? null : remaining },
+                            ReviewedScheduleProposalIds = reviewed
+                        };
+                    }).ToArray()
+                };
+            Changed?.Invoke();
+        }
         public async Task RestoreReadItemAsync(string itemId)
         {
             if (BeforeRestore is null) return;

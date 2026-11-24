@@ -266,7 +266,10 @@ internal partial class AcademicDrawer
 
         var origin = VisibleWeekCardBounds(_weekDetailsSourceVisual);
         if (WeekDetailsForm.DataContext is AcademicDrawerRow row)
+        {
             WeekDetailsSource.SetHiddenItem(WeekCalendar, row.Item.Id);
+            WeekDetailsSource.SetHiddenItem(HeldWeekTray, row.Item.Id);
+        }
 
         OpenDialogBackdrop(WeekDetailsScrim, animate);
         if (!animate) return;
@@ -342,6 +345,7 @@ internal partial class AcademicDrawer
         WeekDetailsMotionFrame.RenderTransform = Transform.Identity;
         ClearDialogBackdrop();
         WeekDetailsSource.SetHiddenItem(WeekCalendar, null);
+        WeekDetailsSource.SetHiddenItem(HeldWeekTray, null);
         _weekDetailsSourceVisual = null;
     }
 
@@ -354,11 +358,14 @@ internal partial class AcademicDrawer
     private Rect? VisibleWeekCardBounds(FrameworkElement? source)
     {
         if (source is null || !source.IsVisible || TryGetBounds(source, WeekDetailsDialog) is not { } bounds) return null;
-        var viewport = WeekCalendar.Template?.FindName("PART_ScrollContentPresenter", WeekCalendar) as FrameworkElement ?? WeekCalendar;
+        var container = source.IsDescendantOf(HeldWeekTraySurface) ? HeldWeekScroll : WeekCalendar;
+        var viewport = container.Template?.FindName("PART_ScrollContentPresenter", container) as FrameworkElement ?? container;
         if (TryGetBounds(viewport, WeekDetailsDialog) is not { } area) return null;
         bounds.Intersect(area);
         return bounds.IsEmpty || bounds.Width < 1 || bounds.Height < 1 ? null : bounds;
     }
+
+    internal Rect? VisibleWeekDetailsOriginForTest(Control card) => VisibleWeekCardBounds(FindWeekCardVisual(card));
 
     private void TransformWeekDetails((double ScaleX, double ScaleY, double X, double Y) from,
         (double ScaleX, double ScaleY, double X, double Y) to, int duration, bool closing = false, Action? onSettled = null)

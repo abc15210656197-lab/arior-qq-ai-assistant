@@ -155,15 +155,30 @@ internal partial class AcademicDrawer
         _heldWeekPreviewLayer = null;
     }
 
-    private async void HeldWeekItem_OnClick(object sender, RoutedEventArgs args)
+    private void HeldWeekScroll_OnPreviewMouseWheel(object sender, MouseWheelEventArgs args)
     {
-        if (_busy || _detached || sender is not FrameworkElement { DataContext: AcademicDrawerRow row }) return;
-        if (row.ShowsRegistrationChoices)
-        {
-            SelectPage(DrawerPage.Held, expandItemId: row.PersistedItemId);
-            return;
-        }
-        if (!row.CanPlaceInWeek) return;
+        if (sender is not ScrollViewer scroll || scroll.ScrollableWidth <= 0 || args.Delta == 0) return;
+        var target = Math.Clamp(scroll.HorizontalOffset - args.Delta * 0.45, 0, scroll.ScrollableWidth);
+        if (Math.Abs(target - scroll.HorizontalOffset) < 0.1) return;
+        scroll.ScrollToHorizontalOffset(target);
+        args.Handled = true;
+    }
+
+    private void HeldWeekItem_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_busy || _detached || _heldWeekDragItemId is not null ||
+            sender is not Control { DataContext: AcademicDrawerRow row } control) return;
+        OpenWeekDetails(row, control);
+    }
+
+    private async void PlaceHeldWeekFromDetails_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_busy || _detached || sender is not FrameworkElement { DataContext: AcademicDrawerRow { CanPlaceInWeek: true } row }) return;
+        await ShowPlaceHeldWeekDialogAsync(row);
+    }
+
+    private async Task ShowPlaceHeldWeekDialogAsync(AcademicDrawerRow row)
+    {
         var today = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today;
         var suggested = row.Item.Value.Date ?? (_weekLayout is { } week && !week.Days.Any(column => column.Date == today)
             ? week.Days[0].Date : today);
@@ -198,7 +213,9 @@ internal partial class AcademicDrawer
             chosenTime = time.SelectedTime;
             motion.Dismiss(() => dialog.DialogResult = true);
         };
-        if (dialog.ShowDialog() == true) await PlaceHeldWeekItemAsync(row.Item.Id, chosenDate, chosenTime);
+        if (dialog.ShowDialog() != true) return;
+        if (_weekDetailsOpen) HideDialog();
+        await PlaceHeldWeekItemAsync(row.Item.Id, chosenDate, chosenTime);
     }
 
     private async Task PlaceHeldWeekItemAsync(string itemId, DateOnly date, TimeOnly? time)

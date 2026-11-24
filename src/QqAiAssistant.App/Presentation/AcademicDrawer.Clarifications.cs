@@ -90,7 +90,9 @@ internal partial class AcademicDrawer
             else editors.Add(question.Id, new ClarificationRow(current));
         }
         var selected = visible.Where(question => (question.Status != AcademicClarificationStatus.Pending) == processed);
-        var ordered = processed ? selected.OrderByDescending(question => question.UpdatedAtUtc) : selected.OrderBy(question => question.CreatedAtUtc);
+        var ordered = processed
+            ? selected.OrderByDescending(question => question.Source.SentAtUtc).ThenByDescending(question => question.UpdatedAtUtc)
+            : selected.OrderByDescending(question => question.Source.SentAtUtc).ThenByDescending(question => question.CreatedAtUtc);
         var next = ordered.ThenBy(question => question.Id, StringComparer.Ordinal).Select(question => editors[question.Id]).ToArray();
         ReconcileRows(rows, next, row => row.Id, ReferenceEquals);
     }

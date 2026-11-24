@@ -640,17 +640,25 @@
               <DockPanel x:Name="HeldWeekTraySurface" Visibility="Collapsed" Margin="0,5,0,0">
                 <TextBlock DockPanel.Dock="Left" Text="待安排" FontSize="11" FontWeight="SemiBold"
                            Foreground="{StaticResource AcademicGoldInk}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                <ScrollViewer HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled">
+                <ScrollViewer x:Name="HeldWeekScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                   <ItemsControl x:Name="HeldWeekTray" AutomationProperties.Name="周历待安排事项">
                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>
-                        <Button Style="{StaticResource ChecklistAction}" Margin="0,0,4,0" MaxWidth="220"
-                                PreviewMouseLeftButtonDown="HeldWeekItem_OnPreviewMouseLeftButtonDown"
-                                PreviewMouseMove="HeldWeekItem_OnPreviewMouseMove" Click="HeldWeekItem_OnClick"
-                                ToolTip="点击查看安排；未定日期的事项也可拖到周历" AutomationProperties.Name="{Binding Title}">
-                          <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
-                        </Button>
+                        <Border x:Name="HeldWeekItemVisual" Margin="0,0,4,0">
+                          <Border.Opacity>
+                            <MultiBinding Converter="{StaticResource WeekDetailsSourceOpacity}">
+                              <Binding Path="Item.Id"/>
+                              <Binding Path="(p:WeekDetailsSource.HiddenItem)" RelativeSource="{RelativeSource Self}"/>
+                            </MultiBinding>
+                          </Border.Opacity>
+                          <Button Style="{StaticResource ChecklistAction}" Margin="0" MaxWidth="220"
+                                  PreviewMouseLeftButtonDown="HeldWeekItem_OnPreviewMouseLeftButtonDown"
+                                  PreviewMouseMove="HeldWeekItem_OnPreviewMouseMove" Click="HeldWeekItem_OnClick"
+                                  ToolTip="点击查看详情；未定日期的事项也可拖到周历" AutomationProperties.Name="{Binding Title}">
+                            <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                          </Button>
+                        </Border>
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
@@ -1900,6 +1908,32 @@
                     </DataTemplate></ItemsControl.ItemTemplate>
                   </ItemsControl>
                 </Border>
+                <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,10,0,0" Margin="0,13,0,0"
+                        Visibility="{Binding ShowsRegistrationChoices, Converter={StaticResource BooleanVisibility}}">
+                  <StackPanel>
+                    <TextBlock Text="选择要加入周历的场次" FontSize="13" FontWeight="SemiBold"/>
+                    <ItemsControl ItemsSource="{Binding RegistrationChoices}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Grid Margin="0,5,0,0">
+                            <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*"/>
+                              <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,8,0" VerticalAlignment="Center">
+                              <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                              <TextBlock Text="{Binding Arrangement}" TextWrapping="Wrap" FontSize="12" ToolTip="{Binding Session.Evidence.Quote}"
+                                         Foreground="{StaticResource AcademicGoldInk}"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="{Binding ActionLabel}" VerticalAlignment="Center"
+                                    AutomationProperties.Name="{Binding AccessibleAction}" Click="RegistrationSession_OnClick"
+                                    Style="{StaticResource AcademicChoiceChip}"/>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </Border>
                 <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,10,0,0" Margin="0,13,0,0">
                   <Border.Style>
                     <Style TargetType="Border">
@@ -1912,6 +1946,7 @@
                             <Condition Binding="{Binding CanRecheck}" Value="False"/>
                             <Condition Binding="{Binding CanComplete}" Value="False"/>
                             <Condition Binding="{Binding CanReturnPending}" Value="False"/>
+                            <Condition Binding="{Binding CanPlaceInWeek}" Value="False"/>
                           </MultiDataTrigger.Conditions>
                           <Setter Property="Visibility" Value="Collapsed"/>
                         </MultiDataTrigger>
@@ -1920,6 +1955,9 @@
                   </Border.Style>
                   <StackPanel>
                   <WrapPanel>
+                    <Button Content="排入周历" Click="PlaceHeldWeekFromDetails_OnClick" Style="{StaticResource WeekDetailsPrimaryAction}"
+                            ToolTip="选择日期和时间排入周历"
+                            Visibility="{Binding CanPlaceInWeek, Converter={StaticResource BooleanVisibility}}"/>
                     <Button Content="{Binding CompletionAction}" Click="CompleteItem_OnClick" Style="{StaticResource WeekDetailsPrimaryAction}"
                             ToolTip="切换这条待办的完成状态"
                             Visibility="{Binding CanComplete, Converter={StaticResource BooleanVisibility}}"/>

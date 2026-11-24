@@ -388,6 +388,9 @@ public sealed class AcademicDrawerLayoutTests
             (string?)element.Attribute(Xaml + "Name") == "WeekCalendarBody");
         Assert.Equal("True", (string?)weekBody.Attribute("AllowDrop"));
         Assert.Equal("HeldWeek_OnPreviewDrop", (string?)weekBody.Attribute("PreviewDrop"));
+        var heldScroll = Assert.Single(layout.Descendants(Ui + "ScrollViewer"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "HeldWeekScroll");
+        Assert.Equal("Auto", (string?)heldScroll.Attribute("HorizontalScrollBarVisibility"));
         var heldTray = Assert.Single(layout.Descendants(Ui + "ItemsControl"), element =>
             (string?)element.Attribute(Xaml + "Name") == "HeldWeekTray");
         var heldTrayItem = Assert.Single(heldTray.Descendants(Ui + "Button"));
@@ -396,6 +399,7 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Equal("HeldWeekItem_OnClick", (string?)heldTrayItem.Attribute("Click"));
         var details = Assert.Single(layout.Descendants(Ui + "StackPanel"), element =>
             (string?)element.Attribute(Xaml + "Name") == "WeekDetailsForm");
+        Assert.Contains(details.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "PlaceHeldWeekFromDetails_OnClick");
         Assert.Contains(details.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "CompleteItem_OnClick");
         var detailsFolderActions = details.Descendants(Ui + "Button")
             .Where(button => (string?)button.Attribute("Click") == "ItemDisposition_OnClick");
