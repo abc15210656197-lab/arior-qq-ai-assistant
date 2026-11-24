@@ -67,7 +67,6 @@ internal sealed partial class AcademicWorkflowController
         int remaining;
         string groupName;
         AcademicGroupBackgroundModelSelection? provider;
-        bool reviewWithAi;
         lock (_gate)
         {
             if (_disposed || _groupBackgroundRun is not null || stop.IsCancellationRequested ||
@@ -84,9 +83,6 @@ internal sealed partial class AcademicWorkflowController
             remaining = inputs.Count - 1;
             groupName = _backgroundGroups.FirstOrDefault(group => group.Id == input.GroupId)?.Name ?? input.GroupId;
             provider = CaptureProviderOverride();
-            var community = _communityGroups.Any(group => group.Id == input.GroupId);
-            reviewWithAi = VerificationOptionsFor(new AcademicSource("knowledge", input.GroupId, input.GroupId,
-                DateTimeOffset.UtcNow, IsCommunity: community)).VerifyWithAi;
             _knowledgeStatus = $"正在把“{groupName}”的旧记忆整理成卡片（还剩 {inputs.Count} 个群）。";
         }
         Changed?.Invoke();
@@ -99,7 +95,7 @@ internal sealed partial class AcademicWorkflowController
                 if (!await PrepareModelAsync(model, stop).ConfigureAwait(false))
                     throw new InvalidOperationException($"{model.ProviderLabel} 暂时不可用或没有提供 {model.ModelId}");
                 cards.AddRange(await AcademicKnowledgeMigrator.ReadAsync(model.Client, model.ModelId, model.ReasoningEffort,
-                    background, reviewWithAi, DateTimeOffset.UtcNow, stop).ConfigureAwait(false));
+                    background, DateTimeOffset.UtcNow, stop).ConfigureAwait(false));
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }

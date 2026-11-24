@@ -37,7 +37,7 @@ internal static class AcademicKnowledgeMigrator
     internal sealed record Proposal(AcademicKnowledgeKind Kind, bool Global, string? Key, string Text, int Citation);
 
     internal static async Task<IReadOnlyList<AcademicKnowledgeCard>> ReadAsync(ILocalAiClient client, string modelId,
-        string? reasoningEffort, AcademicGroupBackground background, bool reviewWithAi, DateTimeOffset now, CancellationToken token)
+        string? reasoningEffort, AcademicGroupBackground background, DateTimeOffset now, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(background);
@@ -72,7 +72,7 @@ internal static class AcademicKnowledgeMigrator
         var doubtful = new List<Proposal>();
         foreach (var proposal in Parse(completion.Answer, quotes.Count))
             (PassesProgramCheck(proposal, quotes[proposal.Citation].Quote) ? passed : doubtful).Add(proposal);
-        if (doubtful.Count > 0 && reviewWithAi)
+        if (doubtful.Count > 0)
         {
             var (approved, _) = await AcademicKnowledgeReview.ReviewAsync(client, modelId, reasoningEffort,
                 doubtful.Select(proposal => new AcademicKnowledgeReview.Claim(proposal.Text, proposal.Key,

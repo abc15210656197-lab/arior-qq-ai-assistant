@@ -35,7 +35,6 @@ public sealed partial class AcademicNoticeExtractor
             var byAlias = rows.ToDictionary(item => aliases[item.Source.MessageId], StringComparer.Ordinal);
             var result = new AcademicExtractionResult();
             foreach (var notice in notices) result.Add(notice.Source.MessageId, []);
-            if (AnswerSmallTalkLocally(result, notices)) return result;
             var evidence = rows.Select(item => BuildEvidence(aliases[item.Source.MessageId], item, AnchorRole(item, "同群原文")) with
             {
                 AcademicCommunityGroup = group,
@@ -86,6 +85,7 @@ public sealed partial class AcademicNoticeExtractor
             try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
             catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
             if (reply is null || reply.Length > notices.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
+            var reviewNotices = notices.ToDictionary(n => n.Source.MessageId, StringComparer.Ordinal);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in reply)
             {
@@ -125,7 +125,7 @@ public sealed partial class AcademicNoticeExtractor
                     var candidate = verifyWithProgram
                         ? ValidateCommunityCandidate(item, notice, context, memory, fingerprint, row.Source, relevanceRules, Options,
                             completion.Answer)
-                        : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true, Options);
+                        : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true, Options, row.Source);
                     if (candidate is not null)
                     {
                         candidates.Add(candidate);
@@ -134,7 +134,13 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 var distinct = RemoveRedundantRegistrationItems(candidates.Distinct());
                 result[notice.Source.MessageId] = distinct;
-                if (bindings.Count > 0) attachEvidence(notice.Source.MessageId, bindings.Values.ToArray());
+                if (bindings.Count > 0)
+                {
+                    var bound = bindings.Values.ToArray();
+                    attachEvidence(notice.Source.MessageId, bound);
+                    reviewNotices[notice.Source.MessageId] = notice with { Context = (notice.Context ?? []).Concat(bound)
+                        .DistinctBy(n => n.Source.MessageId).ToArray() };
+                }
                 if (!manuallyRejected)
                 {
                     result.Clarifications.AddRange(ReadClarifications(row.Questions, notice, distinct));
@@ -142,9 +148,9 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
-            if (verifyWithAi ?? _reviewSchedules)
-                await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
-                    verifyWithProgram, materials).ConfigureAwait(false);
+            if (verifyWithAi == true || _reviewSchedules)
+                await ReviewSchedulesAsync(result, reviewNotices.Values, modelId, reasoningEffort, acceptPartial: false, token,
+                    verifyWithProgram, materials, reviewRoutineItems: verifyWithAi ?? _reviewSchedules).ConfigureAwait(false);
             await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi ?? _reviewSchedules, token)
                 .ConfigureAwait(false);
             return result;
@@ -219,7 +225,6 @@ public sealed partial class AcademicNoticeExtractor
             evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "普通群消息")) with { AcademicCommunityGroup = group });
         }
         if (evidence.Count == 0) return result;
-        if (!recheckExisting && AnswerSmallTalkLocally(result, notices)) return result;
         var remainingCharacters = MaximumCommunityBatchCharacters - notices.Sum(notice => (long)notice.Text.Length);
         var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byAlias.Values, token).ConfigureAwait(false), byAlias.Values);
         var remainingMaterials = (int)Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
@@ -306,7 +311,7 @@ public sealed partial class AcademicNoticeExtractor
                     ? ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
                         memory, memoryFingerprint, row.Source, relevanceRules, Options)
                     : ParseUnverifiedCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source), targets: null,
-                        memory, memoryFingerprint, relevanceRules, communityOnly: true, Options))
+                        memory, memoryFingerprint, relevanceRules, communityOnly: true, Options, row.Source))
                 .OfType<AcademicCandidate>()
                 .Distinct());
             result[notice.Source.MessageId] = candidates;
@@ -319,9 +324,9 @@ public sealed partial class AcademicNoticeExtractor
             }
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
-        if (verifyWithAi)
+        if (verifyWithAi || _reviewSchedules)
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
-                verifyWithProgram, materials).ConfigureAwait(false);
+                verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
         await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, token).ConfigureAwait(false);
         return result;
     }

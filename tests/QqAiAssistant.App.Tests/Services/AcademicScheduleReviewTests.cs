@@ -7,7 +7,16 @@ using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
 
-/// <summary>Synthetic posts and scripted fake model replies only; no storage, network or real archive.</summary>
+public sealed class AcademicReviewLiveFactAttribute : FactAttribute
+{
+    public AcademicReviewLiveFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("QQAI_RUN_BLIND_SCHEDULE_REVIEW") != "1")
+            Skip = "Explicit opt-in for an independent review of synthetic posts with the configured CLI.";
+    }
+}
+
+/// <summary>Synthetic notices only. The live independent-review experiment is opt-in.</summary>
 public sealed class AcademicScheduleReviewTests
 {
     // Wednesday 2026-11-18 10:00 Beijing time.
@@ -212,7 +221,7 @@ public sealed class AcademicScheduleReviewTests
     }
 
     [Fact]
-    public async Task An_image_reading_without_the_image_sent_is_not_reviewed_and_stays_a_suggestion()
+    public async Task Missing_image_is_still_reviewed_with_the_available_text_and_can_remain_a_suggestion()
     {
         var notice = new AcademicNotice(Source, "H 引〕 ework 3\n截 二 时 间 ] 1 一 《 4 21 : 23") { IsImageText = true };
         var reply = JsonSerializer.Serialize(new[]
@@ -220,11 +229,12 @@ public sealed class AcademicScheduleReviewTests
             new { source = "m1", items = new[] { new { title = "Homework 3", kind = "task", evidence = "Homework 3 截止时间 11-22 21:23",
                 change = "create", date_role = "deadline", date = "2026-11-22", time = "21:23" } } }
         });
-        var client = new ScriptedClient(Reply(reply));
+        var client = new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":false,"reason":"收到的文字无法确认截止时间。"}]"""));
 
         var candidate = Assert.Single((await Extractor(client).ExtractAsync([notice]))["m-post"]);
 
-        Assert.Single(client.Requests);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Empty(client.Requests[1].AcademicImages);
         Assert.Null(candidate.Date);
         Assert.Single(candidate.ScheduleProposals ?? []);
     }
@@ -463,6 +473,84 @@ public sealed class AcademicScheduleReviewTests
             Assert.True(remaining.IsRegistrationSession);
             Assert.StartsWith(AcademicNoticeExtractor.ScheduleReviewDisagreementPrefix, remaining.Reason, StringComparison.Ordinal);
             Assert.Contains("周六时间尚未最终敲定", remaining.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_local_hold_can_be_corrected_with_cited_fields_regardless_of_routine_review(bool routine, bool community)
+    {
+        const string post = "室内音乐会请在11月22日14:15到西楼签到。";
+        var reply = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new {
+            title = "室内音乐会", kind = "event", change = "create", evidence = post, date = "2026-11-22",
+            date_quote = "11月22日", time = "14:45", time_quote = "14:45" } } } });
+        const string verdict = """[{"id":"r1","consistent":true,"schedule":{"source":"m1","quote":"11月22日14:15","date":"2026-11-22","time":"14:15","date_role":"start"},"fields":{"source":"m1","quote":"到西楼签到","location":"西楼"}}]""";
+        var client = new ScriptedClient(Reply(reply), Reply(verdict));
+        var extractor = Extractor(client);
+        var notice = new AcademicNotice(Source with { IsCommunity = community }, post);
+        var result = community ? await extractor.ExtractCommunityAsync([notice], verifyWithAi: routine)
+            : await extractor.ExtractAsync([notice], verifyWithAi: routine);
+        var candidate = Assert.Single(result["m-post"]);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Contains("\"original\"", client.Requests[1].Question, StringComparison.Ordinal);
+        Assert.Equal(new TimeOnly(14, 15), candidate.Time);
+        Assert.Equal("11月22日14:15", candidate.ScheduleEvidence?.Quote);
+        Assert.Equal("西楼", candidate.Location);
+        Assert.Equal("到西楼签到", candidate.LocationEvidence?.Quote);
+        Assert.False(candidate.NeedsReview);
+    }
+
+    [Fact]
+    public void Every_session_gets_a_verdict_even_if_one_notice_spans_multiple_review_requests()
+    {
+        var rows = Enumerable.Range(0, AcademicNoticeExtractor.MaximumReviewItemsPerCall + 9)
+            .Select(index => new AcademicNoticeExtractor.ReviewTarget("one-notice", 0, $"session-{index}")).ToList();
+        rows.Add(new("another-notice", 0));
+        var batches = AcademicNoticeExtractor.ReviewChunks(rows).ToArray();
+        Assert.Equal(rows, batches.SelectMany(batch => batch));
+        Assert.All(batches, batch => Assert.InRange(batch.Count, 1, AcademicNoticeExtractor.MaximumReviewItemsPerCall));
+    }
+
+    [AcademicReviewLiveFact]
+    public async Task Independent_model_reads_the_same_unlabelled_sources_as_the_control()
+    {
+        var source = new AcademicNotice(Source, "木刻作品交流在11月22日15:35开始，地点是展厅。");
+        var second = new AcademicNotice(Source with { MessageId = "m-second" }, "歌会拟在11月23日或24日举办，具体几点和最终日期另行通知。");
+        var draft = JsonSerializer.Serialize(new[] {
+            new { source = "m1", items = new[] { new { title = "木刻作品交流", evidence = source.Text, kind = "event", change = "create",
+                date = "2026-11-22", date_quote = "11月22日", time = "16:35", time_quote = "16:35" } } },
+            new { source = "m2", items = new[] { new { title = "歌会", evidence = second.Text, kind = "event", change = "create",
+                date = "2026-11-23", date_quote = "11月23日", time = "10:00", time_quote = "10:00" } } }
+        });
+        AcademicNotice[] notices = [source, second];
+        var control = await new AcademicNoticeExtractor(new ScriptedClient(Reply(draft))).ExtractAsync(notices);
+        var client = new LiveReviewClient(draft);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var reviewed = await Extractor(client).ExtractAsync(notices, timeout.Token,
+            modelId: "gpt-6.1-terra", reasoningEffort: "medium", verifyWithAi: false);
+        Assert.Equal(1, client.Reviews);
+        Assert.True(Assert.Single(control["m-post"]).NeedsReview);
+        var first = Assert.Single(reviewed["m-post"]);
+        Assert.False(first.NeedsReview);
+        Assert.Equal(new TimeOnly(15, 35), first.Time);
+        Assert.Equal(new DateOnly(2026, 11, 22), first.Date);
+        Assert.True(Assert.Single(reviewed["m-second"]).NeedsReview);
+    }
+
+    private sealed class LiveReviewClient(string draft) : ILocalAiClient
+    {
+        private readonly CodexCliAiClient _client = new();
+        public int Reviews { get; private set; }
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken token = default) => _client.GetModelsAsync(token);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken token = default)
+        {
+            if (!request.Question.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, StringComparison.Ordinal))
+                return Task.FromResult(Reply(draft));
+            Reviews++;
+            return _client.CompleteAsync(request, token);
         }
     }
 

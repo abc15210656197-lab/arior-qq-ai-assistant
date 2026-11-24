@@ -555,7 +555,7 @@
             <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Padding="18,0,0,0">
               <StackPanel>
                 <TextBlock Text="核对方式" FontSize="14" FontWeight="SemiBold"/>
-                <TextBlock Style="{StaticResource Caption}" Text="选择模型整理出事项后，是否再经程序和独立 AI 复核。" TextWrapping="Wrap" Margin="0,3,0,10"/>
+                <TextBlock Style="{StaticResource Caption}" Text="选择日常核对方式。程序对整理结果有疑问时，始终由模型结合原文复核。" TextWrapping="Wrap" Margin="0,3,0,10"/>
                 <Button x:Name="RuleVerificationStrictButton" Click="SelectStrictVerification_OnClick"
                         Style="{StaticResource RuleVerificationCard}" Tag="{Binding IsStrictVerification}"
                         AutomationProperties.AutomationId="RuleVerificationStrictButton"
@@ -597,7 +597,7 @@
                           <TextBlock Text="其他群推荐" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
                         </Border>
                       </WrapPanel>
-                      <TextBlock Text="直接采信模型整理结果，不做额外核对与拦截；响应更快、更省用量。"
+                      <TextBlock Text="日程直接采用模型的整理结果，省去常规复核。"
                                  Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     </StackPanel>
                   </Grid>
@@ -741,7 +741,7 @@
                         <CheckBox x:Name="RuleVerifyWithProgram" Content="程序复核" IsChecked="{Binding VerifyWithProgram, Mode=TwoWay}"
                                   Margin="0,0,14,0" ToolTip="用本机规则核对引文、日期、时刻与标题；关闭后直接采信模型整理结果。"/>
                         <CheckBox x:Name="RuleVerifyWithAi" Content="AI 复核" IsChecked="{Binding VerifyWithAi, Mode=TwoWay}"
-                                  ToolTip="程序复核未确认或有疑点时，另起一次独立模型调用核对原文。"/>
+                                  ToolTip="开启后按所选规则复核其他事项。程序有疑点的事项始终交给模型。" />
                       </WrapPanel>
                       <TextBlock Text="底层开关（按需微调）" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </DockPanel>

@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
@@ -82,18 +83,17 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     /// <summary>
-    /// Settles the cards the program's check did not pass: with the rule's AI review on, one separate call judges them
-    /// against their message and keeps those it approves; otherwise they are dropped. A review that cannot be had drops
-    /// them too and never fails the batch, as knowledge is optional.
+    /// Settles the cards the program's check did not pass: the live extraction always sends doubtful knowledge to the model.
+    /// A failed review leaves the notice available for retry.
     /// </summary>
     private async Task SettleKnowledgeAsync(AcademicExtractionResult result, IEnumerable<AcademicNotice> notices, string? modelId,
-        string? reasoningEffort, bool reviewWithAi, CancellationToken cancellationToken)
+        string? reasoningEffort, bool reviewWithAi, CancellationToken cancellationToken, bool acceptPartial = false)
     {
         result.Knowledge.RemoveAll(proposal => result.Failures.ContainsKey(proposal.Source.MessageId));
         var doubtful = result.Knowledge.Where(proposal => !proposal.Accepted).ToArray();
         if (doubtful.Length == 0) return;
         result.Knowledge.RemoveAll(proposal => !proposal.Accepted);
-        if (!reviewWithAi) return;
+        if (!reviewWithAi && !_reviewSchedules) return;
         var texts = notices.DistinctBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
             .ToDictionary(notice => notice.Source.MessageId, notice => notice.Text, StringComparer.Ordinal);
         (modelId, reasoningEffort) = ReviewModelFor(Options, modelId, reasoningEffort);
@@ -111,24 +111,17 @@ public sealed partial class AcademicNoticeExtractor
         catch (Exception error) when (error is InvalidDataException or LocalAiException)
         {
             result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, ReplyUsage(error));
+            if (!acceptPartial)
+            {
+                if (result.TokenUsage is { } total) ReplyUsages.AddOrUpdate(error, total);
+                throw;
+            }
+            foreach (var sourceId in doubtful.Select(card => card.Source.MessageId).Distinct(StringComparer.Ordinal))
+            {
+                result.Forget(sourceId);
+                result.Failures[sourceId] = DiagnosticFailure.ScheduleReviewUnavailable;
+            }
         }
-    }
-
-    internal const string SmallTalkReason = "本机判定整批都是闲聊（如“收到”“哈哈”、表情），未调用模型。";
-
-    /// <summary>
-    /// A batch of nothing but small talk gives the model nothing to organize, so it is recorded as background here
-    /// without a model call. One message that is not small talk sends the whole batch as before.
-    /// </summary>
-    private static bool AnswerSmallTalkLocally(AcademicExtractionResult result, IReadOnlyList<AcademicNotice> notices)
-    {
-        if (notices.Count == 0 || !notices.All(AcademicSmallTalk.IsSmallTalk)) return false;
-        foreach (var notice in notices)
-        {
-            result[notice.Source.MessageId] = [];
-            result.DecisionReasons[notice.Source.MessageId] = SmallTalkReason;
-        }
-        return true;
     }
 
     private static string Bounded(string text, int maximumLength)

@@ -43,7 +43,8 @@ internal static class AcademicKnowledgeReview
             var completion = await client.CompleteAsync(new AiRequest(modelId, Instruction + "\n" + string.Join("\n", lines), [])
                 { IsKnowledgeReading = true, ReasoningEffort = reasoningEffort, MaximumOutputTokens = 2048 }, token).ConfigureAwait(false);
             usage = AcademicRunTokenUsage.Sum(usage, AcademicRunTokenUsage.From(completion.Usage));
-            if (completion.Status != AiCompletionStatus.Completed) continue;
+            if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length")
+                throw new InvalidDataException("模型没有完成知识复核。");
             foreach (var index in ReadVerdicts(completion.Answer, chunk.Length)) approved.Add(start + index);
         }
         return (approved, usage);
@@ -54,17 +55,22 @@ internal static class AcademicKnowledgeReview
         var approved = new HashSet<int>();
         JsonDocument document;
         try { document = JsonDocument.Parse(JsonArrayText(answer), new JsonDocumentOptions { MaxDepth = 6 }); }
-        catch (Exception error) when (error is JsonException or InvalidDataException) { return approved; }
+        catch (JsonException error) { throw new InvalidDataException("知识复核结果无法读取。", error); }
         using (document)
         {
-            if (document.RootElement.ValueKind != JsonValueKind.Array) return approved;
+            var seen = new HashSet<int>();
+            if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() != count)
+                throw new InvalidDataException("知识复核未逐项完成。");
             foreach (var verdict in document.RootElement.EnumerateArray())
-                if (verdict.ValueKind == JsonValueKind.Object &&
-                    verdict.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String &&
-                    id.GetString() is { } text && text.StartsWith('k') &&
-                    int.TryParse(text.AsSpan(1), out var number) && number >= 1 && number <= count &&
-                    verdict.TryGetProperty("consistent", out var consistent) && consistent.ValueKind == JsonValueKind.True)
-                    approved.Add(number - 1);
+            {
+                if (verdict.ValueKind != JsonValueKind.Object || !verdict.TryGetProperty("id", out var id) ||
+                    id.ValueKind != JsonValueKind.String || id.GetString() is not { } text || !text.StartsWith('k') ||
+                    !int.TryParse(text.AsSpan(1), out var number) || number < 1 || number > count || !seen.Add(number) ||
+                    !verdict.TryGetProperty("consistent", out var consistent) ||
+                    consistent.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new InvalidDataException("知识复核未逐项完成。");
+                if (consistent.GetBoolean()) approved.Add(number - 1);
+            }
         }
         return approved;
     }

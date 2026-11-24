@@ -10,52 +10,20 @@ public sealed class AcademicTokenSavingTests
     private static readonly DateTimeOffset Sent = new(2026, 11, 20, 2, 0, 0, TimeSpan.Zero);
 
     [Theory]
-    [InlineData("收到", true)]
-    [InlineData("好的呀", true)]
-    [InlineData("哈哈哈哈哈", true)]
-    [InlineData("666", true)]
-    [InlineData("谢谢老师～", true)]
-    [InlineData("[表情]", true)]
-    [InlineData("👍👍", true)]
-    [InlineData("？", true)]
-    [InlineData("OK", true)]
-    [InlineData("6点开会", false)]
-    [InlineData("收到，明天交", false)]
-    [InlineData("+1", false)]
-    [InlineData("好的 我报名", false)]
-    [InlineData("周五交作业", false)]
-    [InlineData("https://example.com", false)]
-    [InlineData("请同学们看群公告", false)]
-    public void Small_talk_is_told_apart_from_anything_that_might_matter(string text, bool smallTalk) =>
-        Assert.Equal(smallTalk, AcademicSmallTalk.IsSmallTalkText(text));
-
-    [Fact]
-    public void A_message_with_a_link_picture_or_material_is_never_small_talk()
-    {
-        Assert.True(AcademicSmallTalk.IsSmallTalk(Notice("m-1", "收到")));
-        Assert.False(AcademicSmallTalk.IsSmallTalk(Notice("m-1", "收到") with { LinkedUrls = ["https://example.com"] }));
-        Assert.False(AcademicSmallTalk.IsSmallTalk(Notice("m-1", "收到") with { IsImageText = true }));
-        Assert.False(AcademicSmallTalk.IsSmallTalk(Notice("m-1", "收到") with { RepairFeedback = "引用不符" }));
-    }
-
-    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_batch_of_nothing_but_small_talk_is_answered_here_without_a_model_call(bool community)
+    public async Task The_model_decides_what_an_acknowledgement_means_even_if_the_entire_batch_is_short(bool community)
     {
-        var client = new CountingClient("""[{"source":"m1","disposition":"background","decision_reason":"寒暄。","items":[]}]""");
+        var client = new CountingClient("""[{"source":"m1","disposition":"background","decision_reason":"答复上文。","items":[]},{"source":"m2","disposition":"background","decision_reason":"表达情绪。","items":[]}]""");
         var extractor = new AcademicNoticeExtractor(client);
         AcademicNotice[] notices = [Notice("m-1", "收到", community), Notice("m-2", "哈哈哈", community)];
 
         var result = community ? await extractor.ExtractCommunityAsync(notices) : await extractor.ExtractAsync(notices);
 
-        Assert.Equal(0, client.Calls);
-        Assert.All(notices, notice =>
-        {
-            Assert.Empty(result[notice.Source.MessageId]);
-            Assert.Equal(AcademicNoticeExtractor.SmallTalkReason, AcademicExtractionResult.DecisionReason(result, notice.Source.MessageId));
-        });
-        Assert.Null(AcademicExtractionResult.InputComposition(result));
+        Assert.Equal(1, client.Calls);
+        Assert.Equal("答复上文。", AcademicExtractionResult.DecisionReason(result, "m-1"));
+        Assert.Equal("表达情绪。", AcademicExtractionResult.DecisionReason(result, "m-2"));
+        Assert.NotNull(AcademicExtractionResult.InputComposition(result));
     }
 
     [Fact]

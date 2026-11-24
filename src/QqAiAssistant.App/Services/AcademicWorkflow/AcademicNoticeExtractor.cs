@@ -279,7 +279,6 @@ public sealed partial class AcademicNoticeExtractor
             evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "待提取原文")));
         }
         if (evidence.Count == 0) return result;
-        if (!recheckExisting && !repairRound && AnswerSmallTalkLocally(result, notices)) return result;
         var remainingCharacters = MaximumBatchCharacters - anchorCharacters;
         var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byId.Values, cancellationToken).ConfigureAwait(false),
             byId.Values);
@@ -392,7 +391,7 @@ public sealed partial class AcademicNoticeExtractor
                 var targets = targetsByAnchor.GetValueOrDefault(row.Source);
                 var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
                         ? ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint, row.Source, relevanceRules, Options)
-                        : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false, Options))
+                        : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false, Options, row.Source))
                     .OfType<AcademicCandidate>()
                     .Distinct());
                 result[notice.Source.MessageId] = candidates;
@@ -433,12 +432,12 @@ public sealed partial class AcademicNoticeExtractor
                 throw failure;
             }
         }
-        if (!repairRound && verifyWithAi)
+        if (!repairRound && (verifyWithAi || _reviewSchedules))
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial, cancellationToken,
-                verifyWithProgram, materials).ConfigureAwait(false);
+                verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
         // The repair round's cards are settled with the rest once its answers are taken in.
         if (!repairRound)
-            await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, cancellationToken).ConfigureAwait(false);
+            await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, cancellationToken, acceptPartial).ConfigureAwait(false);
         return result;
     }
 
@@ -715,7 +714,18 @@ public sealed partial class AcademicNoticeExtractor
         var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ?? (notice.IsImageText
             ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 1200) : null);
         if (!IsText(quote, 1200, multiline: true))
-            return ReadProposalForUnmatchedSourceQuote(item, notice) ?? throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
+        {
+            var proposal = ReadProposalForUnmatchedSourceQuote(item, notice);
+            if (proposal is null && item.Change is "update" or "cancel" && item.TargetItem is { } id &&
+                targets?.ContainsKey(id) == true)
+            {
+                proposal = ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules,
+                    communityOnly: false, advanced);
+                proposal = proposal?.RequireReview(AnchorQuoteReviewReason(notice));
+            }
+            if (proposal is null) throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
+            return proposal with { ExtractionClaim = OriginalClaim(item) };
+        }
 
         string? linkedQuote = null;
         if (item.ScheduleSource is { } scheduleAlias && context?.GetValueOrDefault(scheduleAlias) is { } scheduleNotice &&
@@ -755,7 +765,7 @@ public sealed partial class AcademicNoticeExtractor
             throw Rejected(DiagnosticFailure.ExtractionFieldValue);
         var target = item.TargetItem is { } alias ? targets?.GetValueOrDefault(alias) : null;
         if (item.TargetItem is not null &&
-            (target is null || change == AcademicChange.Create || target.Item.Value.Kind != kind || !MatchesTargetTitle(target.Item, item.Title)))
+            (target is null || change == AcademicChange.Create || target.Item.Value.Kind != kind))
             throw Rejected(DiagnosticFailure.ExtractionTargetItem);
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         var source = FindQuoteContext(quote, notice.Text, 0);
@@ -957,7 +967,8 @@ public sealed partial class AcademicNoticeExtractor
             reviewRule = UnrepresentableRangeReviewReason;
         else if (!titleGrounded)
             reviewRule = UngroundedTitleReviewReason;
-        else if ((target?.Source?.IsBackgroundOnlyContext == true && !titleInNotice) ||
+        else if ((target is not null && !MatchesTargetTitle(target.Item, item.Title)) ||
+            (target?.Source?.IsBackgroundOnlyContext == true && !titleInNotice) ||
             (change != AcademicChange.Create && target is null && course is null && GenericTitle.IsMatch(item.Title)))
             reviewRule = "这条消息没有明确说明要变更的是哪一项安排。";
         else if (changeNeedsReview)
@@ -1033,6 +1044,8 @@ public sealed partial class AcademicNoticeExtractor
             noonWording.Contains("中午", StringComparison.Ordinal))
             candidate = candidate with { Time = new TimeOnly(12, 0), ScheduleWording = null };
         candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule);
+        if (candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule)
+            candidate = candidate with { ExtractionClaim = OriginalClaim(item) };
         if (reviewedCancel)
         {
             candidate = candidate with { AwaitsScheduleReview = true };
@@ -1049,7 +1062,7 @@ public sealed partial class AcademicNoticeExtractor
             modelReason.TrimEnd('。', '！', '!', '.') is not ("待确认" or "需要确认" or "需确认" or "需要核对" or "不确定")
             && candidate.ReviewReasonOrigin is null)
             return candidate with { ReviewReason = modelReason, ReviewReasonOrigin = AcademicReviewReasonOrigin.Model };
-        if (reviewRule is not null) return candidate.RequireReview(reviewRule);
+        if (reviewRule is not null) return candidate.RequireReview(reviewRule) with { ExtractionClaim = OriginalClaim(item) };
         return item.NeedsReview ? candidate.RequireReview("模型将这项安排标为待确认，但没有给出可用的具体原因，请核对原文。") : candidate;
     }
 
@@ -1061,7 +1074,7 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicCandidate? ParseUnverifiedCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
         string? memory, string? memoryFingerprint, IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly,
-        AcademicAdvancedOptions? advanced = null)
+        AcademicAdvancedOptions? advanced = null, string? sourceAlias = null)
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
@@ -1082,7 +1095,7 @@ public sealed partial class AcademicNoticeExtractor
         };
         var target = !communityOnly && change != AcademicChange.Create && item.TargetItem is { } targetAlias
             ? targets?.GetValueOrDefault(targetAlias) : null;
-        if (target is not null && (target.Item.Value.Kind != kind || !MatchesTargetTitle(target.Item, title))) target = null;
+        if (target is not null && target.Item.Value.Kind != kind) target = null;
 
         var groundedEvidence = IsText(item.Evidence, 1200, multiline: true)
             ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ??
@@ -1198,6 +1211,16 @@ public sealed partial class AcademicNoticeExtractor
             EvidenceUnverified = evidenceUnverified
         };
         candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
+        if (item.Registration is not null && sourceAlias is not null)
+        {
+            var proposals = new List<AcademicScheduleProposal>();
+            var registration = ReadRegistration(ReadRegistrationReply(item, notice, context, sourceAlias), candidate, notice, context,
+                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals);
+            candidate = candidate with { Registration = registration,
+                ScheduleProposals = proposals.Count == 0 ? null : proposals.ToImmutableArray() };
+        }
+        if (item.Date is not null && date is null || item.Time is not null && time is null || item.EndTime is not null && endTime is null)
+            candidate = candidate.RequireReview("提取的时间无法直接写入日程，请结合原文核实。") with { ExtractionClaim = OriginalClaim(item) };
         return candidate;
 
         static string? CleanMultilineCap(string? raw, int max)

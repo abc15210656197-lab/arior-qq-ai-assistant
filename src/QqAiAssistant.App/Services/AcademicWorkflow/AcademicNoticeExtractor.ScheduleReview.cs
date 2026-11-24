@@ -18,6 +18,9 @@ public sealed partial record AcademicCandidate
     [JsonIgnore]
     internal bool AwaitsScheduleReview { get; init; }
 
+    [JsonIgnore]
+    internal AcademicExtractionClaim? ExtractionClaim { get; init; }
+
     /// <summary>
     /// The independent review agreed that this message gives a new schedule for the saved item the model matched it to.
     /// In memory only, like <see cref="AwaitsScheduleReview"/>.
@@ -40,6 +43,9 @@ public sealed partial record AcademicCandidate
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool EvidenceUnverified { get; init; }
 }
+
+internal sealed record AcademicExtractionClaim(string Title, string? Date, string? Time, string? EndTime,
+    string? DateRole, string? Location, string? Course, string? Audience, string? Summary, string Evidence);
 
 /// <summary>
 /// A second, separate model call checks each extracted date and time against the message it came from: whether the
@@ -78,7 +84,11 @@ public sealed partial class AcademicNoticeExtractor
         "带 previous 的事项还要判断消息是否确实在说同一场安排，并结合发布顺序判断新时段是否明确取代旧时段。" +
         "发布方在当前消息或绑定原文中明确更正时，旧时间与新时间不同是改期的结果。若只是另一个时段的转述、传闻或另一场次，不能用来确认改期。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
-        "不一致时 reason 用一句简明中文说明原文实际怎么说，不超过60字；一致时 reason 留空。不要输出其他内容。\n";
+        "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
+        "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
+        "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
+        "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
+        "consistent:true 表示核实当前事项或已给出有依据的订正，材料不足或冲突仍无法消解则返回 consistent:false，reason 简要说明。不要猜。\n";
 
     // The rules the user chose under 高级选项, written after the fixed head of the review question.
     internal const string TentativeRule = "原文表明这个日期或时刻只是初定、暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响。";
@@ -106,7 +116,8 @@ public sealed partial class AcademicNoticeExtractor
     /// </summary>
     private async Task ReviewSchedulesAsync(AcademicExtractionResult result, IEnumerable<AcademicNotice> notices,
         string? modelId, string? reasoningEffort, bool acceptPartial, CancellationToken cancellationToken,
-        bool verifyWithProgram = true, IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null)
+        bool verifyWithProgram = true, IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null,
+        bool reviewRoutineItems = true)
     {
         var advanced = Options;
         (modelId, reasoningEffort) = ReviewModelFor(advanced, modelId, reasoningEffort);
@@ -120,11 +131,12 @@ public sealed partial class AcademicNoticeExtractor
             for (var index = 0; index < candidates.Count; index++)
             {
                 var candidate = candidates[index];
-                if (NeedsScheduleReview(candidate, notice, verifyWithProgram, linkedMaterials, advanced))
+                if (candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule || candidate.AwaitsScheduleReview ||
+                    reviewRoutineItems && NeedsScheduleReview(candidate, notice, verifyWithProgram, advanced))
                     targets.Add(new(messageId, index));
-                if (verifyWithProgram)
-                    foreach (var sessionProposal in ReviewableSessionProposals(candidate, notice, advanced))
-                        targets.Add(new(messageId, index, sessionProposal.Id));
+                foreach (var sessionProposal in (candidate.ScheduleProposals ?? []).Where(proposal => proposal.IsRegistrationSession &&
+                    proposal.Evidence.Source.GroupId == notice.Source.GroupId))
+                    targets.Add(new(messageId, index, sessionProposal.Id));
             }
         }
         if (targets.Count == 0) return;
@@ -134,7 +146,9 @@ public sealed partial class AcademicNoticeExtractor
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                await ReviewChunkAsync(result, byId, chunk, modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+                var pending = chunk.Where(target => !result.Failures.ContainsKey(target.MessageId)).ToList();
+                if (pending.Count > 0)
+                    await ReviewChunkAsync(result, byId, pending, modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception error) when (error is InvalidDataException or LocalAiException)
@@ -154,29 +168,12 @@ public sealed partial class AcademicNoticeExtractor
         }
     }
 
-    private sealed record ReviewTarget(string MessageId, int CandidateIndex, string? SessionProposalId = null);
-
-    private static IEnumerable<AcademicScheduleProposal> ReviewableSessionProposals(AcademicCandidate candidate,
-        AcademicNotice notice, AcademicAdvancedOptions advanced)
-    {
-        if (advanced.ConflictResolution != AcademicConflictResolution.AdoptWhenReviewAgrees ||
-            candidate.Registration is null || candidate.ScheduleProposals is not { IsDefaultOrEmpty: false } proposals)
-            yield break;
-        foreach (var proposal in proposals)
-        {
-            if (!proposal.IsRegistrationSession || proposal.Date is null || proposal.UnparsedModelTiming is not null) continue;
-            if (proposal.Evidence.Source.GroupId != notice.Source.GroupId) continue;
-            if (proposal.Reason is "模型所指的场次来源无法核对，请参照报名通知确认。" or "关联资料给出了不同的场次时间。" ||
-                proposal.Reason.Contains("模型所引文字无法核对", StringComparison.Ordinal))
-                continue;
-            yield return proposal;
-        }
-    }
+    internal sealed record ReviewTarget(string MessageId, int CandidateIndex, string? SessionProposalId = null);
 
     private static bool NeedsScheduleReview(AcademicCandidate candidate, AcademicNotice notice, bool verifyWithProgram,
-        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials, AcademicAdvancedOptions advanced) =>
+        AcademicAdvancedOptions advanced) =>
         verifyWithProgram
-            ? candidate.AwaitsScheduleReview || ReviewResolves(candidate, notice, linkedMaterials, advanced) ||
+            ? candidate.AwaitsScheduleReview ||
               (candidate.Change == AcademicChange.Create && PreviousOf(candidate, notice) is not null) ||
               // A date the local check confirmed: reviewed when the message names several dates, or always, as chosen.
               candidate.Kind != AcademicItemKind.Notice && candidate.Date is not null &&
@@ -185,38 +182,6 @@ public sealed partial class AcademicNoticeExtractor
             : candidate.Kind != AcademicItemKind.Notice && candidate.Date is not null ||
               candidate.NeedsReview ||
               (candidate.Change == AcademicChange.Create && PreviousOf(candidate, notice) is not null);
-
-    /// <summary>
-    /// A local check that could not decide, where the review can: a title the model worded itself, a quote the model
-    /// read from an image that local recognition misread, a date/time the local rule disputed, or a time cited from an
-    /// attached picture, document, web page or context message. The review sees the same message, pictures and supporting
-    /// materials; when it agrees, the hold is lifted.
-    /// </summary>
-    private static bool ReviewResolves(AcademicCandidate candidate, AcademicNotice notice,
-        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials, AcademicAdvancedOptions advanced)
-    {
-        if (candidate.ReviewReasonOrigin != AcademicReviewReasonOrigin.Rule) return false;
-        if (candidate.ReviewReason == UngroundedTitleReviewReason) return true;
-        if (candidate.ReviewReason == TentativeScheduleReviewReason) return candidate.Change == AcademicChange.Create;
-        var proposal = AdoptableProposal(candidate);
-        var dated = candidate.Date is null && proposal is { Date: not null };
-        var timed = proposal is { Time: not null } && candidate.Time != proposal.Time;
-        if (candidate.ReviewReason == AnchorQuoteReviewReason(notice))
-            return (dated || candidate.ScheduleProposals is null or { Length: 0 }) && notice.IsImageText && notice.VisualImages.Count > 0;
-        if (candidate.ReviewReason == UnverifiedScheduleReferenceReviewReason && (dated || timed))
-            return ReviewPictures(notice, linkedMaterials).Any() || HasSupportingMaterials(notice, linkedMaterials);
-        // Where the local reading disagrees with the model on the date, clock or start/cutoff, the review settles it only
-        // if the user chose so; otherwise the model's reading stays a suggestion beside the original.
-        if (advanced.ConflictResolution != AcademicConflictResolution.AdoptWhenReviewAgrees) return false;
-        if (dated && candidate.ReviewReason == "模型给出的日期或可选日期无法在原文中核实。")
-            return true;
-        if ((dated || timed) && candidate.ReviewReason == AcademicCandidate.UngroundedTimeReviewReason)
-            return true;
-        if ((dated || proposal is not null || candidate.Date is not null) &&
-            candidate.ReviewReason == "模型给出的时间用途与原文不符，请核对是开始时间还是截止时间。")
-            return true;
-        return false;
-    }
 
     // The single non-session suggestion that the hold itself created (same reason), even when sibling
     // registration-session proposals sit alongside it on the same activity.
@@ -238,26 +203,20 @@ public sealed partial class AcademicNoticeExtractor
             material.Source.GroupId == notice.Source.GroupId).ToArray();
     }
 
-    private static bool HasSupportingMaterials(AcademicNotice notice,
-        IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials) =>
-        SupportingLinkedMaterials(notice, linkedMaterials).Any(material => !string.IsNullOrWhiteSpace(material.Text)) ||
-        (notice.Context?.Any(item => item.Source.GroupId == notice.Source.GroupId && !string.IsNullOrWhiteSpace(item.Text)) == true);
-
-    private static IEnumerable<List<ReviewTarget>> ReviewChunks(List<ReviewTarget> targets)
+    internal static IEnumerable<List<ReviewTarget>> ReviewChunks(List<ReviewTarget> targets)
     {
         var chunk = new List<ReviewTarget>();
         var messages = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in targets.GroupBy(target => target.MessageId, StringComparer.Ordinal))
+        foreach (var target in targets)
         {
-            var items = group.ToArray();
-            if (chunk.Count > 0 && (messages.Count == MaximumBatchSize || chunk.Count + items.Length > MaximumReviewItemsPerCall))
+            if (chunk.Count == MaximumReviewItemsPerCall || messages.Count == MaximumBatchSize && !messages.Contains(target.MessageId))
             {
                 yield return chunk;
                 chunk = [];
                 messages.Clear();
             }
-            messages.Add(group.Key);
-            chunk.AddRange(items.Take(MaximumReviewItemsPerCall));
+            messages.Add(target.MessageId);
+            chunk.Add(target);
         }
         if (chunk.Count > 0) yield return chunk;
     }
@@ -270,6 +229,7 @@ public sealed partial class AcademicNoticeExtractor
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var anchors = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
         var evidence = new List<AiEvidence>();
+        var sourcesByAnchor = new Dictionary<string, Dictionary<string, AcademicNotice>>(StringComparer.Ordinal);
         foreach (var messageId in chunk.Select(target => target.MessageId).Distinct(StringComparer.Ordinal))
         {
             var alias = AcademicExtractionWire.MessageId(evidence.Count + 1);
@@ -281,12 +241,12 @@ public sealed partial class AcademicNoticeExtractor
         var remainingMaterials = Math.Min(MaximumLinkedMaterialCharacters, remainingCharacters);
         foreach (var (anchorAlias, notice) in anchors)
         {
+            var sources = sourcesByAnchor[anchorAlias] = new(StringComparer.Ordinal) { [anchorAlias] = notice };
             var linked = SupportingLinkedMaterials(notice, linkedMaterials);
             if (linked.Count > 0 && remainingMaterials > 0)
             {
-                var dummyContext = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
                 var map = new Dictionary<string, IReadOnlyList<AcademicNotice>>(StringComparer.Ordinal) { [notice.Source.MessageId] = linked };
-                remainingCharacters -= AppendLinkedMaterialEvidence(notice, anchorAlias, dummyContext, evidence, map, ref remainingMaterials);
+                remainingCharacters -= AppendLinkedMaterialEvidence(notice, anchorAlias, sources, evidence, map, ref remainingMaterials);
             }
             if (notice.Context is not { Count: > 0 } contextList || remainingCharacters <= 0) continue;
             var referencedIds = chunk.Where(target => target.MessageId == notice.Source.MessageId)
@@ -315,6 +275,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 if (item.Text.Length > remainingCharacters || evidence.Count >= LocalAiClient.MaximumEvidenceCount) continue;
                 var contextAlias = AcademicExtractionWire.MessageId(evidence.Count + 1);
+                sources[contextAlias] = item;
                 var explicitReply = item.IsExplicitReplyContext && !item.IsBackgroundOnlyContext;
                 evidence.Add(BuildEvidence(contextAlias, item, ContextRole(item)) with
                 {
@@ -333,7 +294,14 @@ public sealed partial class AcademicNoticeExtractor
                 : ReviewClaim(row.Id, aliases[row.MessageId], row.Candidate, byId[row.MessageId])).ToArray();
         var question = ReviewQuestion(advanced) + JsonSerializer.Serialize(claims, ReviewWireOptions);
 
-        var completion = await _client.CompleteAsync(new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        if (question.Length > LocalAiClient.MaximumQuestionCharacters && chunk.Count > 1)
+        {
+            var half = chunk.Count / 2;
+            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
             AcademicGroupName = AcademicExtractionWire.CleanName(anchors.Values.First().Source.GroupName, 256),
@@ -341,7 +309,9 @@ public sealed partial class AcademicNoticeExtractor
                 .Take(MaximumReviewImages).ToArray(),
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = 4096
-        }, cancellationToken).ConfigureAwait(false);
+        };
+        result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
+        var completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         var usage = AcademicRunTokenUsage.From(completion.Usage);
         InvalidDataException Unusable() => WithUsage(Rejected(DiagnosticFailure.ScheduleReviewUnavailable), usage);
@@ -356,6 +326,16 @@ public sealed partial class AcademicNoticeExtractor
             if (verdict?.Id is null || verdict.Consistent is null || !byRow.TryAdd(verdict.Id, verdict)) throw Unusable();
         if (rows.Any(row => !byRow.ContainsKey(row.Id))) throw Unusable();
 
+        foreach (var row in rows)
+        {
+            var verdict = byRow[row.Id];
+            var sources = sourcesByAnchor[aliases[row.MessageId]];
+            if (verdict.Schedule is { } schedule && (verdict.Consistent != true ||
+                !schedule.TryRead(sources, row.SessionProposalId is null ? row.Candidate.Kind : AcademicItemKind.Event)) ||
+                verdict.Fields is { } fields && (verdict.Consistent != true || row.SessionProposalId is not null || !fields.TryRead(sources)))
+                throw Unusable();
+        }
+
         result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, usage);
         foreach (var group in rows.GroupBy(row => row.MessageId, StringComparer.Ordinal))
         {
@@ -363,7 +343,7 @@ public sealed partial class AcademicNoticeExtractor
             var updated = result[group.Key].ToArray();
             foreach (var row in group)
                 updated[row.CandidateIndex] = row.SessionProposalId is { } sessionId
-                    ? ApplyRegistrationSessionVerdict(updated[row.CandidateIndex], sessionId, byRow[row.Id])
+                    ? ApplyRegistrationSessionVerdict(updated[row.CandidateIndex], sessionId, byRow[row.Id], advanced)
                     : ApplyScheduleVerdict(updated[row.CandidateIndex], notice, byRow[row.Id], linkedMaterials, advanced);
             result[group.Key] = updated;
         }
@@ -379,23 +359,24 @@ public sealed partial class AcademicNoticeExtractor
     {
         var proposal = AdoptableProposal(candidate) ??
             (candidate.Date is null ? candidate.ScheduleProposals?.FirstOrDefault(item => !item.IsRegistrationSession) : null);
-        var date = candidate.Date ?? proposal?.Date;
+        var date = proposal?.Date ?? candidate.Date;
         var timedProposal = proposal?.Time is not null && candidate.Time != proposal.Time;
         var time = timedProposal ? proposal!.Time : (candidate.Date is not null ? candidate.Time : proposal?.Time);
         var end = timedProposal ? proposal!.EndTime : (candidate.Date is not null ? candidate.EndTime : proposal?.EndTime);
-        var role = candidate.Date is not null ? (proposal?.DateRole ?? candidate.DateRole) : proposal?.DateRole;
+        var role = proposal?.DateRole ?? candidate.DateRole;
         return new(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
             candidate.Change switch { AcademicChange.Update => "update", AcademicChange.Cancel => "cancel", _ => null },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
-            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice));
+            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice), candidate.ReviewReason, candidate.ExtractionClaim,
+            proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course);
     }
 
     private static ReviewClaimWire ReviewSessionClaim(string id, string source, AcademicScheduleProposal proposal) =>
         new(id, source, proposal.Title, "event", null, "start",
             proposal.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             FormatReviewClock(proposal.Time), FormatReviewClock(proposal.EndTime),
-            proposal.Evidence.Quote.Length <= 300 ? proposal.Evidence.Quote : proposal.Evidence.Quote[..300], null);
+            proposal.Evidence.Quote.Length <= 300 ? proposal.Evidence.Quote : proposal.Evidence.Quote[..300], null, proposal.Reason, Location: proposal.Location, OriginalTiming: proposal.UnparsedModelTiming);
 
     private static string? FormatReviewClock(TimeOnly? value) => value is null ? null :
         value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -403,16 +384,32 @@ public sealed partial class AcademicNoticeExtractor
     internal static AcademicCandidate ApplyScheduleVerdict(AcademicCandidate candidate, AcademicNotice notice, ReviewVerdict verdict,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null, AcademicAdvancedOptions? advanced = null)
     {
-        var resolvable = ReviewResolves(candidate, notice, linkedMaterials, advanced ?? AcademicAdvancedOptions.Default);
+        var resolvable = candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule;
         var waiting = candidate.AwaitsScheduleReview;
         var onlyClock = candidate.OnlyClockAwaitsReview;
         var previous = PreviousOf(candidate, notice);
-        candidate = candidate with { AwaitsScheduleReview = false, OnlyClockAwaitsReview = false };
+        candidate = candidate with { AwaitsScheduleReview = false, OnlyClockAwaitsReview = false, ExtractionClaim = null };
         if (verdict.Consistent == true)
         {
             // Shown the saved item, the review agrees this message is its new schedule: the store may apply it.
             if (previous is not null && candidate.Change == AcademicChange.Create) candidate = candidate with { ConfirmedScheduleChange = true };
-            if (resolvable) return AdoptableProposal(candidate) is { } proposal ? AdoptReviewedProposal(candidate, proposal) : candidate.ClearReview();
+            var proposal = AdoptableProposal(candidate);
+            if (proposal is not null && advanced?.ConflictResolution == AcademicConflictResolution.SuggestOnly)
+                return candidate;
+            if (verdict.Schedule is { CitedEvidence: not null } schedule)
+            {
+                if (proposal is not null) candidate = AdoptReviewedProposal(candidate, proposal);
+                candidate = candidate with { Date = schedule.Day, Time = schedule.Start, EndTime = schedule.End,
+                    DateRole = schedule.Role, ScheduleEvidence = schedule.CitedEvidence,
+                    DateOptions = null, ScheduleWording = null, UnrepresentableRange = null };
+            }
+            if (resolvable && proposal is not null && verdict.Schedule is null) candidate = AdoptReviewedProposal(candidate, proposal);
+            if (verdict.Fields is { CitedEvidence: not null } fields)
+                candidate = candidate with { DisplayTitle = fields.Title ?? candidate.DisplayTitle,
+                    Details = fields.Summary ?? candidate.Details, Course = fields.Course ?? candidate.Course,
+                    Audience = fields.Audience ?? candidate.Audience, Location = fields.Location ?? candidate.Location,
+                    LocationEvidence = fields.Location is null ? candidate.LocationEvidence : fields.CitedEvidence };
+            if (resolvable) return candidate.ClearReview();
             return waiting && candidate.ReviewReason is PendingScheduleReviewReason or PendingCancellationReviewReason
                 ? candidate.ClearReview() : candidate;
         }
@@ -420,7 +417,7 @@ public sealed partial class AcademicNoticeExtractor
         var said = verdict.Reason?.Trim();
         var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
             ? said : "标题、日期或时刻与原文说法不一致，请核对。");
-        if (resolvable || !waiting || candidate.Change != AcademicChange.Create) return candidate.RequireReview(reason);
+        if (!waiting || candidate.Change != AcademicChange.Create) return candidate.RequireReview(reason);
         // A claim resting only on the model's citation becomes a suggestion beside the original, not a scheduled date.
         var suggestion = new AcademicScheduleProposal(false, candidate.DisplayTitle ?? candidate.Title, candidate.Date,
             candidate.Time, candidate.EndTime, candidate.Location,
@@ -442,7 +439,7 @@ public sealed partial class AcademicNoticeExtractor
     // aside becomes the item's schedule, cited as the local check recorded it. Keep any sibling proposals intact.
     private static AcademicCandidate AdoptReviewedProposal(AcademicCandidate candidate, AcademicScheduleProposal proposal)
     {
-        var dated = proposal.Date is not null && candidate.Date is null;
+        var dated = proposal.Date is not null && candidate.Date != proposal.Date;
         var timed = proposal.Time is not null && candidate.Time != proposal.Time;
         var remaining = candidate.ScheduleProposals is { IsDefaultOrEmpty: false } existing
             ? existing.Remove(proposal)
@@ -450,16 +447,22 @@ public sealed partial class AcademicNoticeExtractor
         return (candidate with
         {
             Date = dated ? proposal.Date : candidate.Date,
+            DateOptions = dated ? null : candidate.DateOptions,
+            UnrepresentableRange = dated ? null : candidate.UnrepresentableRange,
+            ScheduleWording = dated || timed ? null : candidate.ScheduleWording,
             Time = dated || timed ? proposal.Time : candidate.Time,
             EndTime = dated || timed ? proposal.EndTime : candidate.EndTime,
             DateRole = dated || proposal.DateRole is not null ? proposal.DateRole ?? candidate.DateRole : candidate.DateRole,
             Location = proposal.Location ?? candidate.Location,
+            LocationEvidence = proposal.LocationEvidence ?? (proposal.Location is null || proposal.Location == candidate.Location
+                ? candidate.LocationEvidence : null),
             ScheduleEvidence = dated || timed ? proposal.Evidence : candidate.ScheduleEvidence,
             ScheduleProposals = remaining.IsEmpty ? null : remaining
         }).ClearReview();
     }
 
-    private static AcademicCandidate ApplyRegistrationSessionVerdict(AcademicCandidate candidate, string proposalId, ReviewVerdict verdict)
+    private static AcademicCandidate ApplyRegistrationSessionVerdict(AcademicCandidate candidate, string proposalId, ReviewVerdict verdict,
+        AcademicAdvancedOptions advanced)
     {
         if (candidate.Registration is null || candidate.ScheduleProposals is not { IsDefaultOrEmpty: false } proposals)
             return candidate;
@@ -468,19 +471,26 @@ public sealed partial class AcademicNoticeExtractor
             if (proposals[i].Id == proposalId) { index = i; break; }
         if (index < 0) return candidate;
         var proposal = proposals[index];
-        if (verdict.Consistent == true && proposal.Date is { } day)
+        if (verdict.Consistent == true && verdict.Schedule is { CitedEvidence: not null } schedule)
+            proposal = proposal with { Date = schedule.Day, Time = schedule.Start, EndTime = schedule.End,
+                Evidence = schedule.CitedEvidence, UnparsedModelTiming = null };
+        if (verdict.Consistent == true && advanced.ConflictResolution == AcademicConflictResolution.SuggestOnly)
+            return candidate with { ScheduleProposals = proposals.SetItem(index, proposal) };
+        if (verdict.Consistent == true && proposal.UnparsedModelTiming is null && proposal.Date is { } day)
         {
             var promoted = new AcademicRegistrationSession(day, proposal.Time, proposal.EndTime, proposal.Location, null, proposal.Evidence)
             {
                 Title = string.Equals(proposal.Title, candidate.Registration.ActivityTitle, StringComparison.Ordinal)
                     ? null : proposal.Title
             };
+            var activity = candidate.Registration.ActivityTitle;
             var merged = candidate.Registration.GetSessions().Append(promoted)
-                .DistinctBy(session => (session.Title, session.Date, session.Time, session.EndTime, session.Location))
+                .DistinctBy(session => (session.TitleIdentity(activity), session.Date, session.Time, session.Location))
                 .ToImmutableArray();
             var registration = merged.Length == 1
                 ? candidate.Registration with { Session = merged[0], Sessions = null }
-                : candidate.Registration with { Session = null, Sessions = merged };
+                : candidate.Registration with { Session = null, Sessions = merged.Select(session =>
+                    session.Title is null ? session with { Title = activity } : session).ToImmutableArray() };
             var remaining = proposals.RemoveAt(index);
             return candidate with
             {
@@ -499,7 +509,13 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private sealed record ReviewClaimWire(string Id, string Source, string Title, string Kind, string? Change, string? DateRole, string? Date,
-        string? Time, string? EndTime, string Evidence, PreviousWire? Previous);
+        string? Time, string? EndTime, string Evidence, PreviousWire? Previous, string? Concern,
+        AcademicExtractionClaim? Original = null, string? Location = null, string? Summary = null, string? Audience = null,
+        string? Course = null, string? OriginalTiming = null);
+
+    private static AcademicExtractionClaim OriginalClaim(ReplyItem item) => new(item.DisplayTitle ?? item.Title,
+        item.Date, item.Time, item.EndTime, item.DateRole, item.Location, item.Course, item.Audience,
+        item.Summary ?? item.Details, item.Evidence);
 
     private sealed record PreviousWire(string Title, string? Date, string? Time);
 
@@ -537,6 +553,55 @@ public sealed partial class AcademicNoticeExtractor
         public string? Id { get; init; }
         public bool? Consistent { get; init; }
         public string? Reason { get; init; }
+        public ReviewedSchedule? Schedule { get; init; }
+        public ReviewedFields? Fields { get; init; }
+    }
+
+    private static AcademicScheduleEvidence? ReviewCitation(IReadOnlyDictionary<string, AcademicNotice> sources, string? source, string? quote)
+    {
+        if (source is null || !sources.TryGetValue(source, out var original) || original.LinkedMaterialUnread ||
+            !IsText(quote, 1200, multiline: true) || AcademicQuoteGrounding.Find(original.Text, quote, 1200) is not { } cited)
+            return null;
+        return new(original.Source, cited) { LinkedMaterial = original.LinkedMaterial };
+    }
+
+    internal sealed record ReviewedFields(string? Source, string? Quote, string? Title, string? Location, string? Course,
+        string? Audience, string? Summary)
+    {
+        internal AcademicScheduleEvidence? CitedEvidence { get; private set; }
+        internal bool TryRead(IReadOnlyDictionary<string, AcademicNotice> sources)
+        {
+            CitedEvidence = ReviewCitation(sources, Source, Quote);
+            return CitedEvidence is not null && (Title is null || IsText(Title, 80)) &&
+                (Location is null || IsText(Location, 200) && CitedEvidence.Quote.Contains(Location, StringComparison.Ordinal)) &&
+                (Course is null || IsText(Course, 150)) && (Audience is null || IsText(Audience, 300)) &&
+                (Summary is null || IsText(Summary, 240, multiline: true));
+        }
+    }
+
+    internal sealed record ReviewedSchedule(string? Date, string? Time, string? EndTime, string? DateRole, string? Source, string? Quote)
+    {
+        internal DateOnly Day { get; private set; }
+        internal TimeOnly? Start { get; private set; }
+        internal TimeOnly? End { get; private set; }
+        internal AcademicDateRole Role { get; private set; }
+        internal AcademicScheduleEvidence? CitedEvidence { get; private set; }
+
+        internal bool TryRead(IReadOnlyDictionary<string, AcademicNotice> sources, AcademicItemKind kind)
+        {
+            CitedEvidence = ReviewCitation(sources, Source, Quote);
+            if (CitedEvidence is null ||
+                !DateOnly.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ||
+                day == default || DateRole is not ("start" or "deadline" or "unspecified") ||
+                kind == AcademicItemKind.Notice && DateRole == "deadline") return false;
+            Role = DateRole switch { "start" => AcademicDateRole.Start, "deadline" => AcademicDateRole.Deadline, _ => AcademicDateRole.Unspecified };
+            Start = ParseModelTime(Time, allowEndOfDay: kind == AcademicItemKind.Task && Role == AcademicDateRole.Deadline);
+            End = ParseModelTime(EndTime, allowEndOfDay: false);
+            if (Time is not null && Start is null || EndTime is not null && (Start is null || End is null || End <= Start))
+                return false;
+            Day = day;
+            return true;
+        }
     }
 
     /// <summary>A date the model cited verbatim in a wording the local reader cannot parse ("周天，22号").</summary>

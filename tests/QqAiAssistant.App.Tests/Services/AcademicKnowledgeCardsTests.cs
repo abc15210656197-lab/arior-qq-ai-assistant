@@ -131,10 +131,8 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.True(prompt.IndexOf("仙二201", StringComparison.Ordinal) < prompt.IndexOf("张同学是助教", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task The_old_memory_becomes_cards_checked_by_the_program_first_and_the_ai_review_second(bool reviewWithAi)
+    [Fact]
+    public async Task The_old_memory_becomes_cards_checked_by_the_program_first_and_the_ai_review_second()
     {
         var background = new AcademicGroupBackground(Group, "线代群", "群记忆正文", [],
         [
@@ -150,10 +148,10 @@ public sealed class AcademicKnowledgeCardsTests
             """,
             """[{"id":"k1","consistent":true},{"id":"k2","consistent":false}]""");
 
-        var cards = await AcademicKnowledgeMigrator.ReadAsync(client, "gpt-6.1-terra", "high", background, reviewWithAi,
+        var cards = await AcademicKnowledgeMigrator.ReadAsync(client, "gpt-6.1-terra", "high", background,
             BaseTime, CancellationToken.None);
 
-        Assert.Equal(reviewWithAi ? 2 : 1, client.Requests.Count);
+        Assert.Equal(2, client.Requests.Count);
         // The quotes travel in the question of a knowledge reading, never as chat evidence renamed for citation.
         Assert.All(client.Requests, request =>
         {
@@ -170,7 +168,7 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.Equal(AcademicKnowledgeOrigin.Migration, place.Origin);
         Assert.Equal("m1", Assert.Single(place.Citations).MessageId);
         Assert.Equal(BaseTime.AddDays(-3), place.LastSeenUtc);
-        Assert.Equal(reviewWithAi, cards.Any(card => card.Key == "李老师"));
+        Assert.Contains(cards, card => card.Key == "李老师");
         Assert.DoesNotContain(cards, card => card.Text.Contains("11月25日", StringComparison.Ordinal));
         Assert.All(cards, card => Assert.True(card.IsValid));
     }
@@ -220,18 +218,18 @@ public sealed class AcademicKnowledgeCardsTests
                 """{"kind":"place","scope":"group","key":"老地方","text":"老地方指仙二201","evidence":"老地方，就是仙二201"}""",
                 """{"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"}"""),
             """[{"id":"k1","consistent":true}]""");
-        var extractor = new AcademicNoticeExtractor(client);
+        var extractor = new AcademicNoticeExtractor(client, null, reviewSchedules: true);
         var notice = Notice("m-1", Group, community);
 
         var result = community
             ? await extractor.ExtractCommunityAsync([notice], verifyWithAi: reviewWithAi)
             : await extractor.ExtractAsync([notice], verifyWithAi: reviewWithAi);
 
-        Assert.Equal(reviewWithAi ? 2 : 1, client.Requests.Count);
+        Assert.Equal(2, client.Requests.Count);
         var cards = AcademicExtractionResult.ProposedKnowledge(result);
-        Assert.Equal(reviewWithAi ? 2 : 1, cards.Count);
+        Assert.Equal(2, cards.Count);
         Assert.Contains(cards, proposal => proposal.Key == "老地方");
-        Assert.Equal(reviewWithAi, cards.Any(proposal => proposal.Key == "小王"));
+        Assert.Contains(cards, proposal => proposal.Key == "小王");
         Assert.Contains("10. 留下稳定知识", client.Requests[0].Question, StringComparison.Ordinal);
         if (reviewWithAi)
         {
@@ -241,17 +239,15 @@ public sealed class AcademicKnowledgeCardsTests
     }
 
     [Fact]
-    public async Task A_review_that_does_not_complete_drops_only_the_doubtful_cards()
+    public async Task An_incomplete_knowledge_review_leaves_the_notice_retryable()
     {
         var client = new ScriptedClient(Row("m1",
                 """{"kind":"place","scope":"group","key":"老地方","text":"老地方指仙二201","evidence":"老地方，就是仙二201"}""",
                 """{"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"}"""),
             "not json") { Incomplete = 2 };
 
-        var result = await new AcademicNoticeExtractor(client).ExtractAsync([Notice("m-1", Group)], verifyWithAi: true);
-
-        Assert.Empty(result["m-1"]);
-        Assert.Equal("老地方", Assert.Single(AcademicExtractionResult.ProposedKnowledge(result)).Key);
+        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() =>
+            new AcademicNoticeExtractor(client).ExtractAsync([Notice("m-1", Group)], verifyWithAi: true));
     }
 
     [Fact]
