@@ -138,20 +138,24 @@ internal partial class AcademicDrawer
 
         if (live is { ArchiveStatus: not null } or { PendingCount: > 0 })
         {
+            var latestNoticeRun = runs.FirstOrDefault(run =>
+                run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community);
+            var retryCount = _snapshot.Workflow?.Failed ?? 0;
+            var queued = Math.Max(0, live.PendingCount - retryCount);
             LedgerHeroDot.Fill = LedgerHeroAmberBrush;
-            LedgerHeroTitle.Text = "还有消息待处理";
-            LedgerHeroMeta.Text = live.PendingCount > 0 ? $"队列待处理 {live.PendingCount:N0} 条通知" : "";
+            LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "学业通知等待手动重试" : "学业通知待处理";
+            LedgerHeroMeta.Text = JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
+                retryCount > 0 ? $"多次处理未完成 {retryCount:N0} 条" : null);
             LedgerHeroSubtitle.Text = JoinLedgerStatus(live.ArchiveStatus,
-                latest is { Status: AcademicProcessingRunStatus.Succeeded }
-                    ? $"上一批已完成 · {latest.GroupName} · {BuildRunSummary(latest)}"
-                    : latest?.ErrorSummary);
+                latestNoticeRun is { Status: AcademicProcessingRunStatus.Succeeded }
+                    ? $"最近学业整理 · {latestNoticeRun.GroupName} · {BuildRunSummary(latestNoticeRun)}"
+                    : latestNoticeRun?.ErrorSummary);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visible(_snapshot.Workflow?.Enabled == true);
             LedgerHeroRefreshButton.IsEnabled = !_busy;
-            var canRetry = latest is { Status: not AcademicProcessingRunStatus.Succeeded, Entries.Length: > 0,
-                Mode: AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community };
-            _heroRetryRunId = canRetry ? latest!.Id : null;
+            var canRetry = latestNoticeRun is { Status: not AcademicProcessingRunStatus.Succeeded, Entries.Length: > 0 };
+            _heroRetryRunId = canRetry ? latestNoticeRun!.Id : null;
             LedgerHeroRetryButton.Visibility = Visible(canRetry);
             LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
             return;

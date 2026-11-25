@@ -232,6 +232,14 @@ internal static class ChatQuestionRouting
         RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
 
+    internal static bool IsStandaloneSummary(string question)
+    {
+        var command = question.Trim().TrimEnd('。', '！', '!', '？', '?').TrimEnd();
+        return StandaloneSummaryCommand.IsMatch(command) ||
+            command.Equals("summarize", StringComparison.OrdinalIgnoreCase) ||
+            command.Equals("summarise", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static bool RequiresFullRead(string question)
     {
         var command = question.Trim().TrimEnd('。', '！', '!', '？', '?').TrimEnd();

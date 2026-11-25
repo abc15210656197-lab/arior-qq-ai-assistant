@@ -234,6 +234,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         var usage = new AiTokenUsageAccumulator();
         var droppedCitations = 0;
         var examDates = ExamScheduleEvidence.ForQuestion(plan.Question);
+        var isStandaloneSummary = ChatQuestionRouting.IsStandaloneSummary(plan.Question);
         var maxConcurrency = _client is IConcurrentLocalAiClient concurrent && _beforeModelRequest is null
             ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
 
@@ -318,6 +319,22 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     plan.Batches.Count, "reading"));
                 EnsureCurrent(plan, cancellationToken);
 
+                findings.AddRange(read.Findings);
+                sections.AddRange(read.Sections);
+                originalReadParts += read.Parts;
+                readTiming = BatchTiming.CombineSequential(readTiming, read.Timing);
+            }
+        }
+        // A valid empty JSON array can mean no match for a specific question. A whole-range
+        // summary with readable text and no findings needs one second pass at smaller sizes.
+        if (isStandaloneSummary && findings.Count == 0 && plan.Batches.Count == 1 &&
+            (plan.TextMessageCount != 0 || plan.AttachmentUnitCount != 0) &&
+            plan.Batches[0].Evidence is { Count: >= 2 } originals)
+        {
+            var half = originals.Count / 2;
+            foreach (var part in new[] { originals.Take(half).ToArray(), originals.Skip(half).ToArray() })
+            {
+                var read = await ReadOriginalAsync(0, part, 1, wholeRange: false).ConfigureAwait(false);
                 findings.AddRange(read.Findings);
                 sections.AddRange(read.Sections);
                 originalReadParts += read.Parts;
@@ -761,7 +778,9 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 .ToHashSet(StringComparer.Ordinal);
             if (allowedIds.Any(id => !plan.Sources.ContainsKey(id))) throw Error("citation_unknown");
             var answer = completeFindings.Count == 0
-                ? plan.AttachmentUnitCount == 0
+                ? isStandaloneSummary
+                    ? "模型未能从所选已归档材料生成摘要。可以缩短时间范围或更换模型后重试。"
+                    : plan.AttachmentUnitCount == 0
                     ? "已通读所选范围的全部已归档文本，未找到与问题相关的信息；这不代表群历史从未讨论。"
                     : "已通读本次选定的全部已归档可见文本与附件文字单元，未找到与问题相关的信息；这不代表群历史或其他附件中没有相关内容。"
                 : FullReadFindings.Render(completeFindings, normalizedSections);

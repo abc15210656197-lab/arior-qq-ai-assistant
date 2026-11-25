@@ -87,6 +87,9 @@ internal static class FullReadPrompt
         (count == 1
             ? "\n全部材料一次提供时，用 sections 按主题组织发现；具体问答可只用一个有含义的章节。每个发现按本次 findings 数组的 1 基顺序编号，如字符串 \"1\"、\"2\"，且恰好归入一个章节。"
             : "\n分段读取可返回 sections:[]；优先完整保存发现，不为写章节而压缩或漏掉独立信息。若给出 sections，编号仍是本次 findings 的 1 基顺序字符串，不能引用其他分段。") +
+        (ChatQuestionRouting.IsStandaloneSummary(question)
+            ? "\n【本题是所选消息的总结】\n所选聊天本身就是待总结的内容。逐个会话找出实际讨论的主题、通知、决定和进展，并为每项摘取出处。遵守用户明确要求的时间、重要性或类型。问题没有给出特定主题或关键词，所选文字里有实质内容时须输出有出处的发现。"
+            : string.Empty) +
         "\n【输入数据：客户端背景与用户问题】\n" + InputData(background, question);
 
     internal static string ArrangementQuestion(string background, string question) =>

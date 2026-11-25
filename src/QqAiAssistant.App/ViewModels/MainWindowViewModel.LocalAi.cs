@@ -810,6 +810,7 @@ public sealed partial class MainWindowViewModel
                     var effectiveBatches = full.OriginalReadParts > 0 ? full.OriginalReadParts : fullReadBatchCount;
                     var timingSummary = FormatChatSummaryStageTimings(routingMs, ranAutoRoute, archiveSyncMs, ranArchiveSync,
                         reusedRecentSync, mediaPrepMs, planningMs, full.StageTimings, effectiveBatches);
+                    var emptySummary = full.FindingCount == 0 && ChatQuestionRouting.IsStandaloneSummary(question);
                     _academicFeedback?.RecordExternalLedgerRun(Services.AcademicWorkflow.AcademicProcessingLedgerBuilder.BuildChatSummary(
                         startedUtc,
                         DateTimeOffset.UtcNow,
@@ -825,7 +826,9 @@ public sealed partial class MainWindowViewModel
                         full.ReviewRequestCount,
                         _answerTokenUsage,
                         _answerUsageRequests,
-                        Services.AcademicWorkflow.AcademicProcessingRunStatus.Succeeded,
+                        emptySummary ? Services.AcademicWorkflow.AcademicProcessingRunStatus.Failed :
+                            Services.AcademicWorkflow.AcademicProcessingRunStatus.Succeeded,
+                        errorSummary: emptySummary ? "模型未能生成摘要。" : null,
                         answerPreview: answer,
                         scopeSummary: fullReadScopeSummary,
                         plannedBatchCount: fullReadBatchCount,

@@ -13,6 +13,33 @@ public sealed class FullReadAiServiceTests
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
     private const string Model = "gpt-6.1-sol";
 
+    [Theory]
+    [InlineData("总结内容", 3)]
+    [InlineData("研讨室什么时候开放？", 1)]
+    public async Task AnEmptyWholeRangeSummaryRetriesWithSmallerSourceBatches(string question, int expectedCalls)
+    {
+        var arrivals = Message("arrival", "班车改到南门上车。");
+        var schedule = Message("schedule", "今晚读书会照常进行。", 1);
+        var fixture = Create([arrivals, schedule]);
+        var client = new RecordingClient(request => request.Evidence.Count == 2
+            ? Findings()
+            : Findings(Finding(request.Evidence[0].Text, request.Evidence[0])));
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model, question, evidenceReview: false);
+        var result = await service.ExecutePreparedAsync(prepared);
+        Assert.Equal(expectedCalls, client.Requests.Count(FullReadReviewTestReply.IsExtraction));
+        Assert.Equal(2, result.ProcessedMessages);
+        if (expectedCalls == 1)
+        {
+            Assert.Contains("未找到与问题相关", result.Completion.Answer);
+            return;
+        }
+        Assert.Contains("所选聊天本身就是待总结的内容", client.Requests[0].Question);
+        Assert.Contains("班车改到南门", result.Completion.Answer);
+        Assert.Contains("读书会照常", result.Completion.Answer);
+        Assert.Equal(2, result.SourceEvidence.Count);
+    }
+
     [Fact]
     public async Task ExamScheduleKeepsTheAnswerAndSourcesWhenAnExamDateNeedsChecking()
     {
