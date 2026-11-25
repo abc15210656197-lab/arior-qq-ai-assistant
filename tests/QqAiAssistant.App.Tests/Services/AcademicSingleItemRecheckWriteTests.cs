@@ -8,6 +8,53 @@ namespace QqAiAssistant.App.Tests.Services;
 
 public sealed class AcademicSingleItemRecheckWriteTests
 {
+    [Fact]
+    public void RecheckRestoresRegistrationWithoutUsingTheSavedEventDateAsADeadline()
+    {
+        const string account = "10001", group = "20401";
+        var now = new DateTimeOffset(2026, 11, 17, 0, 0, 0, TimeSpan.Zero);
+        var source = new AcademicSource("signup", group, "通知群", now.AddMinutes(-3));
+        const string quote = "观星实习11月19日下午举行，参加者请填写报名表。";
+        var day = new DateOnly(2026, 11, 19);
+        var evidence = new AcademicScheduleEvidence(source, quote);
+        var legacy = new AcademicCandidate("观星实习报名", AcademicItemKind.Task, quote, Date: day,
+            ScheduleEvidence: evidence, DateRole: AcademicDateRole.Start);
+        var corrected = legacy with
+        {
+            Date = null, DateRole = AcademicDateRole.Deadline, ScheduleEvidence = null,
+            Registration = new("观星实习")
+            {
+                Sessions = [new(day, null, null, null, "下午", evidence) { Title = "观星实习" }]
+            }
+        };
+        var path = Path.Combine(Path.GetTempPath(), $"academic-signup-recheck-{Guid.NewGuid():N}.db");
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(path, key);
+            archive.BindAccount(account);
+            var store = new AcademicWorkflowStore(archive, account);
+            store.Enable([group], now.AddDays(-1));
+            Assert.True(store.Enqueue(source));
+            store.Apply(Assert.Single(store.GetDueJobs(now, 2)), [legacy], now);
+            var id = Assert.Single(store.Snapshot(false).Items).Id;
+            var groups = new HashSet<string> { group };
+            var batch = Assert.IsType<AcademicItemRecheckBatch>(store.GetItemRecheckBatch(id, groups, now));
+            var result = store.ApplyItemRecheckBatch(batch, [(Assert.Single(batch.Targets), corrected)], groups, now);
+            Assert.Equal(1, result!.Updated);
+            var saved = Assert.Single(store.Snapshot(false).Items);
+            Assert.Equal(id, saved.Id);
+            Assert.Equal(AcademicDateRole.Deadline, saved.Value.DateRole);
+            Assert.Null(saved.Value.Date);
+            Assert.Equal(day, Assert.Single(saved.GetRegistrationSessions()).Date);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(path + suffix);
+        }
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]

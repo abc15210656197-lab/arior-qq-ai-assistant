@@ -724,6 +724,21 @@ public sealed partial class AcademicNoticeExtractor
                 proposal = proposal?.RequireReview(AnchorQuoteReviewReason(notice));
             }
             if (proposal is null) throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
+            // A bad quote for the main item does not invalidate independently cited registration sessions.
+            if (proposal.Kind == AcademicItemKind.Task &&
+                ReadRegistrationReply(item, notice, context, sourceAlias) is { ActivityTitleGrounded: true } signup)
+            {
+                var suggestions = new List<AcademicScheduleProposal>();
+                var sentDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+                var confirmed = ReadRegistration(signup, proposal, notice, context, sentDay, suggestions);
+                proposal = proposal with
+                {
+                    Registration = confirmed,
+                    DateRole = AcademicDateRole.Deadline,
+                    ScheduleProposals = (proposal.ScheduleProposals ?? []).AddRange(suggestions) is { IsEmpty: false } schedules
+                        ? schedules : null
+                };
+            }
             return proposal with { ExtractionClaim = OriginalClaim(item), PendingModelReason = ExtractionModelReason(item) };
         }
 
@@ -921,7 +936,8 @@ public sealed partial class AcademicNoticeExtractor
         if (noticeHasForbiddenDeadline && time == AcademicClockTime.EndOfDay)
             time = null;
         var role = kind == AcademicItemKind.Notice || unrepresentableRange is not null ? AcademicDateRole.Unspecified :
-            time == AcademicClockTime.EndOfDay ? AcademicDateRole.Deadline :
+            time == AcademicClockTime.EndOfDay || kind == AcademicItemKind.Task && registration is not null && item.DateRole == "deadline"
+                ? AcademicDateRole.Deadline :
             ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote);
         if (restated.Date is not null && role == AcademicDateRole.Unspecified) role = AcademicDateRole.Start;
         // Where the local wording rules see no cutoff or start word, the model's stated role goes to the review too.
@@ -1562,6 +1578,7 @@ public sealed partial class AcademicNoticeExtractor
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(notice);
         if (!IsText(candidate.Evidence, 1200, multiline: true) || candidate.Change == AcademicChange.Cancel ||
+            candidate is { Kind: AcademicItemKind.Task, Registration: not null, Date: null } ||
             !notice.Text.Contains(candidate.Evidence, StringComparison.Ordinal)) return candidate;
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         if (candidate is { Kind: AcademicItemKind.Event, Change: AcademicChange.Update, Time: null,

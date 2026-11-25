@@ -71,7 +71,18 @@ public sealed partial class AcademicWorkflowStore
                 if (CandidateScheduleEvidence(candidate).Any(schedule => schedule.Source.GroupId != batch.Source.GroupId))
                     throw new ArgumentException("A recheck cannot borrow schedule evidence from another group.", nameof(results));
                 ValidateCandidate(candidate, requireEvidence: true);
-                var conflict = RecheckConflicts(target.Original.Value, candidate);
+                var original = target.Original;
+                var saved = original.Value;
+                // An earlier summary may have placed the confirmed occurrence on the primary task.
+                // A recheck that identifies the same occurrence as a signup session can restore that distinction.
+                if (original.UserConfirmedScheduleSource is null &&
+                    saved is { Kind: AcademicItemKind.Task, Registration: null, DateRole: AcademicDateRole.Start, Date: { } day } &&
+                    candidate is { DateRole: AcademicDateRole.Deadline, Registration: { } restored } &&
+                    restored.GetSessions().Any(session => session.Date == day &&
+                        (saved.Time is null || saved.Time == session.Time) &&
+                        (saved.EndTime is null || saved.EndTime == session.EndTime)))
+                    saved = saved with { Date = null, Time = null, EndTime = null, ScheduleWording = null, ScheduleEvidence = null };
+                var conflict = RecheckConflicts(saved, candidate);
                 var proposed = conflict ? IncludeConflictingSchedules(target.Original.Value, candidate, batch.Source) : candidate;
                 var alreadyReviewed = conflict && !ReferenceEquals(candidate, proposed) &&
                     proposed.ScheduleProposals is { IsDefaultOrEmpty: false } suggestions &&
@@ -79,7 +90,7 @@ public sealed partial class AcademicWorkflowStore
                     suggestions.All(suggestion => reviewed.Contains(suggestion.Id));
                 var value = alreadyReviewed ? target.Original.Value : conflict
                     ? target.Original.Value.RequireReview("新核对结果与已保存的日期、时刻或地点不一致；已保留原安排，请核对后编辑。")
-                    : SupplementRecheckedItem(target.Original, candidate);
+                    : SupplementRecheckedItem(original with { Value = saved }, candidate);
                 value = MergeProposalReview(target.Original, RetainUserSchedule(target.Original, value, batch.Source), proposed);
                 ValidateCandidate(value, requireEvidence: true);
                 var status = conflict && !alreadyReviewed || value.NeedsReview

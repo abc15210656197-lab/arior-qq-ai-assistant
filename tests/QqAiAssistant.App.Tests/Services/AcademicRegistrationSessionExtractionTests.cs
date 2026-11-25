@@ -239,12 +239,48 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
         Assert.Equal(AcademicNoticeExtractor.PendingScheduleReviewReason, candidate.ReviewReason);
     }
 
-    private sealed class StaticReplyClient(string reply) : ILocalAiClient
+    [Fact]
+    public async Task ATranscriptMismatchKeepsRegistrationWhenTheEventDateIsNotTheDeadline()
+    {
+        const string activity = "“循声”主题观鸟活动";
+        const string schedule = "活动时间：9月15日下午";
+        const string text = "中心推出" + activity + "。\n" + schedule + "\n📍活动地点：湿地入口\n请填写报名表，先到先得。";
+        var source = new AcademicSource("notice", "group", "社区通知", new(2026, 9, 10, 1, 0, 0, TimeSpan.Zero));
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new {
+                title = activity, kind = "task", change = "create", evidence = text.Replace("📍", "🚏", StringComparison.Ordinal),
+                date_role = "deadline", date = (string?)null, time = (string?)null,
+                registration = new { activity_title = activity, sessions = new[] { new {
+                    title = activity, title_quote = activity, notice_topic = "观鸟活动", date = "2026-09-15",
+                    date_quote = "9月15日", schedule_evidence = schedule, location = "湿地入口",
+                    location_quote = "活动地点：湿地入口"
+                } } }
+            } } }
+        });
+        // A review response may still try to propose the date of the occurrence.
+        const string verdict = """[{"id":"r1","consistent":true,"schedule":{"date":"2026-09-15","date_role":"start","source":"m1","quote":"活动时间：9月15日下午"}}]""";
+        var client = new StaticReplyClient(reply, verdict);
+        var result = await new AcademicNoticeExtractor(client, null, reviewSchedules: true)
+            .ExtractAsync([new(source, text)]);
+        var item = Assert.Single(result[source.MessageId]);
+        Assert.Equal(AcademicDateRole.Deadline, item.DateRole);
+        Assert.Null(item.Date);
+        Assert.Null(item.Time);
+        var session = Assert.Single(Assert.IsType<AcademicRegistration>(item.Registration).GetSessions());
+        Assert.Equal(new DateOnly(2026, 9, 15), session.Date);
+        Assert.Equal("下午", session.ScheduleWording);
+        Assert.Equal("湿地入口", session.Location);
+    }
+
+    private sealed class StaticReplyClient(string reply, string? verdict = null) : ILocalAiClient
     {
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AiModel>>([]);
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
+            Task.FromResult(new AiCompletion(verdict is not null &&
+                request.Question.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, StringComparison.Ordinal)
+                ? verdict : reply, AiCompletionStatus.Completed, "stop"));
     }
 
     private static Proposal FirstSession(string from, string to) =>

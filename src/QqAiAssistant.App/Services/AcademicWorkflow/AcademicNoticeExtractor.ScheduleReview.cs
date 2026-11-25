@@ -86,6 +86,7 @@ public sealed partial class AcademicNoticeExtractor
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
+        "报名主项的 schedule 只填有原文依据的报名截止。没有明确截止时保留未知，照常确认报名；举办时段属于报名场次，即使只有一场，也不能写到报名主项。" +
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
@@ -371,7 +372,7 @@ public sealed partial class AcademicNoticeExtractor
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
             candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice, includeMatching: true), candidate.ReviewReason, candidate.ExtractionClaim,
             proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course,
-            ModelConcern: candidate.ModelReason);
+            ModelConcern: candidate.ModelReason, SignupActivity: candidate.Kind == AcademicItemKind.Task ? candidate.Registration?.ActivityTitle : null);
     }
 
     private static ReviewClaimWire ReviewSessionClaim(string id, string source, AcademicScheduleProposal proposal) =>
@@ -407,7 +408,8 @@ public sealed partial class AcademicNoticeExtractor
                 return (candidate with { ScheduleProposals = candidate.ScheduleProposals!.Value.Replace(proposal,
                     proposal with { Reason = verified }) }).RequireModelReview(modelReason ?? verified);
             }
-            if (verdict.Schedule is { CitedEvidence: not null } schedule)
+            if (verdict.Schedule is { CitedEvidence: not null } schedule &&
+                (candidate.Kind != AcademicItemKind.Task || candidate.Registration is null || schedule.Role == AcademicDateRole.Deadline))
             {
                 if (proposal is not null) candidate = AdoptReviewedProposal(candidate, proposal);
                 candidate = candidate with { Date = schedule.Day, Time = schedule.Start, EndTime = schedule.End,
@@ -529,7 +531,7 @@ public sealed partial class AcademicNoticeExtractor
     private sealed record ReviewClaimWire(string Id, string Source, string Title, string Kind, string? Change, string? DateRole, string? Date,
         string? Time, string? EndTime, string Evidence, PreviousWire? Previous, string? Concern,
         AcademicExtractionClaim? Original = null, string? Location = null, string? Summary = null, string? Audience = null,
-        string? Course = null, string? OriginalTiming = null, string? ModelConcern = null);
+        string? Course = null, string? OriginalTiming = null, string? ModelConcern = null, string? SignupActivity = null);
 
     private static AcademicExtractionClaim OriginalClaim(ReplyItem item) => new(item.DisplayTitle ?? item.Title,
         item.Date, item.Time, item.EndTime, item.DateRole, item.Location, item.Course, item.Audience,
