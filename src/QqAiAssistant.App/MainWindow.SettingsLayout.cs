@@ -11,6 +11,7 @@ public partial class MainWindow
     private bool _settingsSidebarOpen;
     private DispatcherOperation? _settingsSidebarUpdate;
     private SidebarSweep? _settingsSidebarSweep;
+    private int _settingsSidebarSweepLaunch;
     private bool _settingsLayoutHooked;
     private DispatcherOperation? _settingsSelectionSync;
 
@@ -77,7 +78,8 @@ public partial class MainWindow
             if (wasOpen == open) return;
 
             var target = open ? navigation : WorkspaceSidebarSurface;
-            if (_settingsSidebarSweep is null)
+            var fresh = _settingsSidebarSweep is null;
+            if (fresh)
             {
                 var shown = open ? WorkspaceSidebarSurface : navigation;
                 if (!shown.IsVisible)
@@ -89,10 +91,25 @@ public partial class MainWindow
                 if (open) CloseSidebarSearch();
                 SetAcademicSidebarInteraction(WorkspaceSidebarSurface, false);
                 SetAcademicSidebarInteraction(navigation, false);
-                _settingsSidebarSweep = new SidebarSweep(shown, target, WorkspaceEntranceViewport.ActualHeight);
+                _settingsSidebarSweep = new SidebarSweep(shown, target, WorkspaceEntranceViewport.ActualHeight,
+                    sweepOutgoing: true, fullDurationMs: 540);
             }
 
-            _settingsSidebarSweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
+            var sweep = _settingsSidebarSweep!;
+            var launch = ++_settingsSidebarSweepLaunch;
+            if (!fresh)
+            {
+                sweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
+                return;
+            }
+            // Start the sweep clock after SettingsHost finishes its synchronous layout pass so heavy settings pages
+            // (e.g. 群组规则) do not consume the fade-out/fade-in animation duration.
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (_closed || launch != _settingsSidebarSweepLaunch || !ReferenceEquals(_settingsSidebarSweep, sweep)) return;
+                sweep.SetHeight(WorkspaceEntranceViewport.ActualHeight);
+                sweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
+            }, DispatcherPriority.Loaded);
         }
         catch
         {
@@ -110,6 +127,7 @@ public partial class MainWindow
 
     private void SettleSettingsSidebar(FrameworkElement navigation, bool open, bool showWorkspace)
     {
+        _settingsSidebarSweepLaunch++;
         _settingsSidebarSweep?.Detach();
         _settingsSidebarSweep = null;
         // The overlay first: a visibility handler that fails further down must not leave the rail over the workspace.
