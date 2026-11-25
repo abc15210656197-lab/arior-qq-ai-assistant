@@ -14,50 +14,43 @@ public sealed class FullReadAiServiceTests
     private const string Model = "gpt-6.1-sol";
 
     [Theory]
-    [InlineData("gpt-6-luna", "总结内容", true)]
-    [InlineData("gpt-6-luna", "周五有哪些活动？", false)]
-    [InlineData("gpt-6.1-terra", "总结内容", false)]
-    public async Task BroadLunaSummaryPlansSmallerPassesWithoutDroppingMessages(string model, string question,
-        bool expectSplit)
+    [InlineData("gpt-6-luna", false)]
+    [InlineData("gpt-6-luna", true)]
+    [InlineData("gpt-6.1-terra", false)]
+    public async Task SummarySchedulesOneCompleteReadWhenContextFits(string model, bool evidenceReview)
     {
         var messages = Enumerable.Range(0, 140).Select(index => Message(
             index.ToString(), $"第{index}条记录。{new string('文', 740)}", index)).ToArray();
         var fixture = Create(messages);
         var service = new FullReadAiService(new CodexCliAiClient(), fixture.Planner);
-        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, model, question,
-            reasoningEffort: "low", evidenceReview: false);
+        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, model, "总结内容",
+            reasoningEffort: "low", evidenceReview: evidenceReview);
 
-        Assert.Equal(expectSplit, prepared.Plan.Batches.Count > 1);
+        var batch = Assert.Single(prepared.Plan.Batches);
         Assert.Equal("low", prepared.ReasoningEffort);
         Assert.Equal(messages.Select(message => message.MessageId).Order(),
-            prepared.Plan.Batches.SelectMany(batch => batch.Evidence).Select(evidence => evidence.MessageId).Order());
+            batch.Evidence.Select(evidence => evidence.MessageId).Order());
     }
 
     [Theory]
-    [InlineData("总结内容", 3)]
-    [InlineData("研讨室什么时候开放？", 1)]
-    public async Task AnEmptyWholeRangeSummaryRetriesWithSmallerSourceBatches(string question, int expectedCalls)
+    [InlineData("总结内容", "模型返回了空结果")]
+    [InlineData("研讨室什么时候开放？", "未找到与问题相关")]
+    public async Task EmptyExtractionReportsTheResultWithoutSplitting(string question, string expectedMessage)
     {
         var arrivals = Message("arrival", "班车改到南门上车。");
         var schedule = Message("schedule", "今晚读书会照常进行。", 1);
         var fixture = Create([arrivals, schedule]);
-        var client = new RecordingClient(request => request.Evidence.Count == 2
-            ? Findings()
-            : Findings(Finding(request.Evidence[0].Text, request.Evidence[0])));
+        var client = new RecordingClient(_ => Findings());
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model, question, evidenceReview: false);
+        prepared.EvidenceReview = false;
         var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal(expectedCalls, client.Requests.Count(FullReadReviewTestReply.IsExtraction));
+        var request = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(request));
+        Assert.Equal(2, request.Evidence.Count);
         Assert.Equal(2, result.ProcessedMessages);
-        if (expectedCalls == 1)
-        {
-            Assert.Contains("未找到与问题相关", result.Completion.Answer);
-            return;
-        }
-        Assert.Contains("所选聊天本身就是待总结的内容", client.Requests[0].Question);
-        Assert.Contains("班车改到南门", result.Completion.Answer);
-        Assert.Contains("读书会照常", result.Completion.Answer);
-        Assert.Equal(2, result.SourceEvidence.Count);
+        Assert.Contains(expectedMessage, result.Completion.Answer);
+        Assert.Empty(result.SourceEvidence);
     }
 
     [Fact]

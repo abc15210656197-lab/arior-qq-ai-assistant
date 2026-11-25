@@ -149,13 +149,7 @@ public sealed class FullReadPlanner
 
     public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null,
-        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null) =>
-        Build(generation, question, token, conversationTurns, attachmentEvidence, workspaceMemory, dynamicContextMemory,
-            planningInputTokenLimit: null);
-
-    internal FullReadPlan Build(Guid generation, string question, CancellationToken token,
-        IReadOnlyList<AiConversationTurn>? conversationTurns, IReadOnlyList<AiEvidence>? attachmentEvidence,
-        string? workspaceMemory, string? dynamicContextMemory, int? planningInputTokenLimit)
+        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -221,8 +215,6 @@ public sealed class FullReadPlanner
         var activeTokenBudget = _tokenBudget is not null && !string.IsNullOrWhiteSpace(_tokenBudgetModelId)
             ? _tokenBudget.GetPlanningInputTokenBudget(_tokenBudgetModelId, _tokenBudgetEvidenceReview)
             : 0;
-        if (planningInputTokenLimit is { } limit)
-            activeTokenBudget = Math.Min(activeTokenBudget, limit);
         var activeByteBudget = activeTokenBudget > 0
             ? Math.Max((long)InputByteBudget, _tokenBudget!.GetMaxWireUtf8Bytes(_tokenBudgetModelId!))
             : (long)InputByteBudget;
