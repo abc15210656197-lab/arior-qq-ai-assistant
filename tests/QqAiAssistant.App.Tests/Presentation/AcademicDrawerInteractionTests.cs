@@ -178,13 +178,12 @@ public sealed partial class GroupMemoryManagementRenderTests
                 card.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, card));
                 Layout(shell, 1160, 700);
 
-                var origin = drawer.VisibleWeekDetailsOriginForTest(card);
-                Assert.NotNull(origin);
-                Assert.True(origin!.Value.Width > 50 && origin.Value.Height > 20);
+                // Held tray cards open centered with fade-in and keep the original sidebar card visible.
+                Assert.Null(drawer.VisibleWeekDetailsOriginForTest(card));
                 Assert.Equal(Visibility.Visible, detailsDialog.Visibility);
                 var shown = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(detailsForm.DataContext);
                 Assert.Equal(heldItem.Id, shown.Item.Id);
-                Assert.Equal(heldItem.Id, WeekDetailsSource.GetHiddenItem(tray));
+                Assert.Null(WeekDetailsSource.GetHiddenItem(tray));
                 var placeButton = Assert.Single(Descendants(detailsForm).OfType<Button>(),
                     button => Equals(button.Content, "排入周历"));
                 Assert.Equal(Visibility.Visible, placeButton.Visibility);
@@ -196,8 +195,21 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Layout(shell, 1160, 700);
                 Assert.Equal(Visibility.Visible, detailsDialog.Visibility);
 
+                var detailsContent = Assert.IsType<ScrollViewer>(drawer.FindName("WeekDetailsContent"));
+                if (SystemParameters.ClientAreaAnimation)
+                {
+                    var revealDeadline = DateTime.UtcNow.AddSeconds(2);
+                    while (detailsContent.Opacity < 0.5 && DateTime.UtcNow < revealDeadline)
+                    {
+                        Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                        Thread.Sleep(15);
+                    }
+                    Assert.True(detailsContent.Opacity >= 0.5);
+                }
                 var closeButton = Assert.IsType<Button>(drawer.FindName("WeekDetailsCloseButton"));
                 closeButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeButton));
+                if (SystemParameters.ClientAreaAnimation)
+                    Assert.True(detailsContent.HasAnimatedProperties);
                 var waitUntil = DateTime.UtcNow.AddSeconds(3);
                 while (detailsDialog.Visibility == Visibility.Visible && DateTime.UtcNow < waitUntil)
                 {

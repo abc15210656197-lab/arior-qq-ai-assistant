@@ -27,6 +27,7 @@ internal partial class AcademicDrawer
     private MainWindow.SidebarSweep? _sidebarSweep;
     private bool _weekDetailsOpen;
     private bool _weekDetailsClosing;
+    private bool _weekDetailsCentered;
     private FrameworkElement? _weekDetailsSourceVisual;
     private bool _editorClosing;
     private WeakReference<Control>? _editorAnchor;
@@ -55,6 +56,7 @@ internal partial class AcademicDrawer
         if (!animate) return;
         var scale = new ScaleTransform(1, 1);
         DrawerEditorCard.RenderTransform = scale;
+        DrawerEditorCard.BeginAnimation(OpacityProperty, DialogAnimation(0, 1, DialogEntranceMilliseconds, EasingMode.EaseOut));
         var motion = BeginDialogMotion();
         AnimateEditorScale(scale, CenteredDialogStartScale, CenteredDialogStartScale, 1, DialogEntranceMilliseconds, EasingMode.EaseOut, () =>
         {
@@ -76,11 +78,11 @@ internal partial class AcademicDrawer
         _editorClosing = true;
         BeginDialogMotion();
         DrawerDialog.IsEnabled = false;
-        DrawerEditorContent.BeginAnimation(OpacityProperty, null);
-        DrawerEditorContent.Opacity = 0;
+        FadeOutDialogContent(DrawerEditorContent);
         var current = DrawerEditorCard.RenderTransform.Value;
         var scale = new ScaleTransform(CenteredDialogStartScale, CenteredDialogStartScale);
         DrawerEditorCard.RenderTransform = scale;
+        DrawerEditorCard.BeginAnimation(OpacityProperty, DialogAnimation(DrawerEditorCard.Opacity, 0, DialogExitMilliseconds, EasingMode.EaseIn));
         AnimateEditorScale(scale, current.M11, current.M22, CenteredDialogStartScale, DialogExitMilliseconds, EasingMode.EaseIn);
         CloseDialogBackdrop(DrawerEditorScrim, () =>
         {
@@ -113,6 +115,8 @@ internal partial class AcademicDrawer
         DrawerDialog.Visibility = Visibility.Collapsed;
         DrawerDialog.IsEnabled = true;
         DrawerEditorScrim.BeginAnimation(OpacityProperty, null);
+        DrawerEditorCard.BeginAnimation(OpacityProperty, null);
+        DrawerEditorCard.Opacity = 1;
         DrawerEditorContent.BeginAnimation(OpacityProperty, null);
         DrawerEditorContent.Opacity = 1;
         DrawerEditorContent.IsHitTestVisible = true;
@@ -267,12 +271,11 @@ internal partial class AcademicDrawer
         if (animate) UpdateLayout();
         if (!_weekDetailsOpen) return;
 
-        var origin = VisibleWeekCardBounds(_weekDetailsSourceVisual);
-        if (WeekDetailsForm.DataContext is AcademicDrawerRow row)
-        {
+        var fromHeldTray = _weekDetailsSourceVisual?.IsDescendantOf(HeldWeekTraySurface) == true;
+        var origin = fromHeldTray ? null : VisibleWeekCardBounds(_weekDetailsSourceVisual);
+        _weekDetailsCentered = origin is null;
+        if (!fromHeldTray && WeekDetailsForm.DataContext is AcademicDrawerRow row)
             WeekDetailsSource.SetHiddenItem(WeekCalendar, row.Item.Id);
-            WeekDetailsSource.SetHiddenItem(HeldWeekTray, row.Item.Id);
-        }
 
         OpenDialogBackdrop(WeekDetailsScrim, animate);
         if (!animate) return;
@@ -282,6 +285,8 @@ internal partial class AcademicDrawer
             return;
         }
         var motion = BeginDialogMotion();
+        if (_weekDetailsCentered)
+            WeekDetailsMotionFrame.BeginAnimation(OpacityProperty, DialogAnimation(0, 1, DialogEntranceMilliseconds, EasingMode.EaseOut));
         TransformWeekDetails(WeekDetailsStartTransform(origin, target), (1, 1, 0, 0), DialogEntranceMilliseconds, onSettled: () =>
         {
             WeekDetailsMotionFrame.RenderTransform = Transform.Identity;
@@ -301,11 +306,30 @@ internal partial class AcademicDrawer
         content.BeginAnimation(OpacityProperty, fade);
     }
 
+    private static void FadeOutDialogContent(FrameworkElement content)
+    {
+        content.IsHitTestVisible = false;
+        var currentOpacity = content.Opacity;
+        content.BeginAnimation(OpacityProperty, null);
+        if (currentOpacity <= 0)
+        {
+            content.Opacity = 0;
+            return;
+        }
+        var fade = new DoubleAnimation(currentOpacity, 0, TimeSpan.FromMilliseconds(160))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        content.BeginAnimation(OpacityProperty, fade);
+    }
+
     private void CloseWeekDetails()
     {
         if (!_weekDetailsOpen || _weekDetailsClosing) return;
+        var origin = _weekDetailsCentered ? null : VisibleWeekCardBounds(_weekDetailsSourceVisual);
         if (!IsLoaded || !SystemParameters.ClientAreaAnimation || !HasDialogBackdrop ||
-            VisibleWeekCardBounds(_weekDetailsSourceVisual) is not { } origin ||
+            (!_weekDetailsCentered && origin is null) ||
             TryGetBounds(WeekDetailsMotionFrame, WeekDetailsDialog) is not { } current)
         {
             FinishWeekDetailsClose();
@@ -317,8 +341,9 @@ internal partial class AcademicDrawer
         _weekDetailsClosing = true;
         BeginDialogMotion();
         WeekDetailsDialog.IsEnabled = false;
-        WeekDetailsContent.BeginAnimation(OpacityProperty, null);
-        WeekDetailsContent.Opacity = 0;
+        FadeOutDialogContent(WeekDetailsContent);
+        if (_weekDetailsCentered)
+            WeekDetailsMotionFrame.BeginAnimation(OpacityProperty, DialogAnimation(WeekDetailsMotionFrame.Opacity, 0, DialogExitMilliseconds, EasingMode.EaseIn));
         TransformWeekDetails(WeekDetailsStartTransform(current, target), WeekDetailsStartTransform(origin, target), DialogExitMilliseconds, closing: true);
         CloseDialogBackdrop(WeekDetailsScrim, () =>
         {
@@ -339,9 +364,12 @@ internal partial class AcademicDrawer
         if (!_weekDetailsOpen) return;
         _weekDetailsOpen = false;
         _weekDetailsClosing = false;
+        _weekDetailsCentered = false;
         WeekDetailsDialog.Visibility = Visibility.Collapsed;
         WeekDetailsDialog.IsEnabled = true;
         WeekDetailsScrim.BeginAnimation(OpacityProperty, null);
+        WeekDetailsMotionFrame.BeginAnimation(OpacityProperty, null);
+        WeekDetailsMotionFrame.Opacity = 1;
         WeekDetailsContent.BeginAnimation(OpacityProperty, null);
         WeekDetailsContent.Opacity = 1;
         WeekDetailsContent.IsHitTestVisible = true;
@@ -360,9 +388,9 @@ internal partial class AcademicDrawer
 
     private Rect? VisibleWeekCardBounds(FrameworkElement? source)
     {
-        if (source is null || !source.IsVisible || TryGetBounds(source, WeekDetailsDialog) is not { } bounds) return null;
-        var container = source.IsDescendantOf(HeldWeekTraySurface) ? HeldWeekScroll : WeekCalendar;
-        var viewport = container.Template?.FindName("PART_ScrollContentPresenter", container) as FrameworkElement ?? container;
+        if (source is null || !source.IsVisible || source.IsDescendantOf(HeldWeekTraySurface) ||
+            TryGetBounds(source, WeekDetailsDialog) is not { } bounds) return null;
+        var viewport = WeekCalendar.Template?.FindName("PART_ScrollContentPresenter", WeekCalendar) as FrameworkElement ?? WeekCalendar;
         if (TryGetBounds(viewport, WeekDetailsDialog) is not { } area) return null;
         bounds.Intersect(area);
         return bounds.IsEmpty || bounds.Width < 1 || bounds.Height < 1 ? null : bounds;
