@@ -2488,6 +2488,51 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Single(decision.Sources);
     }
 
+    [Fact]
+    public void SnapshotCachesVerifiedExamScheduleQuoteAcrossRepeatedCalls()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        var conversation = new QqAiAssistant.Contracts.Messages.ConversationRef("10001", QqAiAssistant.Contracts.Messages.ConversationKind.Group, Group);
+        var scopeKey = conversation.ScopeKey;
+        store.Enable([scopeKey], Start);
+        var examSent = Start.AddMinutes(1);
+        var examIdentity = QqAiAssistant.Contracts.Messages.MessageIdentity.CreateStableNative(scopeKey, "exam-quote-1");
+        var examQuote = "线性代数期中考试于11月12日14:30开始";
+        var canonical = new QqAiAssistant.Contracts.Messages.CanonicalMessage(
+            examIdentity, scopeKey, "学业测试群", "teacher", "任课老师", examSent, examSent, examSent,
+            [new QqAiAssistant.Contracts.Messages.MessageElement(0, QqAiAssistant.Contracts.Messages.MessageElementKind.Text, examQuote)],
+            conversation);
+        var observation = new QqAiAssistant.Contracts.Messages.MessageObservation(
+            "obs-exam-quote-1", canonical.MessageId, QqAiAssistant.Contracts.Messages.MessageSourceType.NapCatRealtime,
+            "batch-exam-1", "exam-quote-1", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(examQuote))).ToLowerInvariant(),
+            "synthetic/v1", "synthetic/1",
+            new QqAiAssistant.Contracts.Messages.SourceTimestampMetadata(examSent.ToString("O"),
+                QqAiAssistant.Contracts.Messages.SourceTimestampKind.Iso8601,
+                QqAiAssistant.Contracts.Messages.SourceTimeZoneStatus.ExplicitOffset, 0, 7), [], examSent);
+        fixture.Archive.Ingest([new(canonical, observation)]);
+
+        Process(store, canonical.MessageId, examSent, new("线性代数期中考试", AcademicItemKind.Event, examQuote,
+            Course: "线性代数", Date: new(2026, 11, 12), Time: new(14, 30), DateRole: AcademicDateRole.Start), scopeKey);
+        Process(store, "exam-seat-task-1", Start.AddMinutes(2),
+            new("查看考试安排", AcademicItemKind.Task, "请查看线性代数期中考试座位"), scopeKey);
+
+        var first = Assert.Single(store.Snapshot().Items, item => item.Value.Title == "查看考试安排");
+        Assert.Equal(AcademicDateRole.ExamStartCutoff, first.Value.DateRole);
+        Assert.Equal(new DateOnly(2026, 11, 12), first.Value.Date);
+        Assert.Equal(new TimeOnly(14, 30), first.Value.Time);
+
+        var cacheField = typeof(AcademicWorkflowStore).GetField("_verifiedExamScheduleQuotes",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var cache = Assert.IsType<HashSet<(string, string, long, string)>>(cacheField?.GetValue(store));
+        Assert.Single(cache);
+
+        // Second Snapshot() hits the verified quote cache and produces the exact same projection.
+        var second = Assert.Single(store.Snapshot().Items, item => item.Value.Title == "查看考试安排");
+        Assert.Equal(first.Value, second.Value);
+        Assert.Single(cache);
+    }
+
     private static AcademicCandidate OfficialLibraryNotice() => new("本科生暂停图书外借", AcademicItemKind.Event,
         "11月24日（星期二）全天面向本科生暂停图书外借。", Date: new(2026, 11, 24), Audience: "本科生")
         { ScheduleWording = "全天" };

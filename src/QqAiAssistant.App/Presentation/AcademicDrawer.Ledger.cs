@@ -11,10 +11,25 @@ internal partial class AcademicDrawer
 {
     private enum LedgerFilter { All, ChatSummary, GroupMemory, Failed, Extracted, Skipped }
 
+    private static readonly SolidColorBrush LedgerHeroAmberBrush = CreateFrozenBrush(0xD9, 0x77, 0x06);
+    private static readonly SolidColorBrush LedgerHeroGoldBrush = CreateFrozenBrush(0x8A, 0x60, 0x2B);
+    private static readonly SolidColorBrush LedgerHeroIdleBrush = CreateFrozenBrush(0x9E, 0x9E, 0x9E);
+    private static readonly SolidColorBrush LedgerHeroErrorDotBrush = CreateFrozenBrush(0xB7, 0x1C, 0x1C);
+    private static readonly SolidColorBrush LedgerHeroErrorTextBrush = CreateFrozenBrush(0x9A, 0x1B, 0x1B);
+    private static readonly SolidColorBrush LedgerHeroSuccessBrush = CreateFrozenBrush(0x2E, 0x7D, 0x32);
+
     private LedgerFilter _ledgerFilter = LedgerFilter.All;
     private readonly ObservableCollection<LedgerRunViewModel> _ledgerRuns = [];
+    private readonly ObservableCollection<LedgerFragmentViewModel> _ledgerFragments = [];
     private DispatcherTimer? _ledgerTick;
     private string? _heroRetryRunId;
+
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
 
     private void LedgerTab_OnClick(object sender, RoutedEventArgs args) => SelectPage(DrawerPage.Ledger);
 
@@ -74,7 +89,7 @@ internal partial class AcademicDrawer
             var elapsed = live.ActiveStartedAtUtc is { } started
                 ? Math.Max(0, (int)Math.Floor((now - started).TotalSeconds))
                 : 0;
-            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0xD9, 0x77, 0x06));
+            LedgerHeroDot.Fill = LedgerHeroAmberBrush;
             LedgerHeroTitle.Text = "整理中";
             LedgerHeroMeta.Text = string.Join(" · ", new[]
             {
@@ -105,7 +120,7 @@ internal partial class AcademicDrawer
                 return $"{group.GroupName} {group.MessageCount} 条（{countdown}）";
             }).ToArray();
             var more = live.QuietWaitingGroups.Count > 3 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "";
-            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x8A, 0x60, 0x2B));
+            LedgerHeroDot.Fill = LedgerHeroGoldBrush;
             LedgerHeroTitle.Text = "静默打包等待中";
             LedgerHeroMeta.Text = $"缓冲 {totalWaiting} 条新消息";
             LedgerHeroSubtitle.Text = JoinLedgerStatus(string.Join("；", parts) + more, live.ArchiveStatus);
@@ -123,7 +138,7 @@ internal partial class AcademicDrawer
 
         if (live is { ArchiveStatus: not null } or { PendingCount: > 0 })
         {
-            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0xD9, 0x77, 0x06));
+            LedgerHeroDot.Fill = LedgerHeroAmberBrush;
             LedgerHeroTitle.Text = "还有消息待处理";
             LedgerHeroMeta.Text = live.PendingCount > 0 ? $"队列待处理 {live.PendingCount:N0} 条通知" : "";
             LedgerHeroSubtitle.Text = JoinLedgerStatus(live.ArchiveStatus,
@@ -144,7 +159,7 @@ internal partial class AcademicDrawer
 
         if (latest is null)
         {
-            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E));
+            LedgerHeroDot.Fill = LedgerHeroIdleBrush;
             LedgerHeroTitle.Text = "空闲";
             LedgerHeroMeta.Text = "";
             LedgerHeroSubtitle.Text = "等待第一批学业消息（开启自动整理，或在对话框点「整理为事项」后即可留痕）。";
@@ -158,13 +173,13 @@ internal partial class AcademicDrawer
         var latestTime = latest.FinishedAtUtc.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
         if (latest.Status != AcademicProcessingRunStatus.Succeeded)
         {
-            LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0xB7, 0x1C, 0x1C));
+            LedgerHeroDot.Fill = LedgerHeroErrorDotBrush;
             LedgerHeroTitle.Text = "空闲 · 最近一批未处理";
             LedgerHeroMeta.Text = $"{latest.GroupName} · {latestTime}";
             LedgerHeroSubtitle.Text = string.IsNullOrWhiteSpace(latest.ErrorSummary)
                 ? "最近一批处理失败，原文已保留，可点右侧重新整理。"
                 : latest.ErrorSummary;
-            LedgerHeroSubtitle.Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0x1B, 0x1B));
+            LedgerHeroSubtitle.Foreground = LedgerHeroErrorTextBrush;
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
             var canRetry = latest.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && latest.Entries.Length > 0;
@@ -174,7 +189,7 @@ internal partial class AcademicDrawer
             return;
         }
 
-        LedgerHeroDot.Fill = new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x32));
+        LedgerHeroDot.Fill = LedgerHeroSuccessBrush;
         LedgerHeroTitle.Text = "空闲";
         LedgerHeroMeta.Text = string.Join(" · ", new[]
         {
@@ -195,6 +210,11 @@ internal partial class AcademicDrawer
     private void RefreshLedgerView()
     {
         if (LedgerList is null) return;
+        if (_page != DrawerPage.Ledger)
+        {
+            StopLedgerTick();
+            return;
+        }
         LedgerFilterAllButton.IsChecked = _ledgerFilter == LedgerFilter.All;
         if (LedgerFilterChatSummaryButton is not null) LedgerFilterChatSummaryButton.IsChecked = _ledgerFilter == LedgerFilter.ChatSummary;
         if (LedgerFilterGroupMemoryButton is not null) LedgerFilterGroupMemoryButton.IsChecked = _ledgerFilter == LedgerFilter.GroupMemory;
@@ -217,13 +237,13 @@ internal partial class AcademicDrawer
         }).ToArray();
         var filtered = matchedRuns.Select(run => new LedgerRunViewModel(run)).ToArray();
 
-        _ledgerRuns.Clear();
-        foreach (var row in filtered) _ledgerRuns.Add(row);
+        ReconcileUniqueRows(_ledgerRuns, filtered, row => row.Id, (left, right) => left.SameContent(right));
+        LedgerList.Visibility = Visible(filtered.Length > 0);
 
         var fragments = (_snapshot.OpenFragments ?? []).Select(fragment => new LedgerFragmentViewModel(fragment)).ToArray();
         LedgerFragmentsCard.Visibility = Visible(fragments.Length > 0);
         LedgerFragmentsHeader.Text = $"存疑碎片（{fragments.Length}）";
-        LedgerFragmentsList.ItemsSource = fragments;
+        ReconcileUniqueRows(_ledgerFragments, fragments, fragment => fragment.Id, (left, right) => left.SameContent(right));
 
         var totalDuration = TimeSpan.FromTicks(matchedRuns.Sum(run => Math.Max(0, (run.FinishedAtUtc - run.StartedAtUtc).Ticks)));
         var reported = matchedRuns.Where(run => run.TokenUsage is not null).ToArray();
@@ -244,6 +264,22 @@ internal partial class AcademicDrawer
             ? "还没有整理流水记录。开启自动整理或手动整理后，每次批次都会在这里完整留痕。"
             : "当前筛选条件下没有对应的整理批次。";
         ClearLedgerButton.IsEnabled = !_busy && all.Count > 0;
+    }
+
+    private static void ReconcileUniqueRows<T>(ObservableCollection<T> current, IReadOnlyList<T> next,
+        Func<T, string> key, Func<T, T, bool> sameContent)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unique = true;
+        foreach (var item in next)
+            if (!seen.Add(key(item))) { unique = false; break; }
+        if (unique)
+        {
+            ReconcileRows(current, next, key, sameContent);
+            return;
+        }
+        current.Clear();
+        foreach (var item in next) current.Add(item);
     }
 
     private async void LedgerHeroFlush_OnClick(object sender, RoutedEventArgs args)
@@ -332,6 +368,12 @@ internal partial class AcademicDrawer
             $"{fragment.Source.GroupName} · {fragment.Source.SentAtUtc.ToOffset(TimeSpan.FromHours(8)):MM-dd HH:mm}";
         public string Quote { get; } = fragment.Quote;
         public string Missing { get; } = fragment.Missing;
+
+        internal bool SameContent(LedgerFragmentViewModel other) =>
+            string.Equals(Id, other.Id, StringComparison.Ordinal) &&
+            string.Equals(MetaLabel, other.MetaLabel, StringComparison.Ordinal) &&
+            string.Equals(Quote, other.Quote, StringComparison.Ordinal) &&
+            string.Equals(Missing, other.Missing, StringComparison.Ordinal);
     }
 
     private async void ClearLedger_OnClick(object sender, RoutedEventArgs args)
@@ -444,6 +486,7 @@ internal partial class AcademicDrawer
                 _ => "未处理"
             };
             IsFailed = run.Status != AcademicProcessingRunStatus.Succeeded;
+            IsExpanded = IsFailed;
             var effortLabel = FormatEffort(run.ReasoningEffort);
             ModelLabel = string.IsNullOrWhiteSpace(run.ModelId)
                 ? ""
@@ -485,6 +528,7 @@ internal partial class AcademicDrawer
         public bool HasTrigger { get; }
         public string StatusLabel { get; }
         public bool IsFailed { get; }
+        public bool IsExpanded { get; set; }
         public string ModelLabel { get; }
         public bool HasModel { get; }
         public string SummaryLabel { get; }
@@ -502,6 +546,32 @@ internal partial class AcademicDrawer
         public string ContextSummary { get; }
         public bool HasContextSummary { get; }
         public LedgerEntryViewModel[] Entries { get; }
+
+        internal bool SameContent(LedgerRunViewModel other)
+        {
+            if (ReferenceEquals(this, other)) return true;
+            if (!string.Equals(Id, other.Id, StringComparison.Ordinal) ||
+                !string.Equals(GroupName, other.GroupName, StringComparison.Ordinal) ||
+                !string.Equals(TimeLabel, other.TimeLabel, StringComparison.Ordinal) ||
+                !string.Equals(ModeLabel, other.ModeLabel, StringComparison.Ordinal) ||
+                !string.Equals(TriggerLabel, other.TriggerLabel, StringComparison.Ordinal) ||
+                !string.Equals(StatusLabel, other.StatusLabel, StringComparison.Ordinal) ||
+                IsFailed != other.IsFailed ||
+                !string.Equals(ModelLabel, other.ModelLabel, StringComparison.Ordinal) ||
+                !string.Equals(SummaryLabel, other.SummaryLabel, StringComparison.Ordinal) ||
+                !string.Equals(UsageLabel, other.UsageLabel, StringComparison.Ordinal) ||
+                !string.Equals(CompositionLabel, other.CompositionLabel, StringComparison.Ordinal) ||
+                !string.Equals(StageTimingLabel, other.StageTimingLabel, StringComparison.Ordinal) ||
+                !string.Equals(ErrorSummary, other.ErrorSummary, StringComparison.Ordinal) ||
+                CanRetry != other.CanRetry ||
+                !string.Equals(RawModelOutput, other.RawModelOutput, StringComparison.Ordinal) ||
+                !string.Equals(ContextSummary, other.ContextSummary, StringComparison.Ordinal) ||
+                Entries.Length != other.Entries.Length)
+                return false;
+            for (var index = 0; index < Entries.Length; index++)
+                if (!Entries[index].SameContent(other.Entries[index])) return false;
+            return true;
+        }
     }
 
     internal sealed class LedgerEntryViewModel
@@ -572,5 +642,21 @@ internal partial class AcademicDrawer
         public bool HasItems { get; }
         public string MetaLabel { get; }
         public bool HasMeta { get; }
+
+        internal bool SameContent(LedgerEntryViewModel other) =>
+            string.Equals(MessageId, other.MessageId, StringComparison.Ordinal) &&
+            string.Equals(GroupId, other.GroupId, StringComparison.Ordinal) &&
+            string.Equals(GroupName, other.GroupName, StringComparison.Ordinal) &&
+            SentAtUtc == other.SentAtUtc &&
+            IsCommunity == other.IsCommunity &&
+            CanOpenSource == other.CanOpenSource &&
+            string.Equals(SenderLabel, other.SenderLabel, StringComparison.Ordinal) &&
+            string.Equals(TextPreview, other.TextPreview, StringComparison.Ordinal) &&
+            string.Equals(OutcomeLabel, other.OutcomeLabel, StringComparison.Ordinal) &&
+            IsFailed == other.IsFailed &&
+            IsRejectedByRule == other.IsRejectedByRule &&
+            string.Equals(DecisionReason, other.DecisionReason, StringComparison.Ordinal) &&
+            string.Equals(ItemsLabel, other.ItemsLabel, StringComparison.Ordinal) &&
+            string.Equals(MetaLabel, other.MetaLabel, StringComparison.Ordinal);
     }
 }

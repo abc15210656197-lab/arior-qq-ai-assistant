@@ -327,17 +327,130 @@ public sealed class EncryptedAttachmentTests
         Assert.Null(archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
     }
 
+    [Fact]
+    public void ScopedAttachmentQueueUsesPartialScopeIndexAndConnectionUsesExpandedPageCache()
+    {
+        const string account = "10001";
+        var now = DateTimeOffset.UtcNow;
+        var allowedGroup = new ConversationRef(account, ConversationKind.Group, "20001");
+        var hiddenGroup = new ConversationRef(account, ConversationKind.Group, "20002");
+        using var fixture = new Fixture();
+        using (var archive = fixture.Open())
+        {
+            archive.BindAccount(account);
+            var envelopes = new List<SourceMessageEnvelope>();
+            for (var index = 0; index < 40; index++)
+                envelopes.Add(SourceMessageFor(hiddenGroup, $"hidden-{index}", now.AddMinutes(-50 + index),
+                    new MessageElement(0, MessageElementKind.Image, "[图片]")));
+            var allowedOne = SourceMessageFor(allowedGroup, "allowed-1", now.AddMinutes(-5),
+                new MessageElement(0, MessageElementKind.Image, "[图片]"));
+            var allowedTwo = SourceMessageFor(allowedGroup, "allowed-2", now.AddMinutes(-4),
+                new MessageElement(0, MessageElementKind.File, "[文件 讲义.pdf]"));
+            envelopes.Add(allowedOne);
+            envelopes.Add(allowedTwo);
+            archive.Ingest(envelopes);
+
+            var due = archive.ReadDueQqAttachmentDownloads(account, now, 32, [allowedGroup.ScopeKey]);
+            Assert.Equal([allowedOne.Message.MessageId, allowedTwo.Message.MessageId],
+                due.Select(item => item.MessageId).ToArray());
+            Assert.All(due, item => Assert.Equal(allowedGroup.ScopeKey, item.ScopeKey));
+
+            // Parsed byte cache stays exact across SaveAttachment and ClearAttachmentTextCache.
+            var firstPayload = "第一段解析正文";
+            var secondPayload = "第二段补充正文";
+            var secondId = new string('B', 64);
+            Assert.Equal(0, archive.GetParsedAttachmentBytes(account));
+            archive.SaveAttachment(account, Id, null, "manifest-1", [new(1, firstPayload, 0, firstPayload.Length)]);
+            Assert.Equal(Encoding.UTF8.GetByteCount(firstPayload), archive.GetParsedAttachmentBytes(account));
+            archive.SaveAttachment(account, secondId, null, "manifest-2", [new(1, secondPayload, 0, secondPayload.Length)]);
+            Assert.Equal(Encoding.UTF8.GetByteCount(firstPayload) + Encoding.UTF8.GetByteCount(secondPayload),
+                archive.GetParsedAttachmentBytes(account));
+            archive.ClearAttachmentTextCache(account, Id, removeLibraryEntry: true);
+            Assert.Equal(Encoding.UTF8.GetByteCount(secondPayload), archive.GetParsedAttachmentBytes(account));
+        }
+
+        using var raw = new EncryptedSqliteConnection(fixture.PathName, fixture.Key);
+        Assert.Equal("-65536", raw.Query("PRAGMA cache_size")[0][0]);
+        var queuePlan = string.Join("\n", raw.Query(
+            "EXPLAIN QUERY PLAN WITH matched AS MATERIALIZED (" +
+            "SELECT message_id,group_id,source_position,attempts,due_ticks,rowid AS queue_rowid " +
+            "FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL AND due_ticks<=? AND group_id IN (?) " +
+            "ORDER BY due_ticks,rowid LIMIT ?) " +
+            "SELECT q.message_id,q.group_id,m.sent_ticks,q.source_position,q.attempts " +
+            "FROM matched q JOIN messages m ON m.id=q.message_id ORDER BY q.due_ticks,q.queue_rowid",
+            now.UtcTicks, allowedGroup.ScopeKey, 32).Select(row => row[3]));
+        Assert.Contains("qq_attachment_downloads_scope_due", queuePlan, StringComparison.Ordinal);
+        Assert.DoesNotContain("SCAN messages", queuePlan, StringComparison.Ordinal);
+
+        var blobPlan = string.Join("\n", raw.Query(
+            "EXPLAIN QUERY PLAN SELECT count(*) FROM attachment_library WHERE account_id=? AND blob_id=?",
+            account, Id).Select(row => row[3]));
+        Assert.Contains("attachment_library_account_blob", blobPlan, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LegacyAttachmentQueueWithoutGroupIdColumnIsMigratedAndBackfilledOnScopedRead()
+    {
+        const string account = "10001";
+        var now = DateTimeOffset.UtcNow;
+        var allowedGroup = new ConversationRef(account, ConversationKind.Group, "20001");
+        var hiddenGroup = new ConversationRef(account, ConversationKind.Group, "20002");
+        var allowedEnvelope = SourceMessageFor(allowedGroup, "legacy-allowed", now.AddMinutes(-2),
+            new MessageElement(0, MessageElementKind.Image, "[图片]"));
+        var hiddenEnvelope = SourceMessageFor(hiddenGroup, "legacy-hidden", now.AddMinutes(-3),
+            new MessageElement(0, MessageElementKind.Image, "[图片]"));
+        using var fixture = new Fixture();
+        using (var archive = fixture.Open())
+        {
+            archive.BindAccount(account);
+            archive.Ingest([hiddenEnvelope, allowedEnvelope]);
+        }
+
+        // Rebuild qq_attachment_downloads using the legacy 5-column schema (without group_id).
+        using (var raw = new EncryptedSqliteConnection(fixture.PathName, fixture.Key))
+        {
+            raw.Execute("BEGIN IMMEDIATE");
+            raw.Execute("DROP INDEX IF EXISTS qq_attachment_downloads_scope_due");
+            raw.Execute("DROP TABLE qq_attachment_downloads");
+            raw.Execute("CREATE TABLE qq_attachment_downloads(message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,source_position INTEGER NOT NULL,due_ticks INTEGER,attempts INTEGER NOT NULL DEFAULT 0,asset_id TEXT,PRIMARY KEY(message_id,source_position))");
+            raw.Execute("CREATE INDEX qq_attachment_downloads_due ON qq_attachment_downloads(due_ticks) WHERE due_ticks IS NOT NULL");
+            raw.Execute("INSERT INTO qq_attachment_downloads(message_id,source_position,due_ticks) VALUES(?,?,1)", hiddenEnvelope.Message.MessageId, 0);
+            raw.Execute("INSERT INTO qq_attachment_downloads(message_id,source_position,due_ticks) VALUES(?,?,1)", allowedEnvelope.Message.MessageId, 0);
+            raw.Execute("COMMIT");
+        }
+
+        using (var reopened = fixture.Open())
+        {
+            var due = reopened.ReadDueQqAttachmentDownloads(account, now, 32, [allowedGroup.ScopeKey]);
+            var item = Assert.Single(due);
+            Assert.Equal(allowedEnvelope.Message.MessageId, item.MessageId);
+            Assert.Equal(allowedGroup.ScopeKey, item.ScopeKey);
+        }
+
+        using (var raw = new EncryptedSqliteConnection(fixture.PathName, fixture.Key))
+        {
+            Assert.Empty(raw.Query("SELECT 1 FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL AND group_id IS NULL"));
+            Assert.Single(raw.Query("SELECT 1 FROM sqlite_master WHERE type='index' AND name='qq_attachment_downloads_scope_due'"));
+        }
+    }
+
     private static SourceMessageEnvelope SourceMessage(params MessageElement[] elements)
     {
         var at = DateTimeOffset.Parse("2026-10-27T00:00:00Z", CultureInfo.InvariantCulture);
         var conversation = new ConversationRef("10001", ConversationKind.Group, "20001");
-        var message = new CanonicalMessage(MessageIdentity.CreateStableNative(conversation.ScopeKey, "library-source-1"),
+        return SourceMessageFor(conversation, "library-source-1", at, elements);
+    }
+
+    private static SourceMessageEnvelope SourceMessageFor(ConversationRef conversation, string nativeId, DateTimeOffset at,
+        params MessageElement[] elements)
+    {
+        var message = new CanonicalMessage(MessageIdentity.CreateStableNative(conversation.ScopeKey, nativeId),
             conversation.ScopeKey, "合成文件群", "synthetic-sender", "合成发言人", at, at, at,
             elements.Length == 0 ? [new MessageElement(0, MessageElementKind.Text, "SYNTHETIC_ORIGINAL_MESSAGE_MUST_SURVIVE")] : elements,
             conversation);
-        var observation = new MessageObservation("synthetic-library-observation", message.MessageId,
-            MessageSourceType.NapCatRealtime, "synthetic-library-batch", "library-source-1",
-            Convert.ToHexString(SHA256.HashData("synthetic library source payload"u8)).ToLowerInvariant(), "synthetic/v1", "synthetic/1",
+        var observation = new MessageObservation("synthetic-obs-" + nativeId, message.MessageId,
+            MessageSourceType.NapCatRealtime, "synthetic-library-batch", nativeId,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("synthetic-" + nativeId))).ToLowerInvariant(), "synthetic/v1", "synthetic/1",
             new SourceTimestampMetadata(at.ToString("O", CultureInfo.InvariantCulture), SourceTimestampKind.Iso8601,
                 SourceTimeZoneStatus.ExplicitOffset, originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], at);
         return new(message, observation);
@@ -349,6 +462,7 @@ public sealed class EncryptedAttachmentTests
         private readonly string _directory = System.IO.Path.Combine(Parent, Guid.NewGuid().ToString("N"));
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         public string PathName => System.IO.Path.Combine(_directory, "attachments.db");
+        public byte[] Key => _key;
         public Fixture()
         {
             ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), _directory);

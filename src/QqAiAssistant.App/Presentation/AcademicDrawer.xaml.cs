@@ -44,6 +44,7 @@ internal partial class AcademicDrawer : UserControl
     private int _requiredSnapshotRevision;
     private TaskCompletionSource<bool>? _folderSaveSnapshot;
     private bool _snapshotReadPending;
+    private bool _lastSnapshotReadFailed;
     private Task _snapshotRefreshTask = Task.CompletedTask;
     private static readonly Regex RoutineClassTitle = new(
         @"^(?:按课表(?:正常)?上课|照常上课|正常上课|常规上课|上课|日常授课|常规课|(?:[^，。；、：\r\n]{1,24})?(?:照常|正常|常规)上课)[。！! ]*$",
@@ -70,6 +71,7 @@ internal partial class AcademicDrawer : UserControl
             (DataTemplate)ItemList.Resources["ChecklistProposalGroupTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
+        LedgerFragmentsList.ItemsSource = _ledgerFragments;
         DrawerRoot.Children.Clear();
         Content = RightChecklistSurface;
         _clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(1) };
@@ -77,7 +79,8 @@ internal partial class AcademicDrawer : UserControl
         {
             _clock.Stop();
             if (!_dialogMoving) ApplySnapshot(_snapshot);
-            QueueSnapshotRefresh(backgroundUpdate: true);
+            if (_lastSnapshotReadFailed || Volatile.Read(ref _sourceChangeGeneration) != _observedChangeGeneration)
+                QueueSnapshotRefresh(backgroundUpdate: true);
             RestartClock();
         };
         IsVisibleChanged += (_, _) =>
@@ -217,7 +220,12 @@ internal partial class AcademicDrawer : UserControl
                 if (_detached) return;
                 if (revision < Volatile.Read(ref _requiredSnapshotRevision)) continue;
                 // A failed read keeps the last usable snapshot. The next change or clock tick retries.
-                if (snapshot is null) return;
+                if (snapshot is null)
+                {
+                    _lastSnapshotReadFailed = true;
+                    return;
+                }
+                _lastSnapshotReadFailed = false;
                 if (_dialogMoving)
                 {
                     // Applied after the dialog motion settles; rebuilding the page now would cost frames.
@@ -232,7 +240,11 @@ internal partial class AcademicDrawer : UserControl
             }
             while (revision != _snapshotRevision);
         }
-        catch (Exception) { /* Keep the last usable snapshot. The next change or clock tick retries. */ }
+        catch (Exception)
+        {
+            _lastSnapshotReadFailed = true;
+            /* Keep the last usable snapshot. The next change or clock tick retries. */
+        }
         finally
         {
             _snapshotReadPending = false;
@@ -332,7 +344,8 @@ internal partial class AcademicDrawer : UserControl
         LedgerPage.Visibility = Visible(ledger);
         RefreshProfileAvailability();
         RefreshGroupBackgroundAvailability();
-        RefreshLedgerView();
+        if (ledger) RefreshLedgerView();
+        else StopLedgerTick();
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals);

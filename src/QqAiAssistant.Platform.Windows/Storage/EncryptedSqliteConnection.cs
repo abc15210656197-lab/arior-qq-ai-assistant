@@ -50,6 +50,8 @@ internal sealed class EncryptedSqliteConnection : IDisposable
             Execute("PRAGMA trusted_schema=OFF");
             Execute("PRAGMA foreign_keys=ON");
             _ = Query("SELECT count(*) FROM sqlite_master"); // Force an authenticated key check.
+            // 64 MiB decrypted page cache (lazily allocated) prevents SQLCipher full-page re-decryption thrashing on large archives.
+            Execute("PRAGMA cache_size=-65536");
             if (!readOnly)
             {
                 Execute("PRAGMA journal_mode=WAL");

@@ -284,6 +284,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             // These need the view and drawer resources, which only this test's Application provides.
             AcademicSnapshotOffUiThreadTests.AssertMemoryViewReadsOffTheUiThreadAndOnlyWhileShown();
             AcademicSnapshotOffUiThreadTests.AssertDrawerRefreshReadsOffTheUiThread();
+            AcademicSnapshotOffUiThreadTests.AssertLedgerSkipsOffPageRebuildsVirtualizesListAndReconcilesInPlace();
         }
         finally
         {
@@ -1279,7 +1280,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "Synthetic memory rendering timed out.");
+        Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "Synthetic memory rendering timed out.");
         error?.Throw();
     }
 

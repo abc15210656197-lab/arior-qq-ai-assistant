@@ -2323,7 +2323,7 @@
             </StackPanel>
           </ScrollViewer>
           <Grid x:Name="LedgerPage" Grid.Row="2" Visibility="Collapsed">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
             <Border Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
                     BorderThickness="0,0,0,1" Padding="13,6">
               <DockPanel>
@@ -2339,42 +2339,42 @@
                 </WrapPanel>
               </DockPanel>
             </Border>
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Padding="13,10">
-              <StackPanel>
-                <Border x:Name="LedgerHeroCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLineStrong}"
-                        BorderThickness="1" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
-                  <DockPanel LastChildFill="True">
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                      <Button x:Name="LedgerHeroFlushButton" Content="立即整理" Click="LedgerHeroFlush_OnClick"
-                              Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
-                              ToolTip="只把正在静默窗口里等待的官方群消息马上整理，不重新读取别的消息。"/>
-                      <Button x:Name="LedgerHeroRefreshButton" Content="全面刷新" Click="LedgerHeroRefresh_OnClick"
-                              Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
-                              ToolTip="补查已授权群的消息，并重新整理近期事项；比立即整理慢。"/>
-                      <Button x:Name="LedgerHeroRetryButton" Content="重新整理" Click="LedgerHeroRetry_OnClick"
-                              Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
-                              ToolTip="重新整理最近一批未完成的消息"/>
-                    </StackPanel>
-                    <StackPanel>
-                      <WrapPanel VerticalAlignment="Center">
-                        <Ellipse x:Name="LedgerHeroDot" Width="8" Height="8" Fill="#9E9E9E" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock x:Name="LedgerHeroTitle" Text="空闲" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="LedgerHeroMeta" Text="" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="10,1,0,0" VerticalAlignment="Center"/>
-                      </WrapPanel>
-                      <TextBlock x:Name="LedgerHeroSubtitle" Text="等待第一批学业消息。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
-                                 TextWrapping="Wrap" Margin="0,5,0,0"/>
-                    </StackPanel>
-                  </DockPanel>
-                </Border>
-                <Border x:Name="LedgerFragmentsCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
-                        BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
-                  <Expander x:Name="LedgerFragmentsExpander" FontSize="12" Foreground="{StaticResource InkBrush}"
-                            AutomationProperties.Name="存疑碎片">
-                    <Expander.Header>
-                      <TextBlock x:Name="LedgerFragmentsHeader" Text="存疑碎片" FontWeight="SemiBold"
-                                 ToolTip="单看一条消息还不能成项、但像某项安排一半的原话。之后同群有新消息时会一起交给模型，拼上就合并成事项；14 天内没拼上会自动清掉。"/>
-                    </Expander.Header>
-                    <ItemsControl x:Name="LedgerFragmentsList" Margin="0,6,0,0">
+            <StackPanel Grid.Row="1" Margin="13,10,13,0">
+              <Border x:Name="LedgerHeroCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLineStrong}"
+                      BorderThickness="1" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+                <DockPanel LastChildFill="True">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                    <Button x:Name="LedgerHeroFlushButton" Content="立即整理" Click="LedgerHeroFlush_OnClick"
+                            Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
+                            ToolTip="只把正在静默窗口里等待的官方群消息马上整理，不重新读取别的消息。"/>
+                    <Button x:Name="LedgerHeroRefreshButton" Content="全面刷新" Click="LedgerHeroRefresh_OnClick"
+                            Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
+                            ToolTip="补查已授权群的消息，并重新整理近期事项；比立即整理慢。"/>
+                    <Button x:Name="LedgerHeroRetryButton" Content="重新整理" Click="LedgerHeroRetry_OnClick"
+                            Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
+                            ToolTip="重新整理最近一批未完成的消息"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <WrapPanel VerticalAlignment="Center">
+                      <Ellipse x:Name="LedgerHeroDot" Width="8" Height="8" Fill="#9E9E9E" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                      <TextBlock x:Name="LedgerHeroTitle" Text="空闲" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="LedgerHeroMeta" Text="" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="10,1,0,0" VerticalAlignment="Center"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="LedgerHeroSubtitle" Text="等待第一批学业消息。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
+                               TextWrapping="Wrap" Margin="0,5,0,0"/>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+              <Border x:Name="LedgerFragmentsCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
+                      BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
+                <Expander x:Name="LedgerFragmentsExpander" FontSize="12" Foreground="{StaticResource InkBrush}"
+                          AutomationProperties.Name="存疑碎片">
+                  <Expander.Header>
+                    <TextBlock x:Name="LedgerFragmentsHeader" Text="存疑碎片" FontWeight="SemiBold"
+                               ToolTip="单看一条消息还不能成项、但像某项安排一半的原话。之后同群有新消息时会一起交给模型，拼上就合并成事项；14 天内没拼上会自动清掉。"/>
+                  </Expander.Header>
+                  <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,6,0,0">
+                    <ItemsControl x:Name="LedgerFragmentsList">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate>
                           <DockPanel Margin="0,0,0,7" LastChildFill="True">
@@ -2392,125 +2392,162 @@
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                  </Expander>
-                </Border>
-                <TextBlock x:Name="LedgerUsageTotalText" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                           TextWrapping="Wrap" Margin="2,0,0,8" Visibility="Collapsed" AutomationProperties.Name="整理流水 token 合计"/>
-                <TextBlock x:Name="LedgerEmptyText" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                           HorizontalAlignment="Center" TextAlignment="Center" Margin="0,14,0,0" Visibility="Collapsed"/>
-                <ItemsControl x:Name="LedgerList" AutomationProperties.Name="整理流水记录">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                      <Border Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
-                              BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,8">
-                        <Expander IsExpanded="{Binding IsFailed, Mode=OneTime}">
-                          <Expander.Header>
-                            <DockPanel LastChildFill="True" Margin="2,0,0,0">
-                              <Button DockPanel.Dock="Right" Content="重新整理" Click="RetryLedgerRun_OnClick"
-                                      Style="{StaticResource ChecklistAction}" Margin="8,0,0,0" VerticalAlignment="Center"
-                                      Visibility="{Binding CanRetry, Converter={StaticResource BooleanVisibility}}"
-                                      ToolTip="将这一批原消息重新提交给模型整理"/>
-                              <StackPanel VerticalAlignment="Center">
-                                <WrapPanel>
-                                  <TextBlock Text="{Binding GroupName}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource InkBrush}"/>
-                                  <TextBlock Text="{Binding ModeLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Margin="8,1,0,0"/>
-                                  <TextBlock Text="{Binding TriggerLabel, StringFormat=· {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="5,1,0,0"
-                                             Visibility="{Binding HasTrigger, Converter={StaticResource BooleanVisibility}}"/>
-                                  <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold" Margin="8,1,0,0">
-                                    <TextBlock.Style>
-                                      <Style TargetType="TextBlock">
-                                        <Setter Property="Foreground" Value="#2E7D32"/>
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding IsFailed}" Value="True">
-                                            <Setter Property="Foreground" Value="#B71C1C"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
-                                      </Style>
-                                    </TextBlock.Style>
-                                  </TextBlock>
-                                </WrapPanel>
-                                <TextBlock Text="{Binding TimeLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                           TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                <WrapPanel Margin="0,2,0,0">
-                                  <TextBlock Text="{Binding SummaryLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
-                                  <TextBlock Text="{Binding ModelLabel, StringFormat= · {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                             Visibility="{Binding HasModel, Converter={StaticResource BooleanVisibility}}"/>
-                                </WrapPanel>
-                                <TextBlock Text="{Binding UsageLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                           TextWrapping="Wrap" Margin="0,2,0,0" AutomationProperties.Name="本批 token 用量"/>
-                                <TextBlock Text="{Binding CompositionLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                           TextWrapping="Wrap" Margin="0,2,0,0"
-                                           Visibility="{Binding HasComposition, Converter={StaticResource BooleanVisibility}}"
-                                           AutomationProperties.Name="本批发送内容构成"/>
-                                <TextBlock Text="{Binding StageTimingLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                           TextWrapping="Wrap" Margin="0,2,0,0"
-                                           Visibility="{Binding HasStageTiming, Converter={StaticResource BooleanVisibility}}"
-                                           AutomationProperties.Name="分阶段耗时拆解"/>
-                              </StackPanel>
-                            </DockPanel>
-                          </Expander.Header>
-                          <StackPanel Margin="0,8,0,2">
-                            <Border Background="#18B71C1C" BorderBrush="#44B71C1C" BorderThickness="1" CornerRadius="6"
-                                    Padding="8,5" Margin="0,0,0,6" Visibility="{Binding HasError, Converter={StaticResource BooleanVisibility}}">
-                              <TextBlock Text="{Binding ErrorSummary}" TextWrapping="Wrap" FontSize="11" Foreground="#9A1B1B"/>
-                            </Border>
-                            <Expander Header="查看提交时的对话上下文" IsExpanded="False" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
-                                      Margin="0,0,0,6" Visibility="{Binding HasContextSummary, Converter={StaticResource BooleanVisibility}}">
-                              <TextBox Text="{Binding ContextSummary, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                                       FontSize="11" Margin="8,4,0,0" MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
-                            </Expander>
-                            <ItemsControl ItemsSource="{Binding Entries}">
-                              <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                  <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,6">
-                                    <DockPanel>
-                                      <Button DockPanel.Dock="Right" Content="查看原文" Click="OpenLedgerEntryEvidence_OnClick"
-                                              Style="{StaticResource ChecklistAction}" VerticalAlignment="Top" Margin="8,0,0,0"
-                                              Visibility="{Binding CanOpenSource, Converter={StaticResource BooleanVisibility}}"/>
-                                      <StackPanel>
-                                        <WrapPanel>
-                                          <TextBlock Text="{Binding OutcomeLabel}" FontSize="11" FontWeight="SemiBold" Margin="0,0,8,0">
-                                            <TextBlock.Style>
-                                              <Style TargetType="TextBlock">
-                                                <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-                                                <Style.Triggers>
-                                                  <DataTrigger Binding="{Binding IsFailed}" Value="True"><Setter Property="Foreground" Value="#B71C1C"/></DataTrigger>
-                                                  <DataTrigger Binding="{Binding IsRejectedByRule}" Value="True"><Setter Property="Foreground" Value="#9A5518"/></DataTrigger>
-                                                </Style.Triggers>
-                                              </Style>
-                                            </TextBlock.Style>
-                                          </TextBlock>
-                                          <TextBlock Text="{Binding SenderLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
-                                          <TextBlock Text="{Binding MetaLabel, StringFormat= · {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                                     Visibility="{Binding HasMeta, Converter={StaticResource BooleanVisibility}}"/>
-                                        </WrapPanel>
-                                        <TextBlock Text="{Binding TextPreview}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource InkBrush}" Margin="0,3,0,0"/>
-                                        <TextBlock Text="{Binding ItemsLabel}" TextWrapping="Wrap" FontSize="11" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource BrandGoldInkBrush}" Margin="0,3,0,0"
-                                                   Visibility="{Binding HasItems, Converter={StaticResource BooleanVisibility}}"/>
-                                        <TextBlock Text="{Binding DecisionReason, StringFormat=说明：{0}}" TextWrapping="Wrap" FontSize="11"
-                                                   Foreground="{StaticResource MutedInkBrush}" Margin="0,2,0,0"
-                                                   Visibility="{Binding HasDecisionReason, Converter={StaticResource BooleanVisibility}}"/>
-                                      </StackPanel>
-                                    </DockPanel>
-                                  </Border>
-                                </DataTemplate>
-                              </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <Expander Header="{Binding RawModelOutputHeader}" IsExpanded="False" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
-                                      Margin="0,6,0,0" Visibility="{Binding HasRawModelOutput, Converter={StaticResource BooleanVisibility}}">
-                              <TextBox Text="{Binding RawModelOutput, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                                       FontFamily="Consolas, Microsoft YaHei UI" FontSize="11" Margin="8,4,0,0"
-                                       MaxHeight="220" VerticalScrollBarVisibility="Auto"/>
-                            </Expander>
+                  </ScrollViewer>
+                </Expander>
+              </Border>
+              <TextBlock x:Name="LedgerUsageTotalText" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                         TextWrapping="Wrap" Margin="2,0,0,8" Visibility="Collapsed" AutomationProperties.Name="整理流水 token 合计"/>
+              <TextBlock x:Name="LedgerEmptyText" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                         HorizontalAlignment="Center" TextAlignment="Center" Margin="0,14,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+            <ListBox x:Name="LedgerList" Grid.Row="2" BorderThickness="0" Background="Transparent" Padding="13,0,13,10"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
+                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                     VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="整理流水记录">
+              <ListBox.Template>
+                <ControlTemplate TargetType="ListBox">
+                  <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                          BorderThickness="{TemplateBinding BorderThickness}">
+                    <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False" CanContentScroll="True"
+                                  Padding="{TemplateBinding Padding}"
+                                  HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Visible">
+                      <ItemsPresenter/>
+                    </ScrollViewer>
+                  </Border>
+                </ControlTemplate>
+              </ListBox.Template>
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                  <Setter Property="Focusable" Value="False"/>
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                  <Setter Property="Padding" Value="0"/>
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="ListBoxItem"><ContentPresenter HorizontalAlignment="Stretch"/></ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+              </ListBox.ItemContainerStyle>
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
+                          BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,8">
+                    <Expander x:Name="RunExpander" IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
+                      <Expander.Header>
+                        <DockPanel LastChildFill="True" Margin="2,0,0,0">
+                          <Button DockPanel.Dock="Right" Content="重新整理" Click="RetryLedgerRun_OnClick"
+                                  Style="{StaticResource ChecklistAction}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                  Visibility="{Binding CanRetry, Converter={StaticResource BooleanVisibility}}"
+                                  ToolTip="将这一批原消息重新提交给模型整理"/>
+                          <StackPanel VerticalAlignment="Center">
+                            <WrapPanel>
+                              <TextBlock Text="{Binding GroupName}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource InkBrush}"/>
+                              <TextBlock Text="{Binding ModeLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Margin="8,1,0,0"/>
+                              <TextBlock Text="{Binding TriggerLabel, StringFormat=· {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="5,1,0,0"
+                                         Visibility="{Binding HasTrigger, Converter={StaticResource BooleanVisibility}}"/>
+                              <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold" Margin="8,1,0,0">
+                                <TextBlock.Style>
+                                  <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="#2E7D32"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsFailed}" Value="True">
+                                        <Setter Property="Foreground" Value="#B71C1C"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </TextBlock.Style>
+                              </TextBlock>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding TimeLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                       TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            <WrapPanel Margin="0,2,0,0">
+                              <TextBlock Text="{Binding SummaryLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
+                              <TextBlock Text="{Binding ModelLabel, StringFormat= · {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                         Visibility="{Binding HasModel, Converter={StaticResource BooleanVisibility}}"/>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding UsageLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                       TextWrapping="Wrap" Margin="0,2,0,0" AutomationProperties.Name="本批 token 用量"/>
+                            <TextBlock Text="{Binding CompositionLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                       TextWrapping="Wrap" Margin="0,2,0,0"
+                                       Visibility="{Binding HasComposition, Converter={StaticResource BooleanVisibility}}"
+                                       AutomationProperties.Name="本批发送内容构成"/>
+                            <TextBlock Text="{Binding StageTimingLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                       TextWrapping="Wrap" Margin="0,2,0,0"
+                                       Visibility="{Binding HasStageTiming, Converter={StaticResource BooleanVisibility}}"
+                                       AutomationProperties.Name="分阶段耗时拆解"/>
                           </StackPanel>
+                        </DockPanel>
+                      </Expander.Header>
+                      <StackPanel Margin="0,8,0,2">
+                        <Border Background="#18B71C1C" BorderBrush="#44B71C1C" BorderThickness="1" CornerRadius="6"
+                                Padding="8,5" Margin="0,0,0,6" Visibility="{Binding HasError, Converter={StaticResource BooleanVisibility}}">
+                          <TextBlock Text="{Binding ErrorSummary}" TextWrapping="Wrap" FontSize="11" Foreground="#9A1B1B"/>
+                        </Border>
+                        <Expander Header="查看提交时的对话上下文" IsExpanded="False" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
+                                  Margin="0,0,0,6" Visibility="{Binding HasContextSummary, Converter={StaticResource BooleanVisibility}}">
+                          <TextBox Text="{Binding ContextSummary, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                                   FontSize="11" Margin="8,4,0,0" MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
                         </Expander>
-                      </Border>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
-              </StackPanel>
-            </ScrollViewer>
+                        <ItemsControl>
+                          <ItemsControl.Style>
+                            <Style TargetType="ItemsControl">
+                              <Setter Property="ItemsSource" Value="{x:Null}"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsExpanded, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True">
+                                  <Setter Property="ItemsSource" Value="{Binding Entries}"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ItemsControl.Style>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,6">
+                                <DockPanel>
+                                  <Button DockPanel.Dock="Right" Content="查看原文" Click="OpenLedgerEntryEvidence_OnClick"
+                                          Style="{StaticResource ChecklistAction}" VerticalAlignment="Top" Margin="8,0,0,0"
+                                          Visibility="{Binding CanOpenSource, Converter={StaticResource BooleanVisibility}}"/>
+                                  <StackPanel>
+                                    <WrapPanel>
+                                      <TextBlock Text="{Binding OutcomeLabel}" FontSize="11" FontWeight="SemiBold" Margin="0,0,8,0">
+                                        <TextBlock.Style>
+                                          <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
+                                            <Style.Triggers>
+                                              <DataTrigger Binding="{Binding IsFailed}" Value="True"><Setter Property="Foreground" Value="#B71C1C"/></DataTrigger>
+                                              <DataTrigger Binding="{Binding IsRejectedByRule}" Value="True"><Setter Property="Foreground" Value="#9A5518"/></DataTrigger>
+                                            </Style.Triggers>
+                                          </Style>
+                                        </TextBlock.Style>
+                                      </TextBlock>
+                                      <TextBlock Text="{Binding SenderLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
+                                      <TextBlock Text="{Binding MetaLabel, StringFormat= · {0}}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                                 Visibility="{Binding HasMeta, Converter={StaticResource BooleanVisibility}}"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="{Binding TextPreview}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource InkBrush}" Margin="0,3,0,0"/>
+                                    <TextBlock Text="{Binding ItemsLabel}" TextWrapping="Wrap" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{StaticResource BrandGoldInkBrush}" Margin="0,3,0,0"
+                                               Visibility="{Binding HasItems, Converter={StaticResource BooleanVisibility}}"/>
+                                    <TextBlock Text="{Binding DecisionReason, StringFormat=说明：{0}}" TextWrapping="Wrap" FontSize="11"
+                                               Foreground="{StaticResource MutedInkBrush}" Margin="0,2,0,0"
+                                               Visibility="{Binding HasDecisionReason, Converter={StaticResource BooleanVisibility}}"/>
+                                  </StackPanel>
+                                </DockPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Expander Header="{Binding RawModelOutputHeader}" IsExpanded="False" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
+                                  Margin="0,6,0,0" Visibility="{Binding HasRawModelOutput, Converter={StaticResource BooleanVisibility}}">
+                          <TextBox Text="{Binding RawModelOutput, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                                   FontFamily="Consolas, Microsoft YaHei UI" FontSize="11" Margin="8,4,0,0"
+                                   MaxHeight="220" VerticalScrollBarVisibility="Auto"/>
+                        </Expander>
+                      </StackPanel>
+                    </Expander>
+                  </Border>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
           </Grid>
           <ScrollViewer x:Name="WeekCalendar" Grid.Row="2" Visibility="Collapsed" CanContentScroll="False"
                         HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Visible" AutomationProperties.Name="学业事项周历">

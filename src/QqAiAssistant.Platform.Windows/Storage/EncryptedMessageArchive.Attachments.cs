@@ -17,6 +17,8 @@ public sealed record ArchiveLibraryManifest(string Id, string? BlobId, string Ma
 
 public sealed partial class EncryptedMessageArchive
 {
+    private readonly Dictionary<string, long> _parsedAttachmentBytesByAccount = new(StringComparer.Ordinal);
+
     private void InitializeAttachments()
     {
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,source_message_id TEXT,manifest TEXT NOT NULL,unit_count INTEGER NOT NULL)");
@@ -24,6 +26,7 @@ public sealed partial class EncryptedMessageArchive
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_units(attachment_id TEXT NOT NULL REFERENCES attachments(id),unit_number INTEGER NOT NULL,payload TEXT NOT NULL,start_offset INTEGER NOT NULL,text_length INTEGER NOT NULL,PRIMARY KEY(attachment_id,unit_number))");
         _connection.Execute("CREATE INDEX IF NOT EXISTS attachment_unit_offset ON attachment_units(attachment_id,start_offset)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_library(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,blob_id TEXT,original_bytes INTEGER NOT NULL,manifest TEXT NOT NULL,source_position INTEGER)");
+        _connection.Execute("CREATE INDEX IF NOT EXISTS attachment_library_account_blob ON attachment_library(account_id,blob_id)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_library_import_times(id TEXT PRIMARY KEY REFERENCES attachment_library(id) ON DELETE CASCADE,imported_ticks INTEGER NOT NULL)");
     }
 
@@ -69,6 +72,8 @@ public sealed partial class EncryptedMessageArchive
                     foreach (var unit in units)
                         _connection.Execute("INSERT INTO attachment_units VALUES(?,?,?,?,?)", id, unit.Number, unit.Payload, unit.StartOffset, unit.TextLength);
                     _connection.Execute("COMMIT");
+                    if (_parsedAttachmentBytesByAccount.TryGetValue(accountId, out var cachedBytes))
+                        _parsedAttachmentBytesByAccount[accountId] = checked(cachedBytes + bytes);
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
                 return true;
@@ -361,7 +366,10 @@ public sealed partial class EncryptedMessageArchive
         lock (_sync)
         {
             ThrowIfDisposed(); RequireBoundAccount(accountId);
-            return ParseLong(_connection.Query("SELECT coalesce(sum(length(CAST(u.payload AS BLOB))),0) FROM attachment_units u JOIN attachments a ON a.id=u.attachment_id WHERE a.account_id=?", accountId)[0][0]!);
+            if (_parsedAttachmentBytesByAccount.TryGetValue(accountId, out var cached)) return cached;
+            var total = ParseLong(_connection.Query("SELECT coalesce(sum(length(CAST(u.payload AS BLOB))),0) FROM attachment_units u JOIN attachments a ON a.id=u.attachment_id WHERE a.account_id=?", accountId)[0][0]!);
+            _parsedAttachmentBytesByAccount[accountId] = total;
+            return total;
         }
     }
 
@@ -403,7 +411,9 @@ public sealed partial class EncryptedMessageArchive
                     _connection.Execute("DELETE FROM attachment_units WHERE attachment_id=?", id);
                     _connection.Execute("DELETE FROM attachments WHERE account_id=? AND id=?", accountId, id);
                     if (removeLibraryEntry) _connection.Execute("DELETE FROM attachment_library WHERE account_id=? AND id=?", accountId, id);
-                    _connection.Execute("COMMIT"); return bytes;
+                    _connection.Execute("COMMIT");
+                    _parsedAttachmentBytesByAccount.Remove(accountId);
+                    return bytes;
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
             }

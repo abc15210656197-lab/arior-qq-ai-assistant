@@ -36,6 +36,7 @@ public sealed partial class AcademicWorkflowStore
     private readonly string _accountId;
     private readonly Dictionary<string, AcademicJob> _pending = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _processed = new(StringComparer.Ordinal);
+    private readonly HashSet<(string GroupId, string MessageId, long SentTicks, string Quote)> _verifiedExamScheduleQuotes = [];
     private AcademicWorkflowState _state;
     private string? _previousPayload;
     private string _currentRecipient = CodexRecipient;
@@ -100,9 +101,14 @@ public sealed partial class AcademicWorkflowStore
     private bool HasExamScheduleQuote(AcademicSource source, string quote)
     {
         if (source.SentAtUtc == DateTimeOffset.MaxValue) return false;
+        var key = (source.GroupId, source.MessageId, source.SentAtUtc.UtcTicks, quote);
+        if (_verifiedExamScheduleQuotes.Contains(key)) return true;
         var scope = new QueryScope([source.GroupId], source.SentAtUtc, source.SentAtUtc.AddTicks(1), allowContext: true);
         var message = _archive.ReadAcademicContextReply(_accountId, scope, source.MessageId);
-        return AcademicNoticeContextSelector.PlainText(message).Contains(quote, StringComparison.Ordinal);
+        if (!AcademicNoticeContextSelector.PlainText(message).Contains(quote, StringComparison.Ordinal)) return false;
+        if (_verifiedExamScheduleQuotes.Count >= 1024) _verifiedExamScheduleQuotes.Clear();
+        _verifiedExamScheduleQuotes.Add(key);
+        return true;
     }
 
     public void Enable(IReadOnlyCollection<string> groupIds, DateTimeOffset now)

@@ -212,6 +212,105 @@ public sealed class AcademicSnapshotOffUiThreadTests
         }
     });
 
+    // Run from GroupMemoryManagementRenderTests, which owns the one WPF Application and its resources.
+    internal static void AssertLedgerSkipsOffPageRebuildsVirtualizesListAndReconcilesInPlace() => AsInApplication(() =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        var runs = Enumerable.Range(0, 40).Select(index => new AcademicProcessingRunRecord(
+            Id: $"run-{index}",
+            StartedAtUtc: now.AddMinutes(-50 + index),
+            FinishedAtUtc: now.AddMinutes(-50 + index).AddSeconds(3),
+            Mode: AcademicProcessingRunMode.Official,
+            GroupId: "g1",
+            GroupName: "合成课程群",
+            ModelId: "gpt-5.4",
+            Status: AcademicProcessingRunStatus.Succeeded,
+            MessageCount: 2,
+            CreatedCount: index == 0 ? 1 : 0,
+            UpdatedCount: 0,
+            NoticeCount: 0,
+            SkippedCount: index == 0 ? 1 : 2,
+            ErrorSummary: null,
+            Entries:
+            [
+                new AcademicProcessingRunEntry($"m-{index}-1", now.AddMinutes(-51 + index), "老师", "请查看通知",
+                    AcademicProcessingEntryOutcome.Created, null, ["合成事项"], 1, 0),
+                new AcademicProcessingRunEntry($"m-{index}-2", now.AddMinutes(-50 + index), "助教", "收到",
+                    AcademicProcessingEntryOutcome.Background, null, [], 0, 0)
+            ])
+        {
+            TriggerReason = "静默窗口"
+        }).ToArray();
+        var fragments = new[]
+        {
+            new AcademicOpenFragment("frag-1", new AcademicSource("mf-1", "g1", "合成课程群", now.AddHours(-1)), "下周交", "缺具体日期", now.AddHours(-1))
+        };
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 0, 0, true, true, null, 1);
+        var source = new GatedSource(new AcademicDrawerSnapshot(workflow, [new("g1", "合成课程群")], "合成", false)
+        {
+            ProcessingLedger = runs,
+            OpenFragments = fragments
+        });
+        var drawer = new AcademicDrawer(source);
+        var window = new Window
+        {
+            Content = drawer, Width = 900, Height = 700,
+            WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false, Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            Drain(drawer.SnapshotRefreshTask);
+
+            var ledgerList = Assert.IsType<ListBox>(drawer.FindName("LedgerList"));
+            var ledgerCount = Assert.IsType<TextBlock>(drawer.FindName("LedgerCount"));
+            var ledgerTab = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(drawer.FindName("LedgerTab"));
+            Assert.True(VirtualizingPanel.GetIsVirtualizing(ledgerList));
+            Assert.Equal(VirtualizationMode.Recycling, VirtualizingPanel.GetVirtualizationMode(ledgerList));
+
+            // While on Agenda, the badge shows the run count, but the off-page ledger list is NOT populated.
+            Assert.Equal("40 项", ledgerCount.Text);
+            Assert.Empty(ledgerList.Items);
+
+            // Minute clock tick with no pending source changes or failed reads must NOT queue another snapshot read.
+            var readsBeforeClock = source.Reads;
+            var clockField = typeof(AcademicDrawer).GetField("_clock",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var clock = Assert.IsType<DispatcherTimer>(clockField?.GetValue(drawer));
+            var tickEvent = typeof(DispatcherTimer).GetField("Tick",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var tickHandler = Assert.IsType<EventHandler>(tickEvent?.GetValue(clock));
+            tickHandler(clock, EventArgs.Empty);
+            Flush();
+            Assert.Equal(readsBeforeClock, source.Reads);
+
+            // Switching to Ledger populates the virtualized list and fragments.
+            ledgerTab.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, ledgerTab));
+            Flush();
+            Assert.Equal(40, ledgerList.Items.Count);
+            var fragmentsList = Assert.IsType<ItemsControl>(drawer.FindName("LedgerFragmentsList"));
+            Assert.Single(fragmentsList.Items);
+
+            // Expanding a run and applying an identical snapshot must reconcile in place without rebuilding the item VM.
+            var firstVm = Assert.IsType<AcademicDrawer.LedgerRunViewModel>(ledgerList.Items[0]);
+            firstVm.IsExpanded = true;
+            var readsBeforeChange = source.Reads;
+            source.RaiseChanged();
+            Flush();
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Equal(readsBeforeChange + 1, source.Reads);
+            Assert.Equal(40, ledgerList.Items.Count);
+            Assert.Same(firstVm, ledgerList.Items[0]);
+            Assert.True(firstVm.IsExpanded);
+        }
+        finally
+        {
+            source.Open();
+            drawer.Detach();
+            window.Close();
+        }
+    });
+
     // The awaiting caller resumes through the dispatcher, as it does inside the application's dispatcher operations.
     private static void AsInApplication(Action action)
     {

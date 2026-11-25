@@ -817,8 +817,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             if (jobs.Count == 0)
             {
+                var clearedFlush = false;
                 lock (_gate)
                 {
+                    clearedFlush = _flushQuietRequested;
                     _flushQuietRequested = false;
                     if (_officialSummaryCycleActive && !archiveRefreshPending)
                     {
@@ -834,12 +836,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var more = !memory.Unavailable && await ResummarizeAsync(store, account, allowed, snapshot, token, memory.Text, selectedProvider);
                 if (!more)
                 {
+                    var notify = clearedFlush;
                     lock (_gate)
                     {
                         token.ThrowIfCancellationRequested();
                         if (_refreshRequested)
                         {
                             _refreshRequested = false;
+                            notify = true;
                             var current = store.Snapshot(includeTimetableItems: false);
                             if (!_resummaryBlocked && !memory.Unavailable)
                             {
@@ -859,7 +863,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                             }
                         }
                     }
-                    Changed?.Invoke();
+                    if (notify) Changed?.Invoke();
                 }
                 return more;
             }

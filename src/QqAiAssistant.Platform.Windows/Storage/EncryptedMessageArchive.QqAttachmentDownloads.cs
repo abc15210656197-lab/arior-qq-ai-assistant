@@ -12,10 +12,64 @@ public sealed record ArchiveQqLibraryOriginal(string AssetId, string BlobId, lon
 
 public sealed partial class EncryptedMessageArchive
 {
+    private bool _qqAttachmentDownloadScopeIndexAttempted;
+    private bool _qqAttachmentDownloadScopeIndexReady;
+
     private void InitializeQqAttachmentDownloads()
     {
-        _connection.Execute("CREATE TABLE IF NOT EXISTS qq_attachment_downloads(message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,source_position INTEGER NOT NULL,due_ticks INTEGER,attempts INTEGER NOT NULL DEFAULT 0,asset_id TEXT,PRIMARY KEY(message_id,source_position))");
+        _connection.Execute("CREATE TABLE IF NOT EXISTS qq_attachment_downloads(message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,source_position INTEGER NOT NULL,due_ticks INTEGER,attempts INTEGER NOT NULL DEFAULT 0,asset_id TEXT,group_id TEXT,PRIMARY KEY(message_id,source_position))");
         _connection.Execute("CREATE INDEX IF NOT EXISTS qq_attachment_downloads_due ON qq_attachment_downloads(due_ticks) WHERE due_ticks IS NOT NULL");
+        if (!_connection.Query("PRAGMA table_info(qq_attachment_downloads)").Any(row => row[1] == "group_id"))
+            _connection.Execute("ALTER TABLE qq_attachment_downloads ADD COLUMN group_id TEXT");
+        if (_connection.Query("SELECT 1 FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL AND group_id IS NULL LIMIT 1").Count == 0)
+        {
+            _connection.Execute("CREATE INDEX IF NOT EXISTS qq_attachment_downloads_scope_due ON qq_attachment_downloads(group_id, due_ticks) WHERE due_ticks IS NOT NULL");
+            _qqAttachmentDownloadScopeIndexAttempted = true;
+            _qqAttachmentDownloadScopeIndexReady = true;
+        }
+    }
+
+    private void PrepareQqAttachmentDownloadScopeIndexOnce()
+    {
+        long rows;
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (_qqAttachmentDownloadScopeIndexAttempted) return;
+            _qqAttachmentDownloadScopeIndexAttempted = true;
+            if (_connection.Query("SELECT 1 FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL AND group_id IS NULL LIMIT 1").Count == 0 &&
+                _connection.Query("SELECT 1 FROM sqlite_master WHERE type='index' AND name='qq_attachment_downloads_scope_due'").Count != 0)
+            {
+                _qqAttachmentDownloadScopeIndexReady = true;
+                return;
+            }
+            rows = ParseLong(_connection.Query("SELECT count(*) FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL")[0][0]!);
+        }
+        try
+        {
+            Write(checked(4L * 1024 * 1024 + rows * 256), () =>
+            {
+                lock (_sync)
+                {
+                    ThrowIfDisposed();
+                    _connection.Execute("BEGIN IMMEDIATE");
+                    try
+                    {
+                        _connection.Execute(
+                            "UPDATE qq_attachment_downloads SET group_id=(SELECT m.group_id FROM messages m WHERE m.id=qq_attachment_downloads.message_id) " +
+                            "WHERE due_ticks IS NOT NULL AND group_id IS NULL");
+                        _connection.Execute(
+                            "CREATE INDEX IF NOT EXISTS qq_attachment_downloads_scope_due ON qq_attachment_downloads(group_id, due_ticks) WHERE due_ticks IS NOT NULL");
+                        _connection.Execute("COMMIT");
+                    }
+                    catch { _connection.Execute("ROLLBACK"); throw; }
+                    _qqAttachmentDownloadScopeIndexReady =
+                        _connection.Query("SELECT 1 FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL AND group_id IS NULL LIMIT 1").Count == 0;
+                    return true;
+                }
+            }, StorageWriteKind.Database);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not AccessViolationException) { }
     }
 
     private void QueueQqAttachmentDownloadsLocked(CanonicalMessage message, bool realtime)
@@ -26,8 +80,8 @@ public sealed partial class EncryptedMessageArchive
         {
             if (element.Kind is not (MessageElementKind.Image or MessageElementKind.File) ||
                 element.Attributes.GetValueOrDefault(SourceTextEncoding.PartKey) is { } part && part != "0") continue;
-            _connection.Execute("INSERT INTO qq_attachment_downloads(message_id,source_position,due_ticks) VALUES(?,?,?) ON CONFLICT(message_id,source_position) DO NOTHING",
-                message.MessageId, element.Position, due);
+            _connection.Execute("INSERT INTO qq_attachment_downloads(message_id,source_position,due_ticks,group_id) VALUES(?,?,?,?) ON CONFLICT(message_id,source_position) DO NOTHING",
+                message.MessageId, element.Position, due, message.GroupId);
         }
     }
 
@@ -37,13 +91,29 @@ public sealed partial class EncryptedMessageArchive
     {
         if (count is < 1 or > 32) throw new ArgumentOutOfRangeException(nameof(count));
         var scopes = scopeKeys?.Distinct(StringComparer.Ordinal).ToArray();
+        if (scopes is { Length: > 0 }) PrepareQqAttachmentDownloadScopeIndexOnce();
         lock (_sync)
         {
             ThrowIfDisposed(); RequireBoundAccount(accountId);
             if (scopes is { Length: 0 }) return [];
+            if (scopes is not null && _qqAttachmentDownloadScopeIndexReady)
+            {
+                var placeholders = string.Join(',', scopes.Select(_ => '?'));
+                object?[] scopedParameters = [now.UtcTicks, .. scopes, count];
+                return _connection.Query(
+                    "WITH matched AS MATERIALIZED (" +
+                    "SELECT message_id,group_id,source_position,attempts,due_ticks,rowid AS queue_rowid " +
+                    $"FROM qq_attachment_downloads WHERE due_ticks IS NOT NULL AND due_ticks<=? AND group_id IN ({placeholders}) " +
+                    "ORDER BY due_ticks,rowid LIMIT ?" +
+                    ") SELECT q.message_id,q.group_id,m.sent_ticks,q.source_position,q.attempts " +
+                    "FROM matched q JOIN messages m ON m.id=q.message_id " +
+                    "ORDER BY q.due_ticks,q.queue_rowid", scopedParameters)
+                    .Select(row => new PendingQqAttachmentDownload(row[0]!, row[1]!, new DateTimeOffset(ParseLong(row[2]!), TimeSpan.Zero),
+                        checked((int)ParseLong(row[3]!)), checked((int)ParseLong(row[4]!)))).ToArray();
+            }
             var filter = scopes is null ? "" : $" AND m.group_id IN ({string.Join(',', scopes.Select(_ => '?'))})";
             object?[] parameters = [now.UtcTicks, .. scopes ?? [], count];
-            return _connection.Query("SELECT q.message_id,m.group_id,m.sent_ticks,q.source_position,q.attempts FROM qq_attachment_downloads q JOIN messages m ON m.id=q.message_id WHERE q.due_ticks<=?" +
+            return _connection.Query("SELECT q.message_id,m.group_id,m.sent_ticks,q.source_position,q.attempts FROM qq_attachment_downloads q JOIN messages m ON m.id=q.message_id WHERE q.due_ticks IS NOT NULL AND q.due_ticks<=?" +
                     filter + " ORDER BY q.due_ticks,q.rowid LIMIT ?", parameters)
                 .Select(row => new PendingQqAttachmentDownload(row[0]!, row[1]!, new DateTimeOffset(ParseLong(row[2]!), TimeSpan.Zero),
                     checked((int)ParseLong(row[3]!)), checked((int)ParseLong(row[4]!)))).ToArray();
