@@ -176,9 +176,11 @@ public sealed partial class MainWindowViewModel
         RetryLastAiFailureCommand?.NotifyCanExecuteChanged();
     }
 
+    // The quick questions are about the whole selected range, so they read it in full without asking the router first.
     private RelayCommand CreateQuickQuestionCommand(string caption) => new(() =>
     {
         AiQuestion = caption;
+        _fullReadQuestion = caption;
         AskAiCommand.Execute(null);
     }, () => !PublicWebEnabled && !AskAiCommand.IsRunning && string.IsNullOrWhiteSpace(AiQuestion) && CanSubmitAiQuestion(caption));
 

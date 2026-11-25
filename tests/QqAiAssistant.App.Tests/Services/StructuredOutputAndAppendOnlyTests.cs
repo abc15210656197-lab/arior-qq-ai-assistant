@@ -220,8 +220,9 @@ public sealed class StructuredOutputAndAppendOnlyTests
 
         var search = ChatQuestionRouting.Parse(new AiCompletion("""{"route":"search","terms":["实验报告"],"answer":null}""",
             AiCompletionStatus.Completed, "stop"));
-        Assert.Equal(ChatQuestionRoute.Search, search.Route);
-        Assert.Equal(["实验报告"], search.SearchTerms);
+        // The targeted search is no longer offered; a reply that still asks for it reads the whole range.
+        Assert.Equal(ChatQuestionRoute.Full, search.Route);
+        Assert.True(search.SearchTerms is null or { Count: 0 });
     }
 
     [Fact]

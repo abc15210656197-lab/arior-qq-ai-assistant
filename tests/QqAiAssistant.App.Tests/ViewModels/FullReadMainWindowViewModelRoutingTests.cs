@@ -1,5 +1,6 @@
 using System.Text.Json;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
 
@@ -37,60 +38,47 @@ public sealed partial class FullReadMainWindowViewModelTests
         AssertNoQqOperations(test);
     }
 
-    [Fact]
-    public async Task ModelCanRequestTargetedEvidenceAndBothCallsCountTowardTheQuestion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuickQuestionReadsTheWholeRangeWithoutAskingTheRouter(bool unusual)
     {
-        using var test = new Fixture([
-            Message("exam", "线性代数考试在合成楼。", Start.AddHours(1)),
-            Message("unrelated", "这是午餐的聊天。", Start.AddHours(2))
-        ]);
+        using var test = new Fixture();
         await PrepareAsync(test);
         test.ViewModel.EnableAutomaticChatRouting();
-        test.ViewModel.ConfigureAiBudgetPreferences(1_000_000, _ => { });
-        test.ViewModel.AiQuestion = "线性代数考试在哪里？";
-        test.Client.CompletionHandler = (request, _) => Task.FromResult(
-            new AiCompletion(request.IsChatRouting ? """{"route":"search"}""" : "考试在合成楼。",
-                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(80, 12, 92) });
+        test.Client.CompletionHandler = (request, _) => Task.FromResult((request.IsChatRouting
+            ? new AiCompletion("""{"route":"direct","answer":"不应走路由"}""", AiCompletionStatus.Completed, "stop")
+            : CompletionFor(request)) with { Usage = new AiTokenUsage(80, 12, 92) });
 
-        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        test.ViewModel.AiQuestion = string.Empty;
+        await RunQuickAsync(test.ViewModel, unusual ? test.ViewModel.SendUnusualQuestionCommand : test.ViewModel.SendSummaryQuestionCommand);
 
-        var requests = test.Client.Requests.ToArray();
-        Assert.Equal(2, requests.Length);
-        Assert.True(requests[0].IsChatRouting);
-        Assert.Empty(requests[0].Evidence);
-        Assert.Contains("合成楼", Assert.Single(requests[1].Evidence).Text);
-        Assert.Equal(0, test.Store.FullReads);
-        Assert.Equal(1, test.Store.BoundedReads);
-        Assert.Equal(184, Assert.Single(test.ViewModel.ChatTurns).TokenUsage!.TotalTokens);
-        Assert.Equal(2, Assert.Single(test.ViewModel.ChatTurns).ModelRequests);
+        Assert.DoesNotContain(test.Client.Requests, request => request.IsChatRouting);
+        Assert.Equal(1, test.Store.FullReads);
+        Assert.Equal(0, test.Store.BoundedReads);
         AssertNoQqOperations(test);
     }
 
-    [Fact]
-    public async Task ModelCanChooseSearchTermsWithoutChangingTheAuthorizedRange()
+    private static async Task RunQuickAsync(MainWindowViewModel model, RelayCommand command)
     {
-        using var test = new Fixture([
-            Message("answer", "保证金下周退。", Start.AddHours(1)),
-            Message("distractor", "谁知道押金的情况？", Start.AddHours(2)),
-            Message("out-of-range", "保证金明天退。", Start.AddDays(-1))
-        ]);
-        await PrepareAsync(test);
-        test.ViewModel.EnableAutomaticChatRouting();
-        test.ViewModel.AiQuestion = "押金什么时候退？";
-        test.Client.CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(request.IsChatRouting
-            ? """{"route":"search","terms":["保证金"]}""" : "保证金下周退。",
-            AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(80, 12, 92) });
-
-        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-
-        var requests = test.Client.Requests.ToArray();
-        Assert.Equal(2, requests.Length);
-        Assert.True(requests[0].IsChatRouting);
-        Assert.Equal("保证金下周退。", Assert.Single(requests[1].Evidence).Text);
-        Assert.Equal("保证金下周退。", Assert.Single(test.ViewModel.ChatTurns).Answer);
-        Assert.Equal(0, test.Store.FullReads);
-        Assert.Equal(1, test.Store.BoundedReads);
-        AssertNoQqOperations(test);
+        Assert.True(command.CanExecute(null));
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = false;
+        EventHandler observer = (_, _) =>
+        {
+            if (model.CancelAiCommand.CanExecute(null)) started = true;
+            else if (started) completed.TrySetResult();
+        };
+        model.CancelAiCommand.CanExecuteChanged += observer;
+        try
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new InlineContext());
+            try { command.Execute(null); }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally { model.CancelAiCommand.CanExecuteChanged -= observer; }
     }
 
     [Fact]
@@ -134,7 +122,7 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task ATargetedSearchWithTickedQqMediaReadsTheFullRangeSoTheMediaIsNotDropped()
+    public async Task ARouterReplyAskingForTheRemovedSearchWithTickedQqMediaReadsTheFullRange()
     {
         using var test = new Fixture();
         await PrepareAsync(test);

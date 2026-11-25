@@ -25,6 +25,8 @@ public sealed partial class MainWindowViewModel
     private bool _nextQuestionScopeChanged;
     private long _aiOperationVersion;
     private bool _aiBusy;
+    /// <summary>A question sent from a quick-question button: it reads the selected range in full, without routing.</summary>
+    private string? _fullReadQuestion;
     private string _aiQuestion = string.Empty;
     private string? _selectedAiModel;
     private string _aiAnswer = string.Empty;
@@ -225,6 +227,7 @@ public sealed partial class MainWindowViewModel
     {
         if (!CanAskAi || _localAiClient is null || _localAiEvidence is null || _liveSession is null) return;
         var question = AiQuestion.Trim();
+        var quickFullRead = string.Equals(Interlocked.Exchange(ref _fullReadQuestion, null), question, StringComparison.Ordinal);
         if (PublicWebEnabled)
         {
             var direct = !IsQwenProvider ? _directCodexClient : null;
@@ -301,7 +304,7 @@ public sealed partial class MainWindowViewModel
         // Official groups tick "related images/files" by default; refusing to route then made every such
         // question, even "thanks", re-read the whole range. Routing is still skipped for chosen attachments and
         // for a harness client, whose routing session would start without the media tools.
-        var autoRoute = !localOnly && _enableAutomaticChatRouting &&
+        var autoRoute = !localOnly && !quickFullRead && _enableAutomaticChatRouting &&
             (!usesMedia || client is not IHarnessQuestionLifecycle) &&
             capturedAttachments.Length == 0 && fullReadService is not null && !ChatQuestionRouting.RequiresFullRead(question);
         var capturedAttachmentWorkspace = _attachmentWorkspace;
