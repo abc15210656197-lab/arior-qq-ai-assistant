@@ -445,9 +445,18 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             SystemInstructionChars: systemText.Length);
     }
 
+    // GPT-6 Luna frequently collapses to {"findings":[],"sections":[]} on long open-ended summaries
+    // when untrusted chat logs precede the task rules and user question. Keep the standard
+    // instructions-and-question-first layout for Luna while retaining the material-first cache prefix
+    // for larger models such as GPT-6.1 Terra.
     private static bool UsesStableMaterialPrefix(AiRequest request) =>
+        !IsLunaModel(request.ModelId) &&
         request.EvidenceKind == AiEvidenceKind.Original && request.Evidence.Count > 0 &&
         (request.FullReadResponse is FullReadResponseKind.Findings or FullReadResponseKind.EvidenceReview || request.IsQuoteRepair);
+
+    private static bool IsLunaModel(string? modelId) =>
+        string.Equals(modelId, "gpt-6-luna", StringComparison.Ordinal) ||
+        (modelId is not null && modelId.StartsWith("gpt-6-luna-", StringComparison.Ordinal));
 
     private static CitationAliasTransport CreateCitations(AiRequest validated)
     {

@@ -358,6 +358,52 @@ public sealed class CodexCliAiClientTests
     }
 
     [Fact]
+    public void LunaPlacesTaskRulesAndQuestionBeforeEvidenceForFullReadTurns()
+    {
+        var evidence = new[]
+        {
+            new AiEvidence("msg-1", "本周五 18:00 前提交微积分作业。",
+                "[QQ | 高数群 | 助教 | 2026-11-20 02:00:00 UTC | msg-1]",
+                new AiSourceMetadata("高数群", "助教", new DateTimeOffset(2026, 11, 20, 2, 0, 0, TimeSpan.Zero), []))
+        };
+        var extraction = new AiRequest("gpt-6-luna", "总结内容", evidence)
+        {
+            FullReadResponse = FullReadResponseKind.Findings,
+            WorkspaceMemory = "用户是大一新生"
+        };
+        var review = extraction with
+        {
+            Question = "复核本段原文与初稿",
+            FullReadResponse = FullReadResponseKind.EvidenceReview,
+            ReviewFindings = [new("f000001", "微积分作业周五 18:00 截止。", "作业", [new("msg-1", "本周五 18:00 前提交微积分作业。")], true)]
+        };
+        var repair = extraction with
+        {
+            Question = "核对以下引文",
+            WorkspaceMemory = null,
+            QuoteRepairTargets = [new("r1", "msg-1", "微积分作业周五 18:00 截止。", "错误引文")]
+        };
+
+        const string materialFirstBoundary = "【以上为本轮授权原文材料结束；以下为本轮受信任任务规则、历史背景与问题】";
+        foreach (var (request, marker) in new[]
+        {
+            (extraction, "总结内容"),
+            (review, "复核本段原文与初稿"),
+            (repair, "核对以下引文")
+        })
+        {
+            var turn = CodexCliAiClient.Prepare(request);
+            Assert.NotNull(turn.Citations);
+            Assert.DoesNotContain(materialFirstBoundary, turn.Prompt, StringComparison.Ordinal);
+            var questionIndex = turn.Prompt.IndexOf(marker, StringComparison.Ordinal);
+            var evidenceIndex = turn.Prompt.IndexOf("本周五 18:00 前提交微积分作业。", StringComparison.Ordinal);
+            Assert.True(questionIndex >= 0 && evidenceIndex > questionIndex,
+                $"Expected Luna prompt to place '{marker}' before untrusted evidence.");
+            Assert.Contains(turn.Citations.WireSourceId("msg-1"), turn.Prompt, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void AppServerArgumentsKeepClosedToolSandboxAndLoginIsolation()
     {
         var arguments = CodexCliAppServerPool.BuildAppServerArguments();
