@@ -223,6 +223,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 WorkspaceMemory = plan.WorkspaceMemory,
                 DynamicContextMemory = scopedDynamicMemory,
                 FullReadResponse = FullReadResponseKind.Findings,
+                IsStandaloneArchiveSummary = ChatQuestionRouting.IsStandaloneSummary(plan.Question),
                 AppendSession = appendSession
             }, ConversationFitByteBudget(model));
     }
@@ -541,22 +542,14 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
                     if (repair is null) throw;
                     EnsureCurrent(plan, localToken);
-                    var repairRequest = request with
-                    {
-                        Question = repair.Question,
-                        QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
-                            target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
-                        ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null,
-                        AppendSession = batchSession
-                    };
+                    var repairRequest = repair.CreateRequest(request);
                     var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
                     quoteRepairMs += repairElapsedMs;
                     quoteRepairRequests++;
                     quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
-                    var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
                     EnsureCurrent(plan, localToken);
-                    parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
-                    localCorrectedQuotes += repair.Targets.Count;
+                    parsed = FullReadFindings.ApplyAvailableQuoteRepairs(repair, correction.Answer, evidence, readMedia,
+                        ref localFindingNumber, out localCorrectedQuotes);
                 }
                 EnsureCurrent(plan, localToken);
                 BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
@@ -656,8 +649,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 long quoteRepairMs = 0;
                 var quoteRepairRequests = 0;
                 long quoteRepairTokens = 0;
-                // Freeze material availability after original reading. A quote correction may not
-                // obtain additional media or turn unverified findings into accepted partial output.
+                // Freeze media availability so the correction cannot cite material the extraction did not read.
                 var readMedia = ReadMediaSourceIds().ToHashSet(StringComparer.Ordinal);
                 FullReadFindingBatch parsed;
                 try
@@ -671,24 +663,17 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
                     if (repair is null) throw;
                     EnsureCurrent(plan, cancellationToken);
-                    var repairRequest = request with
-                    {
-                        Question = repair.Question,
-                        QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
-                            target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
-                        ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null,
-                        AppendSession = batchSession
-                    };
+                    var repairRequest = repair.CreateRequest(request);
                     // Exactly one correction attempt, charged to this question. This is deliberately
                     // outside the output-splitting catch: a failed repair cannot trigger new findings.
                     var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
                     quoteRepairMs += repairElapsedMs;
                     quoteRepairRequests++;
                     quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
-                    var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
                     EnsureCurrent(plan, cancellationToken);
-                    parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref findingNumber, allowEmptySources: true);
-                    correctedQuotes += repair.Targets.Count;
+                    parsed = FullReadFindings.ApplyAvailableQuoteRepairs(repair, correction.Answer, evidence, readMedia,
+                        ref findingNumber, out var appliedQuotes);
+                    correctedQuotes += appliedQuotes;
                 }
                 EnsureCurrent(plan, cancellationToken);
                 BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(

@@ -12,6 +12,7 @@ namespace QqAiAssistant.App.Services;
 public sealed record FullReadFinding(string Id, string Text, IReadOnlyList<FullReadFindingSource> Sources)
 {
     public IReadOnlyList<FullReadFindingSource> Sources { get; init; } = Sources.ToImmutableArray();
+    internal bool HasUnverifiedQuotes { get; init; }
 }
 
 public sealed record FullReadFindingSource(string MessageId, string? Quote);
@@ -227,6 +228,7 @@ public static partial class FullReadFindings
         var suffix = string.Concat(finding.Sources.Select(source => source.MessageId)
             .Distinct(StringComparer.Ordinal).Select(id => " [message_id:" + id + "]"));
         var result = new StringBuilder();
+        if (finding.HasUnverifiedQuotes) result.Append("**待核对 · 部分引文未核实**\n");
         var text = finding.Text;
         var start = 0;
         while (start < text.Length)

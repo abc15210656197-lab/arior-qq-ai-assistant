@@ -154,6 +154,7 @@ internal static class AiRequestPolicy
         {
             EnablePublicWeb = request.EnablePublicWeb,
             FullReadResponse = request.FullReadResponse,
+            IsStandaloneArchiveSummary = request.IsStandaloneArchiveSummary,
             QuoteRepairTargets = Array.AsReadOnly(repairs),
             ReviewFindings = Array.AsReadOnly(reviewFindings),
             IsAcademicExtraction = request.IsAcademicExtraction,

@@ -155,6 +155,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
 {
     public bool EnablePublicWeb { get; init; }
     internal FullReadResponseKind FullReadResponse { get; init; }
+    internal bool IsStandaloneArchiveSummary { get; init; }
     internal AiAppendSession? AppendSession { get; init; }
     internal IReadOnlyList<AiQuoteRepairTarget> QuoteRepairTargets { get; init; } = [];
     internal bool IsQuoteRepair => QuoteRepairTargets is { Count: > 0 };

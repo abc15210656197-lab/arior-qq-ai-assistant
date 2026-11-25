@@ -310,6 +310,33 @@ public sealed class CodexCliAiClientTests
     }
 
     [Fact]
+    public void LunaStandaloneSummaryUsesPromptContractWithoutChangingEvidenceOrOtherRequestSchemas()
+    {
+        var evidence = new[] { new AiEvidence("msg-1", "周四晚开放展厅。") };
+        var request = new AiRequest("gpt-6-luna", "总结内容", evidence)
+        {
+            FullReadResponse = FullReadResponseKind.Findings,
+            IsStandaloneArchiveSummary = true,
+            ReasoningEffort = "low"
+        };
+
+        var summary = CodexCliAiClient.Prepare(request);
+        var targeted = CodexCliAiClient.Prepare(request with { IsStandaloneArchiveSummary = false });
+        var otherModel = CodexCliAiClient.Prepare(request with { ModelId = CodexCliAiClient.ModelId });
+        var repair = CodexCliAiClient.Prepare(request with
+        {
+            QuoteRepairTargets = [new("repair-1", "msg-1", "展厅开放。", "周四开放")]
+        });
+
+        Assert.Null(summary.OutputSchema);
+        Assert.Equal("low", summary.Effort);
+        Assert.Equal(targeted.Prompt, summary.Prompt);
+        Assert.NotNull(targeted.OutputSchema);
+        Assert.NotNull(otherModel.OutputSchema);
+        Assert.NotNull(repair.OutputSchema);
+    }
+
+    [Fact]
     public void FullReadExtractionAndReviewShareStablePrefixAndDeterministicAliasesForPromptCaching()
     {
         var evidence = new[]

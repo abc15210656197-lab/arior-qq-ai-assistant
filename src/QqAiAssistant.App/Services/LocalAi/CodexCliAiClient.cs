@@ -477,7 +477,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             continuationPrompt = BuildAppendContinuationPrompt(fitted, images, citations, hasMaterialTools);
 
         var input = prompt.ToString();
-        var outputSchema = StructuredOutputPolicy.SpecFor(validated);
+        // Luna can return a valid empty object under the schema even when the same
+        // prompt and sources produce grounded findings without server-side constraints.
+        // The full-read parser and citation checks still run for the reply.
+        var usePromptOnlyForSummary = validated.ModelId == "gpt-6-luna" &&
+            validated.IsStandaloneArchiveSummary && validated.FullReadResponse == FullReadResponseKind.Findings &&
+            !validated.IsQuoteRepair;
+        var outputSchema = usePromptOnlyForSummary ? null : StructuredOutputPolicy.SpecFor(validated);
         var keepAlive = validated.AppendSession is { } session &&
             (session.KeepAliveForFollowUps || validated.FullReadResponse == FullReadResponseKind.Findings && !validated.IsQuoteRepair);
         return new(input, checked(Utf8.GetByteCount(input) + 1024), effort, citations, validated.ModelId,
