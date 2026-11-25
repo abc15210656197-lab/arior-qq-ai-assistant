@@ -92,8 +92,9 @@ public sealed class ClientTimetablePreferencesTests
     [InlineData("{}", 3)]
     [InlineData("{\"qqRequestIntensity\":1}", 1)]
     [InlineData("{\"qqRequestIntensity\":5}", 5)]
+    [InlineData("{\"qqRequestIntensity\":6}", 6)]
     [InlineData("{\"qqRequestIntensity\":0}", 3)]
-    [InlineData("{\"qqRequestIntensity\":6}", 3)]
+    [InlineData("{\"qqRequestIntensity\":7}", 3)]
     [InlineData("{\"qqRequestIntensity\":\"fast\"}", 3)]
     public void QqRequestIntensityRestoresValidValuesAndDefaultsForOlderFiles(string json, int expected)
     {

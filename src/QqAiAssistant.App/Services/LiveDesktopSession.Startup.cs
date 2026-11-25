@@ -32,8 +32,7 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         _startupLedger = StartupIncrementalSyncLedger.Capture(accountId, snapshot, captured, _startupLedger, earliest,
             recentActivityKnown, emptyPrivateChatsNeverPage: _kernel == QqKernel.SnowLuma);
         // One bounded request budget per startup reconciliation (scaled by QQ request intensity); the rest resumes later.
-        var intensity = CurrentQqRequestIntensity;
-        _startupPageBudget = new(intensity.StartupExtraPages, intensity.StartupPagesPerConversation);
+        _startupPageBudget = CurrentQqRequestIntensity.CreateStartupPageBudget();
         _startupPreparation?.Cancel();
         StartupIncrementalSyncCoordinator? next = null;
         next = new(_startupLedger, () => !_disposed && _client is not null &&

@@ -32,7 +32,18 @@ public sealed class QqRequestIntensityTests
         }
 
         Assert.Equal(1, QqRequestIntensityPolicy.ForLevel(-5).Level);
-        Assert.Equal(5, QqRequestIntensityPolicy.ForLevel(99).Level);
+        Assert.Equal(6, QqRequestIntensityPolicy.ForLevel(99).Level);
+
+        // Level 6 is unlimited full-speed: 0s spacing, unlimited startup pages, 15s backoff/cooldown, with risk warning.
+        var fullSpeed = QqRequestIntensityPolicy.ForLevel(6);
+        Assert.Equal(TimeSpan.Zero, fullSpeed.ServerRequestSpacing);
+        Assert.True(fullSpeed.UnlimitedStartupPages);
+        Assert.Equal(TimeSpan.FromSeconds(15), fullSpeed.SourceBackoffDuration);
+        Assert.Equal(TimeSpan.FromSeconds(15), fullSpeed.RetryCircuitCooldown);
+        Assert.NotEmpty(fullSpeed.RiskWarning);
+        Assert.Equal(string.Empty, QqRequestIntensityPolicy.ForLevel(5).RiskWarning);
+        var unlimitedBudget = fullSpeed.CreateStartupPageBudget();
+        for (var i = 0; i < 50; i++) Assert.True(unlimitedBudget.TryTake("group-any"));
     }
 
     [Fact]
@@ -49,21 +60,25 @@ public sealed class QqRequestIntensityTests
         Assert.Equal([3], applied);
         Assert.Empty(saved);
         Assert.Contains("3 分钟", vm.QqRequestIntensitySummary);
+        Assert.Equal(string.Empty, vm.QqRequestIntensityRiskWarning);
 
-        vm.QqRequestIntensityLevel = 5;
-        Assert.Equal(5, vm.QqRequestIntensityLevel);
-        Assert.Equal([5], saved);
-        Assert.Equal([3, 5], applied);
-        Assert.Contains("0.4 秒", vm.QqRequestIntensitySummary);
-        Assert.Contains("1 分钟", vm.QqRequestIntensityCompactSummary);
+        vm.QqRequestIntensityLevel = 6;
+        Assert.Equal(6, vm.QqRequestIntensityLevel);
+        Assert.Equal([6], saved);
+        Assert.Equal([3, 6], applied);
+        Assert.Contains("0 秒", vm.QqRequestIntensitySummary);
+        Assert.Contains("启动不限页数", vm.QqRequestIntensitySummary);
+        Assert.Contains("15 秒", vm.QqRequestIntensityCompactSummary);
+        Assert.NotEmpty(vm.QqRequestIntensityRiskWarning);
         Assert.Equal(string.Empty, vm.QqRequestIntensityStatus);
 
         // Out-of-range assignment clamps cleanly.
         vm.QqRequestIntensityLevel = 0;
         Assert.Equal(1, vm.QqRequestIntensityLevel);
-        Assert.Equal([5, 1], saved);
+        Assert.Equal([6, 1], saved);
         Assert.Contains("3 秒", vm.QqRequestIntensitySummary);
         Assert.Contains("5 分钟", vm.QqRequestIntensitySummary);
+        Assert.Equal(string.Empty, vm.QqRequestIntensityRiskWarning);
     }
 
     [Fact]

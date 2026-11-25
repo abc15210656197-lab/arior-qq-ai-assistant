@@ -34,6 +34,8 @@ public sealed partial class MainWindowViewModel
 
     public string QqRequestIntensityCompactSummary => QqRequestIntensityPolicy.ForLevel(_qqRequestIntensityLevel).CompactSummary;
 
+    public string QqRequestIntensityRiskWarning => QqRequestIntensityPolicy.ForLevel(_qqRequestIntensityLevel).RiskWarning;
+
     public string QqRequestIntensityStatus
     {
         get => _qqRequestIntensityStatus;
@@ -56,5 +58,6 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(QqRequestIntensityLabel));
         OnPropertyChanged(nameof(QqRequestIntensitySummary));
         OnPropertyChanged(nameof(QqRequestIntensityCompactSummary));
+        OnPropertyChanged(nameof(QqRequestIntensityRiskWarning));
     }
 }

@@ -1778,7 +1778,7 @@
                 <StackPanel MaxWidth="340" HorizontalAlignment="Left">
                   <DockPanel Margin="0,0,0,2">
                     <TextBlock Text="极低（最稳）" Style="{StaticResource Caption}" DockPanel.Dock="Left" VerticalAlignment="Center"/>
-                    <TextBlock Text="最高（极速）" Style="{StaticResource Caption}" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+                    <TextBlock Text="无限制（全速）" Style="{StaticResource Caption}" DockPanel.Dock="Right" VerticalAlignment="Center"/>
                     <TextBlock Text="{Binding QqRequestIntensityLabel}" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                   </DockPanel>
                   <Slider x:Name="QqRequestIntensitySlider" Style="{StaticResource SettingsIntensitySlider}"
@@ -1787,6 +1787,14 @@
                           IsEnabled="{Binding CanManageWorkspace}"
                           AutomationProperties.Name="QQ 服务器请求强度"/>
                   <TextBlock Text="{Binding QqRequestIntensitySummary}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                  <TextBlock Text="{Binding QqRequestIntensityRiskWarning}" Foreground="{StaticResource WarningBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="Visibility" Value="Visible"/>
+                        <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
                   <TextBlock Text="{Binding QqRequestIntensityStatus}" Foreground="{StaticResource WarningBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0">
                     <TextBlock.Style>
                       <Style TargetType="TextBlock">
@@ -1904,7 +1912,7 @@
                         IsEnabled="{Binding CanManageWorkspace}"
                         ToolTip="{Binding QqRequestIntensitySummary}"
                         AutomationProperties.Name="时间与补查 QQ 请求强度"/>
-                <TextBlock Text="极速" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="4,0,10,0"/>
+                <TextBlock Text="全速" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="4,0,10,0"/>
                 <TextBlock Text="{Binding QqRequestIntensityCompactSummary}" FontSize="12" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
               </WrapPanel>
               <WrapPanel>
