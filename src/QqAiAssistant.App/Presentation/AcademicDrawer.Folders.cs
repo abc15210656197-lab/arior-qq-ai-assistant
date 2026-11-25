@@ -75,12 +75,12 @@ internal partial class AcademicDrawer
 
     private static bool IsHeldFolderItem(AcademicItem item) => item.Timetable is null;
 
-    private static void SetFolderTab(ToggleButton tab, Border badge, TextBlock label, string name, int count, bool selected)
+    private static void SetFolderTab(ToggleButton tab, Border badge, TextBlock label, string name, int count, bool selected, string unit = "项")
     {
         tab.IsChecked = selected;
-        label.Text = $"{count} 项";
+        label.Text = $"{count} {unit}";
         badge.Visibility = Visible(count > 0);
-        AutomationProperties.SetName(tab, $"{name}，{count} 项");
+        AutomationProperties.SetName(tab, $"{name}，{count} {unit}");
     }
 
     private AcademicDrawerRow[] BuildFolderRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time)

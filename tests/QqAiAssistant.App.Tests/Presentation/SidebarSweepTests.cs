@@ -118,6 +118,26 @@ public sealed class SidebarSweepTests
         sweep.Detach();
     });
 
+    [Fact]
+    public void Full_outgoing_and_incoming_sweep_starts_with_outgoing_visible_and_settles_once() => InSta(() =>
+    {
+        var outgoing = new Border();
+        var incoming = new Border { Visibility = Visibility.Hidden };
+        var sweep = new MainWindow.SidebarSweep(outgoing, incoming, Height, sweepOutgoing: true, fullDurationMs: 540);
+        var settled = 0;
+        sweep.AnimateTo(incoming, () => settled++);
+
+        // Starts before Midpoint so the outgoing surface feathers out before the incoming surface feathers in.
+        Assert.True(sweep.Travel < MainWindow.SidebarSweep.Midpoint);
+        Assert.Equal(540, sweep.PlannedDuration.TotalMilliseconds, 3);
+        Assert.Equal(1, MaskAlpha(outgoing, Height / 2), 9);
+        Assert.Equal(0, MaskAlpha(incoming, Height / 2), 9);
+
+        Pump(TimeSpan.FromMilliseconds(540) + MainWindow.SidebarSweep.SettleMargin + TimeSpan.FromMilliseconds(500));
+        Assert.Equal(1, settled);
+        sweep.Detach();
+    });
+
     /// <summary>Alpha of <paramref name="surface"/>'s opacity mask at element height <paramref name="y"/>.</summary>
     private static double MaskAlpha(UIElement surface, double y)
     {

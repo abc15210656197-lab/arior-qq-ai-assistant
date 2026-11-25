@@ -316,7 +316,10 @@ internal partial class AcademicDrawer : UserControl
         SetFolderTab(ReadTab, ReadBadge, ReadCount, "已读", read, _page == DrawerPage.Read);
         var ledgerTotal = _snapshot.ProcessingLedger?.Count ?? 0;
         var ledgerFailed = _snapshot.ProcessingLedger?.Count(r => r.Status != AcademicProcessingRunStatus.Succeeded) ?? 0;
-        SetFolderTab(LedgerTab, LedgerBadge, LedgerCount, "整理流水", ledgerFailed > 0 ? ledgerFailed : ledgerTotal, _page == DrawerPage.Ledger);
+        var ledgerSummarizing = Math.Max(
+            _snapshot.ProcessingLiveState?.PendingCount ?? workflow?.Pending ?? 0,
+            _snapshot.ProcessingLiveState?.QuietWaitingGroups?.Sum(group => group.MessageCount) ?? 0);
+        SetFolderTab(LedgerTab, LedgerBadge, LedgerCount, "整理流水", ledgerSummarizing, _page == DrawerPage.Ledger, unit: "条");
         AgendaViewSwitch.Visibility = Visible(agenda || _page is DrawerPage.Held or DrawerPage.Unrelated or DrawerPage.Read);
         TimelineViewButton.IsChecked = agenda && !calendar;
         WeeklyViewButton.IsChecked = calendar;

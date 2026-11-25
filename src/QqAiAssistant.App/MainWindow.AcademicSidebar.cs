@@ -87,21 +87,25 @@ public partial class MainWindow
         internal static readonly TimeSpan SettleMargin = TimeSpan.FromMilliseconds(400);
         private readonly FrameworkElement _outgoing;
         private readonly FrameworkElement _incoming;
+        private readonly bool _sweepOutgoing;
+        private readonly double _fullDurationMs;
         private readonly TranslateTransform _travel = new(0, Start);
         private readonly ScaleTransform _height = new(1, 1);
         private DispatcherTimer? _settleTimer;
         private int _motion;
 
-        internal SidebarSweep(FrameworkElement outgoing, FrameworkElement incoming, double height)
+        internal SidebarSweep(FrameworkElement outgoing, FrameworkElement incoming, double height,
+            bool sweepOutgoing = false, double fullDurationMs = 720)
         {
             _outgoing = outgoing;
             _incoming = incoming;
+            _sweepOutgoing = sweepOutgoing;
+            _fullDurationMs = fullDurationMs;
             SetHeight(height);
             var transform = new TransformGroup { Children = { _travel, _height } };
             outgoing.OpacityMask = CreateMask(0, Colors.Transparent, Colors.Black, transform);
             incoming.OpacityMask = CreateMask(-1 - Feather, Colors.Black, Colors.Transparent, transform);
             // Keep both sides arranged for the whole sweep. The fixed purple rail shows through the masks.
-            // The initial travel (Start) is never rendered: both callers call AnimateTo in the same operation.
             incoming.Visibility = Visibility.Visible;
         }
 
@@ -122,10 +126,12 @@ public partial class MainWindow
             var motion = ++_motion;
             StopSettleTimer();
             var towardIncoming = ReferenceEquals(target, _incoming);
-            // The right side switches at once, so the surface that is not the target must already be hidden in the
-            // next rendered frame: start no earlier than the midpoint (see the mask math above). A fresh sweep only
-            // reveals the new surface top-down; a reversal reveals the other surface bottom-up.
-            var from = towardIncoming ? Math.Max(_travel.Y, Midpoint) : Math.Min(_travel.Y, Midpoint);
+            // By default the right side switches at once, so the surface that is not the target is hidden on the next
+            // frame (starting at Midpoint). When sweepOutgoing is enabled (e.g., Week <-> Timeline toggle), animate
+            // from the current travel so the outgoing surface feathers out before the incoming surface feathers in.
+            var from = _sweepOutgoing
+                ? _travel.Y
+                : towardIncoming ? Math.Max(_travel.Y, Midpoint) : Math.Min(_travel.Y, Midpoint);
             var to = towardIncoming ? End : Start;
             var distance = Math.Abs(to - from) / (End - Start);
             _travel.BeginAnimation(TranslateTransform.YProperty, null);
@@ -138,7 +144,7 @@ public partial class MainWindow
                 return;
             }
 
-            var duration = TimeSpan.FromMilliseconds(Math.Max(85, 720 * distance));
+            var duration = TimeSpan.FromMilliseconds(Math.Max(85, _fullDurationMs * distance));
             PlannedDuration = duration;
             var animation = new DoubleAnimation(from, to, duration)
             {

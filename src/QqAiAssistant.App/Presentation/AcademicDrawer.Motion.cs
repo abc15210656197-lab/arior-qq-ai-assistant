@@ -456,6 +456,8 @@ internal partial class AcademicDrawer
 
     internal MainWindow.SidebarSweep? ActiveWeekSidebarSweepForTest => _sidebarSweep;
 
+    private int _sidebarSweepLaunch;
+
     private void SetWeekSidebarOpen(bool open, bool animate = true)
     {
         if (animate && _weekSidebarOpen == open && _sidebarSweep is null) return;
@@ -472,17 +474,32 @@ internal partial class AcademicDrawer
             return;
         }
 
-        if (_sidebarSweep is null)
+        var fresh = _sidebarSweep is null;
+        if (fresh)
         {
             if (ReferenceEquals(shown, target)) return;
             if (shown.IsKeyboardFocusWithin) Keyboard.ClearFocus();
             SetSidebarSurfaceInteraction(AcademicSidebarNavScroll, false);
             SetSidebarSurfaceInteraction(HeldWeekTraySurface, false);
-            _sidebarSweep = new MainWindow.SidebarSweep(shown, target, AcademicSidebarStage.ActualHeight);
+            _sidebarSweep = new MainWindow.SidebarSweep(shown, target, AcademicSidebarStage.ActualHeight,
+                sweepOutgoing: true, fullDurationMs: 540);
         }
 
-        var sweep = _sidebarSweep;
-        sweep.AnimateTo(target, () => SettleWeekSidebar(target));
+        var sweep = _sidebarSweep!;
+        var launch = ++_sidebarSweepLaunch;
+        if (!fresh)
+        {
+            sweep.AnimateTo(target, () => SettleWeekSidebar(target));
+            return;
+        }
+        // Start the sweep clock after WeekCalendar/ItemList finishes its synchronous Measure/Arrange pass
+        // so the layout frame does not consume the fade-out/fade-in animation duration.
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (_detached || launch != _sidebarSweepLaunch || !ReferenceEquals(_sidebarSweep, sweep)) return;
+            sweep.SetHeight(AcademicSidebarStage.ActualHeight);
+            sweep.AnimateTo(target, () => SettleWeekSidebar(target));
+        }, DispatcherPriority.Loaded);
     }
 
     private void AcademicSidebarStage_OnSizeChanged(object sender, SizeChangedEventArgs args)
@@ -498,6 +515,7 @@ internal partial class AcademicDrawer
 
     private void SettleWeekSidebar(FrameworkElement target)
     {
+        _sidebarSweepLaunch++;
         SetSidebarSurface(AcademicSidebarNavScroll, ReferenceEquals(AcademicSidebarNavScroll, target));
         SetSidebarSurface(HeldWeekTraySurface, ReferenceEquals(HeldWeekTraySurface, target));
         _sidebarSweep?.Detach();

@@ -245,11 +245,12 @@ public sealed class AcademicSnapshotOffUiThreadTests
         {
             new AcademicOpenFragment("frag-1", new AcademicSource("mf-1", "g1", "合成课程群", now.AddHours(-1)), "下周交", "缺具体日期", now.AddHours(-1))
         };
-        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 0, 0, true, true, null, 1);
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 3, 0, true, true, null, 1);
         var source = new GatedSource(new AcademicDrawerSnapshot(workflow, [new("g1", "合成课程群")], "合成", false)
         {
             ProcessingLedger = runs,
-            OpenFragments = fragments
+            OpenFragments = fragments,
+            ProcessingLiveState = new AcademicProcessingLiveState(true, "合成课程群", "正在整理学业通知…", now, 3, [])
         });
         var drawer = new AcademicDrawer(source);
         var window = new Window
@@ -268,8 +269,9 @@ public sealed class AcademicSnapshotOffUiThreadTests
             Assert.True(VirtualizingPanel.GetIsVirtualizing(ledgerList));
             Assert.Equal(VirtualizationMode.Recycling, VirtualizingPanel.GetVirtualizationMode(ledgerList));
 
-            // While on Agenda, the badge shows the run count, but the off-page ledger list is NOT populated.
-            Assert.Equal("40 项", ledgerCount.Text);
+            // While on Agenda, the ledger badge shows the summarizing/pending message count (not failed/total runs),
+            // and the off-page ledger list is NOT populated.
+            Assert.Equal("3 条", ledgerCount.Text);
             Assert.Empty(ledgerList.Items);
 
             // Minute clock tick with no pending source changes or failed reads must NOT queue another snapshot read.
