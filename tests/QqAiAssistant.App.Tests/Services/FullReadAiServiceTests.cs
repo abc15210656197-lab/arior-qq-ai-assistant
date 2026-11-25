@@ -14,6 +14,26 @@ public sealed class FullReadAiServiceTests
     private const string Model = "gpt-6.1-sol";
 
     [Theory]
+    [InlineData("gpt-6-luna", "总结内容", true)]
+    [InlineData("gpt-6-luna", "周五有哪些活动？", false)]
+    [InlineData("gpt-6.1-terra", "总结内容", false)]
+    public async Task BroadLunaSummaryPlansSmallerPassesWithoutDroppingMessages(string model, string question,
+        bool expectSplit)
+    {
+        var messages = Enumerable.Range(0, 140).Select(index => Message(
+            index.ToString(), $"第{index}条记录。{new string('文', 740)}", index)).ToArray();
+        var fixture = Create(messages);
+        var service = new FullReadAiService(new CodexCliAiClient(), fixture.Planner);
+        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, model, question,
+            reasoningEffort: "low", evidenceReview: false);
+
+        Assert.Equal(expectSplit, prepared.Plan.Batches.Count > 1);
+        Assert.Equal("low", prepared.ReasoningEffort);
+        Assert.Equal(messages.Select(message => message.MessageId).Order(),
+            prepared.Plan.Batches.SelectMany(batch => batch.Evidence).Select(evidence => evidence.MessageId).Order());
+    }
+
+    [Theory]
     [InlineData("总结内容", 3)]
     [InlineData("研讨室什么时候开放？", 1)]
     public async Task AnEmptyWholeRangeSummaryRetriesWithSmallerSourceBatches(string question, int expectedCalls)

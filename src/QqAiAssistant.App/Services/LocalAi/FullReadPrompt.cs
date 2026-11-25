@@ -76,7 +76,11 @@ internal static class FullReadPrompt
 
     internal static string ExtractionQuestion(string background, string question, int index, int count,
         HarnessMediaOffer media, bool directMaterial = false) =>
-        "【任务规则：完整抽取当前原文的独立发现】\n" + CoverageInstructions + "\n" + FactInstructions +
+        "【任务规则：完整抽取当前原文的独立发现】\n" +
+        (ChatQuestionRouting.IsStandaloneSummary(question)
+            ? "【本题是所选消息的总结】\n所选聊天本身就是待总结的内容。问题没有限定主题或关键词，逐个会话总结实际讨论、通知、决定和进展，并为每项摘取出处。有实质内容时须输出有出处的发现；只有本段确实全无实质内容时才返回空数组。\n"
+            : string.Empty) +
+        CoverageInstructions + "\n" + FactInstructions +
         "\n【本轮阅读边界】\n" + (count == 1
             ? "本次一次提供全部所选范围的已归档文本。通读后逐项回答有证据的信息，发现和章节的顺序应适合直接呈现给用户。\n" + WholeRangeInstructions
             : $"当前是原文分段 {index}/{count}。完整读取本段，抽取本段全部相关独立发现供后续编排；不要声称已完成整个范围。\n" + PartialRangeInstructions) +
@@ -87,9 +91,6 @@ internal static class FullReadPrompt
         (count == 1
             ? "\n全部材料一次提供时，用 sections 按主题组织发现；具体问答可只用一个有含义的章节。每个发现按本次 findings 数组的 1 基顺序编号，如字符串 \"1\"、\"2\"，且恰好归入一个章节。"
             : "\n分段读取可返回 sections:[]；优先完整保存发现，不为写章节而压缩或漏掉独立信息。若给出 sections，编号仍是本次 findings 的 1 基顺序字符串，不能引用其他分段。") +
-        (ChatQuestionRouting.IsStandaloneSummary(question)
-            ? "\n【本题是所选消息的总结】\n所选聊天本身就是待总结的内容。逐个会话找出实际讨论的主题、通知、决定和进展，并为每项摘取出处。遵守用户明确要求的时间、重要性或类型。问题没有给出特定主题或关键词，所选文字里有实质内容时须输出有出处的发现。"
-            : string.Empty) +
         "\n【输入数据：客户端背景与用户问题】\n" + InputData(background, question);
 
     internal static string ArrangementQuestion(string background, string question) =>

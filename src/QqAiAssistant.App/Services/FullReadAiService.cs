@@ -129,8 +129,15 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         var activePlanner = _client is ILocalAiTokenBudget tokenBudget
             ? _planner.WithTokenBudget(tokenBudget, model, evidenceReview)
             : _planner;
+        // Luna can accept much longer inputs than it reliably extracts for an open-ended summary.
+        // Plan with the smaller request envelope up front so no original has to be sent twice
+        // just to discover that the whole-range completion was empty.
+        int? planningInputTokenLimit = UsesLunaSummaryBatches(model, question)
+            ? evidenceReview ? RequestTokenEstimator.PlanningInputTokenBudgetSmallWithReview
+                : RequestTokenEstimator.PlanningInputTokenBudgetSmall
+            : null;
         var plan = await Task.Run(() => activePlanner.Build(generation, question, cancellationToken, capturedConversation,
-                capturedAttachments, workspaceMemory, dynamicContextMemory),
+                capturedAttachments, workspaceMemory, dynamicContextMemory, planningInputTokenLimit),
             cancellationToken).ConfigureAwait(false);
         EnsureCurrent(plan, cancellationToken);
         // Same condition as execution: offered QQ images/files are readable material even without text.
@@ -159,6 +166,9 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             budget?.Settings.TokenLimit, budget?.Settings.MaximumOutputTokens)
             { KnownReviewRequests = knownReviews }, budget, reasoningEffort);
     }
+
+    private bool UsesLunaSummaryBatches(string model, string question) =>
+        _client is ILocalAiTokenBudget && model == "gpt-6-luna" && ChatQuestionRouting.IsStandaloneSummary(question.Trim());
 
     private bool IsPureVisualEvidence(IReadOnlyList<AiEvidence> batchEvidence) =>
         _client is ILocalAiVisualBudget visual &&
