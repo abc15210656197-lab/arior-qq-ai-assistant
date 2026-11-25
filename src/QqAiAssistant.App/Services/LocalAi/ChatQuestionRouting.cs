@@ -273,16 +273,24 @@ internal static class ChatQuestionRouting
             if (document.RootElement is not { ValueKind: JsonValueKind.Object } root ||
                 !root.TryGetProperty("route", out var route) || route.ValueKind != JsonValueKind.String)
                 return new(ChatQuestionRoute.Full);
-            var fields = root.EnumerateObject().ToArray();
-            if (fields.Length == 1 && route.GetString() == "academic_import")
+            // Under strict json_schema, optional nullable fields ("terms": null, "answer": null) may be present.
+            // Reject any unknown property names, while ignoring null optional properties of the known schema.
+            var nonNullFields = new List<JsonProperty>();
+            foreach (var field in root.EnumerateObject())
+            {
+                if (field.Value.ValueKind == JsonValueKind.Null && field.Name is "terms" or "answer") continue;
+                nonNullFields.Add(field);
+            }
+            if (nonNullFields.Count == 1 && route.GetString() == "academic_import")
                 return new(ChatQuestionRoute.AcademicImport);
             if (route.GetString() == "search")
             {
-                if (fields.Length == 1) return new(ChatQuestionRoute.Search);
-                if (fields.Length == 2 && root.TryGetProperty("terms", out var terms) && ReadSearchTerms(terms) is { } searchTerms)
+                if (nonNullFields.Count == 1) return new(ChatQuestionRoute.Search);
+                if (nonNullFields.Count == 2 && root.TryGetProperty("terms", out var terms) &&
+                    terms.ValueKind != JsonValueKind.Null && ReadSearchTerms(terms) is { } searchTerms)
                     return new(ChatQuestionRoute.Search, SearchTerms: searchTerms);
             }
-            if (fields.Length == 2 && route.GetString() == "direct" &&
+            if (nonNullFields.Count == 2 && route.GetString() == "direct" &&
                 root.TryGetProperty("answer", out var value) && value.ValueKind == JsonValueKind.String &&
                 value.GetString()?.Trim() is { Length: > 0 } answer && !answer.Any(character =>
                     char.IsControl(character) && character is not ('\n' or '\r' or '\t')) &&

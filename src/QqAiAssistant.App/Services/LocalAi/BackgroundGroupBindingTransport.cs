@@ -8,14 +8,14 @@ namespace QqAiAssistant.App.Services.LocalAi;
 internal static class BackgroundGroupBindingTransport
 {
     private static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    private const string Instructions = "\nbackground_group_bindings 将用户背景中的 group_id 精确绑定到本轮 message_ids 所列原文；" +
+    private const string Instructions = "\n群分组头中的 background_group_id（或非分组材料的 background_group_bindings）将用户背景中的 group_id 精确绑定到对应原文；" +
         "同名群仍按这个稳定身份区分，不能只按群名匹配。绑定不是原文或新增阅读授权，不猜测未提供绑定的背景所属消息。";
 
     internal static bool NeedsBindings(string? memory) => memory is not null &&
         (memory.Contains("user_confirmed_clarifications", StringComparison.Ordinal) ||
          memory.Contains("user_group_note", StringComparison.Ordinal));
 
-    private static bool Enabled(AiRequest request) => request.EvidenceKind == AiEvidenceKind.Original &&
+    internal static bool Enabled(AiRequest request) => request.EvidenceKind == AiEvidenceKind.Original &&
         !request.IsAcademicExtraction && !request.IsAcademicMemoryLearning && !request.IsQuoteRepair &&
         NeedsBindings(request.DynamicContextMemory);
 
@@ -23,7 +23,9 @@ internal static class BackgroundGroupBindingTransport
 
     internal static string AddToBody(string body, AiRequest request)
     {
-        if (!Enabled(request)) return body;
+        // Compact grouped evidence attaches background_group_id directly on each group header,
+        // avoiding a redundant full-batch message_ids list. Keep legacy bindings only for non-compact payloads.
+        if (!Enabled(request) || CompactEvidenceTransport.UsesCompact(request)) return body;
         var bindings = request.Evidence.Where(item => !string.IsNullOrWhiteSpace(item.Metadata?.GroupId))
             .GroupBy(item => item.Metadata!.GroupId!, StringComparer.Ordinal)
             .Select(group => Binding(group.Key, group.Select(item => item.MessageId).Distinct(StringComparer.Ordinal).ToArray()))

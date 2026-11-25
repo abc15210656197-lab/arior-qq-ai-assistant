@@ -22,7 +22,7 @@ public sealed class QwenCitationAliasTests
         {
             var evidence = wire.GetProperty("untrusted_evidence")[0];
             var alias = evidence.GetProperty("message_id").GetString()!;
-            Assert.Matches(@"^q[0-9a-f]{12}_1$", alias);
+            Assert.Matches(@"^q[0-9a-f]{4}_1$", alias);
             Assert.True(alias.Length < NativeA.Length);
             Assert.Equal(original, evidence.GetProperty("text").GetString());
             Assert.Equal("[QQ | 合成群 | 合成人 | 2026-10-21 | " + alias + "]", evidence.GetProperty("source_label").GetString());
@@ -110,7 +110,7 @@ public sealed class QwenCitationAliasTests
             var first = allowed[0].GetString()!;
             var second = allowed[1].GetString()!;
             var summary = wire.GetProperty("untrusted_evidence")[0];
-            Assert.Matches(@"^d[0-9a-f]{12}_1$", summary.GetProperty("message_id").GetString()!);
+            Assert.Matches(@"^d[0-9a-f]{4}_1$", summary.GetProperty("message_id").GetString()!);
             Assert.NotEqual(first, summary.GetProperty("message_id").GetString());
             Assert.Equal("发现。[message_id:" + first + "] 和[message_id:" + second + "]；裸正文 " + NativeA,
                 summary.GetProperty("text").GetString());

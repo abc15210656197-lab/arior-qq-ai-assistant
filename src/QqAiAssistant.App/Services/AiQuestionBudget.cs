@@ -100,6 +100,8 @@ public sealed class PreparedFullReadAnswer
     public string? ReasoningEffort { get; }
     /// <summary>Whether each segment's findings get a second, text-only check against the source. On by default.</summary>
     public bool EvidenceReview { get; set; } = true;
+    /// <summary>Optional scope-level append-only session reused across same-scope follow-up questions on single-batch scopes.</summary>
+    internal AiAppendSession? ScopeAppendSession { get; set; }
     public Guid ScopeGeneration => Plan.ScopeGeneration;
     private readonly FullReadPreparationPreview _preview;
     // Without the review pass the preview must not announce review requests that will never be sent.

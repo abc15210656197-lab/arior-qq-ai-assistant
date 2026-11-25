@@ -31,12 +31,13 @@ internal sealed class CitationAliasTransport
     };
     // Same ASCII word boundaries as TransportId: a Unicode \b missed literals followed by Chinese text
     // (e.g. "…_12号楼"), which the restorer then treated as another request's id and removed.
-    private static readonly Regex AliasShape = new(@"(?<![0-9A-Za-z_])[qd][0-9a-f]{12}_[0-9]{1,6}(?![0-9A-Za-z_])",
+    // Supports compact 4-hex aliases (q1a2b_1) and legacy 12-hex aliases (q0123456789ab_1) for cross-turn stripping.
+    private static readonly Regex AliasShape = new(@"(?<![0-9A-Za-z_])[qd][0-9a-f]{4,12}_[0-9]{1,6}(?![0-9A-Za-z_])",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex CitationStart = new(@"[\[［【][ \t]*message_id[ \t]*[:：]",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
     // Anchored at the marker's end; Chinese text right after the alias is a word character, so no \b.
-    private static readonly Regex UnclosedAlias = new(@"\G[ \t]*[qd][0-9a-f]{12}_[0-9]{1,6}(?![0-9])",
+    private static readonly Regex UnclosedAlias = new(@"\G[ \t]*[qd][0-9a-f]{4,12}_[0-9]{1,6}(?![0-9])",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     /// <summary>
     /// A request-local transport id written without the message_id prefix, optionally in brackets
@@ -45,7 +46,7 @@ internal sealed class CitationAliasTransport
     /// at the id itself, so "14:00[q…_7]" still takes its brackets.
     /// </summary>
     internal static readonly Regex TransportId = new(
-        @"(?:(?<open>[\[［【(（])[ \t]*)?(?<![0-9A-Za-z_])(?<id>[qd][0-9a-f]{12}_[0-9]{1,6})(?![0-9A-Za-z_])(?(open)[ \t]*[\]］】)）])",
+        @"(?:(?<open>[\[［【(（])[ \t]*)?(?<![0-9A-Za-z_])(?<id>[qd][0-9a-f]{4,12}_[0-9]{1,6})(?![0-9A-Za-z_])(?(open)[ \t]*[\]］】)）])",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     /// <summary>
     /// One transport id or a run of them separated by commas, optionally inside one bracket pair
@@ -53,10 +54,11 @@ internal sealed class CitationAliasTransport
     /// an unrestored streaming draft, or an answer saved before prefix-less ids were restored.
     /// </summary>
     internal static readonly Regex TransportIdRun = new(
-        @"(?:(?<open>[\[［【(（])[ \t]*)?(?<![0-9A-Za-z_])(?<id>[qd][0-9a-f]{12}_[0-9]{1,6})" +
-        @"(?:[ \t]*[,，、;；][ \t]*(?<id>[qd][0-9a-f]{12}_[0-9]{1,6}))*(?![0-9A-Za-z_])(?(open)[ \t]*[\]］】)）])",
+        @"(?:(?<open>[\[［【(（])[ \t]*)?(?<![0-9A-Za-z_])(?<id>[qd][0-9a-f]{4,12}_[0-9]{1,6})" +
+        @"(?:[ \t]*[,，、;；][ \t]*(?<id>[qd][0-9a-f]{4,12}_[0-9]{1,6}))*(?![0-9A-Za-z_])(?(open)[ \t]*[\]］】)）])",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private readonly Dictionary<string, string> _aliasToSource;
+    private readonly Dictionary<string, string> _sourceToAlias;
     private readonly HashSet<string> _sourceIds;
     private readonly HashSet<string> _inputLiterals;
 
@@ -65,6 +67,7 @@ internal sealed class CitationAliasTransport
     {
         WireRequest = wireRequest;
         _aliasToSource = aliasToSource;
+        _sourceToAlias = aliasToSource.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.Ordinal);
         _sourceIds = sourceIds;
         _inputLiterals = inputLiterals;
     }
@@ -107,8 +110,8 @@ internal sealed class CitationAliasTransport
         string[]? summaryAliases = null;
         for (var attempt = 0; attempt < 8; attempt++)
         {
-            var nonce = createNonce?.Invoke() ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
-            if (nonce.Length != 12 || nonce.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            var nonce = createNonce?.Invoke() ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(2)).ToLowerInvariant();
+            if (nonce.Length is < 4 or > 12 || nonce.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
                 throw Error("citation_input_invalid");
             var candidates = Enumerable.Range(1, sourceIds.Length).Select(index => $"q{nonce}_{index}").ToArray();
             var summaries = request.EvidenceKind == AiEvidenceKind.DerivedSummary
@@ -161,8 +164,68 @@ internal sealed class CitationAliasTransport
         }
     }
 
-    internal string WireSourceId(string originalId) => _aliasToSource.FirstOrDefault(pair => pair.Value == originalId).Key
-        ?? throw Error("citation_input_invalid");
+    internal string WireSourceId(string originalId) => _sourceToAlias.TryGetValue(originalId, out var alias)
+        ? alias : throw Error("citation_input_invalid");
+
+    /// <summary>
+    /// Reuses this session's established alias map for an append-only continuation turn (QuoteRepair,
+    /// EvidenceReview, or same-scope follow-up) so citations stay consistent with Turn 1 in context.
+    /// Returns null if the continuation introduces any source ID not present in the original turn.
+    /// </summary>
+    internal CitationAliasTransport? TryReuseForContinuation(AiRequest request)
+    {
+        if (request.EvidenceKind != AiEvidenceKind.Original) return null;
+        var actualSourceIds = request.Evidence.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+        if (!actualSourceIds.IsSubsetOf(_sourceIds)) return null;
+        var literals = new HashSet<string>(_inputLiterals, StringComparer.Ordinal);
+        void Reserve(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            foreach (Match match in AliasShape.Matches(text)) literals.Add(match.Value);
+        }
+        Reserve(request.Question);
+        Reserve(request.WorkspaceMemory);
+        Reserve(request.DynamicContextMemory);
+        foreach (var repair in request.QuoteRepairTargets)
+        {
+            Reserve(repair.Key);
+            Reserve(repair.FindingText);
+            Reserve(repair.InvalidQuote);
+        }
+        foreach (var finding in request.ReviewFindings)
+        {
+            Reserve(finding.Key);
+            Reserve(finding.Text);
+            Reserve(finding.Topic);
+            foreach (var source in finding.Sources) Reserve(source.Quote);
+        }
+        var evidence = request.Evidence.Select(item =>
+        {
+            var alias = _sourceToAlias[item.MessageId];
+            return item with
+            {
+                MessageId = alias,
+                SourceLabel = RewriteOwnLabel(item.SourceLabel, item.MessageId, alias),
+                ReplyToMessageIds = item.ReplyToMessageIds.Where(id => id != item.MessageId && actualSourceIds.Contains(id))
+                    .Distinct(StringComparer.Ordinal).Select(id => _sourceToAlias[id]).ToArray()
+            };
+        }).ToArray();
+        var wire = request with
+        {
+            Evidence = Array.AsReadOnly(evidence),
+            SourceMessageIds = null,
+            QuoteRepairTargets = Array.AsReadOnly(request.QuoteRepairTargets.Select(target =>
+                actualSourceIds.Contains(target.MessageId) && _sourceToAlias.TryGetValue(target.MessageId, out var alias)
+                    ? target with { MessageId = alias } : throw Error("citation_input_invalid")).ToArray()),
+            ReviewFindings = Array.AsReadOnly(request.ReviewFindings.Select(finding => finding with
+            {
+                Sources = Array.AsReadOnly(finding.Sources.Select(source =>
+                    actualSourceIds.Contains(source.MessageId) && _sourceToAlias.TryGetValue(source.MessageId, out var alias)
+                        ? source with { MessageId = alias } : throw Error("citation_input_invalid")).ToArray())
+            }).ToArray())
+        };
+        return new CitationAliasTransport(wire, _aliasToSource, _sourceIds, literals);
+    }
 
     private static bool HarnessSourceId(string? id) => id is { Length: >= 1 and <= 160 } &&
         id.All(character => character >= '!' && character <= '~' && character is not '[' and not ']');

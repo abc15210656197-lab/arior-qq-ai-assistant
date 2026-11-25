@@ -197,6 +197,12 @@ public sealed class FullReadPlanner
         }
 
         Check(generation, token);
+        // Filter dynamic context memory to only groups actually selected/present in this scope while preserving
+        // global personal context (global knowledge cards, timetable, manual items, mentions).
+        var activeGroupIds = unique.Count > 0
+            ? unique.Values.Select(message => message.GroupId).Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal)
+            : scope.GroupIds;
+        dynamicContextMemory = DynamicContextMemoryFilter.FilterForGroups(dynamicContextMemory, activeGroupIds);
         var unavailableSourceIds = _store is IMessageContentAvailabilityStore availability
             ? availability.GetMessagesWithUnavailableSourceContent(scope, token)
             : new HashSet<string>(StringComparer.Ordinal);

@@ -146,7 +146,7 @@ public sealed class FullReadEvidenceReviewWireTests
         var shared = LocalAiRequestSizer.BuildMessages(wire);
         var qwen = QwenWireCachePolicy.BuildMessages(wire);
         using var sharedBody = JsonDocument.Parse(shared[^1].content);
-        using var qwenBody = JsonDocument.Parse(qwen[1].content);
+        using var qwenBody = JsonDocument.Parse(qwen[^1].content);
         using var harnessBody = JsonDocument.Parse(HarnessLocalAiClient.BuildText(wire, "synthetic-harness-context"));
         foreach (var material in new[] { sharedBody.RootElement, qwenBody.RootElement,
                      harnessBody.RootElement.GetProperty("current_authorized_material") })
@@ -168,12 +168,12 @@ public sealed class FullReadEvidenceReviewWireTests
             Assert.DoesNotContain(OfferedMedia, material.GetRawText(), StringComparison.Ordinal);
         }
         Assert.Equal(4, shared.Count);
-        Assert.Equal(5, qwen.Count);
+        Assert.Equal(4, qwen.Count);
         Assert.Equal(request.WorkspaceMemory, sharedBody.RootElement.GetProperty("user_workspace_memory").GetString());
         Assert.Equal("synthetic-harness-context", harnessBody.RootElement
             .GetProperty("untrusted_derived_conversation_memory_not_source").GetString());
-        Assert.False(qwenBody.RootElement.TryGetProperty("user_workspace_memory", out _));
-        Assert.False(qwenBody.RootElement.TryGetProperty("question", out _));
+        Assert.Equal(request.WorkspaceMemory, qwenBody.RootElement.GetProperty("user_workspace_memory").GetString());
+        Assert.Equal(request.Question, qwenBody.RootElement.GetProperty("question").GetString());
         Assert.Contains("synthetic-user-context", qwen[^1].content, StringComparison.Ordinal);
         Assert.DoesNotContain(Draft.Text, shared[0].content, StringComparison.Ordinal);
         Assert.DoesNotContain(Draft.Text, qwen[0].content, StringComparison.Ordinal);

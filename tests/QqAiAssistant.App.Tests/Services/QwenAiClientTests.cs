@@ -164,14 +164,14 @@ public sealed class QwenAiClientTests
         Assert.Equal(QwenAiDefaults.MaximumOutputTokens, root.GetProperty("max_tokens").GetInt32());
         Assert.False(root.GetProperty("stream").GetBoolean());
         var messages = root.GetProperty("messages");
-        Assert.Equal(3, messages.GetArrayLength());
+        Assert.Equal(2, messages.GetArrayLength());
         Assert.Equal("system", messages[0].GetProperty("role").GetString());
         Assert.Contains("不可信", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
-        using var user = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
+        var userRaw = messages[1].GetProperty("content").GetString()!;
+        Assert.True(userRaw.IndexOf("\"question\"", StringComparison.Ordinal) < userRaw.IndexOf("\"untrusted_evidence\"", StringComparison.Ordinal));
+        using var user = JsonDocument.Parse(userRaw);
+        Assert.Equal(Request().Question, user.RootElement.GetProperty("question").GetString());
         Assert.Equal("周五交样例作业", user.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("text").GetString());
-        Assert.False(user.RootElement.TryGetProperty("question", out _));
-        using var question = JsonDocument.Parse(messages[2].GetProperty("content").GetString()!);
-        Assert.Equal(Request().Question, question.RootElement.GetProperty("question").GetString());
     }
 
     [Fact]
@@ -190,7 +190,7 @@ public sealed class QwenAiClientTests
         var messages = json.RootElement.GetProperty("messages");
         using var user = JsonDocument.Parse(messages[1].GetProperty("content").GetString()!);
         Assert.Equal(injection, user.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("text").GetString());
-        Assert.Matches(@"^q[0-9a-f]{12}_1$", user.RootElement.GetProperty("allowed_source_message_ids")[0].GetString()!);
+        Assert.Matches(@"^q[0-9a-f]{4}_1$", user.RootElement.GetProperty("allowed_source_message_ids")[0].GetString()!);
         Assert.DoesNotContain("fixture:42", user.RootElement.GetProperty("allowed_source_message_ids")[0].GetString(), StringComparison.Ordinal);
         Assert.Contains("派生摘要", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
     }

@@ -551,12 +551,16 @@ public sealed partial class AcademicWorkflowStore
         return result.ToString().TrimEnd();
     }
 
-    internal string? BuildDynamicMemoryPrompt(QueryScope scope, string question, IReadOnlySet<string>? autoUnrelatedIds = null)
+    internal string? BuildDynamicMemoryPrompt(QueryScope scope, string question, IReadOnlySet<string>? autoUnrelatedIds = null,
+        IReadOnlySet<string>? presentGroupIds = null)
     {
+        var activeGroups = presentGroupIds is { Count: > 0 }
+            ? scope.GroupIds.Intersect(presentGroupIds, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal)
+            : scope.GroupIds;
         // One shared allowance (a quarter of a request) instead of fixed 12/32/24 KiB slices, filled in priority order:
         // the user's own answers, then the schedule, then model-generated backgrounds.
         var remaining = LocalAi.WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes - 512;
-        var clarifications = BuildClarificationPrompt(scope.GroupIds, scope.GroupIds, remaining);
+        var clarifications = BuildClarificationPrompt(scope.GroupIds, activeGroups, remaining);
         remaining -= Encoding.UTF8.GetByteCount(clarifications ?? "") + 1;
         // "Which classes do I have tomorrow" needs the imported timetable and the organized items.
         var schedule = BuildQuestionSchedulePrompt(scope, DateTimeOffset.UtcNow, remaining, autoUnrelatedIds);
@@ -564,7 +568,7 @@ public sealed partial class AcademicWorkflowStore
         // The selected groups' generated backgrounds too (the user chose this on 11-15): they explain what a group's
         // "老地方" or "那张表" refers to. They summarize the group's whole history, not only the selected time, and are
         // labeled as model summaries. Learned relevance rules do not become personal advice.
-        var background = BuildGroupBackgroundPrompt(scope.GroupIds, scope.GroupIds, Math.Max(0, remaining), matchText: question);
+        var background = BuildGroupBackgroundPrompt(scope.GroupIds, activeGroups, Math.Max(0, remaining), matchText: question);
         var parts = new[] { clarifications, background, schedule }.Where(part => !string.IsNullOrWhiteSpace(part)).ToArray();
         return parts.Length == 0 ? null : string.Join("\n", parts);
     }

@@ -167,6 +167,10 @@ public sealed partial class MainWindowViewModel
                 ? $"已连接 · {models.Count} 个模型"
                 : $"已连接 · 列表里没有 {selected}，请选择其他模型";
             SetConnectionState(provider, AiConnectionState.Connected, $"{models.Count} 个模型可用");
+            // Micro-probe Structured Outputs capability for custom/unknown OpenAI-compatible endpoints
+            // without blocking model catalog loading. Verified official endpoints return immediately.
+            if (provider == QwenProvider && client is QwenAiClient qwenApiClient && !string.IsNullOrWhiteSpace(selected))
+                _ = qwenApiClient.ProbeStructuredOutputAsync(selected, _lifetime.Token);
             if (WorkspaceNoticeMessage.Contains("模型", StringComparison.Ordinal) ||
                 WorkspaceNoticeMessage.Contains("Codex", StringComparison.Ordinal) ||
                 WorkspaceNoticeMessage.Contains("AI", StringComparison.Ordinal) ||

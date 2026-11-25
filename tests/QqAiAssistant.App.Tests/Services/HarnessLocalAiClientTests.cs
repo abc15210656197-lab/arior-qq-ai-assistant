@@ -87,7 +87,7 @@ public sealed partial class HarnessLocalAiClientTests
         Assert.Equal("合成群", group.GetProperty("conversation").GetString());
         Assert.Equal("2026-10-27 周二", group.GetProperty("date").GetString());
         var row = group.GetProperty("rows")[0];
-        Assert.Matches("^q[0-9a-f]{12}_1$", row[0].GetString());
+        Assert.Matches("^q[0-9a-f]{4}_1$", row[0].GetString());
         Assert.Equal("08:00:00", row[1].GetString());
         Assert.Equal("合成同学", row[2].GetString());
         Assert.Equal(source.Text, row[3].GetString());
@@ -140,7 +140,7 @@ public sealed partial class HarnessLocalAiClientTests
         using var json = JsonDocument.Parse(Assert.Single(fixture.Host.Texts));
         var material = json.RootElement.GetProperty("current_authorized_material");
         var evidence = material.GetProperty("untrusted_evidence")[0];
-        Assert.Matches("^d[0-9a-f]{12}_1$", evidence.GetProperty("message_id").GetString());
+        Assert.Matches("^d[0-9a-f]{4}_1$", evidence.GetProperty("message_id").GetString());
         var alias = material.GetProperty("allowed_source_message_ids")[0].GetString();
         Assert.Contains("[message_id:" + alias + "]", evidence.GetProperty("text").GetString());
         Assert.DoesNotContain("[message_id:original-a]", evidence.GetProperty("text").GetString());
@@ -446,9 +446,9 @@ public sealed partial class HarnessLocalAiClientTests
                     placements = draft.EnumerateArray().Select(item => new
                         { key = item.GetProperty("key").GetString(), topic = item.GetProperty("topic").GetString() }).ToArray()
                 }), "stop");
-            var aliases = material.GetProperty("allowed_source_message_ids");
+            var hasAliases = material.TryGetProperty("allowed_source_message_ids", out var aliases) && aliases.ValueKind == JsonValueKind.Array;
             var evidence = material.GetProperty("untrusted_evidence");
-            var id = aliases.ValueKind == JsonValueKind.Array ? aliases[0].GetString() :
+            var id = hasAliases ? aliases[0].GetString() :
                 evidence[0].TryGetProperty("rows", out var rows) ? rows[0][0].GetString() : evidence[0].GetProperty("message_id").GetString();
             return new("合成结果 [message_id:" + id + "]", "stop");
         }

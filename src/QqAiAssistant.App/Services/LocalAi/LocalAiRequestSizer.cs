@@ -172,18 +172,32 @@ public static class LocalAiRequestSizer
         if (request.IsKnowledgeReading) return request.Question;
         if (request.IsAcademicMemoryLearning) return AcademicMemoryWire.BuildUserContent(request, Options);
         if (request.IsAcademicExtraction) return AcademicExtractionWire.BuildUserContent(request, Options);
-        var body = CompactEvidenceTransport.UsesCompact(request) ? CompactEvidenceTransport.Serialize(request) : JsonSerializer.Serialize(new
-        {
-            question = request.Question,
-            source_kind = request.EvidenceKind == AiEvidenceKind.DerivedSummary ? "derived_summaries_not_original_text" : "original_archived_messages",
-            allowed_source_message_ids = request.SourceMessageIds,
-            untrusted_evidence = request.Evidence.Select(evidence => new
-            {
-                message_id = evidence.MessageId,
-                text = evidence.Text,
-                source_label = evidence.SourceLabel
-            })
-        }, Options);
+        var body = CompactEvidenceTransport.UsesCompact(request)
+            ? CompactEvidenceTransport.Serialize(request)
+            : request.EvidenceKind == AiEvidenceKind.DerivedSummary
+                ? JsonSerializer.Serialize(new
+                {
+                    question = request.Question,
+                    source_kind = "derived_summaries_not_original_text",
+                    allowed_source_message_ids = request.SourceMessageIds,
+                    untrusted_evidence = request.Evidence.Select(evidence => new
+                    {
+                        message_id = evidence.MessageId,
+                        text = evidence.Text,
+                        source_label = evidence.SourceLabel
+                    })
+                }, Options)
+                : JsonSerializer.Serialize(new
+                {
+                    question = request.Question,
+                    source_kind = "original_archived_messages",
+                    untrusted_evidence = request.Evidence.Select(evidence => new
+                    {
+                        message_id = evidence.MessageId,
+                        text = evidence.Text,
+                        source_label = evidence.SourceLabel
+                    })
+                }, Options);
         body = ReplyEvidenceTransport.AddToBody(body, request);
         body = BackgroundGroupBindingTransport.AddToBody(body, request);
         if (request.IsQuoteRepair)

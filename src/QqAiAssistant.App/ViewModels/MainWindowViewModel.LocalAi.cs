@@ -33,6 +33,8 @@ public sealed partial class MainWindowViewModel
     private string _aiRuntimeStatus = "尚未连接模型；只查原文不消耗模型额度。";
     private string _failedAiDraft = string.Empty;
     private string _aiStreamingText = string.Empty;
+    private string? _activeAppendScopeKey;
+    private AiAppendSession? _activeAppendSession;
 
     public ObservableCollection<string> AiModels { get; } = [];
     public AsyncRelayCommand ConnectAiModelCommand { get; private set; } = null!;
@@ -783,6 +785,15 @@ public sealed partial class MainWindowViewModel
                 DiagnosticEvents.Record(DiagnosticOperation.AskAiPlanning, DiagnosticOutcome.Succeeded,
                     milliseconds: planningMs, count: prepared.Plan.EvidenceUnitCount, pages: prepared.Plan.Batches.Count);
                 prepared.EvidenceReview = evidenceReview;
+                if (prepared.Plan.Batches.Count == 1 && !usesMedia)
+                {
+                    var appendScopeKey = $"{generation:N}|{SelectedAiProvider}|{model}|{reasoningEffort ?? ""}|{evidenceReview}|{string.Join(",", selectedAttachmentIds.Order(StringComparer.Ordinal))}|{prepared.Plan.EvidenceUnitCount}";
+                    prepared.ScopeAppendSession = GetOrCreateScopeAppendSession(appendScopeKey);
+                }
+                else
+                {
+                    ResetScopeAppendSession();
+                }
                 fullReadMessageCount = prepared.Plan.EvidenceUnitCount;
                 fullReadBatchCount = prepared.Plan.Batches.Count;
                 token.ThrowIfCancellationRequested();
@@ -1112,9 +1123,32 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(HasRecoverableAiDraft));
     }
 
+    private AiAppendSession GetOrCreateScopeAppendSession(string scopeKey)
+    {
+        if (string.Equals(_activeAppendScopeKey, scopeKey, StringComparison.Ordinal) && _activeAppendSession is not null)
+            return _activeAppendSession;
+        ResetScopeAppendSession();
+        _activeAppendScopeKey = scopeKey;
+        _activeAppendSession = new AiAppendSession("scope:" + Guid.NewGuid().ToString("N"), keepAliveForFollowUps: true);
+        return _activeAppendSession;
+    }
+
+    private void ResetScopeAppendSession()
+    {
+        var previous = _activeAppendSession;
+        _activeAppendSession = null;
+        _activeAppendScopeKey = null;
+        if (previous is not null)
+        {
+            previous.Reset();
+            _ = CodexCliAppServerPool.Shared.CloseSessionAsync(previous.SessionKey);
+        }
+    }
+
     private void InvalidateLocalAiAnswer(bool clearHistory = false)
     {
         _aiOperation?.Cancel();
+        ResetScopeAppendSession();
         AiStreamingText = string.Empty;
         AiAnswer = string.Empty;
         AiCitations = string.Empty;
@@ -1127,5 +1161,6 @@ public sealed partial class MainWindowViewModel
     {
         _aiOperation?.Cancel();
         _aiModelCatalogCancellation?.Cancel();
+        ResetScopeAppendSession();
     }
 }

@@ -121,12 +121,11 @@ public sealed class AiConversationContextTests
         await client.CompleteAsync(request);
         using var json = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var messages = json.RootElement.GetProperty("messages");
-        Assert.Equal(qwen ? new[] { "system", "user", "user", "assistant", "user", "assistant", "user" } :
-            new[] { "system", "user", "assistant", "user", "assistant", "user" },
+        Assert.Equal(new[] { "system", "user", "assistant", "user", "assistant", "user" },
             messages.EnumerateArray().Select(message => message.GetProperty("role").GetString()));
         Assert.Contains("不可信派生对话上下文", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
         Assert.Contains("引用白名单仅来自本轮", messages[0].GetProperty("content").GetString(), StringComparison.Ordinal);
-        var historyStart = qwen ? 2 : 1;
+        const int historyStart = 1;
         using var first = JsonDocument.Parse(messages[historyStart].GetProperty("content").GetString()!);
         Assert.Equal("先前问题", first.RootElement.GetProperty("previous_question").GetString());
         using var previousAnswer = JsonDocument.Parse(messages[historyStart + 1].GetProperty("content").GetString()!);
@@ -134,12 +133,11 @@ public sealed class AiConversationContextTests
         Assert.Equal("先前回答", previousAnswer.RootElement.GetProperty("previous_answer").GetString());
         using var current = JsonDocument.Parse(messages[messages.GetArrayLength() - 1].GetProperty("content").GetString()!);
         Assert.Equal(request.Question, current.RootElement.GetProperty("question").GetString());
-        using var material = JsonDocument.Parse(messages[qwen ? 1 : messages.GetArrayLength() - 1].GetProperty("content").GetString()!);
+        using var material = JsonDocument.Parse(messages[messages.GetArrayLength() - 1].GetProperty("content").GetString()!);
         var evidence = Assert.Single(material.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
         Assert.Equal(request.Evidence[0].Text, evidence.GetProperty("text").GetString());
         Assert.DoesNotContain("history-only-id", material.RootElement.GetRawText(), StringComparison.Ordinal);
-        Assert.Null(material.RootElement.GetProperty("allowed_source_message_ids").GetString());
-        if (qwen) Assert.False(material.RootElement.TryGetProperty("question", out _));
+        Assert.False(material.RootElement.TryGetProperty("allowed_source_message_ids", out _));
         Assert.False(json.RootElement.TryGetProperty("tools", out _));
     }
 

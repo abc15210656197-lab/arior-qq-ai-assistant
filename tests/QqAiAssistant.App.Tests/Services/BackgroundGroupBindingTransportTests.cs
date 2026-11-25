@@ -18,18 +18,35 @@ public sealed class BackgroundGroupBindingTransportTests
         foreach (var text in new[] { LocalAiRequestSizer.BuildUserContent(wire), QwenWireCachePolicy.BuildMaterialContent(wire) })
         {
             using var body = JsonDocument.Parse(text);
-            var bindings = body.RootElement.GetProperty("background_group_bindings").EnumerateArray().ToArray();
-            Assert.Equal(2, bindings.Length);
-            Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-a"), bindings[0].GetProperty("background_group_id").GetString());
-            Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-b"), bindings[1].GetProperty("background_group_id").GetString());
-            Assert.Equal(new[] { wire.Evidence[0].MessageId, wire.Evidence[2].MessageId },
-                bindings[0].GetProperty("message_ids").EnumerateArray().Select(value => value.GetString()));
-            Assert.Equal(wire.Evidence[1].MessageId, Assert.Single(bindings[1].GetProperty("message_ids").EnumerateArray()).GetString());
+            if (compact)
+            {
+                // Compact transport mounts background_group_id directly on each group header instead of repeating every message_id.
+                Assert.False(body.RootElement.TryGetProperty("background_group_bindings", out _));
+                var groups = body.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
+                Assert.Equal(4, groups.Length);
+                Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-a"), groups[0].GetProperty("background_group_id").GetString());
+                Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-b"), groups[1].GetProperty("background_group_id").GetString());
+                Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-a"), groups[2].GetProperty("background_group_id").GetString());
+                Assert.False(groups[3].TryGetProperty("background_group_id", out _));
+                Assert.Equal(wire.Evidence[0].MessageId, groups[0].GetProperty("rows")[0][0].GetString());
+                Assert.Equal(wire.Evidence[1].MessageId, groups[1].GetProperty("rows")[0][0].GetString());
+                Assert.Equal(wire.Evidence[2].MessageId, groups[2].GetProperty("rows")[0][0].GetString());
+            }
+            else
+            {
+                var bindings = body.RootElement.GetProperty("background_group_bindings").EnumerateArray().ToArray();
+                Assert.Equal(2, bindings.Length);
+                Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-a"), bindings[0].GetProperty("background_group_id").GetString());
+                Assert.Equal(AcademicExtractionWire.BackgroundGroupId("group-b"), bindings[1].GetProperty("background_group_id").GetString());
+                Assert.Equal(new[] { wire.Evidence[0].MessageId, wire.Evidence[2].MessageId },
+                    bindings[0].GetProperty("message_ids").EnumerateArray().Select(value => value.GetString()));
+                Assert.Equal(wire.Evidence[1].MessageId, Assert.Single(bindings[1].GetProperty("message_ids").EnumerateArray()).GetString());
+            }
             Assert.Equal(request.Evidence.Select(item => item.Text), CompactTransportTestCodec.Decode(body.RootElement).Select(item => item.Text));
             Assert.Equal(compact, body.RootElement.TryGetProperty("untrusted_evidence_format", out _));
         }
-        Assert.Contains("background_group_bindings", LocalAiRequestSizer.BuildMessages(wire)[0].content);
-        Assert.Contains("background_group_bindings", QwenWireCachePolicy.BuildMessages(wire)[0].content);
+        Assert.Contains("background_group_id", LocalAiRequestSizer.BuildMessages(wire)[0].content);
+        Assert.Contains("background_group_id", QwenWireCachePolicy.BuildMessages(wire)[0].content);
     }
 
     [Fact]
@@ -60,7 +77,11 @@ public sealed class BackgroundGroupBindingTransportTests
         foreach (var item in evidence) { bound += packing.Measure(item) + 1; packing.Accept(item); }
         Assert.True(bound >= LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
         using var body = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(request));
-        Assert.Equal(3, body.RootElement.GetProperty("background_group_bindings").GetArrayLength());
+        Assert.False(body.RootElement.TryGetProperty("background_group_bindings", out _));
+        var groupIds = body.RootElement.GetProperty("untrusted_evidence").EnumerateArray()
+            .Select(group => group.GetProperty("background_group_id").GetString())
+            .Distinct(StringComparer.Ordinal).ToArray();
+        Assert.Equal(3, groupIds.Length);
     }
 
     private static AiEvidence Evidence(string id, string groupId, bool compact)

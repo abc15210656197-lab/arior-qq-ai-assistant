@@ -200,17 +200,32 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             ? (int)Math.Min(int.MaxValue, tokenBudget.GetMaxWireUtf8Bytes(model))
             : _planner.InputByteBudget;
 
-    private AiRequest OriginalRequest(FullReadPlan plan, string model, int index, string? reasoningEffort) =>
-        OriginalRequest(plan, model, index, plan.Batches[index].Evidence, plan.Batches.Count, reasoningEffort);
+    private AiRequest OriginalRequest(FullReadPlan plan, string model, int index, string? reasoningEffort,
+        AiAppendSession? appendSession = null) =>
+        OriginalRequest(plan, model, index, plan.Batches[index].Evidence, plan.Batches.Count, reasoningEffort, appendSession);
 
     private AiRequest OriginalRequest(FullReadPlan plan, string model, int index, IReadOnlyList<AiEvidence> evidence,
-        int count, string? reasoningEffort) =>
-        LocalAiRequestSizer.FitConversationTurns(new AiRequest(model,
+        int count, string? reasoningEffort, AiAppendSession? appendSession = null)
+    {
+        var batchGroupIds = evidence.Select(item => item.Metadata?.GroupId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Cast<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        var scopedDynamicMemory = batchGroupIds.Count > 0
+            ? DynamicContextMemoryFilter.FilterForGroups(plan.DynamicContextMemory, batchGroupIds)
+            : plan.DynamicContextMemory;
+        return LocalAiRequestSizer.FitConversationTurns(new AiRequest(model,
             FullReadPrompt.ExtractionQuestion(plan.Background, plan.Question, index + 1, count, Media,
                 directMaterial: _client is CodexCliAiClient && !Media.Any), evidence)
-            { ConversationTurns = plan.ConversationTurns, ReasoningEffort = reasoningEffort, WorkspaceMemory = plan.WorkspaceMemory,
-                DynamicContextMemory = plan.DynamicContextMemory,
-                FullReadResponse = FullReadResponseKind.Findings }, ConversationFitByteBudget(model));
+            {
+                ConversationTurns = plan.ConversationTurns,
+                ReasoningEffort = reasoningEffort,
+                WorkspaceMemory = plan.WorkspaceMemory,
+                DynamicContextMemory = scopedDynamicMemory,
+                FullReadResponse = FullReadResponseKind.Findings,
+                AppendSession = appendSession
+            }, ConversationFitByteBudget(model));
+    }
 
     private async Task<FullReadAiResult> ExecutePreparedCoreAsync(PreparedFullReadAnswer prepared,
         IProgress<FullReadProgress>? progress, CancellationToken cancellationToken)
@@ -488,81 +503,19 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             int depth, bool wholeRange, CancellationToken localToken)
         {
             var count = wholeRange ? plan.Batches.Count : Math.Max(2, plan.Batches.Count);
-            var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort);
-            AiCompletion response;
-            long extractionMs;
-            int extractionAttempts;
+            var batchSession = new AiAppendSession("batch:" + Guid.NewGuid().ToString("N"), keepAliveForFollowUps: false);
             try
             {
-                (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
-            }
-            catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
-                depth < MaximumOutputSplitDepth && evidence.Count >= 2)
-            {
-                var half = evidence.Count / 2;
-                var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, localToken);
-                var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, localToken);
-                var halves = await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
-                return CombineIsolated(halves[0], halves[1]);
-            }
-
-            var extractionTokens = response.Usage?.TotalTokens ?? 0;
-            long quoteRepairMs = 0;
-            var quoteRepairRequests = 0;
-            long quoteRepairTokens = 0;
-            var localFindingNumber = 0;
-            var localCorrectedQuotes = 0;
-            var readMedia = ReadMediaSourceIds().ToHashSet(StringComparer.Ordinal);
-            FullReadFindingBatch parsed;
-            try
-            {
-                parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
-            }
-            catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
-            {
-                var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
-                if (repair is null) throw;
-                EnsureCurrent(plan, localToken);
-                var repairRequest = request with
+                var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort, batchSession);
+                AiCompletion response;
+                long extractionMs;
+                int extractionAttempts;
+                try
                 {
-                    Question = repair.Question,
-                    QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
-                        target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
-                    ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null
-                };
-                var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
-                quoteRepairMs += repairElapsedMs;
-                quoteRepairRequests++;
-                quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
-                var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
-                EnsureCurrent(plan, localToken);
-                parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
-                localCorrectedQuotes += repair.Targets.Count;
-            }
-            EnsureCurrent(plan, localToken);
-            BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
-                extractionMs, quoteRepairMs, reviewMs,
-                extractionMs, quoteRepairMs, reviewMs,
-                extractionAttempts, quoteRepairRequests,
-                extractionTokens, quoteRepairTokens, reviewTokens);
-            if (!prepared.EvidenceReview)
-                return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0, MakeTiming());
-            var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
-            // A pure-visual segment has only image/PDF-page placeholders; text-only review cannot see visuals
-            // and locks every visual finding as non-editable, so skip the no-op text-only review pass.
-            if (IsPureVisualEvidence(evidence) && review.Items.All(item => !item.Editable))
-                return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0, MakeTiming());
-            var reviewRequest = request with
-            {
-                Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
-                FullReadResponse = FullReadResponseKind.EvidenceReview,
-                ReviewFindings = review.Items,
-                QuoteRepairTargets = []
-            };
-            if (!Fits(reviewRequest with { ReasoningEffort = prepared.ReasoningEffort,
-                    MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? reviewRequest.MaximumOutputTokens }))
-            {
-                if (evidence.Count >= 2 && depth < MaximumOutputSplitDepth)
+                    (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                }
+                catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
+                    depth < MaximumOutputSplitDepth && evidence.Count >= 2)
                 {
                     var half = evidence.Count / 2;
                     var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, localToken);
@@ -570,15 +523,87 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     var halves = await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
                     return CombineIsolated(halves[0], halves[1]);
                 }
-                return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 1, MakeTiming());
+
+                var extractionTokens = response.Usage?.TotalTokens ?? 0;
+                long quoteRepairMs = 0;
+                var quoteRepairRequests = 0;
+                long quoteRepairTokens = 0;
+                var localFindingNumber = 0;
+                var localCorrectedQuotes = 0;
+                var readMedia = ReadMediaSourceIds().ToHashSet(StringComparer.Ordinal);
+                FullReadFindingBatch parsed;
+                try
+                {
+                    parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
+                }
+                catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
+                {
+                    var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
+                    if (repair is null) throw;
+                    EnsureCurrent(plan, localToken);
+                    var repairRequest = request with
+                    {
+                        Question = repair.Question,
+                        QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
+                            target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
+                        ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null,
+                        AppendSession = batchSession
+                    };
+                    var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                    quoteRepairMs += repairElapsedMs;
+                    quoteRepairRequests++;
+                    quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
+                    var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
+                    EnsureCurrent(plan, localToken);
+                    parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref localFindingNumber, allowEmptySources: true);
+                    localCorrectedQuotes += repair.Targets.Count;
+                }
+                EnsureCurrent(plan, localToken);
+                BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
+                    extractionMs, quoteRepairMs, reviewMs,
+                    extractionMs, quoteRepairMs, reviewMs,
+                    extractionAttempts, quoteRepairRequests,
+                    extractionTokens, quoteRepairTokens, reviewTokens);
+                if (!prepared.EvidenceReview)
+                    return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0, MakeTiming());
+                var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
+                // A pure-visual segment has only image/PDF-page placeholders; text-only review cannot see visuals
+                // and locks every visual finding as non-editable, so skip the no-op text-only review pass.
+                if (IsPureVisualEvidence(evidence) && review.Items.All(item => !item.Editable))
+                    return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 0, MakeTiming());
+                var reviewRequest = request with
+                {
+                    Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
+                    FullReadResponse = FullReadResponseKind.EvidenceReview,
+                    ReviewFindings = review.Items,
+                    QuoteRepairTargets = [],
+                    AppendSession = batchSession
+                };
+                if (!Fits(reviewRequest with { ReasoningEffort = prepared.ReasoningEffort,
+                        MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? reviewRequest.MaximumOutputTokens }))
+                {
+                    if (evidence.Count >= 2 && depth < MaximumOutputSplitDepth)
+                    {
+                        var half = evidence.Count / 2;
+                        var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, localToken);
+                        var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, localToken);
+                        var halves = await Task.WhenAll(leftTask, rightTask).ConfigureAwait(false);
+                        return CombineIsolated(halves[0], halves[1]);
+                    }
+                    return new(parsed.Findings, parsed.Sections, 1, localCorrectedQuotes, 0, 0, 0, 0, 1, MakeTiming());
+                }
+                var (reviewedResponse, reviewElapsedMs) = await CompleteTimedAsync(reviewRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                EnsureCurrent(plan, localToken);
+                var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref localFindingNumber,
+                    allowEmptySources: true);
+                return new(reviewed.Batch.Findings, reviewed.Batch.Sections, 1, localCorrectedQuotes, 1,
+                    reviewed.Added, reviewed.Replaced, reviewed.Excluded, 0,
+                    MakeTiming(reviewElapsedMs, reviewedResponse.Usage?.TotalTokens ?? 0));
             }
-            var (reviewedResponse, reviewElapsedMs) = await CompleteTimedAsync(reviewRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
-            EnsureCurrent(plan, localToken);
-            var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref localFindingNumber,
-                allowEmptySources: true);
-            return new(reviewed.Batch.Findings, reviewed.Batch.Sections, 1, localCorrectedQuotes, 1,
-                reviewed.Added, reviewed.Replaced, reviewed.Excluded, 0,
-                MakeTiming(reviewElapsedMs, reviewedResponse.Usage?.TotalTokens ?? 0));
+            finally
+            {
+                _ = CodexCliAppServerPool.Shared.CloseSessionAsync(batchSession.SessionKey);
+            }
         }
 
         async Task<(IReadOnlyList<FullReadFinding> Findings, IReadOnlyList<FullReadFindingSection> Sections, int Parts, BatchTiming Timing)>
@@ -586,105 +611,26 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         {
             // Once a whole-range batch is split, each child must use partial-range wording.
             var count = wholeRange ? plan.Batches.Count : Math.Max(2, plan.Batches.Count);
-            var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort);
-            AiCompletion response;
-            long extractionMs;
-            int extractionAttempts;
+            var usesSharedScopeSession = wholeRange && depth == 0 && plan.Batches.Count == 1 && prepared.ScopeAppendSession is not null;
+            var batchSession = usesSharedScopeSession
+                ? prepared.ScopeAppendSession!
+                : new AiAppendSession("batch:" + Guid.NewGuid().ToString("N"), keepAliveForFollowUps: false);
             try
             {
-                (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
-            }
-            catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
-                depth < MaximumOutputSplitDepth && evidence.Count >= 2)
-            {
-                // The findings of this batch did not fit the output allowance (reasoning included), or the
-                // client's exact count of the request exceeded what it may send (checked before sending).
-                // Re-read it as two halves; nothing is dropped, and each half yields its own findings.
-                var half = evidence.Count / 2;
-                if (maxConcurrency > 1)
+                var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort, batchSession);
+                AiCompletion response;
+                long extractionMs;
+                int extractionAttempts;
+                try
                 {
-                    var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
-                    var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
-                    var combined = CombineIsolated(await leftTask.ConfigureAwait(false), await rightTask.ConfigureAwait(false));
-                    var (renumberedFindings, renumberedSections) = RenumberFindings(combined.Findings, combined.Sections, ref findingNumber);
-                    correctedQuotes += combined.CorrectedQuotes;
-                    reviewRequests += combined.ReviewRequests;
-                    reviewAdded += combined.ReviewAdded;
-                    reviewReplaced += combined.ReviewReplaced;
-                    reviewExcluded += combined.ReviewExcluded;
-                    unreviewedSegments += combined.UnreviewedSegments;
-                    return (renumberedFindings, renumberedSections, combined.Parts, combined.Timing);
+                    (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
                 }
-                var left = await ReadOriginalAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
-                var right = await ReadOriginalAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
-                return ([.. left.Findings, .. right.Findings], [.. left.Sections, .. right.Sections], left.Parts + right.Parts,
-                    BatchTiming.CombineSequential(left.Timing, right.Timing));
-            }
-
-            var extractionTokens = response.Usage?.TotalTokens ?? 0;
-            long quoteRepairMs = 0;
-            var quoteRepairRequests = 0;
-            long quoteRepairTokens = 0;
-            // Freeze material availability after original reading. A quote correction may not
-            // obtain additional media or turn unverified findings into accepted partial output.
-            var readMedia = ReadMediaSourceIds().ToHashSet(StringComparer.Ordinal);
-            FullReadFindingBatch parsed;
-            try
-            {
-                parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref findingNumber, allowEmptySources: true);
-            }
-            catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
-            {
-                // The preparation scans the whole batch. Only mismatched textual quotations
-                // qualify; any other structural, scope or media failure still rejects it.
-                var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
-                if (repair is null) throw;
-                EnsureCurrent(plan, cancellationToken);
-                var repairRequest = request with
+                catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
+                    depth < MaximumOutputSplitDepth && evidence.Count >= 2)
                 {
-                    Question = repair.Question,
-                    QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
-                        target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
-                    ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null
-                };
-                // Exactly one correction attempt, charged to this question. This is deliberately
-                // outside the output-splitting catch: a failed repair cannot trigger new findings.
-                var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
-                quoteRepairMs += repairElapsedMs;
-                quoteRepairRequests++;
-                quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
-                var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
-                EnsureCurrent(plan, cancellationToken);
-                parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref findingNumber, allowEmptySources: true);
-                correctedQuotes += repair.Targets.Count;
-            }
-            EnsureCurrent(plan, cancellationToken);
-            BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
-                extractionMs, quoteRepairMs, reviewMs,
-                extractionMs, quoteRepairMs, reviewMs,
-                extractionAttempts, quoteRepairRequests,
-                extractionTokens, quoteRepairTokens, reviewTokens);
-            // The review pass costs one more request per segment; the user can turn it off per question.
-            if (!prepared.EvidenceReview) return (parsed.Findings, parsed.Sections, 1, MakeTiming());
-            var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
-            if (IsPureVisualEvidence(evidence) && review.Items.All(item => !item.Editable))
-                return (parsed.Findings, parsed.Sections, 1, MakeTiming());
-            var reviewRequest = request with
-            {
-                Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
-                FullReadResponse = FullReadResponseKind.EvidenceReview,
-                ReviewFindings = review.Items,
-                QuoteRepairTargets = []
-            };
-            // Review cannot read new media. The review request carries the batch plus its draft, so it
-            // can exceed what the client may send even when the extraction fit: re-read the batch as two halves
-            // (each reviewed on its own) instead of failing the whole question. A single message that still does
-            // not fit keeps its checked first draft and is reported as not reviewed.
-            if (!Fits(reviewRequest with { ReasoningEffort = prepared.ReasoningEffort,
-                    MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? reviewRequest.MaximumOutputTokens }))
-            {
-                if (evidence.Count >= 2 && depth < MaximumOutputSplitDepth)
-                {
+                    // The findings of this batch did not fit the output allowance (reasoning included), or the
+                    // client's exact count of the request exceeded what it may send (checked before sending).
+                    // Re-read it as two halves; nothing is dropped, and each half yields its own findings.
                     var half = evidence.Count / 2;
                     if (maxConcurrency > 1)
                     {
@@ -705,19 +651,112 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     return ([.. left.Findings, .. right.Findings], [.. left.Sections, .. right.Sections], left.Parts + right.Parts,
                         BatchTiming.CombineSequential(left.Timing, right.Timing));
                 }
-                unreviewedSegments++;
-                return (parsed.Findings, parsed.Sections, 1, MakeTiming());
+
+                var extractionTokens = response.Usage?.TotalTokens ?? 0;
+                long quoteRepairMs = 0;
+                var quoteRepairRequests = 0;
+                long quoteRepairTokens = 0;
+                // Freeze material availability after original reading. A quote correction may not
+                // obtain additional media or turn unverified findings into accepted partial output.
+                var readMedia = ReadMediaSourceIds().ToHashSet(StringComparer.Ordinal);
+                FullReadFindingBatch parsed;
+                try
+                {
+                    parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref findingNumber, allowEmptySources: true);
+                }
+                catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
+                {
+                    // The preparation scans the whole batch. Only mismatched textual quotations
+                    // qualify; any other structural, scope or media failure still rejects it.
+                    var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
+                    if (repair is null) throw;
+                    EnsureCurrent(plan, cancellationToken);
+                    var repairRequest = request with
+                    {
+                        Question = repair.Question,
+                        QuoteRepairTargets = repair.Targets.Select(target => new AiQuoteRepairTarget(
+                            target.Key, target.MessageId, target.FindingText, target.InvalidQuote)).ToArray(),
+                        ConversationTurns = [], WorkspaceMemory = null, DynamicContextMemory = null,
+                        AppendSession = batchSession
+                    };
+                    // Exactly one correction attempt, charged to this question. This is deliberately
+                    // outside the output-splitting catch: a failed repair cannot trigger new findings.
+                    var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
+                    quoteRepairMs += repairElapsedMs;
+                    quoteRepairRequests++;
+                    quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
+                    var corrected = FullReadFindings.ApplyQuoteRepair(repair, correction.Answer, evidence, readMedia, allowEmptySources: true);
+                    EnsureCurrent(plan, cancellationToken);
+                    parsed = FullReadFindings.Parse(corrected, evidence, readMedia, ref findingNumber, allowEmptySources: true);
+                    correctedQuotes += repair.Targets.Count;
+                }
+                EnsureCurrent(plan, cancellationToken);
+                BatchTiming MakeTiming(long reviewMs = 0, long reviewTokens = 0) => new(
+                    extractionMs, quoteRepairMs, reviewMs,
+                    extractionMs, quoteRepairMs, reviewMs,
+                    extractionAttempts, quoteRepairRequests,
+                    extractionTokens, quoteRepairTokens, reviewTokens);
+                // The review pass costs one more request per segment; the user can turn it off per question.
+                if (!prepared.EvidenceReview) return (parsed.Findings, parsed.Sections, 1, MakeTiming());
+                var review = FullReadFindings.PrepareEvidenceReview(parsed, evidence);
+                if (IsPureVisualEvidence(evidence) && review.Items.All(item => !item.Editable))
+                    return (parsed.Findings, parsed.Sections, 1, MakeTiming());
+                var reviewRequest = request with
+                {
+                    Question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, wholeRange),
+                    FullReadResponse = FullReadResponseKind.EvidenceReview,
+                    ReviewFindings = review.Items,
+                    QuoteRepairTargets = [],
+                    AppendSession = batchSession
+                };
+                // Review cannot read new media. The review request carries the batch plus its draft, so it
+                // can exceed what the client may send even when the extraction fit: re-read the batch as two halves
+                // (each reviewed on its own) instead of failing the whole question. A single message that still does
+                // not fit keeps its checked first draft and is reported as not reviewed.
+                if (!Fits(reviewRequest with { ReasoningEffort = prepared.ReasoningEffort,
+                        MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? reviewRequest.MaximumOutputTokens }))
+                {
+                    if (evidence.Count >= 2 && depth < MaximumOutputSplitDepth)
+                    {
+                        var half = evidence.Count / 2;
+                        if (maxConcurrency > 1)
+                        {
+                            var leftTask = ReadOriginalIsolatedAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
+                            var rightTask = ReadOriginalIsolatedAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false, cancellationToken);
+                            var combined = CombineIsolated(await leftTask.ConfigureAwait(false), await rightTask.ConfigureAwait(false));
+                            var (renumberedFindings, renumberedSections) = RenumberFindings(combined.Findings, combined.Sections, ref findingNumber);
+                            correctedQuotes += combined.CorrectedQuotes;
+                            reviewRequests += combined.ReviewRequests;
+                            reviewAdded += combined.ReviewAdded;
+                            reviewReplaced += combined.ReviewReplaced;
+                            reviewExcluded += combined.ReviewExcluded;
+                            unreviewedSegments += combined.UnreviewedSegments;
+                            return (renumberedFindings, renumberedSections, combined.Parts, combined.Timing);
+                        }
+                        var left = await ReadOriginalAsync(index, evidence.Take(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
+                        var right = await ReadOriginalAsync(index, evidence.Skip(half).ToArray(), depth + 1, wholeRange: false).ConfigureAwait(false);
+                        return ([.. left.Findings, .. right.Findings], [.. left.Sections, .. right.Sections], left.Parts + right.Parts,
+                            BatchTiming.CombineSequential(left.Timing, right.Timing));
+                    }
+                    unreviewedSegments++;
+                    return (parsed.Findings, parsed.Sections, 1, MakeTiming());
+                }
+                var (reviewedResponse, reviewElapsedMs) = await CompleteTimedAsync(reviewRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
+                EnsureCurrent(plan, cancellationToken);
+                var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref findingNumber,
+                    allowEmptySources: true);
+                reviewRequests++;
+                reviewAdded += reviewed.Added;
+                reviewReplaced += reviewed.Replaced;
+                reviewExcluded += reviewed.Excluded;
+                return (reviewed.Batch.Findings, reviewed.Batch.Sections, 1,
+                    MakeTiming(reviewElapsedMs, reviewedResponse.Usage?.TotalTokens ?? 0));
             }
-            var (reviewedResponse, reviewElapsedMs) = await CompleteTimedAsync(reviewRequest, index + 1, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
-            EnsureCurrent(plan, cancellationToken);
-            var reviewed = FullReadFindings.ApplyEvidenceReview(review, reviewedResponse.Answer, evidence, ref findingNumber,
-                allowEmptySources: true);
-            reviewRequests++;
-            reviewAdded += reviewed.Added;
-            reviewReplaced += reviewed.Replaced;
-            reviewExcluded += reviewed.Excluded;
-            return (reviewed.Batch.Findings, reviewed.Batch.Sections, 1,
-                MakeTiming(reviewElapsedMs, reviewedResponse.Usage?.TotalTokens ?? 0));
+            finally
+            {
+                if (!usesSharedScopeSession)
+                    _ = CodexCliAppServerPool.Shared.CloseSessionAsync(batchSession.SessionKey);
+            }
         }
 
         FullReadAiResult FinishLocal(string answer, string reason)

@@ -131,13 +131,8 @@ internal static class FullReadPrompt
         """;
 
     private const string ExtractionOutputContract = """
-        只返回一个 JSON 对象，结构如下；示例中的内容和编号都不是证据：
-        {"findings":[{"text":"完整中文发现，可用 Markdown 行内粗体，但不嵌引用标记。","sources":[{"message_id":"本轮所给裸编号","quote":"该编号当前片段中的连续逐字原话"}]}],"sections":[{"title":"主题","finding_ids":["1"]}]}
-        顶层仅 findings、sections。每项 finding 仅 text、sources；text 为非空完整中文，必要时可换行。每条来源仅含 message_id、quote；裸编号直接复制本轮对应来源，不加 [message_id:...] 包装。如果有值得保留的线索却找不到支持它的可引用片段，明确写出不确定性，sources 留空，客户端会标记待核对；不借用无关来源，也不编造新的线索。
-        文本 quote 必须非空、连续、逐字来自对应当前片段，并能支持该项发现；有多个独立依据就列多条来源。本题工具实际读取返回的媒体，或本轮实际提供给模型的用户附加原生图片，可以使用对应来源的 quote:null；其他情况不能填 null 或空字符串。
-        findings 数组顺序同时定义本批编号：第一项是字符串 "1"，第二项是 "2"，以此类推；不要给 finding 新增 id 字段，也不要把原文消息编号当作 finding_ids。
-        每个 section 仅 title、finding_ids；title 为非空、单行的中文主题，不带 Markdown 标题符号、换行或控制字符，不凭标题补造事实。finding_ids 为字符串数组。
-        没有相关发现时，严格返回 {"findings":[],"sections":[]}，不要生成“本段没有发现”等占位记录，不输出依据以外的解释。
+        仅输出合法 JSON：{"findings":[{"text":"完整中文发现（不含引用标记）","sources":[{"message_id":"本轮裸编号","quote":"该编号当前片段中的连续逐字原话；仅实际已读媒体或用户原生图片可为null"}]}],"sections":[{"title":"单行中文主题","finding_ids":["1"]}]}
+        findings 数组顺序即 "1"、"2"… 编号；有值得保留的线索但无可引用片段时写明不确定性并令 sources 为 []。没有相关发现时，严格返回 {"findings":[],"sections":[]}，不生成占位说明。
         """;
 
     private const string ArrangementInstructions = """
@@ -149,10 +144,8 @@ internal static class FullReadPrompt
         """;
 
     private const string ArrangementOutputContract = """
-        只返回 {"sections":[{"title":"主题","finding_ids":["f000001","f000002"]}]}。
-        顶层仅 sections，每个 section 仅 title、finding_ids。title 为非空单行中文主题，不带 Markdown 标题符号、换行或控制字符；finding_ids 逐字复制当前输入提供的稳定 finding_id。
-        所有输入编号必须恰好出现一次，不能使用本批 1 基编号、消息来源编号、猜测的编号或空章节。若输入没有发现，返回 {"sections":[]}。
-        不返回 findings、text、sources、quote、分析过程或对象外解释。
+        仅输出合法 JSON：{"sections":[{"title":"单行中文主题","finding_ids":["f000001"]}]}
+        finding_ids 逐字复制输入稳定编号且每项恰好出现一次，不输出或改写正文；若输入没有发现，返回 {"sections":[]}。
         """;
 
     private static string MediaInstructions(HarnessMediaOffer media) =>

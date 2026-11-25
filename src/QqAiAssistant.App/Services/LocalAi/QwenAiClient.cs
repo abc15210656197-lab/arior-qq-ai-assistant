@@ -26,15 +26,23 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     private readonly Func<string?> _readApiKey;
     private readonly TimeSpan _requestTimeout;
     private readonly QwenWireCachePolicy _wireCache = new();
+    private readonly StructuredOutputCapabilityCache _capabilityCache;
+    private readonly Uri? _baseUriOverride;
     private bool _disposed;
 
     public QwenAiClient(Func<string?> readApiKey, HttpMessageHandler? handler = null,
         TimeSpan? requestTimeout = null)
+        : this(readApiKey, handler, requestTimeout, StructuredOutputCapabilityCache.Shared, baseUriOverride: null) { }
+
+    internal QwenAiClient(Func<string?> readApiKey, HttpMessageHandler? handler,
+        TimeSpan? requestTimeout, StructuredOutputCapabilityCache capabilityCache, Uri? baseUriOverride = null)
     {
         _readApiKey = readApiKey ?? throw new ArgumentNullException(nameof(readApiKey));
         _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
         if (_requestTimeout < TimeSpan.FromMilliseconds(50) || _requestTimeout > DefaultRequestTimeout)
             throw new ArgumentOutOfRangeException(nameof(requestTimeout));
+        _capabilityCache = capabilityCache ?? throw new ArgumentNullException(nameof(capabilityCache));
+        _baseUriOverride = baseUriOverride;
         _http = new HttpClient(handler ?? CreateHandler(), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -91,155 +99,240 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     internal Task<IReadOnlyList<AiModel>> GetInteractiveModelsAsync(bool tokenPlanConfigured, CancellationToken token) =>
         GetModelsAsync(token);
 
+    /// <summary>
+    /// Runs a tiny 1-token micro-probe against custom/unknown OpenAI-compatible endpoints to discover
+    /// and cache whether the (endpoint, model) pair supports strict json_schema, relaxed json_object,
+    /// or prompt-only JSON. Verified official endpoints return immediately without network I/O.
+    /// </summary>
+    internal async Task<StructuredOutputTier> ProbeStructuredOutputAsync(string modelId, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        var baseUri = _baseUriOverride ?? ApiConnection.Current?.BaseUri;
+        if (baseUri is null || string.IsNullOrWhiteSpace(modelId)) return StructuredOutputTier.PromptOnly;
+        if (!_capabilityCache.NeedsProbe(baseUri, modelId))
+            return _capabilityCache.ResolveTier(baseUri, modelId);
+
+        foreach (var candidate in new[] { StructuredOutputTier.JsonSchema, StructuredOutputTier.JsonObject })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var body = new Dictionary<string, object?>
+            {
+                ["model"] = modelId,
+                ["messages"] = new[] { new { role = "user", content = "Return JSON {\"ok\":true}" } },
+                ["max_tokens"] = 16,
+                ["stream"] = false,
+                ["response_format"] = StructuredOutputPolicy.BuildOpenAiResponseFormat(StructuredOutputPolicy.ProbeSpec, candidate)
+            };
+            var payload = JsonSerializer.SerializeToUtf8Bytes(body);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            using var msg = CreateMessage(payload, streaming: false);
+            try
+            {
+                using var response = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    _capabilityCache.Set(baseUri, modelId, candidate);
+                    return candidate;
+                }
+                if ((int)response.StatusCode is 400 or 422) continue;
+                // Auth, rate-limit, or server errors do not reveal schema capability; stop probing without poisoning cache.
+                return _capabilityCache.ResolveTier(baseUri, modelId);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch { return _capabilityCache.ResolveTier(baseUri, modelId); }
+        }
+        _capabilityCache.Set(baseUri, modelId, StructuredOutputTier.PromptOnly);
+        return StructuredOutputTier.PromptOnly;
+    }
+
     public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        var (citations, payload, _, resolvedEffort, systemBytes, systemChars) = PrepareRequest(request, streaming: false);
-        cancellationToken.ThrowIfCancellationRequested();
         var stopwatch = Stopwatch.StartNew();
-        var audit = TokenAuditEvents.Current is { Enabled: true }
-            ? TokenAuditEvents.Measure(request, payload.Length, systemBytes, systemChars, streaming: false)
-            : null;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_requestTimeout);
-        using var message = CreateMessage(payload, streaming: false);
-        AiTokenUsage? recordedUsage = null;
-        try
+        StructuredOutputTier? tierOverride = null;
+        while (true)
         {
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            ValidateResponseStatus(response);
-            if (response.Content.Headers.ContentLength > LocalAiClient.MaximumResponseBytes)
-                throw Error("response_too_large");
-            await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
-            using var output = new MemoryStream();
-            var buffer = new byte[8192];
-            while (true)
-            {
-                var read = await input.ReadAsync(buffer.AsMemory(), timeout.Token);
-                if (read == 0) break;
-                if (output.Length + read > LocalAiClient.MaximumResponseBytes) throw Error("response_too_large");
-                output.Write(buffer, 0, read);
-            }
-            using var document = JsonDocument.Parse(output.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
-            var completion = AiCompletionParser.Parse(document.RootElement, cancellationToken, Error);
-            recordedUsage = completion.Usage;
+            var prepared = PrepareRequest(request, streaming: false, structuredTierOverride: tierOverride);
             cancellationToken.ThrowIfCancellationRequested();
-            var restored = citations?.Restore(completion) ?? completion;
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
-            return restored;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw new OperationCanceledException(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw Error("timeout");
-        }
-        catch (Exception exception) when (exception is HttpRequestException or IOException)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw Error("connection_failed");
-        }
-        catch (JsonException)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw Error("invalid_response");
-        }
-        catch (Exception error)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw;
+            var audit = TokenAuditEvents.Current is { Enabled: true }
+                ? TokenAuditEvents.Measure(request, prepared.Payload.Length, prepared.SystemInstructionBytes, prepared.SystemInstructionChars, streaming: false)
+                : null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(_requestTimeout);
+            using var message = CreateMessage(prepared.Payload, streaming: false);
+            AiTokenUsage? recordedUsage = null;
+            try
+            {
+                using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if ((int)response.StatusCode is 400 or 422 && prepared.Spec is not null &&
+                    prepared.EffectiveTier != StructuredOutputTier.PromptOnly)
+                {
+                    var downgraded = _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
+                    if (downgraded is { } nextTier)
+                    {
+                        tierOverride = nextTier;
+                        continue;
+                    }
+                }
+                ValidateResponseStatus(response);
+                if (response.Content.Headers.ContentLength > LocalAiClient.MaximumResponseBytes)
+                    throw Error("response_too_large");
+                await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+                using var output = new MemoryStream();
+                var buffer = new byte[8192];
+                while (true)
+                {
+                    var read = await input.ReadAsync(buffer.AsMemory(), timeout.Token);
+                    if (read == 0) break;
+                    if (output.Length + read > LocalAiClient.MaximumResponseBytes) throw Error("response_too_large");
+                    output.Write(buffer, 0, read);
+                }
+                using var document = JsonDocument.Parse(output.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
+                var completion = AiCompletionParser.Parse(document.RootElement, cancellationToken, Error);
+                recordedUsage = completion.Usage;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
+                    _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
+                if (request.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
+                    session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
+                var restored = prepared.Citations?.Restore(completion) ?? completion;
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
+                return restored;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw Error("timeout");
+            }
+            catch (Exception exception) when (exception is HttpRequestException or IOException)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw Error("connection_failed");
+            }
+            catch (JsonException)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw Error("invalid_response");
+            }
+            catch (Exception error)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw;
+            }
         }
     }
 
     /// <summary>
-    /// One streaming request, never a retry or a non-streaming fallback. Only the final
-    /// DONE-terminated and citation-restored response can become a completed answer.
+    /// One streaming request, never a network/rate-limit retry or non-streaming fallback; only downgrades
+    /// response_format tier on HTTP 400/422 before streaming begins. Only the final DONE-terminated and
+    /// citation-restored response can become a completed answer.
     /// </summary>
     public async Task<AiCompletion> CompleteStreamingAsync(AiRequest request,
         IProgress<AiStreamingProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        var (citations, payload, _, resolvedEffort, systemBytes, systemChars) = PrepareRequest(request, streaming: true);
-        cancellationToken.ThrowIfCancellationRequested();
         var stopwatch = Stopwatch.StartNew();
-        var audit = TokenAuditEvents.Current is { Enabled: true }
-            ? TokenAuditEvents.Measure(request, payload.Length, systemBytes, systemChars, streaming: true)
-            : null;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_requestTimeout);
-        using var message = CreateMessage(payload, streaming: true);
-        AiTokenUsage? recordedUsage = null;
-        try
+        StructuredOutputTier? tierOverride = null;
+        while (true)
         {
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            ValidateResponseStatus(response);
-            if (response.Content.Headers.ContentLength > MaximumStreamingResponseBytes)
-                throw Error("response_too_large");
-            if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",
-                    StringComparison.OrdinalIgnoreCase)) throw Error("unsupported_response");
-            await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
-            var completion = await SseCompletionReader.ReadAsync(input, progress, timeout.Token, Error,
-                discardReasoning: ReasoningEffortPolicy.Resolve(true, request.ModelId, request.ReasoningEffort) != "none");
-            recordedUsage = completion.Usage;
+            var prepared = PrepareRequest(request, streaming: true, structuredTierOverride: tierOverride);
             cancellationToken.ThrowIfCancellationRequested();
-            var restored = citations?.Restore(completion) ?? completion;
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
-            return restored;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw new OperationCanceledException(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw Error("timeout");
-        }
-        catch (Exception exception) when (exception is HttpRequestException or IOException)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw Error("connection_failed");
-        }
-        catch (Exception exception) when (exception is JsonException or DecoderFallbackException)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw Error("invalid_response");
-        }
-        catch (Exception error)
-        {
-            if (audit is not null)
-                TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, resolvedEffort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
-            throw;
+            var audit = TokenAuditEvents.Current is { Enabled: true }
+                ? TokenAuditEvents.Measure(request, prepared.Payload.Length, prepared.SystemInstructionBytes, prepared.SystemInstructionChars, streaming: true)
+                : null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(_requestTimeout);
+            using var message = CreateMessage(prepared.Payload, streaming: true);
+            AiTokenUsage? recordedUsage = null;
+            try
+            {
+                using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if ((int)response.StatusCode is 400 or 422 && prepared.Spec is not null &&
+                    prepared.EffectiveTier != StructuredOutputTier.PromptOnly)
+                {
+                    var downgraded = _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
+                    if (downgraded is { } nextTier)
+                    {
+                        tierOverride = nextTier;
+                        continue;
+                    }
+                }
+                ValidateResponseStatus(response);
+                if (response.Content.Headers.ContentLength > MaximumStreamingResponseBytes)
+                    throw Error("response_too_large");
+                if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",
+                        StringComparison.OrdinalIgnoreCase)) throw Error("unsupported_response");
+                await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+                var completion = await SseCompletionReader.ReadAsync(input, progress, timeout.Token, Error,
+                    discardReasoning: ReasoningEffortPolicy.Resolve(true, request.ModelId, request.ReasoningEffort) != "none");
+                recordedUsage = completion.Usage;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
+                    _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
+                if (request.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
+                    session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
+                var restored = prepared.Citations?.Restore(completion) ?? completion;
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
+                return restored;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw Error("timeout");
+            }
+            catch (Exception exception) when (exception is HttpRequestException or IOException)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw Error("connection_failed");
+            }
+            catch (Exception exception) when (exception is JsonException or DecoderFallbackException)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticFailure.ModelIncomplete, stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw Error("invalid_response");
+            }
+            catch (Exception error)
+            {
+                if (audit is not null)
+                    TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
+                        DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
+                throw;
+            }
         }
     }
 
@@ -254,9 +347,21 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     public int GetPlanningInputByteBudget(int requestedBudget) => Math.Min(requestedBudget,
         QwenAiDefaults.InputByteBudgetFor(ApiConnection.Current?.Model));
 
-    private (CitationAliasTransport? Citations, byte[] Payload, long InputUtf8ByteUpperBound, string ResolvedEffort,
-        long SystemInstructionBytes, long SystemInstructionChars) PrepareRequest(
-        AiRequest request, bool streaming, bool enforceInputBudget = true)
+    private sealed record PreparedApiRequest(
+        CitationAliasTransport? Citations,
+        byte[] Payload,
+        long InputUtf8ByteUpperBound,
+        string ResolvedEffort,
+        long SystemInstructionBytes,
+        long SystemInstructionChars,
+        string SystemPrompt,
+        string LastUserPrompt,
+        Uri EndpointBaseUri,
+        StructuredOutputSpec? Spec,
+        StructuredOutputTier EffectiveTier);
+
+    private PreparedApiRequest PrepareRequest(AiRequest request, bool streaming, bool enforceInputBudget = true,
+        StructuredOutputTier? structuredTierOverride = null)
     {
         var validated = AiRequestPolicy.ValidateAndCapture(request,
             QwenAiDefaults.IsWorkspaceModel, Error);
@@ -265,8 +370,14 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         var budget = QwenAiDefaults.InputByteBudgetFor(validated.ModelId);
         var captured = LocalAiRequestSizer.FitConversationTurns(validated, budget, 2048);
         // Academic extraction and learning validate their own m1 and r1 record IDs.
-        var citations = captured.IsMemoryEditing || captured.IsAcademicMemoryLearning || captured.IsAcademicExtraction
-            ? null : _wireCache.CreateCitations(captured);
+        CitationAliasTransport? citations = null;
+        if (!captured.IsMemoryEditing && !captured.IsAcademicMemoryLearning && !captured.IsAcademicExtraction &&
+            !captured.IsChatRouting && !captured.IsKnowledgeReading)
+        {
+            citations = captured.AppendSession is { HasPriorTurns: true, ActiveCitations: { } priorCitations }
+                ? priorCitations.TryReuseForContinuation(captured) ?? _wireCache.CreateCitations(captured)
+                : _wireCache.CreateCitations(captured);
+        }
         var wire = LocalAiRequestSizer.FitConversationTurns(AiRequestPolicy.ValidateAndCapture(citations?.WireRequest ?? captured,
             QwenAiDefaults.IsWorkspaceModel, Error),
             budget, 2048);
@@ -313,18 +424,31 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             body["max_tokens"] = Math.Min(maximumOutputTokens, 8192);
             if (wire.ModelId.StartsWith("qwen", StringComparison.OrdinalIgnoreCase)) body["enable_thinking"] = false;
         }
+        var endpointBaseUri = _baseUriOverride ?? ApiConnection.Current?.BaseUri ?? new Uri(ApiConnection.BailianBaseUrl + "/");
+        var spec = StructuredOutputPolicy.SpecFor(wire);
+        var resolvedTier = spec is null
+            ? StructuredOutputTier.PromptOnly
+            : StructuredOutputPolicy.EffectiveTier(spec, structuredTierOverride ?? _capabilityCache.ResolveTier(endpointBaseUri, wire.ModelId));
+        if (spec is not null && StructuredOutputPolicy.BuildOpenAiResponseFormat(spec, resolvedTier) is { } responseFormat)
+            body["response_format"] = responseFormat;
         body["stream"] = streaming;
         if (streaming) body["stream_options"] = new { include_usage = true };
         var payload = JsonSerializer.SerializeToUtf8Bytes(body);
         if (payload.Length > LocalAiClient.MaximumRequestBytes) throw Error("input_too_large");
         var systemText = messages[0].content;
-        return (citations, payload, inputBytes, wire.ReasoningEffort ?? "", Encoding.UTF8.GetByteCount(systemText), systemText.Length);
+        var lastUserText = messages[^1].content;
+        return new(citations, payload, inputBytes, wire.ReasoningEffort ?? "",
+            Encoding.UTF8.GetByteCount(systemText), systemText.Length,
+            systemText, lastUserText, endpointBaseUri, spec, resolvedTier);
     }
 
     private HttpRequestMessage CreateMessage(byte[] payload, bool streaming)
     {
         var key = ReadApiKey();
-        var message = new HttpRequestMessage(HttpMethod.Post, ApiConnection.ChatCompletionsEndpoint);
+        var endpoint = _baseUriOverride is not null
+            ? new Uri(_baseUriOverride, "chat/completions")
+            : ApiConnection.ChatCompletionsEndpoint;
+        var message = new HttpRequestMessage(HttpMethod.Post, endpoint);
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(streaming ? "text/event-stream" : "application/json"));
         message.Content = new ByteArrayContent(payload);

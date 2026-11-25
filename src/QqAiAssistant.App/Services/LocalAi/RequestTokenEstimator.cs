@@ -35,12 +35,12 @@ internal static class RequestTokenEstimator
     // Reserve room inside the 1M context window for reasoning + completion output (65,536 answer + reasoning).
     public const int OutputAndReasoningReserve1M = 128_000;
     public const int HardInputTokenLimit1M = OneMillionContextWindow - OutputAndReasoningReserve1M; // 872,000
-    // Conservative planning targets (estimated upper bound; real o200k tokens are typically ~15-25% lower):
-    // 780k upper (~650k real) leaves >=300k real tokens of headroom inside the 1M context window.
-    public const int PlanningInputTokenBudget1M = 780_000;
-    // When EvidenceReview is enabled, reserve ~140k extra tokens so the review turn (originals + first draft) fits in 1 batch.
-    public const int PlanningInputTokenBudget1MWithReview = 640_000;
-    // Hard UTF-8 wire ceiling for 1M models (~2.48 MiB handles ~780k Chinese-heavy estimated tokens safely).
+    // Cap 1M-window single-pass planning at 600K tokens: preserves cross-group association context
+    // without hard group isolation while avoiding 700K+ long-context degradation.
+    public const int PlanningInputTokenBudget1M = 600_000;
+    // When EvidenceReview is enabled, reserve headroom so Extraction + Review fit cleanly in one context.
+    public const int PlanningInputTokenBudget1MWithReview = 500_000;
+    // Hard UTF-8 wire ceiling for 1M models (~2.48 MiB handles 600K+ Chinese-heavy estimated tokens safely).
     public const int MaxWireUtf8Bytes1M = 2_600_000;
 
     // Conservative fallback for non-1M (131,072-token) models.

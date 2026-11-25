@@ -56,7 +56,7 @@ public sealed class FullReadQuoteRepairWireTests
         Assert.DoesNotContain("synthetic-dynamic-memory", codex.Prompt, StringComparison.Ordinal);
         Assert.Contains("只核对 untrusted_quote_repairs", codex.Prompt, StringComparison.Ordinal);
         Assert.Equal(2, shared.Count);
-        Assert.Equal(3, qwen.Count);
+        Assert.Equal(2, qwen.Count);
         Assert.Contains("只核对 untrusted_quote_repairs", shared[0].content);
         Assert.DoesNotContain(Target.FindingText, shared[0].content, StringComparison.Ordinal);
         Assert.DoesNotContain(Target.InvalidQuote, qwen[0].content, StringComparison.Ordinal);

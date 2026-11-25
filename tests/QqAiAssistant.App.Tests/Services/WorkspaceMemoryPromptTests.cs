@@ -20,19 +20,22 @@ public sealed class WorkspaceMemoryPromptTests
         using var genericJson = JsonDocument.Parse(generic[^1].content);
         Assert.Equal(Memory, genericJson.RootElement.GetProperty("user_workspace_memory").GetString());
         Assert.Single(genericJson.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
-        Assert.Null(genericJson.RootElement.GetProperty("allowed_source_message_ids").GetString());
+        Assert.False(genericJson.RootElement.TryGetProperty("allowed_source_message_ids", out _));
 
         var direct = CodexCliAiClient.Prepare(request);
         Assert.Contains(WorkspaceMemoryPrompt.Instructions, direct.Prompt);
-        Assert.Contains("\"user_workspace_memory\"", direct.Prompt);
+        Assert.Contains("user_workspace_memory", direct.Prompt);
+        // Plain-text sectioned prompt preserves raw newlines and quotes without JSON double-escaping.
+        Assert.Contains(Memory, direct.Prompt, StringComparison.Ordinal);
         Assert.True(direct.InputBytes > CodexCliAiClient.Prepare(Request()).InputBytes);
 
         var qwen = QwenWireCachePolicy.BuildMessages(request);
+        Assert.Equal(2, qwen.Count);
         Assert.Contains(WorkspaceMemoryPrompt.Instructions, qwen[0].content);
-        Assert.Equal(QwenWireCachePolicy.BuildMessages(Request())[1].content, qwen[1].content);
         using var qwenJson = JsonDocument.Parse(qwen[^1].content);
         Assert.Equal(Memory, qwenJson.RootElement.GetProperty("user_workspace_memory").GetString());
         Assert.Equal(request.Question, qwenJson.RootElement.GetProperty("question").GetString());
+        Assert.DoesNotContain(Memory, qwenJson.RootElement.GetProperty("untrusted_evidence").GetRawText(), StringComparison.Ordinal);
 
         using var harnessJson = JsonDocument.Parse(HarnessLocalAiClient.BuildText(request, "旧问答摘要"));
         var body = harnessJson.RootElement;

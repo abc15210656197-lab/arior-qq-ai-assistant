@@ -18,7 +18,8 @@ public sealed class QwenWireCachePolicyTests
     {
         var handler = new Handler();
         using var client = new QwenAiClient(() => Key, handler);
-        var first = Request();
+        var session = new AiAppendSession("qwen-append-test");
+        var first = Request() with { AppendSession = session };
         await client.CompleteAsync(first);
         await client.CompleteAsync(first with
         {
@@ -29,21 +30,18 @@ public sealed class QwenWireCachePolicyTests
         using var b = JsonDocument.Parse(handler.Bodies[1]);
         var before = a.RootElement.GetProperty("messages");
         var after = b.RootElement.GetProperty("messages");
-        Assert.Equal(3, before.GetArrayLength());
-        Assert.Equal(5, after.GetArrayLength());
+        // Turn 1: [system, user(question + evidence)]. Turn 2 (Append-Only): [system, user1, assistant1, user2(delta)].
+        Assert.Equal(2, before.GetArrayLength());
+        Assert.Equal(4, after.GetArrayLength());
         Assert.Equal(before[0].GetProperty("content").GetString(), after[0].GetProperty("content").GetString());
         Assert.Equal(before[1].GetProperty("content").GetString(), after[1].GetProperty("content").GetString());
-        var instructions = after[0].GetProperty("content").GetString()!;
-        Assert.Contains("第一条 user 材料消息", instructions, StringComparison.Ordinal);
-        Assert.DoesNotContain("最后一条 user 中的 untrusted_evidence", instructions, StringComparison.Ordinal);
-        using var material = JsonDocument.Parse(after[1].GetProperty("content").GetString()!);
-        Assert.False(material.RootElement.TryGetProperty("question", out _));
-        using var historicalQuestion = JsonDocument.Parse(after[2].GetProperty("content").GetString()!);
-        using var historicalAnswer = JsonDocument.Parse(after[3].GetProperty("content").GetString()!);
-        using var question = JsonDocument.Parse(after[4].GetProperty("content").GetString()!);
-        Assert.Equal("上轮问题", historicalQuestion.RootElement.GetProperty("previous_question").GetString());
-        Assert.Equal("上轮完整回答", historicalAnswer.RootElement.GetProperty("previous_answer").GetString());
-        Assert.Equal("另一条只在最后出现的问题", question.RootElement.GetProperty("question").GetString());
+        Assert.Equal("assistant", after[2].GetProperty("role").GetString());
+        var turn1UserRaw = before[1].GetProperty("content").GetString()!;
+        Assert.True(turn1UserRaw.IndexOf("\"question\"", StringComparison.Ordinal) <
+            turn1UserRaw.IndexOf("\"untrusted_evidence\"", StringComparison.Ordinal));
+        using var deltaQuestion = JsonDocument.Parse(after[3].GetProperty("content").GetString()!);
+        Assert.Equal("另一条只在最后出现的问题", deltaQuestion.RootElement.GetProperty("question").GetString());
+        Assert.False(deltaQuestion.RootElement.TryGetProperty("untrusted_evidence", out _));
         Assert.DoesNotContain("cache_control", handler.Bodies[0], StringComparison.Ordinal);
         Assert.DoesNotContain("cache_control", handler.Bodies[1], StringComparison.Ordinal);
     }
@@ -64,21 +62,29 @@ public sealed class QwenWireCachePolicyTests
         var handler = new Handler();
         using var client = new QwenAiClient(() => Key, handler);
         const string confirmed = "用户确认：线性代数2班";
-        var request = Request() with { WorkspaceMemory = confirmed, DynamicContextMemory = "旧背景：一次提醒被忽略" };
+        var session = new AiAppendSession("qwen-memory-test");
+        var request = Request() with
+        {
+            WorkspaceMemory = confirmed,
+            DynamicContextMemory = "旧背景：一次提醒被忽略",
+            AppendSession = session
+        };
         await client.CompleteAsync(request);
         await client.CompleteAsync(request with { DynamicContextMemory = "新背景：仅因该提醒已完成" });
         using var first = JsonDocument.Parse(handler.Bodies[0]);
         using var second = JsonDocument.Parse(handler.Bodies[1]);
         var a = first.RootElement.GetProperty("messages");
         var b = second.RootElement.GetProperty("messages");
+        Assert.Equal(a[0].GetProperty("content").GetString(), b[0].GetProperty("content").GetString());
         Assert.Equal(a[1].GetProperty("content").GetString(), b[1].GetProperty("content").GetString());
-        using var material = JsonDocument.Parse(b[1].GetProperty("content").GetString()!);
-        Assert.False(material.RootElement.TryGetProperty("dynamic_context_memory", out _));
-        Assert.False(material.RootElement.TryGetProperty("user_workspace_memory", out _));
-        using var question = JsonDocument.Parse(b[2].GetProperty("content").GetString()!);
-        Assert.Equal(confirmed, question.RootElement.GetProperty("user_workspace_memory").GetString());
-        Assert.Equal("新背景：仅因该提醒已完成", question.RootElement.GetProperty("dynamic_context_memory").GetString());
-        Assert.Equal(request.Question, question.RootElement.GetProperty("question").GetString());
+        using var turn1 = JsonDocument.Parse(a[1].GetProperty("content").GetString()!);
+        Assert.Equal(confirmed, turn1.RootElement.GetProperty("user_workspace_memory").GetString());
+        Assert.Equal("旧背景：一次提醒被忽略", turn1.RootElement.GetProperty("dynamic_context_memory").GetString());
+        Assert.DoesNotContain("旧背景：一次提醒被忽略", turn1.RootElement.GetProperty("untrusted_evidence").GetRawText(), StringComparison.Ordinal);
+        using var delta = JsonDocument.Parse(b[3].GetProperty("content").GetString()!);
+        Assert.Equal(confirmed, delta.RootElement.GetProperty("user_workspace_memory").GetString());
+        Assert.Equal("新背景：仅因该提醒已完成", delta.RootElement.GetProperty("dynamic_context_memory").GetString());
+        Assert.Equal(request.Question, delta.RootElement.GetProperty("question").GetString());
         Assert.Contains(WorkspaceMemoryPrompt.DynamicInstructions, b[0].GetProperty("content").GetString());
     }
 

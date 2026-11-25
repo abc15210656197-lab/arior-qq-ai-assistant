@@ -43,8 +43,8 @@ public sealed class CompactEvidenceTransportLosslessTests(ITestOutputHelper outp
         var firstRow = payload.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("rows")[0];
         Assert.Equal("09:02:03", firstRow[1].GetString());
         Assert.Equal("合成成员甲", firstRow[2].GetString());
-        Assert.Equal(request.SourceMessageIds, Strings(payload.RootElement, "allowed_source_message_ids").Select(value => value!));
-        Assert.Equal(new[] { "question", "source_kind", "allowed_source_message_ids", "untrusted_evidence_format", "timezone", "row_fields", "untrusted_evidence" },
+        Assert.False(payload.RootElement.TryGetProperty("allowed_source_message_ids", out _));
+        Assert.Equal(new[] { "question", "source_kind", "untrusted_evidence_format", "timezone", "row_fields", "untrusted_evidence" },
             payload.RootElement.EnumerateObject().Select(item => item.Name));
     }
 
@@ -209,13 +209,20 @@ public sealed class CompactEvidenceTransportLosslessTests(ITestOutputHelper outp
         return new(id, text, label, new(group, sender, timestamp, []));
     }
 
-    internal static string LegacyContent(AiRequest request) => JsonSerializer.Serialize(new
-    {
-        question = request.Question,
-        source_kind = request.EvidenceKind == AiEvidenceKind.DerivedSummary ? "derived_summaries_not_original_text" : "original_archived_messages",
-        allowed_source_message_ids = request.SourceMessageIds,
-        untrusted_evidence = request.Evidence.Select(item => new { message_id = item.MessageId, text = item.Text, source_label = item.SourceLabel })
-    }, JsonOptions);
+    internal static string LegacyContent(AiRequest request) => request.EvidenceKind == AiEvidenceKind.DerivedSummary
+        ? JsonSerializer.Serialize(new
+        {
+            question = request.Question,
+            source_kind = "derived_summaries_not_original_text",
+            allowed_source_message_ids = request.SourceMessageIds,
+            untrusted_evidence = request.Evidence.Select(item => new { message_id = item.MessageId, text = item.Text, source_label = item.SourceLabel })
+        }, JsonOptions)
+        : JsonSerializer.Serialize(new
+        {
+            question = request.Question,
+            source_kind = "original_archived_messages",
+            untrusted_evidence = request.Evidence.Select(item => new { message_id = item.MessageId, text = item.Text, source_label = item.SourceLabel })
+        }, JsonOptions);
 
     private static string?[] Strings(JsonElement root, string property) =>
         root.GetProperty(property).EnumerateArray().Select(item => item.GetString()).ToArray();

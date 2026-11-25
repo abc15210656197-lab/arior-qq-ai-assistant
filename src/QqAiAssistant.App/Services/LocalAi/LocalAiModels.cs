@@ -90,11 +90,72 @@ internal sealed record AiEvidenceReviewFinding(string Key, string Text, string T
 /// <summary>Prior completed dialogue: untrusted derived context, never an original-message source.</summary>
 public sealed record AiConversationTurn(string Question, string Answer);
 
+/// <summary>One completed append-only turn recorded for exact prefix replay on stateless HTTP APIs.</summary>
+internal sealed record AiAppendTurn(string UserPrompt, string AssistantResponse);
+
+/// <summary>
+/// Tracks an append-only multi-turn session bound to one immutable scope/batch so follow-up passes
+/// (QuoteRepair, EvidenceReview, same-scope follow-ups) append to the existing context instead of
+/// inverting prompt order or re-sending original evidence from scratch. Reset on scope change.
+/// </summary>
+internal sealed class AiAppendSession(string sessionKey, bool keepAliveForFollowUps = false)
+{
+    private readonly Lock _gate = new();
+    private readonly List<AiAppendTurn> _priorTurns = [];
+    private string? _initialSystemPrompt;
+    private CitationAliasTransport? _activeCitations;
+
+    internal string SessionKey { get; } = sessionKey;
+    internal bool KeepAliveForFollowUps { get; } = keepAliveForFollowUps;
+
+    internal bool HasPriorTurns
+    {
+        get { lock (_gate) return _priorTurns.Count > 0; }
+    }
+
+    internal string? InitialSystemPrompt
+    {
+        get { lock (_gate) return _initialSystemPrompt; }
+    }
+
+    internal CitationAliasTransport? ActiveCitations
+    {
+        get { lock (_gate) return _activeCitations; }
+    }
+
+    internal AiAppendTurn[] SnapshotPriorTurns()
+    {
+        lock (_gate) return _priorTurns.ToArray();
+    }
+
+    internal void RecordCompletedTurn(string systemPrompt, string userPrompt, string assistantResponse,
+        CitationAliasTransport? citations)
+    {
+        lock (_gate)
+        {
+            _initialSystemPrompt ??= systemPrompt;
+            _activeCitations ??= citations;
+            _priorTurns.Add(new(userPrompt, assistantResponse));
+        }
+    }
+
+    internal void Reset()
+    {
+        lock (_gate)
+        {
+            _priorTurns.Clear();
+            _initialSystemPrompt = null;
+            _activeCitations = null;
+        }
+    }
+}
+
 public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<AiEvidence> Evidence,
     AiEvidenceKind EvidenceKind = AiEvidenceKind.Original, IReadOnlyList<string>? SourceMessageIds = null)
 {
     public bool EnablePublicWeb { get; init; }
     internal FullReadResponseKind FullReadResponse { get; init; }
+    internal AiAppendSession? AppendSession { get; init; }
     internal IReadOnlyList<AiQuoteRepairTarget> QuoteRepairTargets { get; init; } = [];
     internal bool IsQuoteRepair => QuoteRepairTargets is { Count: > 0 };
     internal IReadOnlyList<AiEvidenceReviewFinding> ReviewFindings { get; init; } = [];
