@@ -16,11 +16,13 @@ public static class AnswerPresentationBuilder
     private const int MaximumSources = 100_000;
     private const int MaximumResourcesPerSection = 50;
     private const int MaximumResourcesPerDocument = 512;
+    private const string ChineseSentencePunctuation = "。．，；：！？、（）《》〈〉【】「」『』“”‘’";
     private static readonly Regex HeadingPattern = new(@"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
     private static readonly Regex NumberedHeadingPattern = new(@"^\s{0,3}(\d{1,3}[.、]\s*\S.*)$",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
-    private static readonly Regex SourceUrlPattern = new("https?://[^\\s<>\"'\\[\\]{}]+",
+    // Chinese sentence punctuation also terminates a bare link when there is no space before the next clause.
+    private static readonly Regex SourceUrlPattern = new("https?://[^\\s<>\"'\\[\\]{}" + ChineseSentencePunctuation + "]+",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static PresentationDocument Build(string answer, IReadOnlyList<AiEvidence>? sources = null,
@@ -335,7 +337,9 @@ public static class AnswerPresentationBuilder
                 text.AsSpan(index).StartsWith("http://", StringComparison.OrdinalIgnoreCase)))
             {
                 var urlEnd = index;
-                while (urlEnd < text.Length && !char.IsWhiteSpace(text[urlEnd]) && text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}')) urlEnd++;
+                while (urlEnd < text.Length && !char.IsWhiteSpace(text[urlEnd]) &&
+                    text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}') &&
+                    !ChineseSentencePunctuation.Contains(text[urlEnd])) urlEnd++;
                 var raw = TrimUrlPunctuation(text[index..urlEnd]);
                 if (AnswerLinkPolicy.TryGetWebUri(raw, out var uri))
                 {

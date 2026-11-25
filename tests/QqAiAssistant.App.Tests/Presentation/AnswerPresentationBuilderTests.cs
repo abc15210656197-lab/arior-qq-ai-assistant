@@ -100,6 +100,23 @@ public sealed class AnswerPresentationBuilderTests
     }
 
     [Fact]
+    public void SourceBackedBareUrlsStayClickableWhenChineseTextImmediatelyFollows()
+    {
+        const string article = "https://example.com/blog/posts/long-article-name/";
+        const string resource = "https://school.example.com/module?name=AI&level=2#start";
+        var source = Source("a", $"原文链接{article}。另见{resource}，这是配套资料。");
+        var result = AnswerPresentationBuilder.Build(
+            $"文章{article}。还有资源{resource}，后文继续。[message_id:a]", [source]);
+        var inlines = Assert.Single(result.Sections).Blocks.SelectMany(block => block.Inlines).ToArray();
+
+        Assert.Equal(new[] { article, resource }, inlines.Select(inline => inline.Url).OfType<string>());
+        var body = string.Concat(inlines.Select(inline => inline.Text));
+        Assert.DoesNotContain("https://", body);
+        Assert.Contains("。还有资源", body);
+        Assert.Contains("，后文继续。", body);
+    }
+
+    [Fact]
     public void SharedUrlInMetadataAndVisibleTextShowsOneHumanReadableResourceCard()
     {
         var result = AnswerPresentationBuilder.Build("## 学习\n课程资料。[message_id:a]",
