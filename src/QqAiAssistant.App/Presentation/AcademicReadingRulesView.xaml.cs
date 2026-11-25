@@ -514,16 +514,24 @@ public partial class AcademicReadingRulesView : UserControl
         target.BeginAnimation(property, animation);
     }
 
-    // The trash sits on the bottom edge of the visible page: the overlay moves into the adorner layer above the
-    // page's scroll viewer for the drag, so later sections cannot cover it. Without one it stays at this view's bottom.
+    // The trash sits flush on the bottom edge of the visible page panel: the overlay moves into the adorner layer
+    // above SettingsContentPanel (or the enclosing ScrollViewer when hosted standalone), so no white padding remains.
     private void MountTrash()
     {
         if (_trashAdorner is not null) return;
+        UIElement? host = null;
+        ScrollViewer? scroll = null;
         DependencyObject? parent = VisualTreeHelper.GetParent(this);
-        while (parent is not null and not ScrollViewer) parent = VisualTreeHelper.GetParent(parent);
-        if (parent is not ScrollViewer scroll || System.Windows.Documents.AdornerLayer.GetAdornerLayer(scroll) is not { } layer) return;
+        while (parent is not null)
+        {
+            if (scroll is null && parent is ScrollViewer foundScroll) scroll = foundScroll;
+            if (parent is Border { Name: "SettingsContentPanel" } panel) { host = panel; break; }
+            parent = VisualTreeHelper.GetParent(parent);
+        }
+        host ??= scroll;
+        if (host is null || System.Windows.Documents.AdornerLayer.GetAdornerLayer(host) is not { } layer) return;
         TrashHost.Child = null;
-        _trashAdorner = new TrashAdorner(scroll, TrashOverlay);
+        _trashAdorner = new TrashAdorner(host, TrashOverlay);
         layer.Add(_trashAdorner);
     }
 
@@ -1229,12 +1237,12 @@ public partial class AcademicReadingRulesView : UserControl
             new(id, isCategory ? "已移除的分类" : "当前不可用的群聊", id, null, isCategory);
     }
 
-    /// <summary>Hosts the trash overlay on the bottom edge of the page's scroll viewer, above every later section.</summary>
+    /// <summary>Hosts the trash overlay flush across the full bottom edge of the visible page panel.</summary>
     private sealed class TrashAdorner : System.Windows.Documents.Adorner
     {
         private readonly FrameworkElement _overlay;
 
-        internal TrashAdorner(ScrollViewer page, FrameworkElement overlay) : base(page)
+        internal TrashAdorner(UIElement page, FrameworkElement overlay) : base(page)
         {
             _overlay = overlay;
             AddVisualChild(overlay);
@@ -1250,7 +1258,7 @@ public partial class AcademicReadingRulesView : UserControl
         protected override Size MeasureOverride(Size constraint)
         {
             var size = AdornedElement.RenderSize;
-            _overlay.Measure(new Size(OverlayWidth(size), double.PositiveInfinity));
+            _overlay.Measure(new Size(size.Width, double.PositiveInfinity));
             return size;
         }
 
@@ -1258,13 +1266,9 @@ public partial class AcademicReadingRulesView : UserControl
         {
             var size = AdornedElement.RenderSize;
             var height = Math.Min(size.Height, _overlay.DesiredSize.Height);
-            _overlay.Arrange(new Rect(0, size.Height - height, OverlayWidth(size), height));
+            _overlay.Arrange(new Rect(0, size.Height - height, size.Width, height));
             return finalSize;
         }
-
-        // Leave the vertical scroll bar uncovered.
-        private double OverlayWidth(Size size) =>
-            AdornedElement is ScrollViewer { ViewportWidth: > 0 } page ? Math.Min(size.Width, page.ViewportWidth) : size.Width;
     }
 }
 
