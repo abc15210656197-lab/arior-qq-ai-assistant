@@ -377,14 +377,36 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.DoesNotContain(test.Client.Requests, r => r.EnablePublicWeb);
         Assert.Contains("平均变化率", test.ViewModel.AiAnswer, StringComparison.Ordinal);
 
-        // 2. Question about QQ group chats while no group is selected: prompts to select group immediately, zero web search.
+        // 2. Question about QQ group chats while no group is selected: pure LLM router returns "full",
+        //    and the app prompts to select a group without calling public web.
         test.Client.Requests.Clear();
         test.ViewModel.AiQuestion = "群里今天发了什么作业通知？";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            Assert.True(request.IsChatRouting);
+            Assert.Contains("左侧尚未勾选任何 QQ 会话", request.DynamicContextMemory ?? string.Empty, StringComparison.Ordinal);
+            return Task.FromResult(new AiCompletion("""{"route":"full","answer":null}""",
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(30, 8, 38) });
+        };
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-        Assert.Empty(test.Client.Requests);
+        Assert.Single(test.Client.Requests, r => r.IsChatRouting);
+        Assert.DoesNotContain(test.Client.Requests, r => r.EnablePublicWeb);
         Assert.Contains("请先在左侧选择", test.ViewModel.AiAnswer, StringComparison.Ordinal);
 
-        // 3. External question without selecting any QQ group: router chooses web, then isolated public web runs.
+        // 3. Natural-language calendar note with NO keyword bypass: goes through LLM router -> academic_import.
+        test.Client.Requests.Clear();
+        test.ViewModel.AiQuestion = "我明天中午要去健身房，12点，放在日历里";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            Assert.True(request.IsChatRouting);
+            return Task.FromResult(new AiCompletion("""{"route":"academic_import"}""",
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(30, 8, 38) });
+        };
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        Assert.Single(test.Client.Requests, r => r.IsChatRouting);
+        Assert.DoesNotContain(test.Client.Requests, r => r.EnablePublicWeb);
+
+        // 4. External question without selecting any QQ group: router chooses web, then isolated public web runs.
         test.Client.Requests.Clear();
         test.ViewModel.AiQuestion = "南京明天天气怎么样？";
         test.Client.CompletionHandler = (request, _) =>

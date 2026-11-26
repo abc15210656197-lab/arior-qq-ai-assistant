@@ -778,7 +778,8 @@ public sealed partial class MainWindowViewModel
     }
 
     private async Task AskMentionedItemsOnlyAsync(string question, IReadOnlyList<AcademicItem> mentionedItems,
-        IReadOnlyList<AttachmentDocumentInfo> capturedAttachments, CancellationToken token)
+        IReadOnlyList<AttachmentDocumentInfo> capturedAttachments, CancellationToken token,
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null)
     {
         var model = SelectedAiModel ?? string.Empty;
         var isDirectCodexModel = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null;
@@ -800,10 +801,12 @@ public sealed partial class MainWindowViewModel
                 ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
                 : [];
 
-            var evidence = new List<AiEvidence>
+            var evidence = new List<AiEvidence>();
+            if (mentionedItems.Count > 0)
             {
-                new("mentioned-items", AcademicChatImportService.BuildMentionContextBlock(mentionedItems), "用户 @ 提及的已有学业事项")
-            };
+                evidence.Add(new("mentioned-items", AcademicChatImportService.BuildMentionContextBlock(mentionedItems),
+                    "用户 @ 提及的已有学业事项"));
+            }
             var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
             foreach (var item in attachmentEvidence)
             {
@@ -828,11 +831,15 @@ public sealed partial class MainWindowViewModel
                 AcademicImages = imageAssets,
                 MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
             };
-            AiLoadingHeadline = "正在结合提及事项回答";
-            SetAiStage("正在结合 @ 提及的事项回答");
+            AiLoadingHeadline = mentionedItems.Count > 0 ? "正在结合提及事项回答" : "正在结合附加材料回答";
+            SetAiStage(mentionedItems.Count > 0 ? "正在结合 @ 提及的事项回答" : "正在结合附加材料回答");
             EnterAiLoadingStep("mentioned_answer", AiLoadingStepKind.Memory,
-                $"正在结合 @ 提及的 {mentionedItems.Count} 条学业事项组织回答…",
-                $"已结合 @ 提及的 {mentionedItems.Count} 条事项完成回答");
+                mentionedItems.Count > 0
+                    ? $"正在结合 @ 提及的 {mentionedItems.Count} 条学业事项组织回答…"
+                    : "正在结合所附图片或文件组织回答…",
+                mentionedItems.Count > 0
+                    ? $"已结合 @ 提及的 {mentionedItems.Count} 条事项完成回答"
+                    : "已结合所附材料完成回答");
             var progress = new Progress<AiStreamingProgress>(update =>
             {
                 if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
@@ -854,12 +861,18 @@ public sealed partial class MainWindowViewModel
                 throw new LocalAiException("incomplete", "回答未完整返回，可恢复问题后重试。");
             RecordAdditionalModelUsage(response.Usage);
             AiAnswer = response.Answer;
-            AiEvidenceNotice = $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。";
+            AiEvidenceNotice = mentionedItems.Count > 0
+                ? $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。"
+                : "基于用户附加的图片或文件回答（未读取额外 QQ 归档）。";
             AiRuntimeStatus = "回答已完成。";
-            var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
-                mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
-            AddChatTurn(question, $"{model} · {effort} · @事项问答", null, token,
-                includeInModelContext: false, referencedAcademicItems: referencedChips, isAcademicChatContext: true);
+            var referencedChips = mentionedItems.Count == 0
+                ? null
+                : new ObservableCollection<AcademicChatReferenceChip>(
+                    mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
+            var modeTag = mentionedItems.Count > 0 ? "@事项问答" : "附件问答";
+            AddChatTurn(question, $"{model} · {effort} · {modeTag}", null, token,
+                includeInModelContext: false, referencedAcademicItems: referencedChips, isAcademicChatContext: true,
+                questionImages: questionImages);
         }
         finally
         {
