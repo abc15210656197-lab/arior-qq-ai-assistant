@@ -329,6 +329,20 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _flushQuietRequested = true;
         ClearFailureHold();
     });
+
+    public Task ClearPendingQueueAsync() => ChangeAsync(store =>
+    {
+        _refreshRequested = false;
+        _flushQuietRequested = false;
+        _communityRefreshRequested = false;
+        _officialNextSummaryUtc = default;
+        _officialSummaryCycleActive = false;
+        _quietWindowWakeUtc = null;
+        _quietWindowWaitingCount = 0;
+        _quietWaitingGroups = [];
+        ClearFailureHold();
+        store.ClearPendingQueue();
+    }, cancelCurrent: true);
     public Task ImportPreviewAsync() => ChangeAsync(store => store.ConfirmPreview());
     internal Task ImportTimetableAsync(string termId, string termName, string sourceUrl,
         IReadOnlyCollection<AcademicCourseOccurrence> occurrences, DateTimeOffset importedAtUtc, string? expectedAccount = null) =>

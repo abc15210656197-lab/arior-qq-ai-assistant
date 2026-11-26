@@ -230,11 +230,17 @@ public partial class MainWindow : Window
                 viewModel.ReportComposerImageFailure();
                 return;
             }
+            var frame = BitmapFrame.Create(image);
+            if (frame.CanFreeze) frame.Freeze();
             tempPath = MainWindowViewModel.CreateClipboardImageTempPath();
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(image));
-            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            var targetPath = tempPath;
+            await Task.Run(() =>
+            {
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(frame);
+                using var stream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 encoder.Save(stream);
+            });
             await viewModel.AddLocalAttachmentsAsync([tempPath]);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or NotSupportedException or ArgumentException)

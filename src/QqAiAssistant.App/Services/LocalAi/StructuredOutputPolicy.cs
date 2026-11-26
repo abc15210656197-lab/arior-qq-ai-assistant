@@ -174,6 +174,20 @@ internal static class StructuredOutputPolicy
         }
         """);
 
+    internal static readonly StructuredOutputSpec ChatRoutingWithWebSpec = new(
+        "chat_routing_web",
+        """
+        {
+          "type": "object",
+          "properties": {
+            "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import"] },
+            "answer": { "type": ["string", "null"] }
+          },
+          "required": ["route", "answer"],
+          "additionalProperties": false
+        }
+        """);
+
     internal static readonly StructuredOutputSpec GenericJsonObjectSpec = new(
         "json_object_reply",
         """{"type":"object"}""",
@@ -186,7 +200,7 @@ internal static class StructuredOutputPolicy
     internal static StructuredOutputSpec? SpecFor(AiRequest request)
     {
         if (request.EnablePublicWeb) return null;
-        if (request.IsChatRouting) return ChatRoutingSpec;
+        if (request.IsChatRouting) return request.AllowPublicWebRoute ? ChatRoutingWithWebSpec : ChatRoutingSpec;
         if (request.FullReadResponse == FullReadResponseKind.Findings) return FullReadFindingsSpec;
         if (request.FullReadResponse == FullReadResponseKind.Arrangement) return FullReadArrangementSpec;
         if (request.FullReadResponse == FullReadResponseKind.EvidenceReview) return FullReadEvidenceReviewSpec;

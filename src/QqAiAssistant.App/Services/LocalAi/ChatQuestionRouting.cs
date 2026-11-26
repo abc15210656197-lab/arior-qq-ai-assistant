@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace QqAiAssistant.App.Services.LocalAi;
 
-internal enum ChatQuestionRoute { Full, Search, Direct, AcademicImport }
+internal enum ChatQuestionRoute { Full, Search, Direct, AcademicImport, Web }
 
 internal sealed record ChatRoutingDecision(ChatQuestionRoute Route, string? Answer = null,
     IReadOnlyList<string>? SearchTerms = null);
@@ -20,6 +20,17 @@ internal static class ChatQuestionRouting
         随本轮提供的用户资料与已确认背景（若有）可直接用于回答关于用户自己的课程、课表和日程安排的问题，并须遵守其中的回答偏好；它们没有写明的群内事实仍要 full。
         direct 的 answer 就是最终回答，按问题需要完整作答，不因为是路由步骤而压缩。
         """;
+
+    internal const string WebRouteGuidance =
+        """
+        当前已开启「按需联网搜索」，可在需要公开互联网信息时额外返回 {"route":"web"}：
+        - 只要问题涉及本地 QQ 群聊归档里的任何内容（通知、作业、考试、报名、活动、时间、地点、人物、附件、群友讨论、群里发过什么）或拿不准是否出自本地群聊，必须返回 {"route":"full"}，绝不能改走 web。
+        - 仅当问题需要公开互联网的外部/实时信息（如用户粘贴了公开网页链接、询问新闻/天气/官网公告/公开资料/最新文档/实时行情，或明确要求上网搜/联网查）且不依赖本地群聊归档时，才返回 {"route":"web"}（本机会使用隔离的公开联网通道检索网页，不发送本地群聊原文）。
+        - 通用稳定知识、改写或仅需解释上一条回答仍返回 {"route":"direct","answer":"..."}，既不读归档也不联网。
+        """;
+
+    internal static string GetInstructions(bool allowPublicWebRoute) =>
+        allowPublicWebRoute ? Instructions + "\n" + WebRouteGuidance : Instructions;
 
     private static readonly Regex ExplicitArchiveRead = new(
         """
@@ -255,7 +266,7 @@ internal static class ChatQuestionRouting
         return NaturalGroupSummary.IsMatch(firstLine);
     }
 
-    internal static ChatRoutingDecision Parse(AiCompletion response)
+    internal static ChatRoutingDecision Parse(AiCompletion response, bool allowWeb = false)
     {
         if (response.Status != AiCompletionStatus.Completed || response.DroppedCitations != 0)
             return new(ChatQuestionRoute.Full);
@@ -282,6 +293,8 @@ internal static class ChatQuestionRouting
             }
             if (nonNullFields.Count == 1 && route.GetString() == "academic_import")
                 return new(ChatQuestionRoute.AcademicImport);
+            if (allowWeb && nonNullFields.Count == 1 && route.GetString() == "web")
+                return new(ChatQuestionRoute.Web);
             // The targeted keyword search is no longer offered: a reply that still asks for it reads the whole range.
             if (nonNullFields.Count == 2 && route.GetString() == "direct" &&
                 root.TryGetProperty("answer", out var value) && value.ValueKind == JsonValueKind.String &&

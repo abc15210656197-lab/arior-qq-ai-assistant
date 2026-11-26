@@ -61,7 +61,8 @@ internal partial class AcademicDrawer
 
         public bool ShowsRegistrationChoices => Folder == AcademicItemDisposition.Held &&
             Item.Participation == AcademicParticipationDecision.Participating && Item.GetRegistrationSessions().Count > 0;
-        public bool ShowsRegistrationSummary => HasRegistration && !ShowsRegistrationChoices;
+        public bool ShowsRegistrationSummary => HasRegistration && !ShowsRegistrationChoices &&
+            (Item.Value.Registration?.GetSessions().Count > 0 || !HasAttachedProposals);
 
         public IReadOnlyList<RegistrationChoice> RegistrationChoices => !ShowsRegistrationChoices ? [] :
             Item.GetRegistrationSessions().OrderBy(session => session.Date).ThenBy(session => session.Time)

@@ -119,6 +119,7 @@ internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDispo
         Unavailable("回放保留事项中的原文摘录，可在「详情与来源」中查看。");
 
     public Task RefreshAsync() => Task.CompletedTask;
+    public Task ClearPendingQueueAsync() => Task.CompletedTask;
     public Task EnableAsync(IReadOnlyList<string> groupIds) => Unavailable();
     public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => Unavailable();
     public Task SetPausedAsync(bool paused) => Unavailable();

@@ -1001,9 +1001,9 @@
                                   Visibility="{Binding HasAcademicProposals, Converter={StaticResource BooleanVisibility}}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                          <Border Background="#FAF5EB" BorderBrush="#D6CBB8" BorderThickness="1" CornerRadius="12" Margin="0,0,0,8">
+                          <Border Background="#FAF5EB" BorderBrush="#D1B382" BorderThickness="1" CornerRadius="12" Margin="0,0,0,8">
                             <p:AcademicRoundedClipHost Radius="11">
-                              <p:AcademicCardHaloSurface Tone="Neutral">
+                              <p:AcademicCardHaloSurface Tone="Official">
                                 <Grid>
                                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                   <Grid Margin="13,9,11,8">
@@ -1031,7 +1031,7 @@
                                   </Grid>
                                   <Grid Grid.Row="1" MinHeight="66">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="60"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <p:AcademicCardLightBackdrop Grid.ColumnSpan="3" Tone="Neutral" LeftColumnWidth="116" CurveSpan="60"/>
+                                    <p:AcademicCardLightBackdrop Grid.ColumnSpan="3" Tone="Official" LeftColumnWidth="116" CurveSpan="60"/>
                                     <StackPanel Margin="13,4,2,7">
                                       <TextBlock Text="{Binding DateLabel}" FontSize="12.5" FontWeight="Bold" Foreground="#4E391B" TextWrapping="Wrap"/>
                                       <TextBlock Text="{Binding TimeLabel}" FontSize="11" Foreground="#6D5635" Margin="0,2,0,0" TextWrapping="Wrap"/>
@@ -1739,7 +1739,7 @@
                     <CheckBox x:Name="ComposerPublicWebOption" Content="联网搜索" IsChecked="{Binding PublicWebEnabled, Mode=TwoWay}"
                               Tag="{StaticResource ComposerWebGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
                               IsEnabled="{Binding CanChangeAiProvider}" AutomationProperties.Name="联网搜索"
-                              ToolTip="搜索和读取公开网页，只发送输入框中的问题。"/>
+                              ToolTip="按需搜索和读取公开网页：问本地群聊归档时仍优先查本地归档，联网请求不发送群聊原文。"/>
                     <CheckBox Content="发送前先补查" Tag="{StaticResource ComposerSyncGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
                               IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" AutomationProperties.Name="发送前先补查"/>
                     <CheckBox Content="复核回答" Tag="{StaticResource ComposerReviewGlyph}" Style="{StaticResource ComposerPlusMenuOption}"

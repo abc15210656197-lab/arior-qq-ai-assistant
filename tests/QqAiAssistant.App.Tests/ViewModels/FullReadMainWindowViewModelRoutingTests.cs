@@ -273,4 +273,98 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal("low", routing.ReasoningEffort);
         Assert.Equal("medium", extraction.ReasoningEffort);
     }
+
+    [Fact]
+    public async Task PublicWebEnabledUsesOnDemandRoutingSoLocalArchiveQuestionsStillReadLocalArchive()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.PublicWebEnabled = true;
+        test.ViewModel.AiQuestion = "昨天群里通知作业几点交？";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult((request.IsChatRouting
+            ? new AiCompletion("""{"route":"full","answer":null}""", AiCompletionStatus.Completed, "stop")
+            : CompletionFor(request)) with { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var routing = Assert.Single(test.Client.Requests, r => r.IsChatRouting);
+        Assert.True(routing.AllowPublicWebRoute);
+        Assert.DoesNotContain(test.Client.Requests, r => r.EnablePublicWeb);
+        Assert.Equal(1, test.Store.FullReads);
+        Assert.False(Assert.Single(test.ViewModel.ChatTurns).IsPublicWebAnswer);
+    }
+
+    [Fact]
+    public async Task PublicWebEnabledRoutesExternalQuestionsToIsolatedPublicWebSearchOnDemand()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.ConfigureWorkspaceMemory(() => "## 个人资料\n- 不得泄漏给公开网页请求的资料。");
+        test.ViewModel.PublicWebEnabled = true;
+        test.ViewModel.AiQuestion = "今天南京天气怎么样？";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            if (request.IsChatRouting)
+            {
+                Assert.True(request.AllowPublicWebRoute);
+                return Task.FromResult(new AiCompletion("""{"route":"web","answer":null}""",
+                    AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(40, 8, 48) });
+            }
+            Assert.True(request.EnablePublicWeb);
+            Assert.True(AiRequestPolicy.IsIsolatedPublicWebRequest(request));
+            return Task.FromResult(new AiCompletion(
+                "今天晴，[查看天气](https://www.iana.org/help/example-domains)。",
+                AiCompletionStatus.Completed, "stop")
+            {
+                Usage = new AiTokenUsage(60, 20, 80),
+                PublicWebSources = [new("https://www.iana.org/help/example-domains", "天气预报") { WasOpened = true }]
+            });
+        };
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Equal(0, test.Store.FullReads);
+        Assert.Equal(0, test.Store.BoundedReads);
+        var webRequest = Assert.Single(test.Client.Requests, r => r.EnablePublicWeb);
+        Assert.Null(webRequest.WorkspaceMemory);
+        Assert.Empty(webRequest.Evidence);
+        var turn = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.True(turn.IsPublicWebAnswer);
+        Assert.Equal(2, turn.ModelRequests);
+        Assert.Equal(128, turn.TokenUsage?.TotalTokens);
+        Assert.Contains("按需联网", turn.EvidenceNotice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PublicWebEnabledStillRunsQuickFullReadPromptAgainstLocalArchive()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.PublicWebEnabled = true;
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(CompletionFor(request)
+            with { Usage = new AiTokenUsage(80, 12, 92) });
+
+        test.ViewModel.AiQuestion = string.Empty;
+        await RunQuickAsync(test.ViewModel, test.ViewModel.SendSummaryQuestionCommand);
+
+        Assert.DoesNotContain(test.Client.Requests, r => r.IsChatRouting);
+        Assert.DoesNotContain(test.Client.Requests, r => r.EnablePublicWeb);
+        Assert.Equal(1, test.Store.FullReads);
+    }
+
+    [Fact]
+    public void ChatRoutingSpecAndParserSupportWebOnlyWhenAllowed()
+    {
+        var baseReq = new AiRequest("gpt-6.1-terra", "今天天气", []) { IsChatRouting = true };
+        Assert.Same(StructuredOutputPolicy.ChatRoutingSpec, StructuredOutputPolicy.SpecFor(baseReq));
+        Assert.Same(StructuredOutputPolicy.ChatRoutingWithWebSpec,
+            StructuredOutputPolicy.SpecFor(baseReq with { AllowPublicWebRoute = true }));
+        Assert.Equal(ChatQuestionRoute.Full,
+            ChatQuestionRouting.Parse(new("""{"route":"web","answer":null}""", AiCompletionStatus.Completed, "stop"), allowWeb: false).Route);
+        Assert.Equal(ChatQuestionRoute.Web,
+            ChatQuestionRouting.Parse(new("""{"route":"web","answer":null}""", AiCompletionStatus.Completed, "stop"), allowWeb: true).Route);
+    }
 }

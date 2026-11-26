@@ -12,6 +12,7 @@ internal static class AiRequestPolicy
         if (!Enum.IsDefined(request.EvidenceKind)) throw error("invalid_input");
         if (!Enum.IsDefined(request.FullReadResponse)) throw error("invalid_input");
         if (request.EnablePublicWeb && !IsIsolatedPublicWebRequest(request)) throw error("invalid_input");
+        if (request.AllowPublicWebRoute && !request.IsChatRouting) throw error("invalid_input");
         if (request.IsChatRouting && (request.FullReadResponse != FullReadResponseKind.None ||
             request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
             request.IsMemoryEditing || request.IsQuoteRepair || request.EvidenceKind != AiEvidenceKind.Original ||
@@ -164,6 +165,7 @@ internal static class AiRequestPolicy
             IsAcademicGroupBackground = request.IsAcademicGroupBackground,
             IsMemoryEditing = request.IsMemoryEditing,
             IsChatRouting = request.IsChatRouting,
+            AllowPublicWebRoute = request.AllowPublicWebRoute,
             IsKnowledgeReading = request.IsKnowledgeReading,
             AcademicExistingItems = Array.AsReadOnly(existing),
             AcademicSavedItemComparisons = Array.AsReadOnly(comparison),

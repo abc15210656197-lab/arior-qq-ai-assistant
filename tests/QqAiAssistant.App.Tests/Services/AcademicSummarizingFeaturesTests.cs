@@ -32,9 +32,33 @@ public sealed class AcademicSummarizingFeaturesTests
         var row = new AcademicDrawer.AcademicDrawerRow(restored, null);
         Assert.Equal("08:45", row.TimeLabel);
         Assert.Equal("导入原文", row.EvidenceHeading);
-        Assert.Equal(AcademicCardTone.Neutral, row.CardTone);
+        Assert.Equal(AcademicCardTone.Official, row.CardTone);
         var legacy = new AcademicDrawer.AcademicDrawerRow(restored with { Value = restored.Value with { UndatedTime = null } }, null);
         Assert.Equal("08:45", legacy.TimeLabel);
+    }
+
+    [Fact]
+    public void ScreenshotImportResolvesRelativeWeekdayAgainstSubmissionDateAndPreservesTentativeNull()
+    {
+        // Thursday 2026-11-26 -> "本周六" must resolve to Saturday 2026-11-28, not remain undated.
+        var thursday = new DateOnly(2026, 11, 26);
+        const string saturdayReply = """
+            {"reply":"请确认新新节体魄强健活动：本周六上午9:30在莫愁湖公园北门集合，参加龙舟体验。",
+             "proposals":[{"action":"create","kind":"event","title":"新新节体魄强健活动：龙舟体验",
+             "date":null,"time":"09:30","location":"莫愁湖公园北门集合","evidence":"时间：本周六 上午9:30"}]}
+            """;
+        var resolved = Assert.Single(AcademicChatImportService.ParseModelReply(saturdayReply, "", [], thursday).Proposals);
+        Assert.Equal(new DateOnly(2026, 11, 28), resolved.Date);
+        Assert.Equal(new TimeOnly(9, 30), resolved.Time);
+
+        const string tentativeReply = """
+            {"reply":"活动时间待定",
+             "proposals":[{"action":"create","kind":"event","title":"创意集市",
+             "date":null,"time":null,"evidence":"时间：本周六（暂定）上午9:30"}]}
+            """;
+        var tentative = Assert.Single(AcademicChatImportService.ParseModelReply(tentativeReply, "", [], thursday).Proposals);
+        Assert.Null(tentative.Date);
+        Assert.Equal(new TimeOnly(9, 30), tentative.Time);
     }
 
     [Fact]
@@ -595,6 +619,45 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Contains("用户附加的图片", Assert.Single(request.Evidence).Text);
         var direct = new CodexCliAiClient().WithImages([image]);
         Assert.True(direct.GetInputUtf8ByteUpperBound(request) > new CodexCliAiClient().GetInputUtf8ByteUpperBound(request));
+    }
+
+    [Fact]
+    public void ClearPendingQueueCancelsRefreshAndResummaryMarksPendingHandledAndPreservesSavedItems()
+    {
+        using var archive = new TestArchive();
+        var store = archive.Open();
+        var now = DateTimeOffset.Parse("2026-11-26T10:00:00Z");
+        store.Enable(["10001"], now);
+        store.SaveManual(null, new AcademicCandidate("保留的已有作业", AcademicItemKind.Task, "手动备注", "微积分",
+            new DateOnly(2026, 11, 28), new TimeOnly(20, 0)));
+        var savedId = Assert.Single(store.Snapshot().Items).Id;
+        var m1 = new AcademicSource("m1", "10001", "官方群", now.AddMinutes(1));
+        var m2 = new AcademicSource("m2", "10001", "官方群", now.AddMinutes(2));
+        Assert.True(store.Enqueue(m1));
+        Assert.True(store.Enqueue(m2));
+        var authVersion = store.Snapshot().AuthorizationVersion;
+        store.StartArchiveRefresh(authVersion, now.AddMinutes(4));
+        store.StartResummary(authVersion, force: true);
+
+        Assert.Equal(2, store.Snapshot().Pending);
+        Assert.NotNull(store.ReadArchiveRefreshProgress(authVersion));
+
+        var cleared = store.ClearPendingQueue();
+
+        Assert.Equal(2, cleared);
+        var after = store.Snapshot();
+        Assert.Equal(0, after.Pending);
+        Assert.Null(store.ReadArchiveRefreshProgress(authVersion));
+        Assert.Empty(store.GetResummaryBatch(new HashSet<string>(["10001"], StringComparer.Ordinal), authVersion, 10).Targets);
+        Assert.Contains(after.Items, item => item.Id == savedId);
+
+        // Cleared messages are marked handled so resuming auto-organize will not re-enqueue them.
+        Assert.False(store.Enqueue(m1));
+        Assert.False(store.Enqueue(m2));
+        Assert.Equal(0, store.Snapshot().Pending);
+        // Brand new messages arriving afterwards still enqueue normally.
+        Assert.True(store.Enqueue(new AcademicSource("m3", "10001", "官方群", now.AddMinutes(6))));
+        Assert.Equal(1, store.Snapshot().Pending);
     }
 
     private sealed class CapturingStubAiClient(string answer) : ILocalAiClient

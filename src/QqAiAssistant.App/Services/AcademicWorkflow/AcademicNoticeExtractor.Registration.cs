@@ -323,22 +323,103 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicCandidate[] RemoveRedundantRegistrationItems(IEnumerable<AcademicCandidate> source)
     {
-        var candidates = source.ToArray();
-        return candidates.Where(candidate => candidate.Kind != AcademicItemKind.Event || candidate.Change != AcademicChange.Create ||
-            candidate.NeedsReview ||
-            candidate.ScheduleProposals is { IsDefaultOrEmpty: false } ||
-            !candidates.Any(other => other.Kind == AcademicItemKind.Task && other.Registration is { } registration &&
-                (candidate.Details is null || candidate.Details == other.Details) &&
-                (candidate.Audience is null || candidate.Audience == other.Audience) &&
-                (candidate.Course is null || candidate.Course == other.Course) &&
-                registration.GetSessions().Any(session => session.Date == candidate.Date && session.Time == candidate.Time &&
-                    (candidate.EndTime is null || candidate.EndTime == session.EndTime) &&
-                    (candidate.Location is null || candidate.Location == session.Location) &&
-                    (candidate.ScheduleWording is null || candidate.ScheduleWording == session.ScheduleWording) &&
-                    (NormalizeClarificationSubject(candidate.Title) == NormalizeClarificationSubject(session.Title ?? registration.ActivityTitle) ||
-                        candidate.DisplayTitle is { } label && NormalizeClarificationSubject(label) ==
-                            NormalizeClarificationSubject(session.Title ?? registration.ActivityTitle)))))
-            .ToArray();
+        var candidates = source.ToList();
+        var registrationIndices = new List<int>();
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            if (candidates[i].Kind == AcademicItemKind.Task && candidates[i].Registration is not null)
+                registrationIndices.Add(i);
+        }
+        if (registrationIndices.Count == 0) return candidates.ToArray();
+
+        var remove = new HashSet<int>();
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var candidate = candidates[i];
+            if (candidate.Kind != AcademicItemKind.Event || candidate.Change != AcademicChange.Create) continue;
+
+            // 1. Drop an already-confirmed duplicate event covered by a sibling registration session.
+            if (!candidate.NeedsReview && candidate.ScheduleProposals is not { IsDefaultOrEmpty: false } &&
+                registrationIndices.Any(rIdx =>
+                {
+                    var other = candidates[rIdx];
+                    var registration = other.Registration!;
+                    return (candidate.Details is null || candidate.Details == other.Details) &&
+                        (candidate.Audience is null || candidate.Audience == other.Audience) &&
+                        (candidate.Course is null || candidate.Course == other.Course) &&
+                        registration.GetSessions().Any(session => session.Date == candidate.Date && session.Time == candidate.Time &&
+                            (candidate.EndTime is null || candidate.EndTime == session.EndTime) &&
+                            (candidate.Location is null || candidate.Location == session.Location) &&
+                            (candidate.ScheduleWording is null || candidate.ScheduleWording == session.ScheduleWording) &&
+                            (NormalizeClarificationSubject(candidate.Title) == NormalizeClarificationSubject(session.Title ?? registration.ActivityTitle) ||
+                                candidate.DisplayTitle is { } label && NormalizeClarificationSubject(label) ==
+                                    NormalizeClarificationSubject(session.Title ?? registration.ActivityTitle)));
+                }))
+            {
+                remove.Add(i);
+                continue;
+            }
+
+            // 2. Fold a split tentative/review event from the SAME notice into its sibling registration task
+            //    as a pending registration-session proposal so one notice never renders as two detached cards.
+            var parentIndex = registrationIndices.FirstOrDefault(rIdx =>
+                rIdx != i && MatchesSiblingRegistrationTopic(candidate, candidates[rIdx]));
+            if (parentIndex >= 0 && MatchesSiblingRegistrationTopic(candidate, candidates[parentIndex]))
+            {
+                var parent = candidates[parentIndex];
+                var folded = new List<AcademicScheduleProposal>();
+                if (candidate.ScheduleProposals is { IsDefaultOrEmpty: false } existingProposals)
+                {
+                    foreach (var p in existingProposals)
+                        folded.Add(p with { IsRegistrationSession = true });
+                }
+                else if (candidate.ScheduleEvidence is { } schedEv && (candidate.Date is not null || candidate.Time is not null))
+                {
+                    folded.Add(new AcademicScheduleProposal(
+                        IsRegistrationSession: true,
+                        Title: candidate.DisplayTitle ?? candidate.Title,
+                        Date: candidate.Date,
+                        Time: candidate.Time,
+                        EndTime: candidate.EndTime,
+                        Location: candidate.Location,
+                        Evidence: schedEv,
+                        Reason: candidate.ReviewReason ?? "活动场次时间仍需核对。")
+                    {
+                        DateRole = AcademicDateRole.Start,
+                        LocationEvidence = candidate.LocationEvidence
+                    });
+                }
+
+                if (folded.Count > 0)
+                {
+                    var merged = (parent.ScheduleProposals ?? ImmutableArray<AcademicScheduleProposal>.Empty)
+                        .Concat(folded)
+                        .DistinctBy(p => p.Id, StringComparer.Ordinal)
+                        .ToImmutableArray();
+                    candidates[parentIndex] = parent with { ScheduleProposals = merged };
+                    remove.Add(i);
+                }
+            }
+        }
+
+        return candidates.Where((_, idx) => !remove.Contains(idx)).ToArray();
+    }
+
+    private static bool MatchesSiblingRegistrationTopic(AcademicCandidate eventCandidate, AcademicCandidate registrationTask)
+    {
+        var activity = NormalizeClarificationSubject(registrationTask.Registration?.ActivityTitle ?? "");
+        var taskTitle = NormalizeClarificationSubject(registrationTask.DisplayTitle ?? registrationTask.Title);
+        var eventTitle = NormalizeClarificationSubject(eventCandidate.DisplayTitle ?? eventCandidate.Title);
+        var eventRawTitle = NormalizeClarificationSubject(eventCandidate.Title);
+        if (eventTitle.Length < 3) return false;
+        return SameOrContained(activity, eventTitle) || SameOrContained(activity, eventRawTitle) ||
+            SameOrContained(taskTitle, eventTitle) || SameOrContained(taskTitle, eventRawTitle);
+
+        static bool SameOrContained(string a, string b) =>
+            a.Length >= 3 && b.Length >= 3 &&
+            (string.Equals(a, b, StringComparison.OrdinalIgnoreCase) ||
+             a.Contains(b, StringComparison.OrdinalIgnoreCase) ||
+             b.Contains(a, StringComparison.OrdinalIgnoreCase));
     }
 
     private sealed record RegistrationReply(string? ActivityTitle, RegistrationSessionReply? Session, RegistrationSessionReply?[]? Sessions)

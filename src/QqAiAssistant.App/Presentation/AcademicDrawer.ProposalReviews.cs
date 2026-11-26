@@ -45,13 +45,61 @@ internal partial class AcademicDrawer
     internal static IEnumerable<object> MergePendingTimelineRows(IEnumerable<AcademicDrawerRow> items,
         IReadOnlyList<ProposalRow> proposals, IEnumerable<ClarificationRow>? clarifications = null)
     {
+        var itemList = items.ToArray();
         var replaced = proposals.Where(row => !row.Proposal.IsRegistrationSession)
             .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
-        return items.Where(row => !replaced.Contains(row.PersistedItemId)).Select(row =>
+        var visibleItems = itemList.Where(row => !replaced.Contains(row.PersistedItemId)).ToArray();
+
+        // Attach correlated proposals (same-item registration session proposals, OR same-notice / same-burst
+        // split proposals with high title correlation) as quoted reference sub-cards inside their parent row
+        // instead of rendering two disconnected top-level cards for one notification.
+        var attachedByParent = new Dictionary<string, List<ProposalRow>>(StringComparer.Ordinal);
+        var standaloneProposals = new List<ProposalRow>(proposals.Count);
+        var proposalsByItemCount = proposals.GroupBy(p => p.ItemId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+        foreach (var proposal in proposals)
+        {
+            AcademicDrawerRow? parent = null;
+            if (proposal.Proposal.IsRegistrationSession)
+                parent = visibleItems.FirstOrDefault(row => row.PersistedItemId == proposal.ItemId);
+            if (parent is null && proposalsByItemCount.GetValueOrDefault(proposal.ItemId) == 1)
+                parent = FindCorrelatedParentRow(visibleItems, proposal);
+
+            if (parent is not null)
+            {
+                if (!attachedByParent.TryGetValue(parent.PersistedItemId, out var bucket))
+                {
+                    bucket = [];
+                    attachedByParent[parent.PersistedItemId] = bucket;
+                }
+                bucket.Add(proposal);
+            }
+            else
+            {
+                standaloneProposals.Add(proposal);
+            }
+        }
+
+        foreach (var row in visibleItems)
+        {
+            if (attachedByParent.TryGetValue(row.PersistedItemId, out var attached))
+            {
+                row.SetAttachedProposals(attached
+                    .OrderBy(p => PendingTimelineTime(p.Proposal.Date, p.Proposal.Time, p.Proposal.Evidence.Source))
+                    .ToArray());
+            }
+            else if (row.HasAttachedProposals)
+            {
+                row.SetAttachedProposals([]);
+            }
+        }
+
+        return visibleItems.Select(row =>
                 (Row: (object)row, SentAt: DisplaySentTime(row.Item),
                     When: PendingTimelineTime(row.Item.Value.Date, row.Item.Value.Time, PublicationSource(row.Item)),
                     row.IsCompleted, row.Title))
-            .Concat(ProposalTimelineRows(proposals).Select(entry =>
+            .Concat(ProposalTimelineRows(standaloneProposals).Select(entry =>
             {
                 var row = entry is ProposalGroupRow group ? group.Rows[0] : (ProposalRow)entry;
                 var sentAt = entry is ProposalGroupRow grouped
@@ -70,6 +118,95 @@ internal partial class AcademicDrawer
             .ThenBy(entry => entry.When)
             .ThenBy(entry => entry.Title, StringComparer.CurrentCulture)
             .Select(entry => entry.Row);
+    }
+
+    private static AcademicDrawerRow? FindCorrelatedParentRow(AcademicDrawerRow[] visibleItems, ProposalRow proposal)
+    {
+        var propSource = proposal.Proposal.Evidence.Source;
+        if (string.IsNullOrWhiteSpace(propSource.GroupId)) return null;
+        var propTitle = NormalizeTopicKey(proposal.Title);
+        if (propTitle.Length < 4) return null;
+
+        AcademicDrawerRow? best = null;
+        var bestScore = 0;
+        foreach (var row in visibleItems)
+        {
+            if (row.PersistedItemId == proposal.ItemId) continue;
+            var exactMessage = row.Item.Sources.Any(s =>
+                string.Equals(s.GroupId, propSource.GroupId, StringComparison.Ordinal) &&
+                string.Equals(s.MessageId, propSource.MessageId, StringComparison.Ordinal));
+            var sameBurst = !exactMessage && propSource.SentAtUtc != default && row.Item.Sources.Any(s =>
+                string.Equals(s.GroupId, propSource.GroupId, StringComparison.Ordinal) &&
+                s.SentAtUtc != default &&
+                Math.Abs((s.SentAtUtc - propSource.SentAtUtc).TotalMinutes) <= 2.0);
+            if (!exactMessage && !sameBurst) continue;
+
+            if (!TitlesStronglyCorrelate(row, propTitle)) continue;
+
+            var score = (exactMessage ? 4 : 2) + (row.HasRegistration ? 3 : 0);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = row;
+            }
+        }
+        return best;
+    }
+
+    private static bool TitlesStronglyCorrelate(AcademicDrawerRow row, string normalizedProposalTitle)
+    {
+        var candidates = new[]
+        {
+            row.Item.Value.Registration?.ActivityTitle,
+            row.Item.Value.DisplayTitle,
+            row.Item.Value.Title,
+            row.Title
+        };
+        foreach (var raw in candidates)
+        {
+            var key = NormalizeTopicKey(raw);
+            if (key.Length < 4) continue;
+            if (key.Contains(normalizedProposalTitle, StringComparison.OrdinalIgnoreCase) ||
+                normalizedProposalTitle.Contains(key, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (LongestCommonSubstringLength(key, normalizedProposalTitle) >= 6)
+                return true;
+        }
+        return false;
+    }
+
+    private static string NormalizeTopicKey(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var chars = new char[text.Length];
+        var len = 0;
+        foreach (var ch in text)
+        {
+            if (char.IsLetterOrDigit(ch))
+                chars[len++] = char.ToLowerInvariant(ch);
+        }
+        return new string(chars, 0, len);
+    }
+
+    private static int LongestCommonSubstringLength(string a, string b)
+    {
+        var max = 0;
+        var prev = new int[b.Length + 1];
+        var curr = new int[b.Length + 1];
+        for (var i = 1; i <= a.Length; i++)
+        {
+            Array.Clear(curr);
+            for (var j = 1; j <= b.Length; j++)
+            {
+                if (a[i - 1] == b[j - 1])
+                {
+                    curr[j] = prev[j - 1] + 1;
+                    if (curr[j] > max) max = curr[j];
+                }
+            }
+            (prev, curr) = (curr, prev);
+        }
+        return max;
     }
 
     private static (DateOnly Date, TimeOnly Time) PendingTimelineTime(DateOnly? date, TimeOnly? time, AcademicSource? source)
@@ -125,6 +262,7 @@ internal partial class AcademicDrawer
             {
                 ProposalRow proposal => [proposal],
                 ProposalGroupRow group => group.Rows,
+                AcademicDrawerRow itemRow => itemRow.AttachedProposals,
                 _ => Array.Empty<ProposalRow>()
             }).Where(current => current.Key == row.Key))
                 current.SetSaving(false);
@@ -146,6 +284,9 @@ internal partial class AcademicDrawer
                     else if (remaining.Length == 1)
                         _rows[index] = remaining[0].Ungrouped(_resolvingProposals.Contains(remaining[0].Key));
                     else _rows[index] = new ProposalGroupRow(group.Title, remaining);
+                    return;
+                case AcademicDrawerRow itemRow when itemRow.AttachedProposals.Any(entry => entry.Key == key):
+                    itemRow.SetAttachedProposals(itemRow.AttachedProposals.Where(entry => entry.Key != key).ToArray());
                     return;
             }
         }

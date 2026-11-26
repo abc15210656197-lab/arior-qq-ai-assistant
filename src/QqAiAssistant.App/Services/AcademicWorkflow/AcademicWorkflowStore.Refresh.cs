@@ -61,6 +61,31 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    /// <summary>
+    /// Clears all pending official extraction jobs (marking them as handled so they are not re-enqueued on resume)
+    /// and cancels any in-progress archive refresh or forced resummary, without touching saved items or ledger records.
+    /// </summary>
+    internal int ClearPendingQueue()
+    {
+        lock (_sync)
+        {
+            var cleared = _pending.Count;
+            var hasActiveRefresh = _state.ArchiveRefresh is not null;
+            var hasActiveResummary = _state.Resummary is { Remaining.Length: > 0 };
+            if (cleared == 0 && !hasActiveRefresh && !hasActiveResummary) return 0;
+            var handled = new Dictionary<string, DateTimeOffset>(_pending.Count, StringComparer.Ordinal);
+            foreach (var pair in _pending)
+                handled[pair.Key] = pair.Value.Source.SentAtUtc;
+            var next = _state with
+            {
+                ArchiveRefresh = null,
+                Resummary = _state.Resummary is { } resummary ? resummary with { Remaining = [] } : null
+            };
+            Persist(next, [], handled, []);
+            return cleared;
+        }
+    }
+
     private AcademicArchiveRefresh? CreateArchiveRefresh(long authorizationVersion, DateTimeOffset now)
     {
         if (_state.EnabledAtUtc is not { } enabled) return null;

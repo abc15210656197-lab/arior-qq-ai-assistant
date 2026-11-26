@@ -102,7 +102,7 @@ internal static class AcademicChatImportService
         if (completion.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(completion.Answer))
             throw new LocalAiException("incomplete", "模型未能完成事项整理，请重试。");
 
-        return ParseModelReply(completion.Answer, userInput, mentionedItems) with
+        return ParseModelReply(completion.Answer, userInput, mentionedItems, DateOnly.FromDateTime(nowLocal.DateTime)) with
         {
             RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer),
             ContextSummary = contextSummary,
@@ -111,7 +111,7 @@ internal static class AcademicChatImportService
     }
 
     internal static AcademicChatImportResult ParseModelReply(string rawAnswer, string userInput,
-        IReadOnlyList<AcademicItem> mentionedItems)
+        IReadOnlyList<AcademicItem> mentionedItems, DateOnly? referenceDate = null)
     {
         var jsonText = ExtractJsonObject(rawAnswer);
         ParsedEnvelope? envelope = null;
@@ -157,9 +157,14 @@ internal static class AcademicChatImportService
             };
 
             var date = ParseDate(raw.Date);
+            var cleanEvidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 800);
+            if (date is null && referenceDate is { } anchorDate)
+                date = TryResolveRelativeDate(cleanEvidence, envelope.Reply, userInput, anchorDate);
             var time = ParseTime(raw.Time, allowEndOfDay: kind == AcademicItemKind.Task);
-            if (date is null && time is null && CleanMultiline(WithoutCitationMarkers(raw.Evidence), 800) is { } quote)
+            if (date is null && time is null && cleanEvidence is { } quote)
                 time = AcademicNoticeExtractor.ReadSingleQuotedClock(quote, allowEndOfDay: kind == AcademicItemKind.Task);
+            else if (date is not null && time is null && cleanEvidence is { } datedQuote)
+                time = AcademicNoticeExtractor.ReadSingleQuotedClock(datedQuote, allowEndOfDay: kind == AcademicItemKind.Task);
             var endTime = time is null || time == AcademicClockTime.EndOfDay ? null : ParseTime(raw.EndTime, allowEndOfDay: false);
             if (endTime <= time) endTime = null;
 
@@ -255,14 +260,15 @@ internal static class AcademicChatImportService
     {
         var sb = new StringBuilder();
         sb.AppendLine($"当前提交时间（北京时间）：{nowLocal:yyyy-MM-dd} 周{weekday} {nowLocal:HH:mm}。");
+        sb.AppendLine(BuildUpcomingCalendarReference(DateOnly.FromDateTime(nowLocal.DateTime)));
         sb.AppendLine("任务：把用户在对话框里发来的外部信息（微信文字、网页摘录、截图/附件或口头备忘）整理为结构化的学业事项预览卡片，供用户人工确认后入账。");
         sb.AppendLine("规则（严格遵守）：");
         sb.AppendLine("1. 先做双向损失审计与备忘录测试，再判类（不靠关键词硬判类）：");
         sb.AppendLine("   - task：需要用户办理、提交、报名、填写或打卡的待办。");
         sb.AppendLine("   - event：需要用户到场或参加的课程、考试、讲座、会议、答疑等安排。");
         sb.AppendLine("   - notice：无需待办动作或到场、但用户可能想回头查的确定事实或有用资料入口（如换教室、调课、出分/公示、系统维护、政策说明、转发的课件/链接/影音——把链接或入口收进 details）。结构红线：notice 不得含截止时间（时间不得写 24:00），有明确截止的应判为 task。");
-        sb.AppendLine("2. 日期用 yyyy-MM-dd，时间用 HH:mm（仅 task 截止可用 24:00），未知字段一律填 null，绝不臆造日期或地点。用户亲口输入的相对日期（「明天/下周」）以当前提交时间为锚；若文本是转发旧通知且自带日期锚，按原文锚点算。");
-        sb.AppendLine("截图或转发资料没有可靠日期时，date 留空。只要活动的具体钟点明确，time 仍填写，并在 evidence 保留原来的星期和钟点表述。");
+        sb.AppendLine("2. 日期用 yyyy-MM-dd，时间用 HH:mm（仅 task 截止可用 24:00），未知字段一律填 null，绝不臆造日期或地点。");
+        sb.AppendLine("   相对日期（「今天/明天/后天/本周六/周六/下周一」等）换算：若原文或截图自带明确的日历日期锚点（如「2026年11月10日」「11月10日」），按原文锚点换算；否则（包括刚截取的聊天截图、仅有「昨天/今天/星期X」聊天头或无日期锚点的材料）一律以当前提交时间（上方对照表）为锚点算出确切 yyyy-MM-dd，不要留空。只有完全没提日期/星期，或明确写了「待定/暂定/未定/另行通知」时，date 才填 null（此时若钟点明确，time 仍填写）。");
         sb.AppendLine("3. 如果用户通过 @ 提及了已有事项或结合最近对话指代了该事项，并给出了改期、换地点或补充要求，action 填 \"update\"、target_item_id 填对应的已有事项 id，并在 change_summary 用简洁中文写明修改前后对比；否则 action 填 \"create\"、target_item_id 填 null。");
         sb.AppendLine("4. evidence 尽量逐字摘自用户本轮输入或图片可见原话。卡片字段只写可读内容，不带内部引用编号。下方的「提交前最近对话上下文」仅用于消解指代（「那个/它」），不是待录入的新原文。");
         sb.AppendLine("5. 仅返回一个合法 JSON 对象，不要输出 Markdown 代码块之外的多余解释，格式如下：");
@@ -317,6 +323,98 @@ internal static class AcademicChatImportService
     private static DateOnly? ParseDate(string? value) =>
         !string.IsNullOrWhiteSpace(value) && DateOnly.TryParseExact(value.Trim(), "yyyy-MM-dd",
             CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
+
+    private static readonly Regex TentativeDatePattern = new(
+        @"待定|暂定|未定|另行通知|时间待|日期待",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static readonly Regex ExplicitCalendarDatePattern = new(
+        @"(?:\d{4}\s*[-/.年]\s*)?\d{1,2}\s*(?:月\s*\d{1,2}\s*[日号]?|[-/]\s*\d{1,2})",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static readonly Regex RelativeDayTokenPattern = new(
+        @"(?<word>大后天|后天|明天|明日|今天|今日)|(?<prefix>本周|这周|下周|下星期|本星期|这星期|周|星期)(?<day>[一二三四五六日天])",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    internal static string BuildUpcomingCalendarReference(DateOnly today)
+    {
+        var items = new List<string>(8);
+        for (var offset = 0; offset < 8; offset++)
+        {
+            var d = today.AddDays(offset);
+            var w = "日一二三四五六"[(int)d.DayOfWeek];
+            var tag = offset switch { 0 => "今天", 1 => "明天", 2 => "后天", _ => "" };
+            items.Add(tag.Length > 0 ? $"{tag}={d:yyyy-MM-dd}(周{w})" : $"{d:MM-dd}(周{w})");
+        }
+        return "近几日日期对照：" + string.Join("，", items) + "。";
+    }
+
+    internal static DateOnly? TryResolveRelativeDate(string? evidence, string? reply, string? userInput, DateOnly anchor)
+    {
+        foreach (var candidate in new[] { evidence, reply, userInput })
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            if (TentativeDatePattern.IsMatch(candidate)) return null;
+            if (ExplicitCalendarDatePattern.IsMatch(candidate)) return null;
+            var matches = RelativeDayTokenPattern.Matches(candidate);
+            if (matches.Count == 0) continue;
+            DateOnly? resolved = null;
+            var conflict = false;
+            foreach (Match match in matches)
+            {
+                // Skip recurring expressions like "每周六" or past references like "上周六".
+                if (match.Index > 0 && candidate[match.Index - 1] is '每' or '上') continue;
+                var parsed = ResolveRelativeToken(match, anchor);
+                if (parsed is null) continue;
+                if (resolved is { } existing && existing != parsed)
+                {
+                    conflict = true;
+                    break;
+                }
+                resolved = parsed;
+            }
+            if (!conflict && resolved is not null) return resolved;
+        }
+        return null;
+    }
+
+    private static DateOnly? ResolveRelativeToken(Match match, DateOnly anchor)
+    {
+        var word = match.Groups["word"].Value;
+        if (word.Length > 0)
+        {
+            return word switch
+            {
+                "今天" or "今日" => anchor,
+                "明天" or "明日" => anchor.AddDays(1),
+                "后天" => anchor.AddDays(2),
+                "大后天" => anchor.AddDays(3),
+                _ => null
+            };
+        }
+        var targetIso = match.Groups["day"].Value switch
+        {
+            "一" => 1,
+            "二" => 2,
+            "三" => 3,
+            "四" => 4,
+            "五" => 5,
+            "六" => 6,
+            "日" or "天" => 7,
+            _ => 0
+        };
+        if (targetIso == 0) return null;
+        var anchorIso = anchor.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)anchor.DayOfWeek;
+        var weekStart = anchor.AddDays(1 - anchorIso); // Monday of current week
+        var prefix = match.Groups["prefix"].Value;
+        if (prefix is "下周" or "下星期")
+            return weekStart.AddDays(7 + targetIso - 1);
+        if (prefix is "本周" or "这周" or "本星期" or "这星期")
+            return weekStart.AddDays(targetIso - 1);
+        // Bare "周六"/"星期六": nearest occurrence on or after anchor (0..6 days).
+        var delta = (targetIso - anchorIso + 7) % 7;
+        return anchor.AddDays(delta);
+    }
 
     private static TimeOnly? ParseTime(string? value, bool allowEndOfDay)
     {

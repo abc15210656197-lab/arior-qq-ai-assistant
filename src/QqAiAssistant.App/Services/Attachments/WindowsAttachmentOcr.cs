@@ -25,6 +25,7 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
 {
     public const uint MaximumRenderDimension = 2048;
     private const int MaximumPdfPages = 10_000;
+    private static readonly TimeSpan ImageOcrTimeout = TimeSpan.FromSeconds(5);
 
     public Task<string?> ReadImageTextAsync(byte[] image, CancellationToken cancellationToken = default)
     {
@@ -44,8 +45,10 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
             {
                 var engine = OcrEngine.TryCreateFromUserProfileLanguages();
                 if (engine is null) return null;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(ImageOcrTimeout);
                 using var input = new AttachmentReadStream(image).AsRandomAccessStream();
-                return await RecognizeAsync(input, engine, cancellationToken, preserveLines).ConfigureAwait(false);
+                return await RecognizeAsync(input, engine, timeout.Token, preserveLines).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception) { return null; }

@@ -308,13 +308,24 @@ internal partial class AcademicDrawer
             }
         }
 
+        public IReadOnlyList<ProposalRow> AttachedProposals { get; private set; } = [];
+        public bool HasAttachedProposals => AttachedProposals.Count > 0;
+
+        internal void SetAttachedProposals(IReadOnlyList<ProposalRow> proposals)
+        {
+            AttachedProposals = proposals.Count == 0 ? [] : proposals.ToArray();
+            PropertyChanged?.Invoke(this, new(nameof(AttachedProposals)));
+            PropertyChanged?.Invoke(this, new(nameof(HasAttachedProposals)));
+            PropertyChanged?.Invoke(this, new(nameof(ShowsRegistrationSummary)));
+        }
+
         public AcademicCardTone CardTone
         {
             get
             {
                 if (Folder is AcademicItemDisposition.Read or AcademicItemDisposition.Unrelated)
                     return AcademicCardTone.Archive;
-                if (HasOfficialSource)
+                if (HasOfficialSource || Item.IsManual)
                     return AcademicCardTone.Official;
                 if (HasCommunitySource)
                     return AcademicCardTone.Community;
@@ -522,6 +533,15 @@ internal partial class AcademicDrawer
         public string CardKindLabel => groupedHeading is not null
             ? (Proposal.IsRegistrationSession ? "建议 · 场次" : Proposal.DateRole == AcademicDateRole.Deadline ? "建议 · 截止" : "模型建议")
             : "模型建议";
+
+        public string QuotedReferenceBadge => Proposal.IsRegistrationSession ? "关联活动场次 · 待核实" : "关联安排 · 待核实";
+
+        public string QuotedScheduleLine => string.Join(" · ", new[]
+        {
+            CardEventDateLabel,
+            CardEventSubLabel,
+            Location?.Trim()
+        }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
         public string CardSourceShort
         {

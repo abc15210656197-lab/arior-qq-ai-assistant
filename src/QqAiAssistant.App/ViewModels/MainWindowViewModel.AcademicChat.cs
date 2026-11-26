@@ -359,6 +359,8 @@ public sealed partial class MainWindowViewModel
         _failedAiDraft = string.Empty;
         OnPropertyChanged(nameof(HasRecoverableAiDraft));
         ClearMentionedAcademicItems();
+        var detachedAttachments = DetachAttachmentsForSend();
+        var attachmentsFinalized = false;
 
         var token = StartAiOperation(question: true);
         AiPendingQuestion = displayQuestion;
@@ -375,17 +377,23 @@ public sealed partial class MainWindowViewModel
             {
                 PreserveAiDraft(rawInput);
                 RestoreMentionedAcademicChips(capturedMentionChips);
+                RestoreDetachedAttachments(detachedAttachments);
+                attachmentsFinalized = true;
                 return;
             }
             token.ThrowIfCancellationRequested();
             await RunAcademicImportCoreAsync(rawInput, displayQuestion, capturedAttachments, mentionedItems,
                 recentTurns, client, ensureRuntime, model, reasoningEffort, effort, capturedWorkspace, token,
                 questionImages: questionImages);
+            FinalizeDetachedAttachments(detachedAttachments);
+            attachmentsFinalized = true;
         }
         catch (OperationCanceledException)
         {
             PreserveAiDraft(rawInput);
             RestoreMentionedAcademicChips(capturedMentionChips);
+            RestoreDetachedAttachments(detachedAttachments);
+            attachmentsFinalized = true;
             AiRuntimeStatus = "已取消整理，可恢复输入内容。";
             RecordAiFailure(displayQuestion, AiRuntimeStatus, cancelled: true);
         }
@@ -393,6 +401,8 @@ public sealed partial class MainWindowViewModel
         {
             PreserveAiDraft(rawInput);
             RestoreMentionedAcademicChips(capturedMentionChips);
+            RestoreDetachedAttachments(detachedAttachments);
+            attachmentsFinalized = true;
             AiRuntimeStatus = error is LocalAiException or CliProxyRuntimeException
                 ? error.Message
                 : "未能完成事项解析，可恢复输入后重试。";
@@ -402,6 +412,7 @@ public sealed partial class MainWindowViewModel
         }
         finally
         {
+            if (!attachmentsFinalized) FinalizeDetachedAttachments(detachedAttachments);
             await MarkPendingChatTurnInterruptedAsync();
             await ChatHistorySaveTask;
             FinishAiOperation();
@@ -493,7 +504,6 @@ public sealed partial class MainWindowViewModel
             AddChatTurn(displayQuestion, $"{model} · {effort} · 事项录入", null, token,
                 includeInModelContext: false, academicProposals: proposalViewModels,
                 referencedAcademicItems: referencedChips, isAcademicChatContext: true, questionImages: questionImages);
-            if (capturedAttachments.Count > 0) ClearSelectedAttachments();
         }
         finally
         {

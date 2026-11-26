@@ -22,7 +22,9 @@ public sealed partial class MainWindowViewModel
     }
 
     public string AiQuestionHint => PublicWebEnabled
-        ? "提问或粘贴公开网页链接…"
+        ? (_enableAutomaticChatRouting && _chatScopeManager?.GetCurrent() is not null
+            ? "问问这段聊天，或直接提问/粘贴链接（按需联网）…"
+            : "提问或粘贴公开网页链接…")
         : HasMentionedAcademicItems
             ? "针对 @ 提及的事项提问，或点「整理为事项」更新日程…"
             : "问问这段聊天…";
@@ -31,7 +33,7 @@ public sealed partial class MainWindowViewModel
         Func<CancellationToken, Task>? ensureRuntime)
     {
         var reasoningEffort = CaptureAiReasoningEffort();
-        var modelLabel = $"{model} · {AiEffortLabel} · 联网";
+        var effortLabel = AiEffortLabel;
         var settings = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : new();
         AiQuestion = string.Empty;
         _failedAiDraft = string.Empty;
@@ -56,60 +58,8 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             token.ThrowIfCancellationRequested();
-            if (ensureRuntime is not null) await ensureRuntime(token);
-            if (client is IHarnessQuestionLifecycle lifecycle)
-            {
-                var options = new HarnessQuestionOptions(Guid.NewGuid(), model, reasoningEffort, settings.TokenLimit,
-                    MaximumOutputTokens: settings.MaximumOutputTokens) { EnablePublicWeb = true };
-                session = await lifecycle.BeginQuestionAsync(options, token);
-                client = session;
-            }
-            else
-            {
-                budget = new(settings, request => client is ILocalAiRequestInputSizer sizer
-                    ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
-            }
-
-            var webRequest = new AiRequest(model, question, [])
-            {
-                EnablePublicWeb = true,
-                ReasoningEffort = reasoningEffort,
-                MaximumOutputTokens = settings.MaximumOutputTokens
-            };
-            var progress = new Progress<AiStreamingProgress>(update =>
-            {
-                if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
-                if (update.HasContent)
-                {
-                    SetAiStage("正在组织联网回答");
-                    EnterAiLoadingStep("web_answer", AiLoadingStepKind.Render,
-                        "正在组织联网回答…", "已完成联网回答",
-                        update.ReceivedCharacters > 0 ? $"已接收 {update.ReceivedCharacters:N0} 字符" : null);
-                    AiStreamingText = update.Text;
-                }
-                else if (update.Stage is { Length: > 0 } stage)
-                {
-                    SetAiStage(stage);
-                    var stepKey = stage.Contains("读取网页", StringComparison.Ordinal) ? "web_open" : "web_search";
-                    var completed = stepKey == "web_open" ? "已读取相关公开网页" : "已完成公开网页搜索";
-                    EnterAiLoadingStep(stepKey, AiLoadingStepKind.Web, stage + "…", completed);
-                }
-            });
-            SetAiStage("正在联网回答");
-            EnterAiLoadingStep("web_search", AiLoadingStepKind.Web, "正在搜索公开网页…", "已完成公开网页搜索");
-            var response = await CompleteChatRouteRequestAsync(client, webRequest, budget, null, token, progress);
-            if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
-                throw new LocalAiException("incomplete", "联网回答没有完整返回，可恢复问题后重试。");
-            var sources = AnswerLinkPolicy.CapturePublicSources(response.PublicWebSources);
-            token.ThrowIfCancellationRequested();
-            AiAnswer = response.Answer;
-            var opened = sources.Count(source => source.WasOpened);
-            AiEvidenceNotice = opened > 0 ? $"联网模式 · 已打开 {opened} 个网页"
-                : sources.Length > 0 ? "联网模式 · 已取得搜索出处" : "联网模式 · 本轮没有可核验的网页出处";
-            AiRuntimeStatus = "联网回答已返回。";
-            CaptureRoutingUsage(budget);
-            CaptureHarnessUsage(session);
-            AddChatTurn(question, modelLabel, null, token, includeInModelContext: false, publicWebSources: sources);
+            (session, budget) = await ExecuteIsolatedPublicWebCoreAsync(question, model, client, ensureRuntime,
+                reasoningEffort, effortLabel, settings, version, token, routedOnDemand: false);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Succeeded,
                 milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
         }
@@ -148,4 +98,108 @@ public sealed partial class MainWindowViewModel
             FinishAiOperation();
         }
     }
+
+    private async Task<(IHarnessQuestionSession? Session, AiQuestionBudgetLedger? Budget)> ExecuteIsolatedPublicWebCoreAsync(
+        string question, string model, ILocalAiClient client, Func<CancellationToken, Task>? ensureRuntime,
+        string? reasoningEffort, string effortLabel, AiQuestionBudgetSettings settings, long version,
+        CancellationToken token, bool routedOnDemand, AiQuestionBudgetLedger? existingBudget = null,
+        AiTokenUsage? priorUsage = null, int priorRequests = 0, int priorUsageRequests = 0)
+    {
+        var modelLabel = routedOnDemand ? $"{model} · {effortLabel} · 按需联网" : $"{model} · {effortLabel} · 联网";
+        IHarnessQuestionSession? session = null;
+        AiQuestionBudgetLedger? budget = existingBudget;
+        try
+        {
+            if (ensureRuntime is not null) await ensureRuntime(token);
+            if (client is IHarnessQuestionLifecycle lifecycle)
+            {
+                var options = new HarnessQuestionOptions(Guid.NewGuid(), model, reasoningEffort, settings.TokenLimit,
+                    MaximumOutputTokens: settings.MaximumOutputTokens) { EnablePublicWeb = true };
+                session = await lifecycle.BeginQuestionAsync(options, token);
+                client = session;
+            }
+            else if (budget is null)
+            {
+                budget = new(settings, request => client is ILocalAiRequestInputSizer sizer
+                    ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
+            }
+
+            // Strictly isolated: never attach QQ archive evidence, workspace memory, or dynamic context memory.
+            var webRequest = new AiRequest(model, question, [])
+            {
+                EnablePublicWeb = true,
+                ReasoningEffort = reasoningEffort,
+                MaximumOutputTokens = settings.MaximumOutputTokens
+            };
+            var progress = new Progress<AiStreamingProgress>(update =>
+            {
+                if (_disposed || !_aiBusy || version != _aiOperationVersion || token.IsCancellationRequested) return;
+                if (update.HasContent)
+                {
+                    SetAiStage("正在组织联网回答");
+                    EnterAiLoadingStep("web_answer", AiLoadingStepKind.Render,
+                        "正在组织联网回答…", "已完成联网回答",
+                        update.ReceivedCharacters > 0 ? $"已接收 {update.ReceivedCharacters:N0} 字符" : null);
+                    AiStreamingText = update.Text;
+                }
+                else if (update.Stage is { Length: > 0 } stage)
+                {
+                    SetAiStage(stage);
+                    var stepKey = stage.Contains("读取网页", StringComparison.Ordinal) ? "web_open" : "web_search";
+                    var completed = stepKey == "web_open" ? "已读取相关公开网页" : "已完成公开网页搜索";
+                    EnterAiLoadingStep(stepKey, AiLoadingStepKind.Web, stage + "…", completed);
+                }
+            });
+            SetAiStage("正在联网回答");
+            AiLoadingDetail = routedOnDemand ? "已按需切换公开联网检索（不发送本地群聊原文）。" : "仅发送当前问题。";
+            EnterAiLoadingStep("web_search", AiLoadingStepKind.Web, "正在搜索公开网页…", "已完成公开网页搜索");
+            var response = await CompleteChatRouteRequestAsync(client, webRequest, budget, null, token, progress);
+            if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
+                throw new LocalAiException("incomplete", "联网回答没有完整返回，可恢复问题后重试。");
+            var sources = AnswerLinkPolicy.CapturePublicSources(response.PublicWebSources);
+            token.ThrowIfCancellationRequested();
+            AiAnswer = response.Answer;
+            var opened = sources.Count(source => source.WasOpened);
+            var prefix = routedOnDemand ? "按需联网" : "联网模式";
+            AiEvidenceNotice = opened > 0 ? $"{prefix} · 已打开 {opened} 个网页"
+                : sources.Length > 0 ? $"{prefix} · 已取得搜索出处" : $"{prefix} · 本轮没有可核验的网页出处";
+            AiRuntimeStatus = "联网回答已返回。";
+            CaptureRoutingUsage(budget);
+            CaptureHarnessUsage(session);
+            if (priorRequests > 0)
+            {
+                _answerModelRequests += priorRequests;
+                _answerUsageRequests += priorUsageRequests;
+                if (priorUsage is not null)
+                    _answerTokenUsage = _answerTokenUsage is null ? priorUsage : CombineTokenUsage(priorUsage, _answerTokenUsage);
+            }
+            AddChatTurn(question, modelLabel, null, token, includeInModelContext: false, publicWebSources: sources);
+            if (routedOnDemand && session is not null)
+            {
+                try { await session.DisposeAsync(); }
+                catch { SetWorkspaceNotice("本次联网会话的结束清理未能确认。"); }
+                session = null;
+            }
+            return (session, budget);
+        }
+        catch
+        {
+            if (routedOnDemand && session is not null)
+            {
+                CaptureHarnessUsage(session);
+                try { await session.DisposeAsync(); }
+                catch { SetWorkspaceNotice("本次联网会话的结束清理未能确认。"); }
+            }
+            throw;
+        }
+    }
+
+    private static AiTokenUsage CombineTokenUsage(AiTokenUsage first, AiTokenUsage second) => new(
+        first.InputTokens + second.InputTokens,
+        first.OutputTokens + second.OutputTokens,
+        first.TotalTokens + second.TotalTokens)
+    {
+        CachedInputTokens = (first.CachedInputTokens ?? 0) + (second.CachedInputTokens ?? 0),
+        CachedInputReportedRequests = first.CachedInputReportedRequests + second.CachedInputReportedRequests
+    };
 }

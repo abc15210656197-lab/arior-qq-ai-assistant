@@ -157,6 +157,38 @@ public sealed partial class MainWindowViewModel
         AttachmentsChanged();
     }
 
+    /// <summary>
+    /// Clears attachments from the composer input immediately on send while keeping workspace grants alive
+    /// until the in-flight send finishes reading them (or restores them on cancel/error).
+    /// </summary>
+    private AttachedDocumentViewModel[] DetachAttachmentsForSend()
+    {
+        var detached = _attachedDocuments.ToArray();
+        if (detached.Length == 0 && string.IsNullOrWhiteSpace(AttachmentStatus)) return detached;
+        _attachedDocuments.Clear();
+        AttachmentStatus = string.Empty;
+        AttachmentsChanged();
+        return detached;
+    }
+
+    private void FinalizeDetachedAttachments(IReadOnlyList<AttachedDocumentViewModel> detached)
+    {
+        if (detached.Count == 0 || _attachmentWorkspace is not IExplicitAttachmentGrantStore grants) return;
+        foreach (var item in detached)
+        {
+            if (!_attachedDocuments.Any(current => current.Info.Id == item.Info.Id))
+                grants.RevokeLibrarySelection(item.Info.Id);
+        }
+    }
+
+    private void RestoreDetachedAttachments(IReadOnlyList<AttachedDocumentViewModel> detached)
+    {
+        if (_disposed || detached.Count == 0 || _attachedDocuments.Count > 0) return;
+        foreach (var item in detached) _attachedDocuments.Add(item);
+        AttachmentStatus = $"已选 {_attachedDocuments.Count} 个附件；随问题发送。";
+        AttachmentsChanged();
+    }
+
     public async Task PrepareQqAttachmentAsync(InboxAttachmentOption option)
     {
         if (!CanAddLocalAttachments || _liveSession is not Services.IDesktopQqAttachmentSession session) return;

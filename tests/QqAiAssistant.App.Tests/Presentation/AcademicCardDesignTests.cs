@@ -166,7 +166,7 @@ public sealed class AcademicCardDesignTests
         var manual = new AcademicDrawer.AcademicDrawerRow(
             new AcademicItem("man-1", new("手动事项", AcademicItemKind.Task, ""),
                 AcademicItemStatus.Active, [], IsManual: true), null);
-        Assert.Equal(AcademicCardTone.Neutral, manual.CardTone);
+        Assert.Equal(AcademicCardTone.Official, manual.CardTone);
         Assert.Equal("手动添加", manual.CardMessageTimeLabel);
 
         // Merging local QQ archive PDF + image metadata appends without duplicates.

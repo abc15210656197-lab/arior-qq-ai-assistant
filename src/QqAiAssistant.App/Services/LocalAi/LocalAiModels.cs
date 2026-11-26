@@ -169,6 +169,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal bool IsAcademicGroupBackground { get; init; }
     internal bool IsMemoryEditing { get; init; }
     internal bool IsChatRouting { get; init; }
+    internal bool AllowPublicWebRoute { get; init; }
     /// <summary>
     /// Reads knowledge cards out of memory text and quotes all carried in the question itself: its own neutral
     /// instructions, no evidence list, no citation aliases and a plain JSON answer.

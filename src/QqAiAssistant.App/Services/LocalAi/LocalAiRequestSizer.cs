@@ -125,7 +125,7 @@ public static class LocalAiRequestSizer
 
     private static string SystemInstructions(AiRequest request)
     {
-        if (request.IsChatRouting) return ChatQuestionRouting.Instructions + WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +
+        if (request.IsChatRouting) return ChatQuestionRouting.GetInstructions(request.AllowPublicWebRoute) + WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +
             (request.DynamicContextMemory is null ? "" : WorkspaceMemoryPrompt.DynamicInstructions);
         if (request.IsMemoryEditing) return MemoryEditService.Instructions;
         if (request.IsKnowledgeReading) return KnowledgeReadingInstructions;

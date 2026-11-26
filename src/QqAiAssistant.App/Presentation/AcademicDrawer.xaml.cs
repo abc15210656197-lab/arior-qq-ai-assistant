@@ -289,10 +289,10 @@ internal partial class AcademicDrawer : UserControl
         var (today, time) = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow);
         var counts = items.ToLookup(item => InboxFolder(snapshot, item));
         var proposals = PendingProposalRows(items);
-        var ordinaryReviewedItems = proposals.Where(row => !row.Proposal.IsRegistrationSession)
-            .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
-        var review = counts[AcademicItemDisposition.Pending].Count(item => !ordinaryReviewedItems.Contains(item.Id)) +
-            ProposalTimelineRows(proposals).Count() +
+        var pendingRows = counts[AcademicItemDisposition.Pending]
+            .Select(item => new AcademicDrawerRow(item, null))
+            .ToArray();
+        var review = MergePendingTimelineRows(pendingRows, proposals).Count() +
             VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending);
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
         var held = counts[AcademicItemDisposition.Held].Count(IsHeldFolderItem);
@@ -1273,6 +1273,8 @@ internal partial class AcademicDrawer : UserControl
             Item.Id == other.Item.Id && Item.Value == other.Item.Value && Item.Status == other.Item.Status &&
             Item.IsCompleted == other.Item.IsCompleted && Item.IsManual == other.Item.IsManual && Item.Timetable == other.Item.Timetable &&
             Item.Participation == other.Item.Participation && SameSessionSelections(other) && Item.RegistrationItemId == other.Item.RegistrationItemId &&
+            AttachedProposals.Count == other.AttachedProposals.Count &&
+            AttachedProposals.Zip(other.AttachedProposals, (left, right) => left.SameContent(right)).All(same => same) &&
             Item.Sources.SequenceEqual(other.Item.Sources) &&
             (Item.PreviousValues ?? []).SequenceEqual(other.Item.PreviousValues ?? []);
 

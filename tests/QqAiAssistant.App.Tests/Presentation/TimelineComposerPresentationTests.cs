@@ -66,8 +66,10 @@ public sealed class TimelineComposerPresentationTests
         }
         var proposals = Assert.Single(layout.Descendants(Ui + "ItemsControl"), item =>
             (string?)item.Attribute("ItemsSource") == "{Binding AcademicProposals}");
-        Assert.Contains(proposals.Descendants(), item => item.Name.LocalName == "AcademicCardHaloSurface");
-        Assert.Contains(proposals.Descendants(), item => item.Name.LocalName == "AcademicCardLightBackdrop");
+        var halo = Assert.Single(proposals.Descendants(), item => item.Name.LocalName == "AcademicCardHaloSurface");
+        var backdrop = Assert.Single(proposals.Descendants(), item => item.Name.LocalName == "AcademicCardLightBackdrop");
+        Assert.Equal("Official", (string?)halo.Attribute("Tone"));
+        Assert.Equal("Official", (string?)backdrop.Attribute("Tone"));
     }
 
     [Theory]

@@ -19,14 +19,17 @@ public sealed class AcademicDrawerProposalReviewTests
         var updatedTime = Proposal("replaced", false, day, new(10, 0));
         var session = Proposal("registration", true, day, new(14, 0));
 
-        var rows = AcademicDrawer.MergePendingTimelineRows([first, replaced, registration, last], [session, undated, updatedTime]);
+        var rows = AcademicDrawer.MergePendingTimelineRows([first, replaced, registration, last], [session, undated, updatedTime]).ToArray();
 
         Assert.Collection(rows,
             row => Assert.Same(first, row),
             row => Assert.Same(updatedTime, row),
             row => Assert.Same(undated, row),
-            row => Assert.Same(registration, row),
-            row => Assert.Same(session, row),
+            row =>
+            {
+                Assert.Same(registration, row);
+                Assert.Same(session, Assert.Single(registration.AttachedProposals));
+            },
             row => Assert.Same(last, row));
         Assert.Contains("10:30", undated.DateLabel);
         Assert.Equal("时刻待核实", undated.TimeLabel);
@@ -148,5 +151,43 @@ public sealed class AcademicDrawerProposalReviewTests
             row => Assert.Same(clarification, row),
             row => Assert.Equal("middle-dated", Assert.IsType<AcademicDrawer.AcademicDrawerRow>(row).Item.Id),
             row => Assert.Equal("older-undated", Assert.IsType<AcademicDrawer.AcademicDrawerRow>(row).Item.Id));
+    }
+
+    [Fact]
+    public void CorrelatedSameNoticeRegistrationAndTentativeEventMergeIntoQuotedReferenceSubCard()
+    {
+        var sentAt = new DateTimeOffset(2026, 11, 26, 3, 43, 0, TimeSpan.Zero);
+        var source = new AcademicSource("msg-market-1", "group-jx", "2026级健雄书院通知群", sentAt);
+        var signupItem = new AcademicItem("signup-1", new(
+            "“新新节”新生暖心创意集市摊位报名",
+            AcademicItemKind.Task,
+            "12月1日22:00前填写报名表",
+            Date: new(2026, 12, 1),
+            Time: new(22, 0),
+            DateRole: AcademicDateRole.Deadline)
+        {
+            Registration = new("“新新节”新生暖心创意集市")
+        }, AcademicItemStatus.Review, [source]);
+        var signupRow = new AcademicDrawer.AcademicDrawerRow(signupItem, null);
+
+        var tentativeEventProposal = new AcademicDrawer.ProposalRow(
+            "separate-event-2",
+            AcademicItemKind.Event,
+            new(false, "“新新节”新生暖心创意集市", new(2026, 12, 11), new(12, 30), null, "鼓楼校区北大楼前草坪",
+                new(source, "集市暂定12月11日12:30在鼓楼校区北大楼前草坪举办"),
+                "独立复核认为与原文不符：集市举办日期和时间均为暂定，尚无正式安排。"),
+            false);
+
+        var merged = AcademicDrawer.MergePendingTimelineRows([signupRow], [tentativeEventProposal]).ToArray();
+
+        var onlyCard = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(Assert.Single(merged));
+        Assert.Same(signupRow, onlyCard);
+        Assert.True(onlyCard.HasAttachedProposals);
+        Assert.False(onlyCard.ShowsRegistrationSummary);
+        var quoted = Assert.Single(onlyCard.AttachedProposals);
+        Assert.Same(tentativeEventProposal, quoted);
+        Assert.Contains("12-11", quoted.QuotedScheduleLine, StringComparison.Ordinal);
+        Assert.Contains("12:30", quoted.QuotedScheduleLine, StringComparison.Ordinal);
+        Assert.Contains("鼓楼校区北大楼前草坪", quoted.QuotedScheduleLine, StringComparison.Ordinal);
     }
 }

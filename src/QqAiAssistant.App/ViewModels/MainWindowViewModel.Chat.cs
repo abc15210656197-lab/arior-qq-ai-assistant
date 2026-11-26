@@ -188,7 +188,8 @@ public sealed partial class MainWindowViewModel
         AiQuestion = caption;
         _fullReadQuestion = caption;
         AskAiCommand.Execute(null);
-    }, () => !PublicWebEnabled && !AskAiCommand.IsRunning && string.IsNullOrWhiteSpace(AiQuestion) && CanSubmitAiQuestion(caption));
+    }, () => (!PublicWebEnabled || _enableAutomaticChatRouting) && !AskAiCommand.IsRunning &&
+        string.IsNullOrWhiteSpace(AiQuestion) && CanSubmitArchiveQuickQuestion(caption));
 
     private void RefreshChatProperties()
     {

@@ -84,6 +84,8 @@ internal partial class AcademicDrawer
         var latest = runs.Count > 0 ? runs[0] : null;
         _heroRetryRunId = null;
 
+        var pendingCount = Math.Max(live?.PendingCount ?? 0, _snapshot.Workflow?.Pending ?? 0);
+
         if (live is { IsActive: true })
         {
             var elapsed = live.ActiveStartedAtUtc is { } started
@@ -95,13 +97,15 @@ internal partial class AcademicDrawer
             {
                 live.ActiveGroupName,
                 live.ActiveStartedAtUtc is not null ? $"已跑 {elapsed}s" : null,
-                live.PendingCount > 0 ? $"待处理 {live.PendingCount} 条" : null
+                pendingCount > 0 ? $"待处理 {pendingCount} 条" : null
             }.Where(part => !string.IsNullOrWhiteSpace(part)));
             LedgerHeroSubtitle.Text = JoinLedgerStatus(live.ActiveStage, live.ArchiveStatus);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            LedgerHeroClearPendingButton.Visibility = Visibility.Visible;
+            LedgerHeroClearPendingButton.IsEnabled = !_busy;
             UpdateLedgerTick(active: true);
             return;
         }
@@ -130,23 +134,25 @@ internal partial class AcademicDrawer
             LedgerHeroRefreshButton.Visibility = Visibility.Visible;
             LedgerHeroRefreshButton.IsEnabled = !_busy;
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            LedgerHeroClearPendingButton.Visibility = Visibility.Visible;
+            LedgerHeroClearPendingButton.IsEnabled = !_busy;
             UpdateLedgerTick(active: true);
             return;
         }
 
         UpdateLedgerTick(active: false);
 
-        if (live is { ArchiveStatus: not null } or { PendingCount: > 0 })
+        if (live is { ArchiveStatus: not null } || pendingCount > 0)
         {
             var latestNoticeRun = runs.FirstOrDefault(run =>
                 run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community);
             var retryCount = _snapshot.Workflow?.Failed ?? 0;
-            var queued = Math.Max(0, live.PendingCount - retryCount);
+            var queued = Math.Max(0, pendingCount - retryCount);
             LedgerHeroDot.Fill = LedgerHeroAmberBrush;
             LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "学业通知等待手动重试" : "学业通知待处理";
             LedgerHeroMeta.Text = JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
                 retryCount > 0 ? $"多次处理未完成 {retryCount:N0} 条" : null);
-            LedgerHeroSubtitle.Text = JoinLedgerStatus(live.ArchiveStatus,
+            LedgerHeroSubtitle.Text = JoinLedgerStatus(live?.ArchiveStatus,
                 latestNoticeRun is { Status: AcademicProcessingRunStatus.Succeeded }
                     ? $"最近学业整理 · {latestNoticeRun.GroupName} · {BuildRunSummary(latestNoticeRun)}"
                     : latestNoticeRun?.ErrorSummary);
@@ -158,6 +164,8 @@ internal partial class AcademicDrawer
             _heroRetryRunId = canRetry ? latestNoticeRun!.Id : null;
             LedgerHeroRetryButton.Visibility = Visible(canRetry);
             LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
+            LedgerHeroClearPendingButton.Visibility = Visibility.Visible;
+            LedgerHeroClearPendingButton.IsEnabled = !_busy;
             return;
         }
 
@@ -171,6 +179,7 @@ internal partial class AcademicDrawer
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            LedgerHeroClearPendingButton.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -190,6 +199,7 @@ internal partial class AcademicDrawer
             _heroRetryRunId = canRetry ? latest.Id : null;
             LedgerHeroRetryButton.Visibility = Visible(canRetry);
             LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
+            LedgerHeroClearPendingButton.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -206,6 +216,7 @@ internal partial class AcademicDrawer
         LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
         LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
         LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+        LedgerHeroClearPendingButton.Visibility = Visibility.Collapsed;
     }
 
     private static string JoinLedgerStatus(string? first, string? second) =>
@@ -293,7 +304,26 @@ internal partial class AcademicDrawer
 
     private async void LedgerHeroRefresh_OnClick(object sender, RoutedEventArgs args)
     {
+        const string title = "确认开始全面刷新";
+        const string message = "「全面刷新」会补扫近 7 天已授权群消息、重排队近 3 天未建项消息，并重新核对近期已保存事项，会消耗较多模型额度。\n\n确定要开始全面刷新吗？";
+        var owner = Window.GetWindow(this);
+        var answer = owner is not null
+            ? MessageBox.Show(owner, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+            : MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes) return;
         await RunAsync(_source.RefreshAsync, "未能开始全面刷新，请重试。");
+    }
+
+    private async void LedgerHeroClearPending_OnClick(object sender, RoutedEventArgs args)
+    {
+        const string title = "清空待处理队列";
+        const string message = "确定清空当前待处理队列并取消未完成的全面刷新吗？\n\n清空后这些排队消息将跳过本次自动整理，之后恢复自动整理时只会处理新收到的消息；已保存的事项、日程和整理流水记录不受影响。";
+        var owner = Window.GetWindow(this);
+        var answer = owner is not null
+            ? MessageBox.Show(owner, message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+            : MessageBox.Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes) return;
+        await RunAsync(_source.ClearPendingQueueAsync, "未能清空待处理队列，请重试。");
     }
 
     private async void LedgerHeroRetry_OnClick(object sender, RoutedEventArgs args)

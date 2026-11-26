@@ -1356,6 +1356,58 @@
                                         Visibility="{Binding IsUnrelated, Converter={StaticResource BooleanVisibility}}">
                                   <TextBlock Text="{Binding UnrelatedReason}" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
                                 </Border>
+                                <!-- Correlated / Tentative Session Quoted Reference Cards -->
+                                <ItemsControl ItemsSource="{Binding AttachedProposals}" Margin="-14,7,0,0"
+                                              Visibility="{Binding HasAttachedProposals, Converter={StaticResource BooleanVisibility}}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                      <Border Background="#FAF4E6" BorderBrush="#C89B50" BorderThickness="3,0,0,0"
+                                              CornerRadius="0,7,7,0" Padding="10,7,9,7" Margin="0,0,0,5">
+                                        <StackPanel>
+                                          <Grid>
+                                            <Grid.ColumnDefinitions>
+                                              <ColumnDefinition Width="*"/>
+                                              <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <WrapPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                              <Border CornerRadius="4" Background="#F4DFB7" BorderBrush="#DEC088" BorderThickness="1"
+                                                      Padding="5,1" Margin="0,0,6,2" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding QuotedReferenceBadge}" FontSize="10" FontWeight="SemiBold" Foreground="#7E4C10"/>
+                                              </Border>
+                                              <TextBlock p:LinkText.Text="{Binding Title}" p:LinkText.LinkForeground="#8A602B"
+                                                         FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                                                         TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                            </WrapPanel>
+                                            <WrapPanel Grid.Column="1" VerticalAlignment="Top" HorizontalAlignment="Right" IsEnabled="{Binding CanResolve}">
+                                              <Button Content="采用" Tag="Accept" Click="ResolveProposal_OnClick" Style="{StaticResource AcademicLightPanePrimaryAction}" ToolTip="采用这条关联安排"/>
+                                              <Button Content="修改" Click="EditProposal_OnClick" Style="{StaticResource ChecklistAction}" ToolTip="修改后采用"/>
+                                              <Button Content="舍弃" Tag="Reject" Click="ResolveProposal_OnClick" Style="{StaticResource ChecklistAction}" ToolTip="舍弃这条建议"/>
+                                            </WrapPanel>
+                                          </Grid>
+                                          <TextBlock Text="{Binding QuotedScheduleLine}" FontSize="11.5" FontWeight="SemiBold"
+                                                     Foreground="#5E4622" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                          <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
+                                                     FontSize="11" Foreground="#7D5218" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                          <ToggleButton Style="{StaticResource AcademicCardExpandPill}" Content="对照原文"
+                                                        HorizontalAlignment="Left" Margin="0,5,0,0"
+                                                        IsChecked="{Binding IsExpanded, ElementName=QuotedProposalExpander, Mode=TwoWay}"/>
+                                          <Expander x:Name="QuotedProposalExpander" Header="对照原文"
+                                                    IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}" Expanded="EvidenceExpander_OnExpanded"
+                                                    Template="{StaticResource AcademicCardHiddenHeaderExpanderTemplate}">
+                                            <Border Background="#F7EFE0" BorderBrush="#E3D4B9" BorderThickness="1" CornerRadius="6" Padding="9,7" Margin="0,6,0,0">
+                                              <StackPanel>
+                                                <TextBox Text="{Binding EvidenceDisplayText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
+                                                         FontSize="11.5" MaxHeight="140" VerticalScrollBarVisibility="Auto"/>
+                                                <Button Content="打开 QQ 原消息" DataContext="{Binding SourceLink}" Click="OpenEvidence_OnClick"
+                                                        Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
+                                              </StackPanel>
+                                            </Border>
+                                          </Expander>
+                                        </StackPanel>
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <Border BorderBrush="#E5D7BF" BorderThickness="0,1,0,0" Padding="0,7,0,0" Margin="-14,7,0,0"
                                         Visibility="{Binding HasRegistration, Converter={StaticResource BooleanVisibility}}">
                                   <StackPanel>
@@ -2351,8 +2403,11 @@
                             Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
                             ToolTip="补查已授权群的消息，并重新整理近期事项；比立即整理慢。"/>
                     <Button x:Name="LedgerHeroRetryButton" Content="重新整理" Click="LedgerHeroRetry_OnClick"
-                            Style="{StaticResource ChecklistAction}" Visibility="Collapsed"
+                            Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
                             ToolTip="重新整理最近一批未完成的消息"/>
+                    <Button x:Name="LedgerHeroClearPendingButton" Content="清空待处理" Click="LedgerHeroClearPending_OnClick"
+                            Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
+                            ToolTip="清空当前待处理队列并取消未完成的全面刷新/重摘要（不影响已保存的事项和流水记录）"/>
                   </StackPanel>
                   <StackPanel>
                     <WrapPanel VerticalAlignment="Center">
