@@ -318,7 +318,6 @@ public sealed partial class MainWindowViewModel
         if (ReceptionHealth.State is ReceptionHealthState.Idle or ReceptionHealthState.Starting)
             SetReceptionHealth(new(ReceptionHealthState.Paused));
         const string message = "QQ 后台连接尚未确认，可在工作台重新连接。";
-        if (!HasWorkspaceNotice) SetWorkspaceNotice(message, isError: false);
         AddApplicationNotice(message);
     }
 
@@ -462,6 +461,27 @@ public sealed partial class MainWindowViewModel
     {
         SetWorkspaceNotice(message, isError: false, autoDismiss: autoDismiss);
         AddApplicationNotice(message);
+    }
+
+    /// <summary>Records a startup status message in the left-bottom notice log without showing a top-right popup banner.</summary>
+    public void RecordStartupNotice(string message)
+    {
+        ClearStartupTransientBanner();
+        if (!string.IsNullOrWhiteSpace(message))
+            AddApplicationNotice(message);
+    }
+
+    /// <summary>Dismisses transient startup history/reception banners once startup completes cleanly into the workspace.</summary>
+    public void ClearStartupTransientBanner()
+    {
+        if (WorkspaceNoticeAutoDismiss ||
+            (_receptionNoticeText.Length != 0 && WorkspaceNoticeMessage == _receptionNoticeText) ||
+            (_historyFailureNoticeText.Length != 0 && WorkspaceNoticeMessage == _historyFailureNoticeText))
+        {
+            SetWorkspaceNotice(string.Empty, isError: false);
+        }
+        _receptionNoticeText = string.Empty;
+        _historyFailureNoticeText = string.Empty;
     }
 
     public bool ContinueStartupWithLiveReception(string gapNotice)

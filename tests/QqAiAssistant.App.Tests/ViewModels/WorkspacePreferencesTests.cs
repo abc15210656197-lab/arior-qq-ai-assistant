@@ -282,6 +282,22 @@ public sealed class WorkspacePreferencesTests
     }
 
     [Fact]
+    public void RecordStartupNoticeLogsToSidebarOnlyAndClearsTransientStartupBanner()
+    {
+        var session = new Session();
+        using var vm = Create(session);
+        vm.ConfigureReceptionPreference(true, _ => { });
+        session.EmitHistory(new DesktopHistoryProgress(DesktopHistoryPhase.Failed, 1, 10, 1, HistoryFailureCode.SourceTimeout));
+        Assert.True(vm.HasWorkspaceNotice);
+
+        const string summary = "启动新消息核对请求结束 · 51/61 个会话（不代表 QQ 历史完整）";
+        vm.RecordStartupNotice(summary);
+
+        Assert.False(vm.HasWorkspaceNotice);
+        Assert.Contains(vm.ApplicationNotices, item => item.Text == summary);
+    }
+
+    [Fact]
     public async Task StartupCloseCancelsSilentRestoreWithoutConnecting()
     {
         var session = new Session();

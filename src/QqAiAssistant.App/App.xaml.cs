@@ -181,7 +181,7 @@ public partial class App : Application
             _uiStallMonitor ??= UiStallMonitor.Start(Dispatcher, ReadUiStallContext);
             _academicWorkflow?.StartBackgroundWorkers();
             if (loading.AnimationFailure is not null)
-                viewModel.ReportStartupAnimationFailure(loading.AnimationFailure);
+                viewModel.AddApplicationNotice(loading.AnimationFailure);
             QueueRequestedMemoryInitialization(window, viewModel);
         }
         catch (OperationCanceledException)

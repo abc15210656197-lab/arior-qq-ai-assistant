@@ -220,11 +220,14 @@ public partial class App
             if (sync.RequestsFinished)
             {
                 // Source request completion never certifies QQ retained every
-                // historical message. Preserve limitations in the workspace.
+                // historical message. Record limitations quietly in the left-bottom
+                // notice log without popping a top-right floating banner on launch.
                 if (sync.LimitedNewConversations > 0 || sync.Warnings.Count > 0 || sync.RejectedEmptyConversations.Count > 0 ||
                     sync.AnchorUnavailableConversations.Count > 0 || sync.DeferredConversations.Count > 0 ||
                     sync.TimedOutConversations.Count > 0)
-                    viewModel.ReportStartupSyncLimitations(sync.DisplayText + StartupSyncIssueSummary(viewModel, sync.TimedOutConversations, "已跳过超时"));
+                    viewModel.RecordStartupNotice(sync.DisplayText + StartupSyncIssueSummary(viewModel, sync.TimedOutConversations, "已跳过超时"));
+                else
+                    viewModel.ClearStartupTransientBanner();
                 loading.SetStage(sync.DisplayText);
                 return true;
             }
@@ -236,7 +239,7 @@ public partial class App
                 ArchiveEntryLabel: "进入并继续收件"), token);
             if (action is null)
             {
-                viewModel.ReportStartupSyncLimitations(sync.DisplayText + issueSummary);
+                viewModel.RecordStartupNotice(sync.DisplayText + issueSummary);
                 return viewModel.ReceptionHealth.State == ReceptionHealthState.Receiving;
             }
             if (action == StartupPromptChoice.Retry) continue;
@@ -291,8 +294,7 @@ public partial class App
             {
                 // The session stays as a "cleanup failed" marker: it is never ready and
                 // refuses a second backend. A slow QQ exit must not block opening the archive.
-                viewModel.ReportStartupSyncLimitations("QQ 后台清理未能确认：" + exception.Message + " 已按已有归档进入。",
-                    autoDismiss: false);
+                viewModel.RecordStartupNotice("QQ 后台清理未能确认：" + exception.Message + " 已按已有归档进入。");
             }
         }
     }
