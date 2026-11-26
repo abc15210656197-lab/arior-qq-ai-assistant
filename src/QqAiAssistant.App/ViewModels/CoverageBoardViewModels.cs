@@ -208,7 +208,7 @@ internal static class CoverageBoardRuns
 
     private static int Order(CoverageTimelineState state) => state switch
     {
-        CoverageTimelineState.Failed => 0, CoverageTimelineState.NeedsContinuation => 1, CoverageTimelineState.Synchronizing => 2,
+        CoverageTimelineState.Failed => 0, CoverageTimelineState.Synchronizing => 1, CoverageTimelineState.NeedsContinuation => 2,
         CoverageTimelineState.Loading => 3, CoverageTimelineState.Unknown => 4, CoverageTimelineState.Archived => 5, _ => 6
     };
 }

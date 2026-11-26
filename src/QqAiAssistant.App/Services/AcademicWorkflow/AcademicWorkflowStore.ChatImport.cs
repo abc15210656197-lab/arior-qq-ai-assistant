@@ -34,6 +34,9 @@ public sealed partial class AcademicWorkflowStore
                 var mergedDateRole = proposal.Kind == AcademicItemKind.Notice
                     ? AcademicDateRole.Unspecified
                     : existing.Value.DateRole;
+                var updatedDetails = string.IsNullOrWhiteSpace(proposal.Details)
+                    ? existing.Value.Details
+                    : proposal.Details.Trim();
                 var merged = new AcademicCandidate(
                     string.IsNullOrWhiteSpace(proposal.Title) ? existing.Value.Title : proposal.Title.Trim(),
                     proposal.Kind,
@@ -44,7 +47,7 @@ public sealed partial class AcademicWorkflowStore
                     proposal.Location ?? existing.Value.Location,
                     NeedsReview: false,
                     Change: AcademicChange.Create,
-                    Details: MergeDetails(existing.Value.Details, proposal.Details),
+                    Details: updatedDetails,
                     EndTime: mergedDate is null || mergedTime is null || mergedTime == AcademicClockTime.EndOfDay
                         ? null
                         : proposal.EndTime ?? (proposal.Time is null && (proposal.Date is null || proposal.Date == existing.Value.Date)
@@ -61,15 +64,55 @@ public sealed partial class AcademicWorkflowStore
                 };
                 ValidateCandidate(merged, requireEvidence: false);
 
-                var placement = existing.GetDisposition() == AcademicItemDisposition.Held && merged.Date is { } placedDate
-                    ? new AcademicCalendarPlacement(placedDate, merged.Time) { PreserveSourceTiming = true }
-                    : existing.CalendarPlacement;
+                var previousDisposition = existing.GetDisposition();
+                var wantsMount = proposal.PlaceOnCalendar || proposal.CalendarDate is not null;
+                var effectiveDisposition = wantsMount
+                    ? AcademicItemDisposition.Held
+                    : proposal.TargetDisposition ?? previousDisposition;
+                var readReturnDisposition = effectiveDisposition == AcademicItemDisposition.Read
+                    ? (previousDisposition == AcademicItemDisposition.Read ? existing.ReadReturnDisposition : previousDisposition)
+                    : null;
+
+                AcademicCalendarPlacement? placement;
+                if (effectiveDisposition == AcademicItemDisposition.Held)
+                {
+                    if (wantsMount && (proposal.CalendarDate ?? merged.Date) is { } mountDate)
+                    {
+                        var mountTime = proposal.CalendarTime ?? (merged.Time == AcademicClockTime.EndOfDay ? null : merged.Time);
+                        var preserveSource = proposal.CalendarDate is null && proposal.CalendarTime is null &&
+                            merged.Date == mountDate && merged.Time == mountTime;
+                        placement = new AcademicCalendarPlacement(mountDate, mountTime) { PreserveSourceTiming = preserveSource };
+                    }
+                    else if (merged.Date is { } placedDate)
+                    {
+                        placement = new AcademicCalendarPlacement(placedDate, merged.Time) { PreserveSourceTiming = true };
+                    }
+                    else
+                    {
+                        placement = existing.CalendarPlacement;
+                    }
+                }
+                else if (effectiveDisposition == AcademicItemDisposition.Read && readReturnDisposition == AcademicItemDisposition.Held)
+                {
+                    placement = existing.CalendarPlacement;
+                }
+                else
+                {
+                    placement = null;
+                }
+
+                var updatedStatus = effectiveDisposition == AcademicItemDisposition.Held || existing.Status == AcademicItemStatus.Cancelled
+                    ? AcademicItemStatus.Active
+                    : existing.Status;
 
                 saved = UpdateValue(existing, merged, existing.Sources, now) with
                 {
+                    Disposition = effectiveDisposition,
+                    MarkedUnrelated = effectiveDisposition == AcademicItemDisposition.Unrelated,
+                    ReadReturnDisposition = readReturnDisposition,
                     CalendarPlacement = placement,
                     IsCompleted = merged.Kind == AcademicItemKind.Task && existing.IsCompleted,
-                    Status = existing.Status == AcademicItemStatus.Cancelled ? AcademicItemStatus.Active : existing.Status
+                    Status = updatedStatus
                 };
                 items[index] = saved;
                 nextItems = items;
@@ -101,9 +144,21 @@ public sealed partial class AcademicWorkflowStore
                     DateRole: dateRole) { UndatedTime = proposal.Date is null ? safeTime : null };
                 ValidateCandidate(candidate, requireEvidence: false);
 
-                var placement = targetDisposition == AcademicItemDisposition.Held && candidate.Date is { } placedDate
-                    ? new AcademicCalendarPlacement(placedDate, candidate.Time) { PreserveSourceTiming = true }
-                    : null;
+                AcademicCalendarPlacement? placement = null;
+                if (targetDisposition == AcademicItemDisposition.Held)
+                {
+                    if ((proposal.PlaceOnCalendar || proposal.CalendarDate is not null) && (proposal.CalendarDate ?? candidate.Date) is { } mountDate)
+                    {
+                        var mountTime = proposal.CalendarTime ?? (candidate.Time == AcademicClockTime.EndOfDay ? null : candidate.Time);
+                        var preserveSource = proposal.CalendarDate is null && proposal.CalendarTime is null &&
+                            candidate.Date == mountDate && candidate.Time == mountTime;
+                        placement = new AcademicCalendarPlacement(mountDate, mountTime) { PreserveSourceTiming = preserveSource };
+                    }
+                    else if (candidate.Date is { } placedDate)
+                    {
+                        placement = new AcademicCalendarPlacement(placedDate, candidate.Time) { PreserveSourceTiming = true };
+                    }
+                }
 
                 saved = new AcademicItem(
                     NewId(),
@@ -128,7 +183,7 @@ public sealed partial class AcademicWorkflowStore
                 AcademicProcessingLedgerBuilder.TruncatePreserveLines(proposal.Evidence, AcademicProcessingLedgerBuilder.MaximumPreviewLength),
                 ledgerOutcome,
                 proposal.Action == AcademicChatProposalAction.Update
-                    ? proposal.ChangeSummary ?? "通过对话框确认修改已有事项。"
+                    ? proposal.ChangeSummary ?? (proposal.PlaceOnCalendar ? "通过对话框确认修改并挂载到周历。" : "通过对话框确认修改已有事项。")
                     : targetDisposition == AcademicItemDisposition.Held ? "通过对话框确认并直接挂起。" : "通过对话框确认存入待确认。",
                 [saved.Value.DisplayTitle ?? saved.Value.Title]);
             var ledgerRun = new AcademicProcessingRunRecord(
@@ -160,15 +215,5 @@ public sealed partial class AcademicWorkflowStore
             Persist(_state with { Items = nextItems, ProcessingLedger = nextLedger });
             return CopyItem(saved);
         }
-    }
-
-    private static string? MergeDetails(string? existing, string? incoming)
-    {
-        if (string.IsNullOrWhiteSpace(incoming)) return existing;
-        if (string.IsNullOrWhiteSpace(existing)) return incoming.Trim();
-        var cleanIncoming = incoming.Trim();
-        if (existing.Contains(cleanIncoming, StringComparison.Ordinal)) return existing;
-        var combined = existing.TrimEnd() + "\n" + cleanIncoming;
-        return combined.Length <= 1500 ? combined : combined[..1500];
     }
 }

@@ -193,6 +193,7 @@ internal sealed class StartupIncrementalSyncLedger
 internal sealed class StartupIncrementalSyncCoordinator
 {
     internal static readonly TimeSpan MaximumSourceDuration = TimeSpan.FromMinutes(2);
+    internal const int MaximumIncompleteForwardRetries = 4;
     private readonly StartupIncrementalSyncLedger _ledger;
     private readonly Func<bool> _isCurrent;
     private readonly Func<StartupConversationWindow, CancellationToken, Task<ArchiveRangeReadiness>> _refresh;
@@ -351,6 +352,25 @@ internal sealed class StartupIncrementalSyncCoordinator
                             { result = new(false, [new(window.ScopeKey, HistoryFailureClassifier.Classify(exception))]); }
                         }
                     }
+                    // Under SnowLuma, an active group with >=1 page of offline messages returns Incomplete after each
+                    // forward recovery batch (persisting that batch and advancing the local anchor). Hop forward a few
+                    // times automatically so startup finishes cleanly; if still incomplete, it defers with a resumable checkpoint.
+                    var incompleteRetries = 0;
+                    while (!result.RequestsFinished && result.Issues.Count > 0 &&
+                           result.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.Incomplete) &&
+                           incompleteRetries < MaximumIncompleteForwardRetries &&
+                           !linked.Token.IsCancellationRequested && _isCurrent())
+                    {
+                        bool canRetry;
+                        lock (_state) canRetry = _health == ReceptionHealthState.Receiving;
+                        if (!canRetry) break;
+                        incompleteRetries++;
+                        RenewProgressBudget();
+                        try { result = await _refresh(window, linked.Token).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception exception)
+                        { result = new(false, [new(window.ScopeKey, HistoryFailureClassifier.Classify(exception))]); }
+                    }
                     linked.Token.ThrowIfCancellationRequested();
                     RenewProgressBudget(); // Advancing through a typed conversation result is real orchestration progress.
                     if (!_isCurrent()) return Result(issues, false, HistoryFailureCode.StateInvalid, processed, pages);
@@ -439,12 +459,14 @@ internal sealed class StartupIncrementalSyncCoordinator
             .Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
         var noAnchor = pending.Where(issue => anchorless.Contains(issue.ScopeKey)).ToArray();
         pending.RemoveAll(issue => anchorless.Contains(issue.ScopeKey));
-        // Budgeted or backed-off on purpose to keep QQ requests low: resumable, never green, not holding startup.
-        // A window mixing this with a missing anchor (another by-design limit) does not hold startup either.
+        // Budgeted, backed-off, or multi-batch forward catch-up still remaining after startup's bounded hops:
+        // resumable, never green, not holding startup. Mixing with a missing anchor (another by-design limit)
+        // does not hold startup either.
         var deferredKeys = windows.Where(item => !item.Completed && !rejectedEmpty.Contains(item.ScopeKey) && !anchorless.Contains(item.ScopeKey) &&
-                issues.Any(issue => issue.ScopeKey == item.ScopeKey && issue.ErrorCode == HistoryFailureCode.RateLimitDeferred) &&
+                issues.Any(issue => issue.ScopeKey == item.ScopeKey &&
+                    issue.ErrorCode is HistoryFailureCode.RateLimitDeferred or HistoryFailureCode.Incomplete) &&
                 issues.Where(issue => issue.ScopeKey == item.ScopeKey).All(issue =>
-                    issue.ErrorCode is HistoryFailureCode.RateLimitDeferred or HistoryFailureCode.SourceNoHistoryAnchor))
+                    issue.ErrorCode is HistoryFailureCode.RateLimitDeferred or HistoryFailureCode.Incomplete or HistoryFailureCode.SourceNoHistoryAnchor))
             .Select(item => item.ScopeKey).ToHashSet(StringComparer.Ordinal);
         var deferred = pending.Where(issue => deferredKeys.Contains(issue.ScopeKey)).ToArray();
         pending.RemoveAll(issue => deferredKeys.Contains(issue.ScopeKey));

@@ -1023,8 +1023,8 @@
                                           </Style>
                                         </WrapPanel.Resources>
                                         <Button Content="存入待确认" Command="{Binding SaveToPendingCommand}" Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
-                                        <Button Content="直接挂起" Command="{Binding SaveToHeldCommand}" Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
-                                        <Button Content="确认应用修改" Command="{Binding ApplyUpdateCommand}" Visibility="{Binding IsUpdate, Converter={StaticResource BooleanVisibility}}"/>
+                                        <Button Content="{Binding SaveToHeldLabel}" Command="{Binding SaveToHeldCommand}" Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
+                                        <Button Content="{Binding ApplyUpdateLabel}" Command="{Binding ApplyUpdateCommand}" Visibility="{Binding IsUpdate, Converter={StaticResource BooleanVisibility}}"/>
                                         <Button Content="放弃" Command="{Binding DismissCommand}"/>
                                       </WrapPanel>
                                     </StackPanel>

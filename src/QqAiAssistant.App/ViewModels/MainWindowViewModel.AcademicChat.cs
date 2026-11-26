@@ -91,22 +91,37 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
         _commit = commit;
         _onCommitted = onCommitted;
         ActionBadge = proposal.Action == AcademicChatProposalAction.Update
-            ? "修改已有事项"
-            : proposal.Kind switch
-            {
-                AcademicItemKind.Event => "新建日程",
-                AcademicItemKind.Notice => "新建通知",
-                _ => "新建待办"
-            };
+            ? (proposal.PlaceOnCalendar ? "修改并挂载周历"
+                : proposal.TargetDisposition == AcademicItemDisposition.Held ? "修改并挂起"
+                : "修改已有事项")
+            : proposal.PlaceOnCalendar
+                ? "新建并挂载周历"
+                : proposal.Kind switch
+                {
+                    AcademicItemKind.Event => "新建日程",
+                    AcademicItemKind.Notice => "新建通知",
+                    _ => "新建待办"
+                };
+        ApplyUpdateLabel = proposal.PlaceOnCalendar
+            ? "确认修改并挂载"
+            : proposal.TargetDisposition == AcademicItemDisposition.Held
+                ? "确认修改并挂起"
+                : "确认应用修改";
+        SaveToHeldLabel = proposal.PlaceOnCalendar ? "挂起并挂载周历" : "直接挂起";
         Title = proposal.Title;
         TargetLabel = string.IsNullOrWhiteSpace(proposal.TargetItemTitle) ? string.Empty : $"原事项：{proposal.TargetItemTitle}";
+        var displayDate = proposal.PlaceOnCalendar ? (proposal.CalendarDate ?? proposal.Date) : proposal.Date;
+        var displayTime = proposal.PlaceOnCalendar ? (proposal.CalendarTime ?? proposal.Time) : proposal.Time;
+        var displayEndTime = proposal.PlaceOnCalendar && proposal.CalendarTime is not null && proposal.CalendarTime != proposal.Time
+            ? null : proposal.EndTime;
         var timing = new AcademicCandidate(proposal.Title, proposal.Kind, proposal.Evidence,
-            Date: proposal.Date, Time: proposal.Date is null ? null : proposal.Time, EndTime: proposal.EndTime,
-            DateRole: proposal.Kind == AcademicItemKind.Task ? AcademicDateRole.Deadline : AcademicDateRole.Start)
-            { UndatedTime = proposal.Date is null ? proposal.Time : null };
-        DateLabel = proposal.Date is { } date ? AcademicDrawer.FormatCompactCardDay(date) :
+            Date: displayDate, Time: displayDate is null ? null : displayTime, EndTime: displayEndTime,
+            DateRole: proposal.PlaceOnCalendar ? AcademicDateRole.Start
+                : proposal.Kind == AcademicItemKind.Task ? AcademicDateRole.Deadline : AcademicDateRole.Start)
+            { UndatedTime = displayDate is null ? displayTime : null };
+        DateLabel = displayDate is { } date ? AcademicDrawer.FormatCompactCardDay(date) :
             proposal.Kind == AcademicItemKind.Notice ? "知晓通知" : "未定日期";
-        TimeLabel = proposal.Kind == AcademicItemKind.Notice && proposal.Date is null && proposal.Time is null
+        TimeLabel = proposal.Kind == AcademicItemKind.Notice && displayDate is null && displayTime is null
             ? string.Empty : AcademicDrawer.ScheduleTimeLabel(timing);
         MetaLine = string.Join(" · ", new[] { proposal.Course, proposal.Location }.Where(value => !string.IsNullOrWhiteSpace(value)));
         Details = proposal.Details ?? string.Empty;
@@ -114,9 +129,16 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
 
         SaveToPendingCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Pending, "✓ 已存入待确认"),
             () => !_busy && !_resolved && IsCreate);
-        SaveToHeldCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Held, "✓ 已直接挂起"),
+        SaveToHeldCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Held,
+                proposal.PlaceOnCalendar ? "✓ 已挂起并挂载到周历" : "✓ 已直接挂起"),
             () => !_busy && !_resolved && IsCreate);
-        ApplyUpdateCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Pending, "✓ 已更新原事项"),
+        ApplyUpdateCommand = new AsyncRelayCommand(() => CommitAsync(
+                proposal.TargetDisposition is AcademicItemDisposition.Held or AcademicItemDisposition.Pending
+                    ? proposal.TargetDisposition.Value
+                    : AcademicItemDisposition.Pending,
+                proposal.PlaceOnCalendar ? "✓ 已更新并挂载到周历"
+                    : proposal.TargetDisposition == AcademicItemDisposition.Held ? "✓ 已更新并挂起"
+                    : "✓ 已更新原事项"),
             () => !_busy && !_resolved && IsUpdate);
         DismissCommand = new RelayCommand(() =>
         {
@@ -129,6 +151,8 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
 
     internal AcademicChatImportProposal Proposal { get; }
     public string ActionBadge { get; }
+    public string ApplyUpdateLabel { get; }
+    public string SaveToHeldLabel { get; }
     public string Title { get; }
     public string DateLabel { get; }
     public string TimeLabel { get; }

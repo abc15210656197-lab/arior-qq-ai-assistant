@@ -23,7 +23,11 @@ public sealed record AcademicChatImportProposal(
     string? Location,
     string? Details,
     string Evidence,
-    string? ChangeSummary);
+    string? ChangeSummary,
+    AcademicItemDisposition? TargetDisposition = null,
+    bool PlaceOnCalendar = false,
+    DateOnly? CalendarDate = null,
+    TimeOnly? CalendarTime = null);
 
 public sealed record AcademicChatContextTurn(string Role, string Content, DateTimeOffset? AtUtc = null);
 
@@ -168,6 +172,29 @@ internal static class AcademicChatImportService
             var endTime = time is null || time == AcademicClockTime.EndOfDay ? null : ParseTime(raw.EndTime, allowEndOfDay: false);
             if (endTime <= time) endTime = null;
 
+            var targetDisposition = ParseDisposition(raw.Disposition);
+            var calendarDate = ParseDate(raw.CalendarDate);
+            var calendarTime = ParseTime(raw.CalendarTime, allowEndOfDay: false);
+            var placeOnCalendar = raw.PlaceOnCalendar == true || calendarDate is not null || calendarTime is not null;
+            if (!placeOnCalendar && MountCalendarIntentPattern.IsMatch(userInput))
+                placeOnCalendar = true;
+            if (placeOnCalendar)
+            {
+                targetDisposition = AcademicItemDisposition.Held;
+                calendarDate ??= date ?? (referenceDate is { } mountAnchor
+                    ? TryResolveRelativeDate(userInput, cleanEvidence, envelope.Reply, mountAnchor) : null) ?? target?.Value.Date;
+                calendarTime ??= time is { } t && t != AcademicClockTime.EndOfDay ? t : null;
+                if (date is null && calendarDate is not null)
+                {
+                    date = calendarDate;
+                    time ??= calendarTime;
+                }
+            }
+            else if (targetDisposition is null && HoldIntentPattern.IsMatch(userInput))
+            {
+                targetDisposition = AcademicItemDisposition.Held;
+            }
+
             var title = CleanLine(raw.Title, 80);
             if (title.Length == 0) continue;
             var course = CleanOptional(raw.Course, 64);
@@ -175,7 +202,8 @@ internal static class AcademicChatImportService
             var details = CleanMultiline(WithoutCitationMarkers(raw.Details), 500);
             var evidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 800) ?? CleanMultiline(userInput, 400) ?? title;
             var changeSummary = action == AcademicChatProposalAction.Update
-                ? CleanMultiline(WithoutCitationMarkers(raw.ChangeSummary), 240) ?? BuildFallbackChangeSummary(target!, date, time, endTime, location, details)
+                ? CleanMultiline(WithoutCitationMarkers(raw.ChangeSummary), 240)
+                  ?? BuildFallbackChangeSummary(target!, title, date, time, endTime, location, details, targetDisposition, placeOnCalendar, calendarDate, calendarTime)
                 : null;
 
             proposals.Add(new AcademicChatImportProposal(
@@ -192,7 +220,11 @@ internal static class AcademicChatImportService
                 location,
                 details,
                 evidence,
-                changeSummary));
+                changeSummary,
+                targetDisposition,
+                placeOnCalendar,
+                calendarDate,
+                calendarTime));
         }
 
         var reply = string.IsNullOrWhiteSpace(envelope.Reply)
@@ -269,10 +301,13 @@ internal static class AcademicChatImportService
         sb.AppendLine("   - notice：无需待办动作或到场、但用户可能想回头查的确定事实或有用资料入口（如换教室、调课、出分/公示、系统维护、政策说明、转发的课件/链接/影音——把链接或入口收进 details）。结构红线：notice 不得含截止时间（时间不得写 24:00），有明确截止的应判为 task。");
         sb.AppendLine("2. 日期用 yyyy-MM-dd，时间用 HH:mm（仅 task 截止可用 24:00），未知字段一律填 null，绝不臆造日期或地点。");
         sb.AppendLine("   相对日期（「今天/明天/后天/本周六/周六/下周一」等）换算：若原文或截图自带明确的日历日期锚点（如「2026年11月10日」「11月10日」），按原文锚点换算；否则（包括刚截取的聊天截图、仅有「昨天/今天/星期X」聊天头或无日期锚点的材料）一律以当前提交时间（上方对照表）为锚点算出确切 yyyy-MM-dd，不要留空。只有完全没提日期/星期，或明确写了「待定/暂定/未定/另行通知」时，date 才填 null（此时若钟点明确，time 仍填写）。");
-        sb.AppendLine("3. 如果用户通过 @ 提及了已有事项或结合最近对话指代了该事项，并给出了改期、换地点或补充要求，action 填 \"update\"、target_item_id 填对应的已有事项 id，并在 change_summary 用简洁中文写明修改前后对比；否则 action 填 \"create\"、target_item_id 填 null。");
-        sb.AppendLine("4. evidence 尽量逐字摘自用户本轮输入或图片可见原话。卡片字段只写可读内容，不带内部引用编号。下方的「提交前最近对话上下文」仅用于消解指代（「那个/它」），不是待录入的新原文。");
-        sb.AppendLine("5. 仅返回一个合法 JSON 对象，不要输出 Markdown 代码块之外的多余解释，格式如下：");
-        sb.AppendLine("{\"reply\":\"一句简明中文摘要\",\"proposals\":[{\"action\":\"create\",\"target_item_id\":null,\"kind\":\"task|event|notice\",\"title\":\"标题\",\"course\":null,\"date\":null,\"time\":null,\"end_time\":null,\"location\":null,\"details\":\"补充要点（含链接/入口）\",\"evidence\":\"逐字关键原话\",\"change_summary\":null}]}");
+        sb.AppendLine("3. 一切以用户本轮指令为准（最高权威）：用户直接要求修改标题、编号、内容、时间、地点、状态或排期（例如把 Session 2.3 改成 Session 2.2、挂载到周日下午一点）时，用户的口头/文字指令就是最终权威事实，必须严格照办，绝不质疑用户与原通知是否一致，绝不在 reply、details 或 change_summary 中输出「未核实引用」「现有检索证据不足」「无法确定具体要求是否相同」等质疑或免责话术。");
+        sb.AppendLine("   - 如果用户通过 @ 提及了已有事项或结合最近对话指代了该事项，action 填 \"update\"、target_item_id 填对应的已有事项 id，并在 change_summary 用简洁中文写明修改前后对比；否则 action 填 \"create\"、target_item_id 填 null。");
+        sb.AppendLine("   - 修改已有事项时，title 与 details 请输出完整更新后的内容（同步替换被改动的编号/字样，保留用户未要求改动的原有说明，不留旧的矛盾字样；若用户未要求改 details 且原说明中无须同步替换的旧字样，details 可填 null 以保留原说明）。");
+        sb.AppendLine("4. 支持挂载到周历与状态移动：若用户要求把事项「挂载到/挂到/排到/排入周历/加入周历/安排到某个时间」，将 \"disposition\" 设为 \"held\"、\"place_on_calendar\" 设为 true，并按上方近几日对照表填好确切 \"calendar_date\"（yyyy-MM-dd）与 \"calendar_time\"（HH:mm，如周日下午一点 → 13:00）；若原事项没有日期或用户是在改期，也同步填到 date/time；若原事项已有不同截止日期且用户仅要把执行时段挂载到周历，保留原截止 date/time 并把周历挂载槽位填在 calendar_date/calendar_time。若用户仅要求「挂起/移到待确认/标记已读/移到与我无关」，填对应 \"disposition\"（held|pending|read|unrelated），不需要变动时填 null。");
+        sb.AppendLine("5. evidence 尽量逐字摘自用户本轮输入或图片可见原话。卡片字段只写可读内容，不带内部引用编号。下方的「提交前最近对话上下文」仅用于消解指代（「那个/它」），不是待录入的新原文。");
+        sb.AppendLine("6. 仅返回一个合法 JSON 对象，不要输出 Markdown 代码块之外的多余解释，格式如下：");
+        sb.AppendLine("{\"reply\":\"一句简明中文摘要\",\"proposals\":[{\"action\":\"create|update\",\"target_item_id\":null,\"kind\":\"task|event|notice\",\"title\":\"标题\",\"course\":null,\"date\":null,\"time\":null,\"end_time\":null,\"location\":null,\"details\":\"补充要点（含链接/入口）\",\"evidence\":\"逐字关键原话\",\"change_summary\":null,\"disposition\":null,\"place_on_calendar\":false,\"calendar_date\":null,\"calendar_time\":null}]}");
         var turns = (recentTurns ?? [])
             .Where(t => !string.IsNullOrWhiteSpace(t.Content))
             .TakeLast(MaximumContextTurns * 2)
@@ -441,10 +476,32 @@ internal static class AcademicChatImportService
         return trimmed.Length <= limit ? trimmed : trimmed[..(limit - 1)] + "…";
     }
 
-    private static string BuildFallbackChangeSummary(AcademicItem target, DateOnly? date, TimeOnly? time,
-        TimeOnly? endTime, string? location, string? details)
+    private static readonly Regex MountCalendarIntentPattern = new(
+        @"(?:挂载到|挂载在|挂到|挂在|排入周历|加入周历|放到周历|挂到周历|挂载到周历|排到周历|安排到周历|挂载(?:\s*到|\s*在)?\s*(?:今天|明天|后天|大后天|周[一二三四五六日天]|星期[一二三四五六日天]|下周|本周|\d))",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static readonly Regex HoldIntentPattern = new(
+        @"(?:直接挂起|移到挂起|放到挂起|帮我挂起|请挂起)",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static AcademicItemDisposition? ParseDisposition(string? value) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            "held" or "挂起" => AcademicItemDisposition.Held,
+            "pending" or "待确认" => AcademicItemDisposition.Pending,
+            "read" or "已读" => AcademicItemDisposition.Read,
+            "unrelated" or "与我无关" => AcademicItemDisposition.Unrelated,
+            _ => null
+        };
+
+    private static string BuildFallbackChangeSummary(AcademicItem target, string title, DateOnly? date, TimeOnly? time,
+        TimeOnly? endTime, string? location, string? details, AcademicItemDisposition? targetDisposition,
+        bool placeOnCalendar, DateOnly? calendarDate, TimeOnly? calendarTime)
     {
         var changes = new List<string>();
+        var oldTitle = target.Value.DisplayTitle ?? target.Value.Title;
+        if (!string.IsNullOrWhiteSpace(title) && !string.Equals(title, oldTitle, StringComparison.Ordinal))
+            changes.Add($"标题：{oldTitle} → {title}");
         if (date is not null && date != target.Value.Date)
             changes.Add($"日期：{target.Value.Date?.ToString("yyyy-MM-dd") ?? "未定"} → {date:yyyy-MM-dd}");
         if (time is not null && time != target.Value.Time)
@@ -454,7 +511,23 @@ internal static class AcademicChatImportService
         if (!string.IsNullOrWhiteSpace(location) && location != target.Value.Location)
             changes.Add($"地点：{target.Value.Location ?? "未注明"} → {location}");
         if (!string.IsNullOrWhiteSpace(details) && details != target.Value.Details)
-            changes.Add("补充了新的详情说明");
+            changes.Add("更新了详情说明");
+        if (placeOnCalendar && (calendarDate ?? date) is { } calDate)
+        {
+            var calTime = calendarTime ?? (time == AcademicClockTime.EndOfDay ? null : time);
+            changes.Add($"挂载周历：{calDate:yyyy-MM-dd}" + (calTime is { } ct ? $" {AcademicClockTime.Format(ct)}" : " 全天"));
+        }
+        else if (targetDisposition is { } disp && disp != target.GetDisposition())
+        {
+            var label = disp switch
+            {
+                AcademicItemDisposition.Held => "挂起",
+                AcademicItemDisposition.Read => "已读",
+                AcademicItemDisposition.Unrelated => "与我无关",
+                _ => "待确认"
+            };
+            changes.Add($"移至{label}");
+        }
         return changes.Count == 0 ? "核对并更新事项内容" : string.Join("；", changes);
     }
 
@@ -481,5 +554,12 @@ internal static class AcademicChatImportService
         public string? Evidence { get; init; }
         [System.Text.Json.Serialization.JsonPropertyName("change_summary")]
         public string? ChangeSummary { get; init; }
+        public string? Disposition { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("place_on_calendar")]
+        public bool? PlaceOnCalendar { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("calendar_date")]
+        public string? CalendarDate { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("calendar_time")]
+        public string? CalendarTime { get; init; }
     }
 }

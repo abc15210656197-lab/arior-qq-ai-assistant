@@ -58,7 +58,8 @@ public sealed partial class MainWindowViewModel
                   (!HasAttachments && _academicFeedback is not null && ChatQuestionRouting.TryReadRememberRequest(question, out _)) ||
                   (_academicFeedback is not null && HasAvailableAiModel &&
                       (!HasAttachments || _attachmentWorkspace is not null) && RecognizesImportWording(_advancedOptions) &&
-                      ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments)) ||
+                      ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments,
+                          _mentionedAcademicItems.Select(chip => chip.Title).ToArray())) ||
                   ((!HasAttachments || (_attachmentWorkspace is not null && _fullReadAiService is not null)) &&
                       HasAvailableAiModel &&
                       (HasMentionedAcademicItems || _chatScopeManager?.GetCurrent() is not null))));
@@ -238,9 +239,13 @@ public sealed partial class MainWindowViewModel
         var rememberFact = !HasAttachments && !capabilitiesOnly && !mediaReceiptOnly && _academicFeedback is not null &&
             ChatQuestionRouting.TryReadRememberRequest(question, out var fact) ? fact : null;
         var localOnly = capabilitiesOnly || mediaReceiptOnly || rememberFact is not null;
-        var onDemandPublicWeb = PublicWebEnabled && _enableAutomaticChatRouting &&
-            (quickFullRead || localOnly || HasAttachments || HasMentionedAcademicItems ||
-             _chatScopeManager?.GetCurrent() is not null);
+        var mentionedTitlesForRouting = _mentionedAcademicItems.Select(chip => chip.Title).ToArray();
+        var earlyAcademicImport = !localOnly && _academicFeedback is not null && RecognizesImportWording(_advancedOptions) &&
+            ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments, mentionedTitlesForRouting);
+        var onDemandPublicWeb = PublicWebEnabled &&
+            (earlyAcademicImport || HasMentionedAcademicItems ||
+             (_enableAutomaticChatRouting &&
+              (quickFullRead || localOnly || HasAttachments || _chatScopeManager?.GetCurrent() is not null)));
         if (PublicWebEnabled && !onDemandPublicWeb)
         {
             var direct = !IsQwenProvider ? _directCodexClient : null;
@@ -267,7 +272,8 @@ public sealed partial class MainWindowViewModel
         var recentAcademicTurns = CaptureRecentAcademicChatContext();
         var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems);
         var explicitAcademicImport = !localOnly && _academicFeedback is not null && RecognizesImportWording(chatOptions) &&
-            ChatQuestionRouting.IsExplicitAcademicImportIntent(question, mentionedItems.Count > 0, capturedAttachments.Length > 0);
+            ChatQuestionRouting.IsExplicitAcademicImportIntent(question, mentionedItems.Count > 0, capturedAttachments.Length > 0,
+                mentionedItems.Select(item => item.Value.DisplayTitle ?? item.Value.Title).ToArray());
         var archiveAcademicImport = !localOnly && !explicitAcademicImport && _academicFeedback is not null &&
             RecordsFromArchive(chatOptions) && ChatQuestionRouting.IsArchiveAcademicImportIntent(question);
         var importClient = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null ? _directCodexClient : _localAiClient;

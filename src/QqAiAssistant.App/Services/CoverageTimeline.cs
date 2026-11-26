@@ -97,23 +97,36 @@ public static class CoverageTimelinePlanner
                 var limit = limits.OrderByDescending(item => item.ObservedUtc).FirstOrDefault();
                 CoverageTimelineState state;
                 string reason;
-                // Keep a known gap visible during retries. An earlier receipt cannot
-                // certify the part of the selection currently being rechecked.
-                if ((count?.Conflicts ?? 0) > 0) { state = CoverageTimelineState.NeedsContinuation; reason = "存在同 ID 内容冲突；原归档保留，当前来源内容不确定。"; }
-                // Until this session's own check concludes, earlier receipts may still be overturned: show loading,
-                // not an earlier green or yellow that the running check could change a moment later.
-                else if (localActivities.Any(item => item.IsPending))
+                // Until this session's own startup check concludes, earlier receipts may still be overturned: show
+                // synchronizing/loading rather than a stale result from an earlier session.
+                if (localActivities.Any(item => item.IsPending))
                 {
                     var running = localActivities.Any(item => item.IsActive);
                     state = running ? CoverageTimelineState.Synchronizing : CoverageTimelineState.Loading;
                     reason = running ? "这段时间正在执行本机来源补查。" : "本次启动的来源核对尚未完成；完成后显示实际状态。";
                 }
+                // Priority order: Failed (red) > Synchronizing (purple) > NeedsContinuation (yellow) >
+                // Loading (blue) > RequestFinished (green) > Archived > Unknown.
+                else if (failure is { State: ArchiveTimelineReceiptState.Failed })
+                {
+                    state = CoverageTimelineState.Failed;
+                    reason = Reason(failure.Reason, paused: false);
+                }
+                else if (localActivities.Any(item => item.IsActive))
+                {
+                    state = CoverageTimelineState.Synchronizing;
+                    reason = "这段时间正在执行本机来源补查。";
+                }
+                else if ((count?.Conflicts ?? 0) > 0)
+                {
+                    state = CoverageTimelineState.NeedsContinuation;
+                    reason = "存在同 ID 内容冲突；原归档保留，当前来源内容不确定。";
+                }
                 else if (failure is not null)
                 {
-                    state = failure.State == ArchiveTimelineReceiptState.Failed ? CoverageTimelineState.Failed : CoverageTimelineState.NeedsContinuation;
-                    reason = Reason(failure.Reason, failure.State == ArchiveTimelineReceiptState.Paused);
+                    state = CoverageTimelineState.NeedsContinuation;
+                    reason = Reason(failure.Reason, paused: true);
                 }
-                else if (localActivities.Any(item => item.IsActive)) { state = CoverageTimelineState.Synchronizing; reason = "这段时间正在执行本机来源补查。"; }
                 else if (Covers(finished, start, end)) { state = CoverageTimelineState.RequestFinished; reason = "来源核对请求已翻至起点或来源末尾；不是 QQ 历史完整的证明。"; }
                 else if (attempted.Length != 0) { state = CoverageTimelineState.NeedsContinuation; reason = "曾尝试补查，但这整段没有完成收据，可继续核对。"; }
                 else if ((count?.Messages ?? 0) > 0)
@@ -136,8 +149,8 @@ public static class CoverageTimelinePlanner
 
     internal static CoverageTimelineState Aggregate(IReadOnlyList<CoverageTimelineConversationStatus> states) =>
         states.Any(item => item.State == CoverageTimelineState.Failed) ? CoverageTimelineState.Failed :
-        states.Any(item => item.State == CoverageTimelineState.NeedsContinuation) ? CoverageTimelineState.NeedsContinuation :
         states.Any(item => item.State == CoverageTimelineState.Synchronizing) ? CoverageTimelineState.Synchronizing :
+        states.Any(item => item.State == CoverageTimelineState.NeedsContinuation) ? CoverageTimelineState.NeedsContinuation :
         states.Any(item => item.State == CoverageTimelineState.Loading) ? CoverageTimelineState.Loading :
         states.All(item => item.State == CoverageTimelineState.RequestFinished) ? CoverageTimelineState.RequestFinished :
         states.Any(item => item.ArchivedMessages > 0) ? CoverageTimelineState.Archived : CoverageTimelineState.Unknown;

@@ -94,29 +94,56 @@ public sealed class CoverageTimelinePlannerTests
         Assert.Equal(CoverageTimelineState.NeedsContinuation, result[2].State);
     }
     [Theory]
-    [InlineData(ArchiveTimelineReceiptState.Failed, CoverageTimelineState.Failed)]
-    [InlineData(ArchiveTimelineReceiptState.Paused, CoverageTimelineState.NeedsContinuation)]
-    public void RetryingAnUnresolvedIntervalDoesNotTemporarilyPaintItGreen(
-        ArchiveTimelineReceiptState receiptState, CoverageTimelineState expected)
+    [InlineData(ArchiveTimelineReceiptState.Failed, CoverageTimelineState.Failed, CoverageTimelineState.Failed)]
+    [InlineData(ArchiveTimelineReceiptState.Paused, CoverageTimelineState.Synchronizing, CoverageTimelineState.NeedsContinuation)]
+    public void RetryingAnUnresolvedIntervalFollowsFailedOverSynchronizingOverYellowPriority(
+        ArchiveTimelineReceiptState receiptState, CoverageTimelineState activeExpected, CoverageTimelineState settledExpected)
     {
         var receipt = new ArchiveTimelineReceipt("1", Start, Start.AddHours(1), receiptState,
             ArchiveTimelineReason.SourceApiRejected, Start.AddDays(2));
-        var snapshot = Snapshot([Done("1", 0, 4), receipt], activities:
+        var activeSnapshot = Snapshot([Done("1", 0, 4), receipt], activities:
             [new("1", Start, Start.AddHours(1), true), new("2", Start, Start.AddHours(1), true)]);
-        var segment = CoverageTimelinePlanner.Build(snapshot)[0];
-        Assert.Equal(expected, segment.State);
-        Assert.Equal(expected, segment.Conversations[0].State);
-        Assert.NotEqual("#348163", segment.Color);
+        var activeSegment = CoverageTimelinePlanner.Build(activeSnapshot)[0];
+        Assert.Equal(activeExpected, activeSegment.State);
+        Assert.Equal(activeExpected, activeSegment.Conversations[0].State);
+        Assert.NotEqual("#348163", activeSegment.Color);
+
+        var settledSnapshot = Snapshot([Done("1", 0, 4), receipt]);
+        var settledSegment = CoverageTimelinePlanner.Build(settledSnapshot)[0];
+        Assert.Equal(settledExpected, settledSegment.Conversations[0].State);
+        Assert.Equal(settledExpected, settledSegment.State);
     }
     [Fact]
-    public void ActiveRetryCannotHideAContentConflictOrDisplayOldCompletion()
+    public void ActiveRetryOverridesYellowConflictWhileRunningAndRevertsWhenFinished()
     {
-        var snapshot = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)],
+        var active = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)],
             [new("1", Start, Start.AddHours(4), true)], 1);
+        var activeSegments = CoverageTimelinePlanner.Build(active);
+        Assert.Equal(CoverageTimelineState.Synchronizing, activeSegments[0].State);
+        Assert.Equal(0, activeSegments[0].Finished);
+        Assert.Equal(CoverageTimelineState.Synchronizing, activeSegments[2].State);
+
+        var settled = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)], count: 1);
+        Assert.Equal(CoverageTimelineState.NeedsContinuation, CoverageTimelinePlanner.Build(settled)[2].State);
+    }
+    [Fact]
+    public void SynchronizingOverridesNeedsContinuationInSingleAndAggregatedBars()
+    {
+        var pausedChat1 = new ArchiveTimelineReceipt("1", Start.AddHours(3), Start.AddHours(4),
+            ArchiveTimelineReceiptState.Paused, ArchiveTimelineReason.Incomplete, Start.AddDays(2));
+        var pausedChat2 = new ArchiveTimelineReceipt("2", Start.AddHours(3), Start.AddHours(4),
+            ArchiveTimelineReceiptState.Paused, ArchiveTimelineReason.Incomplete, Start.AddDays(2));
+        var snapshot = Snapshot(
+            [Done("1", 0, 3), pausedChat1, Done("2", 0, 3), pausedChat2],
+            activities: [new("1", Start, Start.AddHours(4), IsActive: true)],
+            count: 2);
         var segments = CoverageTimelinePlanner.Build(snapshot);
-        Assert.Equal(CoverageTimelineState.Synchronizing, segments[0].State);
-        Assert.Equal(0, segments[0].Finished);
-        Assert.Equal(CoverageTimelineState.NeedsContinuation, segments[2].State);
+
+        // Chat 1 is actively syncing its entire 4-hour window, covering its own yellow pause at hour 3..4.
+        Assert.All(segments, segment => Assert.Equal(CoverageTimelineState.Synchronizing, segment.Conversations[0].State));
+        // Chat 2 is yellow at hour 3..4, yet the aggregated category bar shows purple (Synchronizing > NeedsContinuation).
+        Assert.Equal(CoverageTimelineState.NeedsContinuation, segments[3].Conversations[1].State);
+        Assert.Equal(CoverageTimelineState.Synchronizing, segments[3].State);
     }
     [Fact]
     public void UnverifiedInProgressAndCompletedIntervalsHaveDistinctColors()

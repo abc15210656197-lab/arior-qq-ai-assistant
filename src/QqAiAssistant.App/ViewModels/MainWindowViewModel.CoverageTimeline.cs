@@ -117,7 +117,7 @@ public sealed partial class MainWindowViewModel
                 if (segment.EndUtc <= check.StartUtcInclusive || segment.StartUtc >= check.EndUtcExclusive)
                     return segment;
                 var states = segment.Conversations.Select(item =>
-                    check.GroupIds.Contains(item.ScopeKey) && item.State is not (CoverageTimelineState.Failed or CoverageTimelineState.NeedsContinuation)
+                    check.GroupIds.Contains(item.ScopeKey) && item.State != CoverageTimelineState.Failed
                         ? item with { State = CoverageTimelineState.Synchronizing, Reason = "本次提问正在核对这段来源记录。" }
                         : item).ToArray();
                 return segment with { State = CoverageTimelinePlanner.Aggregate(states), Conversations = states };

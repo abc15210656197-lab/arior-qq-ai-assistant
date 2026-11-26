@@ -341,6 +341,88 @@ public sealed class AcademicSummarizingFeaturesTests
     }
 
     [Fact]
+    public void ChatImport_UpdateAndMountToWeekCalendarReplacesDetailsAndPlacesOnCalendar()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+
+        var initialJson = """
+            {
+              "reply": "已整理英语预习待办。",
+              "proposals": [{
+                "action": "create",
+                "target_item_id": null,
+                "kind": "task",
+                "title": "基础学术英语听说：预习Session 2.3并完成听力练习",
+                "course": "基础学术英语听说",
+                "date": null,
+                "time": null,
+                "end_time": null,
+                "location": null,
+                "details": "预习 Session 2.3 的 Part 1 和 Part 2，并完成教材中的相关听力练习。",
+                "evidence": "预习Session 2.3并完成听力练习",
+                "change_summary": null
+              }]
+            }
+            """;
+        var created = store.ApplyChatImportProposal(
+            Assert.Single(AcademicChatImportService.ParseModelReply(initialJson, "英语课通知", []).Proposals),
+            AcademicItemDisposition.Pending, BaseTime, "gpt-6.1-terra");
+        Assert.Equal(AcademicItemDisposition.Pending, created.GetDisposition());
+        Assert.Null(created.GetCalendarItem());
+
+        var userInstruction = "@基础学术英语听说：预习Session 2.3并完成听力练习 帮我把这个改成session2.2并挂载到周日下午一点";
+        var updateJson = $$"""
+            {
+              "reply": "已按你的要求改为 Session 2.2，并准备挂载到周日 13:00 周历。",
+              "proposals": [{
+                "action": "update",
+                "target_item_id": "{{created.Id}}",
+                "kind": "task",
+                "title": "基础学术英语听说：预习 Session 2.2 并完成听力练习",
+                "course": "基础学术英语听说",
+                "date": "2026-11-29",
+                "time": "13:00",
+                "end_time": null,
+                "location": null,
+                "details": "预习 Session 2.2 的 Part 1 和 Part 2，并完成教材中的相关听力练习。",
+                "evidence": "{{userInstruction}}",
+                "change_summary": "标题：Session 2.3 → Session 2.2；挂载周历：2026-11-29 13:00",
+                "disposition": "held",
+                "place_on_calendar": true,
+                "calendar_date": "2026-11-29",
+                "calendar_time": "13:00"
+              }]
+            }
+            """;
+        var parsedUpdate = AcademicChatImportService.ParseModelReply(
+            updateJson, userInstruction, [created], new DateOnly(2026, 11, 26));
+        var proposal = Assert.Single(parsedUpdate.Proposals);
+        Assert.Equal(AcademicChatProposalAction.Update, proposal.Action);
+        Assert.True(proposal.PlaceOnCalendar);
+        Assert.Equal(AcademicItemDisposition.Held, proposal.TargetDisposition);
+        Assert.Equal(new DateOnly(2026, 11, 29), proposal.CalendarDate);
+        Assert.Equal(new TimeOnly(13, 0), proposal.CalendarTime);
+
+        var updated = store.ApplyChatImportProposal(proposal, AcademicItemDisposition.Held, BaseTime.AddMinutes(2), "gpt-6.1-terra");
+        Assert.Equal("基础学术英语听说：预习 Session 2.2 并完成听力练习", updated.Value.Title);
+        Assert.DoesNotContain("2.3", updated.Value.Details ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("Session 2.2", updated.Value.Details ?? string.Empty, StringComparison.Ordinal);
+        Assert.Equal(AcademicItemDisposition.Held, updated.GetDisposition());
+        Assert.Equal(AcademicItemStatus.Active, updated.Status);
+        var calendarCard = updated.GetCalendarItem();
+        Assert.NotNull(calendarCard);
+        Assert.Equal(new DateOnly(2026, 11, 29), calendarCard!.Value.Date);
+        Assert.Equal(new TimeOnly(13, 0), calendarCard.Value.Time);
+
+        // Reopen from encrypted store to confirm ValidItemDisposition and persistence pass cleanly.
+        var reopened = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(AcademicItemDisposition.Held, reopened.GetDisposition());
+        Assert.Equal(new DateOnly(2026, 11, 29), reopened.GetCalendarItem()!.Value.Date);
+        Assert.Equal(new TimeOnly(13, 0), reopened.GetCalendarItem()!.Value.Time);
+    }
+
+    [Fact]
     public async Task NoticeDeadlineRedlineAndManualRejectClarificationSuppressionHold()
     {
         // 1. Notice with deadline violates Summarizing structural fence: date_role forced unspecified, 24:00 stripped, flagged for review.

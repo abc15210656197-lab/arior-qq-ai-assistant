@@ -608,6 +608,50 @@ public sealed class StartupIncrementalSyncTests
         coordinator.Cancel();
     }
 
+    [Fact]
+    public async Task IncompleteForwardCatchupRetriesAutomaticallyAndCompletes()
+    {
+        var group = Group("12345", "10001", Now.AddHours(-2));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [group], Now);
+        var attempts = 0;
+        var coordinator = Coordinator(ledger, refresh: (window, _) => Task.FromResult(++attempts < 3
+            ? new ArchiveRangeReadiness(false, [new(window.ScopeKey, HistoryFailureCode.Incomplete)])
+            : ArchiveRangeReadiness.Ready));
+        coordinator.ObserveStatus(Status(ReceptionHealthState.Receiving));
+
+        var result = await coordinator.SyncAsync(null, default);
+
+        Assert.Equal(3, attempts);
+        Assert.True(result.RequestsFinished);
+        Assert.Equal(1, result.CompletedConversations);
+        Assert.Empty(result.DeferredConversations);
+        Assert.Empty(result.Issues);
+        coordinator.Cancel();
+    }
+
+    [Fact]
+    public async Task PersistentIncompleteAfterForwardRetriesDefersWithoutHoldingStartup()
+    {
+        var group = Group("12345", "10001", Now.AddHours(-2));
+        var ledger = StartupIncrementalSyncLedger.Capture("12345", [group], Now);
+        var attempts = 0;
+        var coordinator = Coordinator(ledger, refresh: (window, _) =>
+        {
+            attempts++;
+            return Task.FromResult(new ArchiveRangeReadiness(false, [new(window.ScopeKey, HistoryFailureCode.Incomplete)]));
+        });
+        coordinator.ObserveStatus(Status(ReceptionHealthState.Receiving));
+
+        var result = await coordinator.SyncAsync(null, default);
+
+        Assert.Equal(1 + StartupIncrementalSyncCoordinator.MaximumIncompleteForwardRetries, attempts);
+        Assert.True(result.RequestsFinished);
+        Assert.Empty(result.Issues);
+        Assert.Equal(group.GroupId, Assert.Single(result.DeferredConversations).ScopeKey);
+        Assert.False(ledger.Snapshot().Single(item => item.ScopeKey == group.GroupId).Completed);
+        coordinator.Cancel();
+    }
+
     private static StartupIncrementalSyncLedger Ledger() => StartupIncrementalSyncLedger.Capture("12345",
         [Group("12345", "10001", Now.AddHours(-1))], Now);
     private static StartupIncrementalSyncCoordinator Coordinator(StartupIncrementalSyncLedger? ledger = null,
