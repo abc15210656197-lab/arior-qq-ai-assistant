@@ -1399,7 +1399,7 @@
       <StackPanel Grid.Row="1" Margin="30,0,30,20" Visibility="{Binding IsAiMode, Converter={StaticResource BooleanVisibility}}">
         <Grid x:Name="TimelineComposer" Height="184">
         <ContentControl x:Name="TimelineHost" DataContext="{Binding TimeRange}" Loaded="Timeline_OnLoaded" Height="184" HorizontalContentAlignment="Stretch" Panel.ZIndex="2"/>
-        <Border x:Name="QuestionComposerEditor" BorderThickness="0" CornerRadius="18" Margin="14,27,14,26" Padding="12,12,12,12" Background="#FCFAFC" Panel.ZIndex="1">
+        <Border x:Name="QuestionComposerEditor" BorderThickness="0" CornerRadius="18" Margin="14,27,14,26" Padding="12,10" Background="#FCFAFC" Panel.ZIndex="1">
           <Border.Resources>
             <Style x:Key="ComposerMenuFocus" TargetType="Control">
               <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control"/></Setter.Value></Setter>
@@ -1472,7 +1472,7 @@
             <DataTrigger Binding="{Binding HasCoverageTimelineDetails}" Value="True"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
           </Style.Triggers></Style></Border.Style>
           <Grid>
-            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="34"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid>
               <TextBox x:Name="QuestionInput" Text="{Binding AiQuestion, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
                        Background="Transparent" BorderThickness="0" Padding="3,2" MinHeight="20" FontSize="14" MaxLength="16000" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
@@ -1532,7 +1532,15 @@
                 </TextBlock.Style>
               </TextBlock>
             </Grid>
-            <DockPanel Grid.Row="1" Visibility="{Binding HasAttachmentStrip, Converter={StaticResource BooleanVisibility}}" Margin="0,2,0,2" MaxHeight="26">
+            <DockPanel x:Name="ComposerAttachmentStrip" Grid.Row="1" Margin="0,1">
+              <DockPanel.Style>
+                <Style TargetType="DockPanel">
+                  <Setter Property="Visibility" Value="Hidden"/>
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding HasAttachmentStrip}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </DockPanel.Style>
               <Button DockPanel.Dock="Right" Content="取消读取" Command="{Binding CancelAttachmentImportCommand}" Style="{StaticResource QuietButton}" MinHeight="0" Height="20" Padding="5,2" FontSize="10" Visibility="{Binding IsAttachmentBusy, Converter={StaticResource BooleanVisibility}}"/>
               <TextBlock DockPanel.Dock="Right" Text="{Binding AttachmentStatus}" ToolTip="{Binding AttachmentStatus}" MaxWidth="230" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="10" Foreground="{StaticResource MutedInkBrush}"/>
               <p:BrandLoadingView DockPanel.Dock="Right" Width="22" Height="22" Margin="0,0,5,0" VerticalAlignment="Center"
@@ -1541,16 +1549,43 @@
                 <StackPanel Orientation="Horizontal">
                   <ItemsControl ItemsSource="{Binding MentionedAcademicItems}">
                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate><DataTemplate><Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1" CornerRadius="7" Margin="0,0,5,0" ToolTip="{Binding ToolTip}"><StackPanel Orientation="Horizontal">
+                    <ItemsControl.ItemTemplate><DataTemplate><Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1" CornerRadius="7" Margin="0,0,5,0" VerticalAlignment="Center" ToolTip="{Binding ToolTip}"><StackPanel Orientation="Horizontal">
                       <TextBlock Text="{Binding Title, StringFormat=@{0}}" VerticalAlignment="Center" MaxWidth="160" TextTrimming="CharacterEllipsis" Padding="7,2,3,2" FontSize="10" Foreground="{StaticResource AcademicGoldInk}" FontWeight="SemiBold"/>
                       <Button Content="×" Command="{Binding RemoveCommand}" Style="{StaticResource QuietButton}" MinHeight="0" Height="20" Padding="4,2" ToolTip="取消提及该事项" AutomationProperties.Name="取消提及事项"/>
                     </StackPanel></Border></DataTemplate></ItemsControl.ItemTemplate>
                   </ItemsControl>
-                  <ItemsControl ItemsSource="{Binding AttachedDocuments}"><ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate><DataTemplate><Border Background="{StaticResource AccentSoftBrush}" CornerRadius="7" Margin="0,0,5,0" ToolTip="{Binding ToolTip}"><StackPanel Orientation="Horizontal">
-                      <Button Content="{Binding DisplayName}" Click="AttachmentPreview_OnClick" Style="{StaticResource QuietButton}" MinHeight="0" Height="20" MaxWidth="180" Padding="7,2" FontSize="10"/>
-                      <Button Content="×" Command="{Binding RemoveCommand}" Style="{StaticResource QuietButton}" MinHeight="0" Height="20" Padding="4,2" ToolTip="移除本次附件" AutomationProperties.Name="移除附件"/>
-                    </StackPanel></Border></DataTemplate></ItemsControl.ItemTemplate>
+                  <ItemsControl ItemsSource="{Binding AttachedDocuments}">
+                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Border x:Name="AttachmentTile" Background="{StaticResource AccentSoftBrush}" CornerRadius="7" Margin="0,0,6,0"
+                                VerticalAlignment="Center" ToolTip="{Binding ToolTip}">
+                          <StackPanel Orientation="Horizontal">
+                            <Button x:Name="AttachmentPreviewButton" Click="AttachmentPreview_OnClick" Style="{StaticResource QuietButton}"
+                                    MinHeight="0" Height="24" MaxWidth="168" Padding="6,1" FontSize="10"
+                                    AutomationProperties.Name="{Binding DisplayName}">
+                              <Grid>
+                                <TextBlock x:Name="AttachmentFileName" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                <Image x:Name="AttachmentThumbnail" Visibility="Collapsed" Source="{Binding Thumbnail}"
+                                       Width="52" Height="28" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                              </Grid>
+                            </Button>
+                            <Button Content="×" Command="{Binding RemoveCommand}" Style="{StaticResource QuietButton}"
+                                    MinHeight="0" Width="20" Height="20" Padding="0" VerticalAlignment="Center"
+                                    ToolTip="移除本次附件" AutomationProperties.Name="移除附件"/>
+                          </StackPanel>
+                        </Border>
+                        <DataTemplate.Triggers>
+                          <DataTrigger Binding="{Binding HasThumbnail}" Value="True">
+                            <Setter TargetName="AttachmentTile" Property="Background" Value="{StaticResource CardBrush}"/>
+                            <Setter TargetName="AttachmentPreviewButton" Property="Height" Value="30"/>
+                            <Setter TargetName="AttachmentPreviewButton" Property="Padding" Value="2,0"/>
+                            <Setter TargetName="AttachmentFileName" Property="Visibility" Value="Collapsed"/>
+                            <Setter TargetName="AttachmentThumbnail" Property="Visibility" Value="Visible"/>
+                          </DataTrigger>
+                        </DataTemplate.Triggers>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
                   </ItemsControl>
                 </StackPanel>
               </ScrollViewer>
@@ -1567,18 +1602,93 @@
               <Popup x:Name="ComposerPlusPopup" Placement="Top" PlacementTarget="{Binding ElementName=ComposerPlusToggle}"
                      DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}"
                      StaysOpen="True" AllowsTransparency="True" PopupAnimation="None" VerticalOffset="-8">
-                <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="7" Width="244">
+                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="7" Width="248">
+                  <Border.Resources>
+                    <Geometry x:Key="ComposerAttachGlyph">M5,10 L10,5 Q12,3 14,5 Q16,7 14,9 L7,16 Q4,19 1,16 Q-1,14 1,11 L9,3 Q11,1 13,3 M4,12 L11,5</Geometry>
+                    <Geometry x:Key="ComposerMentionGlyph">M14,13 Q12,16 8,16 A7,7 0 1 1 15,9 Q15,13 12,13 Q10,13 10,10 L10,6 M10,6 A3,3 0 1 0 10,11</Geometry>
+                    <Geometry x:Key="ComposerImportGlyph">M6,3 H4 Q3,3 3,4 V15 Q3,16 4,16 H13 Q14,16 14,15 V4 Q14,3 13,3 H11 M6,2 H11 V5 H6 Z M6,10 L8,12 L11,8</Geometry>
+                    <Geometry x:Key="ComposerLibraryGlyph">M2,5 V13 Q2,15 4,15 H14 Q16,15 16,13 V6 Q16,5 14,5 H8 L6,3 H4 Q2,3 2,5 Z M2,7 H16</Geometry>
+                    <Geometry x:Key="ComposerWebGlyph">M16,8 A7,7 0 1 1 2,8 A7,7 0 1 1 16,8 M2,8 H16 M9,1 C5,4 5,12 9,15 C13,12 13,4 9,1</Geometry>
+                    <Geometry x:Key="ComposerSyncGlyph">M14,7 A6,6 0 0 0 4,4 L2,6 M2,2 V6 H6 M4,11 A6,6 0 0 0 14,14 L16,12 M12,12 H16 V16</Geometry>
+                    <Geometry x:Key="ComposerReviewGlyph">M9,1 L15,3 V8 C15,12 12,14 9,16 C6,14 3,12 3,8 V3 Z M6,8 L8,10 L12,6</Geometry>
+                    <Style x:Key="ComposerPlusMenuRow" TargetType="{x:Type ButtonBase}">
+                      <Setter Property="Height" Value="33"/>
+                      <Setter Property="Padding" Value="9,0"/>
+                      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+                      <Setter Property="FontSize" Value="12"/>
+                      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                      <Setter Property="Cursor" Value="Hand"/>
+                      <Setter Property="Template">
+                        <Setter.Value>
+                          <ControlTemplate TargetType="{x:Type ButtonBase}">
+                            <Border x:Name="MenuRow" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                    CornerRadius="7" Padding="{TemplateBinding Padding}">
+                              <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Path Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Width="14" Height="14"
+                                      Stroke="{StaticResource AccentBrush}" StrokeThickness="1.2" Stretch="Uniform"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <ContentPresenter Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                              </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="MenuRow" Property="Background" Value="{StaticResource AccentSoftBrush}"/>
+                              </Trigger>
+                              <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="MenuRow" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                              </Trigger>
+                              <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="MenuRow" Property="Opacity" Value="0.45"/>
+                              </Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                    <Style x:Key="ComposerPlusMenuOption" TargetType="CheckBox" BasedOn="{StaticResource ComposerPlusMenuRow}">
+                      <Setter Property="ContentTemplate">
+                        <Setter.Value>
+                          <DataTemplate>
+                            <DockPanel>
+                              <Border DockPanel.Dock="Right" Width="15" Height="15" CornerRadius="4" BorderThickness="1" Margin="8,0,0,0">
+                                <Border.Style>
+                                  <Style TargetType="Border">
+                                    <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=CheckBox}}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </Border.Style>
+                                <Path Data="M1,4 L4,7 L9,1" Width="8" Height="7" Stretch="Uniform" Stroke="White" StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Visibility="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=CheckBox}, Converter={StaticResource BooleanVisibility}}"/>
+                              </Border>
+                              <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                          </DataTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                  </Border.Resources>
                   <StackPanel>
-                    <Button Content="添加图片或文件" Click="AddAttachment_OnClick" IsEnabled="{Binding CanAddLocalAttachments}" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Left" Padding="11,8" ToolTip="{Binding AttachmentDisclosure}" AutomationProperties.Name="添加图片或文件"/>
-                    <Button Content="@ 提及已有学业事项" Click="OpenAcademicMention_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Left" Padding="11,8" ToolTip="在输入中关联已有日程或待办，可用于追问或更新" AutomationProperties.Name="提及已有学业事项"/>
-                    <Button Content="将输入内容整理为学业事项" Command="{Binding ImportToAcademicCommand}" Click="ComposerMenuAction_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Left" Padding="11,8" ToolTip="解析你粘贴的微信文字、截图或口头备忘，先生成预览卡片，确认后才入账" AutomationProperties.Name="整理为学业事项"/>
-                    <Button Content="打开文件库" Command="{Binding OpenFileLibraryCommand}" Click="ComposerMenuAction_OnClick" Style="{StaticResource QuietButton}" HorizontalContentAlignment="Left" Padding="11,8" AutomationProperties.Name="打开文件库"/>
-                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="7,5"/>
+                    <Button Content="添加图片或文件" Tag="{StaticResource ComposerAttachGlyph}" Click="AddAttachment_OnClick" IsEnabled="{Binding CanAddLocalAttachments}" Style="{StaticResource ComposerPlusMenuRow}" ToolTip="{Binding AttachmentDisclosure}" AutomationProperties.Name="添加图片或文件"/>
+                    <Button Content="提及已有学业事项" Tag="{StaticResource ComposerMentionGlyph}" Click="OpenAcademicMention_OnClick" Style="{StaticResource ComposerPlusMenuRow}" ToolTip="在输入中关联已有日程或待办，可用于追问或更新" AutomationProperties.Name="提及已有学业事项"/>
+                    <Button Content="将输入内容整理为学业事项" Tag="{StaticResource ComposerImportGlyph}" Command="{Binding ImportToAcademicCommand}" Click="ComposerMenuAction_OnClick" Style="{StaticResource ComposerPlusMenuRow}" ToolTip="解析你粘贴的微信文字、截图或口头备忘，先生成预览卡片，确认后才入账" AutomationProperties.Name="整理为学业事项"/>
+                    <Button Content="打开文件库" Tag="{StaticResource ComposerLibraryGlyph}" Command="{Binding OpenFileLibraryCommand}" Click="ComposerMenuAction_OnClick" Style="{StaticResource ComposerPlusMenuRow}" AutomationProperties.Name="打开文件库"/>
+                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="8,4"/>
                     <CheckBox x:Name="ComposerPublicWebOption" Content="联网搜索" IsChecked="{Binding PublicWebEnabled, Mode=TwoWay}"
-                              IsEnabled="{Binding CanChangeAiProvider}" Margin="11,7,11,5" AutomationProperties.Name="联网搜索"
+                              Tag="{StaticResource ComposerWebGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
+                              IsEnabled="{Binding CanChangeAiProvider}" AutomationProperties.Name="联网搜索"
                               ToolTip="搜索和读取公开网页，只发送输入框中的问题。"/>
-                    <CheckBox Content="发送前先补查" IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" Margin="11,7,11,5" AutomationProperties.Name="发送前先补查"/>
-                    <CheckBox Content="复核回答" IsChecked="{Binding EvidenceReviewEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" Margin="11,4,11,9"
+                    <CheckBox Content="发送前先补查" Tag="{StaticResource ComposerSyncGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
+                              IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" AutomationProperties.Name="发送前先补查"/>
+                    <CheckBox Content="复核回答" Tag="{StaticResource ComposerReviewGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
+                              IsChecked="{Binding EvidenceReviewEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}"
                         ToolTip="全量阅读会逐段处理所选会话和时段内的全部已归档文本。开启复核后，每段多一次模型请求，用同批原文核对初稿。定向查找跳过这一步。" AutomationProperties.Name="复核回答"/>
                   </StackPanel>
                 </Border>

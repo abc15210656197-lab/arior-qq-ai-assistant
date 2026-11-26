@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 
@@ -548,6 +549,27 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("DDL 提醒一下", hasMedia: false, hasLinks: false));
         Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("请尽快提交作业", hasMedia: false, hasLinks: false));
         Assert.False(AcademicWorkflowController.IsShortLowUrgencyOfficialMessage("期中考试安排见群公告", hasMedia: false, hasLinks: false));
+    }
+
+    [Fact]
+    public async Task ManualImageOnlyImportUsesTheNormalCodexVisualRequest()
+    {
+        var id = new string('a', 64);
+        using var image = new HarnessImageAsset(id, $"attachment_{id}_1", "image/png",
+            new byte[] { 1, 2, 3 }, 100, null);
+        var client = new CapturingStubAiClient($$"""
+            {"reply":"已读取附件","proposals":[{"title":"地图馆藏研习[message_id:{{image.SourceEvidenceId}}]","kind":"event","date":"2026-11-28"}]}
+            """);
+        var parsed = await AcademicChatImportService.ParseAsync(client, CodexCliAiClient.ModelId, "medium",
+            "", [], [image], [], null, default);
+
+        Assert.Equal("地图馆藏研习", Assert.Single(parsed.Proposals).Title);
+        var request = Assert.IsType<AiRequest>(client.LastRequest);
+        Assert.Empty(request.AcademicImages);
+        Assert.Equal(image.SourceEvidenceId, Assert.Single(request.Evidence).MessageId);
+        Assert.Contains("用户附加的图片", Assert.Single(request.Evidence).Text);
+        var direct = new CodexCliAiClient().WithImages([image]);
+        Assert.True(direct.GetInputUtf8ByteUpperBound(request) > new CodexCliAiClient().GetInputUtf8ByteUpperBound(request));
     }
 
     private sealed class CapturingStubAiClient(string answer) : ILocalAiClient

@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using System.Xml.Linq;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Search.Catalog;
 using QqAiAssistant.Search.Query;
@@ -334,6 +335,58 @@ public sealed class TimelineComposerPresentationTests
         Assert.Equal(184, root.ActualHeight);
         Assert.Equal(Draft, input.Text);
         AssertEditorControlsFit(editor, input);
+    });
+
+    [Fact]
+    public void PlusMenuUsesSevenAlignedRowsWithSevenDistinctGlyphs() => InSta(() =>
+    {
+        using var fixture = CreateComposer(900);
+        var popup = Named<Popup>(fixture.Root, "ComposerPlusPopup");
+        var content = Assert.IsType<Border>(popup.Child);
+        content.Measure(new Size(248, double.PositiveInfinity));
+        content.Arrange(new Rect(content.DesiredSize));
+        content.UpdateLayout();
+        var rows = Assert.IsType<StackPanel>(content.Child).Children.OfType<ButtonBase>().ToArray();
+
+        Assert.Equal(7, rows.Length);
+        Assert.Equal(3, rows.OfType<CheckBox>().Count());
+        Assert.Equal(7, rows.Select(row => Assert.IsAssignableFrom<Geometry>(row.Tag)).Distinct().Count());
+        Assert.All(rows, row =>
+        {
+            Assert.Equal(33, row.ActualHeight);
+            Assert.Contains(Descendants(row).OfType<System.Windows.Shapes.Path>(), glyph => ReferenceEquals(glyph.Data, row.Tag));
+        });
+        RenderWhenRequested(content, "plus-menu.png");
+    });
+
+    [Fact]
+    public void ComposerShowsAnActualThumbnailWithoutResizingTheInput() => InSta(() =>
+    {
+        using var fixture = CreateComposer(900);
+        var (root, vm, _, _, editor, input, _) = fixture;
+        var strip = Named<DockPanel>(root, "ComposerAttachmentStrip");
+        var originalEditorHeight = editor.ActualHeight;
+        var originalInputHeight = input.ActualHeight;
+        Assert.Equal(Visibility.Hidden, strip.Visibility);
+        Assert.True(vm.AddPreparedAttachment(new AttachmentDocumentInfo("image-1", "截图.png", "png",
+            1, 0, true, "", IsStatusOnly: true)));
+        var preview = BitmapSource.Create(3, 2, 96, 96, PixelFormats.Gray8, null, new byte[6], 3);
+        preview.Freeze();
+        Assert.Single(vm.AttachedDocuments).Thumbnail = preview;
+        Layout(root, 900);
+
+        Assert.Equal(Visibility.Visible, strip.Visibility);
+        var image = Assert.Single(Descendants(strip).OfType<Image>(), visual => visual.Source == preview);
+        Assert.Equal(Stretch.Uniform, image.Stretch);
+        Assert.Equal(Visibility.Visible, image.Visibility);
+        Assert.Equal(28, image.ActualHeight);
+        Assert.Equal(originalEditorHeight, editor.ActualHeight);
+        Assert.Equal(originalInputHeight, input.ActualHeight);
+        RenderWhenRequested(root, "attachment-composer.png");
+        vm.RemoveAttachedDocument("image-1");
+        Layout(root, 900);
+        Assert.Equal(Visibility.Hidden, strip.Visibility);
+        Assert.Equal(originalInputHeight, input.ActualHeight);
     });
 
     private sealed record ComposerActionState(TimeRangeViewModel TimeRange, bool IsAiBusy, string AiQuestion)

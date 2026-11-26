@@ -229,6 +229,16 @@ public partial class MainWindow : Window
     private async void AttachmentPreview_OnClick(object sender, RoutedEventArgs eventArgs)
     {
         if (sender is not FrameworkElement { DataContext: AttachedDocumentViewModel document } || DataContext is not MainWindowViewModel viewModel) return;
+        if (document.Thumbnail is { } bitmap)
+        {
+            new Window
+            {
+                Owner = this, Title = document.DisplayName, Width = 480, Height = 400,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White,
+                Content = new Image { Source = bitmap, Stretch = System.Windows.Media.Stretch.Uniform, Margin = new Thickness(14) }
+            }.Show();
+            return;
+        }
         var cancellation = new CancellationTokenSource();
         var preview = new Window { Owner = this, Title = document.DisplayName + " · 本机文字预览", Width = 760, Height = 560,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White };

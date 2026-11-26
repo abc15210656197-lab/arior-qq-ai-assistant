@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Windows.Media.Imaging;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.LocalAi;
@@ -191,9 +192,24 @@ public sealed partial class MainWindowViewModel
             AttachmentStatus = "每道问题最多选择 16 个附件，请先移除不需要的附件。";
             return false;
         }
-        _attachedDocuments.Add(new(info, () => RemoveAttachedDocument(info.Id), () => !_disposed && !_aiBusy && !IsAttachmentBusy));
+        var document = new AttachedDocumentViewModel(info, () => RemoveAttachedDocument(info.Id), () => !_disposed && !_aiBusy && !IsAttachmentBusy);
+        _attachedDocuments.Add(document);
+        if (AttachmentWorkspace.IsImageFormat(info.Format) && _fileLibraryService is { } library)
+            _ = LoadAttachedImageThumbnailAsync(document, library);
         AttachmentsChanged();
         return true;
+    }
+
+    private async Task LoadAttachedImageThumbnailAsync(AttachedDocumentViewModel document, IFileLibraryService library)
+    {
+        try
+        {
+            var image = await library.ReadThumbnailAsync(document.Id, _lifetime.Token);
+            if (!_disposed && ReferenceEquals(library, _fileLibraryService) && _attachedDocuments.Contains(document))
+                document.Thumbnail = image;
+        }
+        catch (OperationCanceledException) { }
+        catch { /* A missing local preview leaves the file name and removal action available. */ }
     }
 
     public void RemoveAttachedDocument(string id)
@@ -283,13 +299,23 @@ public sealed partial class MainWindowViewModel
     }) : "附件未能安全读取，请检查文件和 D 盘后重试。";
 }
 
-public sealed class AttachedDocumentViewModel
+public sealed class AttachedDocumentViewModel : ObservableObject
 {
+    private BitmapSource? _thumbnail;
     internal AttachedDocumentViewModel(AttachmentDocumentInfo info, Action remove, Func<bool> canRemove)
     { Info = info; RemoveCommand = new(remove, canRemove); }
     public AttachmentDocumentInfo Info { get; }
     public string Id => Info.Id;
     public string DisplayName => Path.GetFileName(Info.DisplayName);
+    public BitmapSource? Thumbnail
+    {
+        get => _thumbnail;
+        internal set
+        {
+            if (SetProperty(ref _thumbnail, value)) OnPropertyChanged(nameof(HasThumbnail));
+        }
+    }
+    public bool HasThumbnail => Thumbnail is not null;
     public string ToolTip => $"{DisplayName} · {Info.UnitCount} 段 · {Info.TextCharacters:N0} 字符\n" +
         (Info.SourceMessageId is null ? "来源：本机选择的文件。" : "来源：QQ 消息附件。") +
         (Info.HasUnreadVisuals ? "仅提取文字，图片、图表和版式等视觉内容尚未完整审阅。" : "") +

@@ -47,6 +47,8 @@ internal static class AcademicChatImportService
     };
     private static readonly Regex JsonFence = new(@"```(?:json)?\s*([\s\S]*?)```",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+    private static readonly Regex CitationMarker = new(@"\[message_id:[A-Za-z0-9_-]+\]",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
     internal static async Task<AcademicChatImportResult> ParseAsync(
         ILocalAiClient client,
@@ -83,6 +85,8 @@ internal static class AcademicChatImportService
                 evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容提取学业事项。", "用户附加图片"));
         }
 
+        // Manual chat import uses Codex's normal visual attachments. AcademicImages belongs to
+        // the background extractor's request contract and is rejected on this kind of request.
         var effectiveClient = client is CodexCliAiClient codex && attachedImages.Count > 0
             ? codex.WithImages(attachedImages)
             : client;
@@ -91,7 +95,6 @@ internal static class AcademicChatImportService
         {
             ReasoningEffort = reasoningEffort,
             WorkspaceMemory = workspaceMemory,
-            AcademicImages = attachedImages,
             MaximumOutputTokens = 4096
         };
 
@@ -162,10 +165,10 @@ internal static class AcademicChatImportService
             if (title.Length == 0) continue;
             var course = CleanOptional(raw.Course, 64);
             var location = CleanOptional(raw.Location, 96);
-            var details = CleanMultiline(raw.Details, 500);
-            var evidence = CleanMultiline(raw.Evidence, 800) ?? CleanMultiline(userInput, 400) ?? title;
+            var details = CleanMultiline(WithoutCitationMarkers(raw.Details), 500);
+            var evidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 800) ?? CleanMultiline(userInput, 400) ?? title;
             var changeSummary = action == AcademicChatProposalAction.Update
-                ? CleanMultiline(raw.ChangeSummary, 240) ?? BuildFallbackChangeSummary(target!, date, time, endTime, location, details)
+                ? CleanMultiline(WithoutCitationMarkers(raw.ChangeSummary), 240) ?? BuildFallbackChangeSummary(target!, date, time, endTime, location, details)
                 : null;
 
             proposals.Add(new AcademicChatImportProposal(
@@ -258,7 +261,7 @@ internal static class AcademicChatImportService
         sb.AppendLine("   - notice：无需待办动作或到场、但用户可能想回头查的确定事实或有用资料入口（如换教室、调课、出分/公示、系统维护、政策说明、转发的课件/链接/影音——把链接或入口收进 details）。结构红线：notice 不得含截止时间（时间不得写 24:00），有明确截止的应判为 task。");
         sb.AppendLine("2. 日期用 yyyy-MM-dd，时间用 HH:mm（仅 task 截止可用 24:00），未知字段一律填 null，绝不臆造日期或地点。用户亲口输入的相对日期（「明天/下周」）以当前提交时间为锚；若文本是转发旧通知且自带日期锚，按原文锚点算。");
         sb.AppendLine("3. 如果用户通过 @ 提及了已有事项或结合最近对话指代了该事项，并给出了改期、换地点或补充要求，action 填 \"update\"、target_item_id 填对应的已有事项 id，并在 change_summary 用简洁中文写明修改前后对比；否则 action 填 \"create\"、target_item_id 填 null。");
-        sb.AppendLine("4. evidence 尽量逐字摘自用户本轮输入或图片可见原话；下方的「提交前最近对话上下文」仅用于消解指代（「那个/它」），不是待录入的新原文。");
+        sb.AppendLine("4. evidence 尽量逐字摘自用户本轮输入或图片可见原话。卡片字段只写可读内容，不带内部引用编号。下方的「提交前最近对话上下文」仅用于消解指代（「那个/它」），不是待录入的新原文。");
         sb.AppendLine("5. 仅返回一个合法 JSON 对象，不要输出 Markdown 代码块之外的多余解释，格式如下：");
         sb.AppendLine("{\"reply\":\"一句简明中文摘要\",\"proposals\":[{\"action\":\"create\",\"target_item_id\":null,\"kind\":\"task|event|notice\",\"title\":\"标题\",\"course\":null,\"date\":null,\"time\":null,\"end_time\":null,\"location\":null,\"details\":\"补充要点（含链接/入口）\",\"evidence\":\"逐字关键原话\",\"change_summary\":null}]}");
         var turns = (recentTurns ?? [])
@@ -322,10 +325,13 @@ internal static class AcademicChatImportService
     }
 
     private static string CleanLine(string? value, int limit) =>
-        AcademicProcessingLedgerBuilder.CleanSingleLine(value, limit) ?? string.Empty;
+        CleanOptional(value, limit) ?? string.Empty;
 
     private static string? CleanOptional(string? value, int limit) =>
-        AcademicProcessingLedgerBuilder.CleanSingleLine(value, limit);
+        AcademicProcessingLedgerBuilder.CleanSingleLine(WithoutCitationMarkers(value), limit);
+
+    private static string? WithoutCitationMarkers(string? value) =>
+        value is null ? null : CitationMarker.Replace(value, string.Empty);
 
     private static string? CleanMultiline(string? value, int limit)
     {
