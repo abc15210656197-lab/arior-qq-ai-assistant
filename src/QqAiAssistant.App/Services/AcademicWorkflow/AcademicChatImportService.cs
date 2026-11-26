@@ -31,6 +31,15 @@ public sealed record AcademicChatImportProposal(
 
 public sealed record AcademicChatContextTurn(string Role, string Content, DateTimeOffset? AtUtc = null);
 
+internal sealed record MentionedSourceDetail(
+    string MessageId,
+    string GroupId,
+    string GroupName,
+    string? SenderName,
+    DateTimeOffset SentAtUtc,
+    string FullText,
+    IReadOnlyList<AiSourceResource> Resources);
+
 public sealed record AcademicChatImportResult(
     string Reply,
     IReadOnlyList<AcademicChatImportProposal> Proposals)
@@ -66,13 +75,14 @@ internal static class AcademicChatImportService
         IReadOnlyList<AcademicItem> mentionedItems,
         string? workspaceMemory,
         CancellationToken cancellationToken,
-        IReadOnlyList<AcademicChatContextTurn>? recentTurns = null)
+        IReadOnlyList<AcademicChatContextTurn>? recentTurns = null,
+        IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         var nowLocal = DateTimeOffset.UtcNow.ToOffset(BeijingOffset);
         var weekday = "日一二三四五六"[(int)nowLocal.DayOfWeek];
         var contextSummary = BuildContextSummary(recentTurns, mentionedItems);
-        var prompt = BuildQuestion(nowLocal, weekday, userInput, mentionedItems, recentTurns);
+        var prompt = BuildQuestion(nowLocal, weekday, userInput, mentionedItems, recentTurns, mentionedSourceDetails);
 
         var evidence = new List<AiEvidence>();
         if (!string.IsNullOrWhiteSpace(userInput))
@@ -244,33 +254,232 @@ internal static class AcademicChatImportService
         return new AcademicChatImportResult(reply, proposals);
     }
 
-    internal static string BuildMentionContextBlock(IReadOnlyList<AcademicItem> mentionedItems)
+    internal static string BuildMentionContextBlock(IReadOnlyList<AcademicItem> mentionedItems,
+        IReadOnlyDictionary<string, MentionedSourceDetail>? sourceDetails = null)
     {
         if (mentionedItems.Count == 0) return string.Empty;
         var sb = new StringBuilder();
-        sb.AppendLine("用户本轮用 @ 明确提及的已有学业事项如下（供回答问题或核对修改参考）：");
+        sb.AppendLine("用户本轮用 @ 明确提及的已有学业事项如下（均为本机已核实记录，供回答来源、详情、时间、冲突、历史或修改参考）：");
         foreach (var item in mentionedItems)
         {
             var v = item.Value;
             var kind = v.Kind switch { AcademicItemKind.Task => "待办", AcademicItemKind.Notice => "通知", _ => "日程" };
-            var folder = item.GetDisposition() switch
+            var disposition = item.GetDisposition();
+            var calendarItem = item.GetCalendarItem();
+            var folder = disposition switch
             {
-                AcademicItemDisposition.Held => item.GetCalendarItem() is not null ? "已排入周历" : "挂起",
+                AcademicItemDisposition.Held => calendarItem is not null ? "挂起 · 已排入周历" : "挂起",
                 AcademicItemDisposition.Read => "已读",
                 AcademicItemDisposition.Unrelated => "与我无关",
                 _ => "待确认"
             };
-            sb.Append($"- [id={item.Id}] [{kind} · {folder}] {v.DisplayTitle ?? v.Title}");
+            var statusTags = new List<string> { kind, folder };
+            if (item.IsCompleted) statusTags.Add("已完成");
+            if (item.Status == AcademicItemStatus.Review || v.NeedsReview) statusTags.Add("待核对");
+            if (item.Status == AcademicItemStatus.Cancelled) statusTags.Add("已取消");
+            if (item.Status == AcademicItemStatus.Dismissed) statusTags.Add("已关闭");
+            if (item.Participation == AcademicParticipationDecision.Participating) statusTags.Add("已确认参加");
+            else if (item.Participation == AcademicParticipationDecision.Declined) statusTags.Add("已选择不参加");
+
+            var title = v.DisplayTitle ?? v.Title;
+            sb.Append($"- [id={item.Id}] [{string.Join(" · ", statusTags)}] {title}");
+            if (!string.IsNullOrWhiteSpace(v.DisplayTitle) && !string.Equals(v.DisplayTitle, v.Title, StringComparison.Ordinal))
+                sb.Append($"（原标题：{v.Title}）");
             if (!string.IsNullOrWhiteSpace(v.Course)) sb.Append($" | 课程：{v.Course}");
-            if (v.Date is { } d) sb.Append($" | 日期：{d:yyyy-MM-dd}");
-            if (v.Time is { } t) sb.Append($" {AcademicClockTime.Format(t)}");
-            if (v.EndTime is { } et) sb.Append($"–{AcademicClockTime.Format(et)}");
+            if (!string.IsNullOrWhiteSpace(v.GroupCourse) && !string.Equals(v.GroupCourse, v.Course, StringComparison.Ordinal))
+                sb.Append($" | 群所属课程：{v.GroupCourse}");
+            if (!string.IsNullOrWhiteSpace(v.Audience)) sb.Append($" | 面向人群：{v.Audience}");
+            if (v.DateRole is { } dateRole && dateRole != AcademicDateRole.Unspecified)
+            {
+                var roleLabel = dateRole switch
+                {
+                    AcademicDateRole.Deadline => "截止",
+                    AcademicDateRole.Start => "开始",
+                    AcademicDateRole.ExamStartCutoff => "考试开始截止",
+                    AcademicDateRole.PublishedDeadlinePending => "截止时间待公布",
+                    _ => null
+                };
+                if (roleLabel is not null) sb.Append($" | 时间类型：{roleLabel}");
+            }
+            if (v.Date is { } d)
+            {
+                sb.Append($" | 日期：{d:yyyy-MM-dd} 周{"日一二三四五六"[(int)d.DayOfWeek]}");
+                if (v.Time is { } t) sb.Append($" {AcademicClockTime.Format(t)}");
+                if (v.EndTime is { } et) sb.Append($"–{AcademicClockTime.Format(et)}");
+            }
+            else if (v.UndatedTime is { } ut)
+            {
+                sb.Append($" | 未定日期时刻：{AcademicClockTime.Format(ut)}");
+            }
+            if (v.DateOptions is { IsDefaultOrEmpty: false } dateOptions)
+                sb.Append(" | 备选日期：" + string.Join("、", dateOptions.Select(opt => $"{opt:yyyy-MM-dd}")));
+            if (!string.IsNullOrWhiteSpace(v.ScheduleWording)) sb.Append($" | 时间表述：{v.ScheduleWording}");
+            if (v.UnrepresentableRange is { EndsAtUtc: { } rangeEnd })
+                sb.Append($" | 跨日时段截止：{rangeEnd.ToOffset(BeijingOffset):yyyy-MM-dd HH:mm}");
+            if (calendarItem is not null &&
+                (calendarItem.Value.Date != v.Date || calendarItem.Value.Time != v.Time) &&
+                calendarItem.Value.Date is { } calDate)
+            {
+                sb.Append($" | 周历排入：{calDate:yyyy-MM-dd}");
+                if (calendarItem.Value.Time is { } calTime) sb.Append($" {AcademicClockTime.Format(calTime)}");
+            }
             if (!string.IsNullOrWhiteSpace(v.Location)) sb.Append($" | 地点：{v.Location}");
             if (!string.IsNullOrWhiteSpace(v.Details)) sb.Append($" | 说明：{v.Details}");
-            if (!string.IsNullOrWhiteSpace(v.Evidence)) sb.Append($" | 原文：{v.Evidence.Trim()}");
             sb.AppendLine();
+
+            // Provenance: QQ source groups / senders / timestamps / archived full messages, or manual / timetable origin.
+            var includedFullTexts = new List<string>();
+            if (item.Sources.Count > 0)
+            {
+                var orderedSources = item.Sources
+                    .GroupBy(source => source.MessageId, StringComparer.Ordinal)
+                    .Select(group => group.First())
+                    .OrderBy(source => source.IsCommunity)
+                    .ThenBy(source => source.SentAtUtc)
+                    .ToArray();
+                foreach (var source in orderedSources)
+                {
+                    var groupKind = source.IsCommunity ? "其他群聊" : "官方通知群";
+                    var sentLocal = source.SentAtUtc.ToOffset(BeijingOffset);
+                    MentionedSourceDetail? detail = null;
+                    sourceDetails?.TryGetValue(source.MessageId, out detail);
+                    var senderPart = !string.IsNullOrWhiteSpace(detail?.SenderName) ? $"，发信人：{detail.SenderName}" : "";
+                    sb.Append($"  · 来源群聊：「{source.GroupName}」（{groupKind}，群号：{source.GroupId}，发送时间：{sentLocal:yyyy-MM-dd HH:mm}{senderPart}）");
+                    if (detail is not null && !string.IsNullOrWhiteSpace(detail.FullText))
+                    {
+                        var text = detail.FullText.Trim();
+                        includedFullTexts.Add(text);
+                        if (text.Length > 2400) text = text[..2400] + $"…（原消息共 {text.Length} 字）";
+                        sb.Append($" | 原消息全文：{text}");
+                    }
+                    if (detail is { Resources.Count: > 0 })
+                    {
+                        var resLabels = detail.Resources.Take(16).Select(r =>
+                            string.IsNullOrWhiteSpace(r.Url) ? $"{r.Kind}:{r.Title}" : $"{r.Title}({r.Url})");
+                        sb.Append(" | 原消息链接/附件：" + string.Join("；", resLabels));
+                    }
+                    sb.AppendLine();
+                }
+            }
+            else if (item.Timetable is { } tt)
+            {
+                var ttMeta = new List<string> { tt.TermName };
+                if (!string.IsNullOrWhiteSpace(tt.Occurrence.Teacher)) ttMeta.Add($"教师：{tt.Occurrence.Teacher}");
+                if (!string.IsNullOrWhiteSpace(tt.Occurrence.CourseCode)) ttMeta.Add($"课程号：{tt.Occurrence.CourseCode}");
+                if (tt.Occurrence.TeachingWeek is { } week) ttMeta.Add($"第 {week} 周");
+                if (tt.Occurrence.StartPeriod is { } sp && tt.Occurrence.EndPeriod is { } ep) ttMeta.Add($"第 {sp}–{ep} 节");
+                sb.AppendLine($"  · 来源：教务课表导入（{string.Join("，", ttMeta)}；非 QQ 群聊消息）");
+            }
+            else if (item.IsManual)
+            {
+                var originLabel = item.IsChatImported ? "对话随手录入" : "用户手动录入";
+                sb.AppendLine($"  · 来源：{originLabel}（非 QQ 群聊消息，无对应 QQ 群聊）");
+            }
+
+            if (!string.IsNullOrWhiteSpace(v.Evidence))
+            {
+                var trimmedEvidence = v.Evidence.Trim();
+                if (!includedFullTexts.Any(full => string.Equals(full, trimmedEvidence, StringComparison.Ordinal)))
+                    sb.AppendLine($"  · 事项原文引文：{trimmedEvidence}");
+            }
+
+            // Linked materials across evidences & proposals.
+            var linkedMaterials = CollectLinkedMaterials(item);
+            if (linkedMaterials.Count > 0)
+            {
+                sb.AppendLine("  · 关联材料：" + string.Join("；", linkedMaterials.Select(m =>
+                    m.Origin == AcademicMaterialOrigin.Web && !AcademicLinkedScheduleMaterial.IsQqMediaKey(m.Url)
+                        ? $"{m.Title}（{m.Url}）"
+                        : $"{m.Title}（{(m.Origin == AcademicMaterialOrigin.QqImage ? "QQ图片" : m.Origin == AcademicMaterialOrigin.QqFile ? "QQ文件" : "材料")}）")));
+            }
+
+            // Registration & sessions.
+            if (v.Registration is { } reg)
+            {
+                var sessions = item.GetRegistrationSessions();
+                sb.Append($"  · 活动报名：{reg.ActivityTitle}");
+                if (sessions.Count > 0)
+                {
+                    sb.AppendLine($"（共 {sessions.Count} 个场次）");
+                    for (var i = 0; i < sessions.Count; i++)
+                    {
+                        var s = sessions[i];
+                        var selectedTag = item.IsRegistrationSessionSelected(s) ? "已选入周历" : "未选";
+                        var slotTime = s.Time is { } st
+                            ? AcademicClockTime.Format(st) + (s.EndTime is { } se ? $"–{AcademicClockTime.Format(se)}" : "")
+                            : s.ScheduleWording ?? "时间未明";
+                        var loc = string.IsNullOrWhiteSpace(s.Location) ? "" : $" @ {s.Location}";
+                        sb.AppendLine($"    - 场次 {i + 1} [{selectedTag}]：{s.Title ?? reg.ActivityTitle} | {s.Date:yyyy-MM-dd} {slotTime}{loc}（来源群聊：「{s.Evidence.Source.GroupName}」）");
+                    }
+                }
+                else
+                {
+                    sb.AppendLine();
+                }
+            }
+
+            // Review reason & pending conflicting proposals.
+            if (!string.IsNullOrWhiteSpace(v.ReviewReason))
+                sb.AppendLine($"  · 待核对原因：{v.ReviewReason}");
+            if (item.UserConfirmedScheduleSource is { } confirmedSrc)
+                sb.AppendLine($"  · 用户已核定来源：「{confirmedSrc.GroupName}」（{confirmedSrc.SentAtUtc.ToOffset(BeijingOffset):yyyy-MM-dd HH:mm}）");
+            var pendingProposals = item.PendingScheduleProposals;
+            if (pendingProposals.Count > 0)
+            {
+                foreach (var proposal in pendingProposals.Take(8))
+                {
+                    var pDate = proposal.Date is { } pd ? pd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "未定日期";
+                    var pTime = proposal.Time is { } pt
+                        ? AcademicClockTime.Format(pt) + (proposal.EndTime is { } pe ? $"–{AcademicClockTime.Format(pe)}" : "")
+                        : "";
+                    var pLoc = string.IsNullOrWhiteSpace(proposal.Location) ? "" : $" | 地点：{proposal.Location}";
+                    sb.AppendLine($"  · 待核对冲突建议：{proposal.Title} | {pDate} {pTime}{pLoc}（原因：{proposal.Reason}；来源群聊：「{proposal.Evidence.Source.GroupName}」；引文：{proposal.Evidence.Quote}）");
+                }
+            }
+
+            // Revision history.
+            if (item.PreviousValues is { Count: > 0 } revisions)
+            {
+                foreach (var rev in revisions.TakeLast(5))
+                {
+                    var old = rev.Value;
+                    var oldTitle = old.DisplayTitle ?? old.Title;
+                    var oldWhen = old.Date is { } od
+                        ? od.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + (old.Time is { } ot ? " " + AcademicClockTime.Format(ot) : "")
+                        : "未定日期";
+                    var oldLoc = string.IsNullOrWhiteSpace(old.Location) ? "" : $" @ {old.Location}";
+                    var revSrc = rev.Source is { } rs ? $"，触发来源群聊：「{rs.GroupName}」" : "";
+                    var followUp = !string.IsNullOrWhiteSpace(rev.FollowUp?.Summary) ? $"（{rev.FollowUp.Summary}）" : "";
+                    sb.AppendLine($"  · 历史记录[{rev.ChangedAtUtc.ToOffset(BeijingOffset):yyyy-MM-dd HH:mm}]：此前为「{oldTitle}」{oldWhen}{oldLoc}{revSrc}{followUp}");
+                }
+            }
         }
         return sb.ToString().TrimEnd();
+    }
+
+    private static IReadOnlyList<AcademicLinkedScheduleMaterial> CollectLinkedMaterials(AcademicItem item)
+    {
+        var list = new List<AcademicLinkedScheduleMaterial>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Add(AcademicLinkedScheduleMaterial? m)
+        {
+            if (m is null || string.IsNullOrWhiteSpace(m.Url)) return;
+            if (seen.Add(m.Url)) list.Add(m);
+        }
+        Add(item.Value.ScheduleEvidence?.LinkedMaterial);
+        Add(item.Value.LocationEvidence?.LinkedMaterial);
+        Add(item.Value.SubjectEvidence?.LinkedMaterial);
+        foreach (var session in item.GetRegistrationSessions())
+        {
+            Add(session.Evidence.LinkedMaterial);
+            Add(session.LocationEvidence?.LinkedMaterial);
+        }
+        foreach (var proposal in item.PendingScheduleProposals)
+        {
+            Add(proposal.Evidence.LinkedMaterial);
+            Add(proposal.LocationEvidence?.LinkedMaterial);
+        }
+        return list;
     }
 
     private static string? BuildContextSummary(IReadOnlyList<AcademicChatContextTurn>? recentTurns, IReadOnlyList<AcademicItem> mentionedItems)
@@ -296,7 +505,8 @@ internal static class AcademicChatImportService
     }
 
     private static string BuildQuestion(DateTimeOffset nowLocal, char weekday, string userInput,
-        IReadOnlyList<AcademicItem> mentionedItems, IReadOnlyList<AcademicChatContextTurn>? recentTurns)
+        IReadOnlyList<AcademicItem> mentionedItems, IReadOnlyList<AcademicChatContextTurn>? recentTurns,
+        IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"当前提交时间（北京时间）：{nowLocal:yyyy-MM-dd} 周{weekday} {nowLocal:HH:mm}。");
@@ -330,7 +540,7 @@ internal static class AcademicChatImportService
         if (mentionedItems.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine(BuildMentionContextBlock(mentionedItems));
+            sb.AppendLine(BuildMentionContextBlock(mentionedItems, mentionedSourceDetails));
         }
         if (!string.IsNullOrWhiteSpace(userInput))
         {

@@ -219,7 +219,7 @@ public sealed partial class MainWindowViewModel
         {
             // Follow active API service: use a custom non-Codex model if set, otherwise follow the active API model.
             resolvedModel = !string.IsNullOrWhiteSpace(setting.ModelId) &&
-                            !CodexCliAiClient.SupportedModelIds.Contains(setting.ModelId, StringComparer.Ordinal) &&
+                            !CodexCliAiClient.IsSupportedModelId(setting.ModelId) &&
                             QwenAiDefaults.IsWorkspaceModel(setting.ModelId)
                 ? setting.ModelId!
                 : fallbackModel;
@@ -268,11 +268,11 @@ public sealed partial class MainWindowViewModel
     private string? DefaultModelForRoleProvider(string provider, string? currentModel) => provider switch
     {
         AiRoleModelSetting.ApiProviderKey => !string.IsNullOrWhiteSpace(currentModel) &&
-            !CodexCliAiClient.SupportedModelIds.Contains(currentModel, StringComparer.Ordinal)
+            !CodexCliAiClient.IsSupportedModelId(currentModel)
                 ? currentModel
                 : ApiConnection.Current?.Model ?? QwenAiDefaults.ModelId,
         AiRoleModelSetting.CodexProviderKey => !string.IsNullOrWhiteSpace(currentModel) &&
-            CodexCliAiClient.SupportedModelIds.Contains(currentModel, StringComparer.Ordinal)
+            CodexCliAiClient.IsSupportedModelId(currentModel)
                 ? currentModel
                 : LocalAiDefaults.PreferredModelId,
         _ => string.IsNullOrWhiteSpace(currentModel) ? LocalAiDefaults.PreferredModelId : currentModel
@@ -303,7 +303,25 @@ public sealed partial class MainWindowViewModel
             if (!list.Contains(QwenAiDefaults.FlashModelId, StringComparer.Ordinal)) list.Add(QwenAiDefaults.FlashModelId);
             return list;
         }
-        return CodexCliAiClient.SupportedModelIds;
+        var codexList = new List<string>();
+        if (!IsQwenProvider)
+        {
+            foreach (var model in AiModels)
+                if (!string.IsNullOrWhiteSpace(model) && !codexList.Contains(model, StringComparer.Ordinal))
+                    codexList.Add(model);
+        }
+        foreach (var model in CodexCliAiClient.SupportedModelIds)
+            if (!codexList.Contains(model, StringComparer.Ordinal))
+                codexList.Add(model);
+        return codexList;
+    }
+
+    internal void NotifyChatRoleModelCatalogChanged()
+    {
+        OnPropertyChanged(nameof(ChatRoutingModelOptions));
+        OnPropertyChanged(nameof(ChatRoutingEffortOptions));
+        OnPropertyChanged(nameof(ChatAcademicImportModelOptions));
+        OnPropertyChanged(nameof(ChatAcademicImportEffortOptions));
     }
 
     private IReadOnlyList<AiReasoningOption> GetRoleEffortOptions(string provider, string? modelId)

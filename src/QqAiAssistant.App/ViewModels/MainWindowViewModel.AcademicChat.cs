@@ -1,11 +1,14 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.App.ViewModels;
 
@@ -419,6 +422,113 @@ public sealed partial class MainWindowViewModel
         return workflow.ReadMentionableItems().Where(item => ids.Contains(item.Id)).ToArray();
     }
 
+    private IReadOnlyDictionary<string, MentionedSourceDetail> ResolveMentionedSourceDetails(IReadOnlyList<AcademicItem> mentionedItems)
+    {
+        var result = new Dictionary<string, MentionedSourceDetail>(StringComparer.Ordinal);
+        if (mentionedItems.Count == 0 || _liveSession is not LiveDesktopSession liveSession) return result;
+
+        foreach (var source in mentionedItems
+            .SelectMany(item => item.Sources)
+            .GroupBy(source => source.MessageId, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .Take(12))
+        {
+            CanonicalMessage? original;
+            try { original = liveSession.ReadAcademicSourceForBoundAccount(source); }
+            catch { continue; }
+            if (original is null) continue;
+
+            var text = FormatMentionedMessageText(original, out var resources);
+            var sender = string.IsNullOrWhiteSpace(original.SenderDisplayName) ? null : original.SenderDisplayName.Trim();
+            var groupName = string.IsNullOrWhiteSpace(source.GroupName)
+                ? (string.IsNullOrWhiteSpace(original.GroupDisplayName) ? source.GroupId : original.GroupDisplayName)
+                : source.GroupName;
+            result[source.MessageId] = new MentionedSourceDetail(
+                source.MessageId,
+                source.GroupId,
+                groupName,
+                sender,
+                original.ServerTimestampUtc,
+                text,
+                resources);
+        }
+        return result;
+    }
+
+    private static string FormatMentionedMessageText(CanonicalMessage message, out IReadOnlyList<AiSourceResource> resources)
+    {
+        var sb = new StringBuilder();
+        var list = new List<AiSourceResource>();
+        foreach (var element in message.Elements.OrderBy(e => e.Position))
+        {
+            switch (element.Kind)
+            {
+                case MessageElementKind.Text:
+                    if (!string.IsNullOrEmpty(element.Text)) sb.Append(element.Text);
+                    break;
+                case MessageElementKind.Mention:
+                    if (!string.IsNullOrWhiteSpace(element.Text)) sb.Append(element.Text);
+                    break;
+                case MessageElementKind.Link:
+                    var url = element.Attributes.GetValueOrDefault("url");
+                    var label = string.IsNullOrWhiteSpace(element.Text) ? (url ?? "链接") : element.Text.Trim();
+                    sb.Append(string.IsNullOrWhiteSpace(url) ? label : $"{label} ({url})");
+                    if (!string.IsNullOrWhiteSpace(url))
+                        list.Add(new AiSourceResource(label, url, "链接", element.Position));
+                    break;
+                case MessageElementKind.Image:
+                    var imgTitle = string.IsNullOrWhiteSpace(element.Text) ? "图片" : element.Text.Trim();
+                    sb.Append($"[{imgTitle}]");
+                    list.Add(new AiSourceResource(imgTitle, null, "图片", element.Position));
+                    break;
+                case MessageElementKind.File:
+                    var fileName = element.Attributes.GetValueOrDefault("name")
+                        ?? element.Attributes.GetValueOrDefault("file_name")
+                        ?? (string.IsNullOrWhiteSpace(element.Text) ? "文件" : element.Text.Trim());
+                    sb.Append($"[文件：{fileName}]");
+                    list.Add(new AiSourceResource(fileName, null, "文件", element.Position));
+                    break;
+                default:
+                    if (!string.IsNullOrWhiteSpace(element.Text)) sb.Append(element.Text);
+                    break;
+            }
+        }
+        resources = list;
+        return sb.ToString().Trim();
+    }
+
+    private static List<AiEvidence> BuildMentionedItemEvidence(
+        IReadOnlyList<AcademicItem> mentionedItems,
+        IReadOnlyDictionary<string, MentionedSourceDetail>? sourceDetails)
+    {
+        var evidence = new List<AiEvidence>();
+        if (mentionedItems.Count == 0) return evidence;
+        evidence.Add(new AiEvidence(
+            "mentioned-items",
+            AcademicChatImportService.BuildMentionContextBlock(mentionedItems, sourceDetails),
+            "用户 @ 提及的已有学业事项"));
+        if (sourceDetails is { Count: > 0 })
+        {
+            var beijing = TimeSpan.FromHours(8);
+            foreach (var detail in sourceDetails.Values)
+            {
+                if (string.IsNullOrWhiteSpace(detail.FullText)) continue;
+                var sender = string.IsNullOrWhiteSpace(detail.SenderName) ? "群成员" : detail.SenderName;
+                var sentLocal = detail.SentAtUtc.ToOffset(beijing);
+                var label = $"{detail.GroupName} · {sender} · {sentLocal:yyyy-MM-dd HH:mm}";
+                evidence.Add(new AiEvidence(
+                    detail.MessageId,
+                    detail.FullText,
+                    label,
+                    new AiSourceMetadata(detail.GroupName, sender, detail.SentAtUtc, detail.Resources)
+                    {
+                        GroupId = detail.GroupId
+                    }));
+            }
+        }
+        return evidence;
+    }
+
     private static AcademicMentionOption ToMentionOption(AcademicItem item)
     {
         var v = item.Value;
@@ -674,9 +784,10 @@ public sealed partial class MainWindowViewModel
             EnterAiLoadingStep("academic_parse", AiLoadingStepKind.Arrange,
                 "正在提取并生成待确认预览卡片…", "已生成学业事项预览卡片",
                 "点击确认前不会改动日程");
+            var mentionedSourceDetails = ResolveMentionedSourceDetails(mentionedItems);
             var parsed = await AcademicChatImportService.ParseAsync(
                 importClient, importModel, importReasoningEffort, rawInput, attachmentEvidence, imageAssets,
-                mentionedItems, workspaceMemory, token, recentTurns);
+                mentionedItems, workspaceMemory, token, recentTurns, mentionedSourceDetails);
 
             token.ThrowIfCancellationRequested();
             RecordAdditionalModelUsage(parsed.TokenUsage);
@@ -804,12 +915,8 @@ public sealed partial class MainWindowViewModel
                 ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
                 : [];
 
-            var evidence = new List<AiEvidence>();
-            if (mentionedItems.Count > 0)
-            {
-                evidence.Add(new("mentioned-items", AcademicChatImportService.BuildMentionContextBlock(mentionedItems),
-                    "用户 @ 提及的已有学业事项"));
-            }
+            var mentionedSourceDetails = ResolveMentionedSourceDetails(mentionedItems);
+            var evidence = BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails);
             var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
             foreach (var item in attachmentEvidence)
             {
@@ -874,6 +981,7 @@ public sealed partial class MainWindowViewModel
                     mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
             var modeTag = mentionedItems.Count > 0 ? "@事项问答" : "附件问答";
             AddChatTurn(question, $"{model} · {effort} · {modeTag}", null, token,
+                sources: evidence,
                 includeInModelContext: false, referencedAcademicItems: referencedChips, isAcademicChatContext: true,
                 questionImages: questionImages);
         }

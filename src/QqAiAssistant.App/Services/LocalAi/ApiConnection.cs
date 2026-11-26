@@ -56,7 +56,7 @@ public static class ApiConnection
 
     /// <summary>A model id the API connection may be asked for: any well-formed id outside the Codex CLI catalog.</summary>
     public static bool IsApiModel(string? model) => AiRequestPolicy.IsModelId(model) &&
-        !CodexCliAiClient.SupportedModelIds.Contains(model!, StringComparer.Ordinal);
+        !CodexCliAiClient.IsSupportedModelId(model);
 
     public static Uri ChatCompletionsEndpoint => new(RequireCurrent().BaseUri, "chat/completions");
     public static Uri ModelsEndpoint => new(RequireCurrent().BaseUri, "models");

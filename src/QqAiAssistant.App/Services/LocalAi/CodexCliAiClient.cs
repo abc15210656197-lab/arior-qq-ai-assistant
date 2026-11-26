@@ -18,10 +18,12 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 {
     public const string ModelId = LocalAiDefaults.PreferredModelId;
     public int MaxConcurrentTurns => 3;
-    // These model IDs are exposed by the installed Codex catalog. Requests keep the
-    // selected ID all the way to --model; an unavailable choice is never silently replaced.
-    public static IReadOnlyList<string> SupportedModelIds { get; } = Array.AsReadOnly(new[]
-        { "gpt-6-astra", ModelId, "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna" });
+    // Exposed dynamically from the installed Codex catalog (live app-server / ~/.codex/models_cache.json,
+    // with a verified static baseline fallback). Requests keep the selected ID all the way to --model;
+    // an unavailable choice is never silently replaced.
+    public static IReadOnlyList<string> SupportedModelIds => CodexCliModelCatalog.GetVisibleModelIds();
+
+    internal static bool IsSupportedModelId(string? modelId) => CodexCliModelCatalog.IsKnownModelId(modelId);
     internal const int MaximumEventCharacters = 4 * 1024 * 1024;
     internal const int MaximumEventStreamCharacters = 16 * 1024 * 1024;
     private const int MaximumStatusCharacters = 16 * 1024;
@@ -129,6 +131,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var work = EnsureEmptyWorkDirectory();
         using var executable = await FindVerifiedExecutableAsync(work, cancellationToken).ConfigureAwait(false);
         await RequireChatGptLoginAsync(executable.Path, work, cancellationToken).ConfigureAwait(false);
+        if (CodexCliModelCatalog.IsCacheStale())
+        {
+            var refreshed = await CodexCliAppServerPool.Shared
+                .TryListModelsAsync(executable.Path, work, cancellationToken).ConfigureAwait(false);
+            if (refreshed is { Count: > 0 })
+                CodexCliModelCatalog.RecordLiveRpcModels(refreshed);
+        }
         return SupportedModelIds.Select(id => new AiModel(id)).ToArray();
     }
 
@@ -371,7 +380,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var mcpServers = materialUrl is null ? "mcp_servers={}" :
             $"mcp_servers={{{MaterialServerName}={{url='{materialUrl.AbsoluteUri}',bearer_token_env_var='{MaterialTokenVariable}',startup_timeout_sec=20,tool_timeout_sec=60}}}}";
         // This validation keeps command-line overrides closed to the known effort vocabulary.
-        if (!SupportedModelIds.Contains(modelId, StringComparer.Ordinal) ||
+        if (!IsSupportedModelId(modelId) ||
             effort != ReasoningEffortPolicy.Resolve(false, modelId, effort)) throw Error("invalid_input");
         var arguments = new List<string>
         {
@@ -417,7 +426,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     internal static PreparedTurn Prepare(AiRequest request, IReadOnlyList<HarnessImageAsset>? images = null,
         bool hasMaterialTools = false)
     {
-        var validated = AiRequestPolicy.ValidateAndCapture(request, id => SupportedModelIds.Contains(id, StringComparer.Ordinal), Error);
+        var validated = AiRequestPolicy.ValidateAndCapture(request, IsSupportedModelId, Error);
         string effort;
         try { effort = ReasoningEffortPolicy.Resolve(false, validated.ModelId, validated.ReasoningEffort); }
         catch (ArgumentException) { throw Error("invalid_input"); }

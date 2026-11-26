@@ -36,9 +36,32 @@ public static class ReasoningEffortPolicy
         if (IsVerifiedCodexModel(model, LocalAiDefaults.PreferredModelId) ||
             IsVerifiedCodexModel(model, "gpt-6-sol") || IsVerifiedCodexModel(model, "gpt-6-luna") ||
             IsVerifiedCodexModel(model, "gpt-5.6-sol") || model == "gpt-5.6") return CodexWithNone;
-        return IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra")
-            ? CodexKnown : CodexDefault;
+        if (IsVerifiedCodexModel(model, "gpt-6.2-sol") || IsVerifiedCodexModel(model, "gpt-6.2-astra") ||
+            IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra") ||
+            IsVerifiedCodexModel(model, "gpt-5.6-terra") || IsVerifiedCodexModel(model, "gpt-5.6-luna"))
+            return CodexKnown;
+        if (CodexCliModelCatalog.TryGetModel(model) is { SupportedReasoningEfforts.Count: > 0 } catalogModel)
+        {
+            var mapped = catalogModel.SupportedReasoningEfforts
+                .Where(IsCapturedValue)
+                .Distinct(StringComparer.Ordinal)
+                .Select(MapCodexOption)
+                .ToArray();
+            if (mapped.Length > 0) return Array.AsReadOnly(mapped);
+        }
+        return CodexDefault;
     }
+
+    private static AiReasoningOption MapCodexOption(string effort) => effort switch
+    {
+        "none" => new("none", "关闭思考"),
+        "low" => new("low", "低"),
+        "medium" => new("medium", "中"),
+        "high" => new("high", "高"),
+        "xhigh" => new("xhigh", "超高"),
+        "max" => new("max", "最高"),
+        _ => new(effort, effort)
+    };
 
     public static string Resolve(bool isQwen, string model, string? effort)
     {

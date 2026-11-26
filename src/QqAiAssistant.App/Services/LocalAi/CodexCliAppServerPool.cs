@@ -243,6 +243,29 @@ internal sealed class CodexCliAppServerPool
             await DeleteThreadBestEffortAsync(threadId).ConfigureAwait(false);
     }
 
+    internal async Task<IReadOnlyList<CodexCatalogModelInfo>?> TryListModelsAsync(string executablePath,
+        string workDirectory, CancellationToken cancellationToken)
+    {
+        if (IsTemporarilyDisabled) return null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            await EnsureConnectedAsync(executablePath, workDirectory, timeout.Token).ConfigureAwait(false);
+            var result = await SendRpcAsync("model/list", new { }, timeout.Token).ConfigureAwait(false);
+            var parsed = CodexCliModelCatalog.ParseAppServerModelListResult(result);
+            return parsed.Count > 0 ? parsed : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     internal async Task ShutdownAsync()
     {
         await _lifecycleGate.WaitAsync().ConfigureAwait(false);

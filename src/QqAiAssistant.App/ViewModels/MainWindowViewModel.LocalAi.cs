@@ -272,8 +272,9 @@ public sealed partial class MainWindowViewModel
         var questionImages = attachedViewModels.Where(item => AttachmentWorkspace.IsImageFormat(item.Info.Format)).ToArray();
         var capturedMentionChips = _mentionedAcademicItems.ToArray();
         var mentionedItems = ResolveMentionedItemsSnapshot();
+        var mentionedSourceDetails = ResolveMentionedSourceDetails(mentionedItems);
         var recentAcademicTurns = CaptureRecentAcademicChatContext();
-        var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems);
+        var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems, mentionedSourceDetails);
         var explicitAcademicImport = !localOnly && !hasModelRouter && _academicFeedback is not null &&
             RecognizesImportWording(chatOptions) &&
             ChatQuestionRouting.IsExplicitAcademicImportIntent(question, mentionedItems.Count > 0, capturedAttachments.Length > 0,
@@ -583,8 +584,12 @@ public sealed partial class MainWindowViewModel
                     AiRuntimeStatus = "已直接回答。";
                     CaptureRoutingUsage(routingBudget);
                     CaptureHarnessUsage(harnessQuestion);
+                    var directSources = mentionedItems.Count > 0
+                        ? BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails)
+                        : null;
                     AddChatTurn(question, $"{model} · {effort} · 直接回答",
                         unscopedAutoRoute ? null : generation, token,
+                        sources: directSources,
                         includeInModelContext: !unscopedAutoRoute,
                         isAcademicChatContext: unscopedAutoRoute,
                         mediaScope: unscopedAutoRoute ? null : mediaScope,

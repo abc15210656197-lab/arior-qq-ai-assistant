@@ -10,10 +10,20 @@ public static class HarnessModelContextPolicy
     // Qwen3.8-Max/Flash: official 1M. Current GPT-6/6.1: official 1.05M,
     // capped at the requested 1M default. Unknown catalog entries retain a conservative
     // fallback until their actual capacity is established; a model name is not a capability claim.
-    public static int Window(string provider, string model) =>
-        provider == "qwen" && QwenAiDefaults.IsApprovedModel(model) || provider == "codex" && model is
-            "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-astra" or "gpt-6-sol" or "gpt-6-luna"
-            ? DefaultContextWindow : 131_072;
+    public static int Window(string provider, string model)
+    {
+        if (provider == "qwen" && QwenAiDefaults.IsApprovedModel(model))
+            return DefaultContextWindow;
+        if (provider == "codex")
+        {
+            if (CodexCliModelCatalog.TryGetContextWindow(model) is { } catalogWindow)
+                return catalogWindow;
+            if (model is "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-6.1-sol" or "gpt-6.1-terra" or
+                "gpt-6-astra" or "gpt-6-sol" or "gpt-6-luna")
+                return DefaultContextWindow;
+        }
+        return 131_072;
+    }
 
     /// <summary>
     /// Output tokens a request sets aside from the window. A model outside the 1M list keeps the former 8,192, or the

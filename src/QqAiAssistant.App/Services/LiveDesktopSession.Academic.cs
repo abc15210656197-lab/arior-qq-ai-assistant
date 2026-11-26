@@ -112,6 +112,12 @@ public sealed partial class LiveDesktopSession
         return message?.Conversation?.Kind == ConversationKind.Private ? null : message;
     }
 
+    internal CanonicalMessage? ReadAcademicSourceForBoundAccount(AcademicSource source)
+    {
+        var accountId = _boundAccountId ?? _archive.BoundAccountId;
+        return string.IsNullOrWhiteSpace(accountId) ? null : ReadAcademicSource(accountId, source);
+    }
+
     internal IReadOnlyList<CanonicalMessage> ReadAcademicContextCandidates(string accountId, CanonicalMessage anchor,
         DateTimeOffset start, DateTimeOffset end, CancellationToken token, AcademicContextWindow? window = null)
     {

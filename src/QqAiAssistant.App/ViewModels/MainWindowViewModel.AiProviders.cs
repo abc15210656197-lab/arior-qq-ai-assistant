@@ -156,6 +156,8 @@ public sealed partial class MainWindowViewModel
             if (models.Count == 0) throw new LocalAiException("invalid_models", "本机模型服务没有返回可用模型。");
             AiModels.Clear();
             foreach (var model in models) AiModels.Add(model.Id);
+            if (provider == CodexProvider) SetLearningModels(AiModels);
+            NotifyChatRoleModelCatalogChanged();
             var selected = previousModel is not null && (AiModels.Contains(previousModel) ||
                 provider == CodexProvider && previousModel == LocalAiDefaults.PreferredModelId) ? previousModel :
                 provider == QwenProvider && ApiConnection.Current?.Model is { } saved && AiModels.Contains(saved) ? saved :

@@ -268,6 +268,173 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
         Assert.Equal(new AiRoleModelSetting("codex", "gpt-6.1-terra", "low"), import);
     }
 
+    [Fact]
+    public void MentionContextBlock_IncludesSourceGroupSenderOriginalTextSessionsConflictsHistoryAndManualOrigin()
+    {
+        var source = new AcademicSource("msg-youth-1", "90088", "2026级技术科学试验班通知群", BaseTime, IsCommunity: false);
+        var conflictSource = new AcademicSource("msg-youth-2", "90099", "书院交流群", BaseTime.AddHours(2), IsCommunity: true);
+        var session = new AcademicRegistrationSession(Today.AddDays(3), new TimeOnly(19, 0), new TimeOnly(21, 0), "仙二301", null,
+            new AcademicScheduleEvidence(source, "11月29日19:00-21:00在仙二301"))
+        { Title = "跨文化沙龙第一场" };
+        var conflictProposal = new AcademicScheduleProposal(false, "YouthTalk跨文化交流活动报名", Today.AddDays(4),
+            new TimeOnly(14, 0), null, "大礼堂", new AcademicScheduleEvidence(conflictSource, "听说改到周日下午2点大礼堂了"),
+            "不同群聊时间冲突");
+        var previous = new AcademicRevision(
+            new AcademicCandidate("YouthTalk旧标题", AcademicItemKind.Task, "旧引文", Date: Today.AddDays(1), Time: new TimeOnly(18, 0)),
+            source,
+            BaseTime.AddHours(-3));
+
+        var groupItem = new AcademicItem(
+            "item-youth-1",
+            new AcademicCandidate(
+                "YouthTalk跨文化交流活动报名",
+                AcademicItemKind.Task,
+                "摘要引文",
+                Course: "国际交流",
+                Date: Today.AddDays(2),
+                Time: new TimeOnly(22, 0),
+                Location: "仙二301",
+                NeedsReview: true,
+                Details: "需提前填表报名",
+                Audience: "全体本科生",
+                DateRole: AcademicDateRole.Deadline)
+            {
+                ReviewReason = "不同群聊存在时间冲突",
+                Registration = new AcademicRegistration("YouthTalk跨文化交流活动") { Sessions = [session] },
+                ScheduleProposals = [conflictProposal]
+            },
+            AcademicItemStatus.Review,
+            [source],
+            PreviousValues: [previous]);
+
+        var manualItem = new AcademicItem(
+            "item-manual-1",
+            new AcademicCandidate("去健身房", AcademicItemKind.Event, "明天中午12点去健身房", Date: Today.AddDays(1), Time: new TimeOnly(12, 0)),
+            AcademicItemStatus.Active,
+            [],
+            IsManual: true);
+
+        var details = new Dictionary<string, MentionedSourceDetail>(StringComparer.Ordinal)
+        {
+            ["msg-youth-1"] = new(
+                "msg-youth-1",
+                "90088",
+                "2026级技术科学试验班通知群",
+                "辅导员张老师",
+                BaseTime,
+                "请大家报名YouthTalk跨文化交流活动，报名链接 https://example.edu/youthtalk",
+                [new AiSourceResource("报名表单", "https://example.edu/youthtalk", "链接", 1)])
+        };
+
+        var block = AcademicChatImportService.BuildMentionContextBlock([groupItem, manualItem], details);
+
+        Assert.Contains("2026级技术科学试验班通知群", block);
+        Assert.Contains("官方通知群", block);
+        Assert.Contains("辅导员张老师", block);
+        Assert.Contains("https://example.edu/youthtalk", block);
+        Assert.Contains("全体本科生", block);
+        Assert.Contains("跨文化沙龙第一场", block);
+        Assert.Contains("不同群聊存在时间冲突", block);
+        Assert.Contains("书院交流群", block);
+        Assert.Contains("YouthTalk旧标题", block);
+        Assert.Contains("非 QQ 群聊消息，无对应 QQ 群聊", block);
+
+        // Verify AnswerPresentationBuilder resolves [message_id:mentioned-items] and original message citations cleanly with zero "未核实引用".
+        var evidence = new[]
+        {
+            new AiEvidence("mentioned-items", block, "用户 @ 提及的已有学业事项"),
+            new AiEvidence("msg-youth-1", details["msg-youth-1"].FullText, "2026级技术科学试验班通知群 · 辅导员张老师",
+                new AiSourceMetadata("2026级技术科学试验班通知群", "辅导员张老师", BaseTime, details["msg-youth-1"].Resources) { GroupId = "90088" })
+        };
+        var doc = QqAiAssistant.App.Presentation.AnswerPresentationBuilder.Build(
+            "该活动来自「2026级技术科学试验班通知群」[message_id:mentioned-items]，由辅导员张老师发布[message_id:msg-youth-1]。",
+            evidence);
+        var rendered = string.Concat(doc.Sections.SelectMany(s => s.Blocks).SelectMany(b => b.Inlines).Select(i => i.Text));
+        Assert.DoesNotContain("未核实引用", rendered);
+        Assert.Contains("[1]", rendered);
+        Assert.Contains("[2]", rendered);
+    }
+
+    [Fact]
+    public void CodexCliModelCatalog_ParsesModelsCacheAndAppServerListWithNewGpt62AndFutureModels()
+    {
+        var cacheJson = Encoding.UTF8.GetBytes("""
+            {
+              "fetched_at": "2026-11-26T16:26:15Z",
+              "models": [
+                {
+                  "slug": "gpt-6.2-sol",
+                  "display_name": "GPT-6.2-Sol",
+                  "visibility": "list",
+                  "priority": 1,
+                  "default_reasoning_level": "low",
+                  "context_window": 272000,
+                  "max_context_window": 872000,
+                  "supported_reasoning_levels": [
+                    { "effort": "low" }, { "effort": "medium" }, { "effort": "high" },
+                    { "effort": "xhigh" }, { "effort": "max" }, { "effort": "ultra" }
+                  ]
+                },
+                {
+                  "slug": "gpt-6.2-astra",
+                  "display_name": "GPT-6.2-Astra",
+                  "visibility": "list",
+                  "priority": 2,
+                  "default_reasoning_level": "low",
+                  "context_window": 272000,
+                  "max_context_window": 872000,
+                  "supported_reasoning_levels": [
+                    { "effort": "low" }, { "effort": "medium" }, { "effort": "high" }
+                  ]
+                },
+                {
+                  "slug": "codex-auto-review",
+                  "display_name": "Codex Auto Review",
+                  "visibility": "hide",
+                  "priority": 3
+                }
+              ]
+            }
+            """);
+
+        var parsed = CodexCliModelCatalog.ParseModelsCacheJson(cacheJson, out var fetchedAt);
+        Assert.NotNull(fetchedAt);
+        Assert.Equal(["gpt-6.2-sol", "gpt-6.2-astra"], parsed.Select(m => m.Id));
+        Assert.Equal("GPT-6.2-Sol", parsed[0].DisplayName);
+        Assert.Equal(1_000_000, parsed[0].ContextWindow);
+        Assert.Equal(["low", "medium", "high", "xhigh", "max"], parsed[0].SupportedReasoningEfforts);
+
+        Assert.True(CodexCliAiClient.IsSupportedModelId("gpt-6.2-sol"));
+        Assert.True(CodexCliAiClient.IsSupportedModelId("gpt-6.2-astra"));
+        Assert.Equal(1_000_000, HarnessModelContextPolicy.Window("codex", "gpt-6.2-sol"));
+        Assert.Equal(["low", "medium", "high", "xhigh", "max"],
+            ReasoningEffortPolicy.GetOptions(false, "gpt-6.2-sol").Select(o => o.Value));
+        Assert.False(ApiConnection.IsApiModel("gpt-6.2-sol"));
+
+        using var rpcDoc = JsonDocument.Parse("""
+            {
+              "data": [
+                {
+                  "id": "gpt-6.3-nova",
+                  "model": "gpt-6.3-nova",
+                  "displayName": "GPT-6.3 Nova",
+                  "hidden": false,
+                  "defaultReasoningEffort": "low",
+                  "supportedReasoningEfforts": [
+                    { "reasoningEffort": "none" }, { "reasoningEffort": "low" }, { "reasoningEffort": "high" }
+                  ]
+                },
+                { "id": "internal-hidden", "model": "internal-hidden", "hidden": true }
+              ]
+            }
+            """);
+        var rpcModels = CodexCliModelCatalog.ParseAppServerModelListResult(rpcDoc.RootElement);
+        var nova = Assert.Single(rpcModels);
+        Assert.Equal("gpt-6.3-nova", nova.Id);
+        Assert.Equal("GPT-6.3 Nova", nova.DisplayName);
+        Assert.Equal(["none", "low", "high"], nova.SupportedReasoningEfforts);
+    }
+
     private static HarnessImageAsset CreateAsset(char hexChar, int bytes)
     {
         var id = new string(hexChar, 64);

@@ -2287,7 +2287,7 @@
                               SelectedValue="{Binding ChatRoutingProvider, Mode=TwoWay}" MinHeight="32"
                               AutomationProperties.Name="语义分流服务来源" ToolTip="语义分流服务来源"/>
                     <ComboBox Grid.Column="2" ItemsSource="{Binding ChatRoutingModelOptions}" IsEditable="True"
-                              Text="{Binding ChatRoutingModelId, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" MinHeight="32"
+                              Text="{Binding ChatRoutingModelId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="32"
                               AutomationProperties.Name="语义分流模型" ToolTip="语义分流模型（可下拉选择或输入自定义 API 模型名）"/>
                     <ComboBox Grid.Column="4" ItemsSource="{Binding ChatRoutingEffortOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
                               SelectedValue="{Binding ChatRoutingEffort, Mode=TwoWay}" MinHeight="32"
@@ -2306,7 +2306,7 @@
                               SelectedValue="{Binding ChatAcademicImportProvider, Mode=TwoWay}" MinHeight="32"
                               AutomationProperties.Name="随手录入服务来源" ToolTip="随手录入服务来源"/>
                     <ComboBox Grid.Column="2" ItemsSource="{Binding ChatAcademicImportModelOptions}" IsEditable="True"
-                              Text="{Binding ChatAcademicImportModelId, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" MinHeight="32"
+                              Text="{Binding ChatAcademicImportModelId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="32"
                               AutomationProperties.Name="随手录入模型" ToolTip="随手录入模型（可下拉选择或输入自定义 API 模型名）"/>
                     <ComboBox Grid.Column="4" ItemsSource="{Binding ChatAcademicImportEffortOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
                               SelectedValue="{Binding ChatAcademicImportEffort, Mode=TwoWay}" MinHeight="32"
