@@ -86,16 +86,16 @@ public sealed partial class AcademicNoticeExtractor
         var time = ParseModelTime(proposed.Time, false);
         var end = ParseModelTime(proposed.EndTime, false);
         var location = IsText(proposed.Location, 200) ? proposed.Location : null;
-        var excerpt = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 1200, multiline: true);
+        var excerpt = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 2400, multiline: true);
         var reviewReason = reason;
         if (excerpt is null)
         {
             if (string.IsNullOrWhiteSpace(source.Text)) return null;
             var anchor = ReadRegistrationQuote(source.Text, proposed.TitleQuote, 320, multiline: true) ??
                 ReadRegistrationQuote(source.Text, proposed.Title, 160, multiline: true) ??
-                ReadRegistrationQuote(source.Text, proposed.DateQuote, 24);
+                ReadRegistrationQuote(source.Text, proposed.DateQuote, 48);
             var from = anchor is null ? 0 : source.Text.IndexOf(anchor, StringComparison.Ordinal);
-            excerpt = source.Text.Substring(from, Math.Min(1200, source.Text.Length - from));
+            excerpt = source.Text.Substring(from, Math.Min(2400, source.Text.Length - from));
             reviewReason += "模型所引文字无法核对。";
         }
         if (date is null) reviewReason += "采用前请补充具体日期。";
@@ -118,16 +118,16 @@ public sealed partial class AcademicNoticeExtractor
         AcademicNotice? replyOriginal, out string reason)
     {
         reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
-        var quote = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 1200, multiline: true);
-        if (proposed.Date is null || quote is null || ReadRegistrationQuote(quote, proposed.DateQuote, 24) is not { } dateQuote)
+        var quote = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 2400, multiline: true);
+        if (proposed.Date is null || quote is null || ReadRegistrationQuote(quote, proposed.DateQuote, 48) is not { } dateQuote)
             return null;
 
         proposed = proposed with
         {
             ScheduleEvidence = quote,
             DateQuote = dateQuote,
-            TimeQuote = ReadRegistrationQuote(quote, proposed.TimeQuote, 24),
-            EndTimeQuote = ReadRegistrationQuote(quote, proposed.EndTimeQuote, 24)
+            TimeQuote = ReadRegistrationQuote(quote, proposed.TimeQuote, 48),
+            EndTimeQuote = ReadRegistrationQuote(quote, proposed.EndTimeQuote, 48)
         };
         var sessionTitle = ReadSessionTitle(proposed, activity, source, siblings);
         if (sessionTitle is null)
@@ -176,7 +176,7 @@ public sealed partial class AcademicNoticeExtractor
         }
         var locationEvidence = ReadLocationEvidence(proposed.Location, proposed.LocationQuote, proposed.LocationSource,
             notice, context, source, quote);
-        var location = locationEvidence is null ? null : ReadRegistrationQuote(locationEvidence.Quote, proposed.Location, 96);
+        var location = locationEvidence is null ? null : ReadRegistrationQuote(locationEvidence.Quote, proposed.Location, 200);
         if (proposed.Location is not null && location is null && proposed.LocationQuote is null && proposed.LocationSource is null)
         {
             reason = "模型给出的地点无法在这场活动的时间依据中核实。";

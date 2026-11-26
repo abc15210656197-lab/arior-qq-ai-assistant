@@ -19,7 +19,8 @@ public sealed class AriorMemoryDocumentTests
     [Fact]
     public void Document_bound_is_measured_in_utf8_bytes()
     {
-        var text = new string('课', AriorMemoryDocument.MaximumUtf8Bytes / 3) + "x";
+        var text = new string('课', AriorMemoryDocument.MaximumUtf8Bytes / 3)
+            + new string('x', AriorMemoryDocument.MaximumUtf8Bytes % 3);
         Assert.Equal(AriorMemoryDocument.MaximumUtf8Bytes, AriorMemoryDocument.Encode(text).Length);
         Assert.Throws<InvalidDataException>(() => AriorMemoryDocument.Encode(text + "x"));
         Assert.Throws<InvalidDataException>(() =>

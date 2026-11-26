@@ -182,7 +182,7 @@ internal static class AiRequestPolicy
         };
     }
 
-    internal const int MaximumAcademicOpenFragments = 12;
+    internal const int MaximumAcademicOpenFragments = 30;
 
     // Open fragments are local metadata of an official extraction: bounded, aliased, and never sent anywhere else.
     private static AiAcademicOpenFragment[] CaptureOpenFragments(AiRequest request, Func<string, LocalAiException> error)

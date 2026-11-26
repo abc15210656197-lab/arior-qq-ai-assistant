@@ -16,7 +16,7 @@ internal static class MemoryEditService
         用户本次明确补充的事实可以写入；其他原有事实与不确定性须保留，除非用户明确要求删除或纠正。
         正文和说明都使用纯文字，不写链接、网址或原文引用编号；保留事实所需的数字，如日期、年级和课程名称。修改后的正文会先由用户检查，模型无权保存。
         只返回 JSON 对象，恰好包含 text（完整修改正文字符串）和 explanation（简短说明字符串），不要代码块。
-        使用中文。不要主动提出新的背景问题。正文不得超过 16 KiB UTF-8；若无法按要求修改，保留原文并在 explanation 说明。
+        使用中文。不要主动提出新的背景问题。正文不得超过 48 KiB UTF-8；若无法按要求修改，保留原文并在 explanation 说明。
         """;
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -33,7 +33,7 @@ internal static class MemoryEditService
             throw new ArgumentException("正文或修改要求超出可编辑范围。");
         try
         {
-            if (Utf8.GetByteCount(text) > 16 * 1024) throw new ArgumentException("正文或修改要求超出可编辑范围。");
+            if (Utf8.GetByteCount(text) > AriorMemoryDocument.MaximumUtf8Bytes) throw new ArgumentException("正文或修改要求超出可编辑范围。");
             _ = Utf8.GetByteCount(target);
             _ = Utf8.GetByteCount(instruction);
         }
@@ -43,7 +43,7 @@ internal static class MemoryEditService
         if (!models.Any(model => model.Id == modelId)) throw new InvalidOperationException("当前模型不可用，请重新选择。");
         var request = new AiRequest(modelId, JsonSerializer.Serialize(new { target = MemoryDisplayText.Clean(target), edit_instruction = instruction }, Json),
             [new AiEvidence("memory-draft", draft.Length == 0 ? "（空白正文）" : draft)], AiEvidenceKind.DerivedSummary, [])
-        { IsMemoryEditing = true, ReasoningEffort = effort, MaximumOutputTokens = 8192 };
+        { IsMemoryEditing = true, ReasoningEffort = effort, MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens };
         var completion = await client.CompleteAsync(request, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason != "stop")
@@ -54,7 +54,7 @@ internal static class MemoryEditService
     internal static MemoryEditProposal Parse(string answer)
     {
         ArgumentNullException.ThrowIfNull(answer);
-        if (answer.Length > 128 * 1024) throw new InvalidDataException("AI 修改过长，原文已保留。");
+        if (answer.Length > 256 * 1024) throw new InvalidDataException("AI 修改过长，原文已保留。");
         try
         {
             _ = Utf8.GetByteCount(answer);
@@ -68,7 +68,7 @@ internal static class MemoryEditService
                 throw new JsonException();
             var value = text.GetString()!;
             var note = explanation.GetString()!;
-            if (value.Contains('\0') || note.Contains('\0') || Utf8.GetByteCount(value) > 16 * 1024 || note.Length > 2000)
+            if (value.Contains('\0') || note.Contains('\0') || Utf8.GetByteCount(value) > AriorMemoryDocument.MaximumUtf8Bytes || note.Length > 2000)
                 throw new JsonException();
             _ = Utf8.GetByteCount(note);
             return new(MemoryDisplayText.Clean(value), MemoryDisplayText.Clean(note));

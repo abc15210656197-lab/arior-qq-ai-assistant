@@ -27,7 +27,7 @@ public sealed partial class AcademicNoticeExtractor
 {
     // A bound against runaway output only; the model decides how much a message teaches.
     private const int MaximumKnowledgePerMessage = 32;
-    private const int MaximumKnowledgeQuoteLength = 400;
+    private const int MaximumKnowledgeQuoteLength = 800;
 
     // A specific day: an absolute date, a relative day, or a weekday tied to one week (下周三, 本周五). A bare weekday
     // or 每周三 is a standing pattern, which stable knowledge may state.
@@ -64,7 +64,7 @@ public sealed partial class AcademicNoticeExtractor
             var key = Member(item, "key")?.Trim();
             var evidence = Member(item, "evidence");
             if (kind is null || !AcademicKnowledgeText.ValidText(text, AcademicKnowledgeCard.MaximumModelTextLength) ||
-                text.Contains('\n') || ContainsCitation(text) || !IsText(evidence, 1200, multiline: true)) continue;
+                text.Contains('\n') || ContainsCitation(text) || !IsText(evidence, 2400, multiline: true)) continue;
             if (string.IsNullOrEmpty(key) || kind == AcademicKnowledgeKind.Overview) key = null;
             else if (!AcademicKnowledgeText.ValidText(key, AcademicKnowledgeCard.MaximumKeyLength) || key.Contains('\n')) continue;
             var found = AcademicQuoteGrounding.Find(notice.Text, evidence, MaximumKnowledgeQuoteLength);

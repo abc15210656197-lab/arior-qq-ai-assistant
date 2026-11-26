@@ -11,6 +11,7 @@ public sealed class ClientPreferences
     public const string DefaultDisplayName = "Brad";
     internal const int DefaultGroupMemoryParallelism = 3;
     internal const int MaximumGroupMemoryParallelism = 6;
+    private const int MaximumPreferenceBytes = 16 * 1024;
     private const string State = @"D:\QQ-AI-Assistant\Data\State";
     private const string PathName = State + @"\client-preferences.json";
     public bool AutoReceiveEnabled { get; private set; } = true;
@@ -20,6 +21,8 @@ public sealed class ClientPreferences
     internal int GroupMemoryParallelism { get; private set; } = DefaultGroupMemoryParallelism;
     internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
     internal int QqRequestIntensity { get; private set; } = QqRequestIntensityPolicy.DefaultLevel;
+    public AiRoleModelSetting ChatRoutingModel { get; private set; } = AiRoleModelSetting.DefaultFastRole;
+    public AiRoleModelSetting ChatAcademicImportModel { get; private set; } = AiRoleModelSetting.DefaultFastRole;
 
     public static bool ParseAutoReceive(ReadOnlyMemory<byte> bytes) => Parse(bytes).AutoReceive;
 
@@ -31,7 +34,7 @@ public sealed class ClientPreferences
 
     internal static (bool AutoReceive, string DisplayName, bool ShowTimetable) ParseState(ReadOnlyMemory<byte> bytes)
     {
-        if (bytes.Length is < 1 or > 4096) throw new InvalidDataException();
+        if (bytes.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
         using var json = JsonDocument.Parse(bytes);
         var root = json.RootElement;
         if (root.ValueKind != JsonValueKind.Object ||
@@ -96,6 +99,20 @@ public sealed class ClientPreferences
             ? level : QqRequestIntensityPolicy.DefaultLevel;
     }
 
+    internal static AiRoleModelSetting ParseChatRoleModel(ReadOnlyMemory<byte> bytes, string propertyName)
+    {
+        using var json = JsonDocument.Parse(bytes);
+        if (!json.RootElement.TryGetProperty(propertyName, out var saved) || saved.ValueKind != JsonValueKind.Object)
+            return AiRoleModelSetting.DefaultFastRole;
+        var provider = saved.TryGetProperty("provider", out var p) && p.ValueKind == JsonValueKind.String
+            ? p.GetString() : null;
+        var modelId = saved.TryGetProperty("modelId", out var m) && m.ValueKind == JsonValueKind.String
+            ? m.GetString() : null;
+        var effort = saved.TryGetProperty("reasoningEffort", out var e) && e.ValueKind == JsonValueKind.String
+            ? e.GetString() : null;
+        return AiRoleModelSetting.Normalize(provider, modelId, effort);
+    }
+
     public static ClientPreferences Load()
     {
         var preferences = new ClientPreferences();
@@ -106,7 +123,7 @@ public sealed class ClientPreferences
             {
                 Check(PathName);
                 using var stream = new FileStream(PathName, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (stream.Length is < 1 or > 4096) throw new InvalidDataException();
+                if (stream.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
                 (preferences.AutoReceiveEnabled, preferences.DisplayName, preferences.ShowTimetable) = ParseState(bytes);
@@ -114,6 +131,8 @@ public sealed class ClientPreferences
                 preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(bytes);
                 preferences.GlobalAiProvider = ParseGlobalAiProvider(bytes);
                 preferences.QqRequestIntensity = ParseQqRequestIntensity(bytes);
+                preferences.ChatRoutingModel = ParseChatRoleModel(bytes, "chatRoutingModel");
+                preferences.ChatAcademicImportModel = ParseChatRoleModel(bytes, "chatAcademicImportModel");
             }
         }
         catch { preferences.AutoReceiveEnabled = false; }
@@ -151,13 +170,25 @@ public sealed class ClientPreferences
         Save(AutoReceiveEnabled, DisplayName, ShowTimetable, qqRequestIntensity: level);
     }
 
+    internal void SaveChatRoleModels(AiRoleModelSetting routing, AiRoleModelSetting academicImport)
+    {
+        ArgumentNullException.ThrowIfNull(routing);
+        ArgumentNullException.ThrowIfNull(academicImport);
+        Save(AutoReceiveEnabled, DisplayName, ShowTimetable,
+            chatRoutingModel: AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort),
+            chatAcademicImportModel: AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort));
+    }
+
     private void Save(bool enabled, string displayName, bool showTimetable, QuestionMaterialDefaults? questionDefaults = null,
-        int? groupMemoryParallelism = null, string? globalAiProvider = null, int? qqRequestIntensity = null)
+        int? groupMemoryParallelism = null, string? globalAiProvider = null, int? qqRequestIntensity = null,
+        AiRoleModelSetting? chatRoutingModel = null, AiRoleModelSetting? chatAcademicImportModel = null)
     {
         var material = questionDefaults ?? QuestionDefaults;
         var parallelism = groupMemoryParallelism ?? GroupMemoryParallelism;
         var provider = globalAiProvider ?? GlobalAiProvider;
         var intensity = qqRequestIntensity ?? QqRequestIntensity;
+        var routing = chatRoutingModel ?? ChatRoutingModel;
+        var academicImport = chatAcademicImportModel ?? ChatAcademicImportModel;
         Check(State);
         if (File.Exists(PathName)) Check(PathName);
         var pending = System.IO.Path.Combine(State, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -165,6 +196,8 @@ public sealed class ClientPreferences
             groupMemoryParallelism = parallelism,
             globalAiProvider = provider == MainWindowViewModel.QwenProvider ? "qwen" : "codex",
             qqRequestIntensity = intensity,
+            chatRoutingModel = new { provider = routing.Provider, modelId = routing.ModelId, reasoningEffort = routing.ReasoningEffort },
+            chatAcademicImportModel = new { provider = academicImport.Provider, modelId = academicImport.ModelId, reasoningEffort = academicImport.ReasoningEffort },
             questionDefaults = new { officialImages = material.OfficialImages, officialFiles = material.OfficialFiles,
                 officialReview = material.OfficialReview, otherImages = material.OtherImages, otherFiles = material.OtherFiles,
                 otherReview = material.OtherReview, officialSave = material.OfficialSave, otherSave = material.OtherSave } });
@@ -176,12 +209,14 @@ public sealed class ClientPreferences
         Check(PathName);
         using (var readback = new FileStream(PathName, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            if (readback.Length is < 1 or > 4096) throw new InvalidDataException();
+            if (readback.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
             var saved = new byte[(int)readback.Length];
             readback.ReadExactly(saved);
             if (ParseState(saved) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(saved) != material ||
                 ParseGroupMemoryParallelism(saved) != parallelism || ParseGlobalAiProvider(saved) != provider ||
-                ParseQqRequestIntensity(saved) != intensity)
+                ParseQqRequestIntensity(saved) != intensity ||
+                ParseChatRoleModel(saved, "chatRoutingModel") != routing ||
+                ParseChatRoleModel(saved, "chatAcademicImportModel") != academicImport)
                 throw new IOException("Preference readback failed.");
         }
         AutoReceiveEnabled = enabled;
@@ -191,6 +226,8 @@ public sealed class ClientPreferences
         GroupMemoryParallelism = parallelism;
         GlobalAiProvider = provider;
         QqRequestIntensity = intensity;
+        ChatRoutingModel = routing;
+        ChatAcademicImportModel = academicImport;
     }
 
     private static void Check(string path)
@@ -223,4 +260,29 @@ public sealed record QuestionMaterialDefaults(bool OfficialImages = true, bool O
     // the saved file keeps its format and older builds can still read it.
     internal (bool Images, bool Files, bool Review) For(bool includesOfficial) => includesOfficial
         ? (OfficialImages, OfficialFiles, OfficialReview) : (OtherImages, OtherFiles, OtherReview);
+}
+
+/// <summary>
+/// Per-role model and reasoning assignment (e.g., chat semantic routing or chat schedule card import),
+/// supporting independent provider selection (follow global, Codex subscription, or API Key) for multi-model workflows.
+/// </summary>
+public sealed record AiRoleModelSetting(string Provider, string? ModelId, string? ReasoningEffort)
+{
+    public const string FollowProvider = "follow";
+    public const string CodexProviderKey = "codex";
+    public const string ApiProviderKey = "api";
+
+    public static AiRoleModelSetting DefaultFastRole { get; } =
+        new(FollowProvider, Services.LocalAi.LocalAiDefaults.PreferredModelId, "none");
+
+    internal static AiRoleModelSetting Normalize(string? provider, string? modelId, string? reasoningEffort)
+    {
+        var normalizedProvider = provider is CodexProviderKey or ApiProviderKey ? provider : FollowProvider;
+        var trimmedModel = string.IsNullOrWhiteSpace(modelId) ? null : modelId.Trim();
+        if (trimmedModel is not null && !Services.LocalAi.AiRequestPolicy.IsModelId(trimmedModel))
+            trimmedModel = null;
+        var normalizedEffort = Services.LocalAi.ReasoningEffortPolicy.IsCapturedValue(reasoningEffort)
+            ? reasoningEffort : null;
+        return new(normalizedProvider, trimmedModel, normalizedEffort);
+    }
 }

@@ -33,10 +33,10 @@ public static class ReasoningEffortPolicy
     {
         if (string.IsNullOrWhiteSpace(model)) return [];
         if (isQwen) return QwenAiDefaults.IsApprovedModel(model) ? QwenKnown : QwenAiDefaults.IsWorkspaceModel(model) ? ApiDefault : [];
-        if (IsVerifiedCodexModel(model, "gpt-6-sol") || IsVerifiedCodexModel(model, "gpt-6-luna") ||
+        if (IsVerifiedCodexModel(model, LocalAiDefaults.PreferredModelId) ||
+            IsVerifiedCodexModel(model, "gpt-6-sol") || IsVerifiedCodexModel(model, "gpt-6-luna") ||
             IsVerifiedCodexModel(model, "gpt-5.6-sol") || model == "gpt-5.6") return CodexWithNone;
-        return IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra") ||
-            IsVerifiedCodexModel(model, LocalAiDefaults.PreferredModelId)
+        return IsVerifiedCodexModel(model, "gpt-6.1-sol") || IsVerifiedCodexModel(model, "gpt-6-astra")
             ? CodexKnown : CodexDefault;
     }
 

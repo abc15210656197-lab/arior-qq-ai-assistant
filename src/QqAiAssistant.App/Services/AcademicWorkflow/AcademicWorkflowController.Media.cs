@@ -29,4 +29,25 @@ internal sealed partial class AcademicWorkflowController
                 counters.MediaUnread > 0 ? DiagnosticFailure.SourceUnavailable : DiagnosticFailure.None,
                 count: counters.ImagesRead, pages: counters.FilesRead);
     }
+
+    /// <summary>
+    /// Automatically splits a multi-notice batch when its combined visual images exceed a single request's safe
+    /// visual byte cap, so no notice's pictures are silently dropped.
+    /// </summary>
+    private static async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractInImageBudgetBatchesAsync(
+        List<AcademicNotice> notices,
+        Func<List<AcademicNotice>, Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>> extractBatch,
+        CancellationToken token)
+    {
+        var splits = AcademicNoticeMediaReader.SplitByImageBudget(notices);
+        if (splits.Count <= 1) return await extractBatch(notices).ConfigureAwait(false);
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>? merged = null;
+        foreach (var subBatch in splits)
+        {
+            token.ThrowIfCancellationRequested();
+            var part = await extractBatch(subBatch).ConfigureAwait(false);
+            merged = merged is null ? part : AcademicExtractionResult.Merge(merged, part);
+        }
+        return merged ?? new AcademicExtractionResult();
+    }
 }

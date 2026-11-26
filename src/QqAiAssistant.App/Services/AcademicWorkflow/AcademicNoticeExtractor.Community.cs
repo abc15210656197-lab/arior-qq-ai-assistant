@@ -70,7 +70,7 @@ public sealed partial class AcademicNoticeExtractor
                 WorkspaceMemory = memory,
                 DynamicContextMemory = dynamicContextMemory,
                 ReasoningEffort = reasoningEffort,
-                MaximumOutputTokens = 8192
+                MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
             };
             result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
             var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
@@ -270,7 +270,7 @@ public sealed partial class AcademicNoticeExtractor
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
             DynamicContextMemory = dynamicContextMemory,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
-            MaximumOutputTokens = 8192
+            MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
         result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
         var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);

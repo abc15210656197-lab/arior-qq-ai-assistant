@@ -455,12 +455,17 @@ public sealed partial class MainWindowViewModel
                 if (!string.IsNullOrWhiteSpace(dynamicContextMemory))
                     routeNotes.Add(dynamicContextMemory);
                 var routeDynamicContext = routeNotes.Count == 0 ? null : string.Join("\n\n", routeNotes);
-                // Direct Codex / non-harness channels can run lightweight routing at "low" effort while keeping
-                // the user's selected effort for full reading. Harness locks one effort across the whole question.
-                var routingEffort = client is IHarnessQuestionLifecycle || string.IsNullOrWhiteSpace(model)
-                    ? reasoningEffort
-                    : ReasoningEffortPolicy.ChatRoutingEffort(IsQwenProvider, model, reasoningEffort);
-                var routeRequest = new AiRequest(model, question, [])
+                // Resolve dedicated semantic-routing model & effort (default: gpt-6.1-terra with thinking off,
+                // configurable per role in Settings for future multi-provider / API setups).
+                var useRoleOverrideClient = client is not IHarnessQuestionLifecycle ||
+                    _chatRoutingModelSetting.Provider != AiRoleModelSetting.FollowProvider;
+                var resolvedRoute = useRoleOverrideClient
+                    ? ResolveChatRoleTarget(_chatRoutingModelSetting, client, model, reasoningEffort, isRouting: true)
+                    : (Client: client, ModelId: model, ReasoningEffort: reasoningEffort, EffortLabel: effort, IsApiProvider: IsQwenProvider);
+                var routingClient = resolvedRoute.Client;
+                var routingModel = resolvedRoute.ModelId;
+                var routingEffort = resolvedRoute.ReasoningEffort;
+                var routeRequest = new AiRequest(routingModel, question, [])
                 {
                     IsChatRouting = true, AllowPublicWebRoute = allowPublicWebRoute, ReasoningEffort = routingEffort,
                     MaximumOutputTokens = questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
@@ -469,24 +474,25 @@ public sealed partial class MainWindowViewModel
                 SetAiStage("判断需要哪些材料");
                 AiLoadingDetail = "正在根据问题语义选择处理方式，尚未读取新的群聊原文。";
                 EnterAiLoadingStep("route", AiLoadingStepKind.Route, "正在根据问题语义分流…", "已完成语义分流", "尚未读取新的群聊原文");
-                if (client is IHarnessQuestionLifecycle routingLifecycle)
+                if (routingClient is IHarnessQuestionLifecycle routingLifecycle)
                 {
                     if (ensureRuntime is not null) await ensureRuntime(token);
                     harnessQuestion = await routingLifecycle.BeginQuestionAsync(new(
-                        unscopedAutoRoute ? Guid.NewGuid() : generation, model, reasoningEffort,
+                        unscopedAutoRoute ? Guid.NewGuid() : generation, routingModel, routingEffort,
                         questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit,
                         CurrentChatSessionId), token);
+                    routingClient = harnessQuestion;
                     client = harnessQuestion;
                     fullReadService = fullReadService!.WithClient(harnessQuestion);
                 }
                 else
                 {
-                    var sizingClient = client;
+                    var sizingClient = routingClient;
                     routingBudget = new(questionBudgetSettings ?? new(), request => sizingClient is ILocalAiRequestInputSizer sizer
                         ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
                 }
                 var routingSw = System.Diagnostics.Stopwatch.StartNew();
-                var routingResponse = await CompleteChatRouteRequestAsync(client, routeRequest, routingBudget,
+                var routingResponse = await CompleteChatRouteRequestAsync(routingClient, routeRequest, routingBudget,
                     unscopedAutoRoute ? null : generation, token);
                 routingSw.Stop();
                 ranAutoRoute = true;

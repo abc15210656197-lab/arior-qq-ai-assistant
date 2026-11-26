@@ -2267,6 +2267,70 @@
             <WrapPanel><Button Content="授权当前范围" Command="{Binding AuthorizeCommand}" Margin="0,0,8,6"/><Button Content="撤销授权" Command="{Binding RevokeCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,0,6"/></WrapPanel>
             <TextBlock Text="{Binding AuthorizationStatus}" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
             <TextBlock Text="{Binding AiDataDisclosure}" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+            <StackPanel x:Name="ChatRoleModelsPanel" Margin="0,20,0,0" IsEnabled="{Binding CanChangeAiProvider}">
+              <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,0,0,14"/>
+              <TextBlock Text="分环节模型设置" Style="{StaticResource SettingsHeading}" Margin="0,0,0,4"/>
+              <TextBlock Text="为对话中的语义分流、随手录入建卡分别指定服务来源、模型与思考强度（支持后续接入独立 API 模型；默认 GPT-6.1 Terra · 关闭思考）。"
+                         Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+              <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                      CornerRadius="10" Padding="14,12">
+                <StackPanel>
+                  <TextBlock Text="对话语义分流" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                  <TextBlock Text="用于判断直接回答、录入日程、读取群聊或按需联网。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                  <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="1.15*"/><ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="1.45*"/><ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="0.95*"/>
+                    </Grid.ColumnDefinitions>
+                    <ComboBox ItemsSource="{Binding ChatRoleProviderChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                              SelectedValue="{Binding ChatRoutingProvider, Mode=TwoWay}" MinHeight="32"
+                              AutomationProperties.Name="语义分流服务来源" ToolTip="语义分流服务来源"/>
+                    <ComboBox Grid.Column="2" ItemsSource="{Binding ChatRoutingModelOptions}" IsEditable="True"
+                              Text="{Binding ChatRoutingModelId, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" MinHeight="32"
+                              AutomationProperties.Name="语义分流模型" ToolTip="语义分流模型（可下拉选择或输入自定义 API 模型名）"/>
+                    <ComboBox Grid.Column="4" ItemsSource="{Binding ChatRoutingEffortOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                              SelectedValue="{Binding ChatRoutingEffort, Mode=TwoWay}" MinHeight="32"
+                              AutomationProperties.Name="语义分流思考强度" ToolTip="语义分流思考强度"/>
+                  </Grid>
+
+                  <TextBlock Text="对话随手录入与建卡" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                  <TextBlock Text="用于在对话中口述记日程、粘贴信息建卡或 @ 修改事项。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                  <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="1.15*"/><ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="1.45*"/><ColumnDefinition Width="8"/>
+                      <ColumnDefinition Width="0.95*"/>
+                    </Grid.ColumnDefinitions>
+                    <ComboBox ItemsSource="{Binding ChatRoleProviderChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                              SelectedValue="{Binding ChatAcademicImportProvider, Mode=TwoWay}" MinHeight="32"
+                              AutomationProperties.Name="随手录入服务来源" ToolTip="随手录入服务来源"/>
+                    <ComboBox Grid.Column="2" ItemsSource="{Binding ChatAcademicImportModelOptions}" IsEditable="True"
+                              Text="{Binding ChatAcademicImportModelId, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" MinHeight="32"
+                              AutomationProperties.Name="随手录入模型" ToolTip="随手录入模型（可下拉选择或输入自定义 API 模型名）"/>
+                    <ComboBox Grid.Column="4" ItemsSource="{Binding ChatAcademicImportEffortOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                              SelectedValue="{Binding ChatAcademicImportEffort, Mode=TwoWay}" MinHeight="32"
+                              AutomationProperties.Name="随手录入思考强度" ToolTip="随手录入思考强度"/>
+                  </Grid>
+
+                  <WrapPanel>
+                    <Button Content="保存分环节模型" Command="{Binding SaveChatRoleModelsCommand}" Style="{StaticResource SecondaryButton}"
+                            MinHeight="32" Padding="12,4" Margin="0,0,8,0"/>
+                    <Button Content="恢复默认（Terra · 关闭思考）" Command="{Binding ResetChatRoleModelsCommand}" Style="{StaticResource QuietButton}"
+                            MinHeight="32" Padding="10,4"/>
+                  </WrapPanel>
+                  <TextBlock Text="{Binding ChatRoleModelsStatus}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                        <Style.Triggers>
+                          <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </StackPanel>
+              </Border>
+            </StackPanel>
             <StackPanel x:Name="ChatAdvancedOptionsPanel" Margin="0,20,0,0"
                         Visibility="{Binding CanManageWorkspace, Converter={StaticResource BooleanVisibility}}">
               <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,0,0,14"/>
@@ -2337,7 +2401,7 @@
               <Grid x:Name="GroupingCreateEditor" Visibility="Collapsed" Margin="0,4,0,6">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBox x:Name="GroupingCreateName" Text="{Binding NewCategoryName, UpdateSourceTrigger=PropertyChanged}"
-                         MaxLength="24" AutomationProperties.Name="新分组名称"/>
+                         MaxLength="40" AutomationProperties.Name="新分组名称"/>
                 <Button Grid.Column="1" Content="创建" Command="{Binding CreateCategoryCommand}" Click="GroupingCreate_OnClick"
                         Margin="6,0,0,0" MinHeight="30" Padding="10,4"/>
               </Grid>
@@ -2396,7 +2460,7 @@
                     <StackPanel Margin="4,1,4,8">
                       <Grid Visibility="{Binding CanRename, Converter={StaticResource BooleanVisibility}}" Margin="0,0,0,7">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBox Text="{Binding NameDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="24"
+                        <TextBox Text="{Binding NameDraft, UpdateSourceTrigger=PropertyChanged}" MaxLength="40"
                                  AutomationProperties.Name="{Binding Category.Name, StringFormat=编辑分组名称 {0}}"/>
                         <Button Grid.Column="1" Content="保存名称" Command="{Binding RenameCommand}"
                                 Style="{StaticResource SecondaryButton}" MinHeight="30" Padding="9,4" Margin="6,0,0,0"/>

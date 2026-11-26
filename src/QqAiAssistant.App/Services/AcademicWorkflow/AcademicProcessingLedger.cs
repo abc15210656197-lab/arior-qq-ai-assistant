@@ -102,10 +102,10 @@ internal static class AcademicProcessingLedgerBuilder
     internal const int MaximumRuns = 120;
     internal const int MaximumEntriesPerRun = 60;
     internal const int MaximumMessageCount = 1_000_000;
-    internal const int MaximumPreviewLength = 500;
-    internal const int MaximumErrorLength = 240;
-    internal const int MaximumRawOutputLength = 4_000;
-    internal const int MaximumContextSummaryLength = 2_000;
+    internal const int MaximumPreviewLength = 1_500;
+    internal const int MaximumErrorLength = 1_000;
+    internal const int MaximumRawOutputLength = 16_000;
+    internal const int MaximumContextSummaryLength = 6_000;
 
     internal static AcademicProcessingRunRecord BuildSucceeded(
         AcademicProcessingRunMode mode,

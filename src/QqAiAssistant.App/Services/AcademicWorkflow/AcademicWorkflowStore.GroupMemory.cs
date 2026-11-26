@@ -7,7 +7,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
 {
-    internal const int MaximumGroupMemoryUtf8Bytes = 16 * 1024;
+    internal const int MaximumGroupMemoryUtf8Bytes = 48 * 1024;
     private const string UserGroupMemoryDocument = "user-memory";
     private static readonly UTF8Encoding GroupMemoryUtf8 = new(false, true);
 
@@ -111,7 +111,7 @@ public sealed partial class AcademicWorkflowStore
         ArgumentNullException.ThrowIfNull(text);
         if (text.Length > MaximumGroupMemoryUtf8Bytes || text.Contains('\0') ||
             GroupMemoryUtf8.GetByteCount(text) > MaximumGroupMemoryUtf8Bytes)
-            throw new ArgumentException("群记忆正文须为 16 KiB 以内的 UTF-8 文本。", nameof(text));
+            throw new ArgumentException("群记忆正文须为 48 KiB 以内的 UTF-8 文本。", nameof(text));
     }
 
     private static string GroupMemoryAnswerEntryId(string questionId) => "answer:" + questionId;

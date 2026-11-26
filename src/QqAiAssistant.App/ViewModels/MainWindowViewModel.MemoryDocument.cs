@@ -212,7 +212,7 @@ public sealed partial class MainWindowViewModel
         }
         catch (InvalidDataException)
         {
-            MemoryDocumentStatus = "未能保存。请确认内容是 16 KiB 以内的 UTF-8 文本，并检查文件权限。";
+            MemoryDocumentStatus = "未能保存。请确认内容是 48 KiB 以内的 UTF-8 文本，并检查文件权限。";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {

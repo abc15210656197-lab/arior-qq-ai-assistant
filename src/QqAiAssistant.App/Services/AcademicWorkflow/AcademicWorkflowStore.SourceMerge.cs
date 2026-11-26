@@ -5,11 +5,12 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 public sealed partial class AcademicWorkflowStore
 {
     private static bool IsSavedComparisonItem(AcademicItem item, IReadOnlySet<string> authorized) =>
-        !item.IsManual && item.Timetable is null && !item.RemovedFromUnrelated &&
+        item.Timetable is null && !item.RemovedFromUnrelated &&
         item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review &&
         item.GetDisposition() != AcademicItemDisposition.Unrelated &&
-        item.Value.Change == AcademicChange.Create && item.Sources.Count != 0 &&
-        item.Sources.All(source => authorized.Contains(source.GroupId)) &&
+        item.Value.Change == AcademicChange.Create &&
+        (item.IsManual && item.Sources.Count == 0 ||
+            item.Sources.Count != 0 && item.Sources.All(source => authorized.Contains(source.GroupId))) &&
         CandidateScheduleEvidence(item.Value).All(evidence => authorized.Contains(evidence.Source.GroupId));
 
     private bool TryMergeModelMatchedSource(List<AcademicItem> items, AcademicItem incoming, DateTimeOffset now)
@@ -71,7 +72,8 @@ public sealed partial class AcademicWorkflowStore
         // Without optional independent review, only the original publisher in the same ordinary group
         // can move their own event when the extraction found an explicit correction in their new message.
         var publisherCorrection = next.ExplicitScheduleCorrection && source.IsCommunity && IsCommunityOnly(stored) &&
-            source.PublisherKey is not null && stored.Sources[0].PublisherKey == source.PublisherKey &&
+            source.PublisherKey is not null && stored.Sources.Count > 0 &&
+            stored.Sources[0].PublisherKey == source.PublisherKey &&
             stored.Sources[0].GroupId == source.GroupId;
         var applyChange = permitted && !KeepsHeldSchedule(stored) && timeConflict &&
             (next.ConfirmedScheduleChange || publisherCorrection) &&
@@ -151,7 +153,7 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicItem ApplyModelFollowUp(AcademicItem stored, AcademicCandidate value, AcademicItem incoming,
         AcademicSource source, DateTimeOffset now, AcademicScheduleEvidence? earlier = null, string? sessionId = null)
     {
-        var original = stored.Sources[0];
+        var original = stored.Sources.FirstOrDefault();
         // Keep the original evidence's anchor first and make room for the source of any new claim.
         var sources = stored.Sources.Take(1).Concat(incoming.Sources).Concat(stored.Sources.Skip(1))
             .DistinctBy(entry => (entry.GroupId, entry.MessageId))
@@ -161,13 +163,15 @@ public sealed partial class AcademicWorkflowStore
         if (stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId))
             return updated;
 
-        earlier ??= new(original, stored.Value.Evidence);
+        earlier ??= original is not null ? new(original, stored.Value.Evidence) : null;
         // An image with imperfect OCR can still be opened as an original source.
         // Never display the model's unverified transcription as a direct quotation.
         var current = new AcademicScheduleEvidence(source, next.EvidenceUnverified ? string.Empty : next.Evidence);
-        var revision = new AcademicRevision(stored.Value, earlier.Source, now)
+        var revision = new AcademicRevision(stored.Value, earlier?.Source ?? source, now)
         {
-            FollowUp = new(earlier, current, next.Details, next.ReviewReason, sessionId)
+            FollowUp = earlier is not null
+                ? new(earlier, current, next.Details, next.ReviewReason, sessionId)
+                : null
         };
         return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])
             .Take(MaximumRevisionsPerItem).ToArray() };

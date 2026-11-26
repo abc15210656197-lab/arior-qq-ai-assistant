@@ -315,7 +315,7 @@ public sealed partial class AcademicWorkflowStore
     private static string ClarificationAnswer(string answer)
     {
         answer = ClarificationField(answer, MaximumClarificationAnswerCharacters, multiline: true);
-        if (Encoding.UTF8.GetByteCount(answer) > 16 * 1024) throw new ArgumentException("答案不能超过 16 KiB，未保存本次修改。", nameof(answer));
+        if (Encoding.UTF8.GetByteCount(answer) > AriorMemoryDocument.MaximumUtf8Bytes) throw new ArgumentException("答案不能超过 48 KiB，未保存本次修改。", nameof(answer));
         return answer;
     }
 

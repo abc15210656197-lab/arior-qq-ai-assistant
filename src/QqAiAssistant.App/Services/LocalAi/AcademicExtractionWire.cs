@@ -12,7 +12,7 @@ internal static class AcademicExtractionWire
     internal const string CommunityInstructions = AcademicExtractionPrompt.SystemInstructions;
 
     internal const int MaximumExistingItemsPerNotice = 12;
-    internal const int MaximumSavedItemComparisons = 512;
+    internal const int MaximumSavedItemComparisons = 2000;
     internal const int MaximumExpandedSavedItemsPerNotice = 16;
     internal const int MaximumExpandedSavedItemsTotal = 128;
     internal const int MaximumSenderLength = 40;
@@ -51,14 +51,14 @@ internal static class AcademicExtractionWire
         comparisons ??= request.AcademicSavedItemComparisons;
         expanded ??= request.AcademicExpandedSavedItems;
         if (comparisons.Count > MaximumSavedItemComparisons || comparisons.Any(item => item is null ||
-            !IsLabel(item.Title, 96) || !Enum.IsDefined(item.Kind) ||
+            !IsLabel(item.Title, 200) || !Enum.IsDefined(item.Kind) ||
             item.ItemId is { } id && !IsLabel(id, 160) ||
             item.WireId is { } wireId && !IsLabel(wireId, 160) ||
             item.DateRole is { } role && !Enum.IsDefined(role) ||
-            item.Course is { } course && !IsLabel(course, 64) || item.Audience is { } audience && !IsLabel(audience, 96) ||
-            item.Location is { } location && !IsLabel(location, 96) ||
+            item.Course is { } course && !IsLabel(course, 150) || item.Audience is { } audience && !IsLabel(audience, 300) ||
+            item.Location is { } location && !IsLabel(location, 200) ||
             item.TimeWording is { } wording && !IsLabel(wording, 40) ||
-            item.ActivityTitle is { } title && !IsLabel(title, 80) ||
+            item.ActivityTitle is { } title && !IsLabel(title, 160) ||
             item.Session is { } session && (item.ActivityTitle is null || !ValidComparisonSession(session)) ||
             item.ScheduledSessions is null || item.ScheduledSessions.Count > 0 && (item.ActivityTitle is null ||
                 item.ScheduledSessions.Any(session => !ValidComparisonSession(session))))) return false;
@@ -106,7 +106,7 @@ internal static class AcademicExtractionWire
         {
             if (item is null || item.NoticeMessageId is null || item.SourceMessageId is null ||
                 contextById.GetValueOrDefault(item.SourceMessageId) != item.NoticeMessageId ||
-                !IsLabel(item.Title, 96) || (item.Course is not null && !IsLabel(item.Course, 64)) ||
+                !IsLabel(item.Title, 200) || (item.Course is not null && !IsLabel(item.Course, 150)) ||
                 item.Kind is not ("task" or "event" or "notice") || item.Time is not null && item.Date is null)
                 return false;
             var index = nextTarget.GetValueOrDefault(item.NoticeMessageId) + 1;
@@ -128,17 +128,17 @@ internal static class AcademicExtractionWire
         foreach (var entry in expanded)
         {
             if (entry is null || entry.NoticeMessageId is null || !noticeMessageIds.Contains(entry.NoticeMessageId) ||
-                entry.Item is not { } item || !IsLabel(item.ItemId, 160) || !IsLabel(item.Title, 96) ||
+                entry.Item is not { } item || !IsLabel(item.ItemId, 160) || !IsLabel(item.Title, 200) ||
                 !Enum.IsDefined(item.Kind) ||
                 item.WireId is { } wireId && !IsLabel(wireId, 160) ||
                 item.DateRole is { } role && !Enum.IsDefined(role) ||
-                item.Course is { } course && !IsLabel(course, 64) ||
-                item.Audience is { } audience && !IsLabel(audience, 96) ||
-                item.Location is { } location && !IsLabel(location, 96) ||
+                item.Course is { } course && !IsLabel(course, 150) ||
+                item.Audience is { } audience && !IsLabel(audience, 300) ||
+                item.Location is { } location && !IsLabel(location, 200) ||
                 item.TimeWording is { } wording && !IsLabel(wording, 40) ||
-                item.Details is { } details && !IsMultilineLabel(details, 240) ||
-                item.Evidence is { } quote && !IsMultilineLabel(quote, 400) ||
-                item.ActivityTitle is { } activity && !IsLabel(activity, 80) ||
+                item.Details is { } details && !IsMultilineLabel(details, 800) ||
+                item.Evidence is { } quote && !IsMultilineLabel(quote, 1200) ||
+                item.ActivityTitle is { } activity && !IsLabel(activity, 160) ||
                 item.SourceGroupName is { } sourceGroup && !IsLabel(sourceGroup, 256) ||
                 item.Session is { } session && !ValidComparisonSession(session) ||
                 item.Sessions is null || item.Sessions.Count > 24 || item.Sessions.Any(slot => !ValidComparisonSession(slot)) ||
@@ -154,7 +154,7 @@ internal static class AcademicExtractionWire
     }
 
     private static bool ValidComparisonSession(AcademicSavedSessionComparison? session) =>
-        session is not null && session.Date != default && (session.Location is null || IsLabel(session.Location, 96)) &&
+        session is not null && session.Date != default && (session.Location is null || IsLabel(session.Location, 200)) &&
         (session.Title is null || IsLabel(session.Title, 160));
 
     private static bool IsValidCommunity(IReadOnlyList<AiEvidence> evidence, out HashSet<string> noticeMessageIds)

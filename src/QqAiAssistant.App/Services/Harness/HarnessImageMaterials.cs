@@ -51,7 +51,7 @@ public sealed record HarnessImageReadStatus(int CandidateImages, bool ListingIsC
         (!ListingIsComplete ? "目录达到保护上限，仍可能有更多图片；请缩小时间或会话范围。" : "") +
         (CandidateImages > DeliveredImages ? $"尚有 {CandidateImages - DeliveredImages} 张候选未发送，不能视作已看过。" : "") +
         (FailedImages > 0 ? $"{FailedImages} 张读取未完成，未用占位文字冒充画面。" : "") +
-        (LimitReached ? "本题图片读取达到数量或大小保护上限，最多发送 4 张/5 MiB；可缩小范围继续。" : "") +
+        (LimitReached ? "本题图片读取达到大小保护上限（5 MiB）；可缩小范围继续。" : "") +
         (!VisionSupported ? "当前模型未验证视觉输入，未下载或发送图片。" : "")) +
         (PreparedFilePages + FailedFilePages > 0 ? $"PDF 视觉页：已向模型发送 {DeliveredFilePages} 页；仅这些页的画面已提供，其他页未读。" +
             (FailedFilePages > 0 ? $"{FailedFilePages} 页读取未完成。" : "") : "");
@@ -102,8 +102,7 @@ internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials own
 /// <summary>One question's bounded, RAM-only visual cache. A new native batch must request a cached image again to inject it.</summary>
 internal sealed class HarnessQuestionImageMaterials : IDisposable
 {
-    internal const int MaximumImages = 4;
-    internal const int MaximumAttempts = 8;
+    internal const int MaximumAttempts = 64;
     internal const long MaximumBytes = 5 * 1024 * 1024;
     private readonly HarnessImageMaterialSource _source;
     private readonly Func<bool> _isActive;
@@ -181,7 +180,7 @@ internal sealed class HarnessQuestionImageMaterials : IDisposable
             {
                 if (_images.TryGetValue(id, out var cached)) return cached;
                 if (_failures.TryGetValue(id, out var failure)) throw new HarnessMaterialReadException(failure);
-                if (_images.Count >= MaximumImages || _images.Count + _failures.Count >= MaximumAttempts || _bytes + _manualBytes >= MaximumBytes)
+                if (_images.Count + _failures.Count >= MaximumAttempts || _bytes + _manualBytes >= MaximumBytes)
                 { _limited = true; throw new HarnessMaterialReadException("image_question_limit"); }
             }
             HarnessImageAsset? image = null;

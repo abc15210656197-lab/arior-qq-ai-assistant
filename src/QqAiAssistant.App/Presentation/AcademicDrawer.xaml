@@ -2789,7 +2789,7 @@
               <StackPanel x:Name="EditForm">
                 <TextBlock x:Name="EditHeading" FontSize="18" FontWeight="SemiBold"/>
                 <TextBlock Text="标题" Style="{StaticResource AcademicFieldLabel}"/>
-                <TextBox x:Name="TitleInput" MaxLength="180" AutomationProperties.Name="事项标题"/>
+                <TextBox x:Name="TitleInput" MaxLength="200" AutomationProperties.Name="事项标题"/>
                 <TextBlock Text="类型" Style="{StaticResource AcademicFieldLabel}"/>
                 <ComboBox x:Name="KindInput" SelectionChanged="KindInput_OnSelectionChanged" AutomationProperties.Name="事项类型">
                   <ComboBoxItem Content="待办"/>
@@ -2814,15 +2814,15 @@
                 <UniformGrid Columns="2">
                   <StackPanel Margin="0,0,6,0">
                     <TextBlock Text="课程（可留空）" Style="{StaticResource AcademicFieldLabel}"/>
-                    <TextBox x:Name="CourseInput" MaxLength="100" AutomationProperties.Name="课程"/>
+                    <TextBox x:Name="CourseInput" MaxLength="150" AutomationProperties.Name="课程"/>
                   </StackPanel>
                   <StackPanel Margin="6,0,0,0">
                     <TextBlock Text="地点（可留空）" Style="{StaticResource AcademicFieldLabel}"/>
-                    <TextBox x:Name="LocationInput" MaxLength="180" AutomationProperties.Name="地点"/>
+                    <TextBox x:Name="LocationInput" MaxLength="200" AutomationProperties.Name="地点"/>
                   </StackPanel>
                 </UniformGrid>
                 <TextBlock Text="备注（可留空）" Style="{StaticResource AcademicFieldLabel}"/>
-                <TextBox x:Name="DetailsInput" MaxLength="1000" TextWrapping="Wrap" AutomationProperties.Name="备注"/>
+                <TextBox x:Name="DetailsInput" MaxLength="1600" TextWrapping="Wrap" AutomationProperties.Name="备注"/>
                 <TextBlock x:Name="EditError" Style="{StaticResource Caption}" Foreground="#9B4328" Margin="0,7,0,0"
                            AutomationProperties.LiveSetting="Polite"/>
                 <WrapPanel Margin="0,8,0,0">

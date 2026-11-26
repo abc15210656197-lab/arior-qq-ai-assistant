@@ -87,7 +87,7 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
             new AcademicCandidate("隐藏群保密安排", AcademicItemKind.Event, "隐藏群保密安排11月25日举行。",
                 Date: Today.AddDays(1), DateRole: AcademicDateRole.Start), HiddenGroup);
 
-        // Excluded: manual item
+        // Included: manual item (so follow-up notices can recognize and link to manually entered schedules)
         store.SaveManual(null, new AcademicCandidate("手动私人待办", AcademicItemKind.Task, "手动", Date: Today.AddDays(1)));
 
         // Notice with zero 4-gram overlap against any saved item title
@@ -98,9 +98,9 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
         store.AttachSavedItemComparisons(notices, new HashSet<string>(StringComparer.Ordinal) { GroupA, GroupB }, BaseTime);
 
         var catalog = notices[0].SavedItemsForComparison;
-        // Expected: 10 upcoming + 1 undated + 1 recent expired + 1 registration with future session + 1 GroupB = 14 items
-        Assert.Equal(14, catalog.Count);
-        Assert.Equal(14, notices[0].CatalogSavedItems.Count);
+        // Expected: 10 upcoming + 1 undated + 1 recent expired + 1 registration with future session + 1 GroupB + 1 manual = 15 items
+        Assert.Equal(15, catalog.Count);
+        Assert.Equal(15, notices[0].CatalogSavedItems.Count);
         // Sorted stably by ItemId (Ordinal)
         Assert.Equal(catalog.Select(c => c.ItemId).OrderBy(id => id, StringComparer.Ordinal), catalog.Select(c => c.ItemId));
 
@@ -111,17 +111,19 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
         Assert.Contains("线性代数阶段测验", titles);
         Assert.Contains("大师讲坛报名", titles);
         Assert.Contains("书院读书会", titles);
+        Assert.Contains("手动私人待办", titles);
 
         // Strict exclusions
         Assert.DoesNotContain("国庆前旧作业", titles);
         Assert.DoesNotContain("微积分", titles);
         Assert.DoesNotContain("已关闭事项", titles);
         Assert.DoesNotContain("隐藏群保密安排", titles);
-        Assert.DoesNotContain("手动私人待办", titles);
 
-        // GroupB item flagged as other_group for official GroupA batch; GroupA items are not
+        // GroupB item flagged as other_group for official GroupA batch; GroupA & manual items are not
         Assert.True(catalog.Single(c => c.Title == "书院读书会").IsOtherGroup);
         Assert.False(catalog.Single(c => c.Title == "力学实验第1次").IsOtherGroup);
+        Assert.False(catalog.Single(c => c.Title == "手动私人待办").IsOtherGroup);
+        Assert.True(catalog.Single(c => c.Title == "手动私人待办").IsOfficial);
         Assert.True(catalog.Single(c => c.Title == "大师讲坛报名").HasSessions);
 
         // Compact Round 1 catalog fields: no audience/location/course/sessions dumped on wire

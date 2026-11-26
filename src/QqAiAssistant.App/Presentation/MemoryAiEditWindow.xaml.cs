@@ -104,8 +104,8 @@ internal partial class MemoryAiEditWindow : Window
 
     private void Apply_OnClick(object sender, RoutedEventArgs args)
     {
-        if (Encoding.UTF8.GetByteCount(Preview.Text) > 16 * 1024 || Preview.Text.Contains('\0'))
-        { Status.Text = "正文超过 16 KiB，请缩短后应用。"; return; }
+        if (Encoding.UTF8.GetByteCount(Preview.Text) > Services.AriorMemoryDocument.MaximumUtf8Bytes || Preview.Text.Contains('\0'))
+        { Status.Text = "正文超过 48 KiB，请缩短后应用。"; return; }
         var proposed = Preview.Text;
         _motion.Dismiss(() => { _apply(proposed); DialogResult = true; });
     }

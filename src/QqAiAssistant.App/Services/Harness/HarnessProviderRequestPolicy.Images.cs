@@ -13,7 +13,7 @@ internal static class HarnessScopedImageRequest
         // smuggle duplicate fields or authorize an image by naming a tool-result receipt.
         var original = HarnessProviderRequestPolicy.Capture(binding, kind, body.Span, providerAllowed: true);
         if (images.Count == 0) return original;
-        if (images.Count > HarnessQuestionImageMaterials.MaximumImages || images.Sum(item => (long)item.Asset.EncodedBytes.Length) > HarnessQuestionImageMaterials.MaximumBytes)
+        if (images.Sum(item => (long)item.Asset.EncodedBytes.Length) > HarnessQuestionImageMaterials.MaximumBytes)
             throw new HarnessProviderRequestException("harness_image_not_authorized");
         var allowances = binding.AuthorizedImageTokenBounds.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         var root = JsonNode.Parse(original.Json)!.AsObject();

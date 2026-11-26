@@ -269,7 +269,7 @@ public sealed partial class AcademicWorkflowStore
                 AcademicNoticeExtractor.IsGroundedScheduleWording(session.ScheduleWording, session.Evidence.Quote));
 
     private static bool IsScheduleEvidenceValid(AcademicScheduleEvidence? evidence) =>
-        evidence is { Source: not null } && !string.IsNullOrWhiteSpace(evidence.Quote) && evidence.Quote.Length <= 1600 &&
+        evidence is { Source: not null } && !string.IsNullOrWhiteSpace(evidence.Quote) && evidence.Quote.Length <= 2400 &&
         (evidence.LinkedMaterial is not { } material || material is { Url.Length: <= 4096, Title.Length: <= 240 } &&
             (material.Origin == AcademicMaterialOrigin.Web
                 ? Uri.TryCreate(material.Url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" && uri.UserInfo.Length == 0

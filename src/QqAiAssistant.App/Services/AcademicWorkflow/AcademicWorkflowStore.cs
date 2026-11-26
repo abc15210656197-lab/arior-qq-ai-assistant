@@ -1101,11 +1101,11 @@ public sealed partial class AcademicWorkflowStore
             !ValidRegistration(candidate) || candidate.ScheduleEvidence is not null &&
                 candidate.Date is null && candidate.DateOptions is null && candidate.UnrepresentableRange is null ||
             candidate.Title.Any(char.IsControl) || !Enum.IsDefined(candidate.Kind) || !Enum.IsDefined(candidate.Change) ||
-            candidate.DisplayTitle is { } displayTitle && (string.IsNullOrWhiteSpace(displayTitle) || displayTitle.Length > 80 || displayTitle.Any(char.IsControl)) ||
+            candidate.DisplayTitle is { } displayTitle && (string.IsNullOrWhiteSpace(displayTitle) || displayTitle.Length > 180 || displayTitle.Any(char.IsControl)) ||
             candidate.DateRole is { } role && (!Enum.IsDefined(role) || role is AcademicDateRole.ExamStartCutoff or AcademicDateRole.PublishedDeadlinePending) ||
             candidate.DateOptions is { } options && (options.IsDefaultOrEmpty || options.Length is < 2 or > 12 ||
                 candidate.Date is not null || !options.SequenceEqual(options.Where(date => date != default).Distinct().Order())) ||
-            candidate.Evidence is null || candidate.Evidence.Length > 1600 ||
+            candidate.Evidence is null || candidate.Evidence.Length > 2400 ||
             requireEvidence && string.IsNullOrWhiteSpace(candidate.Evidence) ||
             candidate.ScheduleWording is { } wording && (candidate.Time is not null || candidate.DateOptions is not null ||
                 !AcademicNoticeExtractor.IsGroundedScheduleWording(wording, candidate.Evidence) &&
@@ -1126,7 +1126,7 @@ public sealed partial class AcademicWorkflowStore
             candidate.Course is { Length: > 150 } || candidate.Location is { Length: > 200 } ||
             candidate.LocationEvidence is { } venueEvidence && (candidate.Location is not { Length: > 0 } venue ||
                 !venueEvidence.Quote.Contains(venue, StringComparison.Ordinal) && !venueEvidence.IsUserCorrected) ||
-            candidate.GroupCourse is { } groupCourse && (string.IsNullOrWhiteSpace(groupCourse) || groupCourse.Length > 64 ||
+            candidate.GroupCourse is { } groupCourse && (string.IsNullOrWhiteSpace(groupCourse) || groupCourse.Length > 150 ||
                 groupCourse.Any(char.IsControl)) ||
             candidate.Details is { Length: > 1600 } || candidate.Audience is { Length: > 300 } ||
             candidate.Time is not null && candidate.Date is null ||

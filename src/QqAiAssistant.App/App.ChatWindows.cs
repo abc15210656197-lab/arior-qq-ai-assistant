@@ -334,11 +334,14 @@ public partial class App
             viewModel.ConfigureQwenProvider(qwen,
                 new FullReadAiService(qwen, planner.ForProvider(QwenAiDefaults.InputByteBudget, "阿里云千问", stableMaterialPacking: true)),
                 ConfigureQwenKeyAsync);
+            viewModel.ConfigureDirectApiClient(_qwenClient!);
             viewModel.ConfigureCodexLogin(configuration.DirectCodex.RunInteractiveLoginAsync);
             viewModel.ConfigureCodexMaterialTools((generation, images, files, token) => CodexCliMaterialSession.OpenAsync(
                 _harnessMaterials!, configuration.MaterialToken, generation, images, files, () => session.IsChatScopeActive(generation), token));
             viewModel.ConfigureQwenKeyState(IsQwenChatConfigured);
             ConfigureChatAiProvider(viewModel, configuration.Preferences);
+            viewModel.ConfigureChatRoleModels(configuration.Preferences.ChatRoutingModel,
+                configuration.Preferences.ChatAcademicImportModel, save: null);
             viewModel.ConfigureDisplayName(configuration.Preferences.DisplayName, _ => { });
             viewModel.ConfigureQuestionDefaults(configuration.Preferences.QuestionDefaults, save: null);
             viewModel.ConfigureWorkspaceMemory(configuration.MemoryDocument.Read);
@@ -392,6 +395,9 @@ public partial class App
         if (args.PropertyName is nameof(MainWindowViewModel.AutoReceiveEnabled) or nameof(MainWindowViewModel.ReceptionHealth))
             foreach (var child in Volatile.Read(ref _openChatViewModels))
                 if (!ReferenceEquals(child, primary)) child.CopyChatConnectionStatusFrom(primary);
+        if (args.PropertyName is nameof(MainWindowViewModel.ChatRoutingModelSetting) or nameof(MainWindowViewModel.ChatAcademicImportModelSetting))
+            foreach (var child in Volatile.Read(ref _openChatViewModels))
+                if (!ReferenceEquals(child, primary)) child.CopyChatRoleModelsFrom(primary);
     }
 
     private void OnChatThreadStateChanged(object? sender, PropertyChangedEventArgs args)

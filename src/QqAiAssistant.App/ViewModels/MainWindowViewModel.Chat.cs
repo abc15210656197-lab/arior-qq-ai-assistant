@@ -305,7 +305,7 @@ public sealed partial class MainWindowViewModel
             AiAnswer = $"归档提问参考左侧选定的本机归档。\n参考会话：{groupNames}\n时间：{TimeRange.StartLocalText} 至 {TimeRange.EndLocalText}（结束不含）。\n" +
                 (scopedCount.HasValue ? $"这个范围目前有 {scopedCount} 条已归档消息。\n" : "当前数量尚未核对。\n") +
                 (scopedCount == 0 ? "需要归档回答的问题可在发送前补查所选区段。\n" : readingPath + "\n") +
-                "左侧会话名旁的回形针决定这个会话的 QQ 图片和文件怎样交给模型，点击在三档间切换：灰色不给；金色线条按需读取，模型需要时再取（每题最多 4 张图片或 PDF 页）；金底全部附上，提问时把范围内的图片、文件全文和扫描版 PDF 一起发送。官方群默认全部附上，其他会话默认不给。\n" +
+                "左侧会话名旁的回形针决定这个会话的 QQ 图片和文件怎样交给模型，点击在三档间切换：灰色不给；金色线条按需读取，模型需要时再取（按单题 5 MiB 视觉大小上限读取图片或 PDF 页）；金底全部附上，提问时把范围内的图片、文件全文和扫描版 PDF 一起发送。官方群默认全部附上，其他会话默认不给。\n" +
                 "输入框旁的「联网」可搜索和读取公开网页，单独发送当轮输入的问题。归档提问按授权会话和时间读取，旧对话不作为额外证据。";
         }
         cancellationToken.ThrowIfCancellationRequested();

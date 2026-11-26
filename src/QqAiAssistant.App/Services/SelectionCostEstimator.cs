@@ -67,7 +67,7 @@ public static class SelectionCostEstimator
         token.ThrowIfCancellationRequested();
         var question = (request.Question ?? string.Empty).Trim();
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
-            throw new ArgumentException("问题最多2000个字符。", nameof(request));
+            throw new ArgumentException($"问题最多{LocalAiEvidenceBuilder.MaximumQuestionCharacters}个字符。", nameof(request));
         var attachments = CaptureAttachments(request.AttachmentEvidence);
         var attachmentHash = AttachmentHash(attachments, token);
         var candidates = store is IFullScopeMessageQueryStore full
@@ -263,7 +263,7 @@ public static class SelectionCostEstimator
             throw new ArgumentException("预估材料与当前会话、时段或模型不一致，需要重新读取本地范围。", nameof(material));
         var question = (request.Question ?? string.Empty).Trim();
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
-            throw new ArgumentException("问题最多2000个字符。", nameof(request));
+            throw new ArgumentException($"问题最多{LocalAiEvidenceBuilder.MaximumQuestionCharacters}个字符。", nameof(request));
         var context = LocalAiRequestSizer.CaptureConversationTurns(request.ConversationTurns);
         long lower = material.MaterialInputTokenEstimateLower;
         long upper = material.MaterialInputTokenEstimateUpper;

@@ -44,7 +44,7 @@ public sealed partial class HarnessMaterialMcpServer
                     file_id = visualFileId, source_message_id = files.SourceAlias(item.SourceMessageId), page = number,
                     image_prepared = true, image_pixels_in_next_model_request = true,
                     prepared_pdf_pages = files.ImageStatus.PreparedFilePages, delivered_pdf_pages = files.ImageStatus.DeliveredFilePages,
-                    maximum_images_and_pdf_pages_per_question = HarnessQuestionImageMaterials.MaximumImages,
+                    maximum_image_bytes_per_question = HarnessQuestionImageMaterials.MaximumBytes,
                     notice = ShortNotice(image.Notice), this_tool_returns_only_requested_page = true
                 }, JsonOptions)!)), null);
             }
@@ -127,7 +127,7 @@ public sealed partial class HarnessMaterialMcpServer
         foreach (var tool in extra) root["tools"]!.AsArray().Add(tool!.DeepClone());
         if (set.Files.SupportsPageImages && set.Files.Items.Any(item => item.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)))
             root["tools"]!.AsArray().Add(JsonNode.Parse("""
-                {"name":"qqai_file_page_image","description":"按需读取授权PDF的一个真实页面画面，page从1开始。成功后父进程在下一次模型输入注入该页像素。与QQ图片共用每题4张/5MiB限制；仅这页已看，其他页未看。Office不支持。","inputSchema":{"type":"object","properties":{"file_id":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":10000}},"required":["file_id","page"],"additionalProperties":false}}
+                {"name":"qqai_file_page_image","description":"按需读取授权PDF的一个真实页面画面，page从1开始。成功后父进程在下一次模型输入注入该页像素。与QQ图片共用每题5MiB视觉大小限制；仅这页已看，其他页未看。Office不支持。","inputSchema":{"type":"object","properties":{"file_id":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":10000}},"required":["file_id","page"],"additionalProperties":false}}
                 """)!);
     }
     private static string ShortNotice(string text)

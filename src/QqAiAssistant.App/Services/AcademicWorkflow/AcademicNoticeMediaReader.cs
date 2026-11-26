@@ -23,13 +23,16 @@ internal sealed class AcademicNoticeMediaReader(
         ArgumentNullException.ThrowIfNull(options);
         var result = notices.ToList();
         var characters = MaximumBatchCharacters;
-        var remainingImageBytes = MaximumBatchImageBytes;
         for (var index = 0; index < result.Count; index++)
         {
             token.ThrowIfCancellationRequested();
             var notice = result[index];
             var option = options(notice);
             if (!option.ReadImages && !option.ReadFiles) continue;
+            // Keep each notice's own visual images intact (bounded only by a single request's visual cap).
+            // If a multi-notice batch's combined images exceed MaximumBatchImageBytes, the workflow controller
+            // automatically splits the notices across sub-batches instead of silently discarding pictures.
+            var noticeRemainingImageBytes = MaximumBatchImageBytes;
             // The notice's own media first, then that of messages bound to it (never background-only or other groups).
             var references = notice.MediaReferences
                 .Concat((notice.Context ?? []).Where(item => !item.IsBackgroundOnlyContext && item.Source.GroupId == notice.Source.GroupId)
@@ -69,9 +72,9 @@ internal sealed class AcademicNoticeMediaReader(
                         foreach (var image in candidates)
                         {
                             var size = (long)image.EncodedBytes.Length;
-                            if (size <= remainingImageBytes)
+                            if (size <= noticeRemainingImageBytes)
                             {
-                                remainingImageBytes -= size;
+                                noticeRemainingImageBytes -= size;
                                 kept.Add(image);
                             }
                             else
@@ -110,6 +113,38 @@ internal sealed class AcademicNoticeMediaReader(
             result[index] = notice with { AttachedMaterials = notice.AttachedMaterials.Concat(materials).ToArray() };
         }
         return result;
+    }
+
+    internal static long VisualImageBytes(AcademicNotice notice)
+    {
+        long total = 0;
+        foreach (var image in notice.VisualImages) total += image.EncodedBytes.Length;
+        foreach (var material in notice.AttachedMaterials)
+            foreach (var image in material.VisualImages) total += image.EncodedBytes.Length;
+        return total;
+    }
+
+    internal static IReadOnlyList<List<AcademicNotice>> SplitByImageBudget(IReadOnlyList<AcademicNotice> notices,
+        long maxBatchImageBytes = MaximumBatchImageBytes)
+    {
+        if (notices.Count <= 1) return [notices.ToList()];
+        var batches = new List<List<AcademicNotice>>();
+        var current = new List<AcademicNotice>();
+        long currentBytes = 0;
+        foreach (var notice in notices)
+        {
+            var bytes = VisualImageBytes(notice);
+            if (current.Count > 0 && currentBytes + bytes > maxBatchImageBytes)
+            {
+                batches.Add(current);
+                current = [];
+                currentBytes = 0;
+            }
+            current.Add(notice);
+            currentBytes += bytes;
+        }
+        if (current.Count > 0) batches.Add(current);
+        return batches;
     }
 
     private static AcademicNotice Material(AcademicMediaReference media, AcademicNotice anchor, string text, bool unread, int number,

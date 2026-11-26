@@ -28,7 +28,7 @@ internal sealed record AcademicEvidenceMediaItem(
 
 public sealed partial class LiveDesktopSession
 {
-    internal const int MaximumAcademicEvidenceImages = 4;
+    internal const int MaximumAcademicEvidenceImages = 16;
 
     /// <summary>
     /// The pictures of one archived group message, as local preview JPEGs. The message is re-read at its exact time in

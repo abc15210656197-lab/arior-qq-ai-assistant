@@ -11,7 +11,7 @@ public sealed class AriorMemoryDocument
     private const string DataDirectory = FixedRuntimeLayout.ProductionRoot + @"\Data";
     private const string StateDirectory = DataDirectory + @"\State";
     public const string FilePath = StateDirectory + @"\Arior-memory.md";
-    public const int MaximumUtf8Bytes = 16 * 1024;
+    public const int MaximumUtf8Bytes = 48 * 1024;
     public const string DefaultTemplate = """
         # Arior 记忆文档
 
@@ -66,7 +66,7 @@ public sealed class AriorMemoryDocument
     {
         ArgumentNullException.ThrowIfNull(markdown);
         if (markdown.Length > MaximumUtf8Bytes || markdown.Contains('\0') || Utf8.GetByteCount(markdown) > MaximumUtf8Bytes)
-            throw new InvalidDataException("记忆文档必须是 16 KiB 以内的 UTF-8 文本。");
+            throw new InvalidDataException("记忆文档必须是 48 KiB 以内的 UTF-8 文本。");
         return Utf8.GetBytes(markdown);
     }
 
@@ -74,7 +74,7 @@ public sealed class AriorMemoryDocument
     {
         if (bytes.StartsWith("\uFEFF"u8)) bytes = bytes[3..];
         if (bytes.Length > MaximumUtf8Bytes || bytes.Contains((byte)0))
-            throw new InvalidDataException("记忆文档必须是 16 KiB 以内的 UTF-8 文本。");
+            throw new InvalidDataException("记忆文档必须是 48 KiB 以内的 UTF-8 文本。");
         return Utf8.GetString(bytes);
     }
 
@@ -84,7 +84,7 @@ public sealed class AriorMemoryDocument
     {
         using var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         var length = stream.Length;
-        if (length > MaximumUtf8Bytes + 3) throw new InvalidDataException("记忆文档超过 16 KiB。");
+        if (length > MaximumUtf8Bytes + 3) throw new InvalidDataException("记忆文档超过 48 KiB。");
         var bytes = new byte[(int)length];
         stream.ReadExactly(bytes);
         return Decode(bytes);

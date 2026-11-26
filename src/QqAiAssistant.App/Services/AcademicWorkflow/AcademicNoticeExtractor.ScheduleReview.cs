@@ -67,7 +67,7 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly System.Text.RegularExpressions.Regex ClockLike = Pattern(
         @"[0-9０-９零〇一二两三四五六七八九十]{1,3}\s*(?:[点时:：]|[aApP]\.?[mM])");
     internal const int MaximumReviewItemsPerCall = 60;
-    private const int MaximumReviewReasonLength = 80;
+    private const int MaximumReviewReasonLength = AcademicCandidate.MaximumReviewReasonLength;
     private static readonly JsonSerializerOptions ReviewReadOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, MaxDepth = 4 };
     private static readonly JsonSerializerOptions ReviewWireOptions = new()
     {
@@ -89,7 +89,7 @@ public sealed partial class AcademicNoticeExtractor
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
-        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用80字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n";
+        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n";
 
     // The rules the user chose under 高级选项, written after the fixed head of the review question.
     internal const string TentativeRule = "原文表明这个日期或时刻只是初定、暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响。";
@@ -302,6 +302,15 @@ public sealed partial class AcademicNoticeExtractor
             await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
             return;
         }
+        var totalReviewImageBytes = anchors.Values.SelectMany(notice => ReviewPictures(notice, linkedMaterials))
+            .Sum(image => (long)image.EncodedBytes.Length);
+        if (totalReviewImageBytes > CodexCliAiClient.MaximumRequestImageBytes && anchors.Count > 1 && chunk.Count > 1)
+        {
+            var half = chunk.Count / 2;
+            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         var reviewImages = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
         long reviewImageBytes = 0;
         foreach (var pair in anchors)
@@ -318,7 +327,7 @@ public sealed partial class AcademicNoticeExtractor
             AcademicGroupName = AcademicExtractionWire.CleanName(anchors.Values.First().Source.GroupName, 256),
             AcademicImages = reviewImages,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
-            MaximumOutputTokens = 4096
+            MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
         result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
         var completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
@@ -378,7 +387,7 @@ public sealed partial class AcademicNoticeExtractor
             candidate.Change switch { AcademicChange.Update => "update", AcademicChange.Cancel => "cancel", _ => null },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
-            candidate.Evidence.Length <= 300 ? candidate.Evidence : candidate.Evidence[..300], PreviousOf(candidate, notice, includeMatching: true), candidate.ReviewReason, candidate.ExtractionClaim,
+            candidate.Evidence.Length <= 1200 ? candidate.Evidence : candidate.Evidence[..1200], PreviousOf(candidate, notice, includeMatching: true), candidate.ReviewReason, candidate.ExtractionClaim,
             proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course,
             ModelConcern: candidate.ModelReason, SignupActivity: candidate.Kind == AcademicItemKind.Task ? candidate.Registration?.ActivityTitle : null);
     }
@@ -387,7 +396,7 @@ public sealed partial class AcademicNoticeExtractor
         new(id, source, proposal.Title, "event", null, "start",
             proposal.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             FormatReviewClock(proposal.Time), FormatReviewClock(proposal.EndTime),
-            proposal.Evidence.Quote.Length <= 300 ? proposal.Evidence.Quote : proposal.Evidence.Quote[..300], null, proposal.Reason, Location: proposal.Location, OriginalTiming: proposal.UnparsedModelTiming);
+            proposal.Evidence.Quote.Length <= 1200 ? proposal.Evidence.Quote : proposal.Evidence.Quote[..1200], null, proposal.Reason, Location: proposal.Location, OriginalTiming: proposal.UnparsedModelTiming);
 
     private static string? FormatReviewClock(TimeOnly? value) => value is null ? null :
         value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -594,16 +603,16 @@ public sealed partial class AcademicNoticeExtractor
             .Where(entry => entry.Source.GroupId == notice.Source.GroupId &&
                 entry.Source.SentAtUtc <= notice.Source.SentAtUtc && entry.Source.MessageId != notice.Source.MessageId &&
                 !string.IsNullOrWhiteSpace(entry.Quote))
-            .DistinctBy(entry => entry.Quote, StringComparer.Ordinal).Take(3)
+            .DistinctBy(entry => entry.Quote, StringComparer.Ordinal).Take(5)
             .Select(entry => new PreviousEvidenceWire(entry.Source.SentAtUtc.ToOffset(BeijingOffset)
                 .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-                entry.Quote.Length <= 220 ? entry.Quote : entry.Quote[..220])).ToArray();
+                entry.Quote.Length <= 600 ? entry.Quote : entry.Quote[..600])).ToArray();
     }
 
     /// <summary>The model's clock, cited verbatim as a clock, when the local reader could not confirm it.</summary>
     private static TimeOnly? CitedClock(ReplyItem item, string timingEvidence, AcademicItemKind kind) =>
-        ParseModelTime(item.Time, allowEndOfDay: kind == AcademicItemKind.Task) is { } claimed && IsText(item.TimeQuote, 18) &&
-        ClockLike.IsMatch(item.TimeQuote) && AcademicQuoteGrounding.Find(timingEvidence, item.TimeQuote, 18) is not null &&
+        ParseModelTime(item.Time, allowEndOfDay: kind == AcademicItemKind.Task) is { } claimed && IsText(item.TimeQuote, 48) &&
+        ClockLike.IsMatch(item.TimeQuote) && AcademicQuoteGrounding.Find(timingEvidence, item.TimeQuote, 48) is not null &&
         // A cited clock the local reader does read must at least read as the claimed value on its own.
         (ParseTime(item.TimeQuote.Trim(), allowEndOfDay: kind == AcademicItemKind.Task) is not { } read || read == claimed)
             ? claimed : null;
@@ -622,7 +631,7 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicScheduleEvidence? ReviewCitation(IReadOnlyDictionary<string, AcademicNotice> sources, string? source, string? quote)
     {
         if (source is null || !sources.TryGetValue(source, out var original) || original.LinkedMaterialUnread ||
-            !IsText(quote, 1200, multiline: true) || AcademicQuoteGrounding.Find(original.Text, quote, 1200) is not { } cited)
+            !IsText(quote, 2400, multiline: true) || AcademicQuoteGrounding.Find(original.Text, quote, 2400) is not { } cited)
             return null;
         return new(original.Source, cited) { LinkedMaterial = original.LinkedMaterial };
     }
@@ -634,10 +643,10 @@ public sealed partial class AcademicNoticeExtractor
         internal bool TryRead(IReadOnlyDictionary<string, AcademicNotice> sources)
         {
             CitedEvidence = ReviewCitation(sources, Source, Quote);
-            return CitedEvidence is not null && (Title is null || IsText(Title, 80)) &&
+            return CitedEvidence is not null && (Title is null || IsText(Title, 180)) &&
                 (Location is null || IsText(Location, 200) && CitedEvidence.Quote.Contains(Location, StringComparison.Ordinal)) &&
                 (Course is null || IsText(Course, 150)) && (Audience is null || IsText(Audience, 300)) &&
-                (Summary is null || IsText(Summary, 240, multiline: true));
+                (Summary is null || IsText(Summary, 1600, multiline: true));
         }
     }
 
@@ -670,8 +679,8 @@ public sealed partial class AcademicNoticeExtractor
     private static DateOnly? QuotedUnparsedDate(ReplyItem item, string timingEvidence, DateOnly localDate)
     {
         if (!DateOnly.TryParseExact(item.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var claimed) ||
-            !IsText(item.DateQuote, 24) || !item.DateQuote.Any(character => char.IsDigit(character) || "周星期天日号".Contains(character)) ||
-            AcademicQuoteGrounding.Find(timingEvidence, item.DateQuote, 24) is null)
+            !IsText(item.DateQuote, 48) || !item.DateQuote.Any(character => char.IsDigit(character) || "周星期天日号".Contains(character)) ||
+            AcademicQuoteGrounding.Find(timingEvidence, item.DateQuote, 48) is null)
             return null;
         // Only a wording the local reader cannot parse is deferred. One it does parse was already compared, in its full
         // context, and the outcome of that comparison stands.
@@ -714,8 +723,8 @@ public sealed partial class AcademicNoticeExtractor
     /// <summary>The model's end time, cited verbatim as a clock after a known start.</summary>
     private static TimeOnly? CitedEndClock(ReplyItem item, string timingEvidence, TimeOnly? start) =>
         start is { } begin && begin != AcademicClockTime.EndOfDay && ParseModelTime(item.EndTime, allowEndOfDay: false) is { } end &&
-        end > begin && IsText(item.EndTimeQuote, 18) && ClockLike.IsMatch(item.EndTimeQuote) &&
-        AcademicQuoteGrounding.Find(timingEvidence, item.EndTimeQuote, 18) is not null &&
+        end > begin && IsText(item.EndTimeQuote, 48) && ClockLike.IsMatch(item.EndTimeQuote) &&
+        AcademicQuoteGrounding.Find(timingEvidence, item.EndTimeQuote, 48) is not null &&
         (ParseTime(item.EndTimeQuote.Trim()) is not { } read || read == end)
             ? end : null;
 
@@ -725,7 +734,7 @@ public sealed partial class AcademicNoticeExtractor
     /// </summary>
     private static TimeOnly? EveningClock(ReplyItem item, string timingEvidence)
     {
-        if (!IsText(item.TimeQuote, 18)) return null;
+        if (!IsText(item.TimeQuote, 48)) return null;
         var quote = item.TimeQuote.Trim();
         if (!quote.StartsWith('晚') || quote.StartsWith("晚上", StringComparison.Ordinal) || quote.StartsWith("晚间", StringComparison.Ordinal))
             return null;

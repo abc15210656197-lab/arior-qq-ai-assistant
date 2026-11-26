@@ -430,11 +430,14 @@ public partial class App : Application
         viewModel.ConfigureQwenProvider(qwenHarness,
             new FullReadAiService(qwenHarness, _liveSession.FullReadPlanner.ForProvider(QwenAiDefaults.InputByteBudget, "阿里云千问", stableMaterialPacking: true)),
             ConfigureQwenKeyAsync);
+        viewModel.ConfigureDirectApiClient(_qwenClient);
         viewModel.ConfigureCodexLogin(directCodex.RunInteractiveLoginAsync);
         viewModel.ConfigureCodexMaterialTools((generation, images, files, token) => CodexCliMaterialSession.OpenAsync(
             _harnessMaterials!, materialToken, generation, images, files, () => ScopeIsActive(generation), token));
         viewModel.ConfigureQwenKeyState(IsQwenChatConfigured);
         ConfigureChatAiProvider(viewModel, clientPreferences);
+        viewModel.ConfigureChatRoleModels(clientPreferences.ChatRoutingModel, clientPreferences.ChatAcademicImportModel,
+            clientPreferences.SaveChatRoleModels);
         viewModel.ConfigureReceptionPreference(clientPreferences.AutoReceiveEnabled, clientPreferences.SaveAutoReceive);
         viewModel.ConfigureQqRequestIntensity(clientPreferences.QqRequestIntensity, clientPreferences.SaveQqRequestIntensity,
             _liveSession.SetQqRequestIntensity);

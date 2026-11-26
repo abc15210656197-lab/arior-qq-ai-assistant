@@ -573,10 +573,13 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Equal(AcademicProcessingRunStatus.Rejected, failedRun.Status);
         Assert.Equal(badJson, failedRun.RawModelOutput);
 
-        var longRaw = new string('x', 4500);
+        var mediumRaw = new string('x', 4500);
+        Assert.Equal(mediumRaw, AcademicProcessingLedgerBuilder.TruncateRawOutput(mediumRaw));
+
+        var longRaw = new string('x', AcademicProcessingLedgerBuilder.MaximumRawOutputLength + 500);
         var truncated = AcademicProcessingLedgerBuilder.TruncateRawOutput(longRaw);
         Assert.NotNull(truncated);
-        Assert.Contains("原文共 4500 字，此处截断", truncated);
+        Assert.Contains($"原文共 {longRaw.Length} 字，此处截断", truncated);
     }
 
     [Fact]

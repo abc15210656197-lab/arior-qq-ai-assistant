@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -143,8 +144,9 @@ public sealed class MemoryEditServiceTests
     [Fact]
     public void Parsed_output_accepts_exact_utf8_boundary_and_empty_body_but_rejects_overflow()
     {
-        var text = new string('字', 16 * 1024 / 3) + "x";
-        Assert.Equal(16 * 1024, Encoding.UTF8.GetByteCount(text));
+        var text = new string('字', AriorMemoryDocument.MaximumUtf8Bytes / 3)
+            + new string('x', AriorMemoryDocument.MaximumUtf8Bytes % 3);
+        Assert.Equal(AriorMemoryDocument.MaximumUtf8Bytes, Encoding.UTF8.GetByteCount(text));
         Assert.Equal(text, MemoryEditService.Parse(Reply(text)).Text);
         Assert.Equal("", MemoryEditService.Parse(Reply("")).Text);
         Assert.Throws<InvalidDataException>(() => MemoryEditService.Parse(Reply(text + "x")));
@@ -161,7 +163,7 @@ public sealed class MemoryEditServiceTests
         var client = new RecordingClient(Reply());
         await Assert.ThrowsAsync<ArgumentException>(() => MemoryEditService.ProposeAsync(client, "gpt-6-astra", "xhigh",
             kind == "target" ? "bad\0target" : "群记忆", kind switch
-            { "text" => new string('字', 6000), "unicode" => "\ud800", _ => Original },
+            { "text" => new string('字', AriorMemoryDocument.MaximumUtf8Bytes / 3 + 1), "unicode" => "\ud800", _ => Original },
             kind == "instruction" ? " " : "保留原意", CancellationToken.None));
         Assert.Equal(0, client.ModelCalls);
         Assert.Null(client.Request);

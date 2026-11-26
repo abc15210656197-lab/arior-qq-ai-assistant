@@ -10,9 +10,8 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 /// poster text remains evidence linked to the notice, distinct from the archived QQ message.</summary>
 internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<byte[], CancellationToken, Task<string?>> readImageText)
 {
-    private const int MaximumPagesPerBatch = 24;
-    private const int MaximumPagesPerNotice = 3;
-    private const int MaximumCharactersPerMaterial = 8_000;
+    private const int MaximumCharactersPerMaterial = 24_000;
+    private const int MaximumConcurrentPageReads = 6;
     private static readonly TimeSpan LinkedFollowUpWindow = TimeSpan.FromMinutes(2);
     private static readonly Regex TextLink = new("""https?://[^\s<>"'，。！？；、【】《》（）“”‘’]+""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -91,13 +90,12 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
             .Where(row => row.Links.Length != 0).ToArray();
         if (links.Length == 0) return new Dictionary<string, IReadOnlyList<AcademicNotice>>();
         var pages = new ConcurrentDictionary<string, IReadOnlyList<Material>>(StringComparer.Ordinal);
-        await Parallel.ForEachAsync(links.SelectMany(row => row.Links.Take(MaximumPagesPerNotice)).Select(link => link.Url)
-            .Distinct(StringComparer.Ordinal)
-            .Take(MaximumPagesPerBatch), new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 3 },
+        await Parallel.ForEachAsync(links.SelectMany(row => row.Links).Select(link => link.Url)
+            .Distinct(StringComparer.Ordinal), new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = MaximumConcurrentPageReads },
             async (url, ct) => pages[url] = await ReadPageAsync(url, ct).ConfigureAwait(false)).ConfigureAwait(false);
         return links.ToDictionary(row => row.Notice.Source.MessageId,
-            row => (IReadOnlyList<AcademicNotice>)row.Links.SelectMany((link, index) =>
-                (index < MaximumPagesPerNotice && pages.TryGetValue(link.Url, out var material)
+            row => (IReadOnlyList<AcademicNotice>)row.Links.SelectMany(link =>
+                (pages.TryGetValue(link.Url, out var material)
                     ? material : [Unread(link.Url, new Uri(link.Url).IdnHost, image: false, "本批未能读取这个网页。")])
                 .Select(value => new AcademicNotice(link.Source, value.Text)
                 {
@@ -116,7 +114,7 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
             row.Source.GroupId == notice.Source.GroupId && row.LinkedMaterialAnchorId == notice.Source.MessageId);
         if (transcript is not null) context = context.Concat(RelatedSources(notice, transcript));
         return context.Prepend(notice).SelectMany(source => URLs(source).Select(url => (source.Source, Url: url)))
-            .DistinctBy(link => link.Url, StringComparer.Ordinal).Take(MaximumPagesPerNotice + 1).ToArray();
+            .DistinctBy(link => link.Url, StringComparer.Ordinal).ToArray();
     }
 
     internal static bool IsBoundReplyWebSource(AcademicNotice notice, AcademicNotice row)
@@ -133,7 +131,7 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     private static string[] URLs(AcademicNotice notice) =>
         notice.LinkedUrls.Concat(TextLink.Matches(notice.Text).Select(match => match.Value.TrimEnd('.', ',', ';', '!', ')', ']', '}')))
             .Select(value => PublicWebService.TryNormalizeUrl(value, out var uri) ? uri.AbsoluteUri : null)
-            .OfType<string>().Distinct(StringComparer.Ordinal).Take(MaximumPagesPerNotice + 1).ToArray();
+            .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
     private async Task<IReadOnlyList<Material>> ReadPageAsync(string url, CancellationToken token)
     {

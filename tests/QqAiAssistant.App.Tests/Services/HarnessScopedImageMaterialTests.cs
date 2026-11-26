@@ -59,14 +59,22 @@ public sealed class HarnessScopedImageMaterialTests
     }
 
     [Fact]
-    public async Task FourImageQuestionLimitRejectsTheFifthBeforeDownloading()
+    public async Task AllowsMoreThanFourSmallImagesWithinSharedByteBudgetAndRejectsOnceFiveMiBExceeded()
     {
-        var reads = 0; var source = Source(5, (item, _) => { reads++; return Task.FromResult(Image(int.Parse(item.SourceMessageId[7..]))); });
+        var reads = 0;
+        var source = Source(6, (item, _) =>
+        {
+            reads++;
+            var idx = int.Parse(item.SourceMessageId[7..]);
+            return Task.FromResult(Image(idx, 1024 * 1024));
+        });
         using var state = new HarnessQuestionImageMaterials(source, true, 0, () => true);
-        for (var index = 1; index <= 4; index++) await state.ReadAsync(Id(index), default);
-        var denied = await Assert.ThrowsAsync<HarnessMaterialReadException>(() => state.ReadAsync(Id(5), default));
+        for (var index = 1; index <= 5; index++) await state.ReadAsync(Id(index), default);
+        Assert.Equal(5, reads);
+        Assert.Equal(5, state.Status.PreparedImages);
+        Assert.False(state.Status.LimitReached);
+        var denied = await Assert.ThrowsAsync<HarnessMaterialReadException>(() => state.ReadAsync(Id(6), default));
         Assert.Equal("image_question_limit", denied.Code);
-        Assert.Equal(4, reads);
         Assert.True(state.Status.LimitReached);
         Assert.Equal(0, state.Status.DeliveredImages);
         Assert.Contains("未发送", state.Status.Summary, StringComparison.Ordinal);

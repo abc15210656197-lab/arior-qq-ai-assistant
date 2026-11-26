@@ -35,20 +35,23 @@ public sealed class HarnessFilePageImageTests
     }
 
     [Fact]
-    public async Task QqPhotosAndPdfPagesShareTheSameFourImageLimit()
+    public async Task QqPhotosAndPdfPagesAllowMoreThanFourWithinBudgetAndShareFiveMiBLimit()
     {
         var loads = 0;
         var photos = new HarnessImageMaterialSource(Scope, [new(PhotoId, "photo_original", "synthetic", At, 0)], true,
-            (_, _) => Task.FromResult(Asset()));
-        var files = Files((_, _, _) => { loads++; return Task.FromResult(Asset()); });
+            (_, _) => Task.FromResult(Asset(1024 * 1024)));
+        var files = Files((_, _, _) => { loads++; return Task.FromResult(Asset(1024 * 1024)); });
         using var state = new HarnessQuestionImageMaterials(photos, true, 0, () => true);
         var view = new HarnessImageMaterialView(state, _ => "q123456789abc_1");
         await view.ReadAsync(PhotoId, default);
-        for (var page = 1; page <= 3; page++) await view.ReadFilePageAsync(files, FileId, page, default);
-        var denied = await Assert.ThrowsAsync<HarnessMaterialReadException>(() => view.ReadFilePageAsync(files, FileId, 4, default));
-        Assert.Equal("image_question_limit", denied.Code); Assert.Equal(3, loads);
-        Assert.Equal(4, view.Capture().Length); Assert.Equal(1, state.Status.PreparedImages);
-        Assert.Equal(3, state.Status.PreparedFilePages); Assert.True(state.Status.LimitReached);
+        for (var page = 1; page <= 4; page++) await view.ReadFilePageAsync(files, FileId, page, default);
+        Assert.Equal(4, loads);
+        Assert.Equal(5, view.Capture().Length);
+        var denied = await Assert.ThrowsAsync<HarnessMaterialReadException>(() => view.ReadFilePageAsync(files, FileId, 5, default));
+        Assert.Equal("image_question_limit", denied.Code);
+        Assert.Equal(1, state.Status.PreparedImages);
+        Assert.Equal(4, state.Status.PreparedFilePages);
+        Assert.True(state.Status.LimitReached);
     }
 
     [Fact]

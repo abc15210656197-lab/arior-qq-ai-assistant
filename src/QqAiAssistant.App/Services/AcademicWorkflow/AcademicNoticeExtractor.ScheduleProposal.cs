@@ -17,12 +17,12 @@ public sealed partial class AcademicNoticeExtractor
         var location = IsText(item.Location, 200) ? item.Location : null;
 
         // The model's quote was not in its anchor. Only text from that actual message can be shown as evidence.
-        var quote = notice.Text[..Math.Min(notice.Text.Length, 1200)].Trim();
-        if (!IsText(quote, 1200, multiline: true)) return null;
+        var quote = notice.Text[..Math.Min(notice.Text.Length, 2400)].Trim();
+        if (!IsText(quote, 2400, multiline: true)) return null;
         var reason = AnchorQuoteReviewReason(notice);
-        var title = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : item.Title;
+        var title = IsText(item.DisplayTitle, 180) ? item.DisplayTitle.Trim() : item.Title;
         var candidate = new AcademicCandidate(item.Title, item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
-            quote, Details: IsText(item.Summary, 240, multiline: true) ? item.Summary.Trim() : null,
+            quote, Details: IsText(item.Summary, 1600, multiline: true) ? item.Summary.Trim() : null,
             DisplayTitle: title == item.Title ? null : title).RequireReview(reason);
         if (date is null && time is null && endTime is null && location is null)
             return candidate;
@@ -69,7 +69,7 @@ public sealed partial class AcademicNoticeExtractor
                 ? new AcademicScheduleEvidence(linked.Source, item.ScheduleEvidence!) { LinkedMaterial = linked.LinkedMaterial }
                 : new AcademicScheduleEvidence(notice.Source, item.Evidence!);
             var reason = reviewRule ?? $"请对照原文确认{string.Join("、", mismatches)}。";
-            var title = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : item.Title;
+            var title = IsText(item.DisplayTitle, 180) ? item.DisplayTitle.Trim() : item.Title;
             proposals.Add(new(false, title, date, time, endTime, location, evidence, reason)
                 { DateRole = role, LocationEvidence = candidate.LocationEvidence });
             candidate = candidate.RequireReview(reason);

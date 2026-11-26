@@ -45,7 +45,7 @@ internal sealed record AcademicKnowledgeCitation(string GroupId, string MessageI
 internal sealed record AcademicKnowledgeCard(string Id, AcademicKnowledgeKind Kind, string Text, string? GroupId,
     AcademicKnowledgeOrigin Origin, AcademicKnowledgeStatus Status, DateTimeOffset CreatedAtUtc, DateTimeOffset LastSeenUtc)
 {
-    internal const int MaximumModelTextLength = 200;
+    internal const int MaximumModelTextLength = 400;
     internal const int MaximumUserTextLength = 4000;
     internal const int MaximumKeyLength = 40;
     internal const int MaximumCitations = 8;
@@ -83,7 +83,7 @@ internal sealed record AcademicKnowledgeCard(string Id, AcademicKnowledgeKind Ki
         (ReplacedById is null || AcademicKnowledgeText.ValidId(ReplacedById)) &&
         CreatedAtUtc != default && LastSeenUtc != default && Citations is { Length: <= MaximumCitations } &&
         Citations.All(citation => citation is not null && AcademicKnowledgeText.ValidId(citation.GroupId) &&
-            AcademicKnowledgeText.ValidId(citation.MessageId) && AcademicKnowledgeText.ValidText(citation.Quote, 1600) &&
+            AcademicKnowledgeText.ValidId(citation.MessageId) && AcademicKnowledgeText.ValidText(citation.Quote, 2400) &&
             citation.SentAtUtc != default);
 }
 

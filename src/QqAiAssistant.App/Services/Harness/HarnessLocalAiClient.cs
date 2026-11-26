@@ -457,7 +457,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         // One file page per tool call (the instructions cap the calls), images bounded as visual tokens.
         var toolRounds = offer.Images || offer.Files || options.EnablePublicWeb
             ? (HarnessRuntimeHost.MaximumAgentSteps - 1L) * ToolRoundReserveBytes : 0;
-        var visual = offer.Images || offer.PageImages ? (long)HarnessQuestionImageMaterials.MaximumImages *
+        var visual = offer.Images || offer.PageImages ? 4L *
             QqAiAssistant.App.Services.Attachments.AttachmentImageReader.InputTokenUpperBound : 0;
         // A small (131,072) window cannot hold every possible tool round; setting aside at most a third of it
         // keeps the first request useful. The gateway still refuses any request that would overflow.
@@ -490,7 +490,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
               "主动先列目录，优先读取与问题最相关、时间最新的几张；只有父进程随后提供的实际image输入才可分析。" +
               "图片工具给出的source_message_id也是本题授权来源编号，按本题输出格式逐字保留。只有回答依赖图片，或相关图片读取失败、" +
               "未能读完时，才简要说明读了几张、哪些未读；与图片无关的问题不要提图片读取情况。" +
-              "不得把目录、文件名、OCR或未读候选当作已看画面；最多4张/5MiB，更多图片请说明需缩小范围。"
+              "不得把目录、文件名、OCR或未读候选当作已看画面；受单题 5 MiB 视觉大小上限保护，更多图片请说明需缩小范围。"
             : "QQ原文中的[图片]只代表占位。本题没有提供QQ图片（可能是所选会话没有开启“图片和文件交给模型”、范围内没有图片，或当前模型不支持看图），" +
               "不得推测或描述这些QQ图片的画面；问题依赖它们时，如实说明上述可能原因。父进程实际提供的image输入（如用户附加的图片）仍可分析。") +
         (offer.Files
@@ -500,7 +500,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
               "不得把文件名或一页当作全文，也不得把文件内图片图表当作已看；与文件无关的问题不要提文件读取情况。" +
               (offer.PageImages
                   ? "PDF若没有文字或需理解页面图表，按需用qqai_file_page_image(file_id,page)，page从1开始；成功后下一次模型请求才包含真实页面画面。" +
-                    "PDF页与QQ图片共用最多4张/5MiB视觉上限，说明实际已看页码，其他页未读；"
+                    "PDF页与QQ图片共用单题 5 MiB 视觉大小上限，说明实际已看页码，其他页未读；"
                   : "本题不能查看PDF页面画面，只能依据文字分段；") +
               "Office暂只读文字，未读图表须明确说明。"
             : "QQ原文中的[文件 名称]只是占位。本题没有提供QQ文件（可能是所选会话没有开启“图片和文件交给模型”，或范围内没有文件），" +

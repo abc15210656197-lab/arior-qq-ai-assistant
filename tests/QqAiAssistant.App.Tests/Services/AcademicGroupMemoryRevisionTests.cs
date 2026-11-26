@@ -186,7 +186,8 @@ public sealed class AcademicGroupMemoryRevisionTests
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
-        var exact = new string('字', AcademicWorkflowStore.MaximumGroupMemoryUtf8Bytes / 3) + "x";
+        var exact = new string('字', AcademicWorkflowStore.MaximumGroupMemoryUtf8Bytes / 3)
+            + new string('x', AcademicWorkflowStore.MaximumGroupMemoryUtf8Bytes % 3);
         Assert.Equal(AcademicWorkflowStore.MaximumGroupMemoryUtf8Bytes, Encoding.UTF8.GetByteCount(exact));
         Assert.Throws<ArgumentException>(() => store.SaveGroupMemoryRevision(Group, exact + "x", null, Visible(Group), Now));
         Assert.Throws<ArgumentException>(() => store.SaveGroupMemoryRevision(Group, "bad\0text", null, Visible(Group), Now));

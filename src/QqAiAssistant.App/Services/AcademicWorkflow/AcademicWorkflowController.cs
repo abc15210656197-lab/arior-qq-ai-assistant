@@ -946,13 +946,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var verification = VerificationOptionsFor(first.Source);
                 using var checks = UseChecksOf(model, first.Source);
                 SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc);
-                extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
-                    part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
-                        ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
-                            verification.VerifyWithProgram, verification.VerifyWithAi)
-                        : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                            model.ModelId, model.ReasoningEffort, acceptPartialResults: true,
-                            verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token);
+                extracted = await ExtractInImageBudgetBatchesAsync(notices, subBatch =>
+                    ExtractWithContextExpansionAsync(account, store, subBatch, part =>
+                        part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
+                            ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
+                                verification.VerifyWithProgram, verification.VerifyWithAi)
+                            : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
+                                model.ModelId, model.ReasoningEffort, acceptPartialResults: true,
+                                verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token), token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")

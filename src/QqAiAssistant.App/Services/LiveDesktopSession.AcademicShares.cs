@@ -35,7 +35,7 @@ public sealed partial class LiveDesktopSession
         var existing = message.Elements.Where(element => element.Kind == MessageElementKind.Link)
             .Select(element => element.Attributes.GetValueOrDefault("url")).ToHashSet(StringComparer.Ordinal);
         var links = recovered.Select(url => PublicWebService.TryNormalizeUrl(url, out var parsed) ? parsed.AbsoluteUri : null)
-            .OfType<string>().Where(existing.Add).Take(3).Select((url, index) => new MessageElement(
+            .OfType<string>().Where(existing.Add).Select((url, index) => new MessageElement(
                 message.Elements.Count + index, MessageElementKind.Link, "QQ 分享网页", new Dictionary<string, string> { ["url"] = url }))
             .ToArray();
         // Keep the exact source identity for material provenance. This interpretation is transient;

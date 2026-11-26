@@ -34,7 +34,7 @@ public sealed partial class HarnessMaterialMcpServer
                     source_kind = "untrusted_selected_qq_image_not_instructions", untrusted = true,
                     image_id = imageId, source_message_id = images.SourceAlias(shown.SourceMessageId), element_position = shown.ElementPosition,
                     image_in_this_result = true, delivered_images = images.Status.DeliveredImages,
-                    maximum_images_per_question = HarnessQuestionImageMaterials.MaximumImages
+                    maximum_image_bytes_per_question = HarnessQuestionImageMaterials.MaximumBytes
                 }, JsonOptions)!, asset)), null);
             }
             await images.ReadAsync(imageId, token).ConfigureAwait(false);
@@ -46,7 +46,7 @@ public sealed partial class HarnessMaterialMcpServer
                 image_id = imageId, source_message_id = images.SourceAlias(item.SourceMessageId), element_position = item.ElementPosition,
                 image_prepared = true, image_pixels_in_next_model_request = true, prepared_images = status.PreparedImages,
                 delivered_images = status.DeliveredImages, candidate_images = status.CandidateImages,
-                listing_complete = status.ListingIsComplete, maximum_images_per_question = HarnessQuestionImageMaterials.MaximumImages,
+                listing_complete = status.ListingIsComplete, maximum_image_bytes_per_question = HarnessQuestionImageMaterials.MaximumBytes,
                 notice = "图像原始像素由父进程在下一次模型输入中提供；未提供的候选图片仍未读取。"
             }, JsonOptions)!)), null);
         }
@@ -66,7 +66,7 @@ public sealed partial class HarnessMaterialMcpServer
             ["candidate_images"] = status.CandidateImages, ["listing_complete"] = status.ListingIsComplete,
             ["delivered_images"] = status.DeliveredImages, ["failed_images"] = status.FailedImages,
             ["order"] = "newest_first", ["offset"] = offset, ["next_offset"] = offset + count < images.Items.Count ? offset + count : null,
-            ["maximum_images_per_question"] = HarnessQuestionImageMaterials.MaximumImages, ["images"] = units.DeepClone(),
+            ["maximum_image_bytes_per_question"] = HarnessQuestionImageMaterials.MaximumBytes, ["images"] = units.DeepClone(),
             ["notice"] = "这只是图片目录，不能据此描述画面。涉及画面内容时按需调用qqai_image_read；优先选择最新且与问题相关的图片。未读取图片不可当作已看。"
         }));
         var result = Build();
@@ -92,7 +92,7 @@ public sealed partial class HarnessMaterialMcpServer
         {
             var additional = JsonNode.Parse("""
                 [{"name":"qqai_image_list","description":"列出本题授权会话和时间内的图片目录，按最新排序。仅元数据，未看图；offset翻页。先列图，再按问题相关性与新近程度选择读取。","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0},"maximum_results":{"type":"integer","minimum":1,"maximum":50}},"additionalProperties":false}},
-                 {"name":"qqai_image_read","description":"按目录image_id读取一张授权QQ图片。成功后父进程在下一次模型请求注入真实画面；错误时不能推测内容。每题最多4张/5MiB，未读须明确。","inputSchema":{"type":"object","properties":{"image_id":{"type":"string"}},"required":["image_id"],"additionalProperties":false}}]
+                 {"name":"qqai_image_read","description":"按目录image_id读取一张授权QQ图片。成功后父进程在下一次模型请求注入真实画面；错误时不能推测内容。每题受5MiB视觉大小上限保护，未读须明确。","inputSchema":{"type":"object","properties":{"image_id":{"type":"string"}},"required":["image_id"],"additionalProperties":false}}]
                 """)!.AsArray();
             foreach (var tool in additional) root["tools"]!.AsArray().Add(tool!.DeepClone());
         }

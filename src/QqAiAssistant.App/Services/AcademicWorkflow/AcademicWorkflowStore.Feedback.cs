@@ -25,7 +25,7 @@ internal sealed record AcademicFeedbackEntry(string ItemId, AcademicFeedbackActi
 
 public sealed partial class AcademicWorkflowStore
 {
-    internal const int MaximumFeedbackPromptBytes = 3072;
+    internal const int MaximumFeedbackPromptBytes = 16 * 1024;
     private const int MaximumFeedbackEntries = 100;
     private const int MaximumFeedbackReasonLength = 240;
     private const string FeedbackGuidance = "以下是用户对个别学业事项的处理记录。仅参考与当前问题或通知直接相关的记录。" +

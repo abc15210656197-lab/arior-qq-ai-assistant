@@ -590,7 +590,7 @@ public sealed partial class AcademicWorkflowStore
 
     private string? BuildRelevanceRulesPrompt(IReadOnlySet<string> authorizedGroups, IReadOnlySet<string> present, int maximumBytes)
     {
-        maximumBytes = Math.Min(maximumBytes, 4 * 1024);
+        maximumBytes = Math.Min(maximumBytes, 24 * 1024);
         lock (_sync)
         {
             var state = _state.Learning ?? new();
@@ -606,7 +606,7 @@ public sealed partial class AcademicWorkflowStore
                 "不能删除候选事项、屏蔽群聊或推断身份。原文证据核验、冲突、时间核对和变更限制照常生效。\n");
             var bytes = Encoding.UTF8.GetByteCount(result.ToString());
             var added = false;
-            foreach (var entry in memory.Take(16))
+            foreach (var entry in memory)
             {
                 var groups = entry.GroupIds.Select(AcademicExtractionWire.BackgroundGroupId);
                 var line = JsonSerializer.Serialize(new { kind = entry.Kind, id = entry.Id, topic = entry.Topic,

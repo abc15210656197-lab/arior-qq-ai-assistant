@@ -35,7 +35,7 @@ public sealed partial class LoopbackOneBotClient
         cancellationToken.ThrowIfCancellationRequested();
         return expected.Elements.Zip(fresh.Elements)
             .Where(pair => IsRecoveredShareCard(pair.First, pair.Second))
-            .Select(pair => pair.Second.Attributes["url"]).Distinct(StringComparer.Ordinal).Take(3).ToArray();
+            .Select(pair => pair.Second.Attributes["url"]).Distinct(StringComparer.Ordinal).ToArray();
     }
 
     private string RetainedApiMessageId(CanonicalMessage expected, string nativeMessageId)

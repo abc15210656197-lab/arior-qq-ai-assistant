@@ -45,6 +45,7 @@ internal static class AcademicChatImportService
     private const int MaximumContextTurns = 6;
     private const int MaximumContextTurnChars = 12_000;
     private const int MaximumTotalContextChars = 24_000;
+    internal const int MaximumProposalsPerReply = 64;
     private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -100,7 +101,7 @@ internal static class AcademicChatImportService
         {
             ReasoningEffort = reasoningEffort,
             WorkspaceMemory = workspaceMemory,
-            MaximumOutputTokens = 4096
+            MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
 
         var completion = await effectiveClient.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
@@ -134,11 +135,14 @@ internal static class AcademicChatImportService
         }
 
         var mentionedById = mentionedItems.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var rawProposals = (envelope.Proposals ?? [])
+            .Where(raw => raw is not null && !string.IsNullOrWhiteSpace(raw.Title))
+            .ToArray();
+        var omittedCount = Math.Max(0, rawProposals.Length - MaximumProposalsPerReply);
         var proposals = new List<AcademicChatImportProposal>();
-        foreach (var raw in (envelope.Proposals ?? []).Take(12))
+        foreach (var raw in rawProposals.Take(MaximumProposalsPerReply))
         {
-            if (raw is null || string.IsNullOrWhiteSpace(raw.Title)) continue;
-            var action = string.Equals(raw.Action?.Trim(), "update", StringComparison.OrdinalIgnoreCase)
+            var action = string.Equals(raw!.Action?.Trim(), "update", StringComparison.OrdinalIgnoreCase)
                 ? AcademicChatProposalAction.Update
                 : AcademicChatProposalAction.Create;
 
@@ -162,7 +166,7 @@ internal static class AcademicChatImportService
             };
 
             var date = ParseDate(raw.Date);
-            var cleanEvidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 800);
+            var cleanEvidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 2400);
             if (date is null && referenceDate is { } anchorDate)
                 date = TryResolveRelativeDate(cleanEvidence, envelope.Reply, userInput, anchorDate);
             var time = ParseTime(raw.Time, allowEndOfDay: kind == AcademicItemKind.Task);
@@ -196,14 +200,14 @@ internal static class AcademicChatImportService
                 targetDisposition = AcademicItemDisposition.Held;
             }
 
-            var title = CleanLine(raw.Title, 80);
+            var title = CleanLine(raw.Title, 200);
             if (title.Length == 0) continue;
-            var course = CleanOptional(raw.Course, 64);
-            var location = CleanOptional(raw.Location, 96);
-            var details = CleanMultiline(WithoutCitationMarkers(raw.Details), 500);
-            var evidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 800) ?? CleanMultiline(userInput, 400) ?? title;
+            var course = CleanOptional(raw.Course, 150);
+            var location = CleanOptional(raw.Location, 200);
+            var details = CleanMultiline(WithoutCitationMarkers(raw.Details), 1600);
+            var evidence = CleanMultiline(WithoutCitationMarkers(raw.Evidence), 2400) ?? CleanMultiline(userInput, 1200) ?? title;
             var changeSummary = action == AcademicChatProposalAction.Update
-                ? CleanMultiline(WithoutCitationMarkers(raw.ChangeSummary), 240)
+                ? CleanMultiline(WithoutCitationMarkers(raw.ChangeSummary), 600)
                   ?? BuildFallbackChangeSummary(target!, title, date, time, endTime, location, details, targetDisposition, placeOnCalendar, calendarDate, calendarTime)
                 : null;
 
@@ -228,12 +232,14 @@ internal static class AcademicChatImportService
                 calendarTime));
         }
 
-        var cleanReply = CleanMultiline(WithoutCitationMarkers(envelope.Reply), 1000);
+        var cleanReply = CleanMultiline(WithoutCitationMarkers(envelope.Reply), 4000);
         var reply = string.IsNullOrWhiteSpace(cleanReply)
             ? proposals.Count == 0
                 ? "这段内容里没有识别出明确的学业事项或通知。"
                 : $"已从你提供的材料中整理出 {proposals.Count} 条建议卡片，请核对后点击确认入账（未确认前不会改动你的日程）。"
             : cleanReply;
+        if (omittedCount > 0)
+            reply += $"\n（本次共识别出 {rawProposals.Length} 条建议，单次最多展示前 {MaximumProposalsPerReply} 条，其余 {omittedCount} 条请分段继续导入。）";
 
         return new AcademicChatImportResult(reply, proposals);
     }
@@ -261,7 +267,7 @@ internal static class AcademicChatImportService
             if (v.EndTime is { } et) sb.Append($"–{AcademicClockTime.Format(et)}");
             if (!string.IsNullOrWhiteSpace(v.Location)) sb.Append($" | 地点：{v.Location}");
             if (!string.IsNullOrWhiteSpace(v.Details)) sb.Append($" | 说明：{v.Details}");
-            if (!string.IsNullOrWhiteSpace(v.Evidence)) sb.Append($" | 原文：{AcademicProcessingLedgerBuilder.Truncate(v.Evidence, 220)}");
+            if (!string.IsNullOrWhiteSpace(v.Evidence)) sb.Append($" | 原文：{v.Evidence.Trim()}");
             sb.AppendLine();
         }
         return sb.ToString().TrimEnd();

@@ -153,7 +153,7 @@ public sealed class FullReadPlanner
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
-            throw new ArgumentException("问题最多2000个字符。", nameof(question));
+            throw new ArgumentException($"问题最多{LocalAiEvidenceBuilder.MaximumQuestionCharacters}个字符。", nameof(question));
         Check(generation, token);
         var attachments = CaptureAttachmentEvidence(attachmentEvidence);
         var scope = _scopeManager.GetActive(generation).Scope;

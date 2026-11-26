@@ -150,17 +150,18 @@ internal sealed partial class AcademicWorkflowController
             var originalTranscript = transcript.Concat(preparedBatch).ToArray();
             var verification = VerificationOptionsFor(preparedBatch[0].Source);
             using var checks = UseChecksOf(model, preparedBatch[0].Source);
-            var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
-                part => model.Extractor.ExtractCommunityChronologicalAsync(part,
-                    part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
-                    token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
-                    (id, sources) =>
-                    {
-                        if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
-                        all.AddRange(sources);
-                    },
-                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
-                token, includeRelatedGroups: false).ConfigureAwait(false);
+            var candidates = await ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
+                ExtractWithContextExpansionAsync(account, store, subBatch,
+                    part => model.Extractor.ExtractCommunityChronologicalAsync(part,
+                        part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
+                        token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
+                        (id, sources) =>
+                        {
+                            if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
+                            all.AddRange(sources);
+                        },
+                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
+                    token, includeRelatedGroups: false), token).ConfigureAwait(false);
             for (var index = 0; index < preparedBatch.Count; index++)
             {
                 var notice = preparedBatch[index];
@@ -323,17 +324,18 @@ internal sealed partial class AcademicWorkflowController
                     var verification = VerificationOptionsFor(preparedBatch[0].Source);
                     using var checks = UseChecksOf(model, preparedBatch[0].Source);
                     UpdateActiveBatch($"模型正在通读本批 {batch.Count:N0} 条消息");
-                    var candidates = await ExtractWithContextExpansionAsync(account, store, preparedBatch,
-                        part => model.Extractor.ExtractCommunityChronologicalAsync(part,
-                            part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
-                            token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
-                            (id, sources) =>
-                            {
-                                if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
-                                all.AddRange(sources);
-                            },
-                            verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
-                        token, includeRelatedGroups: false).ConfigureAwait(false);
+                    var candidates = await ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
+                        ExtractWithContextExpansionAsync(account, store, subBatch,
+                            part => model.Extractor.ExtractCommunityChronologicalAsync(part,
+                                part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
+                                token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
+                                (id, sources) =>
+                                {
+                                    if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
+                                    all.AddRange(sources);
+                                },
+                                verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
+                            token, includeRelatedGroups: false), token).ConfigureAwait(false);
                     for (var index = 0; index < preparedBatch.Count; index++)
                     {
                         var notice = preparedBatch[index];

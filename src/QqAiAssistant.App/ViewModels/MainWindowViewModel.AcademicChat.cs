@@ -665,12 +665,17 @@ public sealed partial class MainWindowViewModel
             }
 
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+            var resolvedImport = ResolveChatRoleTarget(_chatAcademicImportModelSetting, client, model, reasoningEffort, isRouting: false);
+            var importClient = resolvedImport.Client;
+            var importModel = resolvedImport.ModelId;
+            var importReasoningEffort = resolvedImport.ReasoningEffort;
+            var importEffortLabel = resolvedImport.EffortLabel;
             SetAiStage("正在整理学业事项预览卡片");
             EnterAiLoadingStep("academic_parse", AiLoadingStepKind.Arrange,
                 "正在提取并生成待确认预览卡片…", "已生成学业事项预览卡片",
                 "点击确认前不会改动日程");
             var parsed = await AcademicChatImportService.ParseAsync(
-                client, model, reasoningEffort, rawInput, attachmentEvidence, imageAssets,
+                importClient, importModel, importReasoningEffort, rawInput, attachmentEvidence, imageAssets,
                 mentionedItems, workspaceMemory, token, recentTurns);
 
             token.ThrowIfCancellationRequested();
@@ -682,7 +687,7 @@ public sealed partial class MainWindowViewModel
                 parsed.Proposals.Select(p => new AcademicChatProposalViewModel(
                     p,
                     (proposal, targetDisposition) => workflow.ApplyChatImportProposalAsync(
-                        proposal, targetDisposition, model, parsed.RawModelOutput, parsed.ContextSummary),
+                        proposal, targetDisposition, importModel, parsed.RawModelOutput, parsed.ContextSummary),
                     saved =>
                     {
                         var title = saved.Value.DisplayTitle ?? saved.Value.Title;
@@ -695,7 +700,7 @@ public sealed partial class MainWindowViewModel
                 ? $"对话随手录入 · 已生成 {proposalViewModels.Count} 张预览卡片（请核对后点击确认入账）"
                 : "对话随手录入 · 未识别出需入账的学业事项";
             AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
-            AddChatTurn(displayQuestion, $"{model} · {effort} · 事项录入", null, token,
+            AddChatTurn(displayQuestion, $"{importModel} · {importEffortLabel} · 事项录入", null, token,
                 includeInModelContext: false, academicProposals: proposalViewModels,
                 referencedAcademicItems: referencedChips, isAcademicChatContext: true, questionImages: questionImages);
         }

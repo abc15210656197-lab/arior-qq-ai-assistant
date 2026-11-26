@@ -1,4 +1,5 @@
 using System.Text.Json;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 
@@ -270,7 +271,8 @@ public sealed partial class FullReadMainWindowViewModelTests
         var requests = test.Client.Requests.ToArray();
         var routing = Assert.Single(requests, r => r.IsChatRouting);
         var extraction = Assert.Single(requests, r => r.FullReadResponse == FullReadResponseKind.Findings);
-        Assert.Equal("low", routing.ReasoningEffort);
+        Assert.Equal(LocalAiDefaults.PreferredModelId, routing.ModelId);
+        Assert.Equal("none", routing.ReasoningEffort);
         Assert.Equal("medium", extraction.ReasoningEffort);
     }
 
@@ -476,5 +478,65 @@ public sealed partial class FullReadMainWindowViewModelTests
             ChatQuestionRouting.Parse(new("""{"route":"web","answer":null}""", AiCompletionStatus.Completed, "stop"), allowWeb: false).Route);
         Assert.Equal(ChatQuestionRoute.Web,
             ChatQuestionRouting.Parse(new("""{"route":"web","answer":null}""", AiCompletionStatus.Completed, "stop"), allowWeb: true).Route);
+    }
+
+    [Fact]
+    public async Task PerRoleChatModelSettingsRouteIndependentlyIncludingCustomApiProvider()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+
+        var apiClient = new FakeClient
+        {
+            CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(
+                """{"route":"direct","answer":"由独立 API 路由模型直接回复。"}""",
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(30, 10, 40) })
+        };
+        test.ViewModel.ConfigureDirectApiClient(apiClient);
+
+        AiRoleModelSetting? savedRouting = null;
+        AiRoleModelSetting? savedImport = null;
+        test.ViewModel.ConfigureChatRoleModels(
+            AiRoleModelSetting.DefaultFastRole,
+            AiRoleModelSetting.DefaultFastRole,
+            (routing, import) => { savedRouting = routing; savedImport = import; });
+
+        // Verify defaults are gpt-6.1-terra with thinking disabled ("none").
+        Assert.Equal(LocalAiDefaults.PreferredModelId, test.ViewModel.ChatRoutingModelId);
+        Assert.Equal("none", test.ViewModel.ChatRoutingEffort);
+        Assert.Equal(LocalAiDefaults.PreferredModelId, test.ViewModel.ChatAcademicImportModelId);
+        Assert.Equal("none", test.ViewModel.ChatAcademicImportEffort);
+
+        // Configure routing to use an independent API Key provider + custom model, while import stays Codex Terra + low.
+        test.ViewModel.ChatRoutingProvider = AiRoleModelSetting.ApiProviderKey;
+        test.ViewModel.ChatRoutingModelId = "deepseek-chat";
+        test.ViewModel.ChatAcademicImportProvider = AiRoleModelSetting.CodexProviderKey;
+        test.ViewModel.ChatAcademicImportModelId = LocalAiDefaults.PreferredModelId;
+        test.ViewModel.ChatAcademicImportEffort = "low";
+        test.ViewModel.SaveChatRoleModelsCommand.Execute(null);
+
+        Assert.Equal(new AiRoleModelSetting("api", "deepseek-chat", "none"), savedRouting);
+        Assert.Equal(new AiRoleModelSetting("codex", LocalAiDefaults.PreferredModelId, "low"), savedImport);
+
+        // ResolveChatRoleTarget must resolve routing to apiClient/deepseek-chat and import to codex/gpt-6.1-terra/low.
+        var importTarget = test.ViewModel.ResolveChatRoleTarget(
+            test.ViewModel.ChatAcademicImportModelSetting, test.Client, LocalAiDefaults.PreferredModelId, "medium", isRouting: false);
+        Assert.Same(test.Client, importTarget.Client);
+        Assert.Equal(LocalAiDefaults.PreferredModelId, importTarget.ModelId);
+        Assert.Equal("low", importTarget.ReasoningEffort);
+        Assert.False(importTarget.IsApiProvider);
+
+        // Ask a question and confirm semantic routing hits the configured API client + custom model instead of main Codex client.
+        test.Client.Requests.Clear();
+        test.ViewModel.AiQuestion = "1加1等于几？";
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var apiReq = Assert.Single(apiClient.Requests);
+        Assert.True(apiReq.IsChatRouting);
+        Assert.Equal("deepseek-chat", apiReq.ModelId);
+        Assert.Equal("none", apiReq.ReasoningEffort);
+        Assert.Empty(test.Client.Requests);
+        Assert.Equal("由独立 API 路由模型直接回复。", test.ViewModel.AiAnswer);
     }
 }

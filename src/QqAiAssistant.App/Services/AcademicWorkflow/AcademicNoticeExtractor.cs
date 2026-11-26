@@ -331,7 +331,7 @@ public sealed partial class AcademicNoticeExtractor
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
             DynamicContextMemory = dynamicContextMemory,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
-            MaximumOutputTokens = 16384
+            MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
         result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
         var completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
@@ -601,7 +601,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (legacyCount == AcademicExtractionWire.MaximumExistingItemsPerNotice) break;
             if (item.IsManual || item.IsCompleted || item.Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled ||
-                !IsText(item.Value.Title, 96) || item.Value.Course is { } course && !IsText(course, 64)) continue;
+                !IsText(item.Value.Title, 200) || item.Value.Course is { } course && !IsText(course, 150)) continue;
             var source = context.Where(pair => pair.Value.Source.SentAtUtc <= notice.Source.SentAtUtc &&
                     item.Sources.Any(saved => saved.MessageId == pair.Value.Source.MessageId && saved.GroupId == notice.Source.GroupId &&
                         saved.SentAtUtc == pair.Value.Source.SentAtUtc))
@@ -634,7 +634,7 @@ public sealed partial class AcademicNoticeExtractor
                 if (item.IsManual || item.IsCompleted ||
                     item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) ||
                     item.Value.Change != AcademicChange.Create ||
-                    !IsText(item.Value.DisplayTitle ?? item.Value.Title, 96))
+                    !IsText(item.Value.DisplayTitle ?? item.Value.Title, 200))
                     continue;
                 var hasEarlierSameGroupOfficialSource = item.Sources.Any(saved =>
                     !saved.IsCommunity && saved.GroupId == notice.Source.GroupId &&
@@ -661,9 +661,9 @@ public sealed partial class AcademicNoticeExtractor
 
     private static bool MatchesTargetTitle(AcademicItem targetItem, string candidateTitle) =>
         string.Equals(targetItem.Value.Title, candidateTitle, StringComparison.Ordinal) ||
-        AcademicExtractionWire.CleanName(targetItem.Value.Title, 96) is { } cleanedTitle &&
+        AcademicExtractionWire.CleanName(targetItem.Value.Title, 200) is { } cleanedTitle &&
             string.Equals(cleanedTitle, candidateTitle, StringComparison.Ordinal) ||
-        AcademicExtractionWire.CleanName(targetItem.Value.DisplayTitle, 96) is { } cleanedDisplay &&
+        AcademicExtractionWire.CleanName(targetItem.Value.DisplayTitle, 180) is { } cleanedDisplay &&
             string.Equals(cleanedDisplay, candidateTitle, StringComparison.Ordinal);
 
     private static string? ResolveCatalogItemId(AcademicNotice notice, string? rawId)
@@ -700,7 +700,7 @@ public sealed partial class AcademicNoticeExtractor
 
     // The course a group is dedicated to is accepted only as the group's own name writes it.
     private static string? GroundGroupCourse(string? value, AcademicNotice notice) =>
-        IsText(value, 64) && AcademicExtractionWire.CleanName(notice.Source.GroupName, 256) is { } groupName &&
+        IsText(value, 150) && AcademicExtractionWire.CleanName(notice.Source.GroupName, 256) is { } groupName &&
         groupName.Contains(value.Trim(), StringComparison.Ordinal) ? value.Trim() : null;
 
     private static AcademicCandidate? ValidateCandidate(ReplyItem? item, AcademicNotice notice,
@@ -710,11 +710,11 @@ public sealed partial class AcademicNoticeExtractor
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is { SourceOnly: true }) return ReadMaterialFollowUp(item, notice);
-        if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
+        if (item is null || !IsText(item.Title, 200) || !IsText(item.Evidence, 2400, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
-        var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ?? (notice.IsImageText
-            ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 1200) : null);
-        if (!IsText(quote, 1200, multiline: true))
+        var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 2400) ?? (notice.IsImageText
+            ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 2400) : null);
+        if (!IsText(quote, 2400, multiline: true))
         {
             var proposal = ReadProposalForUnmatchedSourceQuote(item, notice);
             if (proposal is null && item.Change is "update" or "cancel" && item.TargetItem is { } id &&
@@ -746,12 +746,12 @@ public sealed partial class AcademicNoticeExtractor
         string? linkedQuote = null;
         if (item.ScheduleSource is { } scheduleAlias && context?.GetValueOrDefault(scheduleAlias) is { } scheduleNotice &&
             scheduleNotice.Source.GroupId == notice.Source.GroupId && !scheduleNotice.IsBackgroundOnlyContext &&
-            !scheduleNotice.LinkedMaterialUnread && IsText(item.ScheduleEvidence, 1200, multiline: true))
+            !scheduleNotice.LinkedMaterialUnread && IsText(item.ScheduleEvidence, 2400, multiline: true))
         {
-            linkedQuote = AcademicQuoteGrounding.Find(scheduleNotice.Text, item.ScheduleEvidence, 1200) ??
+            linkedQuote = AcademicQuoteGrounding.Find(scheduleNotice.Text, item.ScheduleEvidence, 2400) ??
                 (scheduleNotice.IsImageText || scheduleNotice.LinkedMaterial is { IsImage: true }
-                    ? AcademicQuoteGrounding.FindInRecognizedText(scheduleNotice.Text, item.ScheduleEvidence, 1200) : null);
-            if (!IsText(linkedQuote, 1200, multiline: true)) linkedQuote = null;
+                    ? AcademicQuoteGrounding.FindInRecognizedText(scheduleNotice.Text, item.ScheduleEvidence, 2400) : null);
+            if (!IsText(linkedQuote, 2400, multiline: true)) linkedQuote = null;
         }
 
         var timingEvidence = linkedQuote ?? quote;
@@ -759,9 +759,9 @@ public sealed partial class AcademicNoticeExtractor
         {
             Evidence = quote,
             ScheduleEvidence = linkedQuote ?? item.ScheduleEvidence,
-            DateQuote = RestoreTimingQuote(item.DateQuote, timingEvidence, 24),
-            TimeQuote = RestoreTimingQuote(item.TimeQuote, timingEvidence, 18),
-            EndTimeQuote = RestoreTimingQuote(item.EndTimeQuote, timingEvidence, 18)
+            DateQuote = RestoreTimingQuote(item.DateQuote, timingEvidence, 48),
+            TimeQuote = RestoreTimingQuote(item.TimeQuote, timingEvidence, 48),
+            EndTimeQuote = RestoreTimingQuote(item.EndTimeQuote, timingEvidence, 48)
         };
         var kind = item.Kind switch
         {
@@ -785,9 +785,9 @@ public sealed partial class AcademicNoticeExtractor
             throw Rejected(DiagnosticFailure.ExtractionTargetItem);
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         var source = FindQuoteContext(quote, notice.Text, 0);
-        var titleInNotice = AcademicQuoteGrounding.Find(quote, item.Title, 96) is not null;
+        var titleInNotice = AcademicQuoteGrounding.Find(quote, item.Title, 200) is not null;
         var titleCitations = ReadDisplayTitleCitations(item, sourceAlias, notice, context);
-        var modelDisplayTitle = IsText(item.DisplayTitle, 80) ? item.DisplayTitle.Trim() : null;
+        var modelDisplayTitle = IsText(item.DisplayTitle, 180) ? item.DisplayTitle.Trim() : null;
         var occurrenceSubject = modelDisplayTitle ?? item.Title;
         var replySubject = kind == AcademicItemKind.Event && change == AcademicChange.Create
             ? ReadQuotedEventSubject(item, notice, context, titleCitations) : null;
@@ -915,16 +915,16 @@ public sealed partial class AcademicNoticeExtractor
             }
         }
         if (endTime <= time) endTime = null;
-        var course = Ground(item.Course, quote, 64);
+        var course = Ground(item.Course, quote, 150);
         var locationEvidence = ReadLocationEvidence(item.Location, item.LocationQuote, item.LocationSource, notice, context, notice, quote);
         if (locationEvidence is null && item.LocationQuote is null && item.LocationSource is null &&
-            Ground(item.Location, contextEvidence?.Quote ?? "", 96) is { } linkedLocation)
+            Ground(item.Location, contextEvidence?.Quote ?? "", 200) is { } linkedLocation)
             locationEvidence = contextEvidence! with { Quote = linkedLocation };
-        var location = locationEvidence is null ? null : AcademicQuoteGrounding.Find(locationEvidence.Quote, item.Location!.Trim(), 96);
-        var audience = Ground(item.Audience, quote, 96);
-        var originalDetails = Ground(item.Details, quote, 240);
-        var details = IsText(item.Summary, 240, multiline: true) ? item.Summary.Trim() :
-            IsText(item.Details, 240, multiline: true) ? item.Details.Trim() : null;
+        var location = locationEvidence is null ? null : AcademicQuoteGrounding.Find(locationEvidence.Quote, item.Location!.Trim(), 200);
+        var audience = Ground(item.Audience, quote, 300);
+        var originalDetails = Ground(item.Details, quote, 1600);
+        var details = IsText(item.Summary, 1600, multiline: true) ? item.Summary.Trim() :
+            IsText(item.Details, 1600, multiline: true) ? item.Details.Trim() : null;
         if (details is null && titleGrounded && approximatePeriod is not null && date is null && options is null && unrepresentableRange is null)
             details = $"{approximatePeriod}举行，具体日期和时刻未注明。";
         var addsGroundedSupplement = supplement && target is not null &&
@@ -1104,7 +1104,7 @@ public sealed partial class AcademicNoticeExtractor
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
         if (item.SourceOnly) return ReadMaterialFollowUp(item, notice);
-        var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 96);
+        var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 200);
         if (string.IsNullOrWhiteSpace(title)) return null;
         var kind = item.Kind switch
         {
@@ -1123,15 +1123,15 @@ public sealed partial class AcademicNoticeExtractor
             ? targets?.GetValueOrDefault(targetAlias) : null;
         if (target is not null && target.Item.Value.Kind != kind) target = null;
 
-        var groundedEvidence = IsText(item.Evidence, 1200, multiline: true)
-            ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ??
-                (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 1200) : null)
+        var groundedEvidence = IsText(item.Evidence, 2400, multiline: true)
+            ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 2400) ??
+                (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 2400) : null)
             : null;
         // Where the model's quote is not in the message, the evidence follows the user's choice: the model's quote as
         // written, the whole message instead, or the model's quote marked as not found in the original.
         var evidence = groundedEvidence ?? (advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.WholeMessage
-            ? CleanMultilineCap(notice.Text, 1200) ?? CleanMultilineCap(item.Evidence, 1200)
-            : CleanMultilineCap(item.Evidence, 1200) ?? CleanMultilineCap(notice.Text, 1200)) ?? title;
+            ? CleanMultilineCap(notice.Text, 2400) ?? CleanMultilineCap(item.Evidence, 2400)
+            : CleanMultilineCap(item.Evidence, 2400) ?? CleanMultilineCap(notice.Text, 2400)) ?? title;
         var evidenceUnverified = groundedEvidence is null && advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.MarkUnverified &&
             !notice.Text.Contains(evidence, StringComparison.Ordinal);
 
@@ -1168,20 +1168,20 @@ public sealed partial class AcademicNoticeExtractor
             _ => AcademicDateRole.Unspecified
         };
 
-        var displayTitle = AcademicProcessingLedgerBuilder.CleanSingleLine(item.DisplayTitle, 80);
+        var displayTitle = AcademicProcessingLedgerBuilder.CleanSingleLine(item.DisplayTitle, 180);
         if (displayTitle == title) displayTitle = null;
-        var course = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Course, 64);
-        var location = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Location, 96);
-        var audience = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Audience, 96);
-        var details = CleanMultilineCap(item.Summary, 240) ?? CleanMultilineCap(item.Details, 240);
+        var course = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Course, 150);
+        var location = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Location, 200);
+        var audience = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Audience, 300);
+        var details = CleanMultilineCap(item.Summary, 1600) ?? CleanMultilineCap(item.Details, 1600);
 
         AcademicScheduleEvidence? scheduleEvidence = null;
         if (date is not null || dateOptions is not null)
         {
             if (item.ScheduleSource is { } scheduleAlias && context?.GetValueOrDefault(scheduleAlias) is { } linked &&
                 linked.Source.GroupId == notice.Source.GroupId && !linked.IsBackgroundOnlyContext && !linked.LinkedMaterialUnread &&
-                IsText(item.ScheduleEvidence, 1200, multiline: true) &&
-                AcademicQuoteGrounding.Find(linked.Text, item.ScheduleEvidence, 1200) is { } linkedQuote)
+                IsText(item.ScheduleEvidence, 2400, multiline: true) &&
+                AcademicQuoteGrounding.Find(linked.Text, item.ScheduleEvidence, 2400) is { } linkedQuote)
             {
                 scheduleEvidence = new AcademicScheduleEvidence(linked.Source, linkedQuote) { LinkedMaterial = linked.LinkedMaterial };
             }
@@ -1196,14 +1196,14 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (item.LocationSource is { } locationAlias && context?.GetValueOrDefault(locationAlias) is { } linkedLoc &&
                 linkedLoc.Source.GroupId == notice.Source.GroupId && !linkedLoc.IsBackgroundOnlyContext && !linkedLoc.LinkedMaterialUnread &&
-                IsText(item.LocationQuote, 320, multiline: true) &&
-                AcademicQuoteGrounding.Find(linkedLoc.Text, item.LocationQuote, 320) is { } locQuote &&
+                IsText(item.LocationQuote, 600, multiline: true) &&
+                AcademicQuoteGrounding.Find(linkedLoc.Text, item.LocationQuote, 600) is { } locQuote &&
                 locQuote.Contains(location, StringComparison.Ordinal))
             {
                 locationEvidence = new AcademicScheduleEvidence(linkedLoc.Source, locQuote) { LinkedMaterial = linkedLoc.LinkedMaterial };
             }
-            else if (IsText(item.LocationQuote, 320, multiline: true) &&
-                AcademicQuoteGrounding.Find(notice.Text, item.LocationQuote, 320) is { } ownLocQuote &&
+            else if (IsText(item.LocationQuote, 600, multiline: true) &&
+                AcademicQuoteGrounding.Find(notice.Text, item.LocationQuote, 600) is { } ownLocQuote &&
                 ownLocQuote.Contains(location, StringComparison.Ordinal))
             {
                 locationEvidence = new AcademicScheduleEvidence(notice.Source, ownLocQuote);
@@ -1299,7 +1299,7 @@ public sealed partial class AcademicNoticeExtractor
     };
 
     private static bool IsDisplayTitle([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? title) =>
-        IsText(title, 80) && !MetadataTitle.IsMatch(title) && !DateToken.IsMatch(title) && !DateClue.IsMatch(title) &&
+        IsText(title, 180) && !MetadataTitle.IsMatch(title) && !DateToken.IsMatch(title) && !DateClue.IsMatch(title) &&
         !TimeToken.IsMatch(title) && !ContainsCitation(title) && title.IndexOfAny(ClauseBreaks) < 0;
 
     private static string? RestoreTimingQuote(string? quote, string original, int maximumLength) =>
@@ -1405,7 +1405,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (context is null || FindScheduleContext(item, context) is not { } linked) return null;
         var quote = item.ScheduleEvidence!;
-        var currentLocation = Ground(item.Location, item.Evidence, 96);
+        var currentLocation = Ground(item.Location, item.Evidence, 200);
         var subject = linked.IsHistoricalReferenceContext ? HistoricalSubject(item) :
             linked.LinkedMaterial is not null ? registration?.ActivityTitle ?? replySubject ?? item.Title :
             linked.IsExplicitReplyContext && replySubject is not null ? replySubject : item.Title;
@@ -1443,7 +1443,7 @@ public sealed partial class AcademicNoticeExtractor
             }
             var alternative = FindQuoteContext(subject, other.Text, 0).Clause.Trim();
             if (alternative.Length == 0) alternative = other.Text.Trim();
-            if (!IsText(alternative, 1200, multiline: true)) continue;
+            if (!IsText(alternative, 2400, multiline: true)) continue;
             var competing = ReadLinkedSchedule(notice, other, subject, alternative, kind, existingDate, currentLocation,
                 fromReply: replySubject is not null);
             if (competing.Date is not null && (competing.Date != schedule.Date ||
@@ -1461,7 +1461,7 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicNotice? FindScheduleContext(ReplyItem item, IReadOnlyDictionary<string, AcademicNotice>? context) =>
         context is not null && item.ScheduleSource is { } id && context.TryGetValue(id, out var linked) &&
         !linked.IsBackgroundOnlyContext && !linked.LinkedMaterialUnread &&
-        IsText(item.ScheduleEvidence, 1200, multiline: true) && linked.Text.Contains(item.ScheduleEvidence, StringComparison.Ordinal)
+        IsText(item.ScheduleEvidence, 2400, multiline: true) && linked.Text.Contains(item.ScheduleEvidence, StringComparison.Ordinal)
             ? linked : null;
 
     private static ScheduleEvidence ReadLinkedSchedule(AcademicNotice notice, AcademicNotice linked, string title,
@@ -1483,7 +1483,7 @@ public sealed partial class AcademicNoticeExtractor
         var separation = linked.Source.SentAtUtc - notice.Source.SentAtUtc;
         var closeContinuation = separation >= TimeSpan.Zero && separation <= TimeSpan.FromMinutes(2);
         var linkedTopic = linked.Source.GroupId == notice.Source.GroupId
-            ? AcademicQuoteGrounding.Find(quote, title, 96) ?? title : title;
+            ? AcademicQuoteGrounding.Find(quote, title, 200) ?? title : title;
         var named = title.Length >= 4 && !GenericTitle.IsMatch(title) && !ProceduralTitle.IsMatch(title) &&
             ContainsTopic(quote, linkedTopic);
         var bare = IsTimingPhrase(linked.Text);
@@ -1544,7 +1544,7 @@ public sealed partial class AcademicNoticeExtractor
 
     internal static bool HasUnrepresentableScheduleRange(AcademicCandidate candidate, DateTimeOffset sourceSentAtUtc)
     {
-        if (!IsText(candidate.Evidence, 1200, multiline: true)) return false;
+        if (!IsText(candidate.Evidence, 2400, multiline: true)) return false;
         var day = DateOnly.FromDateTime(sourceSentAtUtc.ToOffset(BeijingOffset).DateTime);
         return ReadSchedule(candidate.Evidence, candidate.Evidence, candidate.Kind, candidate.Change, day, candidate.Title)
             .UnrepresentableRange is not null;
@@ -1579,7 +1579,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(notice);
-        if (!IsText(candidate.Evidence, 1200, multiline: true) || candidate.Change == AcademicChange.Cancel ||
+        if (!IsText(candidate.Evidence, 2400, multiline: true) || candidate.Change == AcademicChange.Cancel ||
             candidate is { Kind: AcademicItemKind.Task, Registration: not null, Date: null } ||
             !notice.Text.Contains(candidate.Evidence, StringComparison.Ordinal)) return candidate;
         var localDate = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
@@ -1636,7 +1636,7 @@ public sealed partial class AcademicNoticeExtractor
         var context = FindQuoteContext(quote, message, 0);
         var repeated = message.IndexOf(quote, context.AbsoluteStart + quote.Length, StringComparison.Ordinal) >= 0;
         var evidence = repeated ? quote : IncludeLabeledScheduleLines(context, message).Clause;
-        if (!IsText(evidence, 1200, multiline: true) || SeparateItem.IsMatch(evidence)) return null;
+        if (!IsText(evidence, 2400, multiline: true) || SeparateItem.IsMatch(evidence)) return null;
 
         var options = new Dictionary<DateOnly, string>();
         var seenSchedule = false;
@@ -1732,7 +1732,7 @@ public sealed partial class AcademicNoticeExtractor
                     .Select(match => ParseDate(match.Value, localDate)).OfType<DateOnly>().Distinct().Take(2).Count() == 1;
             if (!keepMultiSentenceDeadline) context = narrowed;
         }
-        var canWiden = !repeated && clause.Length <= 1200 && !SeparateItem.IsMatch(clause);
+        var canWiden = !repeated && clause.Length <= 2400 && !SeparateItem.IsMatch(clause);
         var from = update.Success ? context.Offset + update.Index + update.Length : canWiden ? 0 : context.Offset;
         var to = canWiden ? clause.Length : context.EndOffset;
         var dates = allDates.Where(match => IsWithin(match, from, to) && (IsDateConnectedToQuote(clause, context, match) ||
@@ -1962,7 +1962,7 @@ public sealed partial class AcademicNoticeExtractor
             throw Rejected(DiagnosticFailure.ExtractionTargetItem);
 
         return new(saved.Title, saved.Kind, "附件",
-            Details: AcademicProcessingLedgerBuilder.CleanSingleLine(item.Summary, 240))
+            Details: AcademicProcessingLedgerBuilder.CleanSingleLine(item.Summary, 1600))
         {
             SameSavedItemId = saved.ItemId, SourceOnly = true, EvidenceUnverified = true
         };
@@ -2179,7 +2179,7 @@ public sealed partial class AcademicNoticeExtractor
     private static DateOnly? GroundedDate(string? value, string? dateQuote, QuoteContext context, DateOnly localDate)
     {
         if (!DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expected) ||
-            !IsText(dateQuote, 24)) return null;
+            !IsText(dateQuote, 48)) return null;
         var matched = ScheduleDateTokens(context.Clause).FirstOrDefault(match =>
             IsWithin(match, context.Offset, context.EndOffset) &&
             MatchesDateQuote(dateQuote, match.Value, null) &&
@@ -2243,7 +2243,7 @@ public sealed partial class AcademicNoticeExtractor
     private static TimeOnly? GroundedTime(string? value, string? timeQuote, QuoteContext context, bool allowEndOfDay = false)
     {
         if (ParseModelTime(value, allowEndOfDay) is not { } expected ||
-            GroundToken(timeQuote, context, 18, TimeToken) is not { } source)
+            GroundToken(timeQuote, context, 48, TimeToken) is not { } source)
             return null;
         return ParseTime(source, allowEndOfDay) == expected ? expected : null;
     }
