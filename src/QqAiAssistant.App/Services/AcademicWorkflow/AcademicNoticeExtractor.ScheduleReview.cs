@@ -414,7 +414,9 @@ public sealed partial class AcademicNoticeExtractor
                 if (proposal is not null) candidate = AdoptReviewedProposal(candidate, proposal);
                 candidate = candidate with { Date = schedule.Day, Time = schedule.Start, EndTime = schedule.End,
                     DateRole = schedule.Role, ScheduleEvidence = schedule.CitedEvidence,
-                    DateOptions = null, ScheduleWording = null, UnrepresentableRange = null };
+                    DateOptions = null, UnrepresentableRange = null,
+                    ScheduleWording = schedule.Role == AcademicDateRole.Start && schedule.Start is null && schedule.Day is { } day
+                        ? ReadCitedDayPeriod(day, schedule.CitedEvidence) : null };
             }
             if (resolvable && proposal is not null && verdict.Schedule is null) candidate = AdoptReviewedProposal(candidate, proposal);
             if (verdict.Fields is { CitedEvidence: not null } fields)
@@ -498,7 +500,8 @@ public sealed partial class AcademicNoticeExtractor
                 proposal with { Reason = "复核模型已确认这个场次，按设置保留为建议。" }) };
         if (verdict.Consistent == true && proposal.UnparsedModelTiming is null && proposal.Date is { } day)
         {
-            var promoted = new AcademicRegistrationSession(day, proposal.Time, proposal.EndTime, proposal.Location, null, proposal.Evidence)
+            var wording = proposal.Time is null ? ReadCitedDayPeriod(day, proposal.Evidence) : null;
+            var promoted = new AcademicRegistrationSession(day, proposal.Time, proposal.EndTime, proposal.Location, wording, proposal.Evidence)
             {
                 Title = string.Equals(proposal.Title, candidate.Registration.ActivityTitle, StringComparison.Ordinal)
                     ? null : proposal.Title

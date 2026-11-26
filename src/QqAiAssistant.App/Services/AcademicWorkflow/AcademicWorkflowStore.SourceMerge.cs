@@ -22,6 +22,11 @@ public sealed partial class AcademicWorkflowStore
         var previous = stored.Value;
         var next = incoming.Value;
         if (!IsSavedComparisonItem(stored, LearningGroups(_state))) return false;
+        if (next.SourceOnly)
+        {
+            items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now);
+            return true;
+        }
         if (previous.Kind != next.Kind)
         {
             // The model matched an update about an occurrence, while the saved parent is the signup task.
@@ -42,7 +47,13 @@ public sealed partial class AcademicWorkflowStore
         }
         if (previous.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
             next.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
-            previous.DateRole != next.DateRole) return false;
+            previous.DateRole != next.DateRole)
+        {
+            if (!TryAddRegistrationDeadline(stored, next, out var registrationValue)) return false;
+
+            items[index] = ApplyModelFollowUp(stored, registrationValue, incoming, source, now);
+            return true;
+        }
 
         var venueConflict = !RecheckLocationsCompatible(previous.Location, next.Location);
         var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
@@ -107,6 +118,33 @@ public sealed partial class AcademicWorkflowStore
             ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals,
                 (corroboration.ScheduleProposals ?? []).Concat(proposals).ToImmutableArray(), stored.ReviewedScheduleProposalIds) };
         items[index] = ApplyModelFollowUp(stored, value, incoming, source, now);
+        return true;
+    }
+
+    private static bool TryAddRegistrationDeadline(AcademicItem stored, AcademicCandidate next, out AcademicCandidate value)
+    {
+        var previous = stored.Value;
+        value = previous;
+        // An older signup task can have stored the activity's start as its primary date.
+        // If the model links the same signup and cites that occurrence as a session, both times can be kept.
+        if (previous is not { Kind: AcademicItemKind.Task, DateRole: AcademicDateRole.Start, Date: { } activityDate,
+                Registration: null, DateOptions: null, UnrepresentableRange: null } ||
+            next is not { Kind: AcademicItemKind.Task, DateRole: AcademicDateRole.Deadline, Date: not null,
+                Registration: { } registration, ScheduleEvidence: not null, NeedsReview: false, EvidenceUnverified: false } ||
+            stored.UserConfirmedScheduleSource is not null || stored.GetCalendarItem() is not null ||
+            !registration.GetSessions().Any(session => session.Date == activityDate &&
+                (previous.Time is null || previous.Time == session.Time) &&
+                (previous.EndTime is null || previous.EndTime == session.EndTime) &&
+                (previous.Time is not null || previous.ScheduleWording is null || previous.ScheduleWording == session.ScheduleWording) &&
+                (previous.Location is null || previous.Location == session.Location) &&
+                stored.Sources.Any(source => source.GroupId == session.Evidence.Source.GroupId &&
+                    source.MessageId == session.Evidence.Source.MessageId))) return false;
+
+        value = previous with
+        {
+            Date = next.Date, Time = next.Time, EndTime = next.EndTime, DateRole = next.DateRole,
+            ScheduleEvidence = next.ScheduleEvidence, ScheduleWording = next.ScheduleWording, Registration = registration
+        };
         return true;
     }
 

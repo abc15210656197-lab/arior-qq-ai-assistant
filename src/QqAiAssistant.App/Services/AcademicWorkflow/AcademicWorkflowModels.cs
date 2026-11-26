@@ -228,6 +228,8 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     public AcademicScheduleEvidence? LocationEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? SameSavedItemId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool SourceOnly { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicUnrepresentableRange? UnrepresentableRange { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

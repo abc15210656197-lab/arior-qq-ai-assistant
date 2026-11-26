@@ -709,6 +709,7 @@ public sealed partial class AcademicNoticeExtractor
         AcademicAdvancedOptions? advanced = null)
     {
         advanced ??= AcademicAdvancedOptions.Default;
+        if (item is { SourceOnly: true }) return ReadMaterialFollowUp(item, notice);
         if (item is null || !IsText(item.Title, 96) || !IsText(item.Evidence, 1200, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
         var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 1200) ?? (notice.IsImageText
@@ -1102,6 +1103,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
+        if (item.SourceOnly) return ReadMaterialFollowUp(item, notice);
         var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 96);
         if (string.IsNullOrWhiteSpace(title)) return null;
         var kind = item.Kind switch
@@ -1951,8 +1953,31 @@ public sealed partial class AcademicNoticeExtractor
         return bound.Success && DeadlineSuffix.IsMatch(clause.AsSpan(after)) ? after + bound.Length : after;
     }
 
+    private static AcademicCandidate ReadMaterialFollowUp(ReplyItem item, AcademicNotice notice)
+    {
+        var id = ResolveCatalogItemId(notice, item.SameSavedItem);
+        var saved = notice.SavedItemsForComparison.FirstOrDefault(saved => saved.ItemId == id);
+        if (item.Change != "create" || saved is null || !(notice.IsImageText || notice.MediaReferences.Any(media =>
+                media.Source.MessageId == notice.Source.MessageId && media.Source.GroupId == notice.Source.GroupId)))
+            throw Rejected(DiagnosticFailure.ExtractionTargetItem);
+
+        return new(saved.Title, saved.Kind, "附件",
+            Details: AcademicProcessingLedgerBuilder.CleanSingleLine(item.Summary, 240))
+        {
+            SameSavedItemId = saved.ItemId, SourceOnly = true, EvidenceUnverified = true
+        };
+    }
+
     internal static bool IsGroundedScheduleWording(string wording, string evidence) =>
         IsText(wording, 24, multiline: true) && ScheduleWordingPattern.IsMatch(wording) && evidence.Contains(wording, StringComparison.Ordinal);
+
+    internal static string? ReadCitedDayPeriod(DateOnly date, AcademicScheduleEvidence evidence)
+    {
+        var sentDay = DateOnly.FromDateTime(evidence.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
+        var schedule = ReadSchedule(evidence.Quote, evidence.Quote, AcademicItemKind.Event, AcademicChange.Create, sentDay);
+        return schedule.Date == date && !schedule.HasTimeClue && schedule.Wording is { } wording &&
+            DayPeriod.Match(wording).Value == wording ? wording : null;
+    }
 
     internal static string? ReadStoredAllDayWording(AcademicCandidate candidate, string quote, DateTimeOffset sentAt)
     {
@@ -2440,6 +2465,7 @@ public sealed partial class AcademicNoticeExtractor
         public required string Change { get; init; }
         public string? TargetItem { get; init; }
         public string? SameSavedItem { get; init; }
+        public bool SourceOnly { get; init; }
         [JsonIgnore]
         public bool ScheduleCorrection { get; init; }
         public bool NeedsReview { get; init; }

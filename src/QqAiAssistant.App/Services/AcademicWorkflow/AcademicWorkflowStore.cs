@@ -385,6 +385,7 @@ public sealed partial class AcademicWorkflowStore
                     throw new ArgumentException("Too many academic candidates for one message.", nameof(results));
                 foreach (var candidate in candidates)
                 {
+                    if (job.IsPreview && candidate.SourceOnly) continue;
                     ValidateCandidate(candidate, requireEvidence: true);
                     if (CandidateScheduleEvidence(candidate).Any(schedule => schedule.Source.GroupId != job.Source.GroupId))
                         throw new ArgumentException("Academic schedule context must belong to the same group.", nameof(results));
@@ -690,6 +691,11 @@ public sealed partial class AcademicWorkflowStore
     private void Integrate(List<AcademicItem> items, AcademicItem incoming, bool approved, DateTimeOffset now)
     {
         if (!approved && WasRemovedFromUnrelated(items, incoming)) return;
+        if (incoming.Value.SourceOnly)
+        {
+            TryMergeModelMatchedSource(items, incoming, now);
+            return;
+        }
         if (!approved && (TryMergeModelMatchedSource(items, incoming, now) ||
                 TryApplyVenueCorrection(items, incoming, now) || TryAttachVenueReminder(items, incoming)))
             return;

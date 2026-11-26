@@ -80,6 +80,79 @@ public sealed class AcademicSavedSourceIntegrationTests
         Assert.Equal("图片补充了入场说明。", reference.Annotation);
     }
 
+    [Fact]
+    public void ModelMatchedSignupDeadlineUpdatesTheReadItemAndPreservesTheActivitySession()
+    {
+        using var fixture = new Fixture();
+        const string title = "古籍展导览报名";
+        const string originalQuote = "古籍展导览接受报名，11月24日下午在图书馆举行。";
+        var source = new AcademicSource("signup", NextGroup, "跨院群", Start.AddMinutes(1));
+        var activityEvidence = new AcademicScheduleEvidence(source, "11月24日下午");
+        fixture.Receive(new(source, originalQuote), new(title, AcademicItemKind.Task, originalQuote,
+            Date: Day, Location: "图书馆", DateRole: AcademicDateRole.Start, ScheduleEvidence: activityEvidence));
+        var original = Assert.Single(fixture.Store.Snapshot().Items);
+        fixture.Store.SetItemDisposition(original.Id, AcademicItemDisposition.Read);
+        Assert.Equal("下午", AcademicDrawer.ScheduleTimeLabel(original.Value));
+
+        var notice = fixture.Notice("报名截止到11月23日中午12点。");
+        Assert.Equal(original.Id, Assert.Single(notice.SavedItemsForComparison).ItemId);
+        var cutoffEvidence = new AcademicScheduleEvidence(notice.Source, notice.Text);
+        var session = new AcademicRegistrationSession(Day, null, null, "图书馆", null, activityEvidence);
+        fixture.Receive(notice, new(title, AcademicItemKind.Task, cutoffEvidence.Quote,
+            Date: Day.AddDays(-1), Time: new(12, 0), DateRole: AcademicDateRole.Deadline, ScheduleEvidence: cutoffEvidence)
+        {
+            SameSavedItemId = original.Id,
+            Registration = new("古籍展导览", session)
+        });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(AcademicItemDisposition.Read, saved.GetDisposition());
+        Assert.Equal((Day.AddDays(-1), new TimeOnly(12, 0), AcademicDateRole.Deadline),
+            (saved.Value.Date, saved.Value.Time, saved.Value.DateRole));
+        Assert.Equal(cutoffEvidence, saved.Value.ScheduleEvidence);
+        Assert.Equal(session, Assert.Single(saved.GetRegistrationSessions()));
+        Assert.Contains("下午", new AcademicDrawer.AcademicDrawerRow(saved, null).RegistrationSessionLabel);
+        Assert.Equal(new[] { source, notice.Source }, saved.Sources);
+        Assert.Empty(saved.PendingScheduleProposals);
+        var followUp = Assert.Single(saved.PreviousValues!).FollowUp;
+        Assert.NotNull(followUp);
+        Assert.Equal(originalQuote, followUp.Previous.Quote);
+        Assert.Equal(cutoffEvidence, followUp.Current);
+    }
+
+    [Fact]
+    public async Task ModelMatchedMaterialOnlyMessageAddsItsOwnImageLinkAndKeepsTheOriginalItem()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.AddFirst();
+        var notice = fixture.Notice("[图片][图片]") with { IsImageText = true };
+        var alias = Assert.Single(notice.SavedItemsForComparison).WireId;
+        var extractor = new AcademicNoticeExtractor(new Model(_ => JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", disposition = "actionable", items = new[]
+            {
+                new { title = original.Value.Title, kind = "event", change = "create", same_saved_item = alias,
+                    source_only = true, evidence = "", summary = "补发咨询群二维码。" }
+            } }
+        })));
+
+        var result = await extractor.ExtractAsync([notice]);
+        var candidate = Assert.Single(result[notice.Source.MessageId]);
+        Assert.True(candidate.SourceOnly);
+        fixture.Receive(notice, candidate);
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(original.Value, saved.Value);
+        var row = new AcademicDrawer.AcademicDrawerRow(saved, null);
+        var update = Assert.Single(row.LinkedScheduleEvidence, evidence => evidence.Heading == "本次更新");
+        Assert.Equal(notice.Source, update.Source);
+        Assert.True(update.HasOriginal);
+        Assert.Empty(update.Quote);
+        Assert.Equal("补发咨询群二维码。", update.Annotation);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

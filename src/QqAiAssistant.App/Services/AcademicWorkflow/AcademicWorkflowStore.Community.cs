@@ -257,6 +257,7 @@ public sealed partial class AcademicWorkflowStore
     {
         if (WasRemovedFromUnrelated(items, incoming)) return;
         if (TryMergeModelMatchedSource(items, incoming, incoming.Sources[0].SentAtUtc)) return;
+        if (incoming.Value.SourceOnly) return;
         incoming = incoming with { Value = incoming.Value with { SameSavedItemId = null } };
         if (items.Any(item => !item.RemovedFromUnrelated && item.Status == AcademicItemStatus.Dismissed &&
             SameCommunityOccurrence(item, incoming))) return;

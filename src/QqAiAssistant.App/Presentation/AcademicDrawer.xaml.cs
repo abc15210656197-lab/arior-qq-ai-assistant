@@ -929,6 +929,8 @@ internal partial class AcademicDrawer : UserControl
         if (candidate.DateOptions is not null)
             return role == AcademicDateRole.Deadline ? "截止日期待核对" : "具体时段待确认";
         if (!string.IsNullOrWhiteSpace(candidate.ScheduleWording)) return candidate.ScheduleWording;
+        if (role == AcademicDateRole.Start && candidate is { Date: { } date, Time: null, ScheduleEvidence: { } evidence } &&
+            AcademicNoticeExtractor.ReadCitedDayPeriod(date, evidence) is { } period) return period;
         if (candidate.Date is null) return candidate.Kind == AcademicItemKind.Notice ? "知晓通知" : role == AcademicDateRole.Deadline ? "未设截止" : "时间待定";
         if (candidate.Time is not { } time)
             return candidate.DateRole == AcademicDateRole.Deadline ? "当日截止" :
@@ -1149,7 +1151,8 @@ internal partial class AcademicDrawer : UserControl
                     {
                         var timing = new AcademicCandidate("", AcademicItemKind.Event, session.Evidence.Quote,
                             Date: session.Date, Time: session.Time, EndTime: session.EndTime, Location: session.Location,
-                            DateRole: AcademicDateRole.Start) { ScheduleWording = session.ScheduleWording };
+                            ScheduleEvidence: session.Evidence, DateRole: AcademicDateRole.Start)
+                            { ScheduleWording = session.ScheduleWording };
                         return ActivityTimeLabel(sessions.Count == 1 ? "活动时间" : session.Title ?? registration.ActivityTitle, timing);
                     }));
                 if (value.Kind != AcademicItemKind.Event || !value.HasSingleDayCalendarSchedule) return "活动时间待核对";

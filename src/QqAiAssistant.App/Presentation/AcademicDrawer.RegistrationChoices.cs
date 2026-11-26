@@ -79,7 +79,8 @@ internal partial class AcademicDrawer
         {
             FormatDay(Session.Date),
             ScheduleTimeLabel(new AcademicCandidate(Title, AcademicItemKind.Event, Session.Evidence.Quote,
-                Date: Session.Date, Time: Session.Time, EndTime: Session.EndTime, DateRole: AcademicDateRole.Start)
+                Date: Session.Date, Time: Session.Time, EndTime: Session.EndTime,
+                ScheduleEvidence: Session.Evidence, DateRole: AcademicDateRole.Start)
                 { ScheduleWording = Session.ScheduleWording }),
             Session.Location
         }.Where(part => !string.IsNullOrWhiteSpace(part)));
