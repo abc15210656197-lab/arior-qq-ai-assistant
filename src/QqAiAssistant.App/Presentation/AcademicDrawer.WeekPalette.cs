@@ -21,14 +21,14 @@ internal partial class AcademicDrawer
 
     private static readonly WeekCardColors DefaultCourseColors = new(0xF0ECE4, 0x96856E);
     private static readonly WeekCardColors OfficialEventColors = new(0xEBCFA3, 0x805B24);
-    // Tasks use the same brown as events (the user's choice on 11-17); only the source (official, community, manual)
-    // changes the shade.
+    // Tasks use the same brown as events (the user's choice on 11-17); manual and chat-imported items use
+    // the same rich official brown so they match official schedule cards in the week calendar.
     private static readonly WeekCardColors OfficialTaskColors = OfficialEventColors;
     private static readonly WeekCardColors CommunityEventColors = new(0xF8ECD8, 0xA48254);
     private static readonly WeekCardColors CommunityTaskColors = CommunityEventColors;
-    private static readonly WeekCardColors ManualEventColors = new(0xF0E2CB, 0x9F7946);
-    private static readonly WeekCardColors ManualTaskColors = ManualEventColors;
-    private static readonly WeekCardColors ImportedCardColors = new(0xF6F1E6, 0x96856E);
+    private static readonly WeekCardColors ManualEventColors = OfficialEventColors;
+    private static readonly WeekCardColors ManualTaskColors = OfficialEventColors;
+    private static readonly WeekCardColors ImportedCardColors = OfficialEventColors;
 
     internal static SolidColorBrush? WeekCourseBackground(AcademicItem item) => GetWeekCourseColors(item)?.Background;
 

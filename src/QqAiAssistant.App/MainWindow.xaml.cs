@@ -74,14 +74,20 @@ public partial class MainWindow : Window
             {
                 eventArgs.Handled = true;
                 if (vm.AcademicMentionSuggestions.Count > 0)
+                {
                     vm.SelectedAcademicMentionIndex = (vm.SelectedAcademicMentionIndex + 1) % vm.AcademicMentionSuggestions.Count;
+                    ScrollHighlightedMentionIntoView(vm.SelectedAcademicMentionIndex);
+                }
                 return;
             }
             if (eventArgs.Key == Key.Up)
             {
                 eventArgs.Handled = true;
                 if (vm.AcademicMentionSuggestions.Count > 0)
+                {
                     vm.SelectedAcademicMentionIndex = (vm.SelectedAcademicMentionIndex - 1 + vm.AcademicMentionSuggestions.Count) % vm.AcademicMentionSuggestions.Count;
+                    ScrollHighlightedMentionIntoView(vm.SelectedAcademicMentionIndex);
+                }
                 return;
             }
             if (eventArgs.Key == Key.Escape)
@@ -131,6 +137,22 @@ public partial class MainWindow : Window
         }
         _mentionTriggerStart = -1;
         vm.CloseAcademicMentionPopup();
+    }
+
+    private void AcademicMentionCategory_OnClick(object sender, RoutedEventArgs eventArgs)
+    {
+        if (DataContext is MainWindowViewModel vm && sender is FrameworkElement { DataContext: AcademicMentionCategoryTab tab })
+        {
+            vm.SelectAcademicMentionCategory(tab.Key);
+            AcademicMentionScrollViewer?.ScrollToTop();
+        }
+    }
+
+    private void ScrollHighlightedMentionIntoView(int index)
+    {
+        if (AcademicMentionList is null || index < 0) return;
+        if (AcademicMentionList.ItemContainerGenerator.ContainerFromIndex(index) is FrameworkElement container)
+            container.BringIntoView();
     }
 
     private void AcademicMentionItem_OnClick(object sender, RoutedEventArgs eventArgs)

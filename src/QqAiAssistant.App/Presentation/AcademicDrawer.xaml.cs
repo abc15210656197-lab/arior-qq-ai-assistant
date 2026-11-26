@@ -1231,6 +1231,7 @@ internal partial class AcademicDrawer : UserControl
                 ? "主题未注明" : null;
         public bool HasSubjectLabel => SubjectLabel is not null;
         public bool HasOfficialSource => Item.Sources.Any(source => !source.IsCommunity);
+        public bool HasOfficialOrManualSource => HasOfficialSource || Item.IsManual;
         private bool HasCommunitySource => Item.Sources.Any(source => source.IsCommunity);
         public string? SourceLabel => Item.Timetable is not null ? "来源 · 南大教务课表" :
             GroupSourceLabel(community: false) ?? (Item.IsManual ? "来源 · 手动添加" : null);

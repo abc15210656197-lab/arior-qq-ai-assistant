@@ -36,6 +36,14 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
             .Select(element => element.Attributes.GetValueOrDefault("url"))
             .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
+    internal static bool ContainsPublicUrl(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (Match match in TextLink.Matches(text))
+            if (PublicWebService.TryNormalizeUrl(match.Value.TrimEnd('.', ',', ';', '!', ')', ']', '}'), out _)) return true;
+        return false;
+    }
+
     internal static bool RefersToSeparateMaterial(string text) => MaterialReference.IsMatch(text);
 
     internal static bool IsOnlyMaterial(CanonicalMessage message)

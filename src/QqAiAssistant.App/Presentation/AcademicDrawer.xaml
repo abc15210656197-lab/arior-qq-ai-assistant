@@ -222,7 +222,7 @@
     <Style x:Key="AcademicOfficialSourceBadge" TargetType="Border" BasedOn="{StaticResource AcademicSourceBadge}">
       <Setter Property="TextElement.Foreground" Value="{StaticResource MutedInkBrush}"/>
       <Style.Triggers>
-        <DataTrigger Binding="{Binding HasOfficialSource}" Value="True">
+        <DataTrigger Binding="{Binding HasOfficialOrManualSource}" Value="True">
           <Setter Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
           <Setter Property="TextElement.Foreground" Value="{StaticResource AcademicOfficialSourceInk}"/>
         </DataTrigger>

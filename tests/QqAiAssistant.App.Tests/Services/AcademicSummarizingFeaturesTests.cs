@@ -660,6 +660,23 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Equal(1, store.Snapshot().Pending);
     }
 
+    [Fact]
+    public void MentionRecencyOrdersNewestFirstAndPublicUrlDetectorRecognizesActivityLinks()
+    {
+        var older = new AcademicItem("old",
+            new AcademicCandidate("旧通知", AcademicItemKind.Event, "旧原文", Date: new DateOnly(2026, 11, 3)),
+            AcademicItemStatus.Review,
+            [new AcademicSource("m-old", "10001", "官方群", DateTimeOffset.Parse("2026-11-03T04:00:00Z"))]);
+        var newer = new AcademicItem("new",
+            new AcademicCandidate("新通知", AcademicItemKind.Event, "新原文", Date: new DateOnly(2026, 11, 28)),
+            AcademicItemStatus.Review,
+            [new AcademicSource("m-new", "10001", "官方群", DateTimeOffset.Parse("2026-11-26T04:00:00Z"))]);
+        Assert.True(AcademicWorkflowController.MentionRecencyUtc(newer) > AcademicWorkflowController.MentionRecencyUtc(older));
+        Assert.True(AcademicNoticeMaterialReader.ContainsPublicUrl("请查看活动详情 https://mp.weixin.qq.com/s/example123 报名"));
+        Assert.False(AcademicNoticeMaterialReader.ContainsPublicUrl("本周六上午9:30在莫愁湖公园集合"));
+        Assert.False(AcademicNoticeMaterialReader.ContainsPublicUrl("本机地址 http://127.0.0.1:8080/test"));
+    }
+
     private sealed class CapturingStubAiClient(string answer) : ILocalAiClient
     {
         public AiRequest? LastRequest { get; private set; }

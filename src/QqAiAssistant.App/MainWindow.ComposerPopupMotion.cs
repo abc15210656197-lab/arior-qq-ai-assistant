@@ -17,7 +17,7 @@ public partial class MainWindow
             ComposerPlusToggle.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
             if (DataContext is MainWindowViewModel viewModel) viewModel.OpenComposerModelPicker();
         };
-        ConfigurePopup(ComposerPlusPopup, ComposerPlusToggle);
+        ConfigurePopup(ComposerPlusPopup, ComposerPlusToggle, slideDistance: 10);
         ConfigurePopup(ComposerModelPopup, ComposerModelToggle, slideDistance: 0);
         InputManager.Current.PreProcessInput += CloseComposerPopupOnOutsideInput;
         Deactivated += (_, _) => CloseComposerMenus();
@@ -48,7 +48,7 @@ public partial class MainWindow
         }
     }
 
-    private static void ConfigurePopup(Popup popup, ToggleButton trigger, double slideDistance = 28)
+    private static void ConfigurePopup(Popup popup, ToggleButton trigger, double slideDistance = 10)
     {
         var panel = (FrameworkElement)popup.Child;
         var translation = new TranslateTransform();
@@ -72,31 +72,34 @@ public partial class MainWindow
             var wasOpen = popup.IsOpen;
             if (!opening && !wasOpen) return;
             var animate = SystemParameters.ClientAreaAnimation && trigger.IsVisible;
-            var x = wasOpen ? translation.X : animate ? slideDistance : 0;
+            // Popups open above the composer footer: emerge gently upward from the trigger instead of sliding from the right.
+            var y = wasOpen ? translation.Y : animate ? slideDistance : 0;
             var opacity = wasOpen ? panel.Opacity : animate ? 0 : 1;
-            translation.BeginAnimation(TranslateTransform.XProperty, null);
+            translation.BeginAnimation(TranslateTransform.YProperty, null);
             panel.BeginAnimation(OpacityProperty, null);
-            translation.X = x;
+            translation.X = 0;
+            translation.Y = y;
             panel.Opacity = opacity;
             panel.IsHitTestVisible = opening;
             if (opening && !wasOpen) popup.IsOpen = true;
             if (!animate) { Finish(); return; }
 
-            var duration = TimeSpan.FromMilliseconds(opening ? 210 : 165);
+            var duration = TimeSpan.FromMilliseconds(opening ? 165 : 130);
             var easing = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn };
             var fade = new DoubleAnimation(opacity, opening ? 1 : 0, duration) { EasingFunction = easing };
             fade.Completed += (_, _) => Finish();
             if (slideDistance != 0)
-                translation.BeginAnimation(TranslateTransform.XProperty,
-                    new DoubleAnimation(x, opening ? 0 : slideDistance, duration) { EasingFunction = easing });
+                translation.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(y, opening ? 0 : slideDistance, duration) { EasingFunction = easing });
             panel.BeginAnimation(OpacityProperty, fade);
 
             void Finish()
             {
                 if (current != revision) return;
-                translation.BeginAnimation(TranslateTransform.XProperty, null);
+                translation.BeginAnimation(TranslateTransform.YProperty, null);
                 panel.BeginAnimation(OpacityProperty, null);
-                translation.X = opening ? 0 : slideDistance;
+                translation.X = 0;
+                translation.Y = opening ? 0 : slideDistance;
                 panel.Opacity = opening ? 1 : 0;
                 if (!opening) popup.IsOpen = false;
             }

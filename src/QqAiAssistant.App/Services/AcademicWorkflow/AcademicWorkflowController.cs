@@ -1338,19 +1338,31 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var workflow = store.Snapshot(includeTimetableItems: false, availableGroupIds: availableGroups);
             return workflow.Items
-                .Where(item => !item.RemovedFromUnrelated && item.Timetable is null &&
-                    item.Status is not (AcademicItemStatus.Cancelled or AcademicItemStatus.Preview))
-                .OrderBy(item => item.GetDisposition() switch
-                {
-                    AcademicItemDisposition.Pending => 0,
-                    AcademicItemDisposition.Held => 1,
-                    AcademicItemDisposition.Read => 2,
-                    _ => 3
-                })
-                .ThenBy(item => item.Value.Date ?? DateOnly.MaxValue)
-                .ThenBy(item => item.Value.DisplayTitle ?? item.Value.Title, StringComparer.CurrentCulture)
+                .Select((item, index) => (Item: item, Index: index))
+                .Where(entry => !entry.Item.RemovedFromUnrelated && entry.Item.Timetable is null &&
+                    entry.Item.Status is not (AcademicItemStatus.Cancelled or AcademicItemStatus.Preview))
+                .OrderByDescending(entry => MentionRecencyUtc(entry.Item))
+                .ThenByDescending(entry => entry.Index)
+                .Select(entry => entry.Item)
                 .ToArray();
         }
+    }
+
+    internal static DateTimeOffset MentionRecencyUtc(AcademicItem item)
+    {
+        var best = DateTimeOffset.MinValue;
+        foreach (var source in item.Sources)
+            if (source.SentAtUtc > best) best = source.SentAtUtc;
+        if (item.PreviousValues is { Count: > 0 })
+            foreach (var rev in item.PreviousValues)
+                if (rev.ChangedAtUtc > best) best = rev.ChangedAtUtc;
+        if (best != DateTimeOffset.MinValue) return best;
+        if (item.Value.Date is { } date)
+        {
+            var time = item.Value.Time ?? new TimeOnly(23, 59);
+            return new DateTimeOffset(date.ToDateTime(time), TimeSpan.FromHours(8)).ToUniversalTime();
+        }
+        return DateTimeOffset.MinValue;
     }
 
     internal async Task<AcademicItem> ApplyChatImportProposalAsync(AcademicChatImportProposal proposal,

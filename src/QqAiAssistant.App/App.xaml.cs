@@ -423,6 +423,7 @@ public partial class App : Application
             fullReadAiService: new FullReadAiService(codexHarness, _liveSession.FullReadPlanner, _aiRuntime.EnsureRunningAsync));
         ConfigurePrimaryChatOwner(viewModel);
         viewModel.EnableAutomaticChatRouting();
+        viewModel.PublicWebEnabled = true;
         var directCodex = new CodexCliAiClient();
         viewModel.ConfigureDirectCodexClient(directCodex, new FullReadAiService(directCodex,
             _liveSession.FullReadPlanner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));

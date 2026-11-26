@@ -328,6 +328,7 @@ public partial class App
             viewModel.ConfigureChatWindows(OpenAdditionalChatWindow, isAdditionalChatWindow: true);
             viewModel.SetLearningReviewOwner(primary);
             viewModel.EnableAutomaticChatRouting();
+            viewModel.PublicWebEnabled = true;
             viewModel.ConfigureDirectCodexClient(configuration.DirectCodex, new FullReadAiService(configuration.DirectCodex,
                 planner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));
             viewModel.ConfigureQwenProvider(qwen,

@@ -15,7 +15,10 @@ public sealed class AcademicMentionOption(
     string kindLabel,
     string scheduleLabel,
     string folderLabel,
-    string searchText) : ObservableObject
+    string searchText,
+    string categoryKey = "Pending",
+    string metaLine = "",
+    DateTimeOffset sortUtc = default) : ObservableObject
 {
     private bool _isHighlighted;
 
@@ -25,11 +28,39 @@ public sealed class AcademicMentionOption(
     public string ScheduleLabel { get; } = scheduleLabel;
     public string FolderLabel { get; } = folderLabel;
     public string SearchText { get; } = searchText;
+    public string CategoryKey { get; } = categoryKey;
+    public string MetaLine { get; } = metaLine;
+    public bool HasMetaLine => MetaLine.Length > 0;
+    public DateTimeOffset SortUtc { get; } = sortUtc;
     public bool IsHighlighted
     {
         get => _isHighlighted;
         set => SetProperty(ref _isHighlighted, value);
     }
+}
+
+public sealed class AcademicMentionCategoryTab(string key, string label, int count, bool isSelected) : ObservableObject
+{
+    private int _count = count;
+    private bool _isSelected = isSelected;
+
+    public string Key { get; } = key;
+    public string Label { get; } = label;
+    public int Count
+    {
+        get => _count;
+        set
+        {
+            if (!SetProperty(ref _count, value)) return;
+            OnPropertyChanged(nameof(DisplayText));
+        }
+    }
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+    public string DisplayText => _count > 0 ? $"{Label} {_count}" : Label;
 }
 
 public sealed record AcademicMentionChip(
@@ -156,8 +187,21 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
 
 public sealed partial class MainWindowViewModel
 {
+    private static readonly (string Key, string Label)[] MentionCategoryOrder =
+    [
+        ("Held", "挂起"),
+        ("Pending", "待确认"),
+        ("Read", "已读"),
+        ("Unrelated", "与我无关"),
+        ("All", "全部")
+    ];
+
     private readonly ObservableCollection<AcademicMentionChip> _mentionedAcademicItems = [];
     private readonly ObservableCollection<AcademicMentionOption> _academicMentionSuggestions = [];
+    private readonly ObservableCollection<AcademicMentionCategoryTab> _academicMentionCategories = [];
+    private AcademicMentionOption[] _allFilteredAcademicMentions = [];
+    private string _selectedAcademicMentionCategory = "Held";
+    private bool _academicMentionCategoryUserChosen;
     private bool _isAcademicMentionPopupOpen;
     private int _selectedAcademicMentionIndex;
 
@@ -165,7 +209,15 @@ public sealed partial class MainWindowViewModel
 
     public ReadOnlyObservableCollection<AcademicMentionChip> MentionedAcademicItems { get; private set; } = null!;
     public ReadOnlyObservableCollection<AcademicMentionOption> AcademicMentionSuggestions { get; private set; } = null!;
+    public ReadOnlyObservableCollection<AcademicMentionCategoryTab> AcademicMentionCategories { get; private set; } = null!;
     public bool HasMentionedAcademicItems => _mentionedAcademicItems.Count > 0;
+    public bool HasAcademicMentionSuggestions => _academicMentionSuggestions.Count > 0;
+    public bool IsAcademicMentionEmpty => _academicMentionSuggestions.Count == 0;
+    public string SelectedAcademicMentionCategory
+    {
+        get => _selectedAcademicMentionCategory;
+        private set => SetProperty(ref _selectedAcademicMentionCategory, value);
+    }
     public bool IsAcademicMentionPopupOpen
     {
         get => _isAcademicMentionPopupOpen;
@@ -197,6 +249,9 @@ public sealed partial class MainWindowViewModel
     {
         MentionedAcademicItems = new(_mentionedAcademicItems);
         AcademicMentionSuggestions = new(_academicMentionSuggestions);
+        AcademicMentionCategories = new(_academicMentionCategories);
+        foreach (var (key, label) in MentionCategoryOrder)
+            _academicMentionCategories.Add(new AcademicMentionCategoryTab(key, label, 0, key == _selectedAcademicMentionCategory));
         ImportToAcademicCommand = new AsyncRelayCommand(ImportToAcademicAsync, () => CanImportToAcademic);
     }
 
@@ -216,29 +271,91 @@ public sealed partial class MainWindowViewModel
             CloseAcademicMentionPopup();
             return;
         }
+        var wasOpen = _isAcademicMentionPopupOpen;
+        if (!wasOpen)
+        {
+            _selectedAcademicMentionCategory = "Held";
+            _academicMentionCategoryUserChosen = false;
+        }
         var items = workflow.ReadMentionableItems();
         var pinned = _mentionedAcademicItems.Select(chip => chip.Id).ToHashSet(StringComparer.Ordinal);
         var needle = (query ?? string.Empty).Trim();
-        var options = items
+        _allFilteredAcademicMentions = items
             .Where(item => !pinned.Contains(item.Id))
             .Select(ToMentionOption)
             .Where(option => needle.Length == 0 ||
                 option.SearchText.Contains(needle, StringComparison.OrdinalIgnoreCase))
-            .Take(12)
             .ToArray();
 
+        if (_allFilteredAcademicMentions.Length == 0)
+        {
+            _academicMentionSuggestions.Clear();
+            OnPropertyChanged(nameof(HasAcademicMentionSuggestions));
+            OnPropertyChanged(nameof(IsAcademicMentionEmpty));
+            _selectedAcademicMentionIndex = -1;
+            OnPropertyChanged(nameof(SelectedAcademicMentionIndex));
+            IsAcademicMentionPopupOpen = false;
+            return;
+        }
+
+        // Default to 挂起 first; if the user hasn't manually picked a tab and the active tab has 0 matches,
+        // fall back cleanly to the first non-empty category (or 全部 when searching).
+        if (!_academicMentionCategoryUserChosen)
+        {
+            if (needle.Length > 0 && CountMentionsInCategory(_selectedAcademicMentionCategory) == 0)
+                _selectedAcademicMentionCategory = "All";
+            else if (CountMentionsInCategory(_selectedAcademicMentionCategory) == 0)
+            {
+                var firstNonEmpty = MentionCategoryOrder.FirstOrDefault(cat => CountMentionsInCategory(cat.Key) > 0);
+                if (!string.IsNullOrEmpty(firstNonEmpty.Key))
+                    _selectedAcademicMentionCategory = firstNonEmpty.Key;
+            }
+        }
+
+        ApplyMentionCategoryView();
+        IsAcademicMentionPopupOpen = true;
+    }
+
+    public void SelectAcademicMentionCategory(string categoryKey)
+    {
+        if (string.IsNullOrWhiteSpace(categoryKey) || !MentionCategoryOrder.Any(cat => cat.Key == categoryKey)) return;
+        _academicMentionCategoryUserChosen = true;
+        SelectedAcademicMentionCategory = categoryKey;
+        ApplyMentionCategoryView();
+    }
+
+    private int CountMentionsInCategory(string categoryKey) =>
+        categoryKey == "All"
+            ? _allFilteredAcademicMentions.Length
+            : _allFilteredAcademicMentions.Count(option => option.CategoryKey == categoryKey);
+
+    private void ApplyMentionCategoryView()
+    {
+        foreach (var tab in _academicMentionCategories)
+        {
+            tab.Count = CountMentionsInCategory(tab.Key);
+            tab.IsSelected = tab.Key == _selectedAcademicMentionCategory;
+        }
+        OnPropertyChanged(nameof(SelectedAcademicMentionCategory));
+
+        var visible = _selectedAcademicMentionCategory == "All"
+            ? _allFilteredAcademicMentions
+            : _allFilteredAcademicMentions.Where(option => option.CategoryKey == _selectedAcademicMentionCategory).ToArray();
+
         _academicMentionSuggestions.Clear();
-        foreach (var option in options) _academicMentionSuggestions.Add(option);
-        _selectedAcademicMentionIndex = options.Length > 0 ? 0 : -1;
+        foreach (var option in visible) _academicMentionSuggestions.Add(option);
+        OnPropertyChanged(nameof(HasAcademicMentionSuggestions));
+        OnPropertyChanged(nameof(IsAcademicMentionEmpty));
+        _selectedAcademicMentionIndex = visible.Length > 0 ? 0 : -1;
         OnPropertyChanged(nameof(SelectedAcademicMentionIndex));
         UpdateMentionHighlights();
-        IsAcademicMentionPopupOpen = options.Length > 0;
     }
 
     public void CloseAcademicMentionPopup()
     {
         IsAcademicMentionPopupOpen = false;
         SelectedAcademicMentionIndex = -1;
+        _academicMentionCategoryUserChosen = false;
     }
 
     public void AddAcademicMention(AcademicMentionOption option)
@@ -283,18 +400,30 @@ public sealed partial class MainWindowViewModel
         var v = item.Value;
         var title = v.DisplayTitle ?? v.Title;
         var kind = v.Kind switch { AcademicItemKind.Task => "待办", AcademicItemKind.Notice => "通知", _ => "日程" };
-        var folder = item.GetDisposition() switch
+        var disposition = item.GetDisposition();
+        var categoryKey = disposition switch
         {
-            AcademicItemDisposition.Held => item.GetCalendarItem() is not null ? "周历" : "挂起",
+            AcademicItemDisposition.Held => "Held",
+            AcademicItemDisposition.Read => "Read",
+            AcademicItemDisposition.Unrelated => "Unrelated",
+            _ => "Pending"
+        };
+        var folder = disposition switch
+        {
+            AcademicItemDisposition.Held => item.GetCalendarItem() is not null ? "挂起 · 周历" : "挂起",
             AcademicItemDisposition.Read => "已读",
             AcademicItemDisposition.Unrelated => "与我无关",
             _ => "待确认"
         };
         var schedule = v.Date is { } d
-            ? d.ToString("MM-dd") + (v.Time is { } t ? " " + AcademicClockTime.Format(t) : "")
-            : v.ScheduleWording ?? "";
-        var search = $"{title} {v.Course} {v.Location} {v.Details} {schedule} {kind} {folder}";
-        return new AcademicMentionOption(item.Id, title, kind, schedule, folder, search);
+            ? AcademicDrawer.FormatCompactCardDay(d) + (v.Time is { } t ? " " + AcademicClockTime.Format(t) : "")
+            : v.ScheduleWording ?? (v.Kind == AcademicItemKind.Notice ? "知晓通知" : "未定日期");
+        var sourceGroup = item.Sources.OrderBy(source => source.IsCommunity).FirstOrDefault()?.GroupName;
+        var meta = string.Join(" · ", new[] { v.Course, v.Location, sourceGroup }
+            .Where(part => !string.IsNullOrWhiteSpace(part)).Distinct(StringComparer.Ordinal));
+        var search = $"{title} {v.Course} {v.Location} {sourceGroup} {v.Details} {schedule} {kind} {folder}";
+        var sortUtc = AcademicWorkflowController.MentionRecencyUtc(item);
+        return new AcademicMentionOption(item.Id, title, kind, schedule, folder, search, categoryKey, meta, sortUtc);
     }
 
     private IReadOnlyList<AcademicChatContextTurn> CaptureRecentAcademicChatContext()
@@ -469,6 +598,49 @@ public sealed partial class MainWindowViewModel
             }
             // Group-chat messages an answer was built on, each with its own citation (group, time, sender).
             if (archiveEvidence is { Count: > 0 }) attachmentEvidence = [.. archiveEvidence, .. attachmentEvidence];
+
+            // When PublicWebEnabled is active and the pasted text contains public URLs (e.g., activity notices/posts),
+            // fetch their public page text & poster OCR so extraction captures exact dates, times, and locations.
+            if (PublicWebEnabled && AcademicNoticeMaterialReader.ContainsPublicUrl(rawInput))
+            {
+                SetAiStage("正在解析输入中的公开网页链接");
+                EnterAiLoadingStep("academic_web", AiLoadingStepKind.Web,
+                    "正在读取输入中的公开网页链接…", "已读取公开网页链接内容");
+                try
+                {
+                    var syntheticNotice = new AcademicNotice(
+                        new AcademicSource("chat-import-link", "chat-import", "对话输入", DateTimeOffset.UtcNow),
+                        rawInput) { ReadsWebLinks = true };
+                    var webResults = await AcademicNoticeMaterialReader.Create()
+                        .ReadBatchAsync([syntheticNotice], token);
+                    if (webResults.TryGetValue("chat-import-link", out var fetchedMaterials) && fetchedMaterials.Count > 0)
+                    {
+                        var webEvidence = new List<AiEvidence>();
+                        var idx = 0;
+                        foreach (var mat in fetchedMaterials)
+                        {
+                            if (mat.LinkedMaterialUnread || string.IsNullOrWhiteSpace(mat.Text)) continue;
+                            idx++;
+                            var title = mat.LinkedMaterial?.Title ?? "公开网页";
+                            webEvidence.Add(new AiEvidence($"chat-web-{idx}", mat.Text, $"公开网页链接内容 · {title}"));
+                        }
+                        if (webEvidence.Count > 0)
+                            attachmentEvidence = [.. attachmentEvidence, .. webEvidence];
+                        CompleteAiLoadingStep("academic_web", webEvidence.Count > 0
+                            ? $"已读取 {webEvidence.Count} 份公开网页链接内容"
+                            : "已尝试读取公开网页（暂无可提取正文）");
+                    }
+                    else
+                    {
+                        CompleteAiLoadingStep("academic_web", "已检查链接（暂无公开网页正文）");
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch
+                {
+                    CompleteAiLoadingStep("academic_web", "公开网页链接读取未成功，继续按原文整理");
+                }
+            }
 
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
             SetAiStage("正在整理学业事项预览卡片");
