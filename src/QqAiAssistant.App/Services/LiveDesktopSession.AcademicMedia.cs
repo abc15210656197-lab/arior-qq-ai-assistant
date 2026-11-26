@@ -73,12 +73,12 @@ public sealed partial class LiveDesktopSession
             }
             using (original)
             {
-                if (media.Kind == AcademicMediaKind.File && original.CanSeek && original.Length > AcademicMaximumFileBytes)
-                    return AcademicMediaText.Failed("群文件过大，本次未读取。");
+                if (original.CanSeek && original.Length > AcademicMaximumFileBytes)
+                    return AcademicMediaText.Failed(media.Kind == AcademicMediaKind.Image ? "图片过大，本次未读取。" : "群文件过大，本次未读取。");
                 using var buffer = new MemoryStream();
                 await original.CopyToAsync(buffer, read).ConfigureAwait(false);
                 if (buffer.Length > AcademicMaximumFileBytes)
-                    return AcademicMediaText.Failed("群文件过大，本次未读取。");
+                    return AcademicMediaText.Failed(media.Kind == AcademicMediaKind.Image ? "图片过大，本次未读取。" : "群文件过大，本次未读取。");
                 var bytes = buffer.ToArray();
                 var docId = Convert.ToHexString(SHA256.HashData(bytes));
                 string? text;
@@ -107,12 +107,20 @@ public sealed partial class LiveDesktopSession
                     if (name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrWhiteSpace(text) || parsed.HasUnreadVisuals))
                     {
                         var pdfInfo = new AttachmentDocumentInfo(docId, name, "pdf", Math.Max(1, parsed.Units.Count), text?.Length ?? 0, true, string.Empty);
-                        for (var page = 1; page <= AcademicNoticeMediaReader.MaximumImagesPerNotice; page++)
+                        long renderedBytes = 0;
+                        for (var page = 1; page <= AttachmentPdfPageReader.MaximumPages; page++)
                         {
                             try
                             {
                                 var pageId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{docId}:page:{page}")));
                                 var visual = await AttachmentPdfPageReader.PrepareAsync(pdfInfo with { Id = pageId }, bytes, page, read).ConfigureAwait(false);
+                                var nextBytes = renderedBytes + visual.Image.EncodedBytes.Length;
+                                if (nextBytes > AcademicNoticeMediaReader.MaximumBatchImageBytes && visualImages.Count > 0)
+                                {
+                                    visual.Image.Dispose();
+                                    break;
+                                }
+                                renderedBytes = nextBytes;
                                 visualImages.Add(visual.Image);
                                 if (page >= visual.PageCount) break;
                             }

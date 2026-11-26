@@ -135,17 +135,30 @@ public sealed class AcademicNoticeMediaTests
     }
 
     [Fact]
-    public async Task ReadsAreBoundedPerNoticeAndPerBatch()
+    public async Task ReadsAreBoundedBySizeRatherThanItemCounts()
     {
         var reads = new List<AcademicMediaReference>();
         var notices = Enumerable.Range(0, 5).Select(index => Notice("请看海报。", "notice-" + index) with
         {
             MediaReferences = Enumerable.Range(0, 6).Select(position => Image(Source("notice-" + index), position)).ToArray()
         }).ToArray();
+        // 5 notices * 6 images = 30 images all fit easily inside the batch character budget: none dropped by item count.
         var attached = await Reader(reads, "海报文字").AttachAsync(notices, _ => AcademicReadingOptions.OfficialDefaults, default);
-        Assert.Equal(AcademicNoticeMediaReader.MaximumReadsPerBatch, reads.Count);
-        Assert.All(attached, notice => Assert.Equal(AcademicNoticeMediaReader.MaximumImagesPerNotice, notice.AttachedMaterials.Count));
-        Assert.Contains(attached.SelectMany(notice => notice.AttachedMaterials), material => material.LinkedMaterialUnread);
+        Assert.Equal(30, reads.Count);
+        Assert.All(attached, notice => Assert.Equal(6, notice.AttachedMaterials.Count));
+        Assert.DoesNotContain(attached.SelectMany(notice => notice.AttachedMaterials), material => material.LinkedMaterialUnread);
+
+        // Once total extracted text hits MaximumBatchCharacters, subsequent items are marked unread by size budget.
+        var bigReads = new List<AcademicMediaReference>();
+        var largeChunk = new string('通', AcademicNoticeMediaReader.MaximumImageCharacters);
+        var largeNotice = Notice("请看长图。", "notice-large") with
+        {
+            MediaReferences = Enumerable.Range(0, 20).Select(position => Image(Source("notice-large"), position)).ToArray()
+        };
+        var largeAttached = Assert.Single(await Reader(bigReads, largeChunk).AttachAsync([largeNotice], _ => AcademicReadingOptions.OfficialDefaults, default));
+        Assert.Equal(20, largeAttached.AttachedMaterials.Count);
+        Assert.True(bigReads.Count < 20);
+        Assert.Contains(largeAttached.AttachedMaterials, material => material.LinkedMaterialUnread);
     }
 
     [Fact]

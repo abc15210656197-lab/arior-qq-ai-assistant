@@ -3,20 +3,18 @@ using QqAiAssistant.App.Services.LocalAi;
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 /// <summary>
-/// Adds the local text of QQ images and files to a batch of notices, as linked material bound to the message that
-/// carried them. Each notice reads only what its rule group allows, within fixed counts per notice and per batch. A
-/// read that fails is kept as unread material so the model knows it was not seen. The reader delegate does the local
-/// OCR or parsing; nothing here leaves the PC.
+/// Adds the local text and visual images of QQ images and files to a batch of notices, as linked material bound to
+/// the message that carried them. Each notice reads what its rule group allows, bounded by size/character/byte budgets
+/// rather than per-notice or per-batch item counts. A read that fails is kept as unread material so the model knows it
+/// was not seen. The reader delegate does the local OCR or parsing; nothing here leaves the PC.
 /// </summary>
 internal sealed class AcademicNoticeMediaReader(
     Func<AcademicMediaReference, int, CancellationToken, Task<AcademicMediaText>> read)
 {
-    internal const int MaximumImagesPerNotice = 4;
-    internal const int MaximumFilesPerNotice = 2;
-    internal const int MaximumReadsPerBatch = 12;
     internal const int MaximumImageCharacters = 16_000;
     internal const int MaximumFileCharacters = AcademicNoticeExtractor.MaximumBatchCharacters;
     internal const int MaximumBatchCharacters = AcademicNoticeExtractor.MaximumBatchCharacters;
+    internal const long MaximumBatchImageBytes = CodexCliAiClient.MaximumRequestImageBytes;
 
     internal async Task<List<AcademicNotice>> AttachAsync(IReadOnlyList<AcademicNotice> notices,
         Func<AcademicNotice, AcademicReadingOptions> options, CancellationToken token, AcademicLookupCounters? counters = null)
@@ -24,8 +22,8 @@ internal sealed class AcademicNoticeMediaReader(
         ArgumentNullException.ThrowIfNull(notices);
         ArgumentNullException.ThrowIfNull(options);
         var result = notices.ToList();
-        var reads = MaximumReadsPerBatch;
         var characters = MaximumBatchCharacters;
+        var remainingImageBytes = MaximumBatchImageBytes;
         for (var index = 0; index < result.Count; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -40,8 +38,8 @@ internal sealed class AcademicNoticeMediaReader(
                     (media.Kind == AcademicMediaKind.Image ? option.ReadImages : option.ReadFiles))
                 .DistinctBy(media => (media.Source.MessageId, media.Position))
                 .ToArray();
-            var selected = references.Where(media => media.Kind == AcademicMediaKind.Image).Take(MaximumImagesPerNotice)
-                .Concat(references.Where(media => media.Kind == AcademicMediaKind.File).Take(MaximumFilesPerNotice)).ToArray();
+            var selected = references.Where(media => media.Kind == AcademicMediaKind.Image)
+                .Concat(references.Where(media => media.Kind == AcademicMediaKind.File)).ToArray();
             if (selected.Length == 0) continue;
             var materials = new List<AcademicNotice>(selected.Length);
             var imageNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -51,10 +49,9 @@ internal sealed class AcademicNoticeMediaReader(
                 if (media.Kind == AcademicMediaKind.Image)
                     imageNumbers[media.Source.MessageId] = number = imageNumbers.GetValueOrDefault(media.Source.MessageId) + 1;
                 AcademicMediaText text;
-                if (reads == 0 || characters <= 0) text = AcademicMediaText.Failed("本批读取的图片和文件已达上限，未读取这一份。");
+                if (characters <= 0) text = AcademicMediaText.Failed("本批读取的附件总字数已达大小上限，未读取这一份。");
                 else
                 {
-                    reads--;
                     var limit = Math.Min(media.Kind == AcademicMediaKind.Image ? MaximumImageCharacters : MaximumFileCharacters, characters);
                     try { text = await read(media, limit, token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -62,9 +59,28 @@ internal sealed class AcademicNoticeMediaReader(
                 }
                 var readText = text.Text is { } value && !string.IsNullOrWhiteSpace(value)
                     ? value.Length <= MaximumFileCharacters ? value : value[..MaximumFileCharacters] : null;
+                IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> attachedImages = [];
                 if (readText is not null)
                 {
                     characters -= readText.Length;
+                    if (text.Images is { Count: > 0 } candidates)
+                    {
+                        var kept = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>(candidates.Count);
+                        foreach (var image in candidates)
+                        {
+                            var size = (long)image.EncodedBytes.Length;
+                            if (size <= remainingImageBytes)
+                            {
+                                remainingImageBytes -= size;
+                                kept.Add(image);
+                            }
+                            else
+                            {
+                                image.Dispose();
+                            }
+                        }
+                        attachedImages = kept;
+                    }
                     if (counters is not null)
                     {
                         if (media.Kind == AcademicMediaKind.Image) counters.ImagesRead++;
@@ -73,7 +89,7 @@ internal sealed class AcademicNoticeMediaReader(
                 }
                 else if (counters is not null) counters.MediaUnread++;
                 materials.Add(Material(media, notice, readText ?? text.Unread ?? "这份资料未能读取。", readText is null, number,
-                    readText is null ? [] : text.Images ?? []));
+                    attachedImages));
             }
             // A message that is only an image becomes readable through its own recognized text and visual attachment.
             if (string.IsNullOrWhiteSpace(notice.Text))

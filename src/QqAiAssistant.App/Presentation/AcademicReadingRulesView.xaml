@@ -546,11 +546,11 @@
                         ToolTip="读取通知里公开网页的正文和网页图片并提交给模型"/>
               <TextBlock Style="{StaticResource Caption}" Text="读取公开网页正文与网页图片" Margin="26,2,0,10" TextWrapping="Wrap"/>
               <CheckBox x:Name="RuleReadImages" Content="图片" IsChecked="{Binding ReadImages, Mode=TwoWay}"
-                        ToolTip="将通知及其关联消息中的 QQ 原图完整提交给模型查看（每条通知最多 4 张）"/>
-              <TextBlock Style="{StaticResource Caption}" Text="查看通知与关联消息原图（每条最多 4 张）" Margin="26,2,0,10" TextWrapping="Wrap"/>
+                        ToolTip="将通知及其关联消息中的 QQ 原图提交给模型查看（单个不超过 20 MB，不限张数）"/>
+              <TextBlock Style="{StaticResource Caption}" Text="查看通知与关联消息原图（≤20 MB）" Margin="26,2,0,10" TextWrapping="Wrap"/>
               <CheckBox x:Name="RuleReadFiles" Content="群文件" IsChecked="{Binding ReadFiles, Mode=TwoWay}"
-                        ToolTip="完整解析并提交 PDF、Word、PPT、Excel 和文本群文件的内容（单个文件不超过 20 MB，每条通知最多 2 个）"/>
-              <TextBlock Style="{StaticResource Caption}" Text="解析 PDF、Office 与文本附件（≤20 MB，最多 2 个）" Margin="26,2,0,0" TextWrapping="Wrap"/>
+                        ToolTip="完整解析并提交 PDF、Word、PPT、Excel 和文本群文件的内容（单个文件不超过 20 MB，不限个数）"/>
+              <TextBlock Style="{StaticResource Caption}" Text="解析 PDF、Office 与文本附件（≤20 MB）" Margin="26,2,0,0" TextWrapping="Wrap"/>
             </StackPanel>
             <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Padding="18,0,0,0">
               <StackPanel>

@@ -131,9 +131,10 @@ internal static class AiRequestPolicy
         var comparison = request.AcademicSavedItemComparisons?.ToArray() ?? throw error("invalid_input");
         var expanded = request.AcademicExpandedSavedItems?.ToArray() ?? throw error("invalid_input");
         var academicImages = request.AcademicImages?.ToArray() ?? throw error("invalid_input");
-        if (academicImages.Length > 0 && (!request.IsAcademicExtraction || academicImages.Length > 24 ||
+        if (academicImages.Length > 0 && (!request.IsAcademicExtraction ||
             academicImages.Any(image => image is null || string.IsNullOrWhiteSpace(image.AcademicEvidenceAlias) ||
-                !ids.Contains(image.AcademicEvidenceAlias))))
+                !ids.Contains(image.AcademicEvidenceAlias)) ||
+            academicImages.Sum(image => (long)image.EncodedBytes.Length) > CodexCliAiClient.MaximumRequestImageBytes))
             throw error("invalid_input");
         if (request.IsAcademicGroupBackground && !request.IsAcademicMemoryLearning ||
             request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||

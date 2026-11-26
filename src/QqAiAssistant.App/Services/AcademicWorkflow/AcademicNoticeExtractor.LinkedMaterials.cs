@@ -114,14 +114,23 @@ public sealed partial class AcademicNoticeExtractor
         IEnumerable<KeyValuePair<string, AcademicNotice>> contextByAlias)
     {
         var images = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
+        long totalBytes = 0;
         foreach (var (alias, notice) in anchorsByAlias)
             foreach (var image in notice.VisualImages)
-                if (images.Count < AcademicNoticeMediaReader.MaximumReadsPerBatch)
-                    images.Add(image.WithAcademicAlias(alias));
+            {
+                var nextBytes = totalBytes + image.EncodedBytes.Length;
+                if (nextBytes > CodexCliAiClient.MaximumRequestImageBytes) continue;
+                totalBytes = nextBytes;
+                images.Add(image.WithAcademicAlias(alias));
+            }
         foreach (var (alias, item) in contextByAlias)
             foreach (var image in item.VisualImages)
-                if (images.Count < AcademicNoticeMediaReader.MaximumReadsPerBatch)
-                    images.Add(image.WithAcademicAlias(alias));
+            {
+                var nextBytes = totalBytes + image.EncodedBytes.Length;
+                if (nextBytes > CodexCliAiClient.MaximumRequestImageBytes) continue;
+                totalBytes = nextBytes;
+                images.Add(image.WithAcademicAlias(alias));
+            }
         return images;
     }
 

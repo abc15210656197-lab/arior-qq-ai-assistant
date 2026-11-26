@@ -66,7 +66,6 @@ public sealed partial class AcademicNoticeExtractor
     // A cited clock: digits or Chinese numerals with 点/时/a colon, or a twelve-hour "7pm".
     private static readonly System.Text.RegularExpressions.Regex ClockLike = Pattern(
         @"[0-9０-９零〇一二两三四五六七八九十]{1,3}\s*(?:[点时:：]|[aApP]\.?[mM])");
-    private const int MaximumReviewImages = 24;
     internal const int MaximumReviewItemsPerCall = 60;
     private const int MaximumReviewReasonLength = 80;
     private static readonly JsonSerializerOptions ReviewReadOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, MaxDepth = 4 };
@@ -303,12 +302,21 @@ public sealed partial class AcademicNoticeExtractor
             await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
             return;
         }
+        var reviewImages = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
+        long reviewImageBytes = 0;
+        foreach (var pair in anchors)
+            foreach (var image in ReviewPictures(pair.Value, linkedMaterials))
+            {
+                var nextBytes = reviewImageBytes + image.EncodedBytes.Length;
+                if (nextBytes > CodexCliAiClient.MaximumRequestImageBytes) continue;
+                reviewImageBytes = nextBytes;
+                reviewImages.Add(image.WithAcademicAlias(pair.Key));
+            }
         var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
             AcademicGroupName = AcademicExtractionWire.CleanName(anchors.Values.First().Source.GroupName, 256),
-            AcademicImages = anchors.SelectMany(pair => ReviewPictures(pair.Value, linkedMaterials).Select(image => image.WithAcademicAlias(pair.Key)))
-                .Take(MaximumReviewImages).ToArray(),
+            AcademicImages = reviewImages,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = 4096
         };
