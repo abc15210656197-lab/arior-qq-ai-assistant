@@ -13,6 +13,31 @@ public sealed class AcademicSummarizingFeaturesTests
     private static readonly DateTimeOffset BaseTime = new(2026, 11, 21, 10, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void ScreenshotImportKeepsTheCitedClockWhenTheDateIsUncertain()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable(["group-1"], BaseTime.AddHours(-1));
+        const string reply = """
+            {"reply":"展览导览预览","proposals":[{"action":"create","kind":"event","title":"展览导览",
+            "date":null,"time":null,"evidence":"时间：本周日上午8:45集合"}]}
+            """;
+        var proposal = Assert.Single(AcademicChatImportService.ParseModelReply(reply, "", []).Proposals);
+        Assert.Null(proposal.Date);
+        Assert.Equal(new TimeOnly(8, 45), proposal.Time);
+        var saved = store.ApplyChatImportProposal(proposal, AcademicItemDisposition.Held, BaseTime);
+        Assert.Equal(new TimeOnly(8, 45), saved.Value.UndatedTime);
+        Assert.Null(saved.GetCalendarItem());
+        var restored = Assert.Single(store.Snapshot().Items);
+        var row = new AcademicDrawer.AcademicDrawerRow(restored, null);
+        Assert.Equal("08:45", row.TimeLabel);
+        Assert.Equal("导入原文", row.EvidenceHeading);
+        Assert.Equal(AcademicCardTone.Neutral, row.CardTone);
+        var legacy = new AcademicDrawer.AcademicDrawerRow(restored with { Value = restored.Value with { UndatedTime = null } }, null);
+        Assert.Equal("08:45", legacy.TimeLabel);
+    }
+
+    [Fact]
     public async Task PureInformationalNoticeExtractsWithoutSpuriousReviewAndFlowsThroughReadRestore()
     {
         var source = new AcademicSource("notice-info-1", "20001", "线性代数课程群", BaseTime);

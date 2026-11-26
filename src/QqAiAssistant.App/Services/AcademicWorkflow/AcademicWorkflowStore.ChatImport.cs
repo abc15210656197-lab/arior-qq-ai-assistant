@@ -26,8 +26,10 @@ public sealed partial class AcademicWorkflowStore
                     throw new InvalidOperationException("原事项已不存在或无法修改，请刷新后重试。");
 
                 var existing = items[index];
-                var mergedTime = proposal.Time ?? (proposal.Date is null || proposal.Date == existing.Value.Date ? existing.Value.Time : null);
-                if (proposal.Kind == AcademicItemKind.Notice && mergedTime == AcademicClockTime.EndOfDay)
+                var mergedDate = proposal.Date ?? existing.Value.Date;
+                var mergedTime = proposal.Time ?? (proposal.Date is null || proposal.Date == existing.Value.Date ? existing.Value.Time : null)
+                    ?? existing.Value.UndatedTime;
+                if (proposal.Kind != AcademicItemKind.Task && mergedTime == AcademicClockTime.EndOfDay)
                     mergedTime = null;
                 var mergedDateRole = proposal.Kind == AcademicItemKind.Notice
                     ? AcademicDateRole.Unspecified
@@ -37,13 +39,13 @@ public sealed partial class AcademicWorkflowStore
                     proposal.Kind,
                     existing.Value.Evidence.Length > 0 ? existing.Value.Evidence : proposal.Evidence,
                     proposal.Course ?? existing.Value.Course,
-                    proposal.Date ?? existing.Value.Date,
-                    mergedTime,
+                    mergedDate,
+                    mergedDate is null ? null : mergedTime,
                     proposal.Location ?? existing.Value.Location,
                     NeedsReview: false,
                     Change: AcademicChange.Create,
                     Details: MergeDetails(existing.Value.Details, proposal.Details),
-                    EndTime: mergedTime is null || mergedTime == AcademicClockTime.EndOfDay
+                    EndTime: mergedDate is null || mergedTime is null || mergedTime == AcademicClockTime.EndOfDay
                         ? null
                         : proposal.EndTime ?? (proposal.Time is null && (proposal.Date is null || proposal.Date == existing.Value.Date)
                             ? existing.Value.EndTime : null),
@@ -54,6 +56,7 @@ public sealed partial class AcademicWorkflowStore
                     DateOptions: proposal.Date is not null ? null : existing.Value.DateOptions)
                 {
                     GroupCourse = existing.Value.GroupCourse,
+                    UndatedTime = mergedDate is null ? mergedTime : null,
                     Registration = existing.Value.Registration
                 };
                 ValidateCandidate(merged, requireEvidence: false);
@@ -74,7 +77,7 @@ public sealed partial class AcademicWorkflowStore
             }
             else
             {
-                var safeTime = proposal.Kind == AcademicItemKind.Notice && proposal.Time == AcademicClockTime.EndOfDay
+                var safeTime = proposal.Kind != AcademicItemKind.Task && proposal.Time == AcademicClockTime.EndOfDay
                     ? null : proposal.Time;
                 var safeEndTime = safeTime is null || safeTime == AcademicClockTime.EndOfDay ? null : proposal.EndTime;
                 var dateRole = proposal.Kind switch
@@ -89,13 +92,13 @@ public sealed partial class AcademicWorkflowStore
                     proposal.Evidence,
                     proposal.Course,
                     proposal.Date,
-                    safeTime,
+                    proposal.Date is null ? null : safeTime,
                     proposal.Location,
                     NeedsReview: false,
                     Change: AcademicChange.Create,
                     Details: proposal.Details,
-                    EndTime: safeEndTime,
-                    DateRole: dateRole);
+                    EndTime: proposal.Date is null ? null : safeEndTime,
+                    DateRole: dateRole) { UndatedTime = proposal.Date is null ? safeTime : null };
                 ValidateCandidate(candidate, requireEvidence: false);
 
                 var placement = targetDisposition == AcademicItemDisposition.Held && candidate.Date is { } placedDate

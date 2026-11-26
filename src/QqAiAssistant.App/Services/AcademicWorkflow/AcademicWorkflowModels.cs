@@ -223,6 +223,8 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ScheduleWording { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TimeOnly? UndatedTime { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicScheduleEvidence? SubjectEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicScheduleEvidence? LocationEvidence { get; init; }
@@ -366,6 +368,8 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
         if (Timetable is not null || IsCompleted || IsManual || IsAdopted) return AcademicItemDisposition.Held;
         return autoUnrelated ? AcademicItemDisposition.Unrelated : AcademicItemDisposition.Pending;
     }
+
+    internal bool IsChatImported => IsManual && Sources.Count == 0 && !string.IsNullOrWhiteSpace(Value.Evidence);
 
     public AcademicItem? GetCalendarItem()
     {

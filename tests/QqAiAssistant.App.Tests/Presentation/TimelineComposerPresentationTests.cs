@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -25,6 +26,49 @@ public sealed class TimelineComposerPresentationTests
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
     private static readonly DateTimeOffset Start = new(2026, 10, 25, 0, 0, 0, TimeSpan.Zero);
     private const string Draft = "保留这份中文草稿\n第二行 😀，尚未发送。";
+
+    [Fact]
+    public void ComposerAcceptsAPngOnlyClipboardAndFileDropWithoutTakingOverText() => InSta(() =>
+    {
+        var screenshot = BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null, new byte[8], 8);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(screenshot));
+        using var image = new MemoryStream();
+        encoder.Save(image);
+        var pngOnly = new DataObject("PNG", image);
+        Assert.True(ComposerAttachmentInput.HasAttachment(pngOnly));
+        Assert.Equal(2, ComposerAttachmentInput.ReadImage(pngOnly)?.PixelWidth);
+
+        var bmpEncoder = new BmpBitmapEncoder();
+        bmpEncoder.Frames.Add(BitmapFrame.Create(screenshot));
+        using var bmp = new MemoryStream();
+        bmpEncoder.Save(bmp);
+        var dibOnly = new DataObject(DataFormats.Dib, bmp.ToArray()[14..]);
+        Assert.True(ComposerAttachmentInput.HasAttachment(dibOnly));
+        Assert.Equal(2, ComposerAttachmentInput.ReadImage(dibOnly)?.PixelWidth);
+
+        var files = new DataObject(DataFormats.FileDrop, new[] { @"D:\Temp\图片.png", @"D:\Temp\文件.exe" });
+        Assert.Equal(@"D:\Temp\图片.png", Assert.Single(ComposerAttachmentInput.ReadPaths(files)));
+        Assert.False(ComposerAttachmentInput.HasAttachment(new DataObject(DataFormats.UnicodeText, Draft)));
+    });
+
+    [Fact]
+    public void ImportTurnShowsImagesAboveItsLabelAndUsesPendingCardChrome()
+    {
+        var layout = ReadLayout();
+        var editor = NamedMarkup(layout, "QuestionComposerEditor");
+        Assert.Equal("True", (string?)editor.Attribute("AllowDrop"));
+        Assert.Equal("QuestionComposer_OnPreviewDrop", (string?)editor.Attribute("PreviewDrop"));
+        foreach (var binding in new[] { "{Binding QuestionImages}", "{Binding PendingQuestionImages}" })
+        {
+            var images = Assert.Single(layout.Descendants(Ui + "ContentControl"), item => (string?)item.Attribute("Content") == binding);
+            Assert.Equal(Ui + "TextBox", images.ElementsAfterSelf().First().Name);
+        }
+        var proposals = Assert.Single(layout.Descendants(Ui + "ItemsControl"), item =>
+            (string?)item.Attribute("ItemsSource") == "{Binding AcademicProposals}");
+        Assert.Contains(proposals.Descendants(), item => item.Name.LocalName == "AcademicCardHaloSurface");
+        Assert.Contains(proposals.Descendants(), item => item.Name.LocalName == "AcademicCardLightBackdrop");
+    }
 
     [Theory]
     [InlineData("SidebarSearchInput", "搜索会话")]
@@ -409,6 +453,9 @@ public sealed class TimelineComposerPresentationTests
         NamedMarkup(markup, "TimelineHost").Attribute("Loaded")!.Remove();
         NamedMarkup(markup, "ComposerContextRing").Attribute("Loaded")!.Remove();
         NamedMarkup(markup, "QuestionInput").Attribute("PreviewKeyDown")!.Remove();
+        var composer = NamedMarkup(markup, "QuestionComposerEditor");
+        composer.Attribute("PreviewDragOver")!.Remove();
+        composer.Attribute("PreviewDrop")!.Remove();
         foreach (var button in markup.Descendants(Ui + "Button")) button.Attribute("Click")?.Remove();
         // The model picker pages refresh through MainWindow handlers; the loose XAML has no such code-behind.
         foreach (var handler in markup.Descendants().Attributes("IsVisibleChanged").ToArray()) handler.Remove();

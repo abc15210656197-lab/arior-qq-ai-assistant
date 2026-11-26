@@ -10,6 +10,36 @@
     <SolidColorBrush x:Key="WorkspaceShellTintBrush" Color="#6A005E"/>
     <SolidColorBrush x:Key="SidebarDividerBrush" Color="#44FFFFFF"/>
     <GridLength x:Key="WorkspaceRailWidth">280</GridLength>
+    <DataTemplate x:Key="ChatQuestionImages">
+      <ItemsControl ItemsSource="{Binding}">
+        <ItemsControl.Style>
+          <Style TargetType="ItemsControl">
+            <Style.Triggers>
+              <Trigger Property="HasItems" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+          </Style>
+        </ItemsControl.Style>
+        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <Button Click="AttachmentPreview_OnClick" Style="{StaticResource QuietButton}" ToolTip="{Binding DisplayName}"
+                    AutomationProperties.Name="{Binding DisplayName}" MinHeight="0" Padding="0" Margin="0,0,7,7">
+              <Grid>
+                <Image Source="{Binding Thumbnail}" MaxWidth="230" MaxHeight="158" Stretch="Uniform" HorizontalAlignment="Left"
+                       Visibility="{Binding HasThumbnail, Converter={StaticResource BooleanVisibility}}"/>
+                <TextBlock Text="{Binding DisplayName}" FontSize="11" MaxWidth="210" TextTrimming="CharacterEllipsis" Margin="6,4">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Style.Triggers><DataTrigger Binding="{Binding HasThumbnail}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+              </Grid>
+            </Button>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </DataTemplate>
     <Style x:Key="ShellCaptionButton" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
       <Setter Property="Width" Value="42"/>
@@ -881,7 +911,10 @@
                 <DataTemplate>
                   <StackPanel Margin="0,0,0,30">
                     <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
-                      <TextBox Text="{Binding Question, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
+                      <StackPanel>
+                        <ContentControl Content="{Binding QuestionImages}" ContentTemplate="{StaticResource ChatQuestionImages}"/>
+                        <TextBox Text="{Binding Question, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
+                      </StackPanel>
                     </Border>
                     <StackPanel Margin="0,0,0,10" MaxWidth="680" HorizontalAlignment="Left"
                                 Visibility="{Binding HasProcessingSteps, Converter={StaticResource BooleanVisibility}}">
@@ -968,43 +1001,61 @@
                                   Visibility="{Binding HasAcademicProposals, Converter={StaticResource BooleanVisibility}}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                          <Border Background="{StaticResource MemoryPaper}" BorderBrush="{StaticResource AcademicGoldLine}"
-                                  BorderThickness="1" CornerRadius="10" Padding="13,10" Margin="0,0,0,8">
-                            <StackPanel>
-                              <DockPanel>
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding StatusText}" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                <WrapPanel VerticalAlignment="Center">
-                                  <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
-                                    <TextBlock Text="{Binding ActionBadge}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}"/>
-                                  </Border>
-                                  <TextBlock p:LinkText.Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
-                                </WrapPanel>
-                              </DockPanel>
-                              <TextBlock Text="{Binding TargetLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Margin="0,4,0,0"
-                                         Visibility="{Binding HasTarget, Converter={StaticResource BooleanVisibility}}" TextWrapping="Wrap"/>
-                              <TextBlock Text="{Binding MetaLine}" FontSize="12" Foreground="{StaticResource AcademicGoldInk}" Margin="0,4,0,0"
-                                         Visibility="{Binding HasMeta, Converter={StaticResource BooleanVisibility}}" TextWrapping="Wrap"/>
-                              <Border Background="#12805B24" CornerRadius="6" Padding="8,5" Margin="0,6,0,0"
-                                      Visibility="{Binding HasChangeSummary, Converter={StaticResource BooleanVisibility}}">
-                                <TextBlock Text="{Binding ChangeSummary, StringFormat=变更对比：{0}}" FontSize="12" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
-                              </Border>
-                              <TextBlock p:LinkText.Text="{Binding Details}" FontSize="12" Foreground="{StaticResource MutedInkBrush}" Margin="0,5,0,0"
-                                         Visibility="{Binding HasDetails, Converter={StaticResource BooleanVisibility}}" TextWrapping="Wrap"/>
-                              <WrapPanel Margin="0,9,0,0" Visibility="{Binding IsPending, Converter={StaticResource BooleanVisibility}}">
-                                <Button Content="存入待确认" Command="{Binding SaveToPendingCommand}" Style="{StaticResource SecondaryButton}"
-                                        MinHeight="28" Padding="10,4" Margin="0,0,7,0"
-                                        Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
-                                <Button Content="直接挂起" Command="{Binding SaveToHeldCommand}" Style="{StaticResource QuietButton}"
-                                        BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1" MinHeight="28" Padding="10,4" Margin="0,0,7,0"
-                                        Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
-                                <Button Content="确认应用修改" Command="{Binding ApplyUpdateCommand}" Style="{StaticResource SecondaryButton}"
-                                        MinHeight="28" Padding="10,4" Margin="0,0,7,0"
-                                        Visibility="{Binding IsUpdate, Converter={StaticResource BooleanVisibility}}"/>
-                                <Button Content="放弃" Command="{Binding DismissCommand}" Style="{StaticResource QuietButton}"
-                                        MinHeight="28" Padding="8,4"/>
-                              </WrapPanel>
-                            </StackPanel>
+                          <Border Background="#FAF5EB" BorderBrush="#D6CBB8" BorderThickness="1" CornerRadius="12" Margin="0,0,0,8">
+                            <p:AcademicRoundedClipHost Radius="11">
+                              <p:AcademicCardHaloSurface Tone="Neutral">
+                                <Grid>
+                                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                  <Grid Margin="13,9,11,8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock p:LinkText.Text="{Binding Title}" p:LinkText.LinkForeground="#8A602B"
+                                               FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" LineHeight="20" Margin="0,0,8,0"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                                      <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" HorizontalAlignment="Right"/>
+                                      <WrapPanel HorizontalAlignment="Right" MaxWidth="240"
+                                                 Visibility="{Binding IsPending, Converter={StaticResource BooleanVisibility}}">
+                                        <WrapPanel.Resources>
+                                          <Style TargetType="Button" BasedOn="{StaticResource QuietButton}">
+                                            <Setter Property="Foreground" Value="#634922"/>
+                                            <Setter Property="FontSize" Value="11.5"/>
+                                            <Setter Property="MinHeight" Value="24"/>
+                                            <Setter Property="Padding" Value="7,3"/>
+                                          </Style>
+                                        </WrapPanel.Resources>
+                                        <Button Content="存入待确认" Command="{Binding SaveToPendingCommand}" Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
+                                        <Button Content="直接挂起" Command="{Binding SaveToHeldCommand}" Visibility="{Binding IsCreate, Converter={StaticResource BooleanVisibility}}"/>
+                                        <Button Content="确认应用修改" Command="{Binding ApplyUpdateCommand}" Visibility="{Binding IsUpdate, Converter={StaticResource BooleanVisibility}}"/>
+                                        <Button Content="放弃" Command="{Binding DismissCommand}"/>
+                                      </WrapPanel>
+                                    </StackPanel>
+                                  </Grid>
+                                  <Grid Grid.Row="1" MinHeight="66">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="60"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <p:AcademicCardLightBackdrop Grid.ColumnSpan="3" Tone="Neutral" LeftColumnWidth="116" CurveSpan="60"/>
+                                    <StackPanel Margin="13,4,2,7">
+                                      <TextBlock Text="{Binding DateLabel}" FontSize="12.5" FontWeight="Bold" Foreground="#4E391B" TextWrapping="Wrap"/>
+                                      <TextBlock Text="{Binding TimeLabel}" FontSize="11" Foreground="#6D5635" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Margin="0,9,12,9">
+                                      <DockPanel LastChildFill="True">
+                                        <Border DockPanel.Dock="Right" Background="{StaticResource AcademicGoldTint}" BorderBrush="{StaticResource AcademicGoldLine}"
+                                                BorderThickness="1" CornerRadius="9" Padding="7,2" Margin="5,0,0,0" VerticalAlignment="Top">
+                                          <TextBlock Text="{Binding ActionBadge}" FontSize="10.5" Foreground="{StaticResource AcademicGoldInk}"/>
+                                        </Border>
+                                        <TextBlock Text="{Binding MetaLine}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap"
+                                                   Visibility="{Binding HasMeta, Converter={StaticResource BooleanVisibility}}"/>
+                                      </DockPanel>
+                                      <TextBlock Text="{Binding TargetLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}" Margin="0,4,0,0"
+                                                 Visibility="{Binding HasTarget, Converter={StaticResource BooleanVisibility}}" TextWrapping="Wrap"/>
+                                      <TextBlock Text="{Binding ChangeSummary, StringFormat=变更对比：{0}}" FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap"
+                                                 Visibility="{Binding HasChangeSummary, Converter={StaticResource BooleanVisibility}}"/>
+                                      <TextBlock p:LinkText.Text="{Binding Details}" FontSize="12" Foreground="{StaticResource MutedInkBrush}" Margin="0,5,0,0"
+                                                 Visibility="{Binding HasDetails, Converter={StaticResource BooleanVisibility}}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                  </Grid>
+                                </Grid>
+                              </p:AcademicCardHaloSurface>
+                            </p:AcademicRoundedClipHost>
                           </Border>
                         </DataTemplate>
                       </ItemsControl.ItemTemplate>
@@ -1066,7 +1117,10 @@
             </ItemsControl>
             <StackPanel Visibility="{Binding IsAiBusy, Converter={StaticResource BooleanVisibility}}">
               <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
-                <TextBox Text="{Binding AiPendingQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
+                <StackPanel>
+                  <ContentControl Content="{Binding PendingQuestionImages}" ContentTemplate="{StaticResource ChatQuestionImages}"/>
+                  <TextBox Text="{Binding AiPendingQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
+                </StackPanel>
               </Border>
               <StackPanel Margin="2,0,0,0" MaxWidth="680" HorizontalAlignment="Left">
                 <ToggleButton IsChecked="{Binding IsAiLoadingStepsExpanded, Mode=TwoWay}"
@@ -1399,7 +1453,8 @@
       <StackPanel Grid.Row="1" Margin="30,0,30,20" Visibility="{Binding IsAiMode, Converter={StaticResource BooleanVisibility}}">
         <Grid x:Name="TimelineComposer" Height="184">
         <ContentControl x:Name="TimelineHost" DataContext="{Binding TimeRange}" Loaded="Timeline_OnLoaded" Height="184" HorizontalContentAlignment="Stretch" Panel.ZIndex="2"/>
-        <Border x:Name="QuestionComposerEditor" BorderThickness="0" CornerRadius="18" Margin="14,27,14,26" Padding="12,10" Background="#FCFAFC" Panel.ZIndex="1">
+        <Border x:Name="QuestionComposerEditor" BorderThickness="0" CornerRadius="18" Margin="14,27,14,26" Padding="12,10" Background="#FCFAFC" Panel.ZIndex="1"
+                AllowDrop="True" PreviewDragOver="QuestionComposer_OnPreviewDragOver" PreviewDrop="QuestionComposer_OnPreviewDrop">
           <Border.Resources>
             <Style x:Key="ComposerMenuFocus" TargetType="Control">
               <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control"/></Setter.Value></Setter>

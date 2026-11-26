@@ -18,6 +18,7 @@ public sealed partial class MainWindowViewModel
     private string _archiveAvailabilityDetail = "本地归档不会自动变成今天的新消息。";
     private string _archivedRangeText = string.Empty;
     private string _aiPendingQuestion = string.Empty;
+    private IReadOnlyList<AttachedDocumentViewModel> _pendingQuestionImages = [];
     private string _lastAiFailureQuestion = string.Empty;
     private string _lastAiFailureHeading = string.Empty;
     private string _lastAiFailureMessage = string.Empty;
@@ -59,6 +60,11 @@ public sealed partial class MainWindowViewModel
     public bool IsChatEmpty => !HasChatTurns && !_aiBusy && !HasLastAiFailure;
     public string AiEffortLabel => SelectedAiReasoningOption?.Label ?? (IsQwenProvider ? "关闭思考" : "低");
     public string AiPendingQuestion { get => _aiPendingQuestion; private set => SetProperty(ref _aiPendingQuestion, value); }
+    public IReadOnlyList<AttachedDocumentViewModel> PendingQuestionImages
+    {
+        get => _pendingQuestionImages;
+        private set => SetProperty(ref _pendingQuestionImages, value);
+    }
     public string ArchiveAvailabilityText { get => _archiveAvailabilityText; private set => SetProperty(ref _archiveAvailabilityText, value); }
     public string ArchiveAvailabilityDetail { get => _archiveAvailabilityDetail; private set => SetProperty(ref _archiveAvailabilityDetail, value); }
     public string ArchivedRangeText { get => _archivedRangeText; private set => SetProperty(ref _archivedRangeText, value); }
@@ -329,7 +335,8 @@ public sealed partial class MainWindowViewModel
         bool includeInModelContext = true, AiPublicWebSource[]? publicWebSources = null,
         ObservableCollection<AcademicChatProposalViewModel>? academicProposals = null,
         ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null,
-        bool isAcademicChatContext = false, ObservableCollection<KnowledgeChatProposalViewModel>? knowledgeProposals = null)
+        bool isAcademicChatContext = false, ObservableCollection<KnowledgeChatProposalViewModel>? knowledgeProposals = null,
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
@@ -354,6 +361,7 @@ public sealed partial class MainWindowViewModel
             AcademicScopeRecorded = isAcademicChatContext,
             AcademicScope = isAcademicChatContext ? _chatScopeManager?.GetCurrent()?.Scope : null,
             AcademicProposals = academicProposals,
+            QuestionImages = questionImages ?? [],
             KnowledgeProposals = knowledgeProposals,
             ReferencedAcademicItems = referencedAcademicItems,
             CompletedAtUtc = now,

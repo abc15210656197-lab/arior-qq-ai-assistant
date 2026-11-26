@@ -1441,7 +1441,7 @@
                                          Visibility="{Binding HasDetails, Converter={StaticResource BooleanVisibility}}"/>
 
                               <StackPanel Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
-                                <TextBlock Text="QQ 原文依据" Foreground="#8A602B" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
+                                <TextBlock Text="{Binding EvidenceHeading, StringFormat={}{0}依据}" Foreground="#8A602B" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
                                 <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,0,0,4"
                                               Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
                                   <ItemsControl.ItemTemplate>
@@ -2837,7 +2837,7 @@
                         Margin="0,15,0,0" Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
                   <StackPanel>
                     <WrapPanel Margin="0,0,0,4">
-                      <TextBlock Text="QQ 原文" Style="{StaticResource AcademicSectionLabel}" Margin="0" VerticalAlignment="Center"/>
+                      <TextBlock Text="{Binding EvidenceHeading}" Style="{StaticResource AcademicSectionLabel}" Margin="0" VerticalAlignment="Center"/>
                       <Border Style="{StaticResource AcademicSourceBadge}" Background="{StaticResource AcademicGoldTint}"
                               Margin="7,0,0,0" VerticalAlignment="Center"
                               ToolTip="这段引用没能在原消息里逐字找到（该群的读取规则关闭了程序核对）。"

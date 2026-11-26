@@ -28,12 +28,14 @@ internal partial class AcademicDrawer
     private static readonly WeekCardColors CommunityTaskColors = CommunityEventColors;
     private static readonly WeekCardColors ManualEventColors = new(0xF0E2CB, 0x9F7946);
     private static readonly WeekCardColors ManualTaskColors = ManualEventColors;
+    private static readonly WeekCardColors ImportedCardColors = new(0xF6F1E6, 0x96856E);
 
     internal static SolidColorBrush? WeekCourseBackground(AcademicItem item) => GetWeekCourseColors(item)?.Background;
 
     private static WeekCardColors GetWeekCardColors(AcademicItem item)
     {
         if (item.Timetable is not null) return GetWeekCourseColors(item) ?? DefaultCourseColors;
+        if (item.IsChatImported) return ImportedCardColors;
 
         var task = item.Value.Kind == AcademicItemKind.Task;
         if (item.Sources.Count == 0) return task ? ManualTaskColors : ManualEventColors;

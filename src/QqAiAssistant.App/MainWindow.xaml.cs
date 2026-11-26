@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -33,7 +34,8 @@ public partial class MainWindow : Window
         ConfigureShellChrome();
         ConfigureComposerPopupMotion();
         QuestionInput.TextChanged += QuestionInput_OnTextChanged;
-        DataObject.AddPastingHandler(QuestionInput, QuestionInput_OnPasting);
+        CommandManager.AddPreviewCanExecuteHandler(QuestionInput, QuestionInput_OnPreviewCanExecute);
+        CommandManager.AddPreviewExecutedHandler(QuestionInput, QuestionInput_OnPreviewExecuted);
         WheelScrollBehavior.SetIsEnabled(this, true);
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += OnStatusTick;
@@ -167,16 +169,67 @@ public partial class MainWindow : Window
         QuestionInput.Focus();
     }
 
-    private async void QuestionInput_OnPasting(object sender, DataObjectPastingEventArgs eventArgs)
+    private void QuestionInput_OnPreviewCanExecute(object sender, CanExecuteRoutedEventArgs args)
     {
-        if (DataContext is not MainWindowViewModel viewModel || !viewModel.CanAddLocalAttachments) return;
-        if (!Clipboard.ContainsImage()) return;
-        var image = Clipboard.GetImage();
-        if (image is null) return;
-        eventArgs.CancelCommand();
+        if (args.Command != ApplicationCommands.Paste || DataContext is not MainWindowViewModel { CanAddLocalAttachments: true } ||
+            ClipboardAttachment() is null) return;
+        args.CanExecute = true;
+        args.Handled = true;
+    }
+
+    private async void QuestionInput_OnPreviewExecuted(object sender, ExecutedRoutedEventArgs args)
+    {
+        if (args.Command != ApplicationCommands.Paste || DataContext is not MainWindowViewModel { CanAddLocalAttachments: true } model ||
+            ClipboardAttachment() is not { } data) return;
+        args.Handled = true;
+        await AddComposerAttachmentAsync(model, data);
+    }
+
+    private static IDataObject? ClipboardAttachment()
+    {
+        try { return Clipboard.GetDataObject() is { } data && ComposerAttachmentInput.HasAttachment(data) ? data : null; }
+        catch (ExternalException) { return null; }
+    }
+
+    private void QuestionComposer_OnPreviewDragOver(object sender, DragEventArgs args)
+    {
+        try
+        {
+            if (!ComposerAttachmentInput.HasAttachment(args.Data)) return;
+            args.Effects = DataContext is MainWindowViewModel { CanAddLocalAttachments: true } &&
+                args.AllowedEffects.HasFlag(DragDropEffects.Copy) ? DragDropEffects.Copy : DragDropEffects.None;
+            args.Handled = true;
+        }
+        catch (ExternalException) { }
+    }
+
+    private async void QuestionComposer_OnPreviewDrop(object sender, DragEventArgs args)
+    {
+        if (DataContext is not MainWindowViewModel { CanAddLocalAttachments: true } model) return;
+        try { if (!ComposerAttachmentInput.HasAttachment(args.Data)) return; }
+        catch (ExternalException) { return; }
+        args.Handled = true;
+        args.Effects = DragDropEffects.Copy;
+        QuestionInput.Focus();
+        await AddComposerAttachmentAsync(model, args.Data);
+    }
+
+    private static async Task AddComposerAttachmentAsync(MainWindowViewModel viewModel, IDataObject data)
+    {
         string? tempPath = null;
         try
         {
+            var paths = ComposerAttachmentInput.ReadPaths(data);
+            if (paths.Length > 0)
+            {
+                await viewModel.AddLocalAttachmentsAsync(paths);
+                return;
+            }
+            if (ComposerAttachmentInput.ReadImage(data) is not { } image)
+            {
+                viewModel.ReportComposerImageFailure();
+                return;
+            }
             tempPath = MainWindowViewModel.CreateClipboardImageTempPath();
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(image));
@@ -184,7 +237,10 @@ public partial class MainWindow : Window
                 encoder.Save(stream);
             await viewModel.AddLocalAttachmentsAsync([tempPath]);
         }
-        catch { /* Leave clipboard untouched if encoding fails. */ }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or NotSupportedException or ArgumentException)
+        {
+            viewModel.ReportComposerImageFailure();
+        }
         finally
         {
             if (tempPath is not null)

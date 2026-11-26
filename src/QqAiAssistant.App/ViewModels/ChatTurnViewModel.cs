@@ -23,6 +23,7 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     string EvidenceNotice, string ModelLabel, IReadOnlyList<AiEvidence>? Sources = null)
 {
     public string TurnId { get; init; } = Guid.NewGuid().ToString("N");
+    public IReadOnlyList<AttachedDocumentViewModel> QuestionImages { get; init; } = [];
     public DateTimeOffset? StartedAtUtc { get; init; }
     public ChatHistoryScope? ScopeSnapshot { get; init; }
     internal ChatHistoryMediaScope? MediaScope { get; init; }

@@ -1979,6 +1979,12 @@ public sealed partial class AcademicNoticeExtractor
             DayPeriod.Match(wording).Value == wording ? wording : null;
     }
 
+    internal static TimeOnly? ReadSingleQuotedClock(string quote, bool allowEndOfDay)
+    {
+        var matches = TimeToken.Matches(quote);
+        return matches.Count == 1 ? ParseTime(matches[0].Value, allowEndOfDay) : null;
+    }
+
     internal static string? ReadStoredAllDayWording(AcademicCandidate candidate, string quote, DateTimeOffset sentAt)
     {
         if (candidate.Date is not { } date || candidate.Time is not null || candidate.ScheduleWording is not null ||

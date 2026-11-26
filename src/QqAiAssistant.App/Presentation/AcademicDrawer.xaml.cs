@@ -931,7 +931,11 @@ internal partial class AcademicDrawer : UserControl
         if (!string.IsNullOrWhiteSpace(candidate.ScheduleWording)) return candidate.ScheduleWording;
         if (role == AcademicDateRole.Start && candidate is { Date: { } date, Time: null, ScheduleEvidence: { } evidence } &&
             AcademicNoticeExtractor.ReadCitedDayPeriod(date, evidence) is { } period) return period;
-        if (candidate.Date is null) return candidate.Kind == AcademicItemKind.Notice ? "知晓通知" : role == AcademicDateRole.Deadline ? "未设截止" : "时间待定";
+        if (candidate.Date is null)
+        {
+            if (candidate.UndatedTime is { } undated) return FormatInputTime(undated);
+            return candidate.Kind == AcademicItemKind.Notice ? "知晓通知" : role == AcademicDateRole.Deadline ? "未设截止" : "时间待定";
+        }
         if (candidate.Time is not { } time)
             return candidate.DateRole == AcademicDateRole.Deadline ? "当日截止" :
                 role == AcademicDateRole.Deadline ? "截止时刻未注明" : "当天几点未注明";
@@ -1078,7 +1082,10 @@ internal partial class AcademicDrawer : UserControl
         public string? PublicationSourceLabel => Item.Value.Date is null && Item.Value.DateOptions is not { IsDefaultOrEmpty: false } &&
             PublicationSource(Item) is { } source
                 ? source.GroupName + " · " + BeijingTime.DateTimeWithWeekday(source.SentAtUtc) : null;
-        public string TimeLabel => ScheduleTimeLabel(Item.Value);
+        public string TimeLabel => Item.IsChatImported && Item.Value is { Date: null, UndatedTime: null } value &&
+            AcademicNoticeExtractor.ReadSingleQuotedClock(value.Evidence, value.Kind == AcademicItemKind.Task) is { } clock
+                ? FormatInputTime(clock) : ScheduleTimeLabel(Item.Value);
+        public string EvidenceHeading => Item.IsChatImported ? "导入原文" : "QQ 原文";
         public string? Details => Item.Timetable is { } origin ? TimetableDetails(origin) : Item.Value.Details;
         public bool HasDetails => Item.Timetable is not null && !string.IsNullOrWhiteSpace(Details);
         public string Evidence

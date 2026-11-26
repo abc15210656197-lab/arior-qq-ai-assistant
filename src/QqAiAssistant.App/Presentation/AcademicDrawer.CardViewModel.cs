@@ -242,7 +242,7 @@ internal partial class AcademicDrawer
             await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开原消息，请重试。");
     }
 
-    private static string FormatCompactCardDay(DateOnly date)
+    internal static string FormatCompactCardDay(DateOnly date)
     {
         var nowYear = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today.Year;
         var dayPart = date.Year == nowYear
@@ -333,7 +333,7 @@ internal partial class AcademicDrawer
                     return FormatDateOptions(options);
                 if (Item.Value.Date is { } date)
                     return FormatCompactCardDay(date);
-                return ScheduleTimeLabel(Item.Value);
+                return TimeLabel;
             }
         }
 

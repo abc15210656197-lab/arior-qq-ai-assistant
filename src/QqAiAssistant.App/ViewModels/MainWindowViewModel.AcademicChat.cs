@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.Attachments;
@@ -68,19 +69,15 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
             };
         Title = proposal.Title;
         TargetLabel = string.IsNullOrWhiteSpace(proposal.TargetItemTitle) ? string.Empty : $"原事项：{proposal.TargetItemTitle}";
-        var meta = new List<string>();
-        if (!string.IsNullOrWhiteSpace(proposal.Course)) meta.Add(proposal.Course);
-        if (proposal.Date is { } d)
-        {
-            var timePart = proposal.Time is { } t
-                ? proposal.EndTime is { } et
-                    ? $" {AcademicClockTime.Format(t)}–{AcademicClockTime.Format(et)}"
-                    : $" {AcademicClockTime.Format(t)}"
-                : "";
-            meta.Add($"{d:yyyy-MM-dd}{timePart}");
-        }
-        if (!string.IsNullOrWhiteSpace(proposal.Location)) meta.Add(proposal.Location);
-        MetaLine = string.Join(" · ", meta);
+        var timing = new AcademicCandidate(proposal.Title, proposal.Kind, proposal.Evidence,
+            Date: proposal.Date, Time: proposal.Date is null ? null : proposal.Time, EndTime: proposal.EndTime,
+            DateRole: proposal.Kind == AcademicItemKind.Task ? AcademicDateRole.Deadline : AcademicDateRole.Start)
+            { UndatedTime = proposal.Date is null ? proposal.Time : null };
+        DateLabel = proposal.Date is { } date ? AcademicDrawer.FormatCompactCardDay(date) :
+            proposal.Kind == AcademicItemKind.Notice ? "知晓通知" : "未定日期";
+        TimeLabel = proposal.Kind == AcademicItemKind.Notice && proposal.Date is null && proposal.Time is null
+            ? string.Empty : AcademicDrawer.ScheduleTimeLabel(timing);
+        MetaLine = string.Join(" · ", new[] { proposal.Course, proposal.Location }.Where(value => !string.IsNullOrWhiteSpace(value)));
         Details = proposal.Details ?? string.Empty;
         ChangeSummary = proposal.ChangeSummary ?? string.Empty;
 
@@ -102,6 +99,8 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
     internal AcademicChatImportProposal Proposal { get; }
     public string ActionBadge { get; }
     public string Title { get; }
+    public string DateLabel { get; }
+    public string TimeLabel { get; }
     public string TargetLabel { get; }
     public bool HasTarget => TargetLabel.Length > 0;
     public string MetaLine { get; }
@@ -337,14 +336,16 @@ public sealed partial class MainWindowViewModel
         if (!CanImportToAcademic || _localAiClient is null || _academicFeedback is null) return;
         var rawInput = AiQuestion.Trim();
         var model = SelectedAiModel ?? string.Empty;
-        var capturedAttachments = AttachedDocuments.Select(item => item.Info).ToArray();
+        var attached = AttachedDocuments.ToArray();
+        var capturedAttachments = attached.Select(item => item.Info).ToArray();
+        var questionImages = attached.Where(item => AttachmentWorkspace.IsImageFormat(item.Info.Format)).ToArray();
         var capturedMentionChips = _mentionedAcademicItems.ToArray();
         var mentionedItems = ResolveMentionedItemsSnapshot();
         var recentTurns = CaptureRecentAcademicChatContext();
         var displayQuestion = rawInput.Length > 0
             ? $"[整理为学业事项] {rawInput}"
-            : $"[整理为学业事项] 整理已附加的 {capturedAttachments.Length} 个文件/图片";
-        if (mentionedItems.Count > 0 && rawInput.Length == 0)
+            : "整理为学业事项";
+        if (mentionedItems.Count > 0 && rawInput.Length == 0 && questionImages.Length == 0)
             displayQuestion += "（关联：" + string.Join("、", mentionedItems.Select(i => "@" + (i.Value.DisplayTitle ?? i.Value.Title))) + "）";
 
         var isDirectCodexModel = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null;
@@ -361,6 +362,7 @@ public sealed partial class MainWindowViewModel
 
         var token = StartAiOperation(question: true);
         AiPendingQuestion = displayQuestion;
+        PendingQuestionImages = questionImages;
         AiAnswer = string.Empty;
         AiCitations = string.Empty;
         AiEvidenceNotice = string.Empty;
@@ -377,7 +379,8 @@ public sealed partial class MainWindowViewModel
             }
             token.ThrowIfCancellationRequested();
             await RunAcademicImportCoreAsync(rawInput, displayQuestion, capturedAttachments, mentionedItems,
-                recentTurns, client, ensureRuntime, model, reasoningEffort, effort, capturedWorkspace, token);
+                recentTurns, client, ensureRuntime, model, reasoningEffort, effort, capturedWorkspace, token,
+                questionImages: questionImages);
         }
         catch (OperationCanceledException)
         {
@@ -402,6 +405,7 @@ public sealed partial class MainWindowViewModel
             await MarkPendingChatTurnInterruptedAsync();
             await ChatHistorySaveTask;
             FinishAiOperation();
+            PendingQuestionImages = [];
         }
     }
 
@@ -418,7 +422,8 @@ public sealed partial class MainWindowViewModel
         string effort,
         IAttachmentWorkspace? capturedWorkspace,
         CancellationToken token,
-        IReadOnlyList<AiEvidence>? archiveEvidence = null)
+        IReadOnlyList<AiEvidence>? archiveEvidence = null,
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null)
     {
         var workflow = _academicFeedback ?? throw new InvalidOperationException("Academic workflow is not configured.");
         AiLoadingHeadline = "正在整理学业事项";
@@ -487,7 +492,7 @@ public sealed partial class MainWindowViewModel
             AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
             AddChatTurn(displayQuestion, $"{model} · {effort} · 事项录入", null, token,
                 includeInModelContext: false, academicProposals: proposalViewModels,
-                referencedAcademicItems: referencedChips, isAcademicChatContext: true);
+                referencedAcademicItems: referencedChips, isAcademicChatContext: true, questionImages: questionImages);
             if (capturedAttachments.Count > 0) ClearSelectedAttachments();
         }
         finally

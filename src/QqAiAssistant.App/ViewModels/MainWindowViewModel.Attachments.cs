@@ -13,6 +13,8 @@ public sealed partial class MainWindowViewModel
     public const int MaximumAttachedDocuments = 16;
     private static readonly HashSet<string> AttachmentExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".md", ".csv", ".json", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp" };
+    internal static bool IsSupportedLocalAttachmentPath(string path) =>
+        !string.IsNullOrWhiteSpace(path) && AttachmentExtensions.Contains(Path.GetExtension(path));
     private readonly ObservableCollection<AttachedDocumentViewModel> _attachedDocuments = [];
     private IAttachmentWorkspace? _attachmentWorkspace;
     private CancellationTokenSource? _attachmentImportCancellation;
@@ -44,6 +46,7 @@ public sealed partial class MainWindowViewModel
         }
     }
     public string AttachmentDisclosure => $"所选附件随问题发送至{AiRecipient}；添加和预览只在本机读取。";
+    internal void ReportComposerImageFailure() => AttachmentStatus = "未能添加这张图片，请重试。";
 
     private void InitializeAttachments()
     {
@@ -107,8 +110,7 @@ public sealed partial class MainWindowViewModel
                 AttachmentStatus = $"正在读取附件 {index + 1}/{capturedPaths.Length}…";
                 try
                 {
-                    if (string.IsNullOrWhiteSpace(capturedPaths[index]) ||
-                        !AttachmentExtensions.Contains(Path.GetExtension(capturedPaths[index])))
+                    if (!IsSupportedLocalAttachmentPath(capturedPaths[index]))
                         throw new AttachmentReadException("unsupported_format", "不支持这个文件格式。");
                     var info = await workspace.ImportLocalAsync(capturedPaths[index], cancellation.Token);
                     cancellation.Token.ThrowIfCancellationRequested();
@@ -205,7 +207,7 @@ public sealed partial class MainWindowViewModel
         try
         {
             var image = await library.ReadThumbnailAsync(document.Id, _lifetime.Token);
-            if (!_disposed && ReferenceEquals(library, _fileLibraryService) && _attachedDocuments.Contains(document))
+            if (!_disposed && ReferenceEquals(library, _fileLibraryService))
                 document.Thumbnail = image;
         }
         catch (OperationCanceledException) { }
