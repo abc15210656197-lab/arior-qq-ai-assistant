@@ -82,7 +82,7 @@
       </DockPanel>
     </Button>
     <Popup x:Name="WheelPopup" PlacementTarget="{Binding ElementName=OpenButton}" Placement="Bottom" VerticalOffset="3"
-           AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade" Opened="Popup_OnOpened"
+           AllowsTransparency="True" StaysOpen="True" PopupAnimation="Fade" Opened="Popup_OnOpened"
            Closed="Popup_OnClosed">
       <Border CornerRadius="9" Background="#FFFCF6" BorderBrush="#CDB48A" BorderThickness="1" Padding="10"
               PreviewKeyDown="Popup_OnPreviewKeyDown" KeyboardNavigation.TabNavigation="Cycle">

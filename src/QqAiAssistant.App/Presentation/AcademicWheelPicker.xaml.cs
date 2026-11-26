@@ -21,6 +21,7 @@ internal partial class AcademicWheelPicker : UserControl
         MonthWheel.SelectionChanged += RangeChanged;
         HourWheel.SelectionChanged += RangeChanged;
         Loaded += (_, _) => RefreshLabel();
+        Unloaded += (_, _) => WheelPopup.IsOpen = false;
         IsVisibleChanged += (_, _) => { if (!IsVisible) WheelPopup.IsOpen = false; };
         RefreshLabel();
     }
@@ -55,6 +56,11 @@ internal partial class AcademicWheelPicker : UserControl
 
     private void Open_OnClick(object sender, RoutedEventArgs e)
     {
+        if (WheelPopup.IsOpen)
+        {
+            WheelPopup.IsOpen = false;
+            return;
+        }
         var (today, now) = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow);
         _settingWheels = true;
         try
@@ -89,11 +95,29 @@ internal partial class AcademicWheelPicker : UserControl
             MinuteWheel.SetRange(0, HourWheel.Value == 24 ? 0 : 59, MinuteWheel.Value);
     }
 
-    private void Popup_OnOpened(object? sender, EventArgs e) => (IsDate ? YearWheel : HourWheel).Focus();
+    private void Popup_OnOpened(object? sender, EventArgs e)
+    {
+        InputManager.Current.PreProcessInput += CloseOnOutsideInput;
+        (IsDate ? YearWheel : HourWheel).Focus();
+    }
 
     private void Popup_OnClosed(object? sender, EventArgs e)
     {
+        InputManager.Current.PreProcessInput -= CloseOnOutsideInput;
         if (OpenButton.IsVisible && Keyboard.FocusedElement is null) OpenButton.Focus();
+    }
+
+    private void CloseOnOutsideInput(object sender, PreProcessInputEventArgs e)
+    {
+        if (WheelPopup.Child is not UIElement panel) return;
+        var input = e.StagingItem.Input;
+        if (input is MouseButtonEventArgs mouse && mouse.RoutedEvent == Mouse.PreviewMouseDownEvent &&
+            !panel.IsMouseOver && !OpenButton.IsMouseOver)
+            WheelPopup.IsOpen = false;
+        else if (input is TouchEventArgs touch && touch.RoutedEvent == PreviewTouchDownEvent &&
+            !new Rect(panel.RenderSize).Contains(touch.GetTouchPoint(panel).Position) &&
+            !new Rect(OpenButton.RenderSize).Contains(touch.GetTouchPoint(OpenButton).Position))
+            WheelPopup.IsOpen = false;
     }
 
     private void Popup_OnPreviewKeyDown(object sender, KeyEventArgs e)
