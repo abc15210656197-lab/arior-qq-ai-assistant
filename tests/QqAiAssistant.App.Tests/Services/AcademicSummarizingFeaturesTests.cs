@@ -425,6 +425,17 @@ public sealed class AcademicSummarizingFeaturesTests
     }
 
     [Fact]
+    public void ChatImport_PreservesFullPriorSummaryBeyondFiveHundredCharacters()
+    {
+        var longSummary = new string('甲', 700) + "【末尾关键活动：周六 09:30 莫愁湖龙舟体验】";
+        var selected = AcademicChatImportService.SelectContextTurns(
+            [new AcademicChatContextTurn("user", "总结一下这周群里的通知"), new AcademicChatContextTurn("assistant", longSummary)]);
+        Assert.Equal(2, selected.Count);
+        Assert.Contains("莫愁湖龙舟体验", selected[1].Content, StringComparison.Ordinal);
+        Assert.Equal(longSummary, selected[1].Content);
+    }
+
+    [Fact]
     public async Task NoticeDeadlineRedlineAndManualRejectClarificationSuppressionHold()
     {
         // 1. Notice with deadline violates Summarizing structural fence: date_role forced unspecified, 24:00 stripped, flagged for review.

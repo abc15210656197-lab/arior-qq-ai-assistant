@@ -199,10 +199,19 @@ public sealed partial class MainWindowViewModel
         turn.IsAcademicChatContext && turn.ScopeSnapshot is null && turn.PublicWebSources is null &&
         (turn.Sources is null || turn.Sources.Count == 0) && CarriesAcademicContext(turn);
 
-    private IReadOnlyList<AiConversationTurn> GetAcademicOnlyConversationContext()
+    /// <summary>
+    /// Returns completed turns already in this conversation for unscoped follow-ups (when no QQ group is
+    /// currently selected, the user cannot read the local archive again, but prior Q&amp;A in this chat still applies).
+    /// </summary>
+    private IReadOnlyList<AiConversationTurn> GetCurrentChatConversationContext()
     {
+        string? account = null;
+        try { account = _chatHistoryStore?.AccountId; }
+        catch { account = null; }
         var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            IsEligibleAcademicContextTurn(turn))
+            !string.IsNullOrWhiteSpace(turn.Answer) &&
+            (turn.ScopeSnapshot is not { } saved || account is null ||
+             string.Equals(saved.AccountId, account, StringComparison.Ordinal)))
             .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
         return LocalAiRequestSizer.CaptureConversationTurns(eligible);
     }

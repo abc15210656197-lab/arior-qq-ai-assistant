@@ -43,7 +43,8 @@ public sealed record AcademicChatImportResult(
 internal static class AcademicChatImportService
 {
     private const int MaximumContextTurns = 6;
-    private const int MaximumContextTurnChars = 500;
+    private const int MaximumContextTurnChars = 12_000;
+    private const int MaximumTotalContextChars = 24_000;
     private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -306,24 +307,18 @@ internal static class AcademicChatImportService
         sb.AppendLine("   - 如果用户通过 @ 提及了已有事项或结合最近对话指代了该事项，action 填 \"update\"、target_item_id 填对应的已有事项 id，并在 change_summary 用简洁中文写明修改前后对比；否则 action 填 \"create\"、target_item_id 填 null。");
         sb.AppendLine("   - 修改已有事项时，title 与 details 请输出完整更新后的内容（同步替换被改动的编号/字样，保留用户未要求改动的原有说明，不留旧的矛盾字样；若用户未要求改 details 且原说明中无须同步替换的旧字样，details 可填 null 以保留原说明）。");
         sb.AppendLine("4. 支持挂载到周历与状态移动：若用户要求把事项「挂载到/挂到/排到/排入周历/加入周历/安排到某个时间」，将 \"disposition\" 设为 \"held\"、\"place_on_calendar\" 设为 true，并按上方近几日对照表填好确切 \"calendar_date\"（yyyy-MM-dd）与 \"calendar_time\"（HH:mm，如周日下午一点 → 13:00）；若原事项没有日期或用户是在改期，也同步填到 date/time；若原事项已有不同截止日期且用户仅要把执行时段挂载到周历，保留原截止 date/time 并把周历挂载槽位填在 calendar_date/calendar_time。若用户仅要求「挂起/移到待确认/标记已读/移到与我无关」，填对应 \"disposition\"（held|pending|read|unrelated），不需要变动时填 null。");
-        sb.AppendLine("5. evidence 尽量逐字摘自用户本轮输入或图片可见原话。卡片字段只写可读内容，不带内部引用编号。下方的「提交前最近对话上下文」仅用于消解指代（「那个/它」），不是待录入的新原文。");
+        sb.AppendLine("5. evidence 尽量逐字摘自用户本轮输入、图片可见原话或前几轮对话上下文中对应的原文要点。卡片字段只写可读内容，不带内部引用编号。下方的「提交前的最近对话上下文」始终对本轮有效：当用户要求把上一轮总结或回答中提到的某项活动/待办/通知加入日程或周历时，直接从中提取完整标题、日期、时间、地点、链接与说明生成预览卡片，不要拒录或遗漏。");
         sb.AppendLine("6. 仅返回一个合法 JSON 对象，不要输出 Markdown 代码块之外的多余解释，格式如下：");
         sb.AppendLine("{\"reply\":\"一句简明中文摘要\",\"proposals\":[{\"action\":\"create|update\",\"target_item_id\":null,\"kind\":\"task|event|notice\",\"title\":\"标题\",\"course\":null,\"date\":null,\"time\":null,\"end_time\":null,\"location\":null,\"details\":\"补充要点（含链接/入口）\",\"evidence\":\"逐字关键原话\",\"change_summary\":null,\"disposition\":null,\"place_on_calendar\":false,\"calendar_date\":null,\"calendar_time\":null}]}");
-        var turns = (recentTurns ?? [])
-            .Where(t => !string.IsNullOrWhiteSpace(t.Content))
-            .TakeLast(MaximumContextTurns * 2)
-            .ToArray();
-        if (turns.Length > 0)
+        var turns = SelectContextTurns(recentTurns);
+        if (turns.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("[提交前的最近对话上下文（仅用于消解指代，不是待录入原文）]");
+            sb.AppendLine("[提交前的最近对话上下文（本对话内始终有效；可用于消解指代，也可直接从中提取用户指定加入日程的事项）]");
             foreach (var turn in turns)
             {
                 var speaker = string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "助手" : "用户";
-                var body = turn.Content.Trim();
-                if (body.Length > MaximumContextTurnChars)
-                    body = $"{body[..MaximumContextTurnChars]}…（原文 {body.Length} 字）";
-                sb.AppendLine($"- {speaker}：{body}");
+                sb.AppendLine($"- {speaker}：{turn.Content}");
             }
         }
         if (mentionedItems.Count > 0)
@@ -338,6 +333,31 @@ internal static class AcademicChatImportService
             sb.AppendLine(userInput.Trim());
         }
         return sb.ToString();
+    }
+
+    internal static IReadOnlyList<AcademicChatContextTurn> SelectContextTurns(IReadOnlyList<AcademicChatContextTurn>? recentTurns)
+    {
+        var candidates = (recentTurns ?? [])
+            .Where(t => !string.IsNullOrWhiteSpace(t.Content))
+            .TakeLast(MaximumContextTurns * 2)
+            .ToArray();
+        if (candidates.Length == 0) return [];
+        var selected = new List<AcademicChatContextTurn>(candidates.Length);
+        var used = 0;
+        // Prioritize the newest turns so the immediately preceding summary/Q&A is never truncated at 500 chars.
+        for (var i = candidates.Length - 1; i >= 0; i--)
+        {
+            var body = candidates[i].Content.Trim();
+            if (body.Length > MaximumContextTurnChars)
+                body = $"{body[..MaximumContextTurnChars]}…（原文 {body.Length} 字）";
+            if (selected.Count > 0 && used + body.Length > MaximumTotalContextChars) break;
+            if (body.Length > MaximumTotalContextChars)
+                body = $"{body[..MaximumTotalContextChars]}…（原文 {candidates[i].Content.Trim().Length} 字）";
+            selected.Add(candidates[i] with { Content = body });
+            used += body.Length;
+        }
+        selected.Reverse();
+        return selected;
     }
 
     private static string? ExtractJsonObject(string raw)

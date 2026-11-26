@@ -452,18 +452,16 @@ public sealed partial class MainWindowViewModel
 
     private IReadOnlyList<AcademicChatContextTurn> CaptureRecentAcademicChatContext()
     {
-        var currentScope = _chatScopeManager?.GetCurrent()?.Scope;
         string? account = null;
         try { account = _chatHistoryStore?.AccountId; }
         catch { account = null; }
 
         var turns = new List<AcademicChatContextTurn>();
+        // Completed turns already produced in this conversation always remain available to follow-ups
+        // (including adding an item from a previous summary after deselecting QQ groups on the left).
         foreach (var turn in ChatTurns.Where(t => t.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            (IsEligibleAcademicContextTurn(t) ||
-             t.IsPublicWebAnswer ||
-             (t.ScopeSnapshot is { } saved && currentScope is not null &&
-                 (account is null || string.Equals(saved.AccountId, account, StringComparison.Ordinal)) &&
-                 saved.ToQueryScope().IsCoverageSubsetOf(currentScope)))).TakeLast(6))
+            (t.ScopeSnapshot is not { } saved || account is null ||
+             string.Equals(saved.AccountId, account, StringComparison.Ordinal))).TakeLast(6))
         {
             if (!string.IsNullOrWhiteSpace(turn.Question))
                 turns.Add(new AcademicChatContextTurn("user", turn.Question, turn.StartedAtUtc));
@@ -822,7 +820,7 @@ public sealed partial class MainWindowViewModel
                 ? codex.WithImages(imageAssets)
                 : client;
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
-            var academicConversation = GetAcademicOnlyConversationContext();
+            var academicConversation = GetCurrentChatConversationContext();
             var request = new AiRequest(model, question, evidence)
             {
                 ConversationTurns = academicConversation,

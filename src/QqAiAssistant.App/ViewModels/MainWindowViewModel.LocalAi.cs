@@ -440,7 +440,7 @@ public sealed partial class MainWindowViewModel
                 // The router answers "explain point 2" itself, so it gets the same history as any other request;
                 // two turns within 6 KiB left it without any long answer to explain.
                 var context = capturedScope is null
-                    ? GetAcademicOnlyConversationContext()
+                    ? GetCurrentChatConversationContext()
                     : GetConversationContext(capturedScope.Scope, selectedAttachmentIds,
                         mediaScope.QqImages, mediaScope.QqFiles);
                 var routeNotes = new List<string>();

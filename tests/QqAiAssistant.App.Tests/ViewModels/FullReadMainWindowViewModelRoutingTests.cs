@@ -426,6 +426,46 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
+    public async Task PriorSummaryRemainsInConversationContextAfterDeselectingGroupsWhileBlockingNewArchiveReads()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.PublicWebEnabled = true;
+
+        // Turn 1: Summarize selected QQ group.
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(CompletionFor(request)
+            with { Usage = new AiTokenUsage(80, 20, 100) });
+        test.ViewModel.AiQuestion = string.Empty;
+        await RunQuickAsync(test.ViewModel, test.ViewModel.SendSummaryQuestionCommand);
+        Assert.Equal(1, test.Store.FullReads);
+        var summaryAnswer = Assert.Single(test.ViewModel.ChatTurns).Answer;
+        Assert.False(string.IsNullOrWhiteSpace(summaryAnswer));
+
+        // Now user deselects all QQ groups, so next turn cannot read the local archive anymore,
+        // yet the prior summary in this conversation still flows to the next turn.
+        foreach (var group in test.ViewModel.Groups) group.IsSelected = false;
+        test.Client.Requests.Clear();
+        test.ViewModel.AiQuestion = "把刚才总结里那件事再解释一下";
+        IReadOnlyList<AiConversationTurn>? observedTurns = null;
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            if (request.IsChatRouting) observedTurns = request.ConversationTurns;
+            return Task.FromResult(new AiCompletion("""{"route":"direct","answer":"基于上一轮总结为你展开说明。"}""",
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(40, 15, 55) });
+        };
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Equal(1, test.Store.FullReads);
+        Assert.Equal(0, test.Store.BoundedReads);
+        Assert.Single(test.Client.Requests, r => r.IsChatRouting);
+        var priorTurn = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<AiConversationTurn>>(observedTurns));
+        Assert.Equal(LocalAiRequestSizer.WithoutCitations(summaryAnswer), priorTurn.Answer);
+        Assert.Equal("基于上一轮总结为你展开说明。", test.ViewModel.AiAnswer);
+    }
+
+    [Fact]
     public void ChatRoutingSpecAndParserSupportWebOnlyWhenAllowed()
     {
         var baseReq = new AiRequest("gpt-6.1-terra", "今天天气", []) { IsChatRouting = true };
