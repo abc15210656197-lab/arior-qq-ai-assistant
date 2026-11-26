@@ -65,11 +65,17 @@ internal static class ChatQuestionRouting
 
     private static readonly Regex ExplicitCreateOrImport = new(
         """
-        ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
         (?:
-            (?:记一下|记下来|录入一下|添加到日程|加到日程|加到待办|记到日程|记到待办|存到待确认|存到日程|存到待办|整理为学业事项|整理成学业事项|整理成待办|整理成日程|整理成通知)
-            |(?:记|记录|录入|登记|新建|创建|添加|加入|存入|存|写|收录|整理)(?:一下|下来|一?个|一条|这[条个份张段件]?|那[条个份张段件]?|到|进|入|成|为)*\s*(?:我的)?(?:待办|日程|提醒|通知|学业事项|事项|待确认|挂起|周历|日历|备忘)
-            |把.{0,40}?(?:记|记录|录入|加入|添加|存入|存|写|收录|整理)(?:一下|下来|进|入|到|成|为)\s*(?:我的)?(?:待办|日程|提醒|通知|学业事项|事项|待确认|挂起|周历|日历|备忘)
+            ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
+            (?:
+                (?:记一下|记下来|录入一下|添加到日程|加到日程|加到待办|记到日程|记到待办|存到待确认|存到日程|存到待办|整理为学业事项|整理成学业事项|整理成待办|整理成日程|整理成通知)
+                |(?:记|记录|录入|登记|新建|创建|添加|加入|存入|存|写|收录|整理)(?:一下|下来|一?个|一条|这[条个份张段件]?|那[条个份张段件]?|到|进|入|成|为)*\s*(?:我的)?(?:待办|日程|提醒|通知|学业事项|事项|待确认|挂起|周历|日历|备忘)
+                |把.{0,40}?(?:记|记录|录入|加入|添加|存入|存|写|收录|整理|放|排|挂|挂载)(?:一下|下来|进|入|到|在|成|为)\s*(?:我的)?(?:待办|日程|提醒|通知|学业事项|事项|待确认|挂起|周历|日历|备忘)
+            )
+            |
+            (?:^|[，,。；;\s])(?:(?:麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我)?\s*
+            (?:记一下|记下来|记到|记进|加到|加入|添加到|放到|放在|放进|放入|存到|存入|排到|排入|排进|挂载到|挂载在|挂到|挂在|写到|写进|录入到?|整理到|整理为|整理成|加[一]?个|记[一]?个|建[一]?个)\s*
+            (?:我的)?(?:待办|日程|提醒|通知|学业事项|事项|待确认|挂起|周历|日历|备忘)
         )
         """,
         RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
@@ -122,6 +128,10 @@ internal static class ChatQuestionRouting
         fact = text;
         return true;
     }
+
+    internal static bool MentionsArchive(string question) =>
+        !string.IsNullOrWhiteSpace(question) &&
+        ArchiveReference.IsMatch(question.Replace("微信群", "", StringComparison.Ordinal));
 
     internal static bool IsExplicitAcademicImportIntent(string question, bool hasMentionedItems, bool hasAttachments,
         IReadOnlyList<string>? mentionedTitles = null)

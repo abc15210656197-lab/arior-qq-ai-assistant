@@ -234,6 +234,7 @@ public sealed class AcademicAlignmentFixesTests
     [InlineData("记一下，明天下午2点在仙二201开班会", false, false, true)]
     [InlineData("添加到日程：下周三 14:00 物理实验", false, false, true)]
     [InlineData("把这个记到待办里", false, false, true)]
+    [InlineData("我明天中午要去健身房，12点，放在日历里", false, false, true)]
     [InlineData("把微信群里的通知记到待办：周五交作业", false, false, true)]
     [InlineData("把截止时间改成下周一 22:00", true, false, true)]
     [InlineData("把地点改成仙一 101", true, false, true)]

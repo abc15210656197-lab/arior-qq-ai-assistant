@@ -242,10 +242,12 @@ public sealed partial class MainWindowViewModel
         var mentionedTitlesForRouting = _mentionedAcademicItems.Select(chip => chip.Title).ToArray();
         var earlyAcademicImport = !localOnly && _academicFeedback is not null && RecognizesImportWording(_advancedOptions) &&
             ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments, mentionedTitlesForRouting);
+        var hasScopeOrUnscopedRouter = _chatScopeManager?.GetCurrent() is not null ||
+            (!HasAttachments && _fullReadAiService is not null);
         var onDemandPublicWeb = PublicWebEnabled &&
             (earlyAcademicImport || HasMentionedAcademicItems ||
              (_enableAutomaticChatRouting &&
-              (quickFullRead || localOnly || HasAttachments || _chatScopeManager?.GetCurrent() is not null)));
+              (quickFullRead || localOnly || hasScopeOrUnscopedRouter)));
         if (PublicWebEnabled && !onDemandPublicWeb)
         {
             var direct = !IsQwenProvider ? _directCodexClient : null;
@@ -364,10 +366,17 @@ public sealed partial class MainWindowViewModel
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
             var mentionedOnly = !localOnly && !explicitAcademicImport && capturedScope is null && mentionedItems.Count > 0;
-            if (!localOnly && !mentionedOnly && !explicitAcademicImport && capturedScope is null) throw new NoActiveScopeException();
+            var unscopedArchivePrompt = !localOnly && !mentionedOnly && !explicitAcademicImport && capturedScope is null &&
+                allowPublicWebRoute && (ChatQuestionRouting.RequiresFullRead(question) || ChatQuestionRouting.MentionsArchive(question));
+            var unscopedAutoRoute = !localOnly && !mentionedOnly && !explicitAcademicImport && !unscopedArchivePrompt &&
+                capturedScope is null && allowPublicWebRoute && autoRoute;
+            if (!localOnly && !mentionedOnly && !explicitAcademicImport && !unscopedArchivePrompt && !unscopedAutoRoute && capturedScope is null)
+                throw new NoActiveScopeException();
             token.ThrowIfCancellationRequested();
-            if (!localOnly && !mentionedOnly && !explicitAcademicImport) _chatScopeManager!.GetActive(capturedScope!.Generation);
-            if (!await BeginPendingChatTurnAsync(question, capturedScope?.Scope, includeInModelContext: !mentionedOnly && !explicitAcademicImport))
+            if (!localOnly && !mentionedOnly && !explicitAcademicImport && !unscopedArchivePrompt && !unscopedAutoRoute)
+                _chatScopeManager!.GetActive(capturedScope!.Generation);
+            if (!await BeginPendingChatTurnAsync(question, capturedScope?.Scope,
+                includeInModelContext: !mentionedOnly && !explicitAcademicImport && !unscopedArchivePrompt && !unscopedAutoRoute))
             {
                 PreserveAiDraft(question);
                 RestoreMentionedAcademicChips(capturedMentionChips);
@@ -403,10 +412,20 @@ public sealed partial class MainWindowViewModel
                 await AskMentionedItemsOnlyAsync(question, mentionedItems, capturedAttachments, token);
                 return;
             }
-            var generation = capturedScope!.Generation;
+            if (unscopedArchivePrompt)
+            {
+                AiAnswer = "这个问题需要查阅本地 QQ 群聊归档。当前尚未勾选任何会话，请先在左侧选择要查阅的群聊或联系人及时间范围，再发送一次。";
+                AiEvidenceNotice = "未选择本地会话，未发送至联网检索。";
+                AiRuntimeStatus = "请先选择本地会话后再提问。";
+                AddChatTurn(question, $"{model} · {effort} · 需选择会话", null, token, includeInModelContext: false);
+                return;
+            }
+            var generation = capturedScope?.Generation ?? Guid.Empty;
             // Read once, before routing: a direct answer is final and must follow the profile and confirmed context.
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
-            var dynamicContextMemory = await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
+            var dynamicContextMemory = capturedScope is null
+                ? null
+                : await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
             if (mentionContext.Length > 0)
                 dynamicContextMemory = string.IsNullOrWhiteSpace(dynamicContextMemory)
                     ? mentionContext
@@ -422,13 +441,15 @@ public sealed partial class MainWindowViewModel
                 EnterAiLoadingStep("memory", AiLoadingStepKind.Memory, memoryNote, memoryNote);
                 CompleteAiLoadingStep("memory", memoryNote, elapsedOverride: TimeSpan.Zero);
             }
-            _chatScopeManager!.GetActive(generation);
+            if (!unscopedAutoRoute) _chatScopeManager!.GetActive(generation);
             if (autoRoute)
             {
                 // The router answers "explain point 2" itself, so it gets the same history as any other request;
                 // two turns within 6 KiB left it without any long answer to explain.
-                var context = GetConversationContext(capturedScope.Scope, selectedAttachmentIds,
-                    mediaScope.QqImages, mediaScope.QqFiles);
+                var context = capturedScope is null
+                    ? GetAcademicOnlyConversationContext()
+                    : GetConversationContext(capturedScope.Scope, selectedAttachmentIds,
+                        mediaScope.QqImages, mediaScope.QqFiles);
                 // Direct Codex / non-harness channels can run lightweight routing at "low" effort while keeping
                 // the user's selected effort for full reading. Harness locks one effort across the whole question.
                 var routingEffort = client is IHarnessQuestionLifecycle || string.IsNullOrWhiteSpace(model)
@@ -446,7 +467,8 @@ public sealed partial class MainWindowViewModel
                 if (client is IHarnessQuestionLifecycle routingLifecycle)
                 {
                     if (ensureRuntime is not null) await ensureRuntime(token);
-                    harnessQuestion = await routingLifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
+                    harnessQuestion = await routingLifecycle.BeginQuestionAsync(new(
+                        unscopedAutoRoute ? Guid.NewGuid() : generation, model, reasoningEffort,
                         questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit,
                         CurrentChatSessionId), token);
                     client = harnessQuestion;
@@ -459,7 +481,8 @@ public sealed partial class MainWindowViewModel
                         ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
                 }
                 var routingSw = System.Diagnostics.Stopwatch.StartNew();
-                var routingResponse = await CompleteChatRouteRequestAsync(client, routeRequest, routingBudget, generation, token);
+                var routingResponse = await CompleteChatRouteRequestAsync(client, routeRequest, routingBudget,
+                    unscopedAutoRoute ? null : generation, token);
                 routingSw.Stop();
                 ranAutoRoute = true;
                 routingMs = routingSw.ElapsedMilliseconds;
@@ -473,6 +496,24 @@ public sealed partial class MainWindowViewModel
                 // Recording what the group chats said needs them read first; the preview cards follow the answer.
                 if (archiveAcademicImport && route is ChatQuestionRoute.AcademicImport or ChatQuestionRoute.Direct or ChatQuestionRoute.Web)
                     route = ChatQuestionRoute.Full;
+                // When no QQ conversation is selected, never read an empty archive or search the public web for private QQ chats:
+                // route to academic_import / direct / web, or prompt the user to select QQ chats if they asked about group messages.
+                if (unscopedAutoRoute && route is ChatQuestionRoute.Full or ChatQuestionRoute.Search)
+                {
+                    if (ChatQuestionRouting.MentionsArchive(question))
+                    {
+                        CompleteAiLoadingStep("route", "需要查阅本地 QQ 群聊归档",
+                            elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
+                        AiAnswer = "这个问题需要查阅本地 QQ 群聊归档。当前尚未勾选任何会话，请先在左侧选择要查阅的群聊或联系人及时间范围，再发送一次。";
+                        AiEvidenceNotice = "未选择本地会话，未发送至联网检索。";
+                        AiRuntimeStatus = "请先选择本地会话后再提问。";
+                        CaptureRoutingUsage(routingBudget);
+                        CaptureHarnessUsage(harnessQuestion);
+                        AddChatTurn(question, $"{model} · {effort} · 需选择会话", null, token, includeInModelContext: false);
+                        return;
+                    }
+                    route = ChatQuestionRoute.Web;
+                }
                 if (route == ChatQuestionRoute.Web)
                 {
                     CompleteAiLoadingStep("route", "已确定路径：按需联网检索公开网页",
@@ -506,6 +547,8 @@ public sealed partial class MainWindowViewModel
                 {
                     if (_academicFeedback is not null && FollowsImportRoute(chatOptions))
                     {
+                        CompleteAiLoadingStep("route", "已确定路径：整理为学业事项预览卡片",
+                            elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
                         CaptureRoutingUsage(routingBudget);
                         CaptureHarnessUsage(harnessQuestion);
                         await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
@@ -513,17 +556,37 @@ public sealed partial class MainWindowViewModel
                             capturedAttachmentWorkspace, token);
                         return;
                     }
+                    if (unscopedAutoRoute)
+                    {
+                        CompleteAiLoadingStep("route", "学业日程模块尚未就绪",
+                            elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
+                        AiAnswer = "当前窗口未启用学业日程录入功能，无法直接生成日程预览卡片。";
+                        AiEvidenceNotice = "未发送至联网检索。";
+                        AiRuntimeStatus = "学业日程录入尚未就绪。";
+                        CaptureRoutingUsage(routingBudget);
+                        CaptureHarnessUsage(harnessQuestion);
+                        AddChatTurn(question, $"{model} · {effort} · 提示", null, token, includeInModelContext: false);
+                        return;
+                    }
                     route = ChatQuestionRoute.Full;
                 }
                 if (route == ChatQuestionRoute.Direct)
                 {
+                    CompleteAiLoadingStep("route", "已确定路径：直接回答",
+                        elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
                     AiAnswer = decision.Answer!;
-                    AiEvidenceNotice = "直接回答 · 本轮未读取新的 QQ 归档和附件。";
+                    AiEvidenceNotice = unscopedAutoRoute
+                        ? "直接回答 · 本轮未读取 QQ 归档，也未联网检索。"
+                        : "直接回答 · 本轮未读取新的 QQ 归档和附件。";
                     AiRuntimeStatus = "已直接回答。";
                     CaptureRoutingUsage(routingBudget);
                     CaptureHarnessUsage(harnessQuestion);
-                    AddChatTurn(question, $"{model} · {effort} · 直接回答", generation, token,
-                        mediaScope: mediaScope, mediaReceipt: CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope),
+                    AddChatTurn(question, $"{model} · {effort} · 直接回答",
+                        unscopedAutoRoute ? null : generation, token,
+                        includeInModelContext: !unscopedAutoRoute,
+                        isAcademicChatContext: unscopedAutoRoute,
+                        mediaScope: unscopedAutoRoute ? null : mediaScope,
+                        mediaReceipt: unscopedAutoRoute ? null : CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope),
                         referencedAcademicItems: BuildReferencedAcademicChips());
                     return;
                 }

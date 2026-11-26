@@ -22,8 +22,10 @@ public sealed partial class MainWindowViewModel
     }
 
     public string AiQuestionHint => PublicWebEnabled
-        ? (_enableAutomaticChatRouting && _chatScopeManager?.GetCurrent() is not null
-            ? "问问这段聊天，或直接提问/粘贴链接（按需联网）…"
+        ? (_enableAutomaticChatRouting
+            ? (_chatScopeManager?.GetCurrent() is not null
+                ? "问问这段聊天，或直接提问/记日程/粘贴链接（按需联网）…"
+                : "直接提问、记日程或粘贴公开网页链接（自动分流 · 按需联网）…")
             : "提问或粘贴公开网页链接…")
         : HasMentionedAcademicItems
             ? "针对 @ 提及的事项提问，或点「整理为事项」更新日程…"

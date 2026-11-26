@@ -1,10 +1,21 @@
 using System.Buffers.Binary;
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App.Presentation;
+
+internal sealed record DetachedBitmapSnapshot(
+    int PixelWidth,
+    int PixelHeight,
+    double DpiX,
+    double DpiY,
+    PixelFormat Format,
+    IReadOnlyList<Color>? PaletteColors,
+    int Stride,
+    byte[] Pixels);
 
 internal static class ComposerAttachmentInput
 {
@@ -19,6 +30,78 @@ internal static class ComposerAttachmentInput
     internal static string[] ReadPaths(IDataObject data) =>
         data.GetData(DataFormats.FileDrop, autoConvert: false) is string[] paths
             ? paths.Where(MainWindowViewModel.IsSupportedLocalAttachmentPath).ToArray() : [];
+
+    /// <summary>
+    /// Reads raw PNG bytes directly when the clipboard already carries a PNG payload, avoiding a decode+re-encode pass.
+    /// </summary>
+    internal static byte[]? TryReadPngBytes(IDataObject data)
+    {
+        foreach (var format in PngFormats)
+        {
+            if (!data.GetDataPresent(format, autoConvert: false)) continue;
+            var value = data.GetData(format, autoConvert: false);
+            try
+            {
+                var bytes = value switch
+                {
+                    byte[] { Length: > 8 and <= MaximumImageBytes } array => array,
+                    Stream { CanRead: true, CanSeek: true, Length: > 8 and <= MaximumImageBytes } stream => ReadBytes(stream),
+                    _ => null
+                };
+                if (bytes is not null && IsPngHeader(bytes)) return bytes;
+            }
+            catch (Exception error) when (error is FileFormatException or NotSupportedException or IOException) { }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Copies raw pixels from a UI-thread BitmapSource (such as a non-freezable clipboard InteropBitmap)
+    /// into a thread-independent snapshot that can be PNG-encoded safely on a background thread.
+    /// </summary>
+    internal static DetachedBitmapSnapshot CaptureSnapshot(BitmapSource image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        var width = image.PixelWidth;
+        var height = image.PixelHeight;
+        if (width <= 0 || height <= 0)
+            throw new ArgumentException("Image dimensions must be positive.", nameof(image));
+        var format = image.Format;
+        var bitsPerPixel = format.BitsPerPixel;
+        if (bitsPerPixel <= 0)
+            throw new NotSupportedException("Unsupported image pixel format.");
+        var stride = checked((width * bitsPerPixel + 7) / 8);
+        var totalBytes = checked(stride * height);
+        if (totalBytes > MaximumImageBytes)
+            throw new NotSupportedException("Image exceeds maximum supported clipboard size.");
+        var pixels = new byte[totalBytes];
+        image.CopyPixels(pixels, stride, 0);
+        var dpiX = image.DpiX > 0 ? image.DpiX : 96.0;
+        var dpiY = image.DpiY > 0 ? image.DpiY : 96.0;
+        var paletteColors = image.Palette?.Colors is { Count: > 0 } colors ? colors.ToArray() : null;
+        return new DetachedBitmapSnapshot(width, height, dpiX, dpiY, format, paletteColors, stride, pixels);
+    }
+
+    internal static void SaveSnapshotAsPng(DetachedBitmapSnapshot snapshot, string targetPath)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var palette = snapshot.PaletteColors is { Count: > 0 } colors ? new BitmapPalette(colors.ToList()) : null;
+        var bitmap = BitmapSource.Create(
+            snapshot.PixelWidth, snapshot.PixelHeight,
+            snapshot.DpiX, snapshot.DpiY,
+            snapshot.Format, palette,
+            snapshot.Pixels, snapshot.Stride);
+        bitmap.Freeze();
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        encoder.Save(stream);
+    }
+
+    private static bool IsPngHeader(byte[] bytes) =>
+        bytes.Length >= 8 &&
+        bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+        bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A;
 
     internal static BitmapSource? ReadImage(IDataObject data)
     {

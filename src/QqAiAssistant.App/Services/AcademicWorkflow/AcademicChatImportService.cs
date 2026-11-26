@@ -227,11 +227,12 @@ internal static class AcademicChatImportService
                 calendarTime));
         }
 
-        var reply = string.IsNullOrWhiteSpace(envelope.Reply)
+        var cleanReply = CleanMultiline(WithoutCitationMarkers(envelope.Reply), 1000);
+        var reply = string.IsNullOrWhiteSpace(cleanReply)
             ? proposals.Count == 0
                 ? "这段内容里没有识别出明确的学业事项或通知。"
                 : $"已从你提供的材料中整理出 {proposals.Count} 条建议卡片，请核对后点击确认入账（未确认前不会改动你的日程）。"
-            : envelope.Reply.Trim();
+            : cleanReply;
 
         return new AcademicChatImportResult(reply, proposals);
     }
@@ -477,7 +478,7 @@ internal static class AcademicChatImportService
     }
 
     private static readonly Regex MountCalendarIntentPattern = new(
-        @"(?:挂载到|挂载在|挂到|挂在|排入周历|加入周历|放到周历|挂到周历|挂载到周历|排到周历|安排到周历|挂载(?:\s*到|\s*在)?\s*(?:今天|明天|后天|大后天|周[一二三四五六日天]|星期[一二三四五六日天]|下周|本周|\d))",
+        @"(?:挂载到|挂载在|挂到|挂在|排入周历|加入周历|放到周历|放在周历|放进周历|放入周历|挂到周历|挂载到周历|排到周历|安排到周历|放到日历|放在日历|放进日历|放入日历|加到日历|加入日历|排到日历|排入日历|写到日历|记到日历|挂载(?:\s*到|\s*在)?\s*(?:今天|明天|后天|大后天|周[一二三四五六日天]|星期[一二三四五六日天]|下周|本周|\d))",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static readonly Regex HoldIntentPattern = new(

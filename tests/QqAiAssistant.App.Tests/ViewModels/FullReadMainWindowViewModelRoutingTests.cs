@@ -356,6 +356,54 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
+    public async Task UnscopedPublicWebStillRoutesFirstSoDirectAndArchiveQuestionsDoNotBlindlySearchWeb()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        foreach (var group in test.ViewModel.Groups) group.IsSelected = false;
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.PublicWebEnabled = true;
+
+        // 1. Direct answer without selecting any QQ group: router answers directly, zero web search.
+        test.ViewModel.AiQuestion = "什么是拉格朗日中值定理？";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            Assert.True(request.IsChatRouting);
+            Assert.True(request.AllowPublicWebRoute);
+            return Task.FromResult(new AiCompletion("""{"route":"direct","answer":"若函数在闭区间连续且开区间可导，则存在一点导数等于平均变化率。"}""",
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(30, 20, 50) });
+        };
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        Assert.DoesNotContain(test.Client.Requests, r => r.EnablePublicWeb);
+        Assert.Contains("平均变化率", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+
+        // 2. Question about QQ group chats while no group is selected: prompts to select group immediately, zero web search.
+        test.Client.Requests.Clear();
+        test.ViewModel.AiQuestion = "群里今天发了什么作业通知？";
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        Assert.Empty(test.Client.Requests);
+        Assert.Contains("请先在左侧选择", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+
+        // 3. External question without selecting any QQ group: router chooses web, then isolated public web runs.
+        test.Client.Requests.Clear();
+        test.ViewModel.AiQuestion = "南京明天天气怎么样？";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            if (request.IsChatRouting)
+                return Task.FromResult(new AiCompletion("""{"route":"web","answer":null}""",
+                    AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(30, 8, 38) });
+            Assert.True(request.EnablePublicWeb);
+            Assert.True(AiRequestPolicy.IsIsolatedPublicWebRequest(request));
+            return Task.FromResult(new AiCompletion("明天晴。", AiCompletionStatus.Completed, "stop")
+                { Usage = new AiTokenUsage(40, 10, 50) });
+        };
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        Assert.Single(test.Client.Requests, r => r.IsChatRouting);
+        Assert.Single(test.Client.Requests, r => r.EnablePublicWeb);
+        Assert.Equal("明天晴。", test.ViewModel.AiAnswer);
+    }
+
+    [Fact]
     public void ChatRoutingSpecAndParserSupportWebOnlyWhenAllowed()
     {
         var baseReq = new AiRequest("gpt-6.1-terra", "今天天气", []) { IsChatRouting = true };

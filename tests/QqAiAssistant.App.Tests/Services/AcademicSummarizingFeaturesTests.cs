@@ -374,7 +374,7 @@ public sealed class AcademicSummarizingFeaturesTests
         var userInstruction = "@基础学术英语听说：预习Session 2.3并完成听力练习 帮我把这个改成session2.2并挂载到周日下午一点";
         var updateJson = $$"""
             {
-              "reply": "已按你的要求改为 Session 2.2，并准备挂载到周日 13:00 周历。",
+              "reply": "已按你的要求改为 Session 2.2，并准备挂载到周日 13:00 周历。[message_id:chat-input]",
               "proposals": [{
                 "action": "update",
                 "target_item_id": "{{created.Id}}",
@@ -397,6 +397,8 @@ public sealed class AcademicSummarizingFeaturesTests
             """;
         var parsedUpdate = AcademicChatImportService.ParseModelReply(
             updateJson, userInstruction, [created], new DateOnly(2026, 11, 26));
+        Assert.DoesNotContain("[message_id:", parsedUpdate.Reply, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("已按你的要求改为 Session 2.2，并准备挂载到周日 13:00 周历。", parsedUpdate.Reply);
         var proposal = Assert.Single(parsedUpdate.Proposals);
         Assert.Equal(AcademicChatProposalAction.Update, proposal.Action);
         Assert.True(proposal.PlaceOnCalendar);

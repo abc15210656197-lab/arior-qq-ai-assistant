@@ -247,25 +247,30 @@ public partial class MainWindow : Window
                 await viewModel.AddLocalAttachmentsAsync(paths);
                 return;
             }
+            var pngBytes = ComposerAttachmentInput.TryReadPngBytes(data);
+            if (pngBytes is not null)
+            {
+                tempPath = MainWindowViewModel.CreateClipboardImageTempPath();
+                var targetPath = tempPath;
+                await Task.Run(() => File.WriteAllBytes(targetPath, pngBytes));
+                await viewModel.AddLocalAttachmentsAsync([tempPath]);
+                return;
+            }
             if (ComposerAttachmentInput.ReadImage(data) is not { } image)
             {
                 viewModel.ReportComposerImageFailure();
                 return;
             }
-            var frame = BitmapFrame.Create(image);
-            if (frame.CanFreeze) frame.Freeze();
+            // Copy raw pixels on the UI thread into a thread-independent buffer before encoding PNG off-thread:
+            // clipboard InteropBitmap / BitmapFrameDecode instances are Dispatcher-affined and throw
+            // InvalidOperationException if accessed from a ThreadPool worker.
+            var snapshot = ComposerAttachmentInput.CaptureSnapshot(image);
             tempPath = MainWindowViewModel.CreateClipboardImageTempPath();
-            var targetPath = tempPath;
-            await Task.Run(() =>
-            {
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(frame);
-                using var stream = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                encoder.Save(stream);
-            });
+            var encodedPath = tempPath;
+            await Task.Run(() => ComposerAttachmentInput.SaveSnapshotAsPng(snapshot, encodedPath));
             await viewModel.AddLocalAttachmentsAsync([tempPath]);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or NotSupportedException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
             viewModel.ReportComposerImageFailure();
         }
