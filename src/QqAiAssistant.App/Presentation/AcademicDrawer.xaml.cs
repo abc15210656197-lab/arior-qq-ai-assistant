@@ -411,6 +411,7 @@ internal partial class AcademicDrawer : UserControl
                 (AcademicDrawerRow a, AcademicDrawerRow b) => a.SameContent(b),
                 _ => ReferenceEquals(left, right)
             });
+        RefreshLinkedCards(_snapshot);
         ItemList.Visibility = Visible(rows.Length > 0);
         EmptyItems.Visibility = Visible(rows.Length == 0);
         EmptyItems.Text = _page switch

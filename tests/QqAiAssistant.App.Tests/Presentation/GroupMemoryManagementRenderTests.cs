@@ -91,6 +91,7 @@ public sealed partial class GroupMemoryManagementRenderTests
         try
         {
             application.Resources = LoadApplicationResources();
+            AssertRelatedMessagesDisclosure();
             AssertHorizontalScrollBarIsSlimInHeldTray();
             AssertHeldTrayItemClicksIntoZoomingWeekDetailsAndSurvivesRefresh();
             AssertProposalResolutionRemovesRowImmediatelyWithoutDoubleSnapshotRead();

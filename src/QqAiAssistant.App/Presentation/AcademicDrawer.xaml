@@ -1131,6 +1131,63 @@
               </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.Resources>
+              <Style x:Key="RelatedMessagesToggle" TargetType="ToggleButton" BasedOn="{StaticResource AcademicCardExpandPill}">
+                <Setter Property="Content" Value="补充"/>
+                <Setter Property="Margin" Value="0,1,6,1"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="ToolTip" Value="展开原通知、补充消息和关联提问"/>
+                <Setter Property="AutomationProperties.Name" Value="补充，展开关联消息"/>
+                <Setter Property="Visibility" Value="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
+                <Setter Property="IsChecked" Value="{Binding Links.IsExpanded, Mode=TwoWay}"/>
+              </Style>
+              <DataTemplate x:Key="RelatedMessagesTemplate">
+                <Border Background="#FAF5EB" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="15,10">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <ItemsControl ItemsSource="{Binding Messages}">
+                      <ItemsControl.ItemTemplate><DataTemplate>
+                        <StackPanel Loaded="RelatedMessage_OnLoaded" IsVisibleChanged="RelatedMessage_OnContextChanged"
+                                    DataContextChanged="RelatedMessage_OnContextChanged" Margin="0,4">
+                          <TextBlock Text="{Binding Caption}" TextWrapping="Wrap" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
+                          <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" Margin="0,2"/>
+                          <ItemsControl ItemsSource="{Binding Pictures.Images}">
+                            <ItemsControl.ItemTemplate><DataTemplate>
+                              <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
+                                     Margin="0,3" ToolTip="QQ 原图（本机预览）"/>
+                            </DataTemplate></ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                          <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource MutedInkBrush}"
+                                     Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}}"/>
+                          <Button DataContext="{Binding Original}" Content="{Binding Label}" Click="OpenEvidence_OnClick"
+                                  HorizontalAlignment="Left" Style="{StaticResource AcademicEvidenceAction}" ToolTip="打开 QQ 原消息"/>
+                        </StackPanel>
+                      </DataTemplate></ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <ItemsControl ItemsSource="{Binding Questions}">
+                      <ItemsControl.ItemTemplate><DataTemplate>
+                        <StackPanel Margin="0,6,0,2">
+                          <TextBlock Text="向你确认" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
+                          <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,2"/>
+                          <TextBlock Text="{Binding Answer, StringFormat=我的回答 · {0}}" TextWrapping="Wrap"
+                                     Visibility="{Binding HasAnswer, Converter={StaticResource BooleanVisibility}}"/>
+                          <Button Content="{Binding Action}" Click="OpenRelatedQuestion_OnClick" HorizontalAlignment="Left"
+                                  Style="{StaticResource AcademicEvidenceAction}"/>
+                        </StackPanel>
+                      </DataTemplate></ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+              <Style x:Key="RelatedMessagesPanel" TargetType="ContentControl">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Visibility" Value="{Binding Links.IsExpanded, Converter={StaticResource BooleanVisibility}}"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Links.IsExpanded}" Value="True">
+                    <Setter Property="Content" Value="{Binding Links.Thread}"/>
+                    <Setter Property="ContentTemplate" Value="{StaticResource RelatedMessagesTemplate}"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
               <DataTemplate x:Key="ChecklistItemTemplate">
                 <StackPanel>
                   <Border CornerRadius="7" Background="#EDE1C9" BorderBrush="#D8C5A2" BorderThickness="1"
@@ -1143,6 +1200,7 @@
                     <p:AcademicRoundedClipHost Radius="11">
                       <Grid>
                         <Grid.RowDefinitions>
+                          <RowDefinition Height="Auto"/>
                           <RowDefinition Height="Auto"/>
                           <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
@@ -1231,6 +1289,7 @@
                                 </TextBlock>
                                 <WrapPanel HorizontalAlignment="Right" MaxWidth="220"
                                            Visibility="{Binding CanInteract, Converter={StaticResource BooleanVisibility}}">
+                                  <ToggleButton Style="{StaticResource RelatedMessagesToggle}"/>
                                   <Button Content="已读" Tag="Read" Click="ItemDisposition_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
                                           Visibility="{Binding CanMarkRead, Converter={StaticResource BooleanVisibility}}"/>
                                   <Button Content="挂起" Tag="Held" Click="ItemDisposition_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
@@ -1622,6 +1681,7 @@
                             </StackPanel>
                           </Border>
                         </Expander>
+                        <ContentControl Grid.Row="2" Style="{StaticResource RelatedMessagesPanel}"/>
                       </Grid>
                     </p:AcademicRoundedClipHost>
                   </Border>
@@ -1995,6 +2055,7 @@
                       <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                       </Grid.RowDefinitions>
                       <p:AcademicCardHaloSurface Tone="{Binding CardTone}">
                         <Grid>
@@ -2024,9 +2085,12 @@
                                 </Style>
                               </TextBlock.Style>
                             </TextBlock>
-                            <Button Grid.Column="1" Content="暂不回答" Click="DismissClarification_OnClick"
-                                    Style="{StaticResource AcademicCardHeaderAction}" VerticalAlignment="Top"
-                                    Visibility="{Binding CanDismiss, Converter={StaticResource BooleanVisibility}}"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                              <ToggleButton Style="{StaticResource RelatedMessagesToggle}"/>
+                              <Button Content="暂不回答" Click="DismissClarification_OnClick"
+                                      Style="{StaticResource AcademicCardHeaderAction}"
+                                      Visibility="{Binding CanDismiss, Converter={StaticResource BooleanVisibility}}"/>
+                            </StackPanel>
                           </Grid>
 
                           <!-- Lower Split -->
@@ -2140,6 +2204,7 @@
                           </StackPanel>
                         </Border>
                       </Expander>
+                      <ContentControl Grid.Row="2" Style="{StaticResource RelatedMessagesPanel}"/>
                     </Grid>
                   </p:AcademicRoundedClipHost>
                 </Border>
