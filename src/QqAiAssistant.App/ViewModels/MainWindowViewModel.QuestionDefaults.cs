@@ -15,6 +15,13 @@ public sealed partial class MainWindowViewModel
     private Func<IReadOnlyList<(string GroupId, string CategoryId)>, bool>? _reviewDefaultFor;
     private bool _questionDefaultsConfigured;
     private string _questionDefaultsStatus = string.Empty;
+    private QuestionPlacementSetting _questionPlacement = new();
+    public QuestionPlacementSetting QuestionPlacement
+    {
+        get => _questionPlacement;
+        internal set => SetProperty(ref _questionPlacement, value);
+    }
+    internal bool QuestionAfterMaterials => QuestionPlacement.SelectedIndex == 1;
 
     /// <summary>Per question: check each segment's findings against the source once more. One more request per segment.</summary>
     public bool EvidenceReviewEnabled { get => _evidenceReviewEnabled; set => SetProperty(ref _evidenceReviewEnabled, value); }
@@ -127,4 +134,32 @@ public sealed partial class MainWindowViewModel
     }
 
     private static readonly string[] DefaultPropertyNames = [nameof(OfficialReviewByDefault), nameof(OtherReviewByDefault)];
+}
+
+/// <summary>The workspace and its chat windows share one immediately saved question placement.</summary>
+public sealed class QuestionPlacementSetting(bool afterMaterials = false, Action<bool>? save = null) : ObservableObject
+{
+    private int _selectedIndex = afterMaterials ? 1 : 0;
+    private string _saveError = string.Empty;
+
+    public string SaveError { get => _saveError; private set => SetProperty(ref _saveError, value); }
+    public int SelectedIndex
+    {
+        get => _selectedIndex;
+        set
+        {
+            if (value is not (0 or 1) || value == _selectedIndex) return;
+            try
+            {
+                save?.Invoke(value == 1);
+                _selectedIndex = value;
+                SaveError = string.Empty;
+            }
+            catch (Exception)
+            {
+                SaveError = "提示词顺序未能保存，请重试。";
+            }
+            OnPropertyChanged();
+        }
+    }
 }

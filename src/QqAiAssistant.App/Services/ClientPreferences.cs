@@ -12,13 +12,26 @@ public sealed class ClientPreferences
     internal const int DefaultGroupMemoryParallelism = 3;
     internal const int MaximumGroupMemoryParallelism = 6;
     private const int MaximumPreferenceBytes = 16 * 1024;
-    private const string State = @"D:\QQ-AI-Assistant\Data\State";
-    private const string PathName = State + @"\client-preferences.json";
+    private const string RuntimeRoot = @"D:\QQ-AI-Assistant";
+    private const string DefaultStateDirectory = RuntimeRoot + @"\Data\State";
+    private readonly string _stateDirectory;
+    private readonly string _pathName;
     private readonly Lock _saveGate = new();
+    public ClientPreferences() : this(DefaultStateDirectory) { }
+
+    private ClientPreferences(string stateDirectory)
+    {
+        _stateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stateDirectory));
+        if (!_stateDirectory.StartsWith(RuntimeRoot + "\\", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentOutOfRangeException(nameof(stateDirectory));
+        _pathName = Path.Combine(_stateDirectory, "client-preferences.json");
+    }
+
     public bool AutoReceiveEnabled { get; private set; } = true;
     public string DisplayName { get; private set; } = DefaultDisplayName;
     public bool ShowTimetable { get; private set; } = true;
     public QuestionMaterialDefaults QuestionDefaults { get; private set; } = new();
+    internal bool QuestionAfterMaterials { get; private set; }
     internal int GroupMemoryParallelism { get; private set; } = DefaultGroupMemoryParallelism;
     internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
     internal int QqRequestIntensity { get; private set; } = QqRequestIntensityPolicy.DefaultLevel;
@@ -160,21 +173,24 @@ public sealed class ClientPreferences
         return TimeRangePreference.TryNormalize(mode, preset, lookback, startUtc, endUtc, followNow);
     }
 
-    public static ClientPreferences Load()
+    public static ClientPreferences Load() => LoadFromDirectory(DefaultStateDirectory);
+
+    internal static ClientPreferences LoadFromDirectory(string stateDirectory)
     {
-        var preferences = new ClientPreferences();
+        var preferences = new ClientPreferences(stateDirectory);
         try
         {
-            Check(State);
-            if (Path.Exists(PathName))
+            preferences.Check(preferences._stateDirectory);
+            if (Path.Exists(preferences._pathName))
             {
-                Check(PathName);
-                using var stream = new FileStream(PathName, FileMode.Open, FileAccess.Read, FileShare.Read);
+                preferences.Check(preferences._pathName);
+                using var stream = new FileStream(preferences._pathName, FileMode.Open, FileAccess.Read, FileShare.Read);
                 if (stream.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
                 (preferences.AutoReceiveEnabled, preferences.DisplayName, preferences.ShowTimetable) = ParseState(bytes);
                 preferences.QuestionDefaults = ParseQuestionDefaults(bytes);
+                preferences.QuestionAfterMaterials = ParseQuestionAfterMaterials(bytes);
                 preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(bytes);
                 preferences.GlobalAiProvider = ParseGlobalAiProvider(bytes);
                 preferences.QqRequestIntensity = ParseQqRequestIntensity(bytes);
@@ -189,42 +205,51 @@ public sealed class ClientPreferences
         return preferences;
     }
 
-    public void SaveAutoReceive(bool enabled) => Save(enabled, DisplayName, ShowTimetable);
+    public void SaveAutoReceive(bool enabled) => Save(autoReceive: enabled);
 
     public void SaveDisplayName(string displayName)
-        => Save(AutoReceiveEnabled, NormalizeDisplayName(displayName) ?? throw new ArgumentException("Invalid display name.", nameof(displayName)), ShowTimetable);
+        => Save(name: NormalizeDisplayName(displayName) ?? throw new ArgumentException("Invalid display name.", nameof(displayName)));
 
-    public void SaveShowTimetable(bool showTimetable) => Save(AutoReceiveEnabled, DisplayName, showTimetable);
+    public void SaveShowTimetable(bool showTimetable) => Save(timetable: showTimetable);
 
     public void SaveQuestionDefaults(QuestionMaterialDefaults defaults) =>
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, defaults ?? throw new ArgumentNullException(nameof(defaults)));
+        Save(questionDefaults: defaults ?? throw new ArgumentNullException(nameof(defaults)));
+
+    private static bool ParseQuestionAfterMaterials(ReadOnlyMemory<byte> bytes)
+    {
+        using var document = JsonDocument.Parse(bytes);
+        return document.RootElement.TryGetProperty("questionAfterMaterials", out var value) && value.ValueKind == JsonValueKind.True;
+    }
+
+    internal void SaveQuestionAfterMaterials(bool after)
+        => Save(questionAfterMaterials: after);
 
     internal void SaveGroupMemoryParallelism(int count)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, MaximumGroupMemoryParallelism);
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, groupMemoryParallelism: count);
+        Save(groupMemoryParallelism: count);
     }
 
     internal void SaveGlobalAiProvider(string provider)
     {
         if (provider is not (MainWindowViewModel.CodexProvider or MainWindowViewModel.QwenProvider))
             throw new ArgumentOutOfRangeException(nameof(provider));
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, globalAiProvider: provider);
+        Save(globalAiProvider: provider);
     }
 
     internal void SaveQqRequestIntensity(int level)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(level, QqRequestIntensityPolicy.MinimumLevel);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(level, QqRequestIntensityPolicy.MaximumLevel);
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, qqRequestIntensity: level);
+        Save(qqRequestIntensity: level);
     }
 
     internal void SaveChatRoleModels(AiRoleModelSetting routing, AiRoleModelSetting academicImport)
     {
         ArgumentNullException.ThrowIfNull(routing);
         ArgumentNullException.ThrowIfNull(academicImport);
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable,
+        Save(
             chatRoutingModel: AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort),
             chatAcademicImportModel: AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort));
     }
@@ -235,7 +260,7 @@ public sealed class ClientPreferences
         if (!Services.LocalAi.AiRequestPolicy.IsModelId(trimmed))
             throw new ArgumentException("Invalid Codex model ID.", nameof(modelId));
         if (string.Equals(PreferredCodexModel, trimmed, StringComparison.Ordinal)) return;
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, preferredCodexModel: trimmed, updatePreferredCodexModel: true);
+        Save(preferredCodexModel: trimmed, updatePreferredCodexModel: true);
     }
 
     internal void SaveLastTimeRange(TimeRangePreference timeRange)
@@ -245,25 +270,29 @@ public sealed class ClientPreferences
             timeRange.StartUtc, timeRange.EndUtc, timeRange.FollowNow)
             ?? throw new ArgumentException("Invalid time range preference.", nameof(timeRange));
         if (Equals(LastTimeRange, normalized)) return;
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, lastTimeRange: normalized, updateLastTimeRange: true);
+        Save(lastTimeRange: normalized, updateLastTimeRange: true);
     }
 
     internal void SavePublicWebEnabled(bool enabled)
     {
         if (PublicWebEnabled == enabled) return;
-        Save(AutoReceiveEnabled, DisplayName, ShowTimetable, publicWebEnabled: enabled);
+        Save(publicWebEnabled: enabled);
     }
 
-    private void Save(bool enabled, string displayName, bool showTimetable, QuestionMaterialDefaults? questionDefaults = null,
+    private void Save(bool? autoReceive = null, string? name = null, bool? timetable = null, QuestionMaterialDefaults? questionDefaults = null,
         int? groupMemoryParallelism = null, string? globalAiProvider = null, int? qqRequestIntensity = null,
         AiRoleModelSetting? chatRoutingModel = null, AiRoleModelSetting? chatAcademicImportModel = null,
         string? preferredCodexModel = null, bool updatePreferredCodexModel = false,
         TimeRangePreference? lastTimeRange = null, bool updateLastTimeRange = false,
-        bool? publicWebEnabled = null)
+        bool? publicWebEnabled = null, bool? questionAfterMaterials = null)
     {
         lock (_saveGate)
         {
+            var enabled = autoReceive ?? AutoReceiveEnabled;
+            var displayName = name ?? DisplayName;
+            var showTimetable = timetable ?? ShowTimetable;
             var material = questionDefaults ?? QuestionDefaults;
+            var questionAfter = questionAfterMaterials ?? QuestionAfterMaterials;
             var parallelism = groupMemoryParallelism ?? GroupMemoryParallelism;
             var provider = globalAiProvider ?? GlobalAiProvider;
             var intensity = qqRequestIntensity ?? QqRequestIntensity;
@@ -272,9 +301,9 @@ public sealed class ClientPreferences
             var codexModel = updatePreferredCodexModel ? preferredCodexModel : PreferredCodexModel;
             var timeRange = updateLastTimeRange ? lastTimeRange : LastTimeRange;
             var publicWeb = publicWebEnabled ?? PublicWebEnabled;
-            Check(State);
-            if (File.Exists(PathName)) Check(PathName);
-            var pending = System.IO.Path.Combine(State, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
+            Check(_stateDirectory);
+            if (File.Exists(_pathName)) Check(_pathName);
+            var pending = System.IO.Path.Combine(_stateDirectory, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
             var bytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "qq-ai-client-preferences/v1",
@@ -288,6 +317,7 @@ public sealed class ClientPreferences
                 chatAcademicImportModel = new { provider = academicImport.Provider, modelId = academicImport.ModelId, reasoningEffort = academicImport.ReasoningEffort },
                 preferredCodexModel = codexModel,
                 publicWebEnabled = publicWeb,
+                questionAfterMaterials = questionAfter,
                 lastTimeRange = timeRange is null ? null : new
                 {
                     mode = timeRange.Mode,
@@ -312,10 +342,10 @@ public sealed class ClientPreferences
             using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             { stream.Write(bytes); stream.Flush(true); }
             Check(pending);
-            if (File.Exists(PathName)) File.Replace(pending, PathName, null);
-            else File.Move(pending, PathName);
-            Check(PathName);
-            using (var readback = new FileStream(PathName, FileMode.Open, FileAccess.Read, FileShare.Read))
+            if (File.Exists(_pathName)) File.Replace(pending, _pathName, null);
+            else File.Move(pending, _pathName);
+            Check(_pathName);
+            using (var readback = new FileStream(_pathName, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 if (readback.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
                 var saved = new byte[(int)readback.Length];
@@ -327,13 +357,14 @@ public sealed class ClientPreferences
                     ParseChatRoleModel(saved, "chatAcademicImportModel") != academicImport ||
                     ParsePreferredCodexModel(saved) != codexModel ||
                     !Equals(ParseLastTimeRange(saved), timeRange) ||
-                    ParsePublicWebEnabled(saved) != publicWeb)
+                    ParsePublicWebEnabled(saved) != publicWeb || ParseQuestionAfterMaterials(saved) != questionAfter)
                     throw new IOException("Preference readback failed.");
             }
             AutoReceiveEnabled = enabled;
             DisplayName = displayName;
             ShowTimetable = showTimetable;
             QuestionDefaults = material;
+            QuestionAfterMaterials = questionAfter;
             GroupMemoryParallelism = parallelism;
             GlobalAiProvider = provider;
             QqRequestIntensity = intensity;
@@ -345,15 +376,14 @@ public sealed class ClientPreferences
         }
     }
 
-    private static void Check(string path)
+    private void Check(string path)
     {
-        const string root = @"D:\QQ-AI-Assistant";
         var full = System.IO.Path.GetFullPath(path);
-        if ((full != State && !full.StartsWith(State + "\\", StringComparison.OrdinalIgnoreCase)) ||
-            !WindowsAcl.Inspect(root).IsAcceptable || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+        if ((full != _stateDirectory && !full.StartsWith(_stateDirectory + "\\", StringComparison.OrdinalIgnoreCase)) ||
+            !WindowsAcl.Inspect(RuntimeRoot).IsAcceptable || (File.GetAttributes(RuntimeRoot) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException();
-        var current = root;
-        foreach (var part in System.IO.Path.GetRelativePath(root, full).Split('\\'))
+        var current = RuntimeRoot;
+        foreach (var part in System.IO.Path.GetRelativePath(RuntimeRoot, full).Split('\\'))
         {
             current = System.IO.Path.Combine(current, part);
             if (!Path.Exists(current) || (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 ||

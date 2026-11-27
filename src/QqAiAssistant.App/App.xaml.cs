@@ -457,6 +457,7 @@ public partial class App : Application
             _liveSession.SetQqRequestIntensity);
         viewModel.ConfigureDisplayName(clientPreferences.DisplayName, clientPreferences.SaveDisplayName);
         viewModel.ConfigureQuestionDefaults(clientPreferences.QuestionDefaults, clientPreferences.SaveQuestionDefaults);
+        viewModel.QuestionPlacement = new(clientPreferences.QuestionAfterMaterials, clientPreferences.SaveQuestionAfterMaterials);
         viewModel.ConfigureWorkspaceMemory(memoryDocument.Read);
         var academicCodex = new BackgroundLocalAiClient(directCodex, WaitForAllChatQuestionsAsync);
         var academicQwen = new BackgroundLocalAiClient(_qwenClient, WaitForAllChatQuestionsAsync);

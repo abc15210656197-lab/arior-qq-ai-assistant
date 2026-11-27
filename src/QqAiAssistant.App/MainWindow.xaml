@@ -2859,6 +2859,22 @@
                 <TextBlock Text="{Binding AiBudgetPreferenceStatus}" Style="{StaticResource Caption}" Margin="0,9,0,5"/>
               </StackPanel>
             </Expander>
+            <TextBlock Text="对话提问的提示词顺序" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
+            <ComboBox AutomationProperties.Name="对话提问的提示词顺序" HorizontalAlignment="Left"
+                      SelectedIndex="{Binding QuestionPlacement.SelectedIndex, Mode=TwoWay}">
+              <ComboBoxItem Content="前置 · 提问在群聊文字材料之前（默认）"/>
+              <ComboBoxItem Content="后置 · 提问在群聊文字材料之后"/>
+            </ComboBox>
+            <TextBlock Text="{Binding QuestionPlacement.SaveError}" Foreground="{StaticResource WarningBrush}"
+                       AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                  <Style.Triggers>
+                    <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
             <TextBlock Text="{Binding QuestionDefaultsStatus}" Style="{StaticResource Caption}" Foreground="{StaticResource WarningBrush}" Margin="0,4,0,0"/>
             <Button Content="恢复上次草稿" Command="{Binding RestoreAiDraftCommand}" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
                     Visibility="{Binding HasRecoverableAiDraft, Converter={StaticResource BooleanVisibility}}"/>
