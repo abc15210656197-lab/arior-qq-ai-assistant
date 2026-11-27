@@ -40,12 +40,15 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AQuickQuestionReadsTheWholeRangeWithoutAskingTheRouter(bool unusual)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AQuickQuestionReadsTheWholeRangeWithoutAskingTheRouter(bool unusual, bool questionAfterMaterial)
     {
         using var test = new Fixture();
         await PrepareAsync(test);
+        test.ViewModel.QuestionPlacement.SelectedIndex = questionAfterMaterial ? 1 : 0;
         test.ViewModel.EnableAutomaticChatRouting();
         test.Client.CompletionHandler = (request, _) => Task.FromResult((request.IsChatRouting
             ? new AiCompletion("""{"route":"direct","answer":"不应走路由"}""", AiCompletionStatus.Completed, "stop")
@@ -55,6 +58,8 @@ public sealed partial class FullReadMainWindowViewModelTests
         await RunQuickAsync(test.ViewModel, unusual ? test.ViewModel.SendUnusualQuestionCommand : test.ViewModel.SendSummaryQuestionCommand);
 
         Assert.DoesNotContain(test.Client.Requests, request => request.IsChatRouting);
+        Assert.NotEmpty(test.Client.Requests);
+        Assert.All(test.Client.Requests, request => Assert.Equal(questionAfterMaterial, request.QuestionAfterMaterial));
         Assert.Equal(1, test.Store.FullReads);
         Assert.Equal(0, test.Store.BoundedReads);
         AssertNoQqOperations(test);

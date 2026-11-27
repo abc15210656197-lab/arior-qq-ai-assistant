@@ -311,6 +311,7 @@ public sealed partial class MainWindowViewModel
         var includeScopedImages = mediaGroupIds.Count > 0;
         var includeScopedFiles = includeScopedImages;
         var evidenceReview = EvidenceReviewEnabled;
+        var questionAfterMaterial = QuestionAfterMaterials;
         var selectedAttachmentIds = capturedAttachments.Select(item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var mediaScope = new ChatHistoryMediaScope(selectedAttachmentIds.ToArray(), includeScopedImages, includeScopedFiles)
         {
@@ -1001,7 +1002,7 @@ public sealed partial class MainWindowViewModel
                     "正在整理所选范围的归档与分段…", "已完成原文分段规划");
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
                     questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget,
-                    evidenceReview: evidenceReview);
+                    evidenceReview: evidenceReview, questionAfterMaterial: questionAfterMaterial);
                 planningSw.Stop();
                 planningMs = planningSw.ElapsedMilliseconds;
                 CompleteAiLoadingStep("plan",
@@ -1014,7 +1015,7 @@ public sealed partial class MainWindowViewModel
                 prepared.EvidenceReview = evidenceReview;
                 if (prepared.Plan.Batches.Count == 1 && !usesMedia)
                 {
-                    var appendScopeKey = $"{generation:N}|{SelectedAiProvider}|{model}|{reasoningEffort ?? ""}|{evidenceReview}|{string.Join(",", selectedAttachmentIds.Order(StringComparer.Ordinal))}|{prepared.Plan.EvidenceUnitCount}";
+                    var appendScopeKey = $"{generation:N}|{SelectedAiProvider}|{model}|{reasoningEffort ?? ""}|{evidenceReview}|{questionAfterMaterial}|{string.Join(",", selectedAttachmentIds.Order(StringComparer.Ordinal))}|{prepared.Plan.EvidenceUnitCount}";
                     prepared.ScopeAppendSession = GetOrCreateScopeAppendSession(appendScopeKey);
                 }
                 else
@@ -1139,6 +1140,7 @@ public sealed partial class MainWindowViewModel
             var request = new AiRequest(model, question + "\n只回答当前问题。以下是定向检索片段，不能据此断定群史完整。若证据不足，请指出缺少什么。\n检索限制：" + evidence.Notice,
                 evidence.Entries.Select(entry => new AiEvidence(entry.MessageId, entry.OriginalText, entry.Citation)).ToArray())
             {
+                QuestionAfterMaterial = questionAfterMaterial,
                 ConversationTurns = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
                     selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles),
                 ReasoningEffort = reasoningEffort, WorkspaceMemory = workspaceMemory,

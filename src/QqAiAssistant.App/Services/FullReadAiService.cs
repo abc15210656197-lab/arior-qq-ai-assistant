@@ -120,7 +120,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         CancellationToken cancellationToken = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         AiQuestionBudgetSettings? budgetSettings = null, string? reasoningEffort = null,
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
-        AiQuestionBudgetLedger? questionBudget = null, bool evidenceReview = true)
+        AiQuestionBudgetLedger? questionBudget = null, bool evidenceReview = true, bool questionAfterMaterial = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         // Freeze the caller's material selection before the first asynchronous archive read.
@@ -130,7 +130,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             ? _planner.WithTokenBudget(tokenBudget, model, evidenceReview)
             : _planner;
         var plan = await Task.Run(() => activePlanner.Build(generation, question, cancellationToken, capturedConversation,
-                capturedAttachments, workspaceMemory, dynamicContextMemory),
+                capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial),
             cancellationToken).ConfigureAwait(false);
         EnsureCurrent(plan, cancellationToken);
         // Same condition as execution: offered QQ images/files are readable material even without text.
@@ -222,6 +222,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 ReasoningEffort = reasoningEffort,
                 WorkspaceMemory = plan.WorkspaceMemory,
                 DynamicContextMemory = scopedDynamicMemory,
+                QuestionAfterMaterial = plan.QuestionAfterMaterial,
                 FullReadResponse = FullReadResponseKind.Findings,
                 IsStandaloneArchiveSummary = ChatQuestionRouting.IsStandaloneSummary(plan.Question),
                 AppendSession = appendSession
@@ -1070,6 +1071,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             ReasoningEffort = reasoningEffort,
             WorkspaceMemory = plan.WorkspaceMemory,
             DynamicContextMemory = plan.DynamicContextMemory,
+            QuestionAfterMaterial = plan.QuestionAfterMaterial,
             FullReadResponse = FullReadResponseKind.Arrangement
         }, ConversationFitByteBudget(model));
 

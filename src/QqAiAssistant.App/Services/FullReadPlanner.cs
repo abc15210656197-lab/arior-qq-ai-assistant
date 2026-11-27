@@ -37,6 +37,7 @@ public sealed class FullReadPlan
 
     public Guid ScopeGeneration { get; }
     public string Question { get; }
+    internal bool QuestionAfterMaterial { get; init; }
     /// <summary>Locally generated question time, reading range, selection counts and calendar; empty in old plans.</summary>
     public string Background { get; }
     public int MessageCount { get; }
@@ -149,7 +150,8 @@ public sealed class FullReadPlanner
 
     public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null,
-        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null)
+        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
+        bool questionAfterMaterial = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -350,7 +352,7 @@ public sealed class FullReadPlanner
             "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
         return new FullReadPlan(_scopeManager, generation, trimmedQuestion, unique.Count, textCount,
             batches.AsReadOnly(), new ReadOnlyDictionary<string, AiEvidence>(sources), notice, retainedContext,
-            attachments.Length, background, workspaceMemory, dynamicContextMemory);
+            attachments.Length, background, workspaceMemory, dynamicContextMemory) { QuestionAfterMaterial = questionAfterMaterial };
 
         void AddOriginal(AiEvidence original)
         {
