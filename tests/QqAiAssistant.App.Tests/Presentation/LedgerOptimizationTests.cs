@@ -74,18 +74,21 @@ public sealed class LedgerOptimizationTests
             Assert.True(orangeCore.R > orangeCore.G && orangeCore.G > orangeCore.B, $"Expected orange core, got {orangeCore}");
             Assert.True(redCore.R > redCore.G + 40 && redCore.R > redCore.B + 40, $"Expected red core, got {redCore}");
 
-            // Active hero card displays the concrete messages currently being summarized and uses breathing blue halo.
+            // Active hero card displays the concrete messages currently being summarized (collapsed by default) and uses breathing blue halo.
             var heroHalo = Assert.IsType<AcademicCardHaloSurface>(drawer.FindName("LedgerHeroHalo"));
             Assert.Equal(AcademicCardTone.LedgerProcessing, heroHalo.Tone);
             var heroPanel = Assert.IsType<StackPanel>(drawer.FindName("LedgerHeroMessagesPanel"));
+            var heroExpander = Assert.IsType<Expander>(drawer.FindName("LedgerHeroMessagesExpander"));
             var heroHeader = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroMessagesHeader"));
             var heroList = Assert.IsType<ItemsControl>(drawer.FindName("LedgerHeroMessageList"));
             Assert.Equal(Visibility.Visible, heroPanel.Visibility);
+            Assert.False(heroExpander.IsExpanded);
             Assert.Contains("2 条", heroHeader.Text, StringComparison.Ordinal);
             Assert.Equal(2, heroList.Items.Count);
             var firstLive = Assert.IsType<AcademicDrawer.LedgerLiveMessageViewModel>(heroList.Items[0]);
             Assert.Contains("王老师", firstLive.HeaderLabel, StringComparison.Ordinal);
             Assert.Contains("本周五晚 7 点交第六章习题", firstLive.TextPreview, StringComparison.Ordinal);
+            heroExpander.IsExpanded = true;
 
             // Quiet waiting state displays buffered waiting messages (with group name when multiple groups wait).
             var waitMsg1 = new AcademicProcessingLiveMessage("m-w1", "g1", "线代课程群", now.AddSeconds(-30), "助教", "课件已更新", 0);
@@ -103,13 +106,39 @@ public sealed class LedgerOptimizationTests
                 }
             };
             source.RaiseChanged();
+            Flush();
             Drain(drawer.SnapshotRefreshTask);
 
             Assert.Equal(Visibility.Visible, heroPanel.Visibility);
+            Assert.True(heroExpander.IsExpanded);
             Assert.Contains("静默缓冲中的 2 条消息", heroHeader.Text, StringComparison.Ordinal);
             Assert.Equal(2, heroList.Items.Count);
             var firstWait = Assert.IsType<AcademicDrawer.LedgerLiveMessageViewModel>(heroList.Items[0]);
             Assert.Contains("线代课程群", firstWait.HeaderLabel, StringComparison.Ordinal);
+
+            // Rate-limited / stalled pending state (Latest notice run Failed, IsActive = false):
+            // Both hero halo and all failed cards below MUST stay static RED, never false breathing blue!
+            var stalledWorkflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 12, 0, true, true, now.AddMinutes(10), 1);
+            source.Snapshot = new AcademicDrawerSnapshot(stalledWorkflow, [new("g1", "线代课程群")], "受限等待重试", false)
+            {
+                ProcessingLedger = [failedRun, okRun],
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 12, [])
+                {
+                    QueuedMessageIds = ["m-f1"]
+                }
+            };
+            source.RaiseChanged();
+            Flush();
+            Drain(drawer.SnapshotRefreshTask);
+
+            Assert.Equal(AcademicCardTone.LedgerFailed, heroHalo.Tone);
+            Assert.Equal(Visibility.Collapsed, heroPanel.Visibility);
+            Assert.False(heroExpander.IsExpanded);
+            ledgerList.UpdateLayout();
+            Flush();
+            var stalledHalos = FindDescendants<AcademicCardHaloSurface>(ledgerList).ToArray();
+            Assert.Equal(AcademicCardTone.LedgerFailed, stalledHalos[0].Tone);
+            Assert.DoesNotContain(stalledHalos, h => h.Tone == AcademicCardTone.LedgerProcessing);
 
             // Idle state keeps hero compact (no duplicate message list, since latest run is right below).
             source.Snapshot = new AcademicDrawerSnapshot(
@@ -119,9 +148,11 @@ public sealed class LedgerOptimizationTests
                 ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 0, [])
             };
             source.RaiseChanged();
+            Flush();
             Drain(drawer.SnapshotRefreshTask);
 
             Assert.Equal(Visibility.Collapsed, heroPanel.Visibility);
+            Assert.False(heroExpander.IsExpanded);
             Assert.Empty(heroList.Items);
         }
         finally
@@ -276,12 +307,18 @@ public sealed class LedgerOptimizationTests
         Assert.True(queuedVm.IsProcessing);
         Assert.Equal("排队等待中", queuedVm.StatusLabel);
 
-        var live = new AcademicProcessingLiveState(false, null, null, null, 1, [])
+        var waitingLive = new AcademicProcessingLiveState(false, null, null, null, 1, [])
         {
             QueuedMessageIds = ["m-retry"]
         };
-        var liveStates = AcademicDrawer.ComputeRunLiveStates([newerFailed, olderDuplicate], live);
-        Assert.Equal(AcademicDrawer.LedgerLiveRunState.Queued, liveStates["run-new"]);
+        Assert.Empty(AcademicDrawer.ComputeRunLiveStates([newerFailed, olderDuplicate], waitingLive));
+
+        var activeLive = new AcademicProcessingLiveState(true, "课程群", "正在整理", now, 1, [])
+        {
+            ActiveMessages = [new AcademicProcessingLiveMessage("m-retry", "g1", "课程群", now.AddMinutes(-10), "老师", "通知原文")]
+        };
+        var liveStates = AcademicDrawer.ComputeRunLiveStates([newerFailed, olderDuplicate], activeLive);
+        Assert.Equal(AcademicDrawer.LedgerLiveRunState.Processing, liveStates["run-new"]);
         Assert.False(liveStates.ContainsKey("run-old"));
     }
 

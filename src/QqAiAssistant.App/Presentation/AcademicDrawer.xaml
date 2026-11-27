@@ -2425,11 +2425,14 @@
                     </StackPanel>
                   </DockPanel>
                   <StackPanel x:Name="LedgerHeroMessagesPanel" Visibility="Collapsed" Margin="0,9,0,0">
-                    <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,7,0,0">
-                      <StackPanel>
-                        <TextBlock x:Name="LedgerHeroMessagesHeader" FontSize="11" FontWeight="SemiBold"
-                                   Foreground="{StaticResource AcademicGoldInk}" Margin="0,0,0,5"/>
-                        <ScrollViewer MaxHeight="184" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,6,0,0">
+                      <Expander x:Name="LedgerHeroMessagesExpander" IsExpanded="False"
+                                AutomationProperties.Name="正在整理的消息预览">
+                        <Expander.Header>
+                          <TextBlock x:Name="LedgerHeroMessagesHeader" FontSize="11" FontWeight="SemiBold"
+                                     Foreground="{StaticResource AcademicGoldInk}"/>
+                        </Expander.Header>
+                        <ScrollViewer MaxHeight="184" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,5,0,0">
                           <ItemsControl x:Name="LedgerHeroMessageList" AutomationProperties.Name="正在整理的消息预览">
                             <ItemsControl.ItemTemplate>
                               <DataTemplate>
@@ -2454,7 +2457,7 @@
                             </ItemsControl.ItemTemplate>
                           </ItemsControl>
                         </ScrollViewer>
-                      </StackPanel>
+                      </Expander>
                     </Border>
                   </StackPanel>
                 </StackPanel>

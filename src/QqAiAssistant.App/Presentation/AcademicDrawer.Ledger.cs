@@ -193,8 +193,9 @@ internal partial class AcademicDrawer
                 run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community);
             var retryCount = _snapshot.Workflow?.Failed ?? 0;
             var queued = Math.Max(0, pendingCount - retryCount);
-            var isManualOnlyFailed = retryCount > 0 && queued == 0 && live?.ArchiveStatus is null;
-            if (isManualOnlyFailed)
+            var stalledOnFailure = (retryCount > 0 && queued == 0 && live?.ArchiveStatus is null) ||
+                (latestNoticeRun is { Status: not AcademicProcessingRunStatus.Succeeded } && live?.ArchiveStatus is null);
+            if (stalledOnFailure)
             {
                 LedgerHeroDot.Fill = LedgerHeroErrorDotBrush;
                 if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerFailed;
@@ -288,6 +289,7 @@ internal partial class AcademicDrawer
         if (messages is null || messages.Count == 0)
         {
             LedgerHeroMessagesPanel.Visibility = Visibility.Collapsed;
+            if (LedgerHeroMessagesExpander is not null) LedgerHeroMessagesExpander.IsExpanded = false;
             if (_ledgerHeroMessages.Count > 0) _ledgerHeroMessages.Clear();
             return;
         }
@@ -634,18 +636,14 @@ internal partial class AcademicDrawer
         AcademicProcessingLiveState? live)
     {
         var result = new Dictionary<string, LedgerLiveRunState>(StringComparer.Ordinal);
-        if (allRuns.Count == 0 || live is null) return result;
+        if (allRuns.Count == 0 || live is not { IsActive: true }) return result;
 
         var activeIds = live.ActiveMessages
             .Select(m => m.MessageId)
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .ToHashSet(StringComparer.Ordinal);
-        var queuedIds = live.QueuedMessageIds
-            .Concat(live.QuietWaitingMessages.Select(m => m.MessageId))
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .ToHashSet(StringComparer.Ordinal);
 
-        if (activeIds.Count == 0 && queuedIds.Count == 0) return result;
+        if (activeIds.Count == 0) return result;
 
         var claimedIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var run in allRuns)
@@ -676,12 +674,6 @@ internal partial class AcademicDrawer
                 result[run.Id] = LedgerLiveRunState.Processing;
                 foreach (var id in unmatched)
                     if (activeIds.Contains(id)) claimedIds.Add(id);
-            }
-            else if (unmatched.Any(queuedIds.Contains))
-            {
-                result[run.Id] = LedgerLiveRunState.Queued;
-                foreach (var id in unmatched)
-                    if (queuedIds.Contains(id)) claimedIds.Add(id);
             }
         }
         return result;
