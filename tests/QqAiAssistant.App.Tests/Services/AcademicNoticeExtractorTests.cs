@@ -1446,7 +1446,9 @@ public sealed class AcademicNoticeExtractorTests
     [InlineData("[]", DiagnosticFailure.ExtractionRowCount)]
     [InlineData("[{\"source\":\"m2\",\"items\":[]}]", DiagnosticFailure.ExtractionUnknownSource)]
     [InlineData("[{\"source\":\"[message_id:m1]\",\"items\":[]}]", DiagnosticFailure.ExtractionUnknownSource)]
-    [InlineData("```json\n[{\"source\":\"m1\",\"items\":[]}]\n```", DiagnosticFailure.ExtractionInvalidJson)]
+    [InlineData("结果如下：\n```json\n[{\"source\":\"m1\",\"items\":[]}]\n```", DiagnosticFailure.ExtractionInvalidJson)]
+    [InlineData("```json\n[{\"source\":\"m2\",\"items\":[]}]\n```", DiagnosticFailure.ExtractionUnknownSource)]
+    [InlineData("```json\n[{\"source\":\"m1\"}]\n```", DiagnosticFailure.ExtractionInvalidJson)]
     [InlineData("[{\"source\":\"m1\",\"source\":\"m1\",\"items\":[]}]", DiagnosticFailure.ExtractionInvalidJson)]
     [InlineData("[{\"source\":\"m1\",\"items\":[],\"run\":\"tool\"}]", DiagnosticFailure.ExtractionInvalidJson)]
     [InlineData("[{\"source\":\"m1\"}]", DiagnosticFailure.ExtractionInvalidJson)]
@@ -1940,6 +1942,27 @@ public sealed class AcademicNoticeExtractorTests
         new(new(id, group, name, new DateTimeOffset(2026, 11, 8, 9, 0, 0, TimeSpan.Zero), IsCommunity: true), text);
 
     private static AiCompletion Completed(string text) => new(text, AiCompletionStatus.Completed, "stop");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneWholeJsonFenceIsAcceptedOnFirstReplyAndRetainedInTheRawLedger(bool community)
+    {
+        var notice = Notice("test-msg", "请完成实验报告。");
+        const string answer = """
+            ```json
+            [{"source":"m1","disposition":"actionable","items":[{"title":"实验报告","kind":"task","evidence":"请完成实验报告。","change":"create"}]}]
+            ```
+            """;
+        var client = new FakeClient(Completed(answer));
+        var extractor = new AcademicNoticeExtractor(client);
+        var result = community ? await extractor.ExtractCommunityChronologicalAsync(
+            [notice with { Source = notice.Source with { IsCommunity = true } }], [], CancellationToken.None,
+            null, null, "gpt-6.1-terra", "medium", (_, _) => { }) : await extractor.ExtractAsync([notice]);
+        Assert.Equal("实验报告", Assert.Single(result[notice.Source.MessageId]).Title);
+        Assert.Equal(1, client.CallCount);
+        Assert.Contains("```json", AcademicExtractionResult.RawOutput(result));
+    }
 
     private sealed class FakeClient(AiCompletion completion) : ILocalAiClient
     {

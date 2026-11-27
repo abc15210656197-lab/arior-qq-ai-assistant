@@ -339,7 +339,7 @@ public sealed partial class AcademicNoticeExtractor
         if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length") throw Unusable();
 
         ReviewVerdict[]? verdicts;
-        try { verdicts = JsonSerializer.Deserialize<ReviewVerdict[]>(completion.Answer, ReviewReadOptions); }
+        try { verdicts = JsonSerializer.Deserialize<ReviewVerdict[]>(AcademicJsonReply.Payload(completion.Answer), ReviewReadOptions); }
         catch (JsonException) { throw Unusable(); }
         if (verdicts is null || verdicts.Length != rows.Length) throw Unusable();
         var byRow = new Dictionary<string, ReviewVerdict>(StringComparer.Ordinal);

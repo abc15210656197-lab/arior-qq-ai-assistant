@@ -86,7 +86,7 @@ public sealed partial class AcademicNoticeExtractor
             if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
             result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
             Reply[]? reply;
-            try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
+            try { reply = JsonSerializer.Deserialize<Reply[]>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
             catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
             if (reply is null || reply.Length > notices.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
             var reviewNotices = notices.ToDictionary(n => n.Source.MessageId, StringComparer.Ordinal);
@@ -288,7 +288,7 @@ public sealed partial class AcademicNoticeExtractor
 
         result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
         Reply[]? reply;
-        try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
+        try { reply = JsonSerializer.Deserialize<Reply[]>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
         catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
         if (reply is null || reply.Length > byAlias.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
         foreach (var row in reply)
