@@ -602,6 +602,9 @@ public sealed partial class AcademicNoticeExtractor
     private static PreviousWire? PreviousOf(AcademicCandidate candidate, AcademicNotice notice, bool includeMatching = false)
     {
         static string? Day(DateOnly? value) => value?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        bool SameArrangement(DateOnly? date, TimeOnly? time, TimeOnly? end, string? location) =>
+            date == candidate.Date && time == candidate.Time && end == candidate.EndTime &&
+            (location is null || candidate.LocationEvidence is null || location == candidate.Location);
         static string? Role(AcademicDateRole? value) => value switch
         {
             AcademicDateRole.Start => "start",
@@ -617,7 +620,7 @@ public sealed partial class AcademicNoticeExtractor
             var value = target.Value;
             var showSessions = candidate.CalendarCancellationTargetId is not null || SavedSessionParent(candidate, notice) is not null;
             if (!showSessions && !includeMatching && candidate.Change == AcademicChange.Create &&
-                value.Date == candidate.Date && value.Time == candidate.Time && value.EndTime == candidate.EndTime) return null;
+                SameArrangement(value.Date, value.Time, value.EndTime, value.Location)) return null;
             var evidence = EarlierEvidence(target, notice);
             return new(value.DisplayTitle ?? value.Title, Day(value.Date), FormatReviewClock(value.Time),
                 FormatReviewClock(value.EndTime), Role(value.DateRole), value.Location, evidence.Length == 0 ? null : evidence,
@@ -628,8 +631,7 @@ public sealed partial class AcademicNoticeExtractor
             };
         }
         if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == id) is { } saved &&
-            (includeMatching || candidate.Change != AcademicChange.Create || saved.Date != candidate.Date || saved.Time != candidate.Time ||
-                saved.EndTime != candidate.EndTime))
+            (includeMatching || candidate.Change != AcademicChange.Create || !SameArrangement(saved.Date, saved.Time, saved.EndTime, saved.Location)))
             return new(saved.Title, Day(saved.Date), FormatReviewClock(saved.Time), FormatReviewClock(saved.EndTime),
                 Role(saved.DateRole), saved.Location);
         return null;

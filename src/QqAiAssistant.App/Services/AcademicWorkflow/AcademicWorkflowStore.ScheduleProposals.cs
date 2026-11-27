@@ -107,7 +107,7 @@ public sealed partial class AcademicWorkflowStore
                             ? sourcePlacement : item.CalendarPlacement
                     };
                 }
-                ValidateCandidate(value, requireEvidence: true);
+                ValidateCandidate(value, requireEvidence: !item.IsManual || !string.IsNullOrWhiteSpace(value.Evidence));
             }
             items[index] = item with { Value = value, ReviewedScheduleProposalIds = reviewed.Add(proposalId) };
             Persist(_state with { Items = items });
