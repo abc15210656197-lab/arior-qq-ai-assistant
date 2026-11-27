@@ -23,7 +23,7 @@ internal sealed class CodexCliAppServerPool
     private const int MaxTotalIdleThreads = 6;
     private const int MaxSessionThreads = 4;
     private const string OrphanRegistryFileName = "codex-cache-threads.json";
-    private static readonly TimeSpan IdleThreadTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan WarmThreadTtl = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan IdleServerShutdownDelay = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan RpcTimeout = TimeSpan.FromSeconds(15);
@@ -478,12 +478,11 @@ internal sealed class CodexCliAppServerPool
     {
         string? staleToDelete = null;
         string? matched = null;
-        var now = Stopwatch.GetTimestamp();
         lock (_stateGate)
         {
             if (_sessionThreads.Remove(sessionKey, out var entry))
             {
-                if (entry.Lane == lane && Stopwatch.GetElapsedTime(entry.LastUsedTimestamp, now) < IdleThreadTtl)
+                if (entry.Lane == lane)
                     matched = entry.ThreadId;
                 else
                     staleToDelete = entry.ThreadId;
@@ -538,7 +537,7 @@ internal sealed class CodexCliAppServerPool
                 while (stack.Count > 0)
                 {
                     var candidate = stack.Pop();
-                    if (Stopwatch.GetElapsedTime(candidate.LastUsedTimestamp, now) < IdleThreadTtl)
+                    if (Stopwatch.GetElapsedTime(candidate.LastUsedTimestamp, now) < WarmThreadTtl)
                     {
                         chosen = candidate.ThreadId;
                         break;
@@ -636,7 +635,7 @@ internal sealed class CodexCliAppServerPool
                     var kept = new List<PooledThread>(stack.Count);
                     foreach (var entry in stack)
                     {
-                        if (Stopwatch.GetElapsedTime(entry.LastUsedTimestamp, now) >= IdleThreadTtl)
+                        if (Stopwatch.GetElapsedTime(entry.LastUsedTimestamp, now) >= WarmThreadTtl)
                             expired.Add(entry.ThreadId);
                         else
                             kept.Add(entry);
@@ -647,16 +646,7 @@ internal sealed class CodexCliAppServerPool
                     if (stack.Count == 0) _idleLanes.Remove(key);
                 }
 
-                foreach (var key in _sessionThreads.Keys.ToArray())
-                {
-                    var entry = _sessionThreads[key];
-                    if (Stopwatch.GetElapsedTime(entry.LastUsedTimestamp, now) >= IdleThreadTtl)
-                    {
-                        expired.Add(entry.ThreadId);
-                        _sessionThreads.Remove(key);
-                    }
-                }
-
+                // A parked session belongs to an ongoing chat or batch. Its owner closes it.
                 shouldStopServer = _process is { HasExited: false } &&
                     _inFlightCount == 0 &&
                     CountTotalIdleLocked() == 0 &&
