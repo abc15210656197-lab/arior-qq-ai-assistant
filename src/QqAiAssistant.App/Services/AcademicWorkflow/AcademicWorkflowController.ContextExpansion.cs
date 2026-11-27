@@ -100,6 +100,12 @@ internal sealed partial class AcademicWorkflowController
             updatedNotice = notice with { ExpandedSavedItems = mergedDetails };
         }
 
+        if (request.Direction == AcademicLookupDirection.SavedItems)
+        {
+            ReportLookupProgress(LookupProgressSavedItems);
+            updatedNotice = store.SearchAdditionalSavedItems(updatedNotice, request.QueryTerms, allowed, out var searchStatus);
+            return updatedNotice with { LookupStatus = itemCoverage + searchStatus };
+        }
         if (!request.HasMessageLookup)
             return updatedNotice with { LookupStatus = itemCoverage };
 

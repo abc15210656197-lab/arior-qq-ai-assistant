@@ -1,7 +1,7 @@
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
-/// <summary>Where a lookup round looks: further back, after the notice, or a keyword search of the authorized history.</summary>
-internal enum AcademicLookupDirection { Earlier, Later, Search }
+/// <summary>Read earlier or later chat, search authorized messages, or find additional authorized saved cards.</summary>
+internal enum AcademicLookupDirection { Earlier, Later, Search, SavedItems }
 
 /// <summary>
 /// The model's own statement, per notice, of whether its material was complete and what to fetch next. It names a
@@ -108,6 +108,7 @@ internal static class AcademicLookupReply
             "earlier" => AcademicLookupDirection.Earlier,
             "later" => AcademicLookupDirection.Later,
             "search" => AcademicLookupDirection.Search,
+            "saved_items" => AcademicLookupDirection.SavedItems,
             _ => throw invalid()
         };
 

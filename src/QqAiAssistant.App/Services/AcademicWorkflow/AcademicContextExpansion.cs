@@ -25,13 +25,14 @@ internal static class AcademicContextExpansion
                 var limit = limits?.Invoke(notice) ?? AcademicLookupLimits.SinglePass;
                 var remaining = limit.MaxTotalMessages - (notice.Context?.Count ?? 0) - (notice.RelatedContext?.Count ?? 0);
                 var expandIds = request.RequestedExpandItems;
-                var hasItemExpansion = expandIds.Count > 0;
                 var direction = request.Direction ?? (request.Terms.Count > 0 ? AcademicLookupDirection.Search : (AcademicLookupDirection?)null);
-                var hasMessageLookup = direction is not null && !(direction == AcademicLookupDirection.Search && request.Terms.Count == 0);
+                var hasItemExpansion = expandIds.Count > 0 || direction == AcademicLookupDirection.SavedItems && request.Terms.Count > 0;
+                var hasMessageLookup = direction is AcademicLookupDirection.Earlier or AcademicLookupDirection.Later ||
+                    direction == AcademicLookupDirection.Search && request.Terms.Count > 0;
                 if (round > limit.Rounds || (!hasItemExpansion && remaining <= 0))
                 {
-                    MarkUnfinished(id, remaining <= 0 ? "已用完规则组允许的补查消息条数，模型仍有信息需要核对。" :
-                        "已达到规则组的补查轮数，模型仍有信息需要核对。");
+                    MarkUnfinished(id, round > limit.Rounds ? "已达到规则组的补查轮数，模型仍有信息需要核对。" :
+                        "已用完规则组允许的补查消息条数，模型仍有信息需要核对。");
                     continue;
                 }
 
@@ -39,7 +40,7 @@ internal static class AcademicContextExpansion
                 string feedback;
                 if (!hasMessageLookup && !hasItemExpansion)
                 {
-                    feedback = "尚未取到新材料。请指定 earlier 或 later；也可以用 search 并给出检索词，或用 expand_items 展开指定已存事项详情。";
+                    feedback = "请指定 earlier 或 later，或提供 terms 用 search 查消息、用 saved_items 查目录外旧卡。已知事项编号可用 expand_items 展开。";
                 }
                 else
                 {
@@ -77,7 +78,7 @@ internal static class AcademicContextExpansion
                 }
                 var left = limit.MaxTotalMessages - (expanded.Context?.Count ?? 0) - (expanded.RelatedContext?.Count ?? 0);
                 feedback += round >= limit.Rounds ? "已用完本条消息的补查轮数，请基于已有材料作答。" :
-                    left <= 0 ? $"还可补查 {limit.Rounds - round} 轮（仅可按需展开已存事项详情，已无额外消息额度）。" :
+                    left <= 0 ? $"还可补查 {limit.Rounds - round} 轮（可按需查找或展开已存事项，已无额外消息额度）。" :
                     $"还可补查 {limit.Rounds - round} 轮，最多再取 {left} 条消息。";
                 supplemental.Add(expanded with { LookupStatus = feedback });
             }
