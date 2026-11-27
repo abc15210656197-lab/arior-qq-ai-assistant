@@ -4,6 +4,9 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 internal sealed partial class AcademicWorkflowController
 {
+    public Task AcknowledgeScheduleUpdateAsync(string itemId, string key) =>
+        ChangeAsync(store => store.AcknowledgeScheduleUpdate(itemId, key, VisibleCancellationGroups()));
+
     public Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null) =>
         ChangeAsync(store =>
         {

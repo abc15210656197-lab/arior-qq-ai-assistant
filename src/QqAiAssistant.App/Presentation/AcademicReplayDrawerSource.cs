@@ -3,7 +3,7 @@ using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Presentation;
 
-internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDisposable
+internal sealed partial class AcademicReplayDrawerSource : IAcademicDrawerSource, IDisposable
 {
     private const string ReplayAccount = "10001";
     private readonly Lock _gate = new();
@@ -88,6 +88,9 @@ internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDispo
         store.SetRegistrationSession(itemId, session, selected, _groupIds));
 
     public Task RestoreReadItemAsync(string itemId) => ChangeAsync(store => store.RestoreReadItem(itemId));
+
+    public Task AcknowledgeScheduleUpdateAsync(string itemId, string key) =>
+        ChangeAsync(store => store.AcknowledgeScheduleUpdate(itemId, key, _groupIds));
 
     public Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null) =>
         ChangeAsync(store => store.ResolveScheduleProposal(itemId, proposalId, accept, _groupIds,

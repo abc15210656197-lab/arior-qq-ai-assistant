@@ -864,6 +864,52 @@
         </Border>
       </Button>
     </DataTemplate>
+    <DataTemplate x:Key="ScheduleNoticeCitation">
+      <StackPanel Margin="0,3,0,0">
+        <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" FontSize="12"/>
+        <Button DataContext="{Binding Original}" Content="查看 QQ 原消息" Click="OpenEvidence_OnClick"
+                Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" ToolTip="{Binding Label}"
+                AutomationProperties.Name="{Binding Label}"/>
+        <Button Content="{Binding LinkLabel}" Click="OpenScheduleMaterial_OnClick" HorizontalAlignment="Left"
+                Style="{StaticResource AcademicEvidenceAction}" ToolTip="{Binding LinkToolTip}"
+                Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}"/>
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="ScheduleNoticeDetails">
+      <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1" Padding="0,4,0,9" Margin="0,0,0,6">
+        <StackPanel>
+          <TextBlock Text="{Binding DetailHeading}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,5"/>
+          <Grid>
+            <Grid.Style>
+              <Style TargetType="Grid"><Style.Triggers>
+                <DataTrigger Binding="{Binding IsCancellation}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+              </Style.Triggers></Style>
+            </Grid.Style>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,8,0">
+              <TextBlock Text="旧时间" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
+              <TextBlock Text="{Binding PreviousSchedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+              <ContentControl Content="{Binding PreviousCitation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="8,0,0,0">
+              <TextBlock Text="新时间" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
+              <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+              <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
+            </StackPanel>
+          </Grid>
+          <StackPanel Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
+                      Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanRemove, Converter={StaticResource BooleanVisibility}}"/>
+              <TextBlock Text="已从周历移除" DockPanel.Dock="Right" FontSize="11" VerticalAlignment="Center"
+                         Visibility="{Binding Removed, Converter={StaticResource BooleanVisibility}}"/>
+              <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </DockPanel>
+            <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
   </UserControl.Resources>
 
   <Grid x:Name="DrawerRoot">
@@ -1188,6 +1234,26 @@
                   </DataTrigger>
                 </Style.Triggers>
               </Style>
+              <DataTemplate x:Key="ScheduleNoticeTemplate">
+                <Border Background="{StaticResource AcademicPaperCardFill}" BorderBrush="{StaticResource AcademicGoldLine}"
+                        BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="10,4">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Heading}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" Margin="0,2"/>
+                    <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"
+                                    Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}"/>
+                    <DockPanel Margin="0,3,0,0">
+                      <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
+                              Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanRemove, Converter={StaticResource BooleanVisibility}}"/>
+                      <WrapPanel>
+                        <Button Content="查看原卡" Click="OpenScheduleNotice_OnClick" Style="{StaticResource AcademicChoiceChip}"/>
+                        <Button Content="已读" Click="AcknowledgeScheduleNotice_OnClick" Style="{StaticResource AcademicChoiceChip}"/>
+                      </WrapPanel>
+                    </DockPanel>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
               <DataTemplate x:Key="ChecklistItemTemplate">
                 <StackPanel>
                   <Border CornerRadius="7" Background="#EDE1C9" BorderBrush="#D8C5A2" BorderThickness="1"
@@ -1526,6 +1592,8 @@
                           <Border Background="#FAF5EB" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0"
                                   Padding="15,11,15,12">
                             <StackPanel TextElement.Foreground="{StaticResource InkBrush}">
+                              <ItemsControl ItemsSource="{Binding ScheduleNotices}" ItemTemplate="{StaticResource ScheduleNoticeDetails}"
+                                            Visibility="{Binding HasScheduleNotices, Converter={StaticResource BooleanVisibility}}"/>
                               <!-- Source, Community & Subject Metadata Chips -->
                               <WrapPanel Margin="0,0,0,7">
                                 <Border Style="{StaticResource AcademicOfficialSourceBadge}" Margin="0,0,6,3"
@@ -3038,6 +3106,8 @@
                     </WrapPanel>
                   </DockPanel>
                 </Border>
+                <ItemsControl ItemsSource="{Binding ScheduleNotices}" ItemTemplate="{StaticResource ScheduleNoticeDetails}"
+                              Visibility="{Binding HasScheduleNotices, Converter={StaticResource BooleanVisibility}}"/>
                 <TextBlock p:LinkText.Text="{Binding Summary}" p:LinkText.LinkForeground="#8A602B" Foreground="{StaticResource MutedInkBrush}" FontSize="12" TextWrapping="Wrap"/>
                 <TextBlock p:LinkText.Text="{Binding WeekDetailsBody}" p:LinkText.LinkForeground="#8A602B" TextWrapping="Wrap" LineHeight="20" Margin="0,10,0,0"
                            Visibility="{Binding HasDistinctWeekDetails, Converter={StaticResource BooleanVisibility}}"/>

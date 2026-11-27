@@ -68,7 +68,8 @@ internal partial class AcademicDrawer : UserControl
             (DataTemplate)ItemList.Resources["ChecklistItemTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"],
-            (DataTemplate)ItemList.Resources["ChecklistProposalGroupTemplate"]);
+            (DataTemplate)ItemList.Resources["ChecklistProposalGroupTemplate"],
+            (DataTemplate)ItemList.Resources["ScheduleNoticeTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
         LedgerFragmentsList.ItemsSource = _ledgerFragments;
@@ -290,10 +291,11 @@ internal partial class AcademicDrawer : UserControl
         var (today, time) = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow);
         var counts = items.ToLookup(item => InboxFolder(snapshot, item));
         var proposals = PendingProposalRows(items);
+        var scheduleNotices = PendingScheduleNotices(items).ToArray();
         var pendingRows = counts[AcademicItemDisposition.Pending]
             .Select(item => new AcademicDrawerRow(item, null))
             .ToArray();
-        var review = MergePendingTimelineRows(pendingRows, proposals).Count() +
+        var review = MergePendingTimelineRows(pendingRows, proposals).Count() + scheduleNotices.Length +
             VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending);
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
         var held = counts[AcademicItemDisposition.Held].Count(IsHeldFolderItem);
@@ -351,7 +353,7 @@ internal partial class AcademicDrawer : UserControl
         else StopLedgerTick();
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
-        RefreshRows(items, today, time, proposals);
+        RefreshRows(items, today, time, proposals, scheduleNotices);
         SetWeekSidebarOpen(calendar, animate: _viewInitialized && IsVisible);
         QueueDialogBackdropRefresh();
         if (_pendingFocusItemId is { } pendingFocusId &&
@@ -377,7 +379,8 @@ internal partial class AcademicDrawer : UserControl
         ImportButton.IsEnabled = !_busy && ready;
     }
 
-    private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time, ProposalRow[]? proposals = null)
+    private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time,
+        ProposalRow[]? proposals = null, ScheduleNoticeRow[]? scheduleNotices = null)
     {
         if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger)
         {
@@ -394,7 +397,8 @@ internal partial class AcademicDrawer : UserControl
         var rows = _page == DrawerPage.Agenda && _showProcessedClarifications
             ? _clarificationRows.Cast<object>().ToArray()
             : _page == DrawerPage.Agenda
-                ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals, _clarificationRows).ToArray()
+                ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals, _clarificationRows,
+                    scheduleNotices ?? PendingScheduleNotices(items)).ToArray()
                 : BuildFolderRows(items, today, time);
         ReconcileRows(_rows, rows,
             row => row switch
@@ -402,6 +406,7 @@ internal partial class AcademicDrawer : UserControl
                 AcademicDrawerRow item => item.Item.Id,
                 ProposalRow proposal => proposal.Key,
                 ProposalGroupRow group => group.Key,
+                ScheduleNoticeRow notice => (notice.ItemId, notice.Key, notice.IsCancellation),
                 _ => row
             },
             (left, right) => (left, right) switch
@@ -409,6 +414,7 @@ internal partial class AcademicDrawer : UserControl
                 (ProposalRow p, ProposalRow q) => p.SameContent(q),
                 (ProposalGroupRow p, ProposalGroupRow q) => p.SameContent(q),
                 (AcademicDrawerRow a, AcademicDrawerRow b) => a.SameContent(b),
+                (ScheduleNoticeRow a, ScheduleNoticeRow b) => a == b,
                 _ => ReferenceEquals(left, right)
             });
         RefreshLinkedCards(_snapshot);
@@ -1041,10 +1047,11 @@ internal partial class AcademicDrawer : UserControl
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
     private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
-        DataTemplate proposalGroup) : DataTemplateSelector
+        DataTemplate proposalGroup, DataTemplate scheduleNotice) : DataTemplateSelector
     {
         public override DataTemplate SelectTemplate(object entry, DependencyObject container) =>
-            entry switch { ProposalRow => proposal, ProposalGroupRow => proposalGroup, ClarificationRow => clarification, _ => item };
+            entry switch { ProposalRow => proposal, ProposalGroupRow => proposalGroup, ClarificationRow => clarification,
+                ScheduleNoticeRow => scheduleNotice, _ => item };
     }
 
     internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
@@ -1205,10 +1212,14 @@ internal partial class AcademicDrawer : UserControl
             foreach (var revision in item.PreviousValues ?? [])
             {
                 if (revision.FollowUp is not { } update) continue;
-                if (update.Previous is { } prior) yield return new("此前通知", prior.Quote, prior.LinkedMaterial, prior.Source);
+                var comparison = item.ReadScheduleUpdate;
+                var inComparison = comparison is not null && SameMessage(comparison.CurrentEvidence.Source, update.Current.Source);
+                if (update.Previous is { } prior && (!inComparison || comparison!.PreviousEvidence != prior))
+                    yield return new("此前通知", prior.Quote, prior.LinkedMaterial, prior.Source);
                 var annotation = string.Join("\n", new[] { update.Summary, update.ReviewReason }
                     .Where(part => !string.IsNullOrWhiteSpace(part)).Distinct(StringComparer.Ordinal));
-                yield return new("本次更新", update.Current.Quote, update.Current.LinkedMaterial, update.Current.Source)
+                if (inComparison && comparison!.CurrentEvidence == update.Current && annotation.Length == 0) continue;
+                yield return new(inComparison ? "更新说明" : "本次更新", update.Current.Quote, update.Current.LinkedMaterial, update.Current.Source)
                     { Annotation = annotation };
             }
             var value = item.Value;
@@ -1238,7 +1249,8 @@ internal partial class AcademicDrawer : UserControl
                     locationEvidence.Quote, locationEvidence.LinkedMaterial, locationEvidence.Source);
             }
         }
-        public bool HasMore => HasDetails || HasEvidence || HasScheduleEvidence || HasLinkedScheduleEvidence || HasHistory || CanDeleteUnrelated;
+        public bool HasMore => HasDetails || HasEvidence || HasScheduleEvidence || HasLinkedScheduleEvidence || HasHistory ||
+            HasScheduleNotices || CanDeleteUnrelated;
         public bool CanEdit => Folder == AcademicItemDisposition.Held && Item.Status == AcademicItemStatus.Active &&
             Item.Timetable is null && Item.RegistrationItemId is null;
         public bool CanComplete => CanEdit && Item.Value.Kind == AcademicItemKind.Task;
@@ -1300,6 +1312,8 @@ internal partial class AcademicDrawer : UserControl
         public bool SameContent(AcademicDrawerRow other) => SectionHeading == other.SectionHeading && OpenDetails == other.OpenDetails &&
             UnrelatedReason == other.UnrelatedReason && IsPast == other.IsPast && Folder == other.Folder &&
             Item.Id == other.Item.Id && Item.Value == other.Item.Value && Item.Status == other.Item.Status &&
+            Item.ReadScheduleUpdate == other.Item.ReadScheduleUpdate &&
+            (Item.CalendarCancellations ?? []).SequenceEqual(other.Item.CalendarCancellations ?? []) &&
             Item.IsCompleted == other.Item.IsCompleted && Item.IsManual == other.Item.IsManual && Item.Timetable == other.Item.Timetable &&
             Item.Participation == other.Item.Participation && SameSessionSelections(other) && Item.RegistrationItemId == other.Item.RegistrationItemId &&
             AttachedProposals.Count == other.AttachedProposals.Count &&

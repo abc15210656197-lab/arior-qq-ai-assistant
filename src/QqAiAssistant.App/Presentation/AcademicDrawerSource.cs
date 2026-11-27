@@ -44,6 +44,12 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持选择活动场次。"));
     Task RestoreReadItemAsync(string itemId) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持恢复已读事项。"));
+    Task AcknowledgeScheduleUpdateAsync(string itemId, string key) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持处理时间更新提醒。"));
+    Task AcknowledgeCalendarCancellationAsync(string itemId, string key) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持处理取消提醒。"));
+    Task RemoveCancelledCalendarItemAsync(string itemId, string key) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持从周历移除已取消的安排。"));
     Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持将挂起事项加入周历。"));
     Task RescheduleWeekItemAsync(string itemId, DateOnly date, TimeOnly? time) =>

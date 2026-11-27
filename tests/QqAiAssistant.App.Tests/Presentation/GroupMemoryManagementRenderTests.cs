@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.ExceptionServices;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
@@ -27,7 +26,7 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class MemoryRenderingResourcesCollection { }
 
 [Collection("Memory rendering resources")]
-public sealed partial class GroupMemoryManagementRenderTests
+public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManagementRenderTests.WpfHost host) : IClassFixture<GroupMemoryManagementRenderTests.WpfHost>
 {
     private const string GroupName = "A 合成课程群";
     private static readonly string Summary = "## 群聊用途\n\n" + string.Join("\n\n", Enumerable.Range(1, 10).Select(index =>
@@ -82,15 +81,11 @@ public sealed partial class GroupMemoryManagementRenderTests
     }
 
     [Fact]
-    public void Compiled_memory_view_keeps_readable_body_under_white_tab_foreground_and_scrolls_within_its_viewport() => InSta(() =>
+    public void Compiled_memory_view_keeps_readable_body_under_white_tab_foreground_and_scrolls_within_its_viewport() => host.Run(() =>
     {
-        // A plain WPF resource owner only. Never instantiate Arior.App or run its startup hooks.
-        Assert.Null(Application.Current);
-        var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         GroupMemoryManagementView? view = null;
         try
         {
-            application.Resources = LoadApplicationResources();
             AssertRelatedMessagesDisclosure();
             AssertHorizontalScrollBarIsSlimInHeldTray();
             AssertHeldTrayItemClicksIntoZoomingWeekDetailsAndSurvivesRefresh();
@@ -291,7 +286,6 @@ public sealed partial class GroupMemoryManagementRenderTests
         finally
         {
             view?.Detach();
-            application.Shutdown();
         }
     });
 
@@ -1275,15 +1269,35 @@ public sealed partial class GroupMemoryManagementRenderTests
         Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
     }
 
-    private static void InSta(Action action)
+    public sealed class WpfHost : IDisposable
     {
-        ExceptionDispatchInfo? error = null;
-        var thread = new Thread(() => { try { action(); } catch (Exception failure) { error = ExceptionDispatchInfo.Capture(failure); } })
-            { IsBackground = true };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "Synthetic memory rendering timed out.");
-        error?.Throw();
+        private readonly Dispatcher _dispatcher;
+
+        public WpfHost()
+        {
+            var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    // A plain WPF resource owner only. Do not start the live application.
+                    Assert.Null(Application.Current);
+                    var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    application.Resources = LoadApplicationResources();
+                    ready.SetResult(application.Dispatcher);
+                    Dispatcher.Run();
+                }
+                catch (Exception error) { ready.TrySetException(error); }
+            }) { IsBackground = true };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            _dispatcher = ready.Task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+        }
+
+        internal void Run(Action action) =>
+            _dispatcher.InvokeAsync(action).Task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+
+        public void Dispose() => Run(() => Application.Current.Shutdown());
     }
 
     private sealed class SyntheticSource(AcademicWorkflowSnapshot? workflow = null,
