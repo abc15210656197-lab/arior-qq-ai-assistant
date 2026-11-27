@@ -272,12 +272,12 @@ internal static class AcademicReadingRulesOptionsTests
         // (a) Account-wide checks loaded after the view was filled reach the rows of a group without checks of its own.
         var accountWide = AcademicAdvancedOptions.Default with
         {
-            ReviewTentativeDates = false, EveningClock = AcademicEveningClock.ReadLocally
+            ReviewTentativeDates = false, EveningClock = AcademicEveningClock.Review
         };
         viewModel.ApplyLearningSnapshot(Learning(accountWide));
         Layout(view);
         Assert.Equal("关闭", Selected(view, TentativeRow));
-        Assert.Equal("程序直接读成 19:00", Selected(view, EveningRow));
+        Assert.Equal("交给 AI 复核", Selected(view, EveningRow));
         Assert.Equal("显示模型的引用（默认）", Selected(view, QuoteRow));
         Assert.True(Row(view, TentativeRow).IsChanged);
         Assert.Contains(Check(view, ReviewModelRow).Items.Cast<AdvancedOptionChoice>(),
@@ -336,7 +336,7 @@ internal static class AcademicReadingRulesOptionsTests
         ExpandAllCheckGroups(view);
         Assert.Equal("记成 12:00", Selected(view, NoonRow));
         Assert.Equal("开启（默认）", Selected(view, TentativeRow));
-        Assert.Equal("交给 AI 复核（默认）", Selected(view, EveningRow));
+        Assert.Equal("程序直接读成 19:00（默认）", Selected(view, EveningRow));
         AssertApplicable(view, TentativeRow, false);
         AssertApplicable(view, QuoteRow, true);
         var mode = Assert.IsType<ComboBox>(view.FindName("RuleMode"));
@@ -377,7 +377,7 @@ internal static class AcademicReadingRulesOptionsTests
         ExpandAllCheckGroups(view);
         Assert.Equal("显示整条原消息", Selected(view, QuoteRow));
         Assert.Equal("关闭", Selected(view, TentativeRow));
-        Assert.Equal("程序直接读成 19:00", Selected(view, EveningRow));
+        Assert.Equal("交给 AI 复核", Selected(view, EveningRow));
         OpenEditor(view, 1);
         ExpandAllCheckGroups(view);
         Assert.Equal("记成 12:00", Selected(view, NoonRow));

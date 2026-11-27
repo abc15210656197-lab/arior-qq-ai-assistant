@@ -34,7 +34,7 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicRegistration? ReadRegistration(RegistrationReply? reply, AcademicCandidate candidate,
         AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay,
-        List<AcademicScheduleProposal> review)
+        List<AcademicScheduleProposal> review, string? sourceAlias = null)
     {
         if (candidate.LearnedRelevance is not null || candidate.DateRole == AcademicDateRole.Start && candidate.Kind == AcademicItemKind.Task ||
             reply?.ActivityTitle is not { } activity) return null;
@@ -51,7 +51,7 @@ public sealed partial class AcademicNoticeExtractor
         AcademicRegistrationSession? ReadSession(RegistrationSessionReply? proposed)
         {
             if (proposed is null || proposed.Date is null && proposed.DateQuote is null) return null;
-            var source = proposed.ScheduleSource is { } alias ? context?.GetValueOrDefault(alias) : notice;
+            var source = proposed.ScheduleSource is { } alias && alias != sourceAlias ? context?.GetValueOrDefault(alias) : notice;
             string? reason = null;
             if (source is null)
             {
@@ -68,7 +68,7 @@ public sealed partial class AcademicNoticeExtractor
                 reason = "场次和报名通知是否属于同一活动仍需确认。";
             }
             var verified = reason is null
-                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, reply.ReplyOriginal, out reason)
+                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, reply.ReplyOriginal, out reason, sourceAlias)
                 : null;
             if (verified is null && ReadRegistrationProposal(proposed, activity, source, reason!) is { } suggestion &&
                 !review.Any(existing => existing.Id == suggestion.Id)) review.Add(suggestion);
@@ -115,7 +115,7 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
         AcademicNotice notice, AcademicNotice source,
         IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay, RegistrationSessionReply?[] siblings,
-        AcademicNotice? replyOriginal, out string reason)
+        AcademicNotice? replyOriginal, out string reason, string? sourceAlias = null)
     {
         reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
         var quote = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 2400, multiline: true);
@@ -175,7 +175,7 @@ public sealed partial class AcademicNoticeExtractor
             return null;
         }
         var locationEvidence = ReadLocationEvidence(proposed.Location, proposed.LocationQuote, proposed.LocationSource,
-            notice, context, source, quote);
+            notice, context, source, quote, sourceAlias);
         var location = locationEvidence is null ? null : ReadRegistrationQuote(locationEvidence.Quote, proposed.Location, 200);
         if (proposed.Location is not null && location is null && proposed.LocationQuote is null && proposed.LocationSource is null)
         {

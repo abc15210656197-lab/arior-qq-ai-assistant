@@ -59,11 +59,15 @@ public sealed partial class AcademicNoticeExtractor
             var academicImages = CollectAcademicImages(byAlias, materialContext.Values.SelectMany(items => items));
             var noticeByAlias = byAlias.Where(pair => result.ContainsKey(pair.Value.Source.MessageId))
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            var extraRules = BuildBatchExtraRules(pending, evidence, academicImages, relevanceRules,
+                dynamicContextMemory, hasOpenFragments: false, recheckExisting: false);
             var request = new AiRequest(modelId, AcademicExtractionPrompt.CommunityChronologicalQuestion, evidence)
             {
                 IsAcademicExtraction = true,
                 IsAcademicCommunityExtraction = true,
                 IsAcademicChronologicalRead = true,
+                AcademicGroupCode = AcademicExtractionWire.ShortGroupCode(groupId),
+                AcademicBatchExtraRules = extraRules,
                 AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(notices),
                 AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(noticeByAlias),
                 AcademicImages = academicImages,
@@ -257,12 +261,14 @@ public sealed partial class AcademicNoticeExtractor
         var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
         var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
-        var question = recheckExisting ? CommunityQuestion + AcademicExtractionPrompt.RecheckExisting : CommunityQuestion;
         var academicImages = CollectAcademicImages(byAlias, contextByAnchor.Values.SelectMany(items => items));
-        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        var extraRules = BuildBatchExtraRules(byAlias.Values, evidence, academicImages, relevanceRules,
+            dynamicContextMemory, hasOpenFragments: false, recheckExisting: recheckExisting);
+        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, CommunityQuestion, evidence)
         {
             IsAcademicExtraction = true,
             IsAcademicCommunityExtraction = true,
+            AcademicBatchExtraRules = extraRules,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byAlias.Values),
             AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(byAlias),
             AcademicImages = academicImages,

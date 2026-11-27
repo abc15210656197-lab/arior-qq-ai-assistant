@@ -136,6 +136,13 @@ internal static class AiRequestPolicy
                 !ids.Contains(image.AcademicEvidenceAlias)) ||
             academicImages.Sum(image => (long)image.EncodedBytes.Length) > CodexCliAiClient.MaximumRequestImageBytes))
             throw error("invalid_input");
+        if (request.AcademicBatchExtraRules is { } extraRules)
+        {
+            if (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning) throw error("invalid_input");
+            RequireText(extraRules, 16_000, error);
+        }
+        if (request.AcademicGroupCode is not null && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning))
+            throw error("invalid_input");
         if (request.IsAcademicGroupBackground && !request.IsAcademicMemoryLearning ||
             request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
             !request.IsAcademicChronologicalRead && evidence.Any(item => item.AcademicTranscriptOnly) ||
@@ -143,7 +150,7 @@ internal static class AiRequestPolicy
             (request.IsAcademicMemoryLearning ? !AcademicMemoryWire.IsValid(request, evidence, existing) :
             request.IsAcademicExtraction ? !AcademicExtractionWire.IsValid(request, evidence, existing, comparison, expanded) :
             request.IsAcademicCommunityExtraction || request.WorkspaceFeedback is not null || existing.Length != 0 ||
-            request.AcademicGroupName is not null || evidence.Any(item =>
+            request.AcademicGroupName is not null || request.AcademicGroupCode is not null || request.AcademicBatchExtraRules is not null || evidence.Any(item =>
                 item.AcademicContextFor is not null || item.AcademicBackgroundOnly || item.AcademicExplicitReplyContext ||
                 item.AcademicCommunityGroup is not null || item.AcademicBackgroundGroupId is not null ||
                 item.AcademicSender is not null)))
@@ -174,6 +181,8 @@ internal static class AiRequestPolicy
             AcademicOpenFragments = Array.AsReadOnly(CaptureOpenFragments(request, error)),
             AcademicImages = Array.AsReadOnly(academicImages),
             AcademicGroupName = request.AcademicGroupName,
+            AcademicGroupCode = request.AcademicGroupCode,
+            AcademicBatchExtraRules = request.AcademicBatchExtraRules,
             WorkspaceMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.Capture(request.WorkspaceMemory, error),
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(request.WorkspaceFeedback, error),
             DynamicContextMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.CaptureDynamic(request.DynamicContextMemory, error),

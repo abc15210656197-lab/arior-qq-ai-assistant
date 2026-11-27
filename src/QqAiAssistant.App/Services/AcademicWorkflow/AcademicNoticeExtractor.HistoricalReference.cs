@@ -5,12 +5,15 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 public sealed partial class AcademicNoticeExtractor
 {
     private static readonly Regex HistoricalAbsoluteDate = Pattern(AbsoluteDatePattern + @"|[0-9０-９]{1,2}[日号]");
-    private static readonly Regex HistoricalWeekday = Pattern(@"(?:周|星期)(?<day>[一二三四五六日天])");
-    private static readonly Regex RecurringSchedule = Pattern(@"每(?:周|星期)|固定(?:时间|时段|安排)|长期安排");
+    private static readonly Regex HistoricalWeekday = Pattern(@"(?:周|星期|礼拜)(?<day>[一二三四五六日天])");
+    private static readonly Regex RecurringSchedule = Pattern(@"每(?:周|星期|礼拜)|固定(?:时间|时段|安排)|长期安排");
     private static readonly Regex HistoricalScheduleContinuation = Pattern(
-        @"^\s*(?:[•·-]\s*)?(?:每?(?:周|星期)[一二三四五六日天]|(?:时间|日期|时刻)\s*[:：]|[0-9０-９]{1,2}[:：点时])");
+        @"^\s*(?:[•·-]\s*)?(?:每?(?:周|星期|礼拜)[一二三四五六日天]|(?:时间|日期|时刻)\s*[:：]|[0-9０-９]{1,2}[:：点时])");
     private static readonly Regex HistoricalNamedBranch = Pattern(
         @"[\p{L}]{2,24}(?:活动|讲座|会议|培训|比赛|竞赛|面试|考试|论坛|沙龙|课程|交流会)");
+
+    private static bool HasHistoricalAbsoluteDate(string text) =>
+        HistoricalAbsoluteDate.IsMatch(TimeToken.Replace(text, " "));
 
     private static string HistoricalSubject(ReplyItem item) => AcademicHistoricalReference.SubjectWithoutCurrentLocation(
         item.Title, Ground(item.Location, item.Evidence, 96));
@@ -27,14 +30,14 @@ public sealed partial class AcademicNoticeExtractor
             !AcademicHistoricalReference.IsPrimarySubject(linked.Text, title)) return [];
 
         // Dates always come from this notice. A dated, temporary occurrence is not a standing schedule.
-        var datedOccurrence = HistoricalAbsoluteDate.IsMatch(linked.Text);
+        var datedOccurrence = HasHistoricalAbsoluteDate(linked.Text);
         var lines = linked.Text.Split(ClauseBreaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var timedLines = lines.Where(line => TimeToken.IsMatch(line)).ToArray();
         var branches = timedLines;
         var result = new List<ScheduleEvidence>();
         foreach (var branch in branches)
         {
-            if (!IsText(branch, 1200, multiline: true) || HistoricalAbsoluteDate.IsMatch(branch) ||
+            if (!IsText(branch, 1200, multiline: true) || HasHistoricalAbsoluteDate(branch) ||
                 datedOccurrence && !RecurringSchedule.IsMatch(branch) ||
                 PriorSchedule.IsMatch(branch) || Reschedule.IsMatch(branch) || Cancellation.IsMatch(branch) ||
                 Uncertain.IsMatch(branch) || currentLocation is not null && !branch.Contains(currentLocation, StringComparison.Ordinal)) continue;

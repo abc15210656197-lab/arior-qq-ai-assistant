@@ -102,14 +102,14 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex MetadataTitle = Pattern(
         @"^\s*(?:活动|报名|服务|提交|开始|结束|截止)?(?:时间|日期|时段|地点|地址|场地|对象|人员|联系方式|负责人|报名方式)(?:\s*[：:]|\s*$)");
     private static readonly Regex EventStart = Pattern("开始|举行|举办|召开|开考|开幕|开课|定于|安排在");
-    // Group chats often write a cutoff as "ddl：" or "最晚" instead of "截止".
-    private const string ShorthandDeadline = @"最晚|[dD][dD][lL]|[dD]eadline|DEADLINE";
-    private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻)?|截至|最迟|" + ShorthandDeadline);
+    // Group chats often write a cutoff as "ddl：", "最晚", "不晚于", "最晚于", or "截止至" instead of "截止".
+    private const string ShorthandDeadline = @"不晚于|不迟于|最晚(?:于|在)?|最迟(?:于|在)?|[dD][dD][lL]|[dD]eadline|DEADLINE";
+    private static readonly Regex DeadlineStatement = Pattern("截止(?:时间|日期|时刻|至|到)?|截至(?:至|到)?|" + ShorthandDeadline);
     internal const string UngroundedDateReviewReason = "未能从原文核实这项安排的日期。";
     internal const string UngroundedUpdateReviewReason = "原文不足以核实具体变更内容或新的时间安排。";
     private static readonly Regex DateListSeparator = Pattern(@"^\s*(?:[、，,／/]|或(?:者)?|和|及|以及|与)\s*$");
     private static readonly Regex DateAnnotation = Pattern(
-        @"[（(](?:(?:本|这|下|上)?周|星期)[一二三四五六日天][）)]|[（(](?<relative>今天|今日|今晚|明天|明日|明晚|大?后天)[）)]");
+        @"[（(](?:(?:本|这|下|上)?(?:周|星期|礼拜))[一二三四五六日天][）)]|[（(](?<relative>今天|今日|今早|今晚|明天|明日|明早|明晚|大?后天|后晚)[）)]");
     private static readonly Regex SeparateItem = Pattern("另[：:]|另有|另外|此外|还有|至于|分别|第[一二三四五六七八九十][、：:]");
     private const string FieldDecoration = @"(?:[\p{So}\p{Sk}\p{M}\p{Cs}•·-]\s*)*";
     private const string ScheduleField =
@@ -117,19 +117,19 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex ScheduleLine = Pattern(ScheduleField + @"\s*[：:]");
     private static readonly Regex ScheduleLink = Pattern(ScheduleField + @"\s*(?:[：:]|是|为|定在)\s*(?:暂定\s*)?$");
     private static readonly Regex DeadlinePrefix = Pattern(
-        @"(?:截止(?:时间|日期|时刻)?|截至|最迟|" + ShorthandDeadline + @"|(?:提交|上交|报名|缴费|填写|填报)(?:时间|日期|时刻|截止))\s*(?:[：:为至于到在]\s*)?(?:[【［\[]\s*)?" +
-        // "最晚本周日11.22": a weekday may stand between the cutoff word and the date it names.
-        @"(?:(?:(?:本|这|下)?周|星期)[一二三四五六日天]\s*)?$");
+        @"(?:截止(?:时间|日期|时刻|至|到)?|截至(?:至|到)?|" + ShorthandDeadline + @"|(?:提交|上交|报名|缴费|填写|填报)(?:时间|日期|时刻|截止))\s*(?:[：:为至于到在]\s*)?(?:[【［\[]\s*)?" +
+        // "最晚本周日11.22" / "最晚礼拜天": a weekday may stand between the cutoff word and the date it names.
+        @"(?:(?:(?:本|这|下)?(?:周|星期|礼拜))[一二三四五六日天]\s*)?$");
     private static readonly Regex DeadlineSuffix = Pattern(
-        @"^\s*(?:[】］\]]\s*)?(?:(?:结束前|之前|以前|之内|前|内)(?:[\s，,。；】］\]]|请|须|需|交|将|把|完成|提交|上交|补交|核对|报名|填写|截止|$)|(?:提交|上交|补交|上传|交(?:作业|报告|论文|材料|实验|线代|承诺书)|填写|填报|缴费|报名(?:截止|结束)|完成|(?:将|把)[^，,。；;\r\n]{1,48}?(?:提交|上交|交到|交给|交至)))");
+        @"^\s*(?:[】］\]]\s*)?(?:(?:结束前|之前|以前|之内|前|内)(?:[\s，,。；】］\]]|请|须|需|交|将|把|完成|提交|上交|补交|核对|报名|填写|截止|$)|(?:提交|上交|补交|上传|交(?:[^，,。；;\r\n]{0,6}?(?:作业|报告|论文|材料|实验|线代|承诺书|表格|表单|登记表|申请表|报名表|资料))|填写|填报|缴费|报名(?:截止|结束)|完成|(?:将|把)[^，,。；;\r\n]{1,48}?(?:提交|上交|交到|交给|交至)))");
     private static readonly Regex TimeRange = Pattern(@"^\s*(?:至|到|[-~—–～]{1,2})\s*$");
     private static readonly Regex OvernightTimeRange = Pattern(@"^\s*(?:至|到|[-~—–～]{1,2})\s*(?:次日|翌日)\s*$");
     private static readonly Regex ContextScheduleWords = Pattern(
-        @"^(?:(?:(?:活动|考试|讲座|会议|上课|补课|提交|报名|缴费|作业)(?:开始|截止)?(?:时间|日期|时刻))|补充|时间|日期|时刻|截止|截至|最晚|最迟|定在|定于|安排在|将在|将于|暂定|次日|翌日|的|是|为|在|于|前|之前|以前|之内|内|开始|举行|举办|进行|结束|至|到|[\s：:，,。；;！!（）()~—–～-])*$");
+        @"^(?:(?:(?:活动|考试|讲座|会议|上课|补课|提交|报名|缴费|作业)(?:开始|截止)?(?:时间|日期|时刻))|补充|时间|日期|时刻|截止|截至|不晚于|不迟于|最晚于|最晚在|最晚|最迟|截止至|截至到|定在|定于|安排在|将在|将于|暂定|次日|翌日|的|是|为|在|于|前|之前|以前|之内|内|开始|举行|举办|进行|结束|至|到|[\s：:，,。；;！!（）()~—–～-])*$");
     private static readonly Regex DateClue = Pattern(
-        "今天|今日|今晚|明天|明日|明晚|后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|月底|月初|[0-9]{1,2}月[0-9]{1,2}|[0-9]{1,2}[/-][0-9]{1,2}|[0-9]{1,2}[日号]");
+        "今天|今日|今早|今晚|明天|明日|明早|明晚|后天|后晚|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|礼拜[一二三四五六日天]|月底|月初|[0-9]{1,2}月[0-9]{1,2}|[0-9]{1,2}[/-\u2010-\u2014\uFF0D][0-9]{1,2}|[0-9]{1,2}[日号]");
     private static readonly Regex BroadSchedulePeriod = Pattern(
-        "(?:上上|下下|上|本|这|下)(?:周末|周|星期)|周末|(?:上|本|这|下)个?月(?:初|中|底|末)?|月(?:初|中|底|末)");
+        "(?:上上|下下|上|本|这|下)(?:周末|周|星期|礼拜)|周末|(?:上|本|这|下)个?月(?:初|中|底|末)?|月(?:初|中|底|末)");
     private static readonly Regex AffirmativeScheduleReply = Pattern(
         @"^(?:有(?:的(?:有的)?)?|是的|对的?|照常|(?:如期|照常|正常)(?:举行|举办|进行))[\s。！!，,～~]*$");
     private static readonly Regex OccurrenceQuestion = Pattern(
@@ -141,11 +141,12 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex AlternativeQuestion = Pattern("还是|或者|或是|哪(?:天|个|场)|挪到|不(?:会|办|举行|举办)");
     private const string WrittenDatePattern =
         @"(?:(?<year>[0-9０-９]{4})[ \t]*年[ \t]*|(?<relativeYear>今年|明年|来年|后年)[ \t]*)?(?<month>[0-9０-９]{1,2})[ \t]*月[ \t]*(?<day>[0-9０-９]{1,2})(?:[ \t]*[日号])?";
+    private const string DateSeparator = @"[-/.．\u2010\u2011\u2012\u2013\u2014\uFF0D]";
     private const string NumericDatePattern =
-        @"(?:(?<year>[0-9０-９]{4})[-/.．])?(?<month>[0-9０-９]{1,2})[-/.．](?<day>[0-9０-９]{1,2})";
+        @"(?:(?<year>[0-9０-９]{4})" + DateSeparator + @")?(?<month>[0-9０-９]{1,2})" + DateSeparator + @"(?<day>[0-9０-９]{1,2})";
     private const string AbsoluteDatePattern = WrittenDatePattern + "|" + NumericDatePattern;
     private static readonly Regex AbsoluteDate = Pattern("^(?:" + AbsoluteDatePattern + ")$");
-    private const string RelativeDatePattern = "今天|今日|今晚|明天|明日|明晚|大?后天|(?:上上|下下|上|本|这|下)?(?:周|星期)[一二三四五六日天]";
+    private const string RelativeDatePattern = "今天|今日|今早|今晚|明天|明日|明早|明晚|大?后天|后晚|(?:上上|下下|上|本|这|下)?(?:周|星期|礼拜)[一二三四五六日天]";
     // Bound numeric components when scanning prose. A room like 1-304 must never supply January 30.
     // The fixed-width lookarounds require the standard regex engine; all numeric components are bounded.
     private const string InTextDatePattern = WrittenDatePattern + @"|(?<![0-9０-９])(?:" +
@@ -153,10 +154,10 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex DateToken = new(InTextDatePattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex OptionDateToken = new(InTextDatePattern + @"|(?<![0-9０-９])(?<listDay>[0-9０-９]{1,2})[日号]",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-    private static readonly Regex WeekDate = Pattern(@"^(?<week>上上|下下|上|本|这|下)?(?:周|星期)(?<day>[一二三四五六日天])$");
+    private static readonly Regex WeekDate = Pattern(@"^(?<week>上上|下下|上|本|这|下)?(?:周|星期|礼拜)(?<day>[一二三四五六日天])$");
     private const string ClockTimePattern =
-        // Also "7pm", "7:30 p.m.", "19点一刻" and the day periods 清晨/早晨/午后/晚间/夜间/夜里.
-        @"(?:(?<period>凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚间|晚上|夜间|夜里)\s*)?(?:(?:(?<hour>[0-9０-９]{1,2})(?<colon>[:：])(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半)|(?<quarter>一刻|三刻))?)(?:\s*(?<meridiem>[aApP])\.?[mM]\.?)?|(?<hour>[0-9０-９]{1,2})\s*(?<meridiem>[aApP])\.?[mM]\.?)";
+        // Also "7pm", "7:30 p.m.", "19点一刻", "下午16： 00" (optional spaces around colon), and 清晨/早晨/午后/晚间/夜间/夜里.
+        @"(?:(?<period>凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚间|晚上|夜间|夜里)\s*)?(?:(?:(?<hour>[0-9０-９]{1,2})\s*(?<colon>[:：])\s*(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半)|(?<quarter>一刻|三刻))?)(?:\s*(?<meridiem>[aApP])\.?[mM]\.?)?|(?<hour>[0-9０-９]{1,2})\s*(?<meridiem>[aApP])\.?[mM]\.?)";
     private static readonly Regex ClockTime = Pattern("^" + ClockTimePattern + "$");
     private static readonly Regex TimeToken = Pattern(ClockTimePattern);
     private const string DayPeriodPattern = "凌晨|清晨|早上|上午|中午|下午|傍晚|晚上";
@@ -313,14 +314,18 @@ public sealed partial class AcademicNoticeExtractor
         var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
         var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
-        var question = recheckExisting ? Question + AcademicExtractionPrompt.RecheckExisting : Question;
         var academicImages = CollectAcademicImages(byId, contextByAnchor.Values.SelectMany(items => items));
         var fragments = OpenFragmentAliases(byId.Values);
-        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
+        var batchGroupId = byId.Values.First().Source.GroupId;
+        var extraRules = BuildBatchExtraRules(byId.Values, evidence, academicImages, relevanceRules,
+            dynamicContextMemory, hasOpenFragments: fragments.Count > 0, recheckExisting: recheckExisting);
+        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, Question, evidence)
         {
             IsAcademicExtraction = true,
-            // One batch is one group, so its name is stated once for the whole request.
+            // One batch is one group, so its name and stable catalog group code are stated once after the cache prefix.
             AcademicGroupName = AcademicExtractionWire.CleanName(byId.Values.First().Source.GroupName, 256),
+            AcademicGroupCode = AcademicExtractionWire.ShortGroupCode(batchGroupId),
+            AcademicBatchExtraRules = extraRules,
             AcademicExistingItems = existingItems,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byId.Values),
             AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(byId),
@@ -731,7 +736,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 var suggestions = new List<AcademicScheduleProposal>();
                 var sentDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
-                var confirmed = ReadRegistration(signup, proposal, notice, context, sentDay, suggestions);
+                var confirmed = ReadRegistration(signup, proposal, notice, context, sentDay, suggestions, sourceAlias);
                 proposal = proposal with
                 {
                     Registration = confirmed,
@@ -916,7 +921,7 @@ public sealed partial class AcademicNoticeExtractor
         }
         if (endTime <= time) endTime = null;
         var course = Ground(item.Course, quote, 150);
-        var locationEvidence = ReadLocationEvidence(item.Location, item.LocationQuote, item.LocationSource, notice, context, notice, quote);
+        var locationEvidence = ReadLocationEvidence(item.Location, item.LocationQuote, item.LocationSource, notice, context, notice, quote, sourceAlias);
         if (locationEvidence is null && item.LocationQuote is null && item.LocationSource is null &&
             Ground(item.Location, contextEvidence?.Quote ?? "", 200) is { } linkedLocation)
             locationEvidence = contextEvidence! with { Quote = linkedLocation };
@@ -1060,7 +1065,7 @@ public sealed partial class AcademicNoticeExtractor
         if (advanced.NoonWording == AcademicNoonWording.Noon && candidate is { Date: not null, Time: null, ScheduleWording: { } noonWording } &&
             noonWording.Contains("中午", StringComparison.Ordinal))
             candidate = candidate with { Time = new TimeOnly(12, 0), ScheduleWording = null };
-        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule);
+        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule, sourceAlias);
         if (candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule)
             candidate = candidate with { ExtractionClaim = OriginalClaim(item) };
         if (reviewedCancel)
@@ -1241,7 +1246,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             var proposals = new List<AcademicScheduleProposal>();
             var registration = ReadRegistration(ReadRegistrationReply(item, notice, context, sourceAlias), candidate, notice, context,
-                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals);
+                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals, sourceAlias);
             candidate = candidate with { Registration = registration,
                 ScheduleProposals = proposals.Count == 0 ? null : proposals.ToImmutableArray() };
         }
@@ -1782,8 +1787,10 @@ public sealed partial class AcademicNoticeExtractor
             if (IsClockConnectedToDate(clause, selected.Match, clock) ||
                 times.Count > 0 && HasClockRangeSeparator(clause, times[^1], clock)) times.Add(clock);
         }
+        var implicitPeriod = times.Count > 0 && IsClockImmediatelyAfterDate(clause, selected.Match, times[0])
+            ? ImplicitPeriodOfDate(selected.Match.Value) : null;
         var time = times.Count == 1
-            ? ParseTime(times[0].Value, allowEndOfDay: kind == AcademicItemKind.Task && selected.Deadline)
+            ? ParseTimeWithImplicitPeriod(times[0].Value, implicitPeriod, allowEndOfDay: kind == AcademicItemKind.Task && selected.Deadline)
             : null;
         TimeOnly? endTime = null;
         if (times is [var start, var end])
@@ -1793,8 +1800,10 @@ public sealed partial class AcademicNoticeExtractor
             var overnight = OvernightTimeRange.IsMatch(separator);
             if (overnight || TimeRange.IsMatch(separator))
             {
-                var possibleStart = ParseTime(start.Value);
-                var possibleEnd = ParseRangeEnd(start.Value, end.Value);
+                var startText = implicitPeriod is not null && !ClockTime.Match(start.Value).Groups["period"].Success
+                    ? implicitPeriod + start.Value : start.Value;
+                var possibleStart = ParseTimeWithImplicitPeriod(start.Value, implicitPeriod);
+                var possibleEnd = ParseRangeEnd(startText, end.Value);
                 // EndTime has no date of its own. Keep incomplete or overnight ranges for review.
                 if (overnight || possibleStart is null || possibleEnd is null || possibleEnd <= possibleStart)
                 {
@@ -1996,7 +2005,9 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     internal static bool IsBeforeDateBoundary(string wording) => BareDateBoundary.IsMatch(wording) &&
-        !wording.StartsWith("今晚", StringComparison.Ordinal) && !wording.StartsWith("明晚", StringComparison.Ordinal);
+        !wording.StartsWith("今早", StringComparison.Ordinal) && !wording.StartsWith("今晚", StringComparison.Ordinal) &&
+        !wording.StartsWith("明早", StringComparison.Ordinal) && !wording.StartsWith("明晚", StringComparison.Ordinal) &&
+        !wording.StartsWith("后晚", StringComparison.Ordinal);
 
     internal static bool HasProvisionalSchedule(AcademicCandidate candidate)
     {
@@ -2165,6 +2176,9 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (source is null) return false;
         if (quote == source) return true;
+        if (quote.Length > 2 && ImplicitPeriodOfDate(quote[..2]) is not null &&
+            quote.AsSpan(2).TrimStart().SequenceEqual(source.AsSpan()))
+            return true;
         // The cited clock may omit its day period. Compare the complete clock body, while
         // the inferred value above still comes from the full source (e.g. 下午4:10 = 16:10).
         var clock = ClockTime.Match(source);
@@ -2208,9 +2222,9 @@ public sealed partial class AcademicNoticeExtractor
         }
         var delta = source switch
         {
-            "今天" or "今日" or "今晚" => 0,
-            "明天" or "明日" or "明晚" => 1,
-            "后天" => 2,
+            "今天" or "今日" or "今早" or "今晚" => 0,
+            "明天" or "明日" or "明早" or "明晚" => 1,
+            "后天" or "后晚" => 2,
             "大后天" => 3,
             _ => int.MinValue
         };
@@ -2242,10 +2256,132 @@ public sealed partial class AcademicNoticeExtractor
 
     private static TimeOnly? GroundedTime(string? value, string? timeQuote, QuoteContext context, bool allowEndOfDay = false)
     {
-        if (ParseModelTime(value, allowEndOfDay) is not { } expected ||
-            GroundToken(timeQuote, context, 48, TimeToken) is not { } source)
-            return null;
-        return ParseTime(source, allowEndOfDay) == expected ? expected : null;
+        if (ParseModelTime(value, allowEndOfDay) is not { } expected || !IsText(timeQuote, 48)) return null;
+        string? prefixedDay = timeQuote.Length > 2 && ImplicitPeriodOfDate(timeQuote[..2]) is not null ? timeQuote[..2] : null;
+        var strippedQuote = prefixedDay is not null ? timeQuote[2..].TrimStart() : timeQuote;
+        foreach (Match match in TimeToken.Matches(context.Clause))
+        {
+            if (match.Index < context.Offset || match.Index + match.Length > context.EndOffset) continue;
+            if (match.Value == timeQuote)
+            {
+                if (ParseTime(match.Value, allowEndOfDay) == expected) return expected;
+                var implicitPeriod = ImplicitPeriodPreceding(context.Clause, match.Index);
+                if (implicitPeriod is not null && ParseTimeWithImplicitPeriod(match.Value, implicitPeriod, allowEndOfDay) == expected)
+                    return expected;
+            }
+            else if (prefixedDay is not null && match.Value == strippedQuote)
+            {
+                var implicitPeriod = ImplicitPeriodPreceding(context.Clause, match.Index);
+                if (implicitPeriod == ImplicitPeriodOfDate(prefixedDay) &&
+                    ParseTimeWithImplicitPeriod(match.Value, implicitPeriod, allowEndOfDay) == expected)
+                    return expected;
+            }
+        }
+        return null;
+    }
+
+    private static string? ImplicitPeriodOfDate(string? dateToken) => dateToken switch
+    {
+        "今晚" or "明晚" or "后晚" => "晚上",
+        "今早" or "明早" => "早上",
+        _ => null
+    };
+
+    private static bool IsClockImmediatelyAfterDate(string clause, Match date, Match clock) =>
+        clock.Index >= date.Index + date.Length &&
+        IsAdjacent(clause, SkipDateAnnotation(clause, date.Index + date.Length), clock);
+
+    private static string? ImplicitPeriodPreceding(string clause, int clockIndex)
+    {
+        var end = clockIndex;
+        while (end > 0 && char.IsWhiteSpace(clause[end - 1])) end--;
+        if (end < 2) return null;
+        return ImplicitPeriodOfDate(clause.Substring(end - 2, 2));
+    }
+
+    private static TimeOnly? ParseTimeWithImplicitPeriod(string source, string? implicitPeriod, bool allowEndOfDay = false)
+    {
+        if (ParseTime(source, allowEndOfDay) is { } direct) return direct;
+        if (implicitPeriod is null) return null;
+        var clock = ClockTime.Match(source);
+        return clock.Success && !clock.Groups["period"].Success && !clock.Groups["meridiem"].Success
+            ? ParseTime(implicitPeriod + source, allowEndOfDay)
+            : null;
+    }
+
+    internal static string? BuildBatchExtraRules(
+        IEnumerable<AcademicNotice> notices,
+        IReadOnlyList<AiEvidence> evidence,
+        IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> academicImages,
+        IReadOnlyDictionary<string, string> relevanceRules,
+        string? dynamicContextMemory,
+        bool hasOpenFragments,
+        bool recheckExisting)
+    {
+        var batch = notices as IReadOnlyList<AcademicNotice> ?? notices.ToArray();
+        var hasLinkedOrImage = academicImages.Count > 0 ||
+            evidence.Any(item => item.AcademicLinkedMaterial is not null) ||
+            batch.Any(notice => notice.IsImageText);
+        var hasRelevance = relevanceRules.Count > 0;
+        var hasRepairOrLookup = batch.Any(notice => notice.RepairFeedback is not null || notice.LookupStatus is not null);
+        var groupBackgroundIds = batch.Select(notice => AcademicExtractionWire.BackgroundGroupId(notice.Source.GroupId))
+            .ToHashSet(StringComparer.Ordinal);
+        var hasPendingQuestions = HasPendingQuestionRegistry(dynamicContextMemory, groupBackgroundIds);
+        var hasUserReadingRule = HasUserAcademicReadingRule(dynamicContextMemory);
+        return AcademicExtractionPrompt.BuildBatchExtraRules(
+            hasLinkedOrImageMaterial: hasLinkedOrImage,
+            hasRelevanceRules: hasRelevance,
+            hasRepairOrLookup: hasRepairOrLookup,
+            hasPendingQuestions: hasPendingQuestions,
+            hasOpenFragments: hasOpenFragments,
+            hasUserReadingRule: hasUserReadingRule,
+            recheckExisting: recheckExisting);
+    }
+
+    private static bool HasPendingQuestionRegistry(string? dynamicContextMemory, HashSet<string> batchBackgroundGroupIds)
+    {
+        if (string.IsNullOrEmpty(dynamicContextMemory) ||
+            !dynamicContextMemory.Contains("\"question_registry\"", StringComparison.Ordinal))
+            return false;
+        foreach (var line in dynamicContextMemory.Split('\n'))
+        {
+            if (!line.Contains("\"question_registry\"", StringComparison.Ordinal)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("question_registry", out var registry) &&
+                    registry.ValueKind == JsonValueKind.Object &&
+                    registry.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String &&
+                    status.GetString() == "pending" &&
+                    registry.TryGetProperty("group_id", out var group) && group.ValueKind == JsonValueKind.String &&
+                    group.GetString() is { } groupId && batchBackgroundGroupIds.Contains(groupId))
+                    return true;
+            }
+            catch (JsonException) { }
+        }
+        return false;
+    }
+
+    private static bool HasUserAcademicReadingRule(string? dynamicContextMemory)
+    {
+        if (string.IsNullOrEmpty(dynamicContextMemory) ||
+            !dynamicContextMemory.Contains("\"user_academic_reading_rule\"", StringComparison.Ordinal))
+            return false;
+        foreach (var line in dynamicContextMemory.Split('\n'))
+        {
+            if (!line.Contains("\"user_academic_reading_rule\"", StringComparison.Ordinal)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("user_academic_reading_rule", out var rule) &&
+                    rule.ValueKind == JsonValueKind.Object)
+                    return true;
+            }
+            catch (JsonException) { }
+        }
+        return false;
     }
 
     private static TimeOnly? ParseTime(string source, bool allowEndOfDay = false)

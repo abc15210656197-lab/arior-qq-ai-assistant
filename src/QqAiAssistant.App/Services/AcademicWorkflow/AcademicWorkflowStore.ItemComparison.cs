@@ -58,13 +58,10 @@ public sealed partial class AcademicWorkflowStore
                     .Take(AcademicExtractionWire.MaximumSavedItemComparisons)
                     .ToArray();
             }
-            // Stable ItemId order keeps the prompt-cache prefix byte-identical across batches and rounds.
+            // Stable ItemId order and batch-independent group codes keep the prompt-cache prefix byte-identical across groups and rounds.
             Array.Sort(eligible, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
             var wireIds = BuildCatalogWireIds(eligible);
-            var officialBatchGroupId = notices.All(notice => !notice.Source.IsCommunity) &&
-                notices.Select(notice => notice.Source.GroupId).Distinct(StringComparer.Ordinal).Count() == 1
-                ? notices[0].Source.GroupId : null;
-            catalog = eligible.Select(item => CompactComparisonValue(item, wireIds.GetValueOrDefault(item.Id), officialBatchGroupId)!)
+            catalog = eligible.Select(item => CompactComparisonValue(item, wireIds.GetValueOrDefault(item.Id))!)
                 .ToArray();
             snapshotItems = eligible.Select(CopyItem).ToArray();
         }
@@ -282,15 +279,14 @@ public sealed partial class AcademicWorkflowStore
     private static DateOnly BeijingDate(DateTimeOffset instant) =>
         DateOnly.FromDateTime(BeijingTime.Of(instant).DateTime);
 
-    private static AcademicSavedItemComparison? CompactComparisonValue(AcademicItem item, string? wireId, string? officialBatchGroupId)
+    private static AcademicSavedItemComparison? CompactComparisonValue(AcademicItem item, string? wireId)
     {
         var value = item.Value;
         var title = AcademicExtractionWire.CleanName(value.DisplayTitle ?? value.Title, 200);
         if (title is null) return null;
         var isOfficial = item.IsManual || item.Sources.Any(source => !source.IsCommunity);
         var hasSessions = item.GetRegistrationSessions().Count > 0;
-        var isOtherGroup = officialBatchGroupId is not null && !item.IsManual &&
-            !item.Sources.Any(source => !source.IsCommunity && source.GroupId == officialBatchGroupId);
+        var groupCode = CatalogGroupCode(item);
         return new(title, value.Kind, Course: null, Audience: null, value.DateRole, value.Date, value.Time, value.EndTime,
             Location: null, AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
             ActivityTitle: null, Session: null, isOfficial, item.IsCompleted)
@@ -299,8 +295,29 @@ public sealed partial class AcademicWorkflowStore
             WireId = wireId,
             IsReview = item.Status == AcademicItemStatus.Review,
             HasSessions = hasSessions,
-            IsOtherGroup = isOtherGroup
+            GroupCode = groupCode
         };
+    }
+
+    private static string? CatalogGroupCode(AcademicItem item)
+    {
+        if (item.IsManual) return "manual";
+        var official = item.Sources
+            .Where(source => !source.IsCommunity && !string.IsNullOrWhiteSpace(source.GroupId))
+            .Select(source => AcademicExtractionWire.ShortGroupCode(source.GroupId))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(code => code, StringComparer.Ordinal)
+            .Take(3)
+            .ToArray();
+        if (official.Length > 0) return string.Join(",", official);
+        var community = item.Sources
+            .Where(source => source.IsCommunity && !string.IsNullOrWhiteSpace(source.GroupId))
+            .Select(source => AcademicExtractionWire.ShortGroupCode(source.GroupId))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(code => code, StringComparer.Ordinal)
+            .Take(3)
+            .ToArray();
+        return community.Length > 0 ? string.Join(",", community) : null;
     }
 
     private static Dictionary<string, string> BuildCatalogWireIds(IReadOnlyList<AcademicItem> items)

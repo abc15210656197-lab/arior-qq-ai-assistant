@@ -334,7 +334,9 @@ public sealed class AcademicScheduleReviewTests
         });
         var verdict = agrees ? """[{"id":"r1","consistent":true}]""" : """[{"id":"r1","consistent":false,"reason":"原文是早7点。"}]""";
 
-        var candidate = Assert.Single((await Extractor(new ScriptedClient(Reply(reply), Reply(verdict)))
+        var extractor = Extractor(new ScriptedClient(Reply(reply), Reply(verdict)));
+        extractor.Options = AcademicAdvancedOptions.Default with { EveningClock = AcademicEveningClock.Review };
+        var candidate = Assert.Single((await extractor
             .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
 
         Assert.Equal(!agrees, candidate.NeedsReview);
@@ -361,7 +363,9 @@ public sealed class AcademicScheduleReviewTests
             new ScriptedClient(Reply(reply))).ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]).ReviewReason);
         var verdict = dateIsFirm ? """[{"id":"r1","consistent":true}]""" : """[{"id":"r1","consistent":false,"reason":"日期只是初定。"}]""";
 
-        var candidate = Assert.Single((await Extractor(new ScriptedClient(Reply(reply), Reply(verdict)))
+        var extractor = Extractor(new ScriptedClient(Reply(reply), Reply(verdict)));
+        extractor.Options = AcademicAdvancedOptions.Default with { EveningClock = AcademicEveningClock.Review };
+        var candidate = Assert.Single((await extractor
             .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
 
         Assert.Equal(!dateIsFirm, candidate.NeedsReview);

@@ -119,10 +119,10 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
         Assert.DoesNotContain("已关闭事项", titles);
         Assert.DoesNotContain("隐藏群保密安排", titles);
 
-        // GroupB item flagged as other_group for official GroupA batch; GroupA & manual items are not
-        Assert.True(catalog.Single(c => c.Title == "书院读书会").IsOtherGroup);
-        Assert.False(catalog.Single(c => c.Title == "力学实验第1次").IsOtherGroup);
-        Assert.False(catalog.Single(c => c.Title == "手动私人待办").IsOtherGroup);
+        // Batch-independent short group codes keep saved_items_for_comparison byte-identical across groups
+        Assert.Equal(AcademicExtractionWire.ShortGroupCode(GroupB), catalog.Single(c => c.Title == "书院读书会").GroupCode);
+        Assert.Equal(AcademicExtractionWire.ShortGroupCode(GroupA), catalog.Single(c => c.Title == "力学实验第1次").GroupCode);
+        Assert.Equal("manual", catalog.Single(c => c.Title == "手动私人待办").GroupCode);
         Assert.True(catalog.Single(c => c.Title == "手动私人待办").IsOfficial);
         Assert.True(catalog.Single(c => c.Title == "大师讲坛报名").HasSessions);
 
@@ -443,13 +443,14 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
         Assert.Single(capturedRequests[1].Evidence);
         Assert.Equal(noticeB.Text, capturedRequests[1].Evidence[0].Text);
 
-        // Prompt Cache prefix through saved_items_for_comparison MUST be byte-identical between Round 1 and Round 2
+        // Prompt Cache prefix through saved_items_for_comparison + group identity MUST be byte-identical between Round 1 and Round 2
+        // (Round 2 appends deterministic lookup guidance in batch_extra_rules right before untrusted_evidence).
         var wire1 = AcademicExtractionWire.BuildUserContent(capturedRequests[0], WireJson);
         var wire2 = AcademicExtractionWire.BuildUserContent(capturedRequests[1], WireJson);
-        const string marker = ",\"untrusted_evidence\":";
-        var idx1 = wire1.IndexOf(marker, StringComparison.Ordinal);
-        var idx2 = wire2.IndexOf(marker, StringComparison.Ordinal);
+        var idx1 = wire1.IndexOf(",\"untrusted_evidence\":", StringComparison.Ordinal);
+        var idx2 = wire2.IndexOf(",\"batch_extra_rules\":", StringComparison.Ordinal);
         Assert.True(idx1 > 0 && idx1 == idx2);
+        Assert.True(idx1 > wire1.IndexOf("\"saved_items_for_comparison\":", StringComparison.Ordinal));
         Assert.Equal(wire1[..idx1], wire2[..idx2]);
 
         // Round 1 has no expanded details; Round 2 expands ONLY talk with full fields and NEVER leaks hidden item

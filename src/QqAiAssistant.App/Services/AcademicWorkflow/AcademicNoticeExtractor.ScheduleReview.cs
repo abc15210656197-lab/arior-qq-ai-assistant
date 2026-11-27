@@ -86,6 +86,7 @@ public sealed partial class AcademicNoticeExtractor
         "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
         "报名主项的 schedule 只填有原文依据的报名截止。没有明确截止时保留未知，照常确认报名；举办时段属于报名场次，即使只有一场，也不能写到报名主项。" +
+        "跨日范围（如某日至某日）或跨午夜时段不能截断为单日写入 schedule，应返回 consistent:false。" +
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
@@ -426,7 +427,12 @@ public sealed partial class AcademicNoticeExtractor
                 return (candidate with { ScheduleProposals = candidate.ScheduleProposals!.Value.Replace(proposal,
                     proposal with { Reason = verified }) }).RequireModelReview(modelReason ?? verified);
             }
-            if (verdict.Schedule is { CitedEvidence: not null } schedule &&
+            var preservesMultiDayRange = candidate.UnrepresentableRange is not null &&
+                verdict.Schedule?.CitedEvidence is { } citedSchedule &&
+                ReadSchedule(citedSchedule.Quote, citedSchedule.Quote, candidate.Kind, candidate.Change,
+                    DateOnly.FromDateTime(citedSchedule.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), candidate.Title)
+                    .UnrepresentableRange is not null;
+            if (verdict.Schedule is { CitedEvidence: not null } schedule && !preservesMultiDayRange &&
                 (candidate.Kind != AcademicItemKind.Task || candidate.Registration is null || schedule.Role == AcademicDateRole.Deadline))
             {
                 if (proposal is not null) candidate = AdoptReviewedProposal(candidate, proposal);
@@ -737,13 +743,24 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (!IsText(item.TimeQuote, 48)) return null;
         var quote = item.TimeQuote.Trim();
-        if (!quote.StartsWith('晚') || quote.StartsWith("晚上", StringComparison.Ordinal) || quote.StartsWith("晚间", StringComparison.Ordinal))
+        if (quote.StartsWith("晚上", StringComparison.Ordinal) || quote.StartsWith("晚间", StringComparison.Ordinal))
             return null;
-        var standalone = false;
-        for (var index = timingEvidence.IndexOf(quote, StringComparison.Ordinal); index >= 0;
-             index = timingEvidence.IndexOf(quote, index + 1, StringComparison.Ordinal))
-            if (index == 0 || timingEvidence[index - 1] != '最') standalone = true;
-        if (!standalone) return null;
-        return ParseTime("晚上" + quote[1..]) is { } evening && ParseModelTime(item.Time, allowEndOfDay: false) == evening ? evening : null;
+        if (quote.StartsWith('晚'))
+        {
+            var standalone = false;
+            for (var index = timingEvidence.IndexOf(quote, StringComparison.Ordinal); index >= 0;
+                 index = timingEvidence.IndexOf(quote, index + 1, StringComparison.Ordinal))
+                if (index == 0 || timingEvidence[index - 1] != '最') standalone = true;
+            if (!standalone) return null;
+            return ParseTime("晚上" + quote[1..]) is { } evening && ParseModelTime(item.Time, allowEndOfDay: false) == evening ? evening : null;
+        }
+        // Also accept bare clock quote (e.g. "8点") immediately preceded by standalone "晚" (never "最晚") in timingEvidence.
+        var prefixed = "晚" + quote;
+        var standalonePrefixed = false;
+        for (var index = timingEvidence.IndexOf(prefixed, StringComparison.Ordinal); index >= 0;
+             index = timingEvidence.IndexOf(prefixed, index + 1, StringComparison.Ordinal))
+            if (index == 0 || timingEvidence[index - 1] != '最') standalonePrefixed = true;
+        if (!standalonePrefixed) return null;
+        return ParseTime("晚上" + quote) is { } parsed && ParseModelTime(item.Time, allowEndOfDay: false) == parsed ? parsed : null;
     }
 }

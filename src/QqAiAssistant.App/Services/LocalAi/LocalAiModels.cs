@@ -182,6 +182,10 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> AcademicImages { get; init; } = [];
     /// <summary>Name of the one group an official extraction batch comes from. Community batches name the group per message.</summary>
     internal string? AcademicGroupName { get; init; }
+    /// <summary>Stable short group tag of the current official/chronological batch, matching saved_items_for_comparison[].group.</summary>
+    internal string? AcademicGroupCode { get; init; }
+    /// <summary>Deterministic on-demand extraction rule modules appended after the stable prompt-cache prefix.</summary>
+    internal string? AcademicBatchExtraRules { get; init; }
     internal string? WorkspaceFeedback { get; init; }
     public IReadOnlyList<AiConversationTurn> ConversationTurns { get; init; } = [];
     /// <summary>User-authored background and preferences, kept separate from authorized source evidence.</summary>

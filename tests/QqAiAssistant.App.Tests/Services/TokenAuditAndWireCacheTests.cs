@@ -33,6 +33,8 @@ public sealed class TokenAuditAndWireCacheTests
         {
             IsAcademicExtraction = true,
             AcademicGroupName = "2026级通知群",
+            AcademicGroupCode = AcademicExtractionWire.ShortGroupCode("g1"),
+            AcademicBatchExtraRules = AcademicExtractionPrompt.RepairAndLookupModule,
             WorkspaceMemory = "# 个人背景\n南大2026级本科生。",
             DynamicContextMemory = "群聊背景用于理解当前消息。\n{\"knowledge_card\":{\"scope\":\"group\",\"text\":\"老地方指仙二201\"}}",
             WorkspaceFeedback = "以下是用户对个别学业事项的处理记录。\n{\"action\":\"忽略\"}",
@@ -48,10 +50,12 @@ public sealed class TokenAuditAndWireCacheTests
                 "question",
                 "source_kind",
                 "user_workspace_memory",
-                "group_name",
-                "dynamic_context_memory",
                 "user_workspace_feedback",
                 "saved_items_for_comparison",
+                "group_name",
+                "group_code",
+                "dynamic_context_memory",
+                "batch_extra_rules",
                 "untrusted_evidence",
                 "recheck_targets",
                 "lookup_status",
@@ -62,9 +66,19 @@ public sealed class TokenAuditAndWireCacheTests
     }
 
     [Fact]
-    public void DifferentOfficialGroupsShareAnIdenticalWirePrefixThroughWorkspaceMemory()
+    public void DifferentOfficialGroupsShareAnIdenticalWirePrefixThroughSavedComparisons()
     {
         const string sharedMemory = "# 个人背景\n技术科学试验班。";
+        const string sharedFeedback = "以下是用户对个别学业事项的处理记录。\n{\"action\":\"采用\"}";
+        var sharedCatalog = new[]
+        {
+            new AcademicSavedItemComparison("实验报告", AcademicItemKind.Task,
+                null, null, AcademicDateRole.Deadline, new DateOnly(2026, 11, 27), null, null, null, null, null, null, true, false)
+            { ItemId = "item-1", GroupCode = AcademicExtractionWire.ShortGroupCode("gA") },
+            new AcademicSavedItemComparison("龙舟体验", AcademicItemKind.Event,
+                null, null, AcademicDateRole.Start, new DateOnly(2026, 11, 28), new TimeOnly(9, 30), null, null, null, null, null, true, false)
+            { ItemId = "item-2", GroupCode = "manual" }
+        };
         var groupA = new AiRequest(
             LocalAiDefaults.PreferredModelId,
             AcademicExtractionPrompt.OfficialQuestion,
@@ -72,7 +86,10 @@ public sealed class TokenAuditAndWireCacheTests
         {
             IsAcademicExtraction = true,
             AcademicGroupName = "通知群A",
+            AcademicGroupCode = AcademicExtractionWire.ShortGroupCode("gA"),
             WorkspaceMemory = sharedMemory,
+            WorkspaceFeedback = sharedFeedback,
+            AcademicSavedItemComparisons = sharedCatalog,
             DynamicContextMemory = "群聊背景用于理解当前消息。\n{\"knowledge_card\":{\"text\":\"群A知识\"}}"
         };
         var groupB = new AiRequest(
@@ -82,16 +99,19 @@ public sealed class TokenAuditAndWireCacheTests
         {
             IsAcademicExtraction = true,
             AcademicGroupName = "通知群B",
+            AcademicGroupCode = AcademicExtractionWire.ShortGroupCode("gB"),
             WorkspaceMemory = sharedMemory,
+            WorkspaceFeedback = sharedFeedback,
+            AcademicSavedItemComparisons = sharedCatalog,
             DynamicContextMemory = "群聊背景用于理解当前消息。\n{\"knowledge_card\":{\"text\":\"群B不同知识\"}}",
-            WorkspaceFeedback = "以下是用户对个别学业事项的处理记录。\n{\"action\":\"采用\"}"
+            AcademicBatchExtraRules = AcademicExtractionPrompt.LinkedMaterialRules
         };
 
         var wireA = AcademicExtractionWire.BuildUserContent(groupA, WireJson);
         var wireB = AcademicExtractionWire.BuildUserContent(groupB, WireJson);
         var splitIndex = wireA.IndexOf(",\"group_name\":", StringComparison.Ordinal);
 
-        Assert.True(splitIndex > AcademicExtractionPrompt.OfficialQuestion.Length);
+        Assert.True(splitIndex > wireA.IndexOf("\"saved_items_for_comparison\":", StringComparison.Ordinal));
         Assert.Equal(wireA[..splitIndex], wireB[..splitIndex]);
     }
 
@@ -185,12 +205,12 @@ public sealed class TokenAuditAndWireCacheTests
         };
 
         using var cDoc = JsonDocument.Parse(AcademicExtractionWire.BuildUserContent(community, WireJson));
-        Assert.Equal(["question", "source_kind", "user_workspace_memory", "dynamic_context_memory"],
-            cDoc.RootElement.EnumerateObject().Select(p => p.Name).Take(4).ToArray());
+        Assert.Equal(["question", "source_kind", "user_workspace_memory", "saved_items_for_comparison", "dynamic_context_memory"],
+            cDoc.RootElement.EnumerateObject().Select(p => p.Name).Take(5).ToArray());
 
         using var chDoc = JsonDocument.Parse(AcademicExtractionWire.BuildUserContent(chrono, WireJson));
-        Assert.Equal(["question", "source_kind", "user_workspace_memory", "group_name", "background_group_id", "dynamic_context_memory"],
-            chDoc.RootElement.EnumerateObject().Select(p => p.Name).Take(6).ToArray());
+        Assert.Equal(["question", "source_kind", "user_workspace_memory", "saved_items_for_comparison", "group_name", "background_group_id", "dynamic_context_memory"],
+            chDoc.RootElement.EnumerateObject().Select(p => p.Name).Take(7).ToArray());
     }
 
     [Fact]

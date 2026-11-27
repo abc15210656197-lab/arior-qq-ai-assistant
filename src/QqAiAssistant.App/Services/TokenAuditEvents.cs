@@ -70,7 +70,9 @@ public static class TokenAuditEvents
         ArgumentNullException.ThrowIfNull(request);
         var kind = Classify(request);
         var question = request.Question ?? string.Empty;
-        var questionBytes = Encoding.UTF8.GetByteCount(question);
+        var extraRules = request.AcademicBatchExtraRules ?? string.Empty;
+        var questionBytes = Encoding.UTF8.GetByteCount(question) + (extraRules.Length == 0 ? 0 : Encoding.UTF8.GetByteCount(extraRules));
+        var questionChars = (long)question.Length + extraRules.Length;
         var workspace = request.WorkspaceMemory ?? string.Empty;
         var workspaceBytes = string.IsNullOrWhiteSpace(workspace) ? 0 : Encoding.UTF8.GetByteCount(workspace);
         var workspaceChars = string.IsNullOrWhiteSpace(workspace) ? 0 : workspace.Length;
@@ -152,7 +154,7 @@ public static class TokenAuditEvents
             SystemInstructionBytes: Math.Max(0, systemInstructionBytes),
             SystemInstructionChars: Math.Max(0, systemInstructionChars),
             QuestionBytes: questionBytes,
-            QuestionChars: question.Length,
+            QuestionChars: questionChars,
             WorkspaceMemoryBytes: workspaceBytes,
             WorkspaceMemoryChars: workspaceChars,
             WorkspaceFeedbackBytes: feedbackBytes,
@@ -292,7 +294,8 @@ public static class TokenAuditEvents
             var hasRepair = request.Evidence.Any(e => e?.AcademicRepairFeedback is not null);
             var hasLookup = request.Evidence.Any(e => e?.AcademicLookupStatus is not null) ||
                 request.AcademicExpandedSavedItems.Count > 0;
-            var hasRecheck = request.Evidence.Any(e => e?.AcademicRecheckTarget is not null);
+            var hasRecheck = request.Evidence.Any(e => e?.AcademicRecheckTarget is not null) ||
+                request.AcademicBatchExtraRules?.Contains("原卡重新核对", StringComparison.Ordinal) == true;
             if (request.IsAcademicChronologicalRead)
                 return hasRepair ? TokenAuditCallKind.AcademicCommunityRepair
                     : hasLookup ? TokenAuditCallKind.AcademicCommunityLookup

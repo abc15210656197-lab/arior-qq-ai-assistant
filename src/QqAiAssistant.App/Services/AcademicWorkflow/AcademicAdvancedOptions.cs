@@ -91,7 +91,7 @@ internal sealed record AcademicAdvancedOptions
     public AcademicHeldItemChange HeldItemChange { get; init; } = AcademicHeldItemChange.MoveAutomatically;
     public AcademicChangePublisher ChangePublisher { get; init; } = AcademicChangePublisher.AnyoneInOfficialGroup;
     public AcademicCommunityOverOfficial CommunityOverOfficial { get; init; } = AcademicCommunityOverOfficial.SuggestOnly;
-    public AcademicEveningClock EveningClock { get; init; } = AcademicEveningClock.Review;
+    public AcademicEveningClock EveningClock { get; init; } = AcademicEveningClock.ReadLocally;
     public AcademicNoonWording NoonWording { get; init; } = AcademicNoonWording.KeepWording;
     public AcademicPendingEndTime PendingEndTime { get; init; } = AcademicPendingEndTime.Review;
     public bool WeekDetailPictures { get; init; } = true;
@@ -153,7 +153,7 @@ internal sealed record AcademicRuleChecks
     public string? ReviewModelId { get; init; }
     public AcademicConflictResolution ConflictResolution { get; init; } = AcademicConflictResolution.AdoptWhenReviewAgrees;
     public AcademicUnverifiedQuoteDisplay UnverifiedQuoteDisplay { get; init; } = AcademicUnverifiedQuoteDisplay.ModelQuote;
-    public AcademicEveningClock EveningClock { get; init; } = AcademicEveningClock.Review;
+    public AcademicEveningClock EveningClock { get; init; } = AcademicEveningClock.ReadLocally;
     public AcademicNoonWording NoonWording { get; init; } = AcademicNoonWording.KeepWording;
     public AcademicPendingEndTime PendingEndTime { get; init; } = AcademicPendingEndTime.Review;
 

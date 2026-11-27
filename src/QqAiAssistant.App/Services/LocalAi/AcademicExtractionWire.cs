@@ -44,6 +44,13 @@ internal static class AcademicExtractionWire
         return "bg_" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("academic-group:" + groupId)));
     }
 
+    /// <summary>Compact, batch-independent short group tag ("gxxxx") for saved_items_for_comparison and group_code.</summary>
+    internal static string ShortGroupCode(string groupId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
+        return "g" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("academic-catalog-group:" + groupId)))[..4];
+    }
+
     internal static bool IsValid(AiRequest request, IReadOnlyList<AiEvidence> evidence, IReadOnlyList<AiAcademicExistingItem> existing,
         IReadOnlyList<AcademicSavedItemComparison>? comparisons = null,
         IReadOnlyList<AiAcademicExpandedSavedItem>? expanded = null)
@@ -54,6 +61,7 @@ internal static class AcademicExtractionWire
             !IsLabel(item.Title, 200) || !Enum.IsDefined(item.Kind) ||
             item.ItemId is { } id && !IsLabel(id, 160) ||
             item.WireId is { } wireId && !IsLabel(wireId, 160) ||
+            item.GroupCode is { } groupCode && !IsLabel(groupCode, 40) ||
             item.DateRole is { } role && !Enum.IsDefined(role) ||
             item.Course is { } course && !IsLabel(course, 150) || item.Audience is { } audience && !IsLabel(audience, 300) ||
             item.Location is { } location && !IsLabel(location, 200) ||
@@ -73,6 +81,7 @@ internal static class AcademicExtractionWire
                 item.AcademicBackgroundOnly || item.AcademicExplicitReplyContext || item.AcademicRelatedGroupName is not null ||
                 !IsLabel(material.Title, 240) || !IsMaterialAddress(material)) ||
             item.AcademicLinkedMaterial is null && item.AcademicLinkedMaterialUnread)) return false;
+        if (request.AcademicGroupCode is { } batchGroupCode && !IsLabel(batchGroupCode, 40)) return false;
         if (request.IsAcademicCommunityExtraction)
         {
             if (existing.Count != 0 || request.AcademicGroupName is not null || !IsValidCommunity(evidence, out var communityNotices) ||
@@ -258,11 +267,10 @@ internal static class AcademicExtractionWire
 
     internal static string BuildUserContent(AiRequest request, JsonSerializerOptions options)
     {
-        // Order fields from most-stable to most-volatile so OpenAI/Qwen prefix prompt caching hits across groups
-        // (question + source_kind + user_workspace_memory) and across lookup/repair rounds of the same batch
-        // (+ group identity + dynamic_context_memory + feedback + saved comparisons) before untrusted evidence
-        // and round-specific metadata.
-        var payload = new Dictionary<string, object?>(16, StringComparer.Ordinal)
+        // Order fields strictly from cross-group immutable prefix to per-group/per-batch dynamic suffix so prefix
+        // prompt caching hits across different groups through saved_items_for_comparison, and across lookup/repair
+        // rounds of the same batch through dynamic_context_memory.
+        var payload = new Dictionary<string, object?>(18, StringComparer.Ordinal)
         {
             ["question"] = request.Question,
             ["source_kind"] = request.IsAcademicChronologicalRead ? "academic_community_chronological_read" :
@@ -270,23 +278,29 @@ internal static class AcademicExtractionWire
         };
         if (!string.IsNullOrWhiteSpace(request.WorkspaceMemory))
             payload["user_workspace_memory"] = request.WorkspaceMemory;
+        if (!string.IsNullOrWhiteSpace(request.WorkspaceFeedback))
+            payload["user_workspace_feedback"] = request.WorkspaceFeedback;
+
+        payload["saved_items_for_comparison"] = ComparisonRows(request);
 
         if (request.IsAcademicChronologicalRead)
         {
             payload["group_name"] = request.Evidence[0].AcademicCommunityGroup!.DisplayName;
+            if (!string.IsNullOrWhiteSpace(request.AcademicGroupCode))
+                payload["group_code"] = request.AcademicGroupCode;
             payload["background_group_id"] = request.Evidence[0].AcademicBackgroundGroupId;
         }
         else if (!request.IsAcademicCommunityExtraction)
         {
             payload["group_name"] = request.AcademicGroupName;
+            if (!string.IsNullOrWhiteSpace(request.AcademicGroupCode))
+                payload["group_code"] = request.AcademicGroupCode;
         }
 
         if (!string.IsNullOrWhiteSpace(request.DynamicContextMemory))
             payload["dynamic_context_memory"] = request.DynamicContextMemory;
-        if (!string.IsNullOrWhiteSpace(request.WorkspaceFeedback))
-            payload["user_workspace_feedback"] = request.WorkspaceFeedback;
-
-        payload["saved_items_for_comparison"] = ComparisonRows(request);
+        if (!string.IsNullOrWhiteSpace(request.AcademicBatchExtraRules))
+            payload["batch_extra_rules"] = request.AcademicBatchExtraRules;
 
         if (request.IsAcademicChronologicalRead)
         {
@@ -534,7 +548,7 @@ internal static class AcademicExtractionWire
         if (item.IsReview) row["review"] = true;
         if (!item.IsOfficial) row["official"] = false;
         if (item.HasSessions || item.Session is not null || item.ScheduledSessions.Count > 0) row["has_sessions"] = true;
-        if (item.IsOtherGroup) row["other_group"] = true;
+        if (item.GroupCode is { Length: > 0 } groupCode) row["g"] = groupCode;
         return row;
     }
 

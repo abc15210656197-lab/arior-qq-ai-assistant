@@ -32,7 +32,8 @@ public sealed record AcademicRequestComposition(int Calls, long InstructionChara
         var comparison = MeasureComparison(request);
         var messages = request.Evidence.Sum(evidence => (long)evidence.Text.Length + (evidence.SourceLabel?.Length ?? 0) +
             (evidence.AcademicLearningContext?.Length ?? 0));
-        return new(1, request.Question.Length, background, comparison, messages, request.AcademicImages.Count);
+        return new(1, (long)request.Question.Length + (request.AcademicBatchExtraRules?.Length ?? 0),
+            background, comparison, messages, request.AcademicImages.Count);
     }
 
     // Measuring must never stop a batch: a list that cannot be written out counts as a rough size per entry.

@@ -69,7 +69,7 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
 
         var entry = Assert.Single(attachedNotice.SavedItemsForComparison, item => item.ItemId == manual.Id);
         Assert.True(entry.IsOfficial);
-        Assert.False(entry.IsOtherGroup);
+        Assert.Equal("manual", entry.GroupCode);
 
         var details = store.ResolveSavedItemDetails(attachedNotice, [manual.Id], authorized, out var rejectedCount);
         Assert.Equal(0, rejectedCount);
