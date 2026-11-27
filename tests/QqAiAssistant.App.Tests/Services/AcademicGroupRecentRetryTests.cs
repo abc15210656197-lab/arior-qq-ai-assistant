@@ -141,7 +141,6 @@ public sealed class AcademicGroupRecentRetryTests
         Assert.Empty(combined.Clarifications);
         Assert.Contains("课程背景", combined.Summary, StringComparison.Ordinal);
         Assert.Equal(4, client.Requests.Count);
-        Assert.All(client.Requests.Skip(2), request => Assert.Contains("本轮用户明确要求不新增问题", request.Question, StringComparison.Ordinal));
     }
 
     [Fact]

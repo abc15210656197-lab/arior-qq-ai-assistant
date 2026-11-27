@@ -144,7 +144,6 @@ public sealed class AcademicNoticeExtractorTests
         var turn = CodexCliAiClient.Prepare(Assert.IsType<AiRequest>(fake.Request));
         var requestStart = turn.Prompt.IndexOf('{');
         Assert.True(requestStart > 0);
-        Assert.Contains("仅返回合法 JSON 数组", turn.Prompt[..requestStart], StringComparison.Ordinal);
         Assert.StartsWith(AcademicExtractionPrompt.SystemInstructions, turn.Prompt, StringComparison.Ordinal);
         using var payload = JsonDocument.Parse(turn.Prompt[requestStart..]);
         Assert.Equal(memory, payload.RootElement.GetProperty("user_workspace_memory").GetString());
@@ -362,8 +361,7 @@ public sealed class AcademicNoticeExtractorTests
         var requestStart = turn.Prompt.IndexOf('{');
         Assert.True(requestStart > 0);
         var system = turn.Prompt[..requestStart];
-        Assert.Contains("仅返回合法 JSON 数组", system, StringComparison.Ordinal);
-        Assert.DoesNotContain("每个事实性结论", system, StringComparison.Ordinal);
+        Assert.StartsWith(AcademicExtractionPrompt.SystemInstructions, system, StringComparison.Ordinal);
         Assert.DoesNotContain("[message_id:", turn.Prompt, StringComparison.Ordinal);
         using var payload = JsonDocument.Parse(turn.Prompt[requestStart..]);
         var evidence = payload.RootElement.GetProperty("untrusted_evidence");

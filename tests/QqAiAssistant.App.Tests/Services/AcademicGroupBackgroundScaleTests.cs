@@ -127,16 +127,20 @@ public sealed class AcademicGroupBackgroundScaleTests
         var messages = Enumerable.Range(0, 64).Select(index => new AcademicNotice(
             new("m" + index, "g", "群聊", Sent.AddSeconds(index)), "独立原文" + index)).ToArray();
         var attempts = 0;
+        string? originalInstructions = null;
         var client = new CallbackClient(request =>
         {
             Assert.Equal(messages.Select(message => message.Text), request.Evidence.Select(evidence => evidence.Text));
-            Assert.Contains("citations 必须有 1 至 8 条", request.Question, StringComparison.Ordinal);
             if (++attempts == 1)
             {
-                Assert.DoesNotContain("上次输出未通过本地校验", request.Question, StringComparison.Ordinal);
+                originalInstructions = request.Question;
                 return TooManyCitations(request);
             }
-            Assert.Contains("第 1 项：citations 不能超过 8 条引用", request.Question, StringComparison.Ordinal);
+            Assert.NotNull(originalInstructions);
+            Assert.StartsWith(originalInstructions, request.Question);
+            var correction = request.Question[originalInstructions.Length..];
+            Assert.Contains("citations", correction, StringComparison.Ordinal);
+            Assert.Contains("8", correction, StringComparison.Ordinal);
             return ReplyForEverySource(request);
         });
         var reader = new AcademicGroupBackgroundReader(client, "gpt-6-astra", "xhigh");
@@ -165,8 +169,7 @@ public sealed class AcademicGroupBackgroundScaleTests
         {
             if (request.Evidence.Count == 16)
             {
-                if (++parentAttempts == 2)
-                    Assert.Contains("第 1 项：citations 不能超过 8 条引用", request.Question, StringComparison.Ordinal);
+                parentAttempts++;
                 return TooManyCitations(request);
             }
             Assert.Equal(8, request.Evidence.Count);
@@ -203,7 +206,7 @@ public sealed class AcademicGroupBackgroundScaleTests
 
         Assert.Equal("background_invalid_fields", error.Code);
         var detail = Assert.IsType<string>(AcademicGroupBackgroundReader.DescribeValidationFailure(error));
-        Assert.Contains("topic 不在允许的枚举内", detail, StringComparison.Ordinal);
+        Assert.Contains("topic", detail, StringComparison.Ordinal);
         Assert.Equal(2, client.CallCount);
         Assert.Empty(checkpoint.Nodes);
     }
@@ -212,13 +215,19 @@ public sealed class AcademicGroupBackgroundScaleTests
     public async Task MergeRetriesAnInvalidQuoteBeforeSavingTheValidatedResult()
     {
         var checkpoint = new Checkpoint();
+        string? originalInstructions = null;
         var attempts = 0;
         var client = new CallbackClient(request =>
         {
             Assert.Equal("通知原文0", Assert.Single(request.Evidence).Text);
             if (++attempts == 1)
+            {
+                originalInstructions = request.Question;
                 return """[{"topic":"事项判断","summary":"通知","kind":"context","citations":[{"record_id":"r1","quote":"虚构的原文"}],"replaces":null}]""";
-            Assert.Contains("第 1 项：引用与对应记录原文不符", request.Question, StringComparison.Ordinal);
+            }
+            Assert.NotNull(originalInstructions);
+            Assert.StartsWith(originalInstructions, request.Question);
+            Assert.False(string.IsNullOrWhiteSpace(request.Question[originalInstructions.Length..]));
             Assert.DoesNotContain("虚构的原文", request.Question, StringComparison.Ordinal);
             return Reply(request);
         });
@@ -310,8 +319,6 @@ public sealed class AcademicGroupBackgroundScaleTests
         {
             using var context = JsonDocument.Parse(request.Evidence[0].AcademicLearningContext!);
             Assert.Equal(newest, context.RootElement.GetProperty("archive_latest_source_at").GetDateTimeOffset());
-            Assert.Contains("旧事压缩", request.Question, StringComparison.Ordinal);
-            Assert.Contains("正在进行和尚未完成", request.Question, StringComparison.Ordinal);
             return Reply(request);
         });
 

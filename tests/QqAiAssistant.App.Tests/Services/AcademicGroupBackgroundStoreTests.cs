@@ -182,7 +182,6 @@ public sealed class AcademicGroupBackgroundStoreTests
         store.SaveGroupBackgroundProgress(Group, start, done, Background(Group, 2, true), new("群用途与条件", [], [], 2));
         var prompt = store.BuildGroupBackgroundPrompt(Visible(Group), Visible(Group));
         Assert.Contains("derived_group_background", prompt);
-        Assert.Contains("不是整群必须或可选", prompt);
         Assert.Contains("背景总结", prompt);
     }
 

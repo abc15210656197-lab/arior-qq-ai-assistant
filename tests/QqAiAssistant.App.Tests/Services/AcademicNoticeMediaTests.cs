@@ -67,7 +67,9 @@ public sealed class AcademicNoticeMediaTests
         var sentImage = Assert.Single(request.AcademicImages);
         Assert.Equal("m2", sentImage.AcademicEvidenceAlias);
         var prepared = CodexCliAiClient.Prepare(request, request.AcademicImages);
-        Assert.Contains("第 1 张图像 · 原文编号 m2", prepared.Prompt, StringComparison.Ordinal);
+        var withoutImage = CodexCliAiClient.Prepare(request);
+        var mapping = prepared.Prompt.Split('\n').Except(withoutImage.Prompt.Split('\n'));
+        Assert.Contains(mapping, line => System.Text.RegularExpressions.Regex.IsMatch(line, @"\bm2\b"));
     }
 
     [Fact]

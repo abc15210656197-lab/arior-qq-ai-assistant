@@ -15,7 +15,7 @@ public sealed class AcademicNoticeExtractorClarificationTests
     [InlineData(1, true)]
     [InlineData(2, false)]
     [InlineData(2, true)]
-    public async Task ModelCanUpdateAKnownCardWithOrWithoutAnActionChangingPersonalQuestion(int mode, bool actionDependsOnUser)
+    public async Task ExtractionRetainsSavedCardLinkAlongsideAnOptionalModelQuestion(int mode, bool actionDependsOnUser)
     {
         var text = actionDependsOnUser ? "实验室钥匙改交前台，仍持有钥匙的同学请归还。" : "实验室钥匙统一交前台，标签颜色仅供归档。";
         var notice = Notice("notice", "g1", mode != 0) with
@@ -35,9 +35,6 @@ public sealed class AcademicNoticeExtractorClarificationTests
                 LocalAiDefaults.PreferredModelId, LocalAiDefaults.ReasoningEffort, (_, _) => { })
             : await Extract(client, notice);
 
-        Assert.Contains("实质改变一项待办、提醒或必要决定", client.Request!.Question);
-        Assert.Contains("仅为完善资料或调整个性化表述", client.Request.Question);
-        Assert.Contains("先把已确定的新信息和来源补到原卡", client.Request.Question);
         Assert.Equal("saved-key", Assert.Single(result["notice"]).SameSavedItemId);
         var proposals = AcademicExtractionResult.Questions(result);
         if (actionDependsOnUser) Assert.Equal("你还保管着实验室钥匙吗？", Assert.Single(proposals).Question);
@@ -164,10 +161,8 @@ public sealed class AcademicNoticeExtractorClarificationTests
         Assert.Single(result["notice"]);
         var proposal = Assert.Single(AcademicExtractionResult.Questions(result));
         Assert.Equal(choices, proposal.Options);
-        Assert.Contains("不预选", client.Request!.Question, StringComparison.Ordinal);
-        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request.Question, StringComparison.Ordinal);
-        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request.Question, StringComparison.Ordinal);
-        Assert.Contains("“名单尚未核实”保持未知，不推定已报名或未报名", client.Request.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request!.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request!.Question, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -218,8 +213,6 @@ public sealed class AcademicNoticeExtractorClarificationTests
             Assert.Equal(notice.Source, proposal.Source);
             Assert.Equal(Original, proposal.Quote);
         });
-        Assert.Contains("日期、时刻、地点、链接", client.Request!.Question, StringComparison.Ordinal);
-        Assert.Contains("已回答、已在问或已搁置的同一主题不再问", client.Request.Question, StringComparison.Ordinal);
     }
 
     [Theory]

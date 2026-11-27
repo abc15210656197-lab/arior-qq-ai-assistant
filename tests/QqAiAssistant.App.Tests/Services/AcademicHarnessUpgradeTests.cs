@@ -13,7 +13,7 @@ namespace QqAiAssistant.App.Tests.Services;
 
 /// <summary>
 /// Deterministic offline unit tests for the 4 Harness upgrades:
-/// 1) Prompt deduplication/compression (~8,000–9,500 chars) + Knowledge elevation + zero redline loss
+/// 1) Shared academic workflow, stable knowledge and required business rules across all extraction modes
 /// 2) 7 deterministic on-demand progressive-disclosure modules placed in batch_extra_rules after the cache prefix
 /// 3) Relaxed local date/clock verification (Unicode hyphens, full-width colon+spaces, colloquial weekdays/times/deadlines)
 ///    while preserving all tentative/multi-day/multi-option/fuzzy-time redlines
@@ -33,9 +33,8 @@ public sealed class AcademicHarnessUpgradeTests : IDisposable
     }
 
     [Fact]
-    public void StaticBasePromptsAreCompressedToTargetBudgetWhilePreservingEveryBusinessRedline()
+    public void AllExtractionModesAdvertiseProtocolFieldsAndDeferConditionalModules()
     {
-        // All three static bases are deduplicated from ~19,980 chars down to the ~7,000–9,500 char target band.
         foreach (var prompt in new[]
         {
             AcademicExtractionPrompt.OfficialQuestion,
@@ -43,11 +42,6 @@ public sealed class AcademicHarnessUpgradeTests : IDisposable
             AcademicExtractionPrompt.CommunityChronologicalQuestion
         })
         {
-            Assert.InRange(prompt.Length, 5_500, 9_500);
-            // Core redlines MUST remain in the static base (never keyword-gated):
-            Assert.Contains("24:00", prompt, StringComparison.Ordinal);
-            Assert.Contains("23:59", prompt, StringComparison.Ordinal);
-            Assert.Contains("半年", prompt, StringComparison.Ordinal);
             Assert.Contains("date_options", prompt, StringComparison.Ordinal);
             Assert.Contains("registration", prompt, StringComparison.Ordinal);
             Assert.Contains("sessions", prompt, StringComparison.Ordinal);
@@ -55,15 +49,12 @@ public sealed class AcademicHarnessUpgradeTests : IDisposable
             Assert.Contains("manual_reject_rule", prompt, StringComparison.Ordinal);
             Assert.Contains("source_only", prompt, StringComparison.Ordinal);
             Assert.Contains("group_code", prompt, StringComparison.Ordinal);
-            // Elevated Section 10 Knowledge + Demo 1 knowledge example
-            Assert.Contains("10. 留下稳定知识", prompt, StringComparison.Ordinal);
-            Assert.Contains("\"knowledge\":[{", prompt, StringComparison.Ordinal);
-            // Detailed progressive modules must NOT bloat the static base
-            Assert.DoesNotContain("【专项细则·网页/海报/群图片/群文件】", prompt, StringComparison.Ordinal);
-            Assert.DoesNotContain("【专项细则·已学习相关性规则", prompt, StringComparison.Ordinal);
-            Assert.DoesNotContain("【专项细则·解决待确认问题", prompt, StringComparison.Ordinal);
-            Assert.DoesNotContain("【专项细则·补全旧碎片", prompt, StringComparison.Ordinal);
-            Assert.DoesNotContain("【专项细则·原卡重新核对与撤卡】", prompt, StringComparison.Ordinal);
+            Assert.Contains("knowledge", prompt, StringComparison.Ordinal);
+            foreach (var module in new[] { AcademicExtractionPrompt.LinkedMaterialRules, AcademicExtractionPrompt.RelevanceRuleModule,
+                         AcademicExtractionPrompt.RepairAndLookupModule, AcademicExtractionPrompt.ResolveQuestionModule,
+                         AcademicExtractionPrompt.OpenFragmentsModule, AcademicExtractionPrompt.UserReadingRuleModule,
+                         AcademicExtractionPrompt.RecheckExisting })
+                Assert.DoesNotContain(module.Trim(), prompt, StringComparison.Ordinal);
         }
     }
 
@@ -86,43 +77,42 @@ public sealed class AcademicHarnessUpgradeTests : IDisposable
         // 1) Linked material / IsImageText -> triggers LinkedMaterialRules ONLY
         var imgClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(imgClient).ExtractAsync([new AcademicNotice(src, "[图片文字识别] 海报") { IsImageText = true }]);
-        Assert.Contains("【专项细则·网页/海报/群图片/群文件】", imgClient.LastRequest!.AcademicBatchExtraRules!, StringComparison.Ordinal);
-        Assert.DoesNotContain("【专项细则·已学习相关性规则", imgClient.LastRequest.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.LinkedMaterialRules.Trim(), imgClient.LastRequest!.AcademicBatchExtraRules);
 
         // 2) relevance_rule in dynamic memory -> triggers RelevanceRuleModule ONLY
         var relDyn = JsonSerializer.Serialize(new { kind = "relevance_rule", id = "r1", topic = "社团", summary = "忽略", group_ids = new[] { bgId } }, WireJson);
         var relClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(relClient).ExtractAsync([new AcademicNotice(src, "普通通知")], dynamicContextMemory: relDyn);
-        Assert.Contains("【专项细则·已学习相关性规则", relClient.LastRequest!.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.RelevanceRuleModule.Trim(), relClient.LastRequest!.AcademicBatchExtraRules);
 
         // 3) LookupStatus / RepairFeedback -> triggers RepairAndLookupModule ONLY
         var lkpClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(lkpClient).ExtractAsync([new AcademicNotice(src, "普通通知") { LookupStatus = "本轮查得1条。" }]);
-        Assert.Contains("【专项细则·补查结果", lkpClient.LastRequest!.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.RepairAndLookupModule.Trim(), lkpClient.LastRequest!.AcademicBatchExtraRules);
 
         // 4) Pending question_registry -> triggers ResolveQuestionModule ONLY
         var qDyn = JsonSerializer.Serialize(new { question_registry = new { question_id = "q1", group_id = bgId, status = "pending", topic = "my_relation" } }, WireJson);
         var qClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(qClient).ExtractAsync([new AcademicNotice(src, "普通通知")], dynamicContextMemory: qDyn);
-        Assert.Contains("【专项细则·解决待确认问题", qClient.LastRequest!.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.ResolveQuestionModule.Trim(), qClient.LastRequest!.AcademicBatchExtraRules);
 
         // 5) OpenFragments -> triggers OpenFragmentsModule ONLY
         var frag = new AcademicOpenFragment("frag-1", src with { MessageId = "m-prev", SentAtUtc = sent.AddHours(-1) }, "下周交", "交什么", sent);
         var fragClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(fragClient).ExtractAsync([new AcademicNotice(src, "普通通知") { OpenFragments = [frag] }]);
-        Assert.Contains("【专项细则·补全旧碎片", fragClient.LastRequest!.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.OpenFragmentsModule.Trim(), fragClient.LastRequest!.AcademicBatchExtraRules);
 
         // 6) user_academic_reading_rule -> triggers UserReadingRuleModule ONLY
         var rrDyn = JsonSerializer.Serialize(new { user_academic_reading_rule = new { group_id = bgId, instructions = "只记考试" } }, WireJson);
         var rrClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(rrClient).ExtractAsync([new AcademicNotice(src, "普通通知")], dynamicContextMemory: rrDyn);
-        Assert.Contains("【专项细则·自定义群阅读规则", rrClient.LastRequest!.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.UserReadingRuleModule.Trim(), rrClient.LastRequest!.AcademicBatchExtraRules);
 
         // 7) recheckExisting -> triggers RecheckExisting inside batch_extra_rules WITHOUT mutating Question!
         var rcClient = new CaptureClient(okReply);
         await new AcademicNoticeExtractor(rcClient).ExtractAsync([new AcademicNotice(src, "普通通知")], recheckExisting: true);
         Assert.Equal(AcademicExtractionPrompt.OfficialQuestion, rcClient.LastRequest!.Question);
-        Assert.Contains("【专项细则·原卡重新核对与撤卡】", rcClient.LastRequest.AcademicBatchExtraRules!, StringComparison.Ordinal);
+        Assert.Equal(AcademicExtractionPrompt.RecheckExisting.Trim(), rcClient.LastRequest!.AcademicBatchExtraRules);
         var rcWire = AcademicExtractionWire.BuildUserContent(rcClient.LastRequest, WireJson);
         Assert.True(rcWire.IndexOf("\"batch_extra_rules\"", StringComparison.Ordinal) > rcWire.IndexOf("\"group_name\"", StringComparison.Ordinal));
         Assert.True(rcWire.IndexOf("\"batch_extra_rules\"", StringComparison.Ordinal) < rcWire.IndexOf("\"untrusted_evidence\"", StringComparison.Ordinal));

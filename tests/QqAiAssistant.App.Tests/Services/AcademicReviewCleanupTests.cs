@@ -47,7 +47,9 @@ public sealed class AcademicReviewCleanupTests
         Assert.Equal(Cutoff.AddTicks(-1), Assert.Single(feedback.Origins).SentAtUtc);
         var prompt = store.BuildFeedbackPrompt(new QueryScope([Group], Cutoff.AddDays(-1), Cutoff), "old");
         Assert.NotNull(prompt);
-        Assert.Contains("不可推断用户身份、长期偏好", prompt);
+        using var record = System.Text.Json.JsonDocument.Parse(prompt.Split('\n').Last());
+        Assert.Equal(feedback.Before.Title, record.RootElement.GetProperty("item").GetProperty("title").GetString());
+        Assert.Equal(feedback.Reason, record.RootElement.GetProperty("user_reason").GetString());
         var learning = store.ReadLearningSnapshot();
         Assert.Empty(learning.Memories);
         Assert.False(feedback.WasPendingReview);

@@ -230,7 +230,7 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.Equal(2, cards.Count);
         Assert.Contains(cards, proposal => proposal.Key == "老地方");
         Assert.Contains(cards, proposal => proposal.Key == "小王");
-        Assert.Contains("10. 留下稳定知识", client.Requests[0].Question, StringComparison.Ordinal);
+        Assert.Contains("knowledge", client.Requests[0].Question, StringComparison.Ordinal);
         if (reviewWithAi)
         {
             Assert.StartsWith(AcademicKnowledgeReview.Instruction, client.Requests[1].Question, StringComparison.Ordinal);

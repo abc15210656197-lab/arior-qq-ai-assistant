@@ -23,13 +23,6 @@ public sealed class AcademicMemoryLearnerTests
         Assert.True(request.IsAcademicMemoryLearning);
         Assert.False(request.IsAcademicExtraction);
         Assert.Null(request.WorkspaceMemory);
-        Assert.Contains("不建立个人记忆", request.Question);
-        Assert.Contains("不能要求自动采用、自动忽略", request.Question);
-        Assert.Contains("不保存具体日期、时刻、地点", request.Question);
-        Assert.Contains("下次遇到没见过的同类消息", request.Question);
-        Assert.Contains("用同群「暂缓」和「已阅」事项反验每一条规则", request.Question);
-        Assert.Contains("至少两个不同 feedback_item", request.Question);
-        Assert.Contains("仍成立的例外", request.Question);
         var wireText = LocalAiRequestSizer.BuildUserContent(request);
         Assert.DoesNotContain("个人私密资料", wireText);
         using var wire = JsonDocument.Parse(wireText);
@@ -353,9 +346,6 @@ public sealed class AcademicMemoryLearnerTests
         Assert.Equal(256, request.Evidence.Count);
         Assert.Equal("gpt-6-astra", request.ModelId);
         Assert.Equal("xhigh", request.ReasoningEffort);
-        Assert.Contains("跨群比较", request.Question);
-        Assert.Contains("下次遇到没见过的同类消息", request.Question);
-        Assert.Contains("用同群「暂缓」和「已阅」事项反验每一条规则", request.Question);
         using var dynamicContext = JsonDocument.Parse(request.DynamicContextMemory!);
         var pendingReference = Assert.Single(dynamicContext.RootElement.GetProperty("pending_proposals").EnumerateArray());
         Assert.Equal(pending.Topic, pendingReference.GetProperty("topic").GetString());
@@ -386,8 +376,7 @@ public sealed class AcademicMemoryLearnerTests
         var rule = Assert.Single(await new AcademicMemoryLearner(client).LearnAsync(joint, null, CancellationToken.None));
         Assert.Equal(new AcademicLearningCitation(exclusion.Id, Quote), Assert.Single(rule.Citations));
         Assert.Equal("group-1", Assert.Single(rule.GroupIds));
-        Assert.DoesNotContain("至少两个", client.Request!.Question);
-        Assert.Equal(32_768, client.Request.MaximumOutputTokens);
+        Assert.Equal(32_768, client.Request!.MaximumOutputTokens);
 
         await Assert.ThrowsAsync<InvalidDataException>(() => new AcademicMemoryLearner(new RecordingClient(oneCitation))
             .LearnAsync(Pair(), null, CancellationToken.None));

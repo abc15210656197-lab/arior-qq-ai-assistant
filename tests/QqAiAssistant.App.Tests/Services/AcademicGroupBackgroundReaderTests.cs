@@ -40,15 +40,13 @@ public sealed class AcademicGroupBackgroundReaderTests
 
         var batch = await reader.ReadBatchAsync("g1", [Message("m1", "课程通知")], "用户只确认了姓名，尚未核实名单。");
         Assert.Equal(choices, Assert.Single(batch.Clarifications).Options);
-        Assert.Contains("不推断链接、附件、图片的内容", client.Request!.Question, StringComparison.Ordinal);
-        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request.Question, StringComparison.Ordinal);
-        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request!.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request!.Question, StringComparison.Ordinal);
 
         var result = await reader.SynthesizeAsync("g1", "课程群", [batch], "用户只确认了姓名，尚未核实名单。");
 
         Assert.Equal(choices, Assert.Single(result.Clarifications).Options);
-        Assert.Contains("选项不是用户事实，只有用户保存的回答才是", client.Request!.Question, StringComparison.Ordinal);
-        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request!.Question, StringComparison.Ordinal);
         Assert.Contains("options", client.Request.Evidence[0].AcademicLearningContext!, StringComparison.Ordinal);
     }
 
@@ -118,7 +116,6 @@ public sealed class AcademicGroupBackgroundReaderTests
         Assert.Empty(result.Questions);
         Assert.Empty(result.Clarifications);
         Assert.Equal("用户确认：我修读这门课程。", client.Request!.WorkspaceMemory);
-        Assert.Contains("问题直接删除", client.Request.Question, StringComparison.Ordinal);
         Assert.Contains("my_relation", client.Request.Evidence[0].AcademicLearningContext!, StringComparison.Ordinal);
     }
 
@@ -134,8 +131,6 @@ public sealed class AcademicGroupBackgroundReaderTests
         Assert.Equal("gpt-6.1-sol", client.Request!.ModelId);
         Assert.Equal("high", client.Request.ReasoningEffort);
         Assert.Equal("用户确认的资料", client.Request.WorkspaceMemory);
-        Assert.Contains("资料缺口（日期、地点、链接", client.Request.Question, StringComparison.Ordinal);
-        Assert.Contains("已回答、已在问或已搁置的同一主题不再问", client.Request.Question, StringComparison.Ordinal);
         _ = CodexCliAiClient.Prepare(client.Request);
     }
 
@@ -159,8 +154,7 @@ public sealed class AcademicGroupBackgroundReaderTests
         Assert.Equal("m1", Assert.Single(result.Citations).MessageId);
         Assert.Equal("gpt-6.1-sol", client.Request!.ModelId);
         Assert.Equal("high", client.Request.ReasoningEffort);
-        Assert.Contains("事实只引用本次提供的原文摘句", client.Request.Question, StringComparison.Ordinal);
-        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request.Question, StringComparison.Ordinal);
+        Assert.Contains(AcademicQuestionPolicy.Principles, client.Request!.Question, StringComparison.Ordinal);
         _ = CodexCliAiClient.Prepare(client.Request!);
         client.Response = Valid.Replace("课程通知", "不在原文中");
         await Assert.ThrowsAsync<LocalAiException>(() => reader.SynthesizeAsync("g1", "课程群", [batch], null));

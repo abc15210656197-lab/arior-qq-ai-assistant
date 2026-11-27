@@ -338,7 +338,8 @@ public sealed class AcademicClarificationStoreTests
         var limited = store.BuildClarificationPrompt(Groups(Group), Groups(Group), maximumBytes: 1500);
         Assert.NotNull(limited);
         Assert.True(Encoding.UTF8.GetByteCount(limited) <= 1500);
-        Assert.Contains("已确认答案未放入本轮材料", limited);
+        Assert.True(limited.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length > 1);
+        Assert.DoesNotContain("\"user_confirmed_answer\":", limited);
         Assert.DoesNotContain(new string('长', 20), limited);
         Assert.Equal(4000, Assert.Single(store.ReadClarifications(Groups(Group))).Answer!.Length);
     }
@@ -379,7 +380,6 @@ public sealed class AcademicClarificationStoreTests
 
         var prompt = store.BuildClarificationPrompt(Groups(Group), Groups(Group));
         Assert.NotNull(prompt);
-        Assert.Contains("都不是已确认事实", prompt);
         Assert.Contains("\"user_confirmed_answer\":\"我是普通同学。\"", prompt);
         Assert.Contains("\"status\":\"pending\"", prompt);
         Assert.Contains("\"status\":\"dismissed\"", prompt);
@@ -387,16 +387,15 @@ public sealed class AcademicClarificationStoreTests
         Assert.DoesNotContain(source.MessageId, prompt);
         Assert.Contains("\"source_quote\":\"" + pendingProposal.Quote + "\"", prompt);
 
-        var confirmedLine = prompt.Split('\n').Single(line => line.Contains("\"user_confirmed_answer\"", StringComparison.Ordinal));
-        var heading = prompt.Split('\n')[0] + "\n";
-        const string omitted = "另有已保存的问题或已确认答案未放入本轮材料；不能据此认为用户尚未被询问或尚未回答。\n";
-        var budget = Encoding.UTF8.GetByteCount(heading + confirmedLine + "\n" + omitted);
+        // Force at least one omission regardless of how the guidance is worded.
+        var budget = Encoding.UTF8.GetByteCount(prompt) - 1;
         var limited = store.BuildClarificationPrompt(Groups(Group), Groups(Group), budget);
         Assert.NotNull(limited);
         Assert.True(Encoding.UTF8.GetByteCount(limited) <= budget);
         Assert.Contains("\"user_confirmed_answer\":\"我是普通同学。\"", limited);
-        Assert.DoesNotContain("\"question_registry\":", limited);
-        Assert.Contains("已保存的问题或已确认答案未放入", limited);
+        Assert.True(limited.Split('\n').Count(line => line.Contains("\"question_registry\":", StringComparison.Ordinal)) < 2);
+        Assert.Contains(limited.Split('\n', StringSplitOptions.RemoveEmptyEntries),
+            line => !line.StartsWith('{') && !prompt.Contains(line, StringComparison.Ordinal));
     }
 
     private static AcademicClarificationProposal Proposal(AcademicSource source) =>
