@@ -124,6 +124,7 @@ internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKin
     public bool IsReview { get; init; }
     public bool HasSessions { get; init; }
     internal bool FromHistorySearch { get; init; }
+    internal string? RegistrationActions { get; init; }
     /// <summary>Stable, batch-independent short group tag ("gxxxxxx", comma-joined for multi-group, or "manual") so the comparison catalog stays byte-identical across groups.</summary>
     public string? GroupCode { get; init; }
     public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];
@@ -153,6 +154,7 @@ internal sealed record AcademicSavedItemDetail(
     public string? WireId { get; init; }
     public string? SourceGroupName { get; init; }
     public bool CanUpdateTarget { get; init; }
+    internal string? RegistrationActions { get; init; }
     public IReadOnlyList<AcademicSavedSessionComparison> Sessions { get; init; } = [];
     public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];
 }
@@ -496,6 +498,12 @@ public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Atte
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ReceivedAtUtc { get; init; }
+    public bool TracksAttempts { get; init; }
+    public bool AttemptInProgress { get; init; }
+    public bool ManualRetryGranted { get; init; }
+    public bool AutomaticClosed { get; init; }
+    public DateTimeOffset? NotBeforeUtc { get; init; }
+    public string? RetryFeedback { get; init; }
 
     /// <summary>
     /// Set when the user re-runs a processed batch and chose to replace its earlier results: before this message is
@@ -514,4 +522,5 @@ public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? Enab
     public DateTimeOffset? CommunityThroughUtc { get; init; }
     public long CommunityAuthorizationVersion { get; init; }
     public AcademicUndoState? UndoState { get; init; }
+    public DateTimeOffset? ServiceRetryAtUtc { get; init; }
 }
