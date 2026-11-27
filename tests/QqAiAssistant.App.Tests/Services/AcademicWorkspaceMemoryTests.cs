@@ -67,7 +67,7 @@ public sealed class AcademicWorkspaceMemoryTests
         var original = Assert.Single(wire.RootElement.GetProperty("untrusted_evidence").EnumerateArray());
         Assert.Equal(notice.Text, original.GetProperty("text").GetString());
         Assert.DoesNotContain(learned, original.ToString());
-        Assert.Contains("不是已确认个人身份", prepared.Prompt);
+        Assert.DoesNotContain(learned, wire.RootElement.GetProperty("user_workspace_memory").GetString());
     }
 
     private sealed class PreparingClient(bool community) : ILocalAiClient

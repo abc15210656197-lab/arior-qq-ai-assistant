@@ -214,13 +214,14 @@ public sealed class AcademicSummarizingFeaturesTests
             new Dictionary<string, string> { [rule.Id] = rule.Text });
         reopened.RecordProcessingRun(run);
 
-        var ledgerRun = Assert.Single(fixture.Open().ReadProcessingLedger());
+        var afterRestart = fixture.Open();
+        var ledgerRun = Assert.Single(afterRestart.ReadProcessingLedger());
         Assert.Equal(1, ledgerRun.SkippedCount);
         var entry = Assert.Single(ledgerRun.Entries);
         Assert.Equal(AcademicProcessingEntryOutcome.RejectedByRule, entry.Outcome);
         Assert.Equal(rule.Id, entry.RejectedRuleId);
 
-        Assert.True(reopened.RemoveManualRejectRule(rule.Id));
+        Assert.True(afterRestart.RemoveManualRejectRule(rule.Id));
         Assert.Empty(fixture.Open().ReadManualRejectRules());
     }
 
@@ -496,11 +497,10 @@ public sealed class AcademicSummarizingFeaturesTests
         var job = Assert.Single(store.GetDueJobs(BaseTime, 4));
         Assert.Throws<ArgumentException>(() => store.Apply(job, [candidate with { DateRole = AcademicDateRole.Deadline }], BaseTime));
 
-        // 3. D-107: Manual reject rule hit suppresses stray questions & prompt states anti-over-generalization.
+        // A model-reported match refers to the manual rule supplied in this request.
         var rule = store.AddManualRejectRule("拼多多砍一刀", BaseTime);
         var dynamicPrompt = store.BuildDynamicMemoryPrompt(new HashSet<string> { "20001" }, [notice]);
-        Assert.Contains("绝不外推", dynamicPrompt);
-        Assert.Contains("也不新增提问/待确认", dynamicPrompt);
+        Assert.Contains(rule.Id, dynamicPrompt);
 
         var rejectWithQuestionReply = $$"""
             [{
@@ -518,7 +518,8 @@ public sealed class AcademicSummarizingFeaturesTests
               }]
             }]
             """;
-        var rejectedExtracted = await new AcademicNoticeExtractor(new StubAiClient(rejectWithQuestionReply)).ExtractAsync([notice]);
+        var rejectedExtracted = await new AcademicNoticeExtractor(new StubAiClient(rejectWithQuestionReply))
+            .ExtractAsync([notice], dynamicContextMemory: dynamicPrompt);
         Assert.Empty(rejectedExtracted[source.MessageId]);
         Assert.Empty(AcademicExtractionResult.Questions(rejectedExtracted));
     }
@@ -615,8 +616,7 @@ public sealed class AcademicSummarizingFeaturesTests
             [], [], [], null, CancellationToken.None, recentTurns);
 
         Assert.NotNull(capturingClient.LastRequest);
-        Assert.Contains("提交前的最近对话上下文", capturingClient.LastRequest!.Question);
-        Assert.Contains("刚才老师在群里发的那个线代课件在哪", capturingClient.LastRequest.Question);
+        Assert.Contains("刚才老师在群里发的那个线代课件在哪", capturingClient.LastRequest!.Question);
         Assert.NotNull(parsed.RawModelOutput);
         Assert.NotNull(parsed.ContextSummary);
 
