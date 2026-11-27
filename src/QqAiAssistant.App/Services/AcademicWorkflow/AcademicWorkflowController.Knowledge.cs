@@ -7,23 +7,25 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 internal sealed partial class AcademicWorkflowController
 {
     public Task SaveKnowledgeCardAsync(string? id, AcademicKnowledgeKind kind, string text, string? key, string? groupId) =>
-        ChangeAsync(store => store.SaveUserKnowledgeCard(id, kind, text, key, groupId, VisibleBackgroundGroups(), DateTimeOffset.UtcNow));
+        ChangeAsync(store => store.RecordUserChange(id is null ? "新增知识卡" : "编辑知识卡", () =>
+            store.SaveUserKnowledgeCard(id, kind, text, key, groupId, VisibleBackgroundGroups(), DateTimeOffset.UtcNow)));
 
     /// <summary>Saves knowledge the user stated in chat as their own card.</summary>
     internal Task SaveChatKnowledgeCardAsync(AcademicKnowledgeKind kind, string text, string? key, string? groupId) =>
-        ChangeAsync(store => store.SaveUserKnowledgeCard(null, kind, text, key, groupId, VisibleBackgroundGroups(),
-            DateTimeOffset.UtcNow, AcademicKnowledgeOrigin.Chat));
+        ChangeAsync(store => store.RecordUserChange("保存对话知识卡", () =>
+            store.SaveUserKnowledgeCard(null, kind, text, key, groupId, VisibleBackgroundGroups(),
+                DateTimeOffset.UtcNow, AcademicKnowledgeOrigin.Chat)));
 
     public Task ConfirmKnowledgeCardAsync(string id) => ChangeAsync(store =>
     {
         RequireVisibleKnowledgeCard(store, id);
-        store.ConfirmKnowledgeCard(id, DateTimeOffset.UtcNow);
+        store.RecordUserChange("确认知识卡", () => store.ConfirmKnowledgeCard(id, DateTimeOffset.UtcNow));
     });
 
     public Task DeleteKnowledgeCardAsync(string id) => ChangeAsync(store =>
     {
         RequireVisibleKnowledgeCard(store, id);
-        store.DeleteKnowledgeCard(id);
+        store.RecordUserChange("删除知识卡", () => store.DeleteKnowledgeCard(id));
     });
 
     private void RequireVisibleKnowledgeCard(AcademicWorkflowStore store, string id)

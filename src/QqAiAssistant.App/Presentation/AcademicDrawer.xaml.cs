@@ -102,6 +102,7 @@ internal partial class AcademicDrawer : UserControl
             }
         };
         _source.Changed += OnSourceChanged;
+        PreviewKeyDown += AcademicDrawer_OnPreviewKeyDown;
         ApplySnapshot(_snapshot);
     }
 
@@ -303,6 +304,13 @@ internal partial class AcademicDrawer : UserControl
             (failed > 0 ? $" · {failed} 条预览消息待重试" : "");
 
         AddItemButton.IsEnabled = !_busy && workflow is not null;
+        var undoState = workflow?.UndoState;
+        UndoButton.IsEnabled = !_busy && undoState?.CanUndo == true;
+        RedoButton.IsEnabled = !_busy && undoState?.CanRedo == true;
+        UndoButton.ToolTip = undoState is { CanUndo: true, UndoLabel: { Length: > 0 } undoLabel }
+            ? $"撤回：{undoLabel}（Ctrl+Z）" : "暂无可撤回的操作（Ctrl+Z）";
+        RedoButton.ToolTip = undoState is { CanRedo: true, RedoLabel: { Length: > 0 } redoLabel }
+            ? $"重做：{redoLabel}（Ctrl+Y）" : "暂无可重做的操作（Ctrl+Y）";
         ItemList.IsEnabled = !_busy;
         WeekCalendar.IsEnabled = !_busy;
         RefreshTimetableVisibilityButton();
@@ -704,6 +712,58 @@ internal partial class AcademicDrawer : UserControl
         }
         else EditError.Text = ActionError.Text;
         SaveItemButton.IsEnabled = true;
+    }
+
+    private async void Undo_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_busy || _snapshot.Workflow?.UndoState?.CanUndo != true) return;
+        await RunAsync(async () => _ = await _source.UndoAsync(), "撤回操作失败，请重试。");
+        RefreshOpenWeekDetailsAfterUndoRedo();
+    }
+
+    private async void Redo_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_busy || _snapshot.Workflow?.UndoState?.CanRedo != true) return;
+        await RunAsync(async () => _ = await _source.RedoAsync(), "重做操作失败，请重试。");
+        RefreshOpenWeekDetailsAfterUndoRedo();
+    }
+
+    private void AcademicDrawer_OnPreviewKeyDown(object sender, KeyEventArgs args)
+    {
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
+        var mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.Control && args.Key == Key.Z)
+        {
+            if (UndoButton.IsEnabled)
+            {
+                args.Handled = true;
+                Undo_OnClick(UndoButton, new RoutedEventArgs());
+            }
+        }
+        else if ((mods == ModifierKeys.Control && args.Key == Key.Y) ||
+                 (mods == (ModifierKeys.Control | ModifierKeys.Shift) && args.Key == Key.Z))
+        {
+            if (RedoButton.IsEnabled)
+            {
+                args.Handled = true;
+                Redo_OnClick(RedoButton, new RoutedEventArgs());
+            }
+        }
+    }
+
+    private void RefreshOpenWeekDetailsAfterUndoRedo()
+    {
+        if (!_weekDetailsOpen || WeekDetailsForm.DataContext is not AcademicDrawerRow openRow) return;
+        var updated = _snapshot.Workflow?.Items.FirstOrDefault(item => item.Id == openRow.Item.Id);
+        if (updated is null)
+        {
+            HideDialog();
+            return;
+        }
+        var (today, time) = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow);
+        WeekDetailsForm.DataContext = new AcademicDrawerRow(updated, null, openDetails: true,
+            unrelatedReason: _snapshot.UnrelatedReason(updated), isPast: IsPastWeekItem(updated, today, time),
+            folder: InboxFolder(_snapshot, updated));
     }
 
     private async void CompleteItem_OnClick(object sender, RoutedEventArgs args)

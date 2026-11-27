@@ -1038,6 +1038,27 @@
                           AutomationProperties.Name="学业日程设置">
                     <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE713;" FontSize="14"/>
                   </Button>
+                  <!-- Global Undo (←) and Redo (→) arrow buttons visible across every Academic workspace page -->
+                  <StackPanel x:Name="GlobalUndoRedoPanel" DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,2,0" VerticalAlignment="Center">
+                    <Button x:Name="UndoButton" Click="Undo_OnClick" Style="{StaticResource ChecklistAction}"
+                            Width="26" Height="22" MinHeight="0" Padding="0" Margin="0,0,2,0"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            IsEnabled="False" ToolTip="暂无可撤回的操作（Ctrl+Z）" AutomationProperties.Name="撤回上一步操作">
+                      <Path Data="M11,6 L3,6 M6.5,2.5 L3,6 L6.5,9.5" Width="12" Height="11" Stretch="Uniform"
+                            Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                            StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                            IsHitTestVisible="False"/>
+                    </Button>
+                    <Button x:Name="RedoButton" Click="Redo_OnClick" Style="{StaticResource ChecklistAction}"
+                            Width="26" Height="22" MinHeight="0" Padding="0"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            IsEnabled="False" ToolTip="暂无可重做的操作（Ctrl+Y）" AutomationProperties.Name="重做操作">
+                      <Path Data="M3,6 L11,6 M7.5,2.5 L11,6 L7.5,9.5" Width="12" Height="11" Stretch="Uniform"
+                            Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                            StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                            IsHitTestVisible="False"/>
+                    </Button>
+                  </StackPanel>
                   <StackPanel x:Name="AgendaViewSwitch" DockPanel.Dock="Right" Orientation="Horizontal">
                     <ToggleButton x:Name="TimelineViewButton" Content="待确认" Click="TimelineView_OnClick" Style="{StaticResource AcademicViewToggle}"/>
                     <ToggleButton x:Name="WeeklyViewButton" Content="周历" Click="WeeklyView_OnClick" Style="{StaticResource AcademicViewToggle}"/>

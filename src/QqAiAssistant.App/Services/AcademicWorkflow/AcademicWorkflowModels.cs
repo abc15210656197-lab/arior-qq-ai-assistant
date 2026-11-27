@@ -506,4 +506,5 @@ public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? Enab
     public IReadOnlyList<string> CommunityGroupIds { get; init; } = [];
     public DateTimeOffset? CommunityThroughUtc { get; init; }
     public long CommunityAuthorizationVersion { get; init; }
+    public AcademicUndoState? UndoState { get; init; }
 }

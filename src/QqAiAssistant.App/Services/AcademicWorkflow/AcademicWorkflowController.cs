@@ -370,7 +370,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 throw new InvalidOperationException("QQ 账号已变化，请重新导入课表。");
             store.ReplaceTimetable(termId, termName, sourceUrl, occurrences, importedAtUtc);
         });
-    public Task SetCompletedAsync(string itemId, bool completed) => ChangeAsync(store => store.SetCompleted(itemId, completed));
+    public Task SetCompletedAsync(string itemId, bool completed) =>
+        ChangeAsync(store => store.RecordUserChange(completed ? "标记已完成" : "取消已完成", () => store.SetCompleted(itemId, completed)));
     public Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition) => ChangeAsync(store =>
     {
         var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
@@ -387,7 +388,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             catch (InvalidDataException) { /* The drawer also falls back to the recorded disposition. */ }
         }
-        store.SetItemDisposition(itemId, disposition, unrelatedReason);
+        var label = disposition switch
+        {
+            AcademicItemDisposition.Read => "移至已读",
+            AcademicItemDisposition.Held => "移入挂起",
+            AcademicItemDisposition.Pending => "移回待确认",
+            AcademicItemDisposition.Unrelated => "标为与我无关",
+            _ => "移动事项"
+        };
+        store.RecordUserChange(label, () => store.SetItemDisposition(itemId, disposition, unrelatedReason));
     });
 
     private IReadOnlyDictionary<string, string> ClassifyVisibleItems(AcademicWorkflowStore store,
@@ -408,13 +417,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 .ToDictionary(group => group.Id, group => group.Name, StringComparer.Ordinal);
             recovered = RecoverStoredSchedule(account, allowed, item, _lifetime.Token);
         }
-        store.RestoreReadItem(itemId, recovered);
+        store.RecordUserChange("恢复已读事项", () => store.RestoreReadItem(itemId, recovered));
     });
 
     public Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
     {
         RequireVisibleDispositionItem(GetSnapshot(), itemId);
-        store.PlaceHeldItem(itemId, date, time);
+        store.RecordUserChange("排入周历", () => store.PlaceHeldItem(itemId, date, time));
     });
 
     private static void RequireVisibleDispositionItem(AcademicDrawerSnapshot snapshot, string itemId)
@@ -425,8 +434,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task ResolveReviewAsync(string itemId, bool accept) => ChangeAsync(store =>
     {
-        if (accept) store.Approve(itemId);
-        else store.Dismiss(itemId);
+        store.RecordUserChange(accept ? "确认接受事项" : "忽略待确认事项", () =>
+        {
+            if (accept) store.Approve(itemId);
+            else store.Dismiss(itemId);
+        });
     });
 
     public Task DismissReviewBeforeAsync(DateTimeOffset cutoffExclusiveUtc)
@@ -437,7 +449,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var visibleGroups = _groups.Concat(_communityGroups).Select(group => group.Id)
                 .ToHashSet(StringComparer.Ordinal);
             var unrelatedIds = GetSnapshot().UnrelatedItems?.Keys.ToHashSet(StringComparer.Ordinal);
-            count = store.DismissReviewsBefore(cutoffExclusiveUtc, visibleGroups, unrelatedIds);
+            store.RecordUserChange("批量忽略旧待确认", () =>
+                count = store.DismissReviewsBefore(cutoffExclusiveUtc, visibleGroups, unrelatedIds));
         }, cancelCurrent: true, completionNotice: () => count == 0
             ? "没有符合发送时间条件的待确认事项。"
             : $"已忽略 {count} 项旧待确认事项；昨天和今天的消息、已采用事项及课表保留。");
@@ -452,14 +465,16 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task SaveAsync(AcademicDrawerDraft draft) => ChangeAsync(store =>
     {
-        store.SaveManual(draft.Id, new(draft.Title, draft.Kind, "", draft.Course, draft.Date, draft.Time,
-            draft.Location, Details: draft.Details, EndTime: draft.EndTime));
+        store.RecordUserChange(draft.Id is null ? "新增事项" : "编辑事项", () =>
+            store.SaveManual(draft.Id, new(draft.Title, draft.Kind, "", draft.Course, draft.Date, draft.Time,
+                draft.Location, Details: draft.Details, EndTime: draft.EndTime)));
     });
 
     public Task SaveProfileAsync(AcademicProfile profile) => Task.FromException(
         new InvalidOperationException("个人资料已合并到整体记忆，请在记忆管理中编辑并保存。"));
 
-    public Task MarkItemUnrelatedAsync(string itemId) => ChangeAsync(store => store.MarkItemUnrelated(itemId));
+    public Task MarkItemUnrelatedAsync(string itemId) =>
+        ChangeAsync(store => store.RecordUserChange("标为与我无关", () => store.MarkItemUnrelated(itemId)));
 
     public Task DeleteUnrelatedItemAsync(string itemId) => ChangeAsync(store =>
     {
@@ -467,8 +482,24 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var item = snapshot.Workflow?.Items.FirstOrDefault(entry => entry.Id == itemId);
         if (item?.GetDisposition(snapshot.UnrelatedItems?.ContainsKey(itemId) == true) != AcademicItemDisposition.Unrelated)
             throw new InvalidOperationException("此事项已不在与我无关中，请刷新后再试。");
-        store.DeleteUnrelatedItem(itemId);
+        store.RecordUserChange("删除与我无关事项", () => store.DeleteUnrelatedItem(itemId));
     });
+
+    public async Task<string?> UndoAsync()
+    {
+        string? undone = null;
+        await ChangeAsync(store => undone = store.Undo(),
+            completionNotice: () => undone is null ? "" : $"已撤回：{undone}").ConfigureAwait(false);
+        return undone;
+    }
+
+    public async Task<string?> RedoAsync()
+    {
+        string? redone = null;
+        await ChangeAsync(store => redone = store.Redo(),
+            completionNotice: () => redone is null ? "" : $"已重做：{redone}").ConfigureAwait(false);
+        return redone;
+    }
 
     public Task KeepItemAsync(string itemId) => ChangeAsync(store =>
         store.KeepProfileItem(itemId, GetSnapshot().UnrelatedItems?.GetValueOrDefault(itemId)?.StartsWith(
@@ -1294,7 +1325,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException) { }
     }
 
-    public Task CloseFragmentAsync(string fragmentId) => ChangeAsync(store => store.CloseFragments([fragmentId]));
+    public Task CloseFragmentAsync(string fragmentId) =>
+        ChangeAsync(store => store.RecordUserChange("清掉存疑碎片", () => store.CloseFragments([fragmentId])));
 
     private void RecordBatchFailureSafe(AcademicWorkflowStore store, AcademicProcessingRunMode mode,
         DateTimeOffset startedAtUtc, string groupId, string groupName, string? modelId,

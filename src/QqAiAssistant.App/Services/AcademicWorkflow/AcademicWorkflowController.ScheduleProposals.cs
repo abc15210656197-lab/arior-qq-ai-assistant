@@ -10,6 +10,7 @@ internal sealed partial class AcademicWorkflowController
             var groups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var revision = correction is null ? null :
                 new AcademicScheduleCorrection(correction.Title, correction.Date, correction.Time, correction.EndTime, correction.Location);
-            store.ResolveScheduleProposal(itemId, proposalId, accept, groups, revision);
+            store.RecordUserChange(accept ? "采纳日程建议" : "忽略日程建议", () =>
+                store.ResolveScheduleProposal(itemId, proposalId, accept, groups, revision));
         });
 }

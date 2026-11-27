@@ -93,7 +93,8 @@ public sealed partial class AcademicWorkflowStore
             {
                 CommunityGroupIds = Array.AsReadOnly(_state.CommunityGroupIds),
                 CommunityThroughUtc = _state.CommunityThroughUtc,
-                CommunityAuthorizationVersion = _state.CommunityAuthorizationVersion
+                CommunityAuthorizationVersion = _state.CommunityAuthorizationVersion,
+                UndoState = GetUndoState()
             };
         }
     }
