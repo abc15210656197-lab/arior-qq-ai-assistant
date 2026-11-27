@@ -50,6 +50,7 @@ public sealed class GroupOptionViewModel : ObservableObject
     public string GroupId { get; }
 
     public string DisplayName => _displayName;
+    internal string? AccountId { get; private set; }
     public ConversationKind Kind { get; private set; } = ConversationKind.Group;
     public bool IsGroup => Kind == ConversationKind.Group;
     public bool IsMemorySelected { get => _isMemorySelected; internal set => SetProperty(ref _isMemorySelected, value); }
@@ -116,6 +117,8 @@ public sealed class GroupOptionViewModel : ObservableObject
         var verified = conversation.Conversation is not null;
         var kind = conversation.Conversation?.Identity.Kind ?? ConversationKind.Group;
         var current = conversation.Conversation?.IsCurrent ?? true;
+        if (conversation.Conversation?.Identity.AccountId is { Length: > 0 } accountId)
+            AccountId = accountId;
         if (_displayName == conversation.DisplayName && _remark == remark && HasVerifiedConversation == verified &&
             Kind == kind && _unreadMessages == conversation.UnreadMessages &&
             _unsummarizedMessages == conversation.UnsummarizedMessages &&

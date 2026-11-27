@@ -1381,73 +1381,638 @@
           </Button>
         </Grid>
       </Grid>
-      <Grid x:Name="InboxPanel" Margin="30,24" Visibility="{Binding IsInboxMode, Converter={StaticResource BooleanVisibility}}">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <StackPanel><TextBlock Text="{Binding InboxTitle}" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,12"/>
-          <DockPanel Margin="0,0,0,10" Visibility="{Binding IsInboxMessageContext, Converter={StaticResource BooleanVisibility}}">
-            <Button DockPanel.Dock="Right" Content="回到最新" Command="{Binding RefreshInboxCommand}" Style="{StaticResource QuietButton}"/>
-            <TextBlock Text="{Binding InboxStatus}" Foreground="{StaticResource MutedInkBrush}" FontSize="12"
-                       TextWrapping="Wrap" VerticalAlignment="Center"/>
+      <Grid x:Name="InboxPanel" Grid.RowSpan="2" Background="#F4F2F6" Visibility="{Binding IsInboxMode, Converter={StaticResource BooleanVisibility}}">
+        <Grid.Resources>
+          <Style x:Key="InboxFlatCardButton" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="CardHoverSurface" Background="{TemplateBinding Background}" CornerRadius="10">
+                    <ContentPresenter/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="CardHoverSurface" Property="Opacity" Value="0.92"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <Style x:Key="InboxChipActionButton" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+            <Setter Property="Background" Value="#F4EAF3"/>
+            <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="#E3D2E1"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,2"/>
+            <Setter Property="MinHeight" Value="24"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="ChipSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                          BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="12" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="ChipSurface" Property="Background" Value="#EAD9E8"/>
+                      <Setter TargetName="ChipSurface" Property="BorderBrush" Value="#C8A9C4"/>
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter TargetName="ChipSurface" Property="Opacity" Value="0.45"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- QQ NT-style conversation header bar -->
+        <Border Grid.Row="0" Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="22,12,22,11">
+          <DockPanel LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+              <Button Content="回到最新" Command="{Binding RefreshInboxCommand}" Style="{StaticResource SecondaryButton}"
+                      MinHeight="30" Padding="12,4" FontSize="12" Margin="0,0,6,0"
+                      Visibility="{Binding IsInboxMessageContext, Converter={StaticResource BooleanVisibility}}"/>
+              <Button Command="{Binding RefreshInboxCommand}" Style="{StaticResource QuietButton}"
+                      MinHeight="30" Padding="9,4" FontSize="12" ToolTip="刷新当前会话的本机原文"
+                      Visibility="{Binding HasActiveConversation, Converter={StaticResource BooleanVisibility}}"
+                      AutomationProperties.Name="刷新当前会话">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE72C;" FontSize="12" VerticalAlignment="Center" Margin="0,1,5,0"/>
+                  <TextBlock Text="刷新" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Border Width="36" Height="36" CornerRadius="18" Background="{StaticResource AccentSoftBrush}"
+                      BorderBrush="#DFCEE0" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center"
+                      Visibility="{Binding HasActiveConversation, Converter={StaticResource BooleanVisibility}}">
+                <TextBlock Text="{Binding InboxHeaderInitial}" Foreground="{StaticResource AccentBrush}"
+                           FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <StackPanel VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding InboxTitle}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                             TextTrimming="CharacterEllipsis" MaxWidth="520" VerticalAlignment="Center"/>
+                  <Border Background="#FAF4E6" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
+                          CornerRadius="9" Padding="7,1" Margin="8,1,0,0" VerticalAlignment="Center"
+                          Visibility="{Binding HasActiveConversation, Converter={StaticResource BooleanVisibility}}">
+                    <TextBlock Text="{Binding InboxKindBadge}" FontSize="10.5" Foreground="{StaticResource AcademicGoldInk}"/>
+                  </Border>
+                </StackPanel>
+                <TextBlock Text="{Binding InboxStatus}" ToolTip="{Binding InboxStatus}" Foreground="{StaticResource MutedInkBrush}"
+                           FontSize="11.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" MaxWidth="660"/>
+              </StackPanel>
+            </StackPanel>
           </DockPanel>
-          <DockPanel Margin="0,0,0,8"><Button DockPanel.Dock="Right" Content="取消读取" Command="{Binding CancelAttachmentImportCommand}" Style="{StaticResource QuietButton}" Visibility="{Binding IsAttachmentBusy, Converter={StaticResource BooleanVisibility}}"/>
-            <p:BrandLoadingView DockPanel.Dock="Left" Width="26" Height="26" Margin="0,0,7,0" VerticalAlignment="Center"
+        </Border>
+
+        <!-- Compact attachment preparation banner (only visible while importing or reporting status) -->
+        <Border Grid.Row="1" Background="#FBF6FB" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="22,7"
+                Visibility="{Binding HasAttachmentNotice, Converter={StaticResource BooleanVisibility}}">
+          <DockPanel>
+            <Button DockPanel.Dock="Right" Content="取消读取" Command="{Binding CancelAttachmentImportCommand}"
+                    Style="{StaticResource QuietButton}" MinHeight="26" Padding="8,2" FontSize="11.5"
+                    Visibility="{Binding IsAttachmentBusy, Converter={StaticResource BooleanVisibility}}"/>
+            <p:BrandLoadingView DockPanel.Dock="Left" Width="20" Height="20" Margin="0,0,8,0" VerticalAlignment="Center"
                                 Visibility="{Binding IsAttachmentBusy, Converter={StaticResource BooleanVisibility}}"/>
-            <TextBlock Text="{Binding AttachmentStatus}" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding AttachmentStatus}" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap"
+                       FontSize="12" VerticalAlignment="Center"/>
           </DockPanel>
-        </StackPanel>
-        <ListBox x:Name="InboxMessagesList" FocusVisualStyle="{x:Null}" Grid.Row="1" ItemsSource="{Binding InboxMessages}" Background="White" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible" VirtualizingPanel.ScrollUnit="Pixel">
-          <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,14"/></Style></ListBox.ItemContainerStyle>
-          <ListBox.ItemTemplate><DataTemplate><Border>
-            <Border.Style>
-              <Style TargetType="Border">
-                <Setter Property="BorderBrush" Value="{StaticResource LineBrush}"/>
-                <Setter Property="BorderThickness" Value="0,0,0,1"/>
-                <Setter Property="Padding" Value="0,0,0,14"/>
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding IsReferenceTarget}" Value="True">
-                    <Setter Property="Background" Value="#FCF4E2"/>
-                    <Setter Property="BorderBrush" Value="#B38C4E"/>
-                    <Setter Property="BorderThickness" Value="3,0,0,0"/>
-                    <Setter Property="Padding" Value="12,10,10,12"/>
-                    <Setter Property="CornerRadius" Value="4"/>
-                  </DataTrigger>
-                </Style.Triggers>
+        </Border>
+
+        <!-- QQ NT-style chronological message stream (oldest top, newest bottom, per-message timestamp below) -->
+        <Grid Grid.Row="2" Background="#F4F2F6">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+
+          <!-- Top "查看更早消息" bar matching QQ NT -->
+          <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,10,0,4">
+            <Button Command="{Binding LoadOlderInboxCommand}" Style="{StaticResource InboxChipActionButton}"
+                    Padding="14,4" MinHeight="26" FontSize="11.5"
+                    Visibility="{Binding CanLoadOlderInbox, Converter={StaticResource BooleanVisibility}}"
+                    AutomationProperties.Name="查看更早消息">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE81C;" FontSize="11" VerticalAlignment="Center" Margin="0,1,6,0"/>
+                <TextBlock Text="查看更早消息" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <TextBlock Text="已到最早本地归档记录" FontSize="11" Foreground="#948A96" HorizontalAlignment="Center"
+                       Visibility="{Binding ShowNoOlderInboxHint, Converter={StaticResource BooleanVisibility}}"/>
+          </StackPanel>
+
+          <ListBox x:Name="InboxMessagesList" Grid.Row="1" FocusVisualStyle="{x:Null}"
+                   ItemsSource="{Binding InboxTimelineMessages}" Background="Transparent" BorderThickness="0"
+                   Padding="22,6,22,20" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   ScrollViewer.VerticalScrollBarVisibility="Visible"
+                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel">
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0,0,0,14"/>
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                      <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                      </Border>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
               </Style>
-            </Border.Style>
-            <StackPanel>
-            <TextBlock Text="{Binding Header}" Foreground="{StaticResource MutedInkBrush}" FontSize="11" Margin="0,0,0,7" TextWrapping="Wrap"/>
-            <TextBox Text="{Binding OriginalText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14" Visibility="{Binding HasBodyText, Converter={StaticResource BooleanVisibility}}"/>
-            <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding OriginalText}" Margin="0,5,0,0"/>
-            <TextBlock Text="{Binding AttachmentHint}" Foreground="{StaticResource MutedInkBrush}" FontSize="11" Margin="0,5,0,0" TextWrapping="Wrap"/>
-            <ItemsControl ItemsSource="{Binding AttachmentOptions}"><ItemsControl.ItemTemplate><DataTemplate>
-              <StackPanel Margin="0,6,0,0">
-                <Border Visibility="{Binding IsImage, Converter={StaticResource BooleanVisibility}}" HorizontalAlignment="Left" MaxWidth="360"
-                        Loaded="InboxImage_Loaded" Unloaded="InboxImage_Unloaded" IsVisibleChanged="InboxImage_IsVisibleChanged">
-                  <StackPanel>
-                    <Button Click="InboxImage_Open" Style="{StaticResource QuietButton}" Padding="0" BorderThickness="0" HorizontalAlignment="Left" ToolTip="点击放大图片，预览不发送给 AI">
-                      <StackPanel>
-                        <Image Source="{Binding PreviewSource}" MaxWidth="360" MaxHeight="250" Stretch="Uniform" HorizontalAlignment="Left" Visibility="{Binding HasPreview, Converter={StaticResource BooleanVisibility}}"/>
-                        <Border Background="#F6F1F6" CornerRadius="10" Padding="22,18" Visibility="{Binding NeedsPreview, Converter={StaticResource BooleanVisibility}}">
-                          <StackPanel Orientation="Horizontal">
-                            <p:BrandLoadingView Width="26" Height="26" Margin="0,0,7,0" VerticalAlignment="Center"
-                                                Visibility="{Binding IsPreviewLoading, Converter={StaticResource BooleanVisibility}}"/>
-                            <TextBlock Text="{Binding PreviewActionLabel}" Foreground="{StaticResource MutedInkBrush}" FontSize="12" VerticalAlignment="Center"/>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <!-- Centered QQ NT date divider -->
+                  <Border Background="#EAE4EE" CornerRadius="10" Padding="11,2.5" Margin="0,2,0,14"
+                          HorizontalAlignment="Center"
+                          Visibility="{Binding ShowDateDivider, Converter={StaticResource BooleanVisibility}}">
+                    <TextBlock Text="{Binding DateDividerText}" FontSize="11" Foreground="#7A707C"/>
+                  </Border>
+
+                  <!-- Message row (warm gold highlight when jumped to from an AI citation) -->
+                  <Border x:Name="MessageRowSurface" CornerRadius="10">
+                    <Border.Style>
+                      <Style TargetType="Border">
+                        <Setter Property="Background" Value="Transparent"/>
+                        <Setter Property="BorderThickness" Value="0"/>
+                        <Setter Property="Padding" Value="0"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsReferenceTarget}" Value="True">
+                            <Setter Property="Background" Value="#FCF4E2"/>
+                            <Setter Property="BorderBrush" Value="#C49A52"/>
+                            <Setter Property="BorderThickness" Value="3,0,0,0"/>
+                            <Setter Property="Padding" Value="12,10,12,10"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Border.Style>
+
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+
+                      <!-- Left circular avatar (incoming messages) -->
+                      <Border x:Name="IncomingAvatar" Grid.Column="0" Width="36" Height="36" CornerRadius="18"
+                              Margin="0,2,10,0" VerticalAlignment="Top" Background="{Binding AvatarColorHex}"
+                              BorderBrush="#22FFFFFF" BorderThickness="1" ToolTip="{Binding SenderDisplayName}">
+                        <Border.Style>
+                          <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Visible"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding AvatarInitial}" Foreground="White" FontSize="14" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+
+                      <!-- Center message column (left-aligned for others, right-aligned for self) -->
+                      <StackPanel x:Name="MessageColumn" Grid.Column="1" MaxWidth="620">
+                        <StackPanel.Style>
+                          <Style TargetType="StackPanel">
+                            <Setter Property="HorizontalAlignment" Value="Left"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                <Setter Property="HorizontalAlignment" Value="Right"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </StackPanel.Style>
+
+                        <!-- Sender display name above incoming group message bubble -->
+                        <TextBlock Text="{Binding SenderDisplayName}" FontSize="11.5" Foreground="#7A707C"
+                                   Margin="2,0,0,4" TextTrimming="CharacterEllipsis" MaxWidth="360"
+                                   Visibility="{Binding ShowSenderName, Converter={StaticResource BooleanVisibility}}"/>
+
+                        <!-- QQ NT text / reply bubble -->
+                        <Border x:Name="MessageTextBubble" Padding="12,9"
+                                Visibility="{Binding HasTextBubble, Converter={StaticResource BooleanVisibility}}">
+                          <Border.ContextMenu>
+                            <ContextMenu>
+                              <MenuItem Header="复制消息文本" Click="InboxCopyMessage_OnClick"/>
+                            </ContextMenu>
+                          </Border.ContextMenu>
+                          <Border.Style>
+                            <Style TargetType="Border">
+                              <Setter Property="HorizontalAlignment" Value="Left"/>
+                              <Setter Property="Background" Value="White"/>
+                              <Setter Property="BorderBrush" Value="#E6DFE8"/>
+                              <Setter Property="BorderThickness" Value="1"/>
+                              <Setter Property="CornerRadius" Value="4,12,12,12"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                  <Setter Property="HorizontalAlignment" Value="Right"/>
+                                  <Setter Property="BorderThickness" Value="0"/>
+                                  <Setter Property="CornerRadius" Value="12,4,12,12"/>
+                                  <Setter Property="Background">
+                                    <Setter.Value>
+                                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#7A0E6E" Offset="0"/>
+                                        <GradientStop Color="#640058" Offset="1"/>
+                                      </LinearGradientBrush>
+                                    </Setter.Value>
+                                  </Setter>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </Border.Style>
+
+                          <StackPanel>
+                            <!-- Nested QQ NT quoted reply block inside top of bubble -->
+                            <Button Click="InboxReplyQuote_OnClick" Margin="0,0,0,7"
+                                    Visibility="{Binding HasReplyQuote, Converter={StaticResource BooleanVisibility}}">
+                              <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource InboxFlatCardButton}">
+                                  <Setter Property="Cursor" Value="Arrow"/>
+                                  <Style.Triggers>
+                                    <DataTrigger Binding="{Binding ReplyQuote.CanJumpToQuoted}" Value="True">
+                                      <Setter Property="Cursor" Value="Hand"/>
+                                      <Setter Property="ToolTip" Value="点击定位原消息"/>
+                                    </DataTrigger>
+                                  </Style.Triggers>
+                                </Style>
+                              </Button.Style>
+                              <Border CornerRadius="6" Padding="8,5">
+                                <Border.Style>
+                                  <Style TargetType="Border">
+                                    <Setter Property="Background" Value="#F6F2F8"/>
+                                    <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldFrame}"/>
+                                    <Setter Property="BorderThickness" Value="2.5,0,0,0"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                        <Setter Property="Background" Value="#26FFFFFF"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource BrandGoldBrush}"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </Border.Style>
+                                <StackPanel>
+                                  <TextBlock Text="{Binding ReplyQuote.SenderName}" FontSize="11" FontWeight="SemiBold"
+                                             TextTrimming="CharacterEllipsis" MaxWidth="420">
+                                    <TextBlock.Style>
+                                      <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+                                        <Style.Triggers>
+                                          <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                            <Setter Property="Foreground" Value="#F6DFB0"/>
+                                          </DataTrigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </TextBlock.Style>
+                                  </TextBlock>
+                                  <TextBlock Text="{Binding ReplyQuote.PreviewText}" FontSize="11.5" Margin="0,1,0,0"
+                                             TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxHeight="34" MaxWidth="420">
+                                    <TextBlock.Style>
+                                      <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#6F6672"/>
+                                        <Style.Triggers>
+                                          <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                            <Setter Property="Foreground" Value="#EFE2EE"/>
+                                          </DataTrigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </TextBlock.Style>
+                                  </TextBlock>
+                                </StackPanel>
+                              </Border>
+                            </Button>
+
+                            <!-- Rich inline text with highlighted @mentions and clickable web links -->
+                            <TextBlock FontSize="14" LineHeight="21" TextWrapping="Wrap"
+                                       p:InboxRichText.Runs="{Binding BodyRuns}"
+                                       p:InboxRichText.IsSelf="{Binding IsSelf}"
+                                       Visibility="{Binding HasBodyRuns, Converter={StaticResource BooleanVisibility}}"/>
                           </StackPanel>
                         </Border>
+
+                        <!-- QQ NT shared web / article link cards -->
+                        <ItemsControl ItemsSource="{Binding LinkCards}"
+                                      Visibility="{Binding HasLinkCards, Converter={StaticResource BooleanVisibility}}">
+                          <ItemsControl.Style>
+                            <Style TargetType="ItemsControl">
+                              <Setter Property="HorizontalAlignment" Value="Left"/>
+                              <Setter Property="Margin" Value="0"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                  <Setter Property="HorizontalAlignment" Value="Right"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding HasTextBubble}" Value="True">
+                                  <Setter Property="Margin" Value="0,6,0,0"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ItemsControl.Style>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Button Click="InboxLinkCard_OnClick" Style="{StaticResource InboxFlatCardButton}"
+                                      Margin="0,0,0,6" ToolTip="{Binding Uri.AbsoluteUri}">
+                                <Border Width="300" Background="White" BorderBrush="#E6DFE8" BorderThickness="1"
+                                        CornerRadius="10" Padding="12,10,12,8">
+                                  <StackPanel>
+                                    <Grid>
+                                      <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                      </Grid.ColumnDefinitions>
+                                      <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                                 Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"
+                                                 TextTrimming="CharacterEllipsis" MaxHeight="38" VerticalAlignment="Center"
+                                                 Margin="0,0,10,0"/>
+                                      <Border Grid.Column="1" Width="38" Height="38" CornerRadius="8"
+                                              Background="{StaticResource AccentSoftBrush}" VerticalAlignment="Center">
+                                        <Path Data="M8,1.5 A6.5,6.5 0 1,0 8,14.5 A6.5,6.5 0 1,0 8,1.5 M1.8,8 L14.2,8 M8,1.5 C10,3.3 10.7,5.6 10.7,8 C10.7,10.4 10,12.7 8,14.5 C6,12.7 5.3,10.4 5.3,8 C5.3,5.6 6,3.3 8,1.5"
+                                              Width="17" Height="17" Stretch="Uniform" Stroke="{StaticResource AccentBrush}"
+                                              StrokeThickness="1.35" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                      </Border>
+                                    </Grid>
+                                    <Border BorderBrush="#F0EAF1" BorderThickness="0,1,0,0" Margin="0,8,0,6"/>
+                                    <DockPanel>
+                                      <TextBlock DockPanel.Dock="Right" Text="↗" FontSize="11" Foreground="{StaticResource AccentBrush}"/>
+                                      <TextBlock FontSize="11" TextTrimming="CharacterEllipsis">
+                                        <Run Text="{Binding SiteName, Mode=OneWay}" Foreground="{StaticResource AccentBrush}"/>
+                                        <Run Text=" · " Foreground="#B6ABB8"/>
+                                        <Run Text="{Binding Host, Mode=OneWay}" Foreground="#8C828E"/>
+                                      </TextBlock>
+                                    </DockPanel>
+                                  </StackPanel>
+                                </Border>
+                              </Button>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- QQ NT borderless rounded image messages -->
+                        <ItemsControl ItemsSource="{Binding ImageAttachments}"
+                                      Visibility="{Binding HasImageAttachments, Converter={StaticResource BooleanVisibility}}">
+                          <ItemsControl.Style>
+                            <Style TargetType="ItemsControl">
+                              <Setter Property="HorizontalAlignment" Value="Left"/>
+                              <Setter Property="Margin" Value="0"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                  <Setter Property="HorizontalAlignment" Value="Right"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding HasTextBubble}" Value="True">
+                                  <Setter Property="Margin" Value="0,6,0,0"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ItemsControl.Style>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <StackPanel Margin="0,0,0,6" Loaded="InboxImage_Loaded" Unloaded="InboxImage_Unloaded"
+                                          IsVisibleChanged="InboxImage_IsVisibleChanged">
+                                <Button Click="InboxImage_Open" Style="{StaticResource InboxFlatCardButton}"
+                                        HorizontalAlignment="{Binding HorizontalAlignment, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                        ToolTip="点击放大查看图片（预览不发送给 AI）">
+                                  <StackPanel>
+                                    <Border CornerRadius="10" Background="White" BorderBrush="#E2DBE5" BorderThickness="1"
+                                            Visibility="{Binding HasPreview, Converter={StaticResource BooleanVisibility}}">
+                                      <p:AcademicRoundedClipHost Radius="9">
+                                        <Image Source="{Binding PreviewSource}" MaxWidth="300" MaxHeight="260"
+                                               Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                      </p:AcademicRoundedClipHost>
+                                    </Border>
+                                    <Border Background="#EDE8F0" BorderBrush="#E0D8E4" BorderThickness="1" CornerRadius="10"
+                                            Padding="18,15" MinWidth="156"
+                                            Visibility="{Binding NeedsPreview, Converter={StaticResource BooleanVisibility}}">
+                                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <p:BrandLoadingView Width="22" Height="22" Margin="0,0,8,0" VerticalAlignment="Center"
+                                                            Visibility="{Binding IsPreviewLoading, Converter={StaticResource BooleanVisibility}}"/>
+                                        <TextBlock Text="{Binding PreviewActionLabel}" Foreground="{StaticResource MutedInkBrush}"
+                                                   FontSize="12" VerticalAlignment="Center"/>
+                                      </StackPanel>
+                                    </Border>
+                                  </StackPanel>
+                                </Button>
+                                <WrapPanel Margin="2,5,0,0" VerticalAlignment="Center">
+                                  <Button Content="用于提问" Click="QqAttachment_OnClick" Style="{StaticResource InboxChipActionButton}"
+                                          ToolTip="将这张图片加入 AI 对话附件"/>
+                                  <TextBlock Text="{Binding PreviewStatus}" MaxWidth="260" Foreground="{StaticResource MutedInkBrush}"
+                                             FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </WrapPanel>
+                              </StackPanel>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- QQ NT rectangular file cards -->
+                        <ItemsControl ItemsSource="{Binding FileAttachments}"
+                                      Visibility="{Binding HasFileAttachments, Converter={StaticResource BooleanVisibility}}">
+                          <ItemsControl.Style>
+                            <Style TargetType="ItemsControl">
+                              <Setter Property="HorizontalAlignment" Value="Left"/>
+                              <Setter Property="Margin" Value="0"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                  <Setter Property="HorizontalAlignment" Value="Right"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding HasTextBubble}" Value="True">
+                                  <Setter Property="Margin" Value="0,6,0,0"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ItemsControl.Style>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Border Width="282" Background="White" BorderBrush="#E6DFE8" BorderThickness="1"
+                                      CornerRadius="10" Padding="12,10,12,8" Margin="0,0,0,6">
+                                <StackPanel>
+                                  <Grid>
+                                    <Grid.ColumnDefinitions>
+                                      <ColumnDefinition Width="*"/>
+                                      <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                      <TextBlock Text="{Binding FileName}" ToolTip="{Binding FileName}" FontSize="13"
+                                                 FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                                                 TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="38"/>
+                                      <TextBlock Text="{Binding SizeText}" FontSize="11.5" Foreground="#867C88" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                    <Border Grid.Column="1" Width="40" Height="44" CornerRadius="7"
+                                            Background="{Binding BadgeColorHex}" VerticalAlignment="Center">
+                                      <TextBlock Text="{Binding ExtensionBadge}" Foreground="White" FontSize="11"
+                                                 FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                  </Grid>
+                                  <Border BorderBrush="#F0EAF1" BorderThickness="0,1,0,0" Margin="0,9,0,6"/>
+                                  <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="用于提问" Click="InboxFileUseForAi_OnClick"
+                                            Style="{StaticResource InboxChipActionButton}" ToolTip="将该文件加入 AI 对话附件"/>
+                                    <TextBlock Text="QQ 文件 · 本机归档" FontSize="10.5" Foreground="#948A96" VerticalAlignment="Center"/>
+                                  </DockPanel>
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- QQ NT special cards: merged forwarded chat record, voice, video, poke -->
+                        <ItemsControl ItemsSource="{Binding SpecialCards}"
+                                      Visibility="{Binding HasSpecialCards, Converter={StaticResource BooleanVisibility}}">
+                          <ItemsControl.Style>
+                            <Style TargetType="ItemsControl">
+                              <Setter Property="HorizontalAlignment" Value="Left"/>
+                              <Setter Property="Margin" Value="0"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                  <Setter Property="HorizontalAlignment" Value="Right"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding HasTextBubble}" Value="True">
+                                  <Setter Property="Margin" Value="0,6,0,0"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ItemsControl.Style>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Border Width="262" Background="White" BorderBrush="#E6DFE8" BorderThickness="1"
+                                      CornerRadius="10" Padding="12,10,12,8" Margin="0,0,0,6">
+                                <StackPanel>
+                                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Width="24" Height="24" CornerRadius="6" Background="#FAF4E6"
+                                            BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1" Margin="0,0,8,0">
+                                      <TextBlock FontFamily="Segoe Fluent Icons" FontSize="12"
+                                                 Foreground="{StaticResource AcademicGoldInk}"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                          <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="&#xE8F2;"/>
+                                            <Style.Triggers>
+                                              <DataTrigger Binding="{Binding Kind}" Value="Voice">
+                                                <Setter Property="Text" Value="&#xE767;"/>
+                                              </DataTrigger>
+                                              <DataTrigger Binding="{Binding Kind}" Value="Video">
+                                                <Setter Property="Text" Value="&#xE714;"/>
+                                              </DataTrigger>
+                                              <DataTrigger Binding="{Binding Kind}" Value="Notice">
+                                                <Setter Property="Text" Value="&#xE7C1;"/>
+                                              </DataTrigger>
+                                            </Style.Triggers>
+                                          </Style>
+                                        </TextBlock.Style>
+                                      </TextBlock>
+                                    </Border>
+                                    <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="{StaticResource InkBrush}" TextTrimming="CharacterEllipsis"
+                                               MaxWidth="200" VerticalAlignment="Center"/>
+                                  </StackPanel>
+                                  <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="#7A707C" TextWrapping="Wrap" Margin="0,5,0,0">
+                                    <TextBlock.Style>
+                                      <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                          <Trigger Property="Text" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                          </Trigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </TextBlock.Style>
+                                  </TextBlock>
+                                  <Border BorderBrush="#F0EAF1" BorderThickness="0,1,0,0" Margin="0,8,0,5"/>
+                                  <TextBlock Text="{Binding FooterLabel}" FontSize="10.5" Foreground="#948A96"/>
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- Required per-message timestamp directly beneath EVERY message -->
+                        <StackPanel Orientation="Horizontal" Margin="3,4,3,0">
+                          <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                              <Setter Property="HorizontalAlignment" Value="Left"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                  <Setter Property="HorizontalAlignment" Value="Right"/>
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </StackPanel.Style>
+                          <TextBlock Text="{Binding TimestampLabel}" ToolTip="{Binding FullTimestampText}"
+                                     FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="10.5" Foreground="#948A96"
+                                     VerticalAlignment="Center"/>
+                          <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="6" Padding="6,1" Margin="8,0,0,0"
+                                  VerticalAlignment="Center"
+                                  Visibility="{Binding IsReferenceTarget, Converter={StaticResource BooleanVisibility}}">
+                            <TextBlock Text="AI 引用原文" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
+                          </Border>
+                        </StackPanel>
                       </StackPanel>
-                    </Button>
-                    <TextBlock Text="{Binding PreviewStatus}" MaxWidth="360" Foreground="{StaticResource MutedInkBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                  </StackPanel>
-                </Border>
-                <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-                  <TextBlock Text="{Binding DisplayName}" MaxWidth="280" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12"/>
-                  <Button Content="用于提问" Click="QqAttachment_OnClick" Style="{StaticResource QuietButton}" Margin="8,0,0,0" Padding="8,4" FontSize="11"/>
+
+                      <!-- Right circular avatar (self messages, Arior purple with gold ring) -->
+                      <Border x:Name="OutgoingAvatar" Grid.Column="2" Width="36" Height="36" CornerRadius="18"
+                              Margin="10,2,0,0" VerticalAlignment="Top" Background="{StaticResource AccentBrush}"
+                              BorderBrush="{StaticResource BrandGoldBrush}" BorderThickness="1.5" ToolTip="{Binding SenderDisplayName}">
+                        <Border.Style>
+                          <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding IsSelf}" Value="True">
+                                <Setter Property="Visibility" Value="Visible"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding AvatarInitial}" Foreground="White" FontSize="14" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                    </Grid>
+                  </Border>
                 </StackPanel>
-              </StackPanel>
-            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-          </StackPanel></Border></DataTemplate></ListBox.ItemTemplate>
-        </ListBox>
-        <Button Grid.Row="2" Content="更早消息" Command="{Binding LoadOlderInboxCommand}" Style="{StaticResource QuietButton}" HorizontalAlignment="Center" Margin="0,12,0,0"/>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+
+          <!-- Clean empty-state card when no conversation is selected or no archived messages exist -->
+          <Border Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420"
+                  Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                  CornerRadius="14" Padding="24,20"
+                  Visibility="{Binding IsInboxEmpty, Converter={StaticResource BooleanVisibility}}">
+            <StackPanel HorizontalAlignment="Center">
+              <Border Width="44" Height="44" CornerRadius="22" Background="{StaticResource AccentSoftBrush}"
+                      HorizontalAlignment="Center" Margin="0,0,0,12">
+                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE8BD;" FontSize="20"
+                           Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+              <TextBlock Text="{Binding InboxTitle}" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                         HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding InboxStatus}" FontSize="12.5" Foreground="{StaticResource MutedInkBrush}"
+                         HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            </StackPanel>
+          </Border>
+        </Grid>
       </Grid>
 
       <StackPanel Grid.Row="1" Margin="30,0,30,20" Visibility="{Binding IsAiMode, Converter={StaticResource BooleanVisibility}}">

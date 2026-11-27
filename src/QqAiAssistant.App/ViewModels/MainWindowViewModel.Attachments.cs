@@ -33,6 +33,7 @@ public sealed partial class MainWindowViewModel
         private set
         {
             if (!SetProperty(ref _isAttachmentBusy, value)) return;
+            OnPropertyChanged(nameof(HasAttachmentNotice));
             RefreshAttachmentAvailability();
             RefreshLocalAiAvailability();
         }
@@ -42,7 +43,11 @@ public sealed partial class MainWindowViewModel
         get => _attachmentStatus;
         private set
         {
-            if (SetProperty(ref _attachmentStatus, value)) OnPropertyChanged(nameof(HasAttachmentStrip));
+            if (SetProperty(ref _attachmentStatus, value))
+            {
+                OnPropertyChanged(nameof(HasAttachmentStrip));
+                OnPropertyChanged(nameof(HasAttachmentNotice));
+            }
         }
     }
     public string AttachmentDisclosure => $"所选附件随问题发送至{AiRecipient}；添加和预览只在本机读取。";

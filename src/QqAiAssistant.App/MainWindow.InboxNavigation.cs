@@ -1,4 +1,9 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App;
@@ -6,6 +11,9 @@ namespace QqAiAssistant.App;
 public partial class MainWindow
 {
     private long _inboxNavigationVersion;
+    private double _inboxPrependPreviousExtent;
+    private double _inboxPrependPreviousOffset;
+    private InboxMessageViewModel? _inboxPrependAnchorItem;
 
     internal async Task NavigateToInboxMessageAsync(string? groupId, string messageId)
     {
@@ -22,11 +30,128 @@ public partial class MainWindow
         {
             if (_closed || navigation != _inboxNavigationVersion || !ReferenceEquals(DataContext, viewModel) ||
                 !InboxMessagesList.IsVisible) return;
-            if (target is not null && viewModel.InboxMessages.Contains(target))
+            if (target is not null && viewModel.InboxTimelineMessages.Contains(target))
                 InboxMessagesList.ScrollIntoView(target);
             else if (target is null && groupId is not null && viewModel.ActiveConversation?.GroupId == groupId &&
-                !viewModel.IsInboxMessageContext && viewModel.InboxMessages.FirstOrDefault() is { } newest)
-                InboxMessagesList.ScrollIntoView(newest);
+                !viewModel.IsInboxMessageContext && viewModel.InboxTimelineMessages.LastOrDefault() is { } newest)
+                ScrollInboxToBottom(newest);
         }, DispatcherPriority.Loaded);
+    }
+
+    private void OnInboxTimelineWillPrepend()
+    {
+        _inboxPrependAnchorItem = _chatViewModel?.InboxTimelineMessages.FirstOrDefault();
+        if (FindInboxScrollViewer() is { } scroll)
+        {
+            _inboxPrependPreviousExtent = scroll.ExtentHeight;
+            _inboxPrependPreviousOffset = scroll.VerticalOffset;
+        }
+        else
+        {
+            _inboxPrependPreviousExtent = 0;
+            _inboxPrependPreviousOffset = 0;
+        }
+    }
+
+    private void OnInboxTimelineChanged(InboxTimelineChangeKind kind)
+    {
+        if (_closed || _chatViewModel is not { IsInboxMode: true } viewModel) return;
+        if (kind == InboxTimelineChangeKind.ContextJump) return;
+
+        var wasNearBottom = true;
+        if (kind == InboxTimelineChangeKind.AppendNewer && FindInboxScrollViewer() is { } beforeScroll)
+            wasNearBottom = beforeScroll.ScrollableHeight - beforeScroll.VerticalOffset <= 120;
+
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (_closed || !ReferenceEquals(DataContext, viewModel) || !InboxMessagesList.IsVisible) return;
+            if (kind == InboxTimelineChangeKind.PrependOlder)
+            {
+                InboxMessagesList.UpdateLayout();
+                if (FindInboxScrollViewer() is { } scroll && scroll.ExtentHeight > _inboxPrependPreviousExtent + 1)
+                {
+                    var delta = scroll.ExtentHeight - _inboxPrependPreviousExtent;
+                    scroll.ScrollToVerticalOffset(_inboxPrependPreviousOffset + delta);
+                }
+                else if (_inboxPrependAnchorItem is { } anchor && viewModel.InboxTimelineMessages.Contains(anchor))
+                {
+                    InboxMessagesList.ScrollIntoView(anchor);
+                }
+                return;
+            }
+            if (kind == InboxTimelineChangeKind.Reset || (kind == InboxTimelineChangeKind.AppendNewer && wasNearBottom))
+            {
+                if (viewModel.InboxTimelineMessages.LastOrDefault() is { } newest)
+                    ScrollInboxToBottom(newest);
+            }
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void ScrollInboxToBottom(InboxMessageViewModel newest)
+    {
+        InboxMessagesList.ScrollIntoView(newest);
+        if (FindInboxScrollViewer() is { } scroll) scroll.ScrollToEnd();
+    }
+
+    private ScrollViewer? FindInboxScrollViewer()
+    {
+        return FindDescendantScrollViewer(InboxMessagesList);
+
+        static ScrollViewer? FindDescendantScrollViewer(DependencyObject root)
+        {
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+            {
+                var child = VisualTreeHelper.GetChild(root, index);
+                if (child is ScrollViewer viewer) return viewer;
+                if (FindDescendantScrollViewer(child) is { } nested) return nested;
+            }
+            return null;
+        }
+    }
+
+    private void InboxReplyQuote_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: InboxMessageViewModel { ReplyQuote.ReferencedMessageId: { } targetId } } ||
+            _chatViewModel is not { } viewModel) return;
+        var quoted = viewModel.InboxTimelineMessages.FirstOrDefault(item => item.MessageId == targetId);
+        if (quoted is null) return;
+        InboxMessagesList.ScrollIntoView(quoted);
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (!_closed && InboxMessagesList.ItemContainerGenerator.ContainerFromItem(quoted) is FrameworkElement container)
+                MotionReveal.Play(container, offsetY: 0, offsetX: 0, durationMs: 240);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void InboxLinkCard_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: InboxLinkCardViewModel card })
+            LinkDisplayFormatter.OpenSafeWebUri(card.Uri);
+    }
+
+    private void InboxFileUseForAi_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: InboxFileCardViewModel file } ||
+            DataContext is not MainWindowViewModel viewModel) return;
+        _ = PrepareInboxAttachmentAsync(viewModel, file.Option);
+    }
+
+    private async Task PrepareInboxAttachmentAsync(MainWindowViewModel viewModel, InboxAttachmentOption option)
+    {
+        try
+        {
+            var before = viewModel.AttachedDocuments.Count;
+            await viewModel.PrepareQqAttachmentAsync(option);
+            if (viewModel.AttachedDocuments.Count > before) viewModel.ShowAiCommand.Execute(null);
+        }
+        catch { /* AttachmentStatus surfaces errors inline without crashing WPF. */ }
+    }
+
+    private void InboxCopyMessage_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: InboxMessageViewModel row } ||
+            string.IsNullOrEmpty(row.CopyableText)) return;
+        try { Clipboard.SetText(row.CopyableText); }
+        catch (ExternalException) { }
     }
 }

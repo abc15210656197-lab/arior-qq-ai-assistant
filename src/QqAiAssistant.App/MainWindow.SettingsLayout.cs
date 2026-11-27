@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 
@@ -15,6 +16,7 @@ public partial class MainWindow
     private bool _settingsLayoutHooked;
     private DispatcherOperation? _settingsSelectionSync;
     private int _lastRevealedSettingsTab = -1;
+    private int _settingsContentFadeVersion;
 
     private void HookSettingsLayout()
     {
@@ -40,17 +42,106 @@ public partial class MainWindow
             if (_settingsSidebarOpen && SettingsTabs.SelectedIndex != _lastRevealedSettingsTab)
             {
                 _lastRevealedSettingsTab = SettingsTabs.SelectedIndex;
-                RevealSettingsSelectedContent();
+                FadeInSettingsTabContent();
             }
         }, DispatcherPriority.DataBind);
     }
 
-    private void RevealSettingsSelectedContent()
+    private FrameworkElement? SettingsContentPanel()
+    {
+        SettingsTabs.ApplyTemplate();
+        return SettingsTabs.Template?.FindName("SettingsContentPanel", SettingsTabs) as FrameworkElement;
+    }
+
+    private void FadeInSettingsTabContent()
     {
         if (_closed || !_shellEntranceFinished || !_settingsSidebarOpen || SettingsHost.Visibility != Visibility.Visible) return;
         SettingsTabs.ApplyTemplate();
         if (SettingsTabs.Template?.FindName("PART_SelectedContentHost", SettingsTabs) is FrameworkElement host)
-            MotionReveal.Play(host, offsetY: 6, durationMs: 195);
+            MotionReveal.Play(host, offsetY: 0, offsetX: 0, durationMs: 165);
+    }
+
+    private int StageSettingsPanelFadeIn()
+    {
+        var version = ++_settingsContentFadeVersion;
+        if (SettingsContentPanel() is not { } panel) return version;
+        panel.BeginAnimation(OpacityProperty, null);
+        panel.ClearValue(VisibilityProperty);
+        panel.ClearValue(IsHitTestVisibleProperty);
+        // Stage at 0 before SettingsHost turns visible so no full-opacity frame flashes prior to fade-in.
+        panel.Opacity = 0;
+        return version;
+    }
+
+    private void PlaySettingsPanelFadeIn(int version)
+    {
+        if (_closed || version != _settingsContentFadeVersion || !_settingsSidebarOpen) return;
+        if (SettingsContentPanel() is not { } panel) return;
+        var from = panel.Opacity;
+        panel.BeginAnimation(OpacityProperty, null);
+        panel.ClearValue(VisibilityProperty);
+        panel.ClearValue(IsHitTestVisibleProperty);
+        if (!SystemParameters.ClientAreaAnimation || from >= 0.999)
+        {
+            panel.ClearValue(OpacityProperty);
+            return;
+        }
+        panel.Opacity = 1;
+        var fade = new DoubleAnimation(from, 1, TimeSpan.FromMilliseconds(210))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop
+        };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _settingsContentFadeVersion) return;
+            panel.BeginAnimation(OpacityProperty, null);
+            panel.ClearValue(OpacityProperty);
+        };
+        panel.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private void PlaySettingsPanelFadeOut()
+    {
+        var version = ++_settingsContentFadeVersion;
+        if (SettingsContentPanel() is not { } panel) return;
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            ResetSettingsContentPanel(panel);
+            return;
+        }
+        var from = panel.Opacity;
+        panel.BeginAnimation(OpacityProperty, null);
+        if (from <= 0.001)
+        {
+            ResetSettingsContentPanel(panel);
+            return;
+        }
+        // Hold the white settings panel visible over the returning workspace just long enough to fade out smoothly.
+        panel.Visibility = Visibility.Visible;
+        panel.IsHitTestVisible = false;
+        panel.Opacity = from;
+        var fade = new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(180))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.HoldEnd
+        };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _settingsContentFadeVersion) return;
+            ResetSettingsContentPanel(panel);
+        };
+        panel.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private void ResetSettingsContentPanel(FrameworkElement? panel = null)
+    {
+        panel ??= SettingsContentPanel();
+        if (panel is null) return;
+        panel.BeginAnimation(OpacityProperty, null);
+        panel.ClearValue(OpacityProperty);
+        panel.ClearValue(IsHitTestVisibleProperty);
+        panel.ClearValue(VisibilityProperty);
     }
 
     private void QueueSettingsSidebarUpdate()
@@ -78,22 +169,23 @@ public partial class MainWindow
 
         try
         {
+            var canAnimate = animate && !history && _shellEntranceFinished && SystemParameters.ClientAreaAnimation &&
+                WorkspaceEntranceViewport.IsVisible && WorkspaceEntranceViewport.ActualHeight >= 1;
+            int? stagedFadeIn = null;
             if (open)
             {
                 if (!wasOpen)
                 {
                     SettingsTabSelection.Synchronize(SettingsTabs);
                     _lastRevealedSettingsTab = SettingsTabs.SelectedIndex;
+                    if (canAnimate) stagedFadeIn = StageSettingsPanelFadeIn();
                 }
                 SettingsHost.Visibility = Visibility.Visible;
             }
             else _lastRevealedSettingsTab = -1;
-            var canAnimate = animate && !history && _shellEntranceFinished && SystemParameters.ClientAreaAnimation &&
-                WorkspaceEntranceViewport.IsVisible && WorkspaceEntranceViewport.ActualHeight >= 1;
             if (!canAnimate || wasOpen == open && _settingsSidebarSweep is null)
             {
                 SettleSettingsSidebar(navigation, open, showWorkspace: !history);
-                if (open && !wasOpen) RevealSettingsSelectedContent();
                 return;
             }
             if (wasOpen == open) return;
@@ -106,7 +198,6 @@ public partial class MainWindow
                 if (!shown.IsVisible)
                 {
                     SettleSettingsSidebar(navigation, open, showWorkspace: true);
-                    if (open) RevealSettingsSelectedContent();
                     return;
                 }
                 if (shown.IsKeyboardFocusWithin) Keyboard.ClearFocus();
@@ -117,11 +208,12 @@ public partial class MainWindow
                     sweepOutgoing: true, fullDurationMs: 540);
             }
 
+            if (!open) PlaySettingsPanelFadeOut();
             var sweep = _settingsSidebarSweep!;
             var launch = ++_settingsSidebarSweepLaunch;
             if (!fresh)
             {
-                if (open) RevealSettingsSelectedContent();
+                if (open) PlaySettingsPanelFadeIn(stagedFadeIn ?? ++_settingsContentFadeVersion);
                 sweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
                 return;
             }
@@ -130,7 +222,7 @@ public partial class MainWindow
             _ = Dispatcher.InvokeAsync(() =>
             {
                 if (_closed || launch != _settingsSidebarSweepLaunch || !ReferenceEquals(_settingsSidebarSweep, sweep)) return;
-                if (open) RevealSettingsSelectedContent();
+                if (open && stagedFadeIn is { } fadeVersion) PlaySettingsPanelFadeIn(fadeVersion);
                 sweep.SetHeight(WorkspaceEntranceViewport.ActualHeight);
                 sweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
             }, DispatcherPriority.Loaded);
@@ -152,6 +244,8 @@ public partial class MainWindow
     private void SettleSettingsSidebar(FrameworkElement navigation, bool open, bool showWorkspace)
     {
         _settingsSidebarSweepLaunch++;
+        _settingsContentFadeVersion++;
+        ResetSettingsContentPanel();
         _settingsSidebarSweep?.Detach();
         _settingsSidebarSweep = null;
         // The overlay first: a visibility handler that fails further down must not leave the rail over the workspace.

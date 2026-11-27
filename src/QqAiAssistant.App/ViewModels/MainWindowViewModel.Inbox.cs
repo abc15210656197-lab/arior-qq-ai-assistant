@@ -1,8 +1,21 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.App.ViewModels;
+
+public enum InboxTimelineChangeKind
+{
+    Reset,
+    PrependOlder,
+    AppendNewer,
+    ContextJump
+}
 
 public sealed partial class MainWindowViewModel
 {
@@ -26,6 +39,10 @@ public sealed partial class MainWindowViewModel
 
     public IReadOnlyList<string> ConversationFilters { get; } = ["全部", "群聊", "好友"];
     public ObservableCollection<InboxMessageViewModel> InboxMessages { get; } = [];
+    /// <summary>Chronological (oldest-top, newest-bottom) QQ-style stream mirroring <see cref="InboxMessages"/>.</summary>
+    public ObservableCollection<InboxMessageViewModel> InboxTimelineMessages { get; } = [];
+    internal event Action? InboxTimelineWillPrepend;
+    internal event Action<InboxTimelineChangeKind>? InboxTimelineChanged;
     public Task InboxRefreshTask { get; private set; } = Task.CompletedTask;
     public RelayCommand ShowInboxCommand { get; private set; } = null!;
     public RelayCommand ShowAiCommand { get; private set; } = null!;
@@ -57,7 +74,17 @@ public sealed partial class MainWindowViewModel
     }
     public bool IsAiMode => !IsInboxMode && !IsMemoryManagementVisible;
     public string InboxStatus { get => _inboxStatus; private set => SetProperty(ref _inboxStatus, value); }
-    public string InboxTitle => ActiveConversation?.NameAndRemark ?? "全部会话收件箱";
+    public string InboxTitle => ActiveConversation?.NameAndRemark ?? "选择一个会话查看 QQ 消息";
+    public bool HasActiveConversation => ActiveConversation is not null;
+    public bool IsActiveConversationPrivate => ActiveConversation?.Kind == ConversationKind.Private;
+    public string InboxKindBadge => ActiveConversation is null ? string.Empty
+        : ActiveConversation.Kind == ConversationKind.Private ? "好友私聊" : "群聊";
+    public string InboxHeaderInitial => InboxMessageViewModel.ExtractInitial(ActiveConversation?.NameAndRemark ?? "Q");
+    public bool HasInboxMessages => InboxTimelineMessages.Count > 0;
+    public bool IsInboxEmpty => InboxTimelineMessages.Count == 0;
+    public bool CanLoadOlderInbox => !_disposed && !_inboxLoading && _inboxOlderCursor is not null;
+    public bool ShowNoOlderInboxHint => InboxTimelineMessages.Count > 0 && _inboxOlderCursor is null && !_inboxLoading;
+    public bool HasAttachmentNotice => IsAttachmentBusy || !string.IsNullOrWhiteSpace(AttachmentStatus);
     public string ConversationCatalogSummary => _liveSession is IConversationDesktopSession &&
         Groups.All(item => !item.HasVerifiedConversation)
         ? $"已缓存 {Groups.Count} 个归档群 · 尚未连接完整通讯录"
@@ -137,7 +164,104 @@ public sealed partial class MainWindowViewModel
     {
         if (!SetProperty(ref _activeConversation, conversation, nameof(ActiveConversation))) return false;
         OnPropertyChanged(nameof(InboxTitle));
+        OnPropertyChanged(nameof(HasActiveConversation));
+        OnPropertyChanged(nameof(IsActiveConversationPrivate));
+        OnPropertyChanged(nameof(InboxKindBadge));
+        OnPropertyChanged(nameof(InboxHeaderInitial));
         return true;
+    }
+
+    private string? ResolveInboxSelfAccountId() =>
+        ActiveConversation?.AccountId ??
+        Groups.Select(item => item.AccountId).FirstOrDefault(id => !string.IsNullOrEmpty(id));
+
+    private InboxMessageViewModel CreateInboxRow(CanonicalMessage message, bool isReferenceTarget = false) =>
+        new(message, _displayTimeZone, isReferenceTarget, ResolveInboxSelfAccountId(),
+            ActiveConversation?.Kind == ConversationKind.Private || message.Conversation?.Kind == ConversationKind.Private);
+
+    private void NotifyInboxChromeState()
+    {
+        OnPropertyChanged(nameof(HasInboxMessages));
+        OnPropertyChanged(nameof(IsInboxEmpty));
+        OnPropertyChanged(nameof(CanLoadOlderInbox));
+        OnPropertyChanged(nameof(ShowNoOlderInboxHint));
+    }
+
+    private void SyncInboxTimeline(InboxTimelineChangeKind kind)
+    {
+        if (kind == InboxTimelineChangeKind.PrependOlder)
+            InboxTimelineWillPrepend?.Invoke();
+
+        // Mirror InboxMessages (newest-first) in chronological order (oldest-top, newest-bottom),
+        // keeping exact InboxMessageViewModel instances so image preview bindings and ScrollIntoView work seamlessly.
+        var chronological = new InboxMessageViewModel[InboxMessages.Count];
+        for (var index = 0; index < InboxMessages.Count; index++)
+            chronological[index] = InboxMessages[InboxMessages.Count - 1 - index];
+
+        // Resolve reply quotes and day dividers across the visible window.
+        var byMessageId = new Dictionary<string, InboxMessageViewModel>(chronological.Length, StringComparer.Ordinal);
+        foreach (var row in chronological) byMessageId[row.MessageId] = row;
+
+        var todayLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, _displayTimeZone).Date;
+        DateTime? previousDate = null;
+        foreach (var row in chronological)
+        {
+            row.ResolveReplyQuote(byMessageId);
+            var localDate = row.LocalTimestamp.Date;
+            if (previousDate is null || previousDate.Value != localDate)
+            {
+                row.SetDateDivider(true, FormatInboxDateDivider(localDate, todayLocal));
+                previousDate = localDate;
+            }
+            else
+            {
+                row.SetDateDivider(false, string.Empty);
+            }
+        }
+
+        if (kind == InboxTimelineChangeKind.PrependOlder && InboxTimelineMessages.Count > 0 &&
+            chronological.Length > InboxTimelineMessages.Count &&
+            ReferenceEquals(chronological[^InboxTimelineMessages.Count], InboxTimelineMessages[0]))
+        {
+            var prependCount = chronological.Length - InboxTimelineMessages.Count;
+            for (var index = 0; index < prependCount; index++)
+                InboxTimelineMessages.Insert(index, chronological[index]);
+        }
+        else if (kind == InboxTimelineChangeKind.AppendNewer && InboxTimelineMessages.Count > 0 &&
+            chronological.Length > InboxTimelineMessages.Count &&
+            ReferenceEquals(chronological[0], InboxTimelineMessages[0]) &&
+            ReferenceEquals(chronological[InboxTimelineMessages.Count - 1], InboxTimelineMessages[^1]))
+        {
+            for (var index = InboxTimelineMessages.Count; index < chronological.Length; index++)
+                InboxTimelineMessages.Add(chronological[index]);
+        }
+        else
+        {
+            InboxTimelineMessages.Clear();
+            foreach (var row in chronological) InboxTimelineMessages.Add(row);
+        }
+
+        NotifyInboxChromeState();
+        InboxTimelineChanged?.Invoke(kind);
+    }
+
+    internal static string FormatInboxDateDivider(DateTime localDate, DateTime todayLocal)
+    {
+        if (localDate == todayLocal) return "今天";
+        if (localDate == todayLocal.AddDays(-1)) return "昨天";
+        var weekday = localDate.DayOfWeek switch
+        {
+            DayOfWeek.Monday => "周一",
+            DayOfWeek.Tuesday => "周二",
+            DayOfWeek.Wednesday => "周三",
+            DayOfWeek.Thursday => "周四",
+            DayOfWeek.Friday => "周五",
+            DayOfWeek.Saturday => "周六",
+            _ => "周日"
+        };
+        return localDate.Year == todayLocal.Year
+            ? $"{localDate.Month}月{localDate.Day}日 {weekday}"
+            : $"{localDate.Year}年{localDate.Month}月{localDate.Day}日";
     }
 
     internal Task<InboxMessageViewModel?> NavigateToInboxMessageAsync(string? groupId, string messageId)
@@ -213,10 +337,11 @@ public sealed partial class MainWindowViewModel
             foreach (var message in context.Page.Messages.OrderByDescending(item => item.ServerTimestampUtc)
                 .ThenByDescending(item => item.MessageId, StringComparer.Ordinal))
             {
-                var row = new InboxMessageViewModel(message, _displayTimeZone, message.MessageId == messageId);
+                var row = CreateInboxRow(message, message.MessageId == messageId);
                 if (row.IsReferenceTarget) target = row;
                 InboxMessages.Add(row);
             }
+            SyncInboxTimeline(InboxTimelineChangeKind.ContextJump);
             SetInboxPageStatus(context.Page);
             return target;
         }
@@ -229,6 +354,7 @@ public sealed partial class MainWindowViewModel
                 _inboxLoading = false;
                 LoadOlderInboxCommand.NotifyCanExecuteChanged();
                 RefreshInboxCommand.NotifyCanExecuteChanged();
+                NotifyInboxChromeState();
             }
         }
     }
@@ -390,9 +516,11 @@ public sealed partial class MainWindowViewModel
         if (!older && !mergeNewest)
         {
             InboxMessages.Clear();
+            InboxTimelineMessages.Clear();
             _inboxOlderCursor = null;
             _inboxOlderPagesLoaded = false;
             _inboxListConversationId = null;
+            NotifyInboxChromeState();
         }
         if (!IsInboxForeground)
         {
@@ -415,6 +543,7 @@ public sealed partial class MainWindowViewModel
         _inboxLoading = true;
         LoadOlderInboxCommand?.NotifyCanExecuteChanged();
         RefreshInboxCommand?.NotifyCanExecuteChanged();
+        NotifyInboxChromeState();
         try
         {
             var page = await session.ReadInboxPageAsync(active.GroupId, cursor, token);
@@ -428,9 +557,10 @@ public sealed partial class MainWindowViewModel
             {
                 var existing = InboxMessages.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
                 foreach (var message in ordered.Where(item => existing.Add(item.MessageId)))
-                    InboxMessages.Add(new InboxMessageViewModel(message, _displayTimeZone));
+                    InboxMessages.Add(CreateInboxRow(message));
                 _inboxOlderCursor = page.OlderCursor;
                 _inboxOlderPagesLoaded = true;
+                SyncInboxTimeline(InboxTimelineChangeKind.PrependOlder);
             }
             else
             {
@@ -445,15 +575,20 @@ public sealed partial class MainWindowViewModel
                     if (_disposed || version != _inboxPageVersion || ActiveConversation?.GroupId != active.GroupId) return;
                     if (windowCount == InboxMessages.Count + added.Length) merged = added;
                 }
-                if (merged is not null) InsertNewestFirst(merged);
+                if (merged is not null)
+                {
+                    InsertNewestFirst(merged);
+                    SyncInboxTimeline(merged.Length > 0 ? InboxTimelineChangeKind.AppendNewer : InboxTimelineChangeKind.Reset);
+                }
                 else
                 {
                     InboxMessages.Clear();
                     var seen = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var message in ordered.Where(item => seen.Add(item.MessageId)))
-                        InboxMessages.Add(new InboxMessageViewModel(message, _displayTimeZone));
+                        InboxMessages.Add(CreateInboxRow(message));
                     _inboxOlderCursor = page.OlderCursor;
                     _inboxOlderPagesLoaded = false;
+                    SyncInboxTimeline(InboxTimelineChangeKind.Reset);
                 }
                 _inboxListConversationId = active.GroupId;
             }
@@ -469,6 +604,7 @@ public sealed partial class MainWindowViewModel
                 _inboxLoading = false;
                 LoadOlderInboxCommand?.NotifyCanExecuteChanged();
                 RefreshInboxCommand?.NotifyCanExecuteChanged();
+                NotifyInboxChromeState();
                 if (_inboxRefreshPending && !_disposed && IsInboxMode && IsInboxForeground &&
                     ActiveConversation?.GroupId == active.GroupId)
                 {
@@ -513,7 +649,7 @@ public sealed partial class MainWindowViewModel
         {
             var index = 0;
             while (index < InboxMessages.Count && IsNewerFirst(InboxMessages[index], message)) index++;
-            InboxMessages.Insert(index, new InboxMessageViewModel(message, _displayTimeZone));
+            InboxMessages.Insert(index, CreateInboxRow(message));
         }
 
         static bool IsNewerFirst(InboxMessageViewModel shown, CanonicalMessage message) =>
@@ -523,22 +659,444 @@ public sealed partial class MainWindowViewModel
     }
 }
 
-public sealed class InboxMessageViewModel(CanonicalMessage message, TimeZoneInfo displayTimeZone, bool isReferenceTarget = false)
+public enum InboxTextRunKind
 {
-    private readonly IReadOnlyList<InboxAttachmentOption> _attachmentOptions = message.Elements
-        .Where(item => item.Kind is MessageElementKind.File or MessageElementKind.Image)
-        .Select(item => new InboxAttachmentOption(message.MessageId, item.Position,
-            item.Kind == MessageElementKind.Image ? "图片" : item.Text,
-            item.Kind == MessageElementKind.Image, message.GroupId)).ToArray();
-    public string MessageId => message.MessageId;
-    public bool IsReferenceTarget { get; } = isReferenceTarget;
-    public DateTimeOffset ServerTimestampUtc => message.ServerTimestampUtc;
-    public string Header => $"{message.SenderDisplayName} · {TimeZoneInfo.ConvertTime(message.ServerTimestampUtc, displayTimeZone):yyyy-MM-dd HH:mm:ss}";
-    public string OriginalText => message.VisibleText;
-    public bool HasBodyText => message.Elements.Any(item => item.Kind != MessageElementKind.Image);
+    Text,
+    Mention,
+    Link,
+    Badge
+}
+
+public sealed record InboxTextRun(InboxTextRunKind Kind, string Text, Uri? Uri = null);
+
+public sealed class InboxReplyQuoteViewModel : ObservableObject
+{
+    private string _senderName = "回复消息";
+    private string _previewText = "引用了更早的一条消息";
+    private bool _canJumpToQuoted;
+
+    public InboxReplyQuoteViewModel(string? referencedMessageId, string? nativeId)
+    {
+        ReferencedMessageId = referencedMessageId;
+        NativeId = nativeId;
+    }
+
+    public string? ReferencedMessageId { get; }
+    public string? NativeId { get; }
+    public string SenderName { get => _senderName; private set => SetProperty(ref _senderName, value); }
+    public string PreviewText { get => _previewText; private set => SetProperty(ref _previewText, value); }
+    public bool CanJumpToQuoted { get => _canJumpToQuoted; private set => SetProperty(ref _canJumpToQuoted, value); }
+
+    internal void ApplyResolved(InboxMessageViewModel? target)
+    {
+        if (target is null)
+        {
+            SenderName = "回复消息";
+            PreviewText = "引用了更早的一条消息";
+            CanJumpToQuoted = false;
+            return;
+        }
+        SenderName = target.SenderDisplayName;
+        PreviewText = target.BuildQuoteSnippet();
+        CanJumpToQuoted = true;
+    }
+}
+
+public sealed record InboxFileCardViewModel(
+    InboxAttachmentOption Option,
+    string FileName,
+    string ExtensionBadge,
+    string BadgeColorHex,
+    string SizeText);
+
+public sealed record InboxLinkCardViewModel(
+    string Title,
+    string Host,
+    string SiteName,
+    Uri Uri);
+
+public enum InboxSpecialCardKind
+{
+    Forward,
+    Voice,
+    Video,
+    Notice
+}
+
+public sealed record InboxSpecialCardViewModel(
+    InboxSpecialCardKind Kind,
+    string Title,
+    string Subtitle,
+    string FooterLabel);
+
+public sealed class InboxMessageViewModel : ObservableObject
+{
+    private static readonly string[] AvatarPalette =
+    [
+        "#7A3B76", // Soft Plum
+        "#9A7439", // Academic Gold
+        "#4A5E8C", // Slate Indigo
+        "#3F756C", // Sage Teal
+        "#9B4D64", // Rose Clay
+        "#8C5E3C", // Warm Bronze
+        "#6B528E", // Muted Violet
+        "#4C7055"  // Botanical Green
+    ];
+
+    private readonly CanonicalMessage _message;
+    private readonly IReadOnlyList<InboxAttachmentOption> _attachmentOptions;
+    private readonly IReadOnlyList<InboxAttachmentOption> _imageAttachments;
+    private readonly IReadOnlyList<InboxFileCardViewModel> _fileAttachments;
+    private readonly IReadOnlyList<InboxLinkCardViewModel> _linkCards;
+    private readonly IReadOnlyList<InboxSpecialCardViewModel> _specialCards;
+    private readonly IReadOnlyList<InboxTextRun> _bodyRuns;
+    private bool _showDateDivider;
+    private string _dateDividerText = string.Empty;
+
+    public InboxMessageViewModel(CanonicalMessage message, TimeZoneInfo displayTimeZone, bool isReferenceTarget = false,
+        string? selfAccountId = null, bool isPrivateConversation = false)
+    {
+        _message = message;
+        IsReferenceTarget = isReferenceTarget;
+        LocalTimestamp = TimeZoneInfo.ConvertTime(message.ServerTimestampUtc, displayTimeZone);
+        var effectiveSelfId = !string.IsNullOrWhiteSpace(selfAccountId) ? selfAccountId : message.Conversation?.AccountId;
+        IsSelf = !string.IsNullOrWhiteSpace(effectiveSelfId) &&
+            string.Equals(message.SenderId, effectiveSelfId, StringComparison.Ordinal);
+        IsGroupMessage = !isPrivateConversation && message.Conversation?.Kind != ConversationKind.Private;
+        AvatarInitial = ExtractInitial(message.SenderDisplayName);
+        AvatarColorHex = IsSelf ? "#6A005E" : PickAvatarColor(message.SenderId);
+
+        var nowLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, displayTimeZone);
+        TimestampLabel = LocalTimestamp.Year == nowLocal.Year
+            ? LocalTimestamp.ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            : LocalTimestamp.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        FullTimestampText = LocalTimestamp.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        Header = $"{message.SenderDisplayName} · {FullTimestampText}";
+
+        var allAttachments = new List<InboxAttachmentOption>();
+        var images = new List<InboxAttachmentOption>();
+        var files = new List<InboxFileCardViewModel>();
+        var links = new List<InboxLinkCardViewModel>();
+        var seenLinks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var specials = new List<InboxSpecialCardViewModel>();
+        var runs = new List<InboxTextRun>();
+        InboxReplyQuoteViewModel? replyQuote = null;
+
+        foreach (var element in message.Elements)
+        {
+            switch (element.Kind)
+            {
+                case MessageElementKind.ReplyReference:
+                    if (replyQuote is null)
+                    {
+                        element.Attributes.TryGetValue("message_id", out var refMsgId);
+                        element.Attributes.TryGetValue("native_id", out var nativeId);
+                        replyQuote = new InboxReplyQuoteViewModel(refMsgId, nativeId);
+                    }
+                    break;
+
+                case MessageElementKind.Image:
+                {
+                    var option = new InboxAttachmentOption(message.MessageId, element.Position, "图片", true, message.GroupId);
+                    allAttachments.Add(option);
+                    images.Add(option);
+                    break;
+                }
+
+                case MessageElementKind.File:
+                {
+                    var option = new InboxAttachmentOption(message.MessageId, element.Position, element.Text, false, message.GroupId);
+                    allAttachments.Add(option);
+                    var cleanName = StripFileBracket(element.Text);
+                    var (badge, color) = ResolveFileBadge(cleanName);
+                    var sizeText = FormatFileSize(element.Attributes.GetValueOrDefault("size"));
+                    files.Add(new InboxFileCardViewModel(option, cleanName, badge, color, sizeText));
+                    break;
+                }
+
+                case MessageElementKind.Mention:
+                {
+                    var mentionText = SourceTextEncoding.GetVisibleText(element);
+                    if (runs.Count > 0 && !runs[^1].Text.EndsWith(' ') && !runs[^1].Text.EndsWith('\n'))
+                        runs.Add(new InboxTextRun(InboxTextRunKind.Text, " "));
+                    runs.Add(new InboxTextRun(InboxTextRunKind.Mention, mentionText));
+                    break;
+                }
+
+                case MessageElementKind.Link:
+                {
+                    var visible = SourceTextEncoding.GetVisibleText(element);
+                    var rawUrl = element.Attributes.GetValueOrDefault("url");
+                    if (rawUrl is not null && AnswerLinkPolicy.TryGetWebUri(rawUrl, out var uri) && uri is not null &&
+                        !AnswerLinkPolicy.IsQqAttachmentHost(uri))
+                    {
+                        if (seenLinks.Add(uri.AbsoluteUri))
+                        {
+                            var title = LinkDisplayFormatter.FormatCardTitle(visible, uri, maxLength: 42);
+                            var host = LinkDisplayFormatter.ShortHost(uri);
+                            var site = LinkDisplayFormatter.FriendlySiteName(uri);
+                            links.Add(new InboxLinkCardViewModel(title, host, site, uri));
+                        }
+                    }
+                    else
+                    {
+                        AppendTextWithLinks(visible, runs, links, seenLinks);
+                    }
+                    break;
+                }
+
+                case MessageElementKind.Text:
+                {
+                    var visible = SourceTextEncoding.GetVisibleText(element);
+                    AppendTextWithLinks(visible, runs, links, seenLinks);
+                    break;
+                }
+
+                case MessageElementKind.Unknown:
+                {
+                    var visible = SourceTextEncoding.GetVisibleText(element);
+                    var segType = element.Attributes.GetValueOrDefault("segment_type");
+                    if (visible == "[合并转发]" || string.Equals(segType, "forward", StringComparison.OrdinalIgnoreCase))
+                    {
+                        specials.Add(new InboxSpecialCardViewModel(
+                            InboxSpecialCardKind.Forward,
+                            $"{message.SenderDisplayName} 的聊天记录",
+                            "包含合并转发的多条群聊/私聊记录",
+                            "聊天记录"));
+                    }
+                    else if (string.Equals(segType, "record", StringComparison.OrdinalIgnoreCase))
+                    {
+                        specials.Add(new InboxSpecialCardViewModel(
+                            InboxSpecialCardKind.Voice,
+                            "语音消息",
+                            "QQ 语音（归档未保存音频波形）",
+                            "语音"));
+                    }
+                    else if (string.Equals(segType, "video", StringComparison.OrdinalIgnoreCase))
+                    {
+                        specials.Add(new InboxSpecialCardViewModel(
+                            InboxSpecialCardKind.Video,
+                            "短视频消息",
+                            "QQ 视频片段",
+                            "视频"));
+                    }
+                    else if (string.Equals(segType, "poke", StringComparison.OrdinalIgnoreCase))
+                    {
+                        specials.Add(new InboxSpecialCardViewModel(
+                            InboxSpecialCardKind.Notice,
+                            "戳了戳消息",
+                            string.Empty,
+                            "互动"));
+                    }
+                    else
+                    {
+                        var friendly = segType?.ToLowerInvariant() switch
+                        {
+                            "face" or "mface" or "marketface" => "[QQ 表情]",
+                            "json" or "xml" => "[卡片消息]",
+                            "markdown" => "[富文本消息]",
+                            "rps" => "[猜拳]",
+                            "dice" => "[掷骰子]",
+                            "location" => "[位置分享]",
+                            _ when visible == "[空消息]" => "[空消息]",
+                            _ when visible == "[未解析消息段]" => "[特殊消息]",
+                            _ => visible
+                        };
+                        runs.Add(new InboxTextRun(InboxTextRunKind.Badge, friendly));
+                    }
+                    break;
+                }
+            }
+        }
+
+        TrimEdgeRuns(runs);
+        _attachmentOptions = allAttachments.ToArray();
+        _imageAttachments = images.ToArray();
+        _fileAttachments = files.ToArray();
+        _linkCards = links.ToArray();
+        _specialCards = specials.ToArray();
+        _bodyRuns = runs.ToArray();
+        ReplyQuote = replyQuote;
+    }
+
+    public string MessageId => _message.MessageId;
+    public string SenderId => _message.SenderId;
+    public string SenderDisplayName => _message.SenderDisplayName;
+    public bool IsSelf { get; }
+    public bool IsGroupMessage { get; }
+    public bool ShowSenderName => !IsSelf && IsGroupMessage;
+    public string AvatarInitial { get; }
+    public string AvatarColorHex { get; }
+    public bool IsReferenceTarget { get; }
+    public DateTimeOffset ServerTimestampUtc => _message.ServerTimestampUtc;
+    public DateTimeOffset LocalTimestamp { get; }
+    public string TimestampLabel { get; }
+    public string FullTimestampText { get; }
+    public string Header { get; }
+    public string OriginalText => _message.VisibleText;
+    public string CopyableText => _message.VisibleText;
+    public bool HasBodyText => _message.Elements.Any(item => item.Kind != MessageElementKind.Image);
     public IReadOnlyList<InboxAttachmentOption> AttachmentOptions => _attachmentOptions;
-    public string AttachmentHint => message.Elements.Any(item => item.Kind is MessageElementKind.File or MessageElementKind.Image)
+    public IReadOnlyList<InboxAttachmentOption> ImageAttachments => _imageAttachments;
+    public IReadOnlyList<InboxFileCardViewModel> FileAttachments => _fileAttachments;
+    public IReadOnlyList<InboxLinkCardViewModel> LinkCards => _linkCards;
+    public IReadOnlyList<InboxSpecialCardViewModel> SpecialCards => _specialCards;
+    public IReadOnlyList<InboxTextRun> BodyRuns => _bodyRuns;
+    public InboxReplyQuoteViewModel? ReplyQuote { get; }
+    public bool HasReplyQuote => ReplyQuote is not null;
+    public bool HasBodyRuns => _bodyRuns.Count > 0;
+    public bool HasTextBubble => HasBodyRuns || HasReplyQuote;
+    public bool HasImageAttachments => _imageAttachments.Count > 0;
+    public bool HasFileAttachments => _fileAttachments.Count > 0;
+    public bool HasLinkCards => _linkCards.Count > 0;
+    public bool HasSpecialCards => _specialCards.Count > 0;
+    public bool ShowDateDivider { get => _showDateDivider; private set => SetProperty(ref _showDateDivider, value); }
+    public string DateDividerText { get => _dateDividerText; private set => SetProperty(ref _dateDividerText, value); }
+    public string AttachmentHint => _message.Elements.Any(item => item.Kind is MessageElementKind.File or MessageElementKind.Image)
         ? "预览仅在本机显示；点“用于提问”选择后，随问题交给模型。" : string.Empty;
+
+    internal void SetDateDivider(bool show, string text)
+    {
+        ShowDateDivider = show;
+        DateDividerText = text;
+    }
+
+    internal void ResolveReplyQuote(IReadOnlyDictionary<string, InboxMessageViewModel> loadedById)
+    {
+        if (ReplyQuote is null) return;
+        InboxMessageViewModel? target = null;
+        if (!string.IsNullOrEmpty(ReplyQuote.ReferencedMessageId))
+            loadedById.TryGetValue(ReplyQuote.ReferencedMessageId, out target);
+        ReplyQuote.ApplyResolved(target);
+    }
+
+    internal string BuildQuoteSnippet()
+    {
+        if (_bodyRuns.Count > 0)
+        {
+            var sb = new StringBuilder();
+            foreach (var run in _bodyRuns) sb.Append(run.Text);
+            var singleLine = sb.ToString().Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (singleLine.Length > 0) return LinkDisplayFormatter.Truncate(singleLine, 56);
+        }
+        if (_imageAttachments.Count > 0) return _imageAttachments.Count == 1 ? "[图片]" : $"[{_imageAttachments.Count} 张图片]";
+        if (_fileAttachments.Count > 0) return $"[文件] {_fileAttachments[0].FileName}";
+        if (_linkCards.Count > 0) return $"[链接] {_linkCards[0].Title}";
+        if (_specialCards.Count > 0) return $"[{_specialCards[0].FooterLabel}] {_specialCards[0].Title}";
+        return LinkDisplayFormatter.Truncate(OriginalText.Replace('\r', ' ').Replace('\n', ' ').Trim(), 56);
+    }
+
+    internal static string ExtractInitial(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "Q";
+        foreach (var ch in name.Trim())
+        {
+            if (char.IsLetterOrDigit(ch)) return char.ToUpperInvariant(ch).ToString();
+        }
+        return name.Trim()[0].ToString();
+    }
+
+    private static string PickAvatarColor(string senderId)
+    {
+        unchecked
+        {
+            var hash = 2166136261u;
+            foreach (var ch in senderId) hash = (hash ^ ch) * 16777619u;
+            return AvatarPalette[hash % (uint)AvatarPalette.Length];
+        }
+    }
+
+    private static void AppendTextWithLinks(string text, List<InboxTextRun> runs, List<InboxLinkCardViewModel> links,
+        HashSet<string> seenLinks)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (text.IndexOf("http://", StringComparison.OrdinalIgnoreCase) < 0 &&
+            text.IndexOf("https://", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            runs.Add(new InboxTextRun(InboxTextRunKind.Text, text));
+            return;
+        }
+
+        var cursor = 0;
+        foreach (Match match in LinkDisplayFormatter.UrlPattern.Matches(text))
+        {
+            if (match.Index > cursor)
+                runs.Add(new InboxTextRun(InboxTextRunKind.Text, text[cursor..match.Index]));
+            var raw = LinkDisplayFormatter.TrimUrlPunctuation(match.Value);
+            var trailing = match.Value[raw.Length..];
+            if (AnswerLinkPolicy.TryGetWebUri(raw, out var uri) && uri is not null &&
+                !AnswerLinkPolicy.IsQqAttachmentHost(uri))
+            {
+                runs.Add(new InboxTextRun(InboxTextRunKind.Link, raw, uri));
+                if (seenLinks.Add(uri.AbsoluteUri))
+                {
+                    var host = LinkDisplayFormatter.ShortHost(uri);
+                    var site = LinkDisplayFormatter.FriendlySiteName(uri);
+                    links.Add(new InboxLinkCardViewModel(site, host, site, uri));
+                }
+            }
+            else
+            {
+                runs.Add(new InboxTextRun(InboxTextRunKind.Text, raw));
+            }
+            if (trailing.Length > 0)
+                runs.Add(new InboxTextRun(InboxTextRunKind.Text, trailing));
+            cursor = match.Index + match.Length;
+        }
+        if (cursor < text.Length)
+            runs.Add(new InboxTextRun(InboxTextRunKind.Text, text[cursor..]));
+    }
+
+    private static void TrimEdgeRuns(List<InboxTextRun> runs)
+    {
+        while (runs.Count > 0 && runs[0].Kind == InboxTextRunKind.Text)
+        {
+            var trimmed = runs[0].Text.TrimStart('\r', '\n');
+            if (trimmed.Length == 0) { runs.RemoveAt(0); continue; }
+            if (trimmed.Length != runs[0].Text.Length) runs[0] = runs[0] with { Text = trimmed };
+            break;
+        }
+        while (runs.Count > 0 && runs[^1].Kind == InboxTextRunKind.Text)
+        {
+            var trimmed = runs[^1].Text.TrimEnd('\r', '\n');
+            if (trimmed.Length == 0) { runs.RemoveAt(runs.Count - 1); continue; }
+            if (trimmed.Length != runs[^1].Text.Length) runs[^1] = runs[^1] with { Text = trimmed };
+            break;
+        }
+    }
+
+    private static string StripFileBracket(string text)
+    {
+        const string prefix = "[文件 ";
+        if (text.StartsWith(prefix, StringComparison.Ordinal) && text.EndsWith(']') && text.Length > prefix.Length + 1)
+            return text[prefix.Length..^1].Trim();
+        return text.Trim();
+    }
+
+    private static (string Badge, string ColorHex) ResolveFileBadge(string fileName)
+    {
+        var ext = Path.GetExtension(fileName).TrimStart('.').ToUpperInvariant();
+        return ext switch
+        {
+            "PDF" => ("PDF", "#C43E3E"),
+            "DOC" or "DOCX" => ("DOC", "#2C6BB2"),
+            "XLS" or "XLSX" or "CSV" => ("XLS", "#298055"),
+            "PPT" or "PPTX" => ("PPT", "#C86228"),
+            "ZIP" or "RAR" or "7Z" or "TAR" or "GZ" => ("ZIP", "#A8834A"),
+            "TXT" or "MD" or "JSON" or "XML" or "LOG" => ("TXT", "#6A005E"),
+            "MP4" or "MOV" or "MKV" or "AVI" => ("VID", "#6B4E9A"),
+            "MP3" or "WAV" or "M4A" or "FLAC" => ("AUD", "#3E7A74"),
+            _ => (ext.Length is >= 2 and <= 4 && ext.All(char.IsAsciiLetterOrDigit) ? ext : "FILE", "#6E6670")
+        };
+    }
+
+    private static string FormatFileSize(string? rawSize)
+    {
+        if (string.IsNullOrWhiteSpace(rawSize)) return "QQ 群文件";
+        return long.TryParse(rawSize.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bytes) && bytes >= 0
+            ? MainWindowViewModel.FormatLibraryBytes(bytes)
+            : "QQ 群文件";
+    }
 }
 
 public sealed class InboxAttachmentOption(string messageId, int position, string displayName,

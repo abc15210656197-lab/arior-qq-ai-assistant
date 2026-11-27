@@ -453,7 +453,7 @@ public partial class MainWindow : Window
         if (!viewModel.IsChatEmpty)
         {
             if (!animatedDestination && _shellEntranceFinished && ConversationStage.IsVisible)
-                MotionReveal.Play(ConversationContent, offsetY: 6, durationMs: 200);
+                MotionReveal.Play(ConversationContent, offsetY: 0, durationMs: 185);
             ScheduleConversationScroll(viewModel);
         }
     }
@@ -476,6 +476,8 @@ public partial class MainWindow : Window
             _chatViewModel.PropertyChanged -= OnChatViewModelPropertyChanged;
             _chatViewModel.NewChatStarting -= OnNewChatStarting;
             _chatViewModel.FocusAcademicItemRequested -= FocusAcademicItemFromChat;
+            _chatViewModel.InboxTimelineWillPrepend -= OnInboxTimelineWillPrepend;
+            _chatViewModel.InboxTimelineChanged -= OnInboxTimelineChanged;
         }
         _chatViewModel = viewModel;
         RefreshWorkspaceNoticeCountdown();
@@ -487,6 +489,8 @@ public partial class MainWindow : Window
         viewModel.PropertyChanged += OnChatViewModelPropertyChanged;
         viewModel.NewChatStarting += OnNewChatStarting;
         viewModel.FocusAcademicItemRequested += FocusAcademicItemFromChat;
+        viewModel.InboxTimelineWillPrepend += OnInboxTimelineWillPrepend;
+        viewModel.InboxTimelineChanged += OnInboxTimelineChanged;
     }
 
     private void OnChatViewModelPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)

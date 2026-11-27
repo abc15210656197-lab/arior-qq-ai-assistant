@@ -57,17 +57,27 @@ public partial class MainWindow
             if (_chatViewModel is { IsChatEmpty: true } viewModel)
                 ReplayEmptyWorkspaceReturn(viewModel);
             else
-                MotionReveal.Play(ConversationContent, offsetY: 6, durationMs: 200);
+                MotionReveal.Play(ConversationContent, offsetY: 0, durationMs: 185);
         };
         InboxPanel.IsVisibleChanged += (_, args) =>
         {
             if (args.NewValue is true && _shellEntranceFinished && !_closed)
-                MotionReveal.Play(InboxPanel, offsetY: 6, durationMs: 200);
+            {
+                MotionReveal.Play(InboxPanel, offsetY: 0, durationMs: 185);
+                if (_chatViewModel is { IsInboxMessageContext: false } vm && vm.InboxTimelineMessages.LastOrDefault() is { } newest)
+                {
+                    _ = Dispatcher.InvokeAsync(() =>
+                    {
+                        if (!_closed && InboxPanel.IsVisible && ReferenceEquals(DataContext, vm))
+                            ScrollInboxToBottom(newest);
+                    }, DispatcherPriority.Loaded);
+                }
+            }
         };
         MemoryManagementPage.IsVisibleChanged += (_, args) =>
         {
             if (args.NewValue is true && _shellEntranceFinished && !_closed)
-                MotionReveal.Play(MemoryManagementPage, offsetY: 6, durationMs: 200);
+                MotionReveal.Play(MemoryManagementPage, offsetY: 0, durationMs: 185);
         };
         MemoryManagementTabs.SelectionChanged += (_, args) =>
         {
@@ -75,7 +85,7 @@ public partial class MainWindow
                 !MemoryManagementPage.IsVisible) return;
             MemoryManagementTabs.ApplyTemplate();
             if (MemoryManagementTabs.Template?.FindName("PART_SelectedContentHost", MemoryManagementTabs) is FrameworkElement host)
-                MotionReveal.Play(host, offsetY: 6, durationMs: 185);
+                MotionReveal.Play(host, offsetY: 0, durationMs: 170);
         };
     }
 
