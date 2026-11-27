@@ -235,9 +235,9 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
         Assert.Equal(2, vm.ModelUsageModels.Count);
         Assert.Equal("未上报", vm.ModelUsageModels[0].CachedText);
         Assert.Equal("8.0s", vm.ModelUsageModels[0].AverageLatencyText);
-        Assert.Equal("2.0K (20.0%)", vm.ModelUsageModels[1].CachedText);
-        // (5600 + 1700) / 2000 = 3.65s -> 3.6s or 3.7s depending on IEEE rounding; 7.3/2 = 3.65 -> 3.6
-        Assert.Equal("3.6s", vm.ModelUsageModels[1].AverageLatencyText);
+        Assert.Equal("2,000 (20.0%)", vm.ModelUsageModels[1].CachedText);
+        // (5600 + 1700) / 2000 = 3.65s -> "3.7s" under ToString("0.0") away-from-zero rounding
+        Assert.Equal("3.7s", vm.ModelUsageModels[1].AverageLatencyText);
         var incident = Assert.Single(vm.ModelUsageIncidents);
         Assert.Equal("1.7s", incident.LatencyText);
 
