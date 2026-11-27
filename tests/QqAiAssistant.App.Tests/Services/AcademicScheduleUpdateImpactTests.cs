@@ -11,15 +11,15 @@ public sealed class AcademicScheduleUpdateImpactTests
     private const string SavedId = "saved-photo";
     private static readonly DateOnly EarlierDay = new(2026, 11, 25);
 
-    private static AcademicNotice Notice(bool community)
+    private static AcademicNotice Notice(bool community, bool legacyRead = false)
     {
         var source = new AcademicSource("new", "80123", "摄影群", new DateTimeOffset(2026, 11, 22, 2, 0, 0, TimeSpan.Zero))
             { IsCommunity = community };
         var previous = new AcademicCandidate(Title, AcademicItemKind.Event, "城市摄影交流会11月25日14:00开始。",
             Date: EarlierDay, Time: new(14, 0), DateRole: AcademicDateRole.Start);
-        var saved = new AcademicItem(SavedId, previous, AcademicItemStatus.Active,
+        var saved = new AcademicItem(SavedId, previous, legacyRead ? AcademicItemStatus.Dismissed : AcademicItemStatus.Active,
             [source with { MessageId = "old", SentAtUtc = source.SentAtUtc.AddDays(-1) }])
-            { Disposition = AcademicItemDisposition.Read };
+            { Disposition = legacyRead ? null : AcademicItemDisposition.Read };
         return new(source, Post)
         {
             CatalogSavedItems = [saved],
@@ -29,13 +29,14 @@ public sealed class AcademicScheduleUpdateImpactTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task BothExtractionModesCarryTheModelsImpactDecision(bool community, bool verifyWithProgram)
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public async Task BothExtractionModesCarryTheModelsImpactDecision(bool community, bool verifyWithProgram, bool legacyRead)
     {
-        var notice = Notice(community);
+        var notice = Notice(community, legacyRead);
         var extraction = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
         {
             title = Title, kind = "event", evidence = Post, change = "update",
