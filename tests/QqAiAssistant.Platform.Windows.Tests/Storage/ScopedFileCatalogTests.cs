@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Contracts.Sources;
 using QqAiAssistant.Core.Storage;
@@ -29,6 +30,63 @@ public sealed class ScopedFileCatalogTests
         Assert.Equal(new[] { newer.Message.MessageId, older.Message.MessageId }, page.Messages.Select(item => item.MessageId));
         Assert.All(page.Messages, item => Assert.Contains(item.Elements, element => element.Kind == MessageElementKind.File));
         Assert.Equal(6, archive.Count().Messages);
+    }
+
+    [Fact]
+    public void PreparedLegacyFileRequiresTheExactAuthorizedSourceAndPosition()
+    {
+        using var fixture = new Fixture();
+        using var archive = fixture.Open();
+        archive.BindAccount(Account);
+        var selected = Envelope("selected", Group, Start);
+        var other = Envelope("other", "20002", Start);
+        var atEnd = Envelope("too-late", Group, Start.AddHours(1));
+        archive.Ingest([selected, other, atEnd]);
+
+        var blob = new string('F', 64);
+        archive.SaveLibraryAsset(Account, new string('0', 64), blob, 5, "invalid legacy JSON", sourcePosition: 0);
+        void Save(char key, SourceMessageEnvelope source)
+        {
+            var id = new string(key, 64);
+            var sourceId = source.Message.MessageId;
+            var manifest = JsonSerializer.Serialize(new { SourceMessageId = sourceId });
+            archive.SaveAttachment(Account, id, sourceId, manifest, [new(1, "first", 0, 5)]);
+            archive.SaveLibraryAsset(Account, id, blob, 5, manifest, sourcePosition: 0);
+        }
+        Save('1', other);
+        Save('2', atEnd);
+        Save('B', selected);
+        Save('A', selected);
+
+        var scope = Scope();
+        var result = archive.ReadScopedPreparedQqAttachment(Account, scope, selected.Message.MessageId, 0);
+        Assert.NotNull(result);
+        Assert.Equal(new string('A', 64), result.Id);
+        Assert.Equal(1, result.ParsedUnits);
+        Assert.Null(archive.ReadScopedPreparedQqAttachment(Account, scope, other.Message.MessageId, 0));
+        Assert.Null(archive.ReadScopedPreparedQqAttachment(Account, scope, atEnd.Message.MessageId, 0));
+        Assert.Null(archive.ReadScopedPreparedQqAttachment(Account, scope, selected.Message.MessageId, 1));
+        Assert.Null(archive.ReadRetainedQqAttachment(Account, selected.Message.MessageId, 0));
+    }
+
+    [Fact]
+    public void ScopedMessageLookupExcludesOtherGroupsAndTimesBeforeDecodingTheirContent()
+    {
+        using var fixture = new Fixture();
+        using var archive = fixture.Open();
+        archive.BindAccount(Account);
+        var selected = Envelope("readable", Group, Start);
+        var other = Envelope("foreign", "20002", Start);
+        var atEnd = Envelope("after-window", Group, Start.AddHours(1));
+        archive.Ingest([selected, other, atEnd]);
+        using (var connection = fixture.OpenConnection())
+            connection.Execute("UPDATE messages SET payload=? WHERE id IN (?,?)", "malformed synthetic payload",
+                other.Message.MessageId, atEnd.Message.MessageId);
+
+        var scope = Scope();
+        Assert.Null(archive.ReadScopedMessage(scope, other.Message.MessageId));
+        Assert.Null(archive.ReadScopedMessage(scope, atEnd.Message.MessageId));
+        Assert.Equal(selected.Message.MessageId, archive.ReadScopedMessage(scope, selected.Message.MessageId)?.MessageId);
     }
 
     [Fact]
@@ -91,6 +149,7 @@ public sealed class ScopedFileCatalogTests
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         internal Fixture() { ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), _directory); Directory.CreateDirectory(_directory); }
         internal EncryptedMessageArchive Open() => EncryptedMessageArchive.OpenForTests(Path.Combine(_directory, "synthetic.db"), _key);
+        internal EncryptedSqliteConnection OpenConnection() => new(Path.Combine(_directory, "synthetic.db"), _key);
         public void Dispose()
         {
             CryptographicOperations.ZeroMemory(_key);

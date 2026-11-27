@@ -174,9 +174,7 @@ public sealed partial class EncryptedMessageArchive
         lock (_sync)
         {
             ThrowIfDisposed(); RequireBoundAccount(accountId);
-            var source = _connection.Query("SELECT group_id,sent_ticks FROM messages WHERE id=?", messageId).FirstOrDefault();
-            if (source is null || !scope.Contains(source[0]!, new DateTimeOffset(ParseLong(source[1]!), TimeSpan.Zero))) return null;
-            EnsureScopeBelongsToAccount(source[0]!);
+            if (!HasScopedQqLibrarySource(scope, messageId)) return null;
             // SourceMessageId is retained in the library manifest after the user clears parsed text.
             // Reject different originals claiming the same exact source position instead of picking an arbitrary one.
             var matches = _connection.Query("""
@@ -187,5 +185,31 @@ public sealed partial class EncryptedMessageArchive
                 """, accountId, position, messageId);
             return matches.Count == 1 ? matches[0][0] : null;
         }
+    }
+
+    public ArchiveLibraryAsset? ReadScopedPreparedQqAttachment(string accountId, QueryScope scope, string messageId, int position)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            if (!HasScopedQqLibrarySource(scope, messageId)) return null;
+            // Older manual QQ imports have a source in their manifest without an automatic-download record.
+            var id = _connection.Query("""
+                SELECT id FROM attachment_library WHERE account_id=? AND source_position=?
+                AND CASE WHEN json_valid(manifest) THEN json_extract(manifest,'$.SourceMessageId') END = ?
+                ORDER BY id LIMIT 1
+                """, accountId, position, messageId).FirstOrDefault()?[0];
+            return id is null ? null : ReadLibraryAsset(accountId, id);
+        }
+    }
+
+    private bool HasScopedQqLibrarySource(QueryScope scope, string messageId)
+    {
+        var source = _connection.Query("SELECT group_id,sent_ticks FROM messages WHERE id=?", messageId).FirstOrDefault();
+        if (source is null || !scope.Contains(source[0]!, new DateTimeOffset(ParseLong(source[1]!), TimeSpan.Zero))) return false;
+        EnsureScopeBelongsToAccount(source[0]!);
+        return true;
     }
 }

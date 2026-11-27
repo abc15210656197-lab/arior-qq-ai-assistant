@@ -121,7 +121,11 @@ public sealed partial class EncryptedMessageArchive
         lock (_sync)
         {
             ThrowIfDisposed();
-            var row = _connection.Query("SELECT payload FROM messages WHERE id=?", messageId).FirstOrDefault();
+            var row = _connection.Query("""
+                SELECT payload FROM messages WHERE id=? AND sent_ticks>=? AND sent_ticks<?
+                AND group_id IN (SELECT value FROM json_each(?))
+                """, messageId, scope.StartUtcInclusive.UtcTicks, scope.EndUtcExclusive.UtcTicks,
+                JsonSerializer.Serialize(scope.GroupIds)).FirstOrDefault();
             if (row is null) return null;
             var message = StoredMessageCodec.Decode(row[0]!);
             return scope.Contains(message.GroupId, message.ServerTimestampUtc) ? message : null;
