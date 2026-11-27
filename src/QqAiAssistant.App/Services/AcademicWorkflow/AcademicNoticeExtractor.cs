@@ -185,11 +185,11 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken = default, string? workspaceMemory = null,
         string? workspaceFeedback = null, string? dynamicContextMemory = null,
         string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false,
-        bool acceptPartialResults = false, bool verifyWithProgram = true, bool? verifyWithAi = null) =>
+        bool acceptPartialResults = false, bool verifyWithProgram = true, bool? verifyWithAi = null, bool useQueueForRepair = false) =>
         RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, () =>
             ExtractBatchAsync(notices, cancellationToken, workspaceMemory,
                 workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
-                acceptPartial: acceptPartialResults, verifyWithProgram: verifyWithProgram,
+                acceptPartial: acceptPartialResults, verifyWithProgram: verifyWithProgram, useQueueForRepair: useQueueForRepair,
                 verifyWithAi: verifyWithAi ?? _reviewSchedules));
 
     // One diagnostic event per extraction: accepted, or the local rule that rejected it, with the number of
@@ -253,7 +253,7 @@ public sealed partial class AcademicNoticeExtractor
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractBatchAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken, string? workspaceMemory,
         string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting,
-        bool repairRound = false, bool acceptPartial = false, bool verifyWithProgram = true, bool verifyWithAi = false)
+        bool repairRound = false, bool acceptPartial = false, bool verifyWithProgram = true, bool verifyWithAi = false, bool useQueueForRepair = false)
     {
         ArgumentNullException.ThrowIfNull(notices);
         cancellationToken.ThrowIfCancellationRequested();
@@ -347,7 +347,7 @@ public sealed partial class AcademicNoticeExtractor
 
         result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
         Reply[]? reply;
-        try { reply = JsonSerializer.Deserialize<Reply[]>(completion.Answer, JsonOptions); }
+        try { reply = JsonSerializer.Deserialize<Reply[]>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
         catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
         if (reply is null) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
         // Each notice's answer is verified on its own. A rule that rejects one answer drops only that notice; it is
@@ -423,7 +423,7 @@ public sealed partial class AcademicNoticeExtractor
         if (rejectedRows.Count > 0)
         {
             foreach (var (notice, rule) in rejectedRows) result.Failures[notice.Source.MessageId] = rule;
-            if (!repairRound && verifyWithProgram)
+            if (!repairRound && verifyWithProgram && !useQueueForRepair)
             {
                 result.RepairRequested = rejectedRows.Count;
                 await RepairAsync(result, rejectedRows.Select(rejected => rejected.Notice).ToArray(), cancellationToken,
