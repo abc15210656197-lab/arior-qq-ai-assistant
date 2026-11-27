@@ -9,14 +9,14 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed class SettingsPageNavigationTests
 {
     // 搜索原文, 会话分组 and 文件库 are empty placeholders that keep the later page numbers.
-    private static readonly int[] RetiredPages = [4, 5, 6];
+    private static readonly int[] RetiredPages = [5, 6, 7];
     // QQ 与收件, 群组规则 and 个性化 are hidden in a window that cannot manage the workspace.
-    private static readonly int[] WorkspaceOnlyPages = [0, 3, 8];
+    private static readonly int[] WorkspaceOnlyPages = [0, 4, 9];
 
     [Theory]
-    [InlineData(4, 7)]
-    [InlineData(5, 3)]
-    [InlineData(6, 7)]
+    [InlineData(5, 8)]
+    [InlineData(6, 4)]
+    [InlineData(7, 8)]
     public void A_retired_page_number_opens_the_page_that_holds_it(int requested, int shown)
     {
         using var model = Model();
@@ -28,13 +28,13 @@ public sealed class SettingsPageNavigationTests
     public void No_page_number_rests_on_a_hidden_tab_in_the_workspace_window()
     {
         using var model = Model();
-        for (var requested = -3; requested <= 12; requested++)
+        for (var requested = -3; requested <= 13; requested++)
         {
             model.SettingsPageIndex = requested;
             Assert.DoesNotContain(model.SettingsPageIndex, RetiredPages);
-            Assert.InRange(model.SettingsPageIndex, 0, 9);
+            Assert.InRange(model.SettingsPageIndex, 0, 10);
         }
-        foreach (var page in new[] { 0, 1, 2, 3, 7, 8, 9 })
+        foreach (var page in new[] { 0, 1, 2, 3, 4, 8, 9, 10 })
         {
             model.SettingsPageIndex = page;
             Assert.Equal(page, model.SettingsPageIndex);
@@ -47,18 +47,18 @@ public sealed class SettingsPageNavigationTests
         using var model = Model();
         model.ConfigureChatWindows(() => true, isAdditionalChatWindow: true);
         Assert.Equal(1, model.SettingsPageIndex);
-        for (var requested = 0; requested <= 9; requested++)
+        for (var requested = 0; requested <= 10; requested++)
         {
             model.SettingsPageIndex = requested;
             Assert.DoesNotContain(model.SettingsPageIndex, RetiredPages);
             Assert.DoesNotContain(model.SettingsPageIndex, WorkspaceOnlyPages);
         }
-        foreach (var page in new[] { 1, 2, 7, 9 })
+        foreach (var page in new[] { 1, 2, 3, 8, 10 })
         {
             model.SettingsPageIndex = page;
             Assert.Equal(page, model.SettingsPageIndex);
         }
-        model.SettingsPageIndex = 3;
+        model.SettingsPageIndex = 4;
         Assert.Equal(1, model.SettingsPageIndex);
     }
 

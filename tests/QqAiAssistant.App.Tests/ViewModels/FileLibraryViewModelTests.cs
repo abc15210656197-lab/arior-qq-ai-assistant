@@ -40,7 +40,7 @@ public sealed class FileLibraryViewModelTests
         model.OpenFileLibraryCommand.Execute(null);
         await model.FileLibraryTask;
         Assert.True(model.IsSettingsVisible);
-        Assert.Equal(7, model.SettingsPageIndex);
+        Assert.Equal(8, model.SettingsPageIndex);
         Assert.True(model.IsStorageFileLibraryPage);
         Assert.Equal(2, model.FileLibraryItems.Count);
         Assert.Contains(model.FileLibraryItems, item => !item.Item.HasOriginal && item.Item.HasParsedText);

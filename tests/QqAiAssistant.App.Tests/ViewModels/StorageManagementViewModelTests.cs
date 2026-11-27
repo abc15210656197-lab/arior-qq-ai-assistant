@@ -422,13 +422,13 @@ public sealed class StorageManagementViewModelTests
     public void OldPageNumbersOpenTheMatchingStorageSubPageAndLimitedEntryOpensCleanup()
     {
         using var model = Model(); model.ConfigureStorageManagement(new Storage());
-        model.SettingsPageIndex = 6;
-        Assert.Equal(7, model.SettingsPageIndex); Assert.True(model.IsStorageFileLibraryPage);
-        model.SettingsPageIndex = 4;
-        Assert.Equal(7, model.SettingsPageIndex); Assert.True(model.IsStorageSearchPage);
+        model.SettingsPageIndex = 7;
+        Assert.Equal(8, model.SettingsPageIndex); Assert.True(model.IsStorageFileLibraryPage);
+        model.SettingsPageIndex = 5;
+        Assert.Equal(8, model.SettingsPageIndex); Assert.True(model.IsStorageSearchPage);
 
         model.EnterLimitedStorageMode();
-        Assert.True(model.IsSettingsVisible); Assert.Equal(7, model.SettingsPageIndex); Assert.True(model.IsStorageOverviewPage);
+        Assert.True(model.IsSettingsVisible); Assert.Equal(8, model.SettingsPageIndex); Assert.True(model.IsStorageOverviewPage);
         Assert.True(model.HasStorageLowSpaceNotice);
         Assert.Contains("受限进入", model.WorkspaceNoticeMessage);
     }
@@ -438,7 +438,7 @@ public sealed class StorageManagementViewModelTests
     {
         using var model = Model(); var service = new Storage(); model.ConfigureStorageManagement(service);
         model.OpenStorageManagementCommand.Execute(null); await model.StorageManagementTask;
-        Assert.Equal(7, model.SettingsPageIndex); Assert.True(model.IsSettingsVisible);
+        Assert.Equal(8, model.SettingsPageIndex); Assert.True(model.IsSettingsVisible);
         Assert.Equal(2, model.StoragePhysicalRows.Count); Assert.Single(model.StorageLogicalRows);
         Assert.Equal(75d, model.StoragePhysicalRows[0].SharePercent);
         Assert.Contains("4 MiB", model.StorageDiskSummary); Assert.Contains("17 GiB", model.StorageDiskSummary);
@@ -703,8 +703,8 @@ public sealed class StorageManagementViewModelTests
     public void UnconfiguredOldFixturesRemainUsableAndCannotClean()
     {
         using var model = Model(); Assert.False(model.IsStorageManagementBusy); Assert.False(model.CanReadStorageManagement);
-        // Nine settings pages after memory management moved to the main workspace; clamp to the final Help page.
-        Assert.False(model.CanExecuteStorageCleanup); model.SettingsPageIndex = 200; Assert.Equal(9, model.SettingsPageIndex);
+        // Ten settings pages (0..10) after adding the Model Usage dashboard; clamp to the final Help page.
+        Assert.False(model.CanExecuteStorageCleanup); model.SettingsPageIndex = 200; Assert.Equal(10, model.SettingsPageIndex);
     }
 
     private static MainWindowViewModel Model(Session? session = null)

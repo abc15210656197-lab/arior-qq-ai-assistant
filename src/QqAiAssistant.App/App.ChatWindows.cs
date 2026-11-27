@@ -357,6 +357,7 @@ public partial class App
             viewModel.ConfigureHarnessFileMaterials(session.CreateHarnessQuestionFileMaterialsAsync);
             viewModel.ConfigureChatHistory(session.ChatHistoryStore);
             viewModel.ConfigureCoverageTimeline(session);
+            viewModel.ConfigureModelUsageLedger(_modelUsageLedger);
             return viewModel;
         }
         catch { viewModel.Dispose(); throw; }

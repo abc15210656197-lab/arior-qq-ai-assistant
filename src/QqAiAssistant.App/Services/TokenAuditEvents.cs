@@ -58,6 +58,9 @@ public static class TokenAuditEvents
 
     public static LocalTokenAuditLog? Current { get; set; }
 
+    /// <summary>Persistent SQLite model usage ledger (always active regardless of the diagnostics log toggle).</summary>
+    public static LocalModelUsageLedger? Ledger { get; set; }
+
     internal static TokenAuditMeasurement Measure(
         AiRequest request,
         long wireInputBytes,
@@ -191,12 +194,15 @@ public static class TokenAuditEvents
         AiTokenUsage? usage)
     {
         var log = Current;
-        if (log is null || !log.Enabled) return;
+        var ledger = Ledger;
+        var writeLog = log is not null && log.Enabled;
+        if (!writeLog && ledger is null) return;
         try
         {
             var entry = BuildEvent(provider, measurement, modelId, reasoningEffort, outcome, failure,
                 elapsedMilliseconds, usage, DiagnosticEvents.CurrentOperationId);
-            log.TryRecord(entry);
+            ledger?.TryRecord(entry);
+            if (writeLog) log!.TryRecord(entry);
         }
         catch { /* Best-effort telemetry must never interrupt AI requests. */ }
     }

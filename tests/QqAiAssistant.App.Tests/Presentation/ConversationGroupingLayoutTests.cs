@@ -297,10 +297,11 @@ public sealed class ConversationGroupingLayoutTests
             .Single(item => (string?)item.Attribute("Style") == "{StaticResource SettingsNavigation}");
         var pages = tabs.Elements(Presentation + "TabItem").ToArray();
         // 会话分组 lives inside 群组规则 now; its hidden page keeps the later indices.
-        Assert.Equal("会话分组", (string?)pages[5].Attribute("Header"));
-        Assert.Equal("Collapsed", (string?)pages[5].Attribute("Visibility"));
-        Assert.Equal("文件库", (string?)pages[6].Attribute("Header"));
-        var rules = pages[3];
+        Assert.Equal("模型用量", (string?)pages[3].Attribute("Header"));
+        Assert.Equal("会话分组", (string?)pages[6].Attribute("Header"));
+        Assert.Equal("Collapsed", (string?)pages[6].Attribute("Visibility"));
+        Assert.Equal("文件库", (string?)pages[7].Attribute("Header"));
+        var rules = pages[4];
         Assert.Equal("群组规则", (string?)rules.Attribute("Header"));
         Assert.Single(rules.Descendants(Presentation + "StackPanel"), item => (string?)item.Attribute(Xaml + "Name") == "GroupingSection");
         var assignments = rules.Descendants(Presentation + "ListBox")

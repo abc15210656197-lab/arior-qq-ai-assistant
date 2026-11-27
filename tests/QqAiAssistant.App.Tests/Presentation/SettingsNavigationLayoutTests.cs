@@ -16,7 +16,7 @@ public sealed class SettingsNavigationLayoutTests
 {
     private static readonly XNamespace Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-    private static readonly string[] Headers = ["QQ 与收件", "时间与补查", "模型与授权", "群组规则", "搜索原文", "会话分组", "文件库", "存储管理", "个性化", "帮助"];
+    private static readonly string[] Headers = ["QQ 与收件", "时间与补查", "模型与授权", "模型用量", "群组规则", "搜索原文", "会话分组", "文件库", "存储管理", "个性化", "帮助"];
 
     [Fact]
     public void Settings_groups_operational_pages_before_help_and_keeps_left_navigation()

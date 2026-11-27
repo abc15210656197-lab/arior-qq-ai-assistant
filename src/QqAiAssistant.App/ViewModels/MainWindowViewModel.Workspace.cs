@@ -88,15 +88,16 @@ public sealed partial class MainWindowViewModel
     private const int SettingsConnectionPage = 0;
     private const int SettingsTimePage = 1;
     private const int SettingsModelPage = 2;
-    private const int SettingsAcademicPage = 3;
-    // 会话分组 is part of 群组规则 now (the hidden page 5 keeps the later indices).
-    private const int SettingsGroupingPage = 3;
-    private const int SettingsSearchPage = 4;
-    private const int SettingsRetiredGroupingPage = 5;
-    private const int SettingsFileLibraryPage = 6;
-    private const int SettingsStoragePage = 7;
-    private const int SettingsPersonalizationPage = 8;
-    private const int SettingsHelpPage = 9;
+    private const int SettingsModelUsagePage = 3;
+    private const int SettingsAcademicPage = 4;
+    // 会话分组 is part of 群组规则 now (the hidden page 6 keeps the later indices).
+    private const int SettingsGroupingPage = 4;
+    private const int SettingsSearchPage = 5;
+    private const int SettingsRetiredGroupingPage = 6;
+    private const int SettingsFileLibraryPage = 7;
+    private const int SettingsStoragePage = 8;
+    private const int SettingsPersonalizationPage = 9;
+    private const int SettingsHelpPage = 10;
     public int SettingsPageIndex
     {
         get => _settingsPageIndex;
