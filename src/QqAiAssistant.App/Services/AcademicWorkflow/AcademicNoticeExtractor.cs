@@ -399,6 +399,7 @@ public sealed partial class AcademicNoticeExtractor
                         : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false, Options, row.Source))
                     .OfType<AcademicCandidate>()
                     .Distinct());
+                CaptureSingleMatchReason(candidates, row, result.DecisionReasons.GetValueOrDefault(notice.Source.MessageId));
                 result[notice.Source.MessageId] = candidates;
                 if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
                 ReadLookup(result, row, notice);
@@ -1051,6 +1052,8 @@ public sealed partial class AcademicNoticeExtractor
         {
             SubjectEvidence = replySubject?.Evidence,
             LocationEvidence = locationEvidence,
+            ConflictingSavedLocation = locationEvidence is not null && IsText(item.ConflictingSavedLocation, 200)
+                ? item.ConflictingSavedLocation : null,
             SameSavedItemId = change == AcademicChange.Create ? resolvedSameSavedItemId : null,
             ExplicitScheduleCorrection = explicitCorrection,
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
@@ -1086,6 +1089,12 @@ public sealed partial class AcademicNoticeExtractor
         if (reviewRule is not null) return candidate.RequireReview(reviewRule) with { ExtractionClaim = OriginalClaim(item) };
         if (candidate.ReviewReason is not null) return candidate;
         return item.NeedsReview ? candidate.RequireReview("模型将这项安排标为待确认，但没有给出可用的具体原因，请核对原文。") : candidate;
+    }
+
+    private static void CaptureSingleMatchReason(AcademicCandidate[] candidates, Reply row, string? reason)
+    {
+        if (row.Items is { Length: 1 } && candidates is [{ SameSavedItemId: not null } candidate] && reason is not null)
+            candidates[0] = candidate with { SourceMatchReason = reason };
     }
 
     private static string? ExtractionModelReason(ReplyItem item)
@@ -1231,6 +1240,8 @@ public sealed partial class AcademicNoticeExtractor
             target is not null && date is null ? null : role, dateOptions)
         {
             LocationEvidence = locationEvidence,
+            ConflictingSavedLocation = locationEvidence is not null && IsText(item.ConflictingSavedLocation, 200)
+                ? item.ConflictingSavedLocation : null,
             SameSavedItemId = change == AcademicChange.Create ? ResolveCatalogItemId(notice, item.SameSavedItem) : null,
             ExplicitScheduleCorrection = communityOnly && item.Change == "update" && item.TargetItem is null &&
                 date is not null && groundedEvidence is not null && (scheduleEvidence is null || scheduleEvidence.Source == notice.Source),
@@ -2623,6 +2634,7 @@ public sealed partial class AcademicNoticeExtractor
         public string? Location { get; init; }
         public string? LocationSource { get; init; }
         public string? LocationQuote { get; init; }
+        public string? ConflictingSavedLocation { get; init; }
         public string? Details { get; init; }
         public string? DateRole { get; init; }
         public DateOptionReply?[]? DateOptions { get; init; }

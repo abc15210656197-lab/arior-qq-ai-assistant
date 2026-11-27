@@ -8,7 +8,7 @@ using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
 
-public sealed class AcademicSavedSourceIntegrationTests
+public sealed partial class AcademicSavedSourceIntegrationTests
 {
     private const string Account = "72001";
     private const string FirstGroup = "72002";
@@ -117,7 +117,7 @@ public sealed class AcademicSavedSourceIntegrationTests
         Assert.Empty(saved.PendingScheduleProposals);
         var followUp = Assert.Single(saved.PreviousValues!).FollowUp;
         Assert.NotNull(followUp);
-        Assert.Equal(originalQuote, followUp.Previous.Quote);
+        Assert.Equal(originalQuote, followUp.Previous?.Quote);
         Assert.Equal(cutoffEvidence, followUp.Current);
     }
 
@@ -212,6 +212,35 @@ public sealed class AcademicSavedSourceIntegrationTests
         Assert.Empty(scoped.PreviousValues ?? []);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMatchedReminderKeepsTheManualScheduleAndCitesTheModelConclusion(bool community)
+    {
+        using var fixture = new Fixture(community);
+        fixture.Store.SaveManual(null, new("龙舟体验", AcademicItemKind.Event, "", Date: Day, Time: new(9, 30),
+            Location: "莫愁湖公园北门", DateRole: AcademicDateRole.Start));
+        var original = Assert.Single(fixture.Store.Snapshot().Items);
+        var notice = fixture.Notice("龙舟体验在莫愁湖北门集合。");
+        Assert.Equal(original.Value.Location, Assert.Single(notice.SavedItemsForComparison).Location);
+        const string reason = "集合地点与已保存的安排一致；本人是否需要到场仍不确定。";
+        var candidate = await Extract(notice, community, new()
+        {
+            ["title"] = "龙舟体验", ["location"] = "莫愁湖北门", ["location_quote"] = "莫愁湖北门集合"
+        }, match: true, decisionReason: reason);
+        fixture.Receive(notice, candidate);
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal((Day, new TimeOnly(9, 30), "莫愁湖公园北门"), (saved.Value.Date, saved.Value.Time, saved.Value.Location));
+        Assert.Empty(saved.PendingScheduleProposals);
+        var row = new AcademicDrawer.AcademicDrawerRow(saved, null);
+        var update = Assert.Single(row.LinkedScheduleEvidence, entry => entry.Heading == "本次更新");
+        Assert.Equal(notice.Source, update.Source);
+        Assert.Equal(notice.Text, update.Quote);
+        Assert.Contains(reason, update.Annotation);
+        Assert.DoesNotContain(row.LinkedScheduleEvidence, entry => entry.Heading == "此前通知");
+    }
+
     [Fact]
     public async Task AModelMatchedConflictKeepsBothSourcesAndThePriorTimeUntilConfirmed()
     {
@@ -221,7 +250,8 @@ public sealed class AcademicSavedSourceIntegrationTests
         var candidate = await Extract(notice, false, new()
         {
             ["title"] = "低碳建筑分享", ["date"] = "2026-11-24", ["date_quote"] = "11月24日",
-            ["time"] = "19:00", ["time_quote"] = "19:00", ["location"] = "报告厅", ["location_quote"] = "在报告厅开始"
+            ["time"] = "19:00", ["time_quote"] = "19:00", ["location"] = "报告厅", ["location_quote"] = "在报告厅开始",
+            ["conflicting_saved_location"] = "展厅"
         }, match: true);
         fixture.Receive(notice, candidate);
         var saved = Assert.Single(fixture.Store.Snapshot().Items);
@@ -309,7 +339,7 @@ public sealed class AcademicSavedSourceIntegrationTests
     }
 
     private static async Task<AcademicCandidate> Extract(AcademicNotice notice, bool community,
-        Dictionary<string, object?> fields, bool match)
+        Dictionary<string, object?> fields, bool match, string? decisionReason = null)
     {
         var extractor = new AcademicNoticeExtractor(new Model(request =>
         {
@@ -321,7 +351,7 @@ public sealed class AcademicSavedSourceIntegrationTests
             fields["kind"] = "event";
             fields.TryAdd("change", "create");
             fields["evidence"] = notice.Text;
-            return JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { fields } } });
+            return JsonSerializer.Serialize(new[] { new { source = "m1", decision_reason = decisionReason, items = new[] { fields } } });
         }));
         var result = community ? await extractor.ExtractCommunityAsync([notice]) : await extractor.ExtractAsync([notice]);
         return Assert.Single(result[notice.Source.MessageId]);

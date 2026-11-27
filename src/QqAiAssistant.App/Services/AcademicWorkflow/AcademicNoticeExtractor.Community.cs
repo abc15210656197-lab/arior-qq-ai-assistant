@@ -137,6 +137,7 @@ public sealed partial class AcademicNoticeExtractor
                     }
                 }
                 var distinct = RemoveRedundantRegistrationItems(candidates.Distinct());
+                CaptureSingleMatchReason(distinct, row, result.DecisionReasons.GetValueOrDefault(notice.Source.MessageId));
                 result[notice.Source.MessageId] = distinct;
                 if (bindings.Count > 0)
                 {
@@ -320,6 +321,7 @@ public sealed partial class AcademicNoticeExtractor
                         memory, memoryFingerprint, relevanceRules, communityOnly: true, Options, row.Source))
                 .OfType<AcademicCandidate>()
                 .Distinct());
+            CaptureSingleMatchReason(candidates, row, result.DecisionReasons.GetValueOrDefault(notice.Source.MessageId));
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
             ReadLookup(result, row, notice);

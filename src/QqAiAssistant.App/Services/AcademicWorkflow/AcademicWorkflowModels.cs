@@ -228,12 +228,16 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     public TimeOnly? UndatedTime { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicScheduleEvidence? SubjectEvidence { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? ConflictingSavedLocation { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicScheduleEvidence? LocationEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? SameSavedItemId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool SourceOnly { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? SourceMatchReason { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicUnrepresentableRange? UnrepresentableRange { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -291,6 +295,8 @@ public sealed record AcademicRegistration(string ActivityTitle, AcademicRegistra
 public sealed record AcademicRegistrationSession(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location,
     string? ScheduleWording, AcademicScheduleEvidence Evidence)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? ConflictingSavedLocation { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicScheduleEvidence? LocationEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -311,7 +317,7 @@ public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? S
     public AcademicSourceFollowUp? FollowUp { get; init; }
 }
 
-public sealed record AcademicSourceFollowUp(AcademicScheduleEvidence Previous, AcademicScheduleEvidence Current,
+public sealed record AcademicSourceFollowUp(AcademicScheduleEvidence? Previous, AcademicScheduleEvidence Current,
     string? Summary, string? ReviewReason, string? RegistrationSessionId = null);
 
 public sealed record AcademicCourseOccurrence(string Course, DateOnly Date, TimeOnly StartTime, TimeOnly EndTime,

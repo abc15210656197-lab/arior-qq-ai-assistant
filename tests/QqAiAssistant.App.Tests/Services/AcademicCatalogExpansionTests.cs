@@ -126,12 +126,12 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
         Assert.True(catalog.Single(c => c.Title == "手动私人待办").IsOfficial);
         Assert.True(catalog.Single(c => c.Title == "大师讲坛报名").HasSessions);
 
-        // Compact Round 1 catalog fields: no audience/location/course/sessions dumped on wire
+        // Keep each known primary venue available for comparison; full sessions and background stay on demand.
         Assert.All(catalog, entry =>
         {
             Assert.Null(entry.Course);
             Assert.Null(entry.Audience);
-            Assert.Null(entry.Location);
+            if (entry.Title == "力学实验第1次") Assert.Equal("物理楼101", entry.Location);
             Assert.Empty(entry.ScheduledSessions);
             Assert.NotNull(entry.WireId);
             Assert.Equal(8, entry.WireId!.Length);
@@ -147,8 +147,8 @@ public sealed class AcademicCatalogExpansionTests : IDisposable
         };
         var wireRowsJson = JsonSerializer.Serialize(AcademicExtractionWire.ComparisonRows(req), WireJson);
         var avgBytes = Encoding.UTF8.GetByteCount(wireRowsJson) / (double)catalog.Count;
-        Assert.True(avgBytes < 115, $"Expected compact catalog rows < 115 B/item on average, got {avgBytes:F1} B/item: {wireRowsJson}");
-        Assert.DoesNotContain("物理楼", wireRowsJson, StringComparison.Ordinal);
+        Assert.True(avgBytes < 140, $"Expected compact catalog rows < 140 B/item on average, got {avgBytes:F1} B/item: {wireRowsJson}");
+        Assert.Contains("物理楼101", wireRowsJson, StringComparison.Ordinal);
         Assert.DoesNotContain("本科生", wireRowsJson, StringComparison.Ordinal);
         Assert.DoesNotContain("隐藏群保密安排", wireRowsJson, StringComparison.Ordinal);
     }

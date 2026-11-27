@@ -184,7 +184,11 @@ public sealed partial class AcademicNoticeExtractor
         }
         var wording = time is null && schedule.Wording is { } words && IsGroundedScheduleWording(words, quote) ? words : null;
         return new(date, time, endTime, location, wording, timingEvidence)
-            { Title = sessionTitle, LocationEvidence = location is null ? null : locationEvidence };
+            {
+                Title = sessionTitle, LocationEvidence = location is null ? null : locationEvidence,
+                ConflictingSavedLocation = location is not null && locationEvidence is not null && IsText(proposed.ConflictingSavedLocation, 200)
+                    ? proposed.ConflictingSavedLocation : null
+            };
     }
 
     private static (TimeOnly Time, AcademicScheduleEvidence Evidence)? ReadReplyRegistrationStart(
@@ -430,5 +434,5 @@ public sealed partial class AcademicNoticeExtractor
 
     private sealed record RegistrationSessionReply(string? Date, string? DateQuote, string? Time, string? TimeQuote,
         string? EndTime, string? EndTimeQuote, string? Location, string? ScheduleSource, string? ScheduleEvidence,
-        string? Title, string? NoticeTopic, string? TitleQuote, string? LocationSource, string? LocationQuote);
+        string? Title, string? NoticeTopic, string? TitleQuote, string? LocationSource, string? LocationQuote, string? ConflictingSavedLocation = null);
 }

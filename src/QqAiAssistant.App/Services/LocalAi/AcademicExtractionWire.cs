@@ -545,6 +545,7 @@ internal static class AcademicExtractionWire
         if (AcademicClockTime.Format(item.EndTime) is { } endTime) row["end_time"] = endTime;
         if (item.Time is null && item.TimeWording is { Length: > 0 } wording) row["time_wording"] = wording;
         row["title"] = item.Title;
+        if (item.Location is { Length: > 0 } location) row["location"] = location;
         if (item.IsCompleted) row["completed"] = true;
         if (item.IsReview) row["review"] = true;
         if (!item.IsOfficial) row["official"] = false;

@@ -1140,7 +1140,7 @@ internal partial class AcademicDrawer : UserControl
                 // These sources already have an original-message button beside the cited update.
                 var citedUpdates = (Item.PreviousValues ?? []).Select(revision => revision.FollowUp)
                     .OfType<AcademicSourceFollowUp>().SelectMany(update => new[] { update.Previous, update.Current })
-                    .Where(evidence => evidence.LinkedMaterial is null)
+                    .OfType<AcademicScheduleEvidence>().Where(evidence => evidence.LinkedMaterial is null)
                     .Select(evidence => (evidence.Source.GroupId, evidence.Source.MessageId)).ToHashSet();
                 var sources = Item.Sources.Where(source => !citedUpdates.Contains((source.GroupId, source.MessageId)))
                     .OrderBy(source => source.IsCommunity).Select(source => new AcademicDrawerEvidence(source));
@@ -1204,7 +1204,7 @@ internal partial class AcademicDrawer : UserControl
             foreach (var revision in item.PreviousValues ?? [])
             {
                 if (revision.FollowUp is not { } update) continue;
-                yield return new("此前通知", update.Previous.Quote, update.Previous.LinkedMaterial, update.Previous.Source);
+                if (update.Previous is { } prior) yield return new("此前通知", prior.Quote, prior.LinkedMaterial, prior.Source);
                 var annotation = string.Join("\n", new[] { update.Summary, update.ReviewReason }
                     .Where(part => !string.IsNullOrWhiteSpace(part)).Distinct(StringComparer.Ordinal));
                 yield return new("本次更新", update.Current.Quote, update.Current.LinkedMaterial, update.Current.Source)

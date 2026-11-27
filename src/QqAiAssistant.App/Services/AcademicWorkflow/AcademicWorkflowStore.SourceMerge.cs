@@ -23,7 +23,7 @@ public sealed partial class AcademicWorkflowStore
         var previous = stored.Value;
         var next = incoming.Value;
         if (!IsSavedComparisonItem(stored, LearningGroups(_state))) return false;
-        if (next.SourceOnly)
+        if (next.SourceOnly || next.Kind == AcademicItemKind.Notice && previous.Kind != next.Kind)
         {
             items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now);
             return true;
@@ -35,15 +35,26 @@ public sealed partial class AcademicWorkflowStore
             if (stored.GetDisposition() != AcademicItemDisposition.Held || previous.Registration is null ||
                 next.Kind != AcademicItemKind.Event || next.DateRole == AcademicDateRole.Deadline ||
                 next is not { Date: not null, Time: not null, EvidenceUnverified: false } || next.Registration is not null ||
-                next.HasUnresolvedScheduleChange || next.ScheduleProposals is { IsDefaultOrEmpty: false } ||
-                stored.GetRegistrationSessions().Where(session => stored.IsRegistrationSessionSelected(session) &&
-                    session.Date == next.Date && session.Time == next.Time &&
-                    (next.EndTime is null || session.EndTime == next.EndTime) &&
-                    RecheckLocationsCompatible(session.Location, next.Location)).Take(2).ToArray() is not [var slot])
+                next.HasUnresolvedScheduleChange || next.ScheduleProposals is { IsDefaultOrEmpty: false })
                 return false;
-
-            items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now,
-                slot.Evidence, stored.RegistrationSessionId(slot));
+            var slots = stored.GetRegistrationSessions().Where(session => stored.IsRegistrationSessionSelected(session) &&
+                session.Date == next.Date && session.Time == next.Time &&
+                (next.EndTime is null || session.EndTime == next.EndTime)).ToArray();
+            if (slots.Length == 0) return false;
+            var slot = slots is [var only] ? only : slots.Where(session => session.Location is not null &&
+                session.Location == (next.ConflictingSavedLocation ?? next.Location)).Take(2).ToArray() is [var matched] ? matched : null;
+            var parent = previous;
+            if (slot is not null && next.LocationEvidence is { } newVenue &&
+                ModelReportsLocationConflict(slot.Location, next.Location, next.ConflictingSavedLocation))
+            {
+                var proposal = new AcademicScheduleProposal(true, slot.Title ?? previous.Registration.ActivityTitle, slot.Date,
+                    slot.Time, slot.EndTime, next.Location, next.ScheduleEvidence ?? new(source, next.Evidence),
+                    "同一场次有不同的地点，请对照来源。") { LocationEvidence = newVenue };
+                parent = parent with { ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals, [proposal],
+                    stored.ReviewedScheduleProposalIds) };
+            }
+            items[index] = ApplyModelFollowUp(stored, parent, incoming, source, now,
+                slot?.Evidence, slot is null ? null : stored.RegistrationSessionId(slot));
             return true;
         }
         if (previous.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
@@ -56,7 +67,7 @@ public sealed partial class AcademicWorkflowStore
             return true;
         }
 
-        var venueConflict = !RecheckLocationsCompatible(previous.Location, next.Location);
+        var venueConflict = ModelReportsLocationConflict(previous.Location, next.Location, next.ConflictingSavedLocation);
         var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
         var proposals = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
         var title = previous.DisplayTitle ?? previous.Title;
@@ -138,7 +149,7 @@ public sealed partial class AcademicWorkflowStore
                 (previous.Time is null || previous.Time == session.Time) &&
                 (previous.EndTime is null || previous.EndTime == session.EndTime) &&
                 (previous.Time is not null || previous.ScheduleWording is null || previous.ScheduleWording == session.ScheduleWording) &&
-                (previous.Location is null || previous.Location == session.Location) &&
+                !ModelReportsLocationConflict(previous.Location, session.Location, session.ConflictingSavedLocation) &&
                 stored.Sources.Any(source => source.GroupId == session.Evidence.Source.GroupId &&
                     source.MessageId == session.Evidence.Source.MessageId))) return false;
 
@@ -169,9 +180,7 @@ public sealed partial class AcademicWorkflowStore
         var current = new AcademicScheduleEvidence(source, next.EvidenceUnverified ? string.Empty : next.Evidence);
         var revision = new AcademicRevision(stored.Value, earlier?.Source ?? source, now)
         {
-            FollowUp = earlier is not null
-                ? new(earlier, current, next.Details, next.ReviewReason, sessionId)
-                : null
+            FollowUp = new(earlier, current, next.Details, next.ModelReason ?? next.SourceMatchReason ?? next.ReviewReason, sessionId)
         };
         return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])
             .Take(MaximumRevisionsPerItem).ToArray() };

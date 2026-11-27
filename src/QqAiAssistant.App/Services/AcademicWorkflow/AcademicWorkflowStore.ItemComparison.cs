@@ -288,7 +288,7 @@ public sealed partial class AcademicWorkflowStore
         var hasSessions = item.GetRegistrationSessions().Count > 0;
         var groupCode = CatalogGroupCode(item);
         return new(title, value.Kind, Course: null, Audience: null, value.DateRole, value.Date, value.Time, value.EndTime,
-            Location: null, AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
+            AcademicExtractionWire.CleanName(value.Location, 200), AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
             ActivityTitle: null, Session: null, isOfficial, item.IsCompleted)
         {
             ItemId = item.Id,

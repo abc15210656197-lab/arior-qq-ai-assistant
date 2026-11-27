@@ -141,9 +141,7 @@ public sealed partial class AcademicWorkflowStore
         var time = old.Time ?? next.Time;
         var endTime = old.EndTime ?? next.EndTime;
         var wording = time is null ? old.ScheduleWording ?? next.ScheduleWording : null;
-        var location = !string.IsNullOrWhiteSpace(next.Location) &&
-            (string.IsNullOrWhiteSpace(old.Location) || next.Location.Contains(old.Location, StringComparison.Ordinal))
-                ? next.Location : old.Location;
+        var location = old.Location ?? next.Location;
         var hasNewTiming = time != old.Time || endTime != old.EndTime || wording != old.ScheduleWording;
         if (old.Evidence.Source.GroupId != next.Evidence.Source.GroupId)
             return hasNewTiming && time == next.Time && endTime == next.EndTime && wording == next.ScheduleWording &&
@@ -207,7 +205,7 @@ public sealed partial class AcademicWorkflowStore
     private static bool SessionSchedulesConflict(AcademicRegistrationSession old, AcademicRegistrationSession next) =>
         old.Date != next.Date || old.Time is { } start && next.Time is { } nextStart && start != nextStart ||
         old.EndTime is { } end && next.EndTime is { } nextEnd && end != nextEnd ||
-        !RecheckLocationsCompatible(old.Location, next.Location);
+        ModelReportsLocationConflict(old.Location, next.Location, next.ConflictingSavedLocation);
 
     private static int?[] MatchRegistrationSessions(AcademicRegistration previous, AcademicRegistration candidate)
     {
@@ -313,7 +311,7 @@ public sealed partial class AcademicWorkflowStore
         if (value != item.Value) item = item with { Value = value };
         if (item.PreviousValues is { Count: > 0 } history)
             item = item with { PreviousValues = history.Where(revision => revision.FollowUp is not { } followUp ||
-                    groups.Contains(followUp.Previous.Source.GroupId) && groups.Contains(followUp.Current.Source.GroupId))
+                    (followUp.Previous is null || groups.Contains(followUp.Previous.Source.GroupId)) && groups.Contains(followUp.Current.Source.GroupId))
                 .Select(revision => revision with
                 { Value = ScopeFieldEvidence(ScopeScheduleProposals(revision.Value, groups)) }).ToArray() };
         if (item.Value.Registration is not { } registration) return item;

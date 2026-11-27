@@ -207,7 +207,7 @@ internal sealed partial class AcademicWorkflowController
             if (strong.Length == 0) return target.IsOnlyItemForSource && compatible is [var single] ? single : null;
             var ranked = strong.Select(candidate => (Candidate: candidate, Score:
                 (original.Location is { Length: > 0 } && candidate.Location is { Length: > 0 }
-                    ? AcademicWorkflowStore.RecheckLocationsCompatible(original.Location, candidate.Location) ? 8 : -8 : 0) +
+                    && AcademicWorkflowStore.RecheckLocationsCompatible(original.Location, candidate.Location) ? 8 : 0) +
                 (original.Date is { } date && candidate.Date is { } nextDate ? date == nextDate ? 4 : -4 : 0) +
                 (original.Time is { } time && candidate.Time is { } nextTime ? time == nextTime ? 2 : -2 : 0)))
                 .OrderByDescending(entry => entry.Score).ToArray();

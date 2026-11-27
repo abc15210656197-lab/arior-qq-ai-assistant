@@ -147,6 +147,11 @@ public sealed partial class AcademicWorkflowStore
         Normalize(first) == Normalize(second) ||
         first.Contains(second, StringComparison.Ordinal) || second.Contains(first, StringComparison.Ordinal);
 
+    // A conflict refers to the saved value the model actually compared. A later user edit invalidates that verdict.
+    private static bool ModelReportsLocationConflict(string? saved, string? incoming, string? comparedSaved) =>
+        !string.IsNullOrWhiteSpace(saved) && !string.IsNullOrWhiteSpace(incoming) &&
+        string.Equals(saved, comparedSaved, StringComparison.Ordinal) && !string.Equals(saved, incoming, StringComparison.Ordinal);
+
     private static bool RecheckConflicts(AcademicCandidate original, AcademicCandidate candidate) =>
         !CompatibleRegistrationSubjects(original.Registration, candidate.Registration) ||
         RegistrationSchedulesConflict(original.Registration, candidate.Registration) || PrimaryScheduleConflicts(original, candidate);
@@ -155,7 +160,7 @@ public sealed partial class AcademicWorkflowStore
         original.Date is { } date && candidate.Date is { } nextDate && date != nextDate ||
         original.Time is { } time && candidate.Time is { } nextTime && time != nextTime ||
         original.EndTime is { } end && candidate.EndTime is { } nextEnd && end != nextEnd ||
-        !RecheckLocationsCompatible(original.Location, candidate.Location) ||
+        ModelReportsLocationConflict(original.Location, candidate.Location, candidate.ConflictingSavedLocation) ||
         original.DateOptions is { } options && candidate.Date is { } proposedDate && !options.Contains(proposedDate) ||
         original.Date is { } storedDate && candidate.DateOptions is { } proposedOptions && !proposedOptions.Contains(storedDate) ||
         original.DateOptions is { } oldOptions && candidate.DateOptions is { } newOptions && !oldOptions.SequenceEqual(newOptions) ||
@@ -165,9 +170,7 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicCandidate SupplementRecheckedItem(AcademicItem item, AcademicCandidate candidate)
     {
         var original = item.Value;
-        var location = candidate.Location is { Length: > 0 } next &&
-            (string.IsNullOrWhiteSpace(original.Location) || next.Contains(original.Location, StringComparison.Ordinal))
-            ? next : original.Location;
+        var location = original.Location ?? candidate.Location;
         var date = original.Date ?? candidate.Date;
         var options = date is null ? original.DateOptions ?? candidate.DateOptions : null;
         var range = original.UnrepresentableRange ?? candidate.UnrepresentableRange;
