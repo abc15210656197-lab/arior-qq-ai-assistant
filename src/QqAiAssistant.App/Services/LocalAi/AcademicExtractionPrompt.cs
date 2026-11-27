@@ -70,7 +70,7 @@ internal static class AcademicExtractionPrompt
 
     private const string WorkflowLookup = """
         9. 信息是否拿全
-        读完后由你决定是否补查：需要时行级填 lookup（missing: date/time/location/subject/reference；direction: earlier/later/search；terms≤8；可选正整数 window_minutes、max_messages；查旧卡详情可单独或配合填 expand_items≤8）。信息够则 {"complete":true} 或省略。
+        读完后由你决定是否补查：需要时行级填 lookup（missing: date/time/location/subject/reference；direction: earlier/later/search/saved_items；terms≤8；可选正整数 window_minutes、max_messages；查旧卡详情可单独或配合填 expand_items≤8）。遇到补发、更正等后续，首轮目录没有匹配项或指向不清时，可用 direction="saved_items"，terms 填原文活动名、课程、地点或别称，查首轮目录以外的已授权旧卡（含超过30天的事项）。命中是候选，读 expanded_saved_items 后再判断是否填写 same_saved_item。信息够则 {"complete":true} 或省略。
 
         """;
 
@@ -121,7 +121,7 @@ internal static class AcademicExtractionPrompt
         - 时间地点：date_role("deadline"/"start"/"unspecified") | date("yyyy-MM-dd"|null) | date_quote | time("HH:mm"/"24:00"|null) | time_quote | end_time("HH:mm"|null) | end_time_quote | date_options([{"date":"yyyy-MM-dd","date_quote":"原日"}],≤12) | schedule_source | schedule_evidence(≤2400) | location(≤200) | location_quote(≤600) | location_source
         - registration：{"activity_title":"逐字活动名(≤160)","sessions":[{"title":"题名","title_quote":"原话","notice_topic":"共有名","date":"yyyy-MM-dd","date_quote":"原日","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"location_quote":null,"location_source":null,"schedule_source":null,"schedule_evidence":"连续原话"}]}
         - questions：[{"topic":"member_role/my_relation/participation/preference","subject":"sender/self/主题","question":"问题","reason":"原因","evidence":"原话","options":["独立陈述句"]}]
-        - lookup：{"complete":false,"missing":["date"],"direction":"earlier/later/search","terms":["词"],"window_minutes":1440,"max_messages":30,"expand_items":["item_id"]}
+        - lookup：{"complete":false,"missing":["date"],"direction":"earlier/later/search/saved_items","terms":["词"],"window_minutes":1440,"max_messages":30,"expand_items":["item_id"]}
         - knowledge：[{"kind":"overview/person/place/wording/convention/my_relation","scope":"group/global","key":"词或null","text":"稳定知识(≤400,无具体日)","evidence":"原话(含key)"}]
         - 范例1（任务+稳定知识）：
         {"source":"m1","disposition":"actionable","decision_reason":"明确练习要求，并含固定提交约定。","items":[{"title":"第五章练习题","display_title":"悦读平台第五章练习题","display_title_sources":[{"source":"m1","quote":"请完成悦读平台第五章练习题。"}],"kind":"task","summary":"提交至课程网站。","evidence":"请完成悦读平台第五章练习题。","change":"create","relevance":"uncertain","date_role":"unspecified","date":null,"time":null,"end_time":null}],"knowledge":[{"kind":"convention","scope":"group","key":"课程网站","text":"本课程平时练习统一提交至课程网站。","evidence":"平时练习统一提交至课程网站。"}]}
