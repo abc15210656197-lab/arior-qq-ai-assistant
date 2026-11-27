@@ -64,6 +64,30 @@
         <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#55FFFFFF"/></Trigger>
       </Style.Triggers>
     </Style>
+    <Style x:Key="ShellTopLeftArrowButton" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
+      <Setter Property="Width" Value="30"/>
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="ArrowChrome" Background="{TemplateBinding Background}" CornerRadius="6">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#2EFFFFFF"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#4DFFFFFF"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.34"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+      </Style.Triggers>
+    </Style>
     <Style x:Key="WorkspaceToggle" TargetType="CheckBox">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -550,6 +574,25 @@
   </Window.Resources>
   <Grid x:Name="ShellSurface" Background="{StaticResource WorkspaceShellTintBrush}">
     <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <!-- Global Undo (←) and Redo (→) arrows pinned at the top-left of the entire app window -->
+    <StackPanel x:Name="ShellUndoRedoControls" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0">
+      <Button x:Name="ShellUndoButton" Style="{StaticResource ShellTopLeftArrowButton}" Margin="0,0,3,0"
+              Click="ShellUndo_OnClick" IsEnabled="False"
+              AutomationProperties.Name="撤回上一步操作" ToolTip="暂无可撤回的操作（Ctrl+Z）">
+        <Path Data="M11,6 L3,6 M6.5,2.5 L3,6 L6.5,9.5" Width="13" Height="12" Stretch="Uniform"
+              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+              StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+              IsHitTestVisible="False"/>
+      </Button>
+      <Button x:Name="ShellRedoButton" Style="{StaticResource ShellTopLeftArrowButton}"
+              Click="ShellRedo_OnClick" IsEnabled="False"
+              AutomationProperties.Name="重做操作" ToolTip="暂无可重做的操作（Ctrl+Y）">
+        <Path Data="M3,6 L11,6 M7.5,2.5 L11,6 L7.5,9.5" Width="13" Height="12" Stretch="Uniform"
+              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+              StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+              IsHitTestVisible="False"/>
+      </Button>
+    </StackPanel>
     <StackPanel x:Name="ShellCaptionControls" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0,0,14,0">
       <Button x:Name="ShellMinimizeButton" Style="{StaticResource ShellCaptionButton}" Content="&#xE921;" Click="MinimizeShell_OnClick"
               AutomationProperties.Name="最小化" ToolTip="最小化"/>

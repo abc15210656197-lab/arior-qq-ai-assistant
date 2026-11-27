@@ -20,9 +20,12 @@ public partial class MainWindow
             CornerRadius = new CornerRadius(0),
             UseAeroCaptionButtons = false
         });
+        WindowChrome.SetIsHitTestVisibleInChrome(ShellUndoButton, true);
+        WindowChrome.SetIsHitTestVisibleInChrome(ShellRedoButton, true);
         WindowChrome.SetIsHitTestVisibleInChrome(ShellMinimizeButton, true);
         WindowChrome.SetIsHitTestVisibleInChrome(ShellMaximizeButton, true);
         WindowChrome.SetIsHitTestVisibleInChrome(ShellCloseButton, true);
+        PreviewKeyDown += MainWindow_OnUndoRedoPreviewKeyDown;
         SourceInitialized += (_, _) =>
         {
             var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);

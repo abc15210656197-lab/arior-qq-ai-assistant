@@ -85,6 +85,97 @@ public partial class MainWindow
         // The rows are now read off the UI thread: never leave another account's items on screen meanwhile.
         if (replaced) ApplyAcademicSchedulePeekRows([]);
         RefreshAcademicSchedulePeek();
+        RefreshShellUndoRedoState();
+    }
+
+    private int _shellUndoRedoVersion;
+    private bool _shellUndoRedoBusy;
+
+    private void RefreshShellUndoRedoState()
+    {
+        if (_closed || _academicDrawerSource is not { } source)
+        {
+            ApplyShellUndoRedoState(null);
+            return;
+        }
+        var version = ++_shellUndoRedoVersion;
+        _ = Task.Run(() =>
+        {
+            try { return source.GetScheduleSnapshot().Workflow?.UndoState; }
+            catch { return null; }
+        }).ContinueWith(task =>
+        {
+            if (_closed || Dispatcher.HasShutdownStarted) return;
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (_closed || version != _shellUndoRedoVersion) return;
+                ApplyShellUndoRedoState(task.IsCompletedSuccessfully ? task.Result : null);
+            }, DispatcherPriority.Background);
+        }, TaskScheduler.Default);
+    }
+
+    private void ApplyShellUndoRedoState(AcademicUndoState? state)
+    {
+        if (ShellUndoButton is null || ShellRedoButton is null) return;
+        ShellUndoButton.IsEnabled = !_shellUndoRedoBusy && state?.CanUndo == true;
+        ShellRedoButton.IsEnabled = !_shellUndoRedoBusy && state?.CanRedo == true;
+        ShellUndoButton.ToolTip = state is { CanUndo: true, UndoLabel: { Length: > 0 } undoLabel }
+            ? $"撤回：{undoLabel}（Ctrl+Z）" : "暂无可撤回的操作（Ctrl+Z）";
+        ShellRedoButton.ToolTip = state is { CanRedo: true, RedoLabel: { Length: > 0 } redoLabel }
+            ? $"重做：{redoLabel}（Ctrl+Y）" : "暂无可重做的操作（Ctrl+Y）";
+    }
+
+    private async void ShellUndo_OnClick(object sender, RoutedEventArgs args) => await ExecuteShellUndoRedoAsync(isUndo: true);
+
+    private async void ShellRedo_OnClick(object sender, RoutedEventArgs args) => await ExecuteShellUndoRedoAsync(isUndo: false);
+
+    private void MainWindow_OnUndoRedoPreviewKeyDown(object sender, KeyEventArgs args)
+    {
+        if (_closed || _shellUndoRedoBusy || Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
+        var mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.Control && args.Key == Key.Z)
+        {
+            if (ShellUndoButton.IsEnabled)
+            {
+                args.Handled = true;
+                _ = ExecuteShellUndoRedoAsync(isUndo: true);
+            }
+        }
+        else if ((mods == ModifierKeys.Control && args.Key == Key.Y) ||
+                 (mods == (ModifierKeys.Control | ModifierKeys.Shift) && args.Key == Key.Z))
+        {
+            if (ShellRedoButton.IsEnabled)
+            {
+                args.Handled = true;
+                _ = ExecuteShellUndoRedoAsync(isUndo: false);
+            }
+        }
+    }
+
+    private async Task ExecuteShellUndoRedoAsync(bool isUndo)
+    {
+        if (_closed || _shellUndoRedoBusy || _academicDrawerSource is not { } source) return;
+        _shellUndoRedoBusy = true;
+        ShellUndoButton.IsEnabled = false;
+        ShellRedoButton.IsEnabled = false;
+        try
+        {
+            if (isUndo) _ = await source.UndoAsync();
+            else _ = await source.RedoAsync();
+            if (_closed) return;
+            if (_academicDrawer is { } drawer)
+                await drawer.SyncAfterExternalUndoRedoAsync();
+            RefreshAcademicSchedulePeek();
+        }
+        catch { /* Controller surfaces status; never crash UI on undo/redo error. */ }
+        finally
+        {
+            if (!_closed)
+            {
+                _shellUndoRedoBusy = false;
+                RefreshShellUndoRedoState();
+            }
+        }
     }
 
     private void PrepareAcademicPeekEntrance()
@@ -212,6 +303,7 @@ public partial class MainWindow
             Interlocked.Exchange(ref _academicSchedulePeekRefreshQueued, 0);
             QueueAcademicSettingsRefresh();
             RefreshAcademicSchedulePeek();
+            RefreshShellUndoRedoState();
         }, DispatcherPriority.Background);
     }
 

@@ -112,22 +112,23 @@ public sealed class AcademicUndoRedoTests : IDisposable
     }
 
     [Fact]
-    public void AcademicDrawer_xaml_exposes_global_left_and_right_arrow_undo_redo_buttons()
+    public void MainWindow_xaml_exposes_global_left_and_right_arrow_undo_redo_buttons_at_top_left()
     {
         var path = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..",
-            "src", "QqAiAssistant.App", "Presentation", "AcademicDrawer.xaml"));
-        // Also support running from D:\QQ-AI-Assistant\Build\bin\...
+            "src", "QqAiAssistant.App", "MainWindow.xaml"));
         if (!File.Exists(path))
-            path = @"C:\Users\brad\Documents\Codex\2026-08-20\new-chat-2\src\QqAiAssistant.App\Presentation\AcademicDrawer.xaml";
+            path = @"C:\Users\brad\Documents\Codex\2026-08-20\new-chat-2\src\QqAiAssistant.App\MainWindow.xaml";
         var doc = XDocument.Load(path);
         XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-        var undo = doc.Descendants(ui + "Button").Single(b => (string?)b.Attribute(x + "Name") == "UndoButton");
-        var redo = doc.Descendants(ui + "Button").Single(b => (string?)b.Attribute(x + "Name") == "RedoButton");
-        Assert.Equal("Undo_OnClick", (string?)undo.Attribute("Click"));
-        Assert.Equal("Redo_OnClick", (string?)redo.Attribute("Click"));
+        var panel = doc.Descendants(ui + "StackPanel").Single(p => (string?)p.Attribute(x + "Name") == "ShellUndoRedoControls");
+        Assert.Equal("Left", (string?)panel.Attribute("HorizontalAlignment"));
+        var undo = panel.Descendants(ui + "Button").Single(b => (string?)b.Attribute(x + "Name") == "ShellUndoButton");
+        var redo = panel.Descendants(ui + "Button").Single(b => (string?)b.Attribute(x + "Name") == "ShellRedoButton");
+        Assert.Equal("ShellUndo_OnClick", (string?)undo.Attribute("Click"));
+        Assert.Equal("ShellRedo_OnClick", (string?)redo.Attribute("Click"));
         Assert.Single(undo.Descendants(ui + "Path"));
         Assert.Single(redo.Descendants(ui + "Path"));
     }
