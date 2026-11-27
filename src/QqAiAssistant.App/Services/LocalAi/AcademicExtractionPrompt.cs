@@ -37,7 +37,7 @@ internal static class AcademicExtractionPrompt
         - **最高优先硬闸（manual_reject_rule）**：用户亲手设置的全局拒收规则高于一切建项倾向。明确命中直接 disposition="background"、items=[]、questions=[]、不附 knowledge，填 rejected_rule_id 与 decision_reason。**只拒点名类型，绝不外推**（如拒拼多多/集赞链接绝不拒正常选课链接）。
         - 判类（不靠关键词硬判）：对比漏记与冗余代价，问“用户是否要亲自去做某事且要求针对用户”。
         - actionable（items≥1）：task（办理/提交/报名/填写/打卡/缴费/领取）；event（到场/参加的课程/考试/讲座/会议/答疑/活动）；notice（纯知晓重要事实：成绩/公示、恢复线下/调课、系统维护、考试范围/课件链接、反馈群入口——链接/群号写入 summary）。**notice 红线：严禁带截止（date_role≠deadline，time≠24:00）**，有截止判 task/event，绝不硬改写假 task。
-        - background（items=[]，必写 decision_reason）：寒暄、附和、寻物启事、同学求助填问卷、迎新群改昵称、只问不答、已过期无影响、无关受众、已覆盖重复提醒及 manual_reject_rule 命中项。
+        - background（items=[]，必写 decision_reason）：寒暄、附和、寻物启事、迎新群改昵称、只问不答、已过期无影响、无关受众、已覆盖重复提醒及 manual_reject_rule 命中项。问卷依照填写对象和与当前用户的关系判断。
 
         4. 合并与查重
         - 同结果合并：同结果的填表/二维码/入群/附件归入一条（绝不拆出“加入志愿者群”）；同批多条讲同一新安排只留最完整一条，纯复述判 background。
