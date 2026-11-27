@@ -1056,6 +1056,8 @@ public sealed partial class AcademicNoticeExtractor
                 ? item.ConflictingSavedLocation : null,
             SameSavedItemId = change == AcademicChange.Create ? resolvedSameSavedItemId : null,
             ExplicitScheduleCorrection = explicitCorrection,
+            ScheduleChangeAffectsPlans = item.ScheduleChangeAffectsPlans && date is not null &&
+                (explicitCorrection || change == AcademicChange.Update && target is not null),
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             ScheduleWording = wording,
@@ -1245,6 +1247,9 @@ public sealed partial class AcademicNoticeExtractor
             SameSavedItemId = change == AcademicChange.Create ? ResolveCatalogItemId(notice, item.SameSavedItem) : null,
             ExplicitScheduleCorrection = communityOnly && item.Change == "update" && item.TargetItem is null &&
                 date is not null && groundedEvidence is not null && (scheduleEvidence is null || scheduleEvidence.Source == notice.Source),
+            ScheduleChangeAffectsPlans = item.ScheduleChangeAffectsPlans && item.Change == "update" &&
+                date is not null && groundedEvidence is not null && (target is not null ||
+                    communityOnly && item.TargetItem is null && ResolveCatalogItemId(notice, item.SameSavedItem) is not null),
             MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             TargetItemId = target?.Item.Id,
@@ -2621,6 +2626,7 @@ public sealed partial class AcademicNoticeExtractor
         public bool SourceOnly { get; init; }
         [JsonIgnore]
         public bool ScheduleCorrection { get; init; }
+        public bool ScheduleChangeAffectsPlans { get; init; }
         public bool NeedsReview { get; init; }
         public string? ReviewReason { get; init; }
         public string? Course { get; init; }

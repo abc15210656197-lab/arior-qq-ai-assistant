@@ -28,6 +28,10 @@ public sealed partial record AcademicCandidate
     [JsonIgnore]
     internal bool ConfirmedScheduleChange { get; init; }
 
+    /// <summary>The model judged that a confirmed change to this saved schedule affects the user's plans.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ScheduleChangeAffectsPlans { get; init; }
+
     /// <summary>The extraction identified an explicit correction in the current message. The store verifies its publisher.</summary>
     [JsonIgnore]
     internal bool ExplicitScheduleCorrection { get; init; }
@@ -82,6 +86,7 @@ public sealed partial class AcademicNoticeExtractor
         "请结合该消息的原文、图片画面（有图时以画面为准，本机识别文字可能有错）及附带的上下文和资料，自行判断每条事项的标题、日期、时刻以及开始或截止是否与原意一致。" +
         "带 previous 的事项要结合旧卡留存的原文摘录判断是否同一场。摘录是对照资料，不是当前通知的引文。比较同一用途的时间：开场与报到、签到、入座、领票、报名或联系截止分别处理。先核对原文各自指什么，再判断是否冲突。" +
         "如果是同一场、只是重申安排或补充资料，确认可并入旧卡时返回 consistent:true、supplement:true。活动时间已有依据时保留；如需更正提取字段，按下方格式引用当前材料。只有发布方确实用新安排取代旧安排时才确认改期。转述、传闻、其他场次不能确认改期。\n" +
+        "若确认同一事项明确改期，结合新旧安排、适用对象和已知参与决定判断用户是否需要调整行动；确有影响时附 schedule_change_affects_plans:true。仅改写措辞或补齐原安排时不标，不能推定用户参加。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
@@ -411,7 +416,13 @@ public sealed partial class AcademicNoticeExtractor
         var waiting = candidate.AwaitsScheduleReview;
         var onlyClock = candidate.OnlyClockAwaitsReview;
         var previous = PreviousOf(candidate, notice);
-        candidate = candidate with { AwaitsScheduleReview = false, OnlyClockAwaitsReview = false, ExtractionClaim = null };
+        candidate = candidate with
+        {
+            AwaitsScheduleReview = false, OnlyClockAwaitsReview = false, ExtractionClaim = null,
+            ScheduleChangeAffectsPlans = verdict.Consistent == true && verdict.Supplement != true &&
+                verdict.ScheduleChangeAffectsPlans == true && previous is not null && candidate.Change != AcademicChange.Cancel,
+            ExplicitScheduleCorrection = candidate.ExplicitScheduleCorrection && verdict.Consistent == true && verdict.Supplement != true
+        };
         if (verdict.Consistent == true)
         {
             // Shown the saved item, the review agrees this message is its new schedule: the store may apply it.
@@ -566,7 +577,7 @@ public sealed partial class AcademicNoticeExtractor
 
     private sealed record PreviousEvidenceWire(string SentAt, string Quote);
     private sealed record PreviousWire(string Title, string? Date, string? Time, string? EndTime,
-        string? DateRole, string? Location, IReadOnlyList<PreviousEvidenceWire>? Evidence = null);
+        string? DateRole, string? Location, IReadOnlyList<PreviousEvidenceWire>? Evidence = null, string? Participation = null);
 
     // The saved item the model said this message changes or repeats, as the review is shown it.
     private static PreviousWire? PreviousOf(AcademicCandidate candidate, AcademicNotice notice, bool includeMatching = false)
@@ -585,13 +596,15 @@ public sealed partial class AcademicNoticeExtractor
         {
             var value = target.Value;
             if (!includeMatching && candidate.Change == AcademicChange.Create &&
-                value.Date == candidate.Date && value.Time == candidate.Time) return null;
+                value.Date == candidate.Date && value.Time == candidate.Time && value.EndTime == candidate.EndTime) return null;
             var evidence = EarlierEvidence(target, notice);
             return new(value.DisplayTitle ?? value.Title, Day(value.Date), FormatReviewClock(value.Time),
-                FormatReviewClock(value.EndTime), Role(value.DateRole), value.Location, evidence.Length == 0 ? null : evidence);
+                FormatReviewClock(value.EndTime), Role(value.DateRole), value.Location, evidence.Length == 0 ? null : evidence,
+                target.Participation switch { AcademicParticipationDecision.Participating => "participating", AcademicParticipationDecision.Declined => "declined", _ => null });
         }
         if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == id) is { } saved &&
-            (includeMatching || candidate.Change != AcademicChange.Create || saved.Date != candidate.Date || saved.Time != candidate.Time))
+            (includeMatching || candidate.Change != AcademicChange.Create || saved.Date != candidate.Date || saved.Time != candidate.Time ||
+                saved.EndTime != candidate.EndTime))
             return new(saved.Title, Day(saved.Date), FormatReviewClock(saved.Time), FormatReviewClock(saved.EndTime),
                 Role(saved.DateRole), saved.Location);
         return null;
@@ -630,6 +643,7 @@ public sealed partial class AcademicNoticeExtractor
         public bool? Consistent { get; init; }
         public bool? ModelConcernResolved { get; init; }
         public bool? Supplement { get; init; }
+        public bool? ScheduleChangeAffectsPlans { get; init; }
         public string? Reason { get; init; }
         public ReviewedSchedule? Schedule { get; init; }
         public ReviewedFields? Fields { get; init; }
