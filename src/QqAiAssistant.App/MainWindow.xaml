@@ -1461,26 +1461,18 @@
                 </StackPanel>
               </Button>
             </StackPanel>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Border Width="36" Height="36" CornerRadius="18" Background="{StaticResource AccentSoftBrush}"
-                      BorderBrush="#DFCEE0" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center"
-                      Visibility="{Binding HasActiveConversation, Converter={StaticResource BooleanVisibility}}">
-                <TextBlock Text="{Binding InboxHeaderInitial}" Foreground="{StaticResource AccentBrush}"
-                           FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-              </Border>
-              <StackPanel VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                  <TextBlock Text="{Binding InboxTitle}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
-                             TextTrimming="CharacterEllipsis" MaxWidth="520" VerticalAlignment="Center"/>
-                  <Border Background="#FAF4E6" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
-                          CornerRadius="9" Padding="7,1" Margin="8,1,0,0" VerticalAlignment="Center"
-                          Visibility="{Binding HasActiveConversation, Converter={StaticResource BooleanVisibility}}">
-                    <TextBlock Text="{Binding InboxKindBadge}" FontSize="10.5" Foreground="{StaticResource AcademicGoldInk}"/>
-                  </Border>
-                </StackPanel>
-                <TextBlock Text="{Binding InboxStatus}" ToolTip="{Binding InboxStatus}" Foreground="{StaticResource MutedInkBrush}"
-                           FontSize="11.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" MaxWidth="660"/>
+            <StackPanel VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="{Binding InboxTitle}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"
+                           TextTrimming="CharacterEllipsis" MaxWidth="520" VerticalAlignment="Center"/>
+                <Border Background="#FAF4E6" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="1"
+                        CornerRadius="9" Padding="7,1" Margin="8,1,0,0" VerticalAlignment="Center"
+                        Visibility="{Binding HasActiveConversation, Converter={StaticResource BooleanVisibility}}">
+                  <TextBlock Text="{Binding InboxKindBadge}" FontSize="10.5" Foreground="{StaticResource AcademicGoldInk}"/>
+                </Border>
               </StackPanel>
+              <TextBlock Text="{Binding InboxStatus}" ToolTip="{Binding InboxStatus}" Foreground="{StaticResource MutedInkBrush}"
+                         FontSize="11.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" MaxWidth="660"/>
             </StackPanel>
           </DockPanel>
         </Border>
@@ -1501,30 +1493,11 @@
 
         <!-- QQ NT-style chronological message stream (oldest top, newest bottom, per-message timestamp below) -->
         <Grid Grid.Row="2" Background="#F4F2F6">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-          </Grid.RowDefinitions>
-
-          <!-- Top "查看更早消息" bar matching QQ NT -->
-          <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,10,0,4">
-            <Button Command="{Binding LoadOlderInboxCommand}" Style="{StaticResource InboxChipActionButton}"
-                    Padding="14,4" MinHeight="26" FontSize="11.5"
-                    Visibility="{Binding CanLoadOlderInbox, Converter={StaticResource BooleanVisibility}}"
-                    AutomationProperties.Name="查看更早消息">
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE81C;" FontSize="11" VerticalAlignment="Center" Margin="0,1,6,0"/>
-                <TextBlock Text="查看更早消息" VerticalAlignment="Center"/>
-              </StackPanel>
-            </Button>
-            <TextBlock Text="已到最早本地归档记录" FontSize="11" Foreground="#948A96" HorizontalAlignment="Center"
-                       Visibility="{Binding ShowNoOlderInboxHint, Converter={StaticResource BooleanVisibility}}"/>
-          </StackPanel>
-
-          <ListBox x:Name="InboxMessagesList" Grid.Row="1" FocusVisualStyle="{x:Null}"
+          <ListBox x:Name="InboxMessagesList" FocusVisualStyle="{x:Null}"
                    ItemsSource="{Binding InboxTimelineMessages}" Background="Transparent" BorderThickness="0"
-                   Padding="22,6,22,20" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   Padding="22,44,22,20" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                    ScrollViewer.VerticalScrollBarVisibility="Visible"
+                   ScrollViewer.ScrollChanged="InboxMessagesList_OnScrollChanged"
                    VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel">
             <ListBox.ItemContainerStyle>
               <Style TargetType="ListBoxItem">
@@ -1612,7 +1585,7 @@
 
                         <!-- Sender display name above incoming group message bubble -->
                         <TextBlock Text="{Binding SenderDisplayName}" FontSize="11.5" Foreground="#7A707C"
-                                   Margin="2,0,0,4" TextTrimming="CharacterEllipsis" MaxWidth="360"
+                                   HorizontalAlignment="Left" Margin="2,0,0,4" TextTrimming="CharacterEllipsis" MaxWidth="360"
                                    Visibility="{Binding ShowSenderName, Converter={StaticResource BooleanVisibility}}"/>
 
                         <!-- QQ NT text / reply bubble -->
@@ -1679,7 +1652,7 @@
                                 </Border.Style>
                                 <StackPanel>
                                   <TextBlock Text="{Binding ReplyQuote.SenderName}" FontSize="11" FontWeight="SemiBold"
-                                             TextTrimming="CharacterEllipsis" MaxWidth="420">
+                                             HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" MaxWidth="420">
                                     <TextBlock.Style>
                                       <Style TargetType="TextBlock">
                                         <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
@@ -1692,7 +1665,7 @@
                                     </TextBlock.Style>
                                   </TextBlock>
                                   <TextBlock Text="{Binding ReplyQuote.PreviewText}" FontSize="11.5" Margin="0,1,0,0"
-                                             TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxHeight="34" MaxWidth="420">
+                                             HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxHeight="34" MaxWidth="420">
                                     <TextBlock.Style>
                                       <Style TargetType="TextBlock">
                                         <Setter Property="Foreground" Value="#6F6672"/>
@@ -1995,8 +1968,23 @@
             </ListBox.ItemTemplate>
           </ListBox>
 
+          <!-- Floating "查看更早消息" pill: only shown when scrolled to the very top so ScrollEdgeFade hugs the header cleanly -->
+          <StackPanel x:Name="InboxOlderBar" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,10,0,0" Panel.ZIndex="2">
+            <Button Command="{Binding LoadOlderInboxCommand}" Style="{StaticResource InboxChipActionButton}"
+                    Padding="14,4" MinHeight="26" FontSize="11.5"
+                    Visibility="{Binding CanLoadOlderInbox, Converter={StaticResource BooleanVisibility}}"
+                    AutomationProperties.Name="查看更早消息">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE81C;" FontSize="11" VerticalAlignment="Center" Margin="0,1,6,0"/>
+                <TextBlock Text="查看更早消息" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <TextBlock Text="已到最早本地归档记录" FontSize="11" Foreground="#948A96" HorizontalAlignment="Center"
+                       Visibility="{Binding ShowNoOlderInboxHint, Converter={StaticResource BooleanVisibility}}"/>
+          </StackPanel>
+
           <!-- Clean empty-state card when no conversation is selected or no archived messages exist -->
-          <Border Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420"
+          <Border HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420"
                   Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                   CornerRadius="14" Padding="24,20"
                   Visibility="{Binding IsInboxEmpty, Converter={StaticResource BooleanVisibility}}">

@@ -90,7 +90,25 @@ public partial class MainWindow
     private void ScrollInboxToBottom(InboxMessageViewModel newest)
     {
         InboxMessagesList.ScrollIntoView(newest);
-        if (FindInboxScrollViewer() is { } scroll) scroll.ScrollToEnd();
+        if (FindInboxScrollViewer() is { } scroll)
+        {
+            scroll.ScrollToEnd();
+            UpdateInboxOlderBarVisibility(scroll);
+        }
+    }
+
+    private void InboxMessagesList_OnScrollChanged(object sender, ScrollChangedEventArgs args)
+    {
+        if (args.OriginalSource is ScrollViewer viewer)
+            UpdateInboxOlderBarVisibility(viewer);
+    }
+
+    private void UpdateInboxOlderBarVisibility(ScrollViewer scroll)
+    {
+        // Only show the floating "查看更早消息" pill when scrolled to the very top so it never blocks message reading
+        // and the ScrollEdgeFade hugs the header border directly.
+        var atTop = scroll.VerticalOffset <= 24;
+        InboxOlderBar.Visibility = atTop ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private ScrollViewer? FindInboxScrollViewer()

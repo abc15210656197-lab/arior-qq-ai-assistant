@@ -150,7 +150,7 @@ public sealed class InboxQqStyleTests
         var markup = new XElement(layout.Descendants(Ui + "Grid")
             .Single(g => (string?)g.Attribute(Xaml + "Name") == "InboxPanel"));
         WpfFixtureMarkup.LinkApplicationControls(markup);
-        var events = new HashSet<string> { "Click", "Loaded", "Unloaded", "IsVisibleChanged" };
+        var events = new HashSet<string> { "Click", "Loaded", "Unloaded", "IsVisibleChanged", "ScrollViewer.ScrollChanged" };
         foreach (var attr in markup.DescendantsAndSelf().Attributes().Where(a => events.Contains(a.Name.LocalName)).ToArray())
             attr.Remove();
         markup.SetAttributeValue(XNamespace.Xmlns + "x", Xaml.NamespaceName);
@@ -189,6 +189,15 @@ public sealed class InboxQqStyleTests
         Assert.Equal(2, list.Items.Count);
         Assert.Same(row1, list.Items[0]);
         Assert.Same(row2, list.Items[1]);
+        // Regression checks: no leading header initial circle, floating InboxOlderBar shares row 0 with InboxMessagesList,
+        // and sender display name is explicitly left-aligned inside MessageColumn.
+        var markupText = markup.ToString();
+        Assert.DoesNotContain("InboxHeaderInitial", markupText, StringComparison.Ordinal);
+        Assert.IsType<StackPanel>(root.FindName("InboxOlderBar"));
+        Assert.Equal(0, Grid.GetRow(list));
+        var senderBlock = markup.Descendants(Ui + "TextBlock")
+            .Single(tb => (string?)tb.Attribute("Text") == "{Binding SenderDisplayName}");
+        Assert.Equal("Left", (string?)senderBlock.Attribute("HorizontalAlignment"));
     });
 
     [Fact]

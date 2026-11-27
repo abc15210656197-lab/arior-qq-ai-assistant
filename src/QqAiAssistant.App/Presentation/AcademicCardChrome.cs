@@ -97,21 +97,21 @@ internal sealed class AcademicCardHaloSurface : Border
         Color.FromRgb(0xF5, 0xF2, 0xEB));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) LedgerSuccessPalette = (
-        Color.FromRgb(0xBA, 0xE0, 0xC4),
-        Color.FromRgb(0xD5, 0xEB, 0xD9),
-        Color.FromRgb(0xED, 0xF6, 0xEE),
+        Color.FromRgb(0x7B, 0xC0, 0x90),
+        Color.FromRgb(0xA8, 0xD8, 0xB5),
+        Color.FromRgb(0xD5, 0xEC, 0xDB),
         Color.FromRgb(0xFF, 0xFC, 0xF6));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) LedgerAssistedPalette = (
-        Color.FromRgb(0xF3, 0xC4, 0x8B),
-        Color.FromRgb(0xF8, 0xDA, 0xB5),
-        Color.FromRgb(0xFC, 0xEF, 0xDA),
+        Color.FromRgb(0xE5, 0xA4, 0x54),
+        Color.FromRgb(0xF0, 0xC2, 0x84),
+        Color.FromRgb(0xF8, 0xDF, 0xBA),
         Color.FromRgb(0xFF, 0xFC, 0xF6));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) LedgerFailedPalette = (
-        Color.FromRgb(0xF0, 0xB4, 0xB0),
-        Color.FromRgb(0xF6, 0xCF, 0xCC),
-        Color.FromRgb(0xFB, 0xE9, 0xE6),
+        Color.FromRgb(0xDF, 0x88, 0x82),
+        Color.FromRgb(0xEC, 0xB0, 0xAB),
+        Color.FromRgb(0xF7, 0xD7, 0xD3),
         Color.FromRgb(0xFF, 0xFC, 0xF6));
 
     public static readonly DependencyProperty ToneProperty = DependencyProperty.Register(

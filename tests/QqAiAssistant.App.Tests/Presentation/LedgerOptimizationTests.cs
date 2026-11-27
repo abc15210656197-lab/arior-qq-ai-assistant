@@ -25,11 +25,12 @@ public sealed class LedgerOptimizationTests
             AcademicProcessingRunMode.Official, "g1", "线代课程群", "gpt-6.1-terra", AcademicProcessingRunStatus.Succeeded,
             1, 1, 0, 0, 0, null,
             [new AcademicProcessingRunEntry("m-o1", now.AddMinutes(-11), "老师", "下周一小测", AcademicProcessingEntryOutcome.Created, null, ["小测"])]);
+        var assistedRun = okRun with { Id = "run-assisted", ReviewRequestCount = 1 };
 
         var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 2, 0, true, true, null, 1);
         var source = new StaticDrawerSource(new AcademicDrawerSnapshot(workflow, [new("g1", "线代课程群")], "整理中", false)
         {
-            ProcessingLedger = [okRun, failedRun],
+            ProcessingLedger = [okRun, assistedRun, failedRun],
             ProcessingLiveState = new AcademicProcessingLiveState(true, "线代课程群", "模型正在提炼并核对本批 2 条通知", now.AddSeconds(-12), 2, [])
             {
                 ActiveMessages = [activeMsg1, activeMsg2],
@@ -54,8 +55,24 @@ public sealed class LedgerOptimizationTests
 
             // Header must NOT include "(N 批失败)".
             var heading = Assert.IsType<TextBlock>(drawer.FindName("ChecklistHeading"));
-            Assert.Equal("整理流水 · 2 批", heading.Text);
+            Assert.Equal("整理流水 · 3 批", heading.Text);
             Assert.DoesNotContain("失败", heading.Text, StringComparison.Ordinal);
+
+            // Verify WPF data binding actually applies green / orange / red left halos to rendered run cards!
+            var ledgerList = Assert.IsType<ListBox>(drawer.FindName("LedgerList"));
+            ledgerList.UpdateLayout();
+            Flush();
+            var halos = FindDescendants<AcademicCardHaloSurface>(ledgerList).ToArray();
+            Assert.True(halos.Length >= 3, $"Expected at least 3 rendered halo surfaces, got {halos.Length}.");
+            Assert.Equal(AcademicCardTone.LedgerSuccess, halos[0].Tone);
+            Assert.Equal(AcademicCardTone.LedgerAssisted, halos[1].Tone);
+            Assert.Equal(AcademicCardTone.LedgerFailed, halos[2].Tone);
+            var greenCore = Assert.IsType<RadialGradientBrush>(halos[0].Background).GradientStops[0].Color;
+            var orangeCore = Assert.IsType<RadialGradientBrush>(halos[1].Background).GradientStops[0].Color;
+            var redCore = Assert.IsType<RadialGradientBrush>(halos[2].Background).GradientStops[0].Color;
+            Assert.True(greenCore.G > greenCore.R && greenCore.G > greenCore.B, $"Expected green core, got {greenCore}");
+            Assert.True(orangeCore.R > orangeCore.G && orangeCore.G > orangeCore.B, $"Expected orange core, got {orangeCore}");
+            Assert.True(redCore.R > redCore.G + 40 && redCore.R > redCore.B + 40, $"Expected red core, got {redCore}");
 
             // Active hero card displays the concrete messages currently being summarized.
             var heroPanel = Assert.IsType<StackPanel>(drawer.FindName("LedgerHeroMessagesPanel"));
@@ -194,9 +211,9 @@ public sealed class LedgerOptimizationTests
     }
 
     [Theory]
-    [InlineData((int)AcademicCardTone.LedgerSuccess, 0xBA, 0xE0, 0xC4)]
-    [InlineData((int)AcademicCardTone.LedgerAssisted, 0xF3, 0xC4, 0x8B)]
-    [InlineData((int)AcademicCardTone.LedgerFailed, 0xF0, 0xB4, 0xB0)]
+    [InlineData((int)AcademicCardTone.LedgerSuccess, 0x7B, 0xC0, 0x90)]
+    [InlineData((int)AcademicCardTone.LedgerAssisted, 0xE5, 0xA4, 0x54)]
+    [InlineData((int)AcademicCardTone.LedgerFailed, 0xDF, 0x88, 0x82)]
     public void Ledger_halo_surface_renders_expected_left_vignette_fading_into_paper_light(
         int toneValue, byte coreR, byte coreG, byte coreB)
     {
@@ -221,6 +238,16 @@ public sealed class LedgerOptimizationTests
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
         Dispatcher.PushFrame(frame);
+    }
+
+    private static IEnumerable<T> FindDescendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var nested in FindDescendants<T>(child)) yield return nested;
+        }
     }
 
     private static void Drain(Task task)

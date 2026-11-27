@@ -670,7 +670,7 @@ internal partial class AcademicDrawer
         public string StatusLabel { get; }
         public bool IsFailed { get; }
         public bool IsAssisted { get; }
-        internal AcademicCardTone CardTone { get; }
+        public AcademicCardTone CardTone { get; }
         public bool IsExpanded { get; set; }
         public string ModelLabel { get; }
         public bool HasModel { get; }
