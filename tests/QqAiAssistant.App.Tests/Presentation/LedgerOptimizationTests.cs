@@ -182,7 +182,7 @@ public sealed class LedgerOptimizationTests
         Assert.False(partialVm.IsFailed);
         Assert.Equal("部分退回重试", partialVm.StatusLabel);
 
-        // 6. All entries held back (0 succeeded) -> Red & auto-expanded
+        // 6. All entries held back (0 succeeded) -> Red, collapsed by default
         var allHeldBack = clean with
         {
             Id = "r-all-held",
@@ -193,7 +193,7 @@ public sealed class LedgerOptimizationTests
         Assert.Equal(AcademicCardTone.LedgerFailed, allHeldVm.CardTone);
         Assert.True(allHeldVm.IsFailed);
         Assert.False(allHeldVm.IsAssisted);
-        Assert.True(allHeldVm.IsExpanded);
+        Assert.False(allHeldVm.IsExpanded);
         Assert.Equal("全部退回重试", allHeldVm.StatusLabel);
 
         // 7. Rejected / Failed -> Red
@@ -202,12 +202,14 @@ public sealed class LedgerOptimizationTests
         Assert.Equal(AcademicCardTone.LedgerFailed, rejectedVm.CardTone);
         Assert.True(rejectedVm.IsFailed);
         Assert.Equal("未通过核验", rejectedVm.StatusLabel);
+        Assert.False(rejectedVm.IsExpanded);
 
         var failed = clean with { Id = "r-fail", Status = AcademicProcessingRunStatus.Failed };
         var failedVm = new AcademicDrawer.LedgerRunViewModel(failed);
         Assert.Equal(AcademicCardTone.LedgerFailed, failedVm.CardTone);
         Assert.True(failedVm.IsFailed);
         Assert.Equal("未处理", failedVm.StatusLabel);
+        Assert.False(failedVm.IsExpanded);
     }
 
     [Theory]

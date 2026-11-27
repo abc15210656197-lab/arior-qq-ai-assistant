@@ -627,7 +627,7 @@ internal partial class AcademicDrawer
                 _ => run.Mode is AcademicProcessingRunMode.ChatSummary or AcademicProcessingRunMode.GroupMemory
                     ? "已完成" : "已消化"
             };
-            IsExpanded = IsFailed;
+            IsExpanded = false;
             var effortLabel = FormatEffort(run.ReasoningEffort);
             ModelLabel = string.IsNullOrWhiteSpace(run.ModelId)
                 ? ""
