@@ -37,14 +37,32 @@ internal sealed partial class AcademicWorkflowController
             }
         }
         store.AttachSavedItemComparisons(notices, authorized, autoUnrelatedIds: autoUnrelatedIds);
+        var savedQuestions = store.ReadClarifications(authorized)
+            .Where(question => question.Status is AcademicClarificationStatus.Answered or AcademicClarificationStatus.Dismissed).ToArray();
+        string? ActivityContext(AcademicNotice notice, IReadOnlyList<AcademicCandidate>? candidates)
+        {
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_disposed || !ReferenceEquals(store, _store) || account != _account) throw new OperationCanceledException(token);
+                var current = LearningGroups(store);
+                current.IntersectWith(authorized);
+                return store.BuildActivityClarificationContext(notice, current, candidates, savedQuestions: savedQuestions);
+            }
+        }
+        if (savedQuestions.Length > 0)
+            AcademicActivityClarificationRead.Attach(notices, (notice, _) =>
+                store.BuildActivityClarificationContext(notice, authorized, savedQuestions: savedQuestions));
         token.ThrowIfCancellationRequested();
         var counters = new AcademicLookupCounters();
         try
         {
-            return await AcademicContextExpansion.RunAsync(notices, extract,
+            var initial = await AcademicContextExpansion.RunAsync(notices, extract,
                 (notice, request, cancellation) => ExpandContextAsync(account, store, notice, request, cancellation,
                     includeRelatedGroups, autoUnrelatedIds), token,
                 limits: notice => AcademicLookupLimits.From(ReadingOptionsFor(notice.Source)), counters: counters).ConfigureAwait(false);
+            return savedQuestions.Length == 0 ? initial :
+                await AcademicActivityClarificationRead.CompleteAsync(notices, initial, extract, ActivityContext, token).ConfigureAwait(false);
         }
         finally
         {

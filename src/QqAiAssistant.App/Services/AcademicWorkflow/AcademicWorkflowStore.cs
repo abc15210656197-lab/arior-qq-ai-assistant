@@ -82,9 +82,8 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             // Hiding a conversation changes the current view, never the saved schedule or its queue.
-            var items = _state.Items.Where(item => !item.RemovedFromUnrelated && (availableGroupIds is null ||
-                item.IsManual || item.Sources.Any(source => availableGroupIds.Contains(source.GroupId))))
-                .Select(item => ScopeRegistrationEvidence(item, availableGroupIds)).ToArray();
+            var items = (availableGroupIds is null ? _state.Items : AuthorizedItemViews(availableGroupIds))
+                .Where(item => !item.RemovedFromUnrelated).ToArray();
             var pending = _pending.Values.Where(job => availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId)).ToArray();
             return new AcademicWorkflowSnapshot(_state.Enabled, _state.EnabledAtUtc, Array.AsReadOnly(_state.GroupIds.ToArray()),
                 includeTimetableItems ? [.. AcademicExamPreparation.Project(items, HasExamScheduleQuote)
@@ -390,8 +389,8 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    private static bool IsModelContextItem(AcademicItem item) => !item.IsManual && !item.IsCompleted &&
-        item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review &&
+    private static bool IsModelContextItem(AcademicItem item) => (!item.IsManual || CanReceiveSourceSchedule(item)) && !item.IsCompleted &&
+        (item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review || IsLegacyReadEvent(item)) &&
         item.Value.Change == AcademicChange.Create;
 
     private static IEnumerable<AcademicSource> ModelContextSources(AcademicItem item, AcademicSource trigger,
@@ -434,6 +433,8 @@ public sealed partial class AcademicWorkflowStore
                         var target = ResolveModelContextTarget(items, job, candidate, targetId, captured);
                         if (target is null)
                         {
+                            if (!job.IsPreview && TryAttachRepeatedReadSchedule(items, item, targetId, captured, now)) continue;
+                            if (!job.IsPreview && TryAttachRepeatedUserSchedule(items, item, targetId, captured, now)) continue;
                             item = item with { Value = item.Value.RequireReview("目前无法核实这条消息要变更的原事项，请先核对对应安排。") };
                             if (job.IsPreview) AddPreview(items, item);
                             else AddReview(items, item, null);
@@ -521,9 +522,10 @@ public sealed partial class AcademicWorkflowStore
             var items = _state.Items.ToList();
             var legacyDismissed = LegacyDismissedItemIds();
             var indexes = items.Select((item, index) => (item.Id, index)).ToDictionary(entry => entry.Id, entry => entry.index);
-            foreach (var (original, value) in repairs)
+            foreach (var (original, candidate) in repairs)
             {
                 if (!indexes.TryGetValue(original.Id, out var index) || items[index] != original) continue;
+                var value = PreserveHistoricalUserTiming(original, candidate);
                 var restoreCalendar = NeedsLegacyCalendarRepair(original, legacyDismissed);
                 var placement = restoreCalendar ? SourceCalendarPlacement(value) : original.CalendarPlacement;
                 if (restoreCalendar && placement is null) continue;
@@ -625,7 +627,8 @@ public sealed partial class AcademicWorkflowStore
             if (id is not null && index < 0) throw new InvalidOperationException("The academic item is no longer available.");
             var normalized = value.ClearReview() with { Title = value.Title.Trim(), Change = AcademicChange.Create };
             if (index < 0)
-                items.Add(new(NewId(), normalized with { Evidence = string.Empty, ScheduleWording = null }, AcademicItemStatus.Active, [], IsManual: true));
+                items.Add(new(NewId(), normalized with { Evidence = string.Empty, ScheduleWording = null }, AcademicItemStatus.Active, [], IsManual: true)
+                    { UserSetPrimaryTime = normalized.Date is not null });
             else
             {
                 var item = items[index];
@@ -647,6 +650,8 @@ public sealed partial class AcademicWorkflowStore
                 items[index] = UpdateValue(item, edited, item.Sources, DateTimeOffset.UtcNow) with
                 {
                     IsManual = true,
+                    UserSetPrimaryTime = (item.Value.Date, item.Value.Time, item.Value.EndTime) !=
+                        (edited.Date, edited.Time, edited.EndTime) ? edited.Date is not null : item.UserSetPrimaryTime,
                     Disposition = !sameSchedule && item.Disposition == AcademicItemDisposition.Held &&
                         item.Participation != AcademicParticipationDecision.Participating ? null : item.Disposition,
                     CalendarPlacement = sameSchedule ? item.CalendarPlacement : null,
@@ -763,9 +768,10 @@ public sealed partial class AcademicWorkflowStore
         var matching = items.Where(item => !IsCommunityOnly(item) &&
             (incoming.TargetItemId is { } targetId
                 ? item.Id == targetId && (item.Status == AcademicItemStatus.Active ||
-                    item.Status == AcademicItemStatus.Review && value.Change == AcademicChange.Update)
+                    value.Change == AcademicChange.Update && (item.Status == AcademicItemStatus.Review || IsLegacyReadEvent(item)))
                 : item.Status == AcademicItemStatus.Active && SameSubject(item, incoming))).ToArray();
         var target = matching.Length == 1 ? matching[0] : null;
+        if (target is not null && TryIntegrateRescheduledUserTime(items, incoming, now, target)) return;
         if (value.Change == AcademicChange.Cancel && target is not null &&
             ProtectCalendarFromLegacyCancellation(items, target, incoming, approved)) return;
         if (!approved)
@@ -811,11 +817,13 @@ public sealed partial class AcademicWorkflowStore
             if (incoming.Sources.FirstOrDefault() is { } source) updatedValue = RetainUserSchedule(target, updatedValue, source);
             updatedValue = MergeProposalReview(target, updatedValue, value);
         }
-        items[items.IndexOf(target)] = UpdateValue(target, updatedValue, MergeSources(target.Sources, incoming.Sources), now) with
+        var updated = UpdateValue(target, updatedValue, MergeSources(target.Sources, incoming.Sources), now) with
         {
             Status = value.Change == AcademicChange.Cancel ? AcademicItemStatus.Cancelled : target.Status,
             IsAdopted = target.IsAdopted || approved
         };
+        items[items.IndexOf(target)] = value.Change == AcademicChange.Update && incoming.Sources.FirstOrDefault() is { } changeSource
+            ? TrackReadScheduleUpdate(target, updated, value, changeSource) : updated;
     }
 
     private static void AddReview(List<AcademicItem> items, AcademicItem incoming, string? targetId)
@@ -1013,6 +1021,7 @@ public sealed partial class AcademicWorkflowStore
             throw new InvalidOperationException("The academic workflow has reached its item limit.");
         next = WithOfficialAttemptHistory(next, jobs, handled, removed);
         next = PruneRegistrationSessionSelections(next);
+        next = RefreshUserScheduleComparisons(next);
         next = next with { Revision = _state.Revision + 1 };
         var payload = JsonSerializer.Serialize(next, JsonOptions);
         var rows = jobs.Select(job => new ArchiveAcademicWorkflowJob(job.Source.MessageId, job.Source.SentAtUtc.UtcTicks,
@@ -1077,7 +1086,8 @@ public sealed partial class AcademicWorkflowStore
             throw new InvalidDataException("Invalid academic workflow state.");
         return state with
         {
-            Items = RestoreLegacyAdoptions(state), Timetables = ReadTimetables(state.Timetables),
+            Items = RestoreLegacyUserTimes(state, RestoreLegacyAdoptions(state)).Select(RestoreDeclinedRegistrationFolder).ToArray(),
+            Timetables = ReadTimetables(state.Timetables),
             Learning = WithCurrentSettingsDefaults(state.Learning),
             KnowledgeCards = ReadableKnowledge(state.KnowledgeCards),
             KnowledgeMigrations = state.KnowledgeMigrations?.Where(migration => migration is not null && ValidGroupId(migration.GroupId))

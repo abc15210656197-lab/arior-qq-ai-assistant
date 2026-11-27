@@ -2,7 +2,12 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public enum AcademicClarificationStatus { Pending, Answered, Dismissed, Resolved = 3 }
 
-internal sealed record AcademicClarificationResolution(string QuestionId, string Reason, AcademicSource Source, string Quote);
+internal sealed record AcademicClarificationResolution(string QuestionId, string Reason, AcademicSource Source, string Quote)
+{
+    internal bool ReopensDeferredQuestion { get; init; }
+}
+
+public sealed record AcademicClarificationReminder(AcademicSource Source, string Reason, string Quote);
 
 public sealed record AcademicClarificationProposal(string Topic, string SubjectKey, string SubjectLabel,
     string Question, string Reason, AcademicSource Source, string Quote)
@@ -15,6 +20,8 @@ public sealed record AcademicClarificationQuestion(string Id, string Topic, stri
     string? Answer, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc)
 {
     public string[] Options { get; init; } = [];
+    public string? ActivityItemId { get; init; }
+    public AcademicClarificationReminder[] Reminders { get; init; } = [];
 }
 
 internal static class AcademicClarificationOptions

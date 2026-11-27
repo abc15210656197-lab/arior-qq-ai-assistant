@@ -41,6 +41,9 @@ internal static class AcademicHistoricalItemLinks
             }
         }
         foreach (var id in ambiguous) links.Remove(id);
+        foreach (var item in visibleItems)
+            if (item.RelatedDeclinedRegistrationId is { } parentId && parentId != item.Id && itemIds.Contains(parentId))
+                links[item.Id] = parentId;
         return links;
     }
 

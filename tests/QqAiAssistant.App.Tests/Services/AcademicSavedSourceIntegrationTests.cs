@@ -372,6 +372,7 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"saved-source-{Guid.NewGuid():N}.db");
         private EncryptedMessageArchive? _archive;
+        public EncryptedMessageArchive Archive => _archive ?? throw new InvalidOperationException();
         public AcademicWorkflowStore Store { get; private set; } = null!;
 
         public Fixture(bool community = false)

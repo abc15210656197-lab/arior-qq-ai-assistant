@@ -171,8 +171,11 @@ public sealed class AcademicClarificationStoreTests
         var saved = Assert.Single(store.ReadClarifications(Groups(Group)));
         Assert.Equal(answer, saved.Answer);
         Assert.Equal(question.Options, saved.Options);
-        Assert.Contains(answer, store.BuildClarificationPrompt(Groups(Group), Groups(Group)));
-        Assert.DoesNotContain("已报名并获通过", store.BuildClarificationPrompt(Groups(Group), Groups(Group)));
+        Assert.DoesNotContain(answer, store.BuildClarificationPrompt(Groups(Group), Groups(Group)));
+        store.Enable([Group], Time.AddHours(-1));
+        var activity = store.BuildActivityClarificationContext(new(source, question.Quote), Groups(Group));
+        Assert.Contains(answer, activity);
+        Assert.DoesNotContain("已报名并获通过", activity);
     }
 
     [Fact]
@@ -276,10 +279,12 @@ public sealed class AcademicClarificationStoreTests
         Assert.Equal(question.Question, answered.Question);
         Assert.Equal("这是用户确认的群背景。", store.ReadGroupBackgroundNotes(Groups(Group))[Group]);
         var prompt = store.BuildClarificationPrompt(Groups(Group), Groups(Group));
-        Assert.Contains("user_confirmed_clarifications", prompt);
-        Assert.Contains("user_confirmed_answer", prompt);
-        Assert.Contains(answered.Answer!, prompt);
-        Assert.DoesNotContain("请已报名的同学填写资料。", prompt); // The prior source quote is not current evidence.
+        Assert.Contains("\"status\":\"answered\"", prompt);
+        Assert.DoesNotContain(answered.Answer!, prompt);
+        store.Enable([Group], Time.AddHours(-1));
+        var activity = store.BuildActivityClarificationContext(new(source, question.Quote), Groups(Group));
+        Assert.Contains(answered.Answer!, activity);
+        Assert.Contains(question.Quote, activity);
     }
 
     [Fact]
@@ -331,8 +336,12 @@ public sealed class AcademicClarificationStoreTests
         Assert.Throws<InvalidOperationException>(() => store.DismissClarification(hiddenId, Groups(Group), Time.AddMinutes(2)));
         Assert.Null(store.BuildClarificationPrompt(Groups(Group), Groups(Other)));
         var prompt = store.BuildClarificationPrompt(Groups(Group), Groups(Group, Other));
-        Assert.Contains("本人已报名", prompt);
+        Assert.DoesNotContain("本人已报名", prompt);
         Assert.DoesNotContain("隐藏群的本人关系", prompt);
+        store.Enable([Group, Other], Time.AddHours(-1));
+        var activity = store.BuildActivityClarificationContext(new(first, Proposal(first).Quote), Groups(Group));
+        Assert.Contains("本人已报名", activity);
+        Assert.Null(store.BuildActivityClarificationContext(new(second, Proposal(second).Quote), Groups(Group)));
 
         store.AnswerClarification(visibleId, new string('长', 4000), Groups(Group), Time.AddMinutes(3));
         var limited = store.BuildClarificationPrompt(Groups(Group), Groups(Group), maximumBytes: 1500);
@@ -341,6 +350,7 @@ public sealed class AcademicClarificationStoreTests
         Assert.True(limited.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length > 1);
         Assert.DoesNotContain("\"user_confirmed_answer\":", limited);
         Assert.DoesNotContain(new string('长', 20), limited);
+        Assert.Null(store.BuildActivityClarificationContext(new(first, Proposal(first).Quote), Groups(Group), maximumBytes: 1500));
         Assert.Equal(4000, Assert.Single(store.ReadClarifications(Groups(Group))).Answer!.Length);
     }
 
@@ -363,7 +373,7 @@ public sealed class AcademicClarificationStoreTests
     }
 
     [Fact]
-    public void Prompt_separates_unanswered_registry_from_user_facts_and_gives_confirmed_answers_budget_priority()
+    public void Group_registry_contains_status_but_only_the_activity_source_receives_the_answer()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -380,7 +390,10 @@ public sealed class AcademicClarificationStoreTests
 
         var prompt = store.BuildClarificationPrompt(Groups(Group), Groups(Group));
         Assert.NotNull(prompt);
-        Assert.Contains("\"user_confirmed_answer\":\"我是普通同学。\"", prompt);
+        Assert.DoesNotContain("我是普通同学。", prompt);
+        store.Enable([Group], Time.AddHours(-1));
+        var activity = store.BuildActivityClarificationContext(new(source, answeredProposal.Quote), Groups(Group));
+        Assert.Contains("\"user_confirmed_answer\":\"我是普通同学。\"", activity);
         Assert.Contains("\"status\":\"pending\"", prompt);
         Assert.Contains("\"status\":\"dismissed\"", prompt);
         Assert.DoesNotContain("\"user_confirmed_answer\":\"这个发信人是班委吗？\"", prompt);
@@ -392,8 +405,8 @@ public sealed class AcademicClarificationStoreTests
         var limited = store.BuildClarificationPrompt(Groups(Group), Groups(Group), budget);
         Assert.NotNull(limited);
         Assert.True(Encoding.UTF8.GetByteCount(limited) <= budget);
-        Assert.Contains("\"user_confirmed_answer\":\"我是普通同学。\"", limited);
-        Assert.True(limited.Split('\n').Count(line => line.Contains("\"question_registry\":", StringComparison.Ordinal)) < 2);
+        Assert.DoesNotContain("我是普通同学。", limited);
+        Assert.True(limited.Split('\n').Count(line => line.Contains("\"question_registry\":", StringComparison.Ordinal)) < 3);
         Assert.Contains(limited.Split('\n', StringSplitOptions.RemoveEmptyEntries),
             line => !line.StartsWith('{') && !prompt.Contains(line, StringComparison.Ordinal));
     }

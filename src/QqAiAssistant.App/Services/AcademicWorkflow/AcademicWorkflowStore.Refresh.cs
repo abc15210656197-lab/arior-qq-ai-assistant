@@ -144,10 +144,14 @@ public sealed partial class AcademicWorkflowStore
                 lastId = source.MessageId;
                 // A manually requested refresh rereads recent messages that yielded no
                 // retained item. Source records with user decisions are still represented.
-                if (!_pending.ContainsKey(source.MessageId) && !represented.Contains(source.MessageId) &&
-                    (!_processed.ContainsKey(source.MessageId) || expected.RevisitUnrepresented && source.SentAtUtc >= revisitFrom))
-                    jobs.Add(source.MessageId, new(source,
-                        !_state.PreviewConfirmed && _state.EnabledAtUtc is { } enabled && source.SentAtUtc < enabled, 0, now, 0));
+                if (_pending.ContainsKey(source.MessageId) || represented.Contains(source.MessageId)) continue;
+                var wasHandled = _processed.ContainsKey(source.MessageId) || ReadSourceAttemptState(source)?.Succeeded == true;
+                var revisit = wasHandled && expected.RevisitUnrepresented && source.SentAtUtc >= revisitFrom;
+                if (wasHandled && !revisit) continue;
+                var job = new AcademicJob(source,
+                    !_state.PreviewConfirmed && _state.EnabledAtUtc is { } enabled && source.SentAtUtc < enabled, 0, now, 0);
+                if (RestoreSourceBudget(job, manual: revisit) is { } restored)
+                    jobs.Add(source.MessageId, revisit ? GrantManualAttempt(restored, now) : restored);
             }
             RequirePendingCapacity(jobs.Count);
             Persist(_state with { ArchiveRefresh = complete ? null : expected with

@@ -460,8 +460,7 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
                 "编辑期间，这个群的总结已经更新。保存会用你基于旧版的编辑覆盖新版。\n\n点“确定”仍然保存；点“取消”可先点“重载已保存版本”查看新版再合并。",
                 "群记忆已更新", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         var version = row.ExpectedVersion;
-        var answers = row.IncludedAnswers;
-        if (await RunActionAsync(source => source.SaveGroupBackgroundSummaryAsync(row.GroupId, text, version, answers),
+        if (await RunActionAsync(source => source.SaveGroupBackgroundSummaryAsync(row.GroupId, text, version),
             "背景正文未能保存，你的草稿仍保留。"))
             row.AcceptSaved(text, _snapshot?.GroupMemoryRevisions.GetValueOrDefault(row.GroupId)?.Version, draft);
         else row.SetError(string.IsNullOrEmpty(ActionStatus.Text) ? "另一项操作正在进行，你的草稿仍保留，请稍后再保存。" : ActionStatus.Text);
@@ -540,7 +539,7 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         if (!row.CanSaveAnswer || !IsVisibleGroup(row.Source.GroupId)) return;
         var draft = row.Answer;
         var answer = MemoryDisplayText.Clean(draft).Trim();
-        if (answer.Length == 0) { row.SetAnswerError("请填写可以写入记忆的内容。"); return; }
+        if (answer.Length == 0) { row.SetAnswerError("请填写对这件事的回答。"); return; }
         if (answer.Length > 4000) { row.SetAnswerError("回答请控制在 4000 字以内。"); return; }
         if (await RunActionAsync(source => source.AnswerClarificationAsync(row.Id, answer), "回答未能保存，请重试。"))
             row.AcceptSavedAnswer(answer, draft);
@@ -564,6 +563,11 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
     private async void QuestionEvidence_OnClick(object sender, RoutedEventArgs args)
     {
         if (sender is FrameworkElement { DataContext: AcademicDrawer.ClarificationRow row }) await OpenEvidenceAsync(row.Source);
+    }
+    private async void QuestionReminder_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_snapshot is { } snapshot && sender is FrameworkElement { DataContext: AcademicDrawer.ClarificationRow row } &&
+            row.CurrentReminderSource(snapshot) is { } source) await OpenEvidenceAsync(source);
     }
     private async Task OpenEvidenceAsync(AcademicSource evidence)
     {

@@ -9,6 +9,7 @@ using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.ViewModels;
 
@@ -422,21 +423,31 @@ public sealed partial class MainWindowViewModel
         return workflow.ReadMentionableItems().Where(item => ids.Contains(item.Id)).ToArray();
     }
 
-    private IReadOnlyDictionary<string, MentionedSourceDetail> ResolveMentionedSourceDetails(IReadOnlyList<AcademicItem> mentionedItems)
+    private IReadOnlyDictionary<string, MentionedSourceDetail> ResolveMentionedSourceDetails(
+        IReadOnlyList<AcademicItem> mentionedItems, QueryScope? sourceScope) =>
+        _liveSession is LiveDesktopSession liveSession
+            ? ReadMentionedSourceDetails(mentionedItems, sourceScope, liveSession.ReadAcademicSourceForBoundAccount)
+            : new Dictionary<string, MentionedSourceDetail>(StringComparer.Ordinal);
+
+    internal static IReadOnlyDictionary<string, MentionedSourceDetail> ReadMentionedSourceDetails(
+        IReadOnlyList<AcademicItem> mentionedItems, QueryScope? sourceScope, Func<AcademicSource, CanonicalMessage?> read)
     {
         var result = new Dictionary<string, MentionedSourceDetail>(StringComparer.Ordinal);
-        if (mentionedItems.Count == 0 || _liveSession is not LiveDesktopSession liveSession) return result;
+        if (sourceScope is null) return result;
 
         foreach (var source in mentionedItems
             .SelectMany(item => item.Sources)
+            .Where(source => sourceScope.Contains(source.GroupId, source.SentAtUtc))
             .GroupBy(source => source.MessageId, StringComparer.Ordinal)
+            .Where(group => group.Select(source => (source.GroupId, source.SentAtUtc)).Distinct().Take(2).Count() == 1)
             .Select(group => group.First())
             .Take(12))
         {
             CanonicalMessage? original;
-            try { original = liveSession.ReadAcademicSourceForBoundAccount(source); }
+            try { original = read(source); }
             catch { continue; }
-            if (original is null) continue;
+            if (original is null || original.MessageId != source.MessageId || original.GroupId != source.GroupId ||
+                original.ServerTimestampUtc != source.SentAtUtc) continue;
 
             var text = FormatMentionedMessageText(original, out var resources);
             var sender = string.IsNullOrWhiteSpace(original.SenderDisplayName) ? null : original.SenderDisplayName.Trim();
@@ -499,11 +510,11 @@ public sealed partial class MainWindowViewModel
 
     private static List<AiEvidence> BuildMentionedItemEvidence(
         IReadOnlyList<AcademicItem> mentionedItems,
-        IReadOnlyDictionary<string, MentionedSourceDetail>? sourceDetails)
+        IReadOnlyDictionary<string, MentionedSourceDetail>? sourceDetails, QueryScope? sourceScope)
     {
         var evidence = new List<AiEvidence>();
         if (mentionedItems.Count == 0) return evidence;
-        var summaryText = ClampEvidenceText(AcademicChatImportService.BuildMentionContextBlock(mentionedItems, sourceDetails));
+        var summaryText = ClampEvidenceText(AcademicChatImportService.BuildMentionContextBlock(mentionedItems, sourceDetails, sourceScope));
         if (!string.IsNullOrWhiteSpace(summaryText))
             evidence.Add(new AiEvidence("mentioned-items", summaryText, "用户 @ 提及的已有学业事项"));
         if (sourceDetails is { Count: > 0 })
@@ -572,16 +583,8 @@ public sealed partial class MainWindowViewModel
 
     private IReadOnlyList<AcademicChatContextTurn> CaptureRecentAcademicChatContext()
     {
-        string? account = null;
-        try { account = _chatHistoryStore?.AccountId; }
-        catch { account = null; }
-
         var turns = new List<AcademicChatContextTurn>();
-        // Completed turns already produced in this conversation always remain available to follow-ups
-        // (including adding an item from a previous summary after deselecting QQ groups on the left).
-        foreach (var turn in ChatTurns.Where(t => t.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            (t.ScopeSnapshot is not { } saved || account is null ||
-             string.Equals(saved.AccountId, account, StringComparison.Ordinal))).TakeLast(6))
+        foreach (var turn in GetCurrentEligibleHistoryTurns().TakeLast(6))
         {
             if (!string.IsNullOrWhiteSpace(turn.Question))
                 turns.Add(new AcademicChatContextTurn("user", turn.Question, turn.StartedAtUtc));
@@ -613,6 +616,7 @@ public sealed partial class MainWindowViewModel
         var capturedMentionChips = _mentionedAcademicItems.ToArray();
         var mentionedItems = ResolveMentionedItemsSnapshot();
         var recentTurns = CaptureRecentAcademicChatContext();
+        var sourceScope = _chatScopeManager?.GetCurrent()?.Scope;
         var displayQuestion = rawInput.Length > 0
             ? $"[整理为学业事项] {rawInput}"
             : "整理为学业事项";
@@ -655,7 +659,7 @@ public sealed partial class MainWindowViewModel
             token.ThrowIfCancellationRequested();
             await RunAcademicImportCoreAsync(rawInput, displayQuestion, capturedAttachments, mentionedItems,
                 recentTurns, client, ensureRuntime, model, reasoningEffort, effort, capturedWorkspace, token,
-                questionImages: questionImages);
+                questionImages: questionImages, sourceScope: sourceScope);
             FinalizeDetachedAttachments(detachedAttachments);
             attachmentsFinalized = true;
         }
@@ -705,7 +709,7 @@ public sealed partial class MainWindowViewModel
         IAttachmentWorkspace? capturedWorkspace,
         CancellationToken token,
         IReadOnlyList<AiEvidence>? archiveEvidence = null,
-        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null)
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, QueryScope? sourceScope = null)
     {
         var workflow = _academicFeedback ?? throw new InvalidOperationException("Academic workflow is not configured.");
         AiLoadingHeadline = "正在整理学业事项";
@@ -794,10 +798,10 @@ public sealed partial class MainWindowViewModel
             EnterAiLoadingStep("academic_parse", AiLoadingStepKind.Arrange,
                 "正在提取并生成待确认预览卡片…", "已生成学业事项预览卡片",
                 "点击确认前不会改动日程");
-            var mentionedSourceDetails = await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems), token);
+            var mentionedSourceDetails = await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems, sourceScope), token);
             var parsed = await AcademicChatImportService.ParseAsync(
                 importClient, importModel, importReasoningEffort, rawInput, attachmentEvidence, imageAssets,
-                mentionedItems, workspaceMemory, token, recentTurns, mentionedSourceDetails);
+                mentionedItems, workspaceMemory, token, recentTurns, mentionedSourceDetails, sourceScope);
 
             token.ThrowIfCancellationRequested();
             RecordAdditionalModelUsage(parsed.TokenUsage);
@@ -822,6 +826,7 @@ public sealed partial class MainWindowViewModel
                 : "对话随手录入 · 未识别出需入账的学业事项";
             AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
             AddChatTurn(displayQuestion, $"{importModel} · {importEffortLabel} · 事项录入", null, token,
+                mediaScope: new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false),
                 includeInModelContext: false, academicProposals: proposalViewModels,
                 referencedAcademicItems: referencedChips, isAcademicChatContext: true, questionImages: questionImages);
         }
@@ -841,7 +846,7 @@ public sealed partial class MainWindowViewModel
     private async Task RecordFromArchiveAnswerAsync(string question, IReadOnlyList<AiEvidence>? sources,
         IReadOnlyList<AcademicItem> mentionedItems, IReadOnlyList<AcademicChatContextTurn> recentTurns, ILocalAiClient client,
         Func<CancellationToken, Task>? ensureRuntime, string model, string? reasoningEffort, string effort,
-        IAttachmentWorkspace? workspace, CancellationToken token)
+        IAttachmentWorkspace? workspace, CancellationToken token, QueryScope? sourceScope)
     {
         var evidence = new List<AiEvidence>();
         var characters = 0;
@@ -866,7 +871,7 @@ public sealed partial class MainWindowViewModel
             _answerModelRequests = 0;
             _answerUsageRequests = 0;
             await RunAcademicImportCoreAsync(question, displayQuestion, [], mentionedItems, recentTurns, client, ensureRuntime,
-                model, reasoningEffort, effort, workspace, token, evidence);
+                model, reasoningEffort, effort, workspace, token, evidence, sourceScope: sourceScope);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
@@ -925,8 +930,7 @@ public sealed partial class MainWindowViewModel
                 ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
                 : [];
 
-            var mentionedSourceDetails = await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems), token);
-            var evidence = BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails);
+            var evidence = BuildMentionedItemEvidence(mentionedItems, sourceDetails: null, sourceScope: null);
             var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
             foreach (var item in attachmentEvidence)
             {
@@ -992,7 +996,7 @@ public sealed partial class MainWindowViewModel
                     mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
             var modeTag = mentionedItems.Count > 0 ? "@事项问答" : "附件问答";
             AddChatTurn(question, $"{model} · {effort} · {modeTag}", null, token,
-                sources: evidence,
+                sources: evidence, mediaScope: new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false),
                 includeInModelContext: false, referencedAcademicItems: referencedChips, isAcademicChatContext: true,
                 questionImages: questionImages);
         }

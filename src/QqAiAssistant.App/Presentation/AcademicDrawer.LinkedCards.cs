@@ -23,7 +23,11 @@ internal partial class AcademicDrawer
     }
 
     internal sealed record RelatedThread(string Title, IReadOnlyList<RelatedMessage> Messages,
-        IReadOnlyList<RelatedQuestion> Questions);
+        IReadOnlyList<RelatedQuestion> Questions)
+    {
+        public string? OriginalSignupId { get; init; }
+        public bool CanOpenOriginalSignup => OriginalSignupId is not null;
+    }
 
     internal sealed class CardLinks : INotifyPropertyChanged
     {
@@ -137,7 +141,10 @@ internal partial class AcademicDrawer
                 }).OrderBy(message => message.Heading != "原通知").ThenBy(message => message.Original.Source.SentAtUtc).ToArray();
             if (messages.Length == 0 || (messages.Length == 1 && personal.Length == 0 && related.Length == 1)) continue;
             var thread = new RelatedThread(main.Value.Title, messages, personal);
-            foreach (var item in related) index.Items[item.Id] = thread;
+            foreach (var item in related)
+                index.Items[item.Id] = item.RelatedDeclinedRegistrationId == rootId && item.Id != rootId &&
+                    main.Sources.Any(source => allowedGroups.Contains(source.GroupId))
+                    ? thread with { OriginalSignupId = rootId } : thread;
             foreach (var question in personal) index.Questions[question.Value.Id] = thread;
         }
         return index;
@@ -154,6 +161,13 @@ internal partial class AcademicDrawer
             }
             return current;
         }
+    }
+
+    private void OpenRelatedSignup_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: RelatedThread { OriginalSignupId: { } id } } &&
+            _snapshot.Workflow?.Items.Any(item => item.Id == id && InboxFolder(_snapshot, item) is not null) == true)
+            FocusItem(id);
     }
 
     private static IEnumerable<RelatedMessage> RelatedSources(AcademicItem item, bool isMain)

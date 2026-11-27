@@ -248,7 +248,7 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    internal void FailCommunityAttempt(IReadOnlyList<AcademicSource> sources, DateTimeOffset now, DateTimeOffset? retryAtUtc = null)
+    internal void FailCommunityAttempt(IReadOnlyList<AcademicSource> sources, DateTimeOffset now, DateTimeOffset? retryAtUtc = null, bool waitingForAccount = false)
     {
         lock (_sync)
         {
@@ -256,8 +256,23 @@ public sealed partial class AcademicWorkflowStore
             var rows = CommunityAttempts().Select(row => failed.Contains(CommunityAttemptKey(row.Source))
                 ? row with { InFlight = false, InFlightAsOfficial = false, Succeeded = false,
                     NotBeforeUtc = retryAtUtc > now ? retryAtUtc : row.NotBeforeUtc,
-                    RetryAtUtc = retryAtUtc > now ? retryAtUtc : row.ManualQueued ? now.ToUniversalTime() : now.ToUniversalTime().AddMinutes(15) } : row).ToArray();
+                    RetryAtUtc = retryAtUtc > now ? retryAtUtc : row.ManualQueued || waitingForAccount ? now.ToUniversalTime() : now.ToUniversalTime().AddMinutes(15) } : row).ToArray();
             Persist(_state with { CommunityAttempts = rows });
+        }
+    }
+
+    internal bool CloseMissingCommunityManualRetry(AcademicCommunityAttempt scheduled)
+    {
+        lock (_sync)
+        {
+            if (!scheduled.ManualQueued || scheduled.InFlight || !AuthorizedCommunityAttempt(scheduled.Source)) return false;
+            var rows = CommunityAttempts().ToArray();
+            var index = Array.IndexOf(rows, scheduled);
+            if (index < 0) return false;
+            // The archive lookup did not start a model request. End only the user's queued action.
+            rows[index] = scheduled with { ManualQueued = false, AutomaticClosed = true, RetryAtUtc = null };
+            Persist(_state with { CommunityAttempts = rows });
+            return true;
         }
     }
 

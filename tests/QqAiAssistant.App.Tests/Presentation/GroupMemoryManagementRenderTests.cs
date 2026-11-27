@@ -232,7 +232,7 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             Assert.DoesNotContain("你报名了吗？", body.Text);
             Assert.Equal("未报名", source.SavedAnswer);
             Assert.StartsWith(Summary, body.Text);
-            Assert.Contains("未报名", body.Text);
+            Assert.DoesNotContain("未报名", body.Text);
             Assert.Null(source.SavedSummary);
 
             // Applying a proposal fills only the draft and rejects overwriting later edits.

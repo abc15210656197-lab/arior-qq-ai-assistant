@@ -65,7 +65,7 @@ internal partial class KnowledgeCardsView : UserControl
         _pending = mine.Where(card => card.Status == AcademicKnowledgeStatus.Pending)
             .OrderByDescending(card => card.CreatedAtUtc).ThenBy(card => card.Id, StringComparer.Ordinal)
             .Select(card => new KnowledgeCardRow(card, byId, groupNames, everyGroup)).ToArray();
-        _inUse = mine.Where(card => card.IsInUse)
+        _inUse = mine.Where(card => card.IsInUse || card.IsActivityScoped)
             .OrderBy(card => card.IsUsers ? 0 : 1).ThenBy(card => Array.FindIndex(Kinds, kind => kind.Kind == card.Kind))
             .ThenByDescending(card => card.LastSeenUtc).ThenBy(card => card.Id, StringComparer.Ordinal)
             .Select(card => new KnowledgeCardRow(card, byId, groupNames, everyGroup)).ToArray();
@@ -174,7 +174,7 @@ internal sealed class KnowledgeCardRow
         var learnedFrom = everyGroup && card.SourceGroupId is { } source && groupNames.TryGetValue(source, out var sourceName)
             ? " · 来自" + sourceName : "";
         var scope = !everyGroup && card.GroupId is null ? "适用于所有群 · " : "";
-        OriginLabel = scope + card.Status switch
+        OriginLabel = card.IsActivityScoped ? "旧版记录 · 含活动回答，仅供查阅" : scope + card.Status switch
         {
             AcademicKnowledgeStatus.UserWritten => card.Origin == AcademicKnowledgeOrigin.Migration ? "你原来的记忆" : "你写的",
             AcademicKnowledgeStatus.UserConfirmed => "你确认的",

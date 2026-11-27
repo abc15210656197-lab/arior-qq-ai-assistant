@@ -197,13 +197,18 @@ public sealed class AcademicAdvancedOptionsTests
         if (otherSenderMoves) Assert.NotEmpty(afterOtherSender.PreviousValues!);
     }
 
-    [Fact]
-    public void A_held_item_keeps_its_time_and_gets_a_suggestion_when_the_option_says_so()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_held_item_keeps_its_time_until_the_user_adopts_the_change(bool suggestOnly)
     {
         using var fixture = new TestArchive();
         var store = fixture.Open();
         store.Enable([Official], BaseTime.AddHours(-1));
-        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { HeldItemChange = AcademicHeldItemChange.SuggestOnly });
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with
+        {
+            HeldItemChange = suggestOnly ? AcademicHeldItemChange.SuggestOnly : AcademicHeldItemChange.MoveAutomatically
+        });
         Process(store, "teacher", BaseTime, source => Lecture(source, 24, 18, 30), publisher: Teacher);
         var saved = Assert.Single(store.Snapshot().Items);
         store.SetItemDisposition(saved.Id, AcademicItemDisposition.Held);
@@ -212,15 +217,21 @@ public sealed class AcademicAdvancedOptionsTests
             { SameSavedItemId = saved.Id, ConfirmedScheduleChange = true }, publisher: Teacher);
         var kept = Assert.Single(store.Snapshot().Items);
         Assert.Equal(new DateOnly(2026, 11, 24), kept.Value.Date);
-        Assert.Equal(new DateOnly(2026, 11, 25), Assert.Single(kept.PendingScheduleProposals).Date);
+        Assert.Equal(kept.Value.Date, Assert.Single(kept.GetCalendarItems()).Value.Date);
+        var proposed = Assert.Single(kept.UserScheduleUpdates ?? []);
+        Assert.True(proposed.CanAdopt);
+        Assert.Equal(new DateOnly(2026, 11, 25), proposed.Current.Date);
+        store.AdoptUserScheduleUpdate(saved.Id, proposed.Key);
+        var moved = Assert.Single(store.Snapshot().Items);
+        Assert.Equal(proposed.Current.Date, Assert.Single(moved.GetCalendarItems()).Value.Date);
+        Assert.False(Assert.Single(moved.UserScheduleUpdates ?? []).CanAdopt);
 
         Process(store, "cancelled", BaseTime.AddMinutes(2), source => Lecture(source, 24, 18, 30) with
             { Evidence = "取消低碳建筑分享", ScheduleEvidence = null, Change = AcademicChange.Cancel },
             publisher: Teacher);
         var items = fixture.Reopen().Snapshot().Items;
         Assert.Equal(AcademicItemStatus.Active, Assert.Single(items, item => item.Id == saved.Id).Status);
-        Assert.Equal("这项安排已放进周历；按高级选项的设置，取消也需要你确认。",
-            Assert.Single(items, item => item.Status == AcademicItemStatus.Review).Value.ReviewReason);
+        Assert.Contains("取消", Assert.Single(items, item => item.Status == AcademicItemStatus.Review).Value.ReviewReason);
     }
 
     [Theory]
@@ -349,10 +360,11 @@ public sealed class AcademicAdvancedOptionsTests
     [Fact]
     public async Task Only_the_recording_conversations_the_view_still_carries_go_with_the_saved_history()
     {
-        var kept = RecordingTurn("[整理为学业事项] 周五前交高数作业");
-        var dropped = RecordingTurn("[整理为学业事项] 周三晚上开班会");
-        var store = new HistoryStore([kept, dropped]);
         var scope = new QueryScope(["g-1"], BaseTime, BaseTime.AddDays(1));
+        var provenance = ChatHistoryScope.Capture("10001", scope);
+        var kept = RecordingTurn("[整理为学业事项] 周五前交高数作业") with { ContextScope = provenance };
+        var dropped = RecordingTurn("[整理为学业事项] 周三晚上开班会") with { ContextScope = provenance };
+        var store = new HistoryStore([kept, dropped]);
 
         var all = await HarnessConversationHistory.ReadEligibleAsync(store, "session-1", scope);
         Assert.Equal([kept.Question, dropped.Question], all.Select(turn => turn.Question).ToArray());

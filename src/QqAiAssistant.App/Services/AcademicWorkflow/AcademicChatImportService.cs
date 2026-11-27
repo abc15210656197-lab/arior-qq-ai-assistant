@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
@@ -27,7 +28,11 @@ public sealed record AcademicChatImportProposal(
     AcademicItemDisposition? TargetDisposition = null,
     bool PlaceOnCalendar = false,
     DateOnly? CalendarDate = null,
-    TimeOnly? CalendarTime = null);
+    TimeOnly? CalendarTime = null)
+{
+    public bool UserSpecifiedTime { get; init; }
+    public bool UserSpecifiedCalendarTime { get; init; }
+}
 
 public sealed record AcademicChatContextTurn(string Role, string Content, DateTimeOffset? AtUtc = null);
 
@@ -76,13 +81,14 @@ internal static class AcademicChatImportService
         string? workspaceMemory,
         CancellationToken cancellationToken,
         IReadOnlyList<AcademicChatContextTurn>? recentTurns = null,
-        IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails = null)
+        IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails = null,
+        QueryScope? sourceScope = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         var nowLocal = DateTimeOffset.UtcNow.ToOffset(BeijingOffset);
         var weekday = "日一二三四五六"[(int)nowLocal.DayOfWeek];
         var contextSummary = BuildContextSummary(recentTurns, mentionedItems);
-        var prompt = BuildQuestion(nowLocal, weekday, userInput, mentionedItems, recentTurns, mentionedSourceDetails);
+        var prompt = BuildQuestion(nowLocal, weekday, userInput, mentionedItems, recentTurns, mentionedSourceDetails, sourceScope);
 
         var evidence = new List<AiEvidence>();
         if (!string.IsNullOrWhiteSpace(userInput))
@@ -180,6 +186,9 @@ internal static class AcademicChatImportService
             if (date is null && referenceDate is { } anchorDate)
                 date = TryResolveRelativeDate(cleanEvidence, envelope.Reply, userInput, anchorDate);
             var time = ParseTime(raw.Time, allowEndOfDay: kind == AcademicItemKind.Task);
+            if (time is null && ParseTime(raw.EndTime, allowEndOfDay: false) is not null &&
+                target?.Value is { Date: { } savedDate, Time: { } savedStart } && (date is null || date == savedDate))
+                time = savedStart;
             if (date is null && time is null && cleanEvidence is { } quote)
                 time = AcademicNoticeExtractor.ReadSingleQuotedClock(quote, allowEndOfDay: kind == AcademicItemKind.Task);
             else if (date is not null && time is null && cleanEvidence is { } datedQuote)
@@ -239,7 +248,11 @@ internal static class AcademicChatImportService
                 targetDisposition,
                 placeOnCalendar,
                 calendarDate,
-                calendarTime));
+                calendarTime)
+            {
+                UserSpecifiedTime = (date is not null || time is not null || endTime is not null) && InUserInput(raw.UserTimeQuote),
+                UserSpecifiedCalendarTime = placeOnCalendar && InUserInput(raw.UserCalendarTimeQuote)
+            });
         }
 
         var cleanReply = CleanMultiline(WithoutCitationMarkers(envelope.Reply), 4000);
@@ -252,17 +265,29 @@ internal static class AcademicChatImportService
             reply += $"\n（本次共识别出 {rawProposals.Length} 条建议，单次最多展示前 {MaximumProposalsPerReply} 条，其余 {omittedCount} 条请分段继续导入。）";
 
         return new AcademicChatImportResult(reply, proposals);
+
+        bool InUserInput(string? quote) => !string.IsNullOrWhiteSpace(quote) && userInput.Contains(quote.Trim(), StringComparison.Ordinal);
     }
 
     internal static string BuildMentionContextBlock(IReadOnlyList<AcademicItem> mentionedItems,
-        IReadOnlyDictionary<string, MentionedSourceDetail>? sourceDetails = null)
+        IReadOnlyDictionary<string, MentionedSourceDetail>? sourceDetails = null, QueryScope? sourceScope = null)
     {
         if (mentionedItems.Count == 0) return string.Empty;
         var sb = new StringBuilder();
-        sb.AppendLine("用户本轮用 @ 明确提及的已有学业事项如下（均为本机已核实记录，供回答来源、详情、时间、冲突、历史或修改参考）：");
+        sb.AppendLine("用户本轮用 @ 选中的本机卡片如下。卡面记录可供回答或修改，群消息依据仅限本轮所选会话和时间内提供的来源。");
+        bool InScope(AcademicSource source) => sourceScope?.Contains(source.GroupId, source.SentAtUtc) == true;
         foreach (var item in mentionedItems)
         {
             var v = item.Value;
+            var sourceEvidence = CandidateEvidence(v).ToArray();
+            var currentSourcesInScope = item.Sources.All(InScope) && sourceEvidence.All(e => InScope(e.Source));
+            var historyInScope = (item.PreviousValues ?? []).All(rev =>
+                (rev.Source is null || InScope(rev.Source)) &&
+                CandidateEvidence(rev.Value).All(e => InScope(e.Source)) &&
+                (rev.FollowUp is not { } change || InScope(change.Current.Source) &&
+                    (change.Previous is null || InScope(change.Previous.Source))));
+            var allSourcesInScope = currentSourcesInScope && historyInScope &&
+                (item.UserConfirmedScheduleSource is null || InScope(item.UserConfirmedScheduleSource));
             var kind = v.Kind switch { AcademicItemKind.Task => "待办", AcademicItemKind.Notice => "通知", _ => "日程" };
             var disposition = item.GetDisposition();
             var calendarItem = item.GetCalendarItem();
@@ -286,7 +311,7 @@ internal static class AcademicChatImportService
             if (!string.IsNullOrWhiteSpace(v.DisplayTitle) && !string.Equals(v.DisplayTitle, v.Title, StringComparison.Ordinal))
                 sb.Append($"（原标题：{v.Title}）");
             if (!string.IsNullOrWhiteSpace(v.Course)) sb.Append($" | 课程：{v.Course}");
-            if (!string.IsNullOrWhiteSpace(v.GroupCourse) && !string.Equals(v.GroupCourse, v.Course, StringComparison.Ordinal))
+            if (currentSourcesInScope && !string.IsNullOrWhiteSpace(v.GroupCourse) && !string.Equals(v.GroupCourse, v.Course, StringComparison.Ordinal))
                 sb.Append($" | 群所属课程：{v.GroupCourse}");
             if (!string.IsNullOrWhiteSpace(v.Audience)) sb.Append($" | 面向人群：{v.Audience}");
             if (v.DateRole is { } dateRole && dateRole != AcademicDateRole.Unspecified)
@@ -313,7 +338,7 @@ internal static class AcademicChatImportService
             }
             if (v.DateOptions is { IsDefaultOrEmpty: false } dateOptions)
                 sb.Append(" | 备选日期：" + string.Join("、", dateOptions.Select(opt => $"{opt:yyyy-MM-dd}")));
-            if (!string.IsNullOrWhiteSpace(v.ScheduleWording)) sb.Append($" | 时间表述：{v.ScheduleWording}");
+            if (currentSourcesInScope && !string.IsNullOrWhiteSpace(v.ScheduleWording)) sb.Append($" | 时间表述：{v.ScheduleWording}");
             if (v.UnrepresentableRange is { EndsAtUtc: { } rangeEnd })
                 sb.Append($" | 跨日时段截止：{rangeEnd.ToOffset(BeijingOffset):yyyy-MM-dd HH:mm}");
             if (calendarItem is not null &&
@@ -331,9 +356,8 @@ internal static class AcademicChatImportService
             var includedFullTexts = new List<string>();
             if (item.Sources.Count > 0)
             {
-                var orderedSources = item.Sources
-                    .GroupBy(source => source.MessageId, StringComparer.Ordinal)
-                    .Select(group => group.First())
+                var orderedSources = item.Sources.Where(InScope)
+                    .DistinctBy(source => (source.GroupId, source.MessageId, source.SentAtUtc))
                     .OrderBy(source => source.IsCommunity)
                     .ThenBy(source => source.SentAtUtc)
                     .ToArray();
@@ -343,6 +367,8 @@ internal static class AcademicChatImportService
                     var sentLocal = source.SentAtUtc.ToOffset(BeijingOffset);
                     MentionedSourceDetail? detail = null;
                     sourceDetails?.TryGetValue(source.MessageId, out detail);
+                    if (detail is not null && (detail.MessageId != source.MessageId ||
+                        detail.GroupId != source.GroupId || detail.SentAtUtc != source.SentAtUtc)) detail = null;
                     var senderPart = !string.IsNullOrWhiteSpace(detail?.SenderName) ? $"，发信人：{detail.SenderName}" : "";
                     sb.Append($"  · 来源群聊：「{source.GroupName}」（{groupKind}，群号：{source.GroupId}，发送时间：{sentLocal:yyyy-MM-dd HH:mm}{senderPart}）");
                     if (detail is not null && !string.IsNullOrWhiteSpace(detail.FullText))
@@ -376,7 +402,9 @@ internal static class AcademicChatImportService
                 sb.AppendLine($"  · 来源：{originLabel}（非 QQ 群聊消息，无对应 QQ 群聊）");
             }
 
-            if (!string.IsNullOrWhiteSpace(v.Evidence))
+            // This legacy quote has no per-message ownership. A mixed-source card cannot authorize it.
+            if (allSourcesInScope && (item.Sources.Count > 0 || item.IsManual || item.Timetable is not null)
+                && !string.IsNullOrWhiteSpace(v.Evidence))
             {
                 var trimmedEvidence = v.Evidence.Trim();
                 if (!includedFullTexts.Any(full => string.Equals(full, trimmedEvidence, StringComparison.Ordinal)))
@@ -384,8 +412,11 @@ internal static class AcademicChatImportService
             }
 
             // Linked materials across evidences & proposals.
-            var linkedMaterials = CollectLinkedMaterials(item);
-            if (linkedMaterials.Count > 0)
+            var linkedMaterials = CandidateEvidence(v, item.PendingScheduleProposals)
+                .Where(e => InScope(e.Source)).Select(e => e.LinkedMaterial)
+                .OfType<AcademicLinkedScheduleMaterial>().Where(m => !string.IsNullOrWhiteSpace(m.Url))
+                .DistinctBy(m => m.Url, StringComparer.Ordinal).ToArray();
+            if (linkedMaterials.Length > 0)
             {
                 sb.AppendLine("  · 关联材料：" + string.Join("；", linkedMaterials.Select(m =>
                     m.Origin == AcademicMaterialOrigin.Web && !AcademicLinkedScheduleMaterial.IsQqMediaKey(m.Url)
@@ -407,9 +438,10 @@ internal static class AcademicChatImportService
                         var selectedTag = item.IsRegistrationSessionSelected(s) ? "已选入周历" : "未选";
                         var slotTime = s.Time is { } st
                             ? AcademicClockTime.Format(st) + (s.EndTime is { } se ? $"–{AcademicClockTime.Format(se)}" : "")
-                            : s.ScheduleWording ?? "时间未明";
+                            : InScope(s.Evidence.Source) ? s.ScheduleWording ?? "时间未明" : "时间未明";
                         var loc = string.IsNullOrWhiteSpace(s.Location) ? "" : $" @ {s.Location}";
-                        sb.AppendLine($"    - 场次 {i + 1} [{selectedTag}]：{s.Title ?? reg.ActivityTitle} | {s.Date:yyyy-MM-dd} {slotTime}{loc}（来源群聊：「{s.Evidence.Source.GroupName}」）");
+                        var sourceLabel = InScope(s.Evidence.Source) ? $"（来源群聊：「{s.Evidence.Source.GroupName}」）" : "";
+                        sb.AppendLine($"    - 场次 {i + 1} [{selectedTag}]：{s.Title ?? reg.ActivityTitle} | {s.Date:yyyy-MM-dd} {slotTime}{loc}{sourceLabel}");
                     }
                 }
                 else
@@ -419,26 +451,28 @@ internal static class AcademicChatImportService
             }
 
             // Review reason & pending conflicting proposals.
-            if (!string.IsNullOrWhiteSpace(v.ReviewReason))
+            if (allSourcesInScope && !string.IsNullOrWhiteSpace(v.ReviewReason))
                 sb.AppendLine($"  · 待核对原因：{v.ReviewReason}");
-            if (item.UserConfirmedScheduleSource is { } confirmedSrc)
+            if (item.UserConfirmedScheduleSource is { } confirmedSrc && InScope(confirmedSrc))
                 sb.AppendLine($"  · 用户已核定来源：「{confirmedSrc.GroupName}」（{confirmedSrc.SentAtUtc.ToOffset(BeijingOffset):yyyy-MM-dd HH:mm}）");
             var pendingProposals = item.PendingScheduleProposals;
             if (pendingProposals.Count > 0)
             {
-                foreach (var proposal in pendingProposals.Take(8))
+                foreach (var proposal in pendingProposals.Where(p => InScope(p.Evidence.Source) &&
+                    (p.LocationEvidence is null || InScope(p.LocationEvidence.Source))).Take(8))
                 {
                     var pDate = proposal.Date is { } pd ? pd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "未定日期";
                     var pTime = proposal.Time is { } pt
                         ? AcademicClockTime.Format(pt) + (proposal.EndTime is { } pe ? $"–{AcademicClockTime.Format(pe)}" : "")
                         : "";
                     var pLoc = string.IsNullOrWhiteSpace(proposal.Location) ? "" : $" | 地点：{proposal.Location}";
-                    sb.AppendLine($"  · 待核对冲突建议：{proposal.Title} | {pDate} {pTime}{pLoc}（原因：{proposal.Reason}；来源群聊：「{proposal.Evidence.Source.GroupName}」；引文：{proposal.Evidence.Quote}）");
+                    var reason = allSourcesInScope ? $"原因：{proposal.Reason}；" : "";
+                    sb.AppendLine($"  · 待核对冲突建议：{proposal.Title} | {pDate} {pTime}{pLoc}（{reason}来源群聊：「{proposal.Evidence.Source.GroupName}」；引文：{proposal.Evidence.Quote}）");
                 }
             }
 
             // Revision history.
-            if (item.PreviousValues is { Count: > 0 } revisions)
+            if (allSourcesInScope && item.PreviousValues is { Count: > 0 } revisions)
             {
                 foreach (var rev in revisions.TakeLast(5))
                 {
@@ -453,33 +487,28 @@ internal static class AcademicChatImportService
                     sb.AppendLine($"  · 历史记录[{rev.ChangedAtUtc.ToOffset(BeijingOffset):yyyy-MM-dd HH:mm}]：此前为「{oldTitle}」{oldWhen}{oldLoc}{revSrc}{followUp}");
                 }
             }
+            if (!allSourcesInScope)
+                sb.AppendLine("  · 部分来源在本轮范围外。如需核对原文，请用户手动勾选来源会话及相应时段。");
         }
         return sb.ToString().Replace("\0", string.Empty, StringComparison.Ordinal).TrimEnd();
     }
 
-    private static IReadOnlyList<AcademicLinkedScheduleMaterial> CollectLinkedMaterials(AcademicItem item)
+    private static IEnumerable<AcademicScheduleEvidence> CandidateEvidence(AcademicCandidate value,
+        IEnumerable<AcademicScheduleProposal>? proposals = null)
     {
-        var list = new List<AcademicLinkedScheduleMaterial>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        void Add(AcademicLinkedScheduleMaterial? m)
+        if (value.ScheduleEvidence is { } schedule) yield return schedule;
+        if (value.LocationEvidence is { } location) yield return location;
+        if (value.SubjectEvidence is { } subject) yield return subject;
+        foreach (var session in value.Registration?.GetSessions() ?? [])
         {
-            if (m is null || string.IsNullOrWhiteSpace(m.Url)) return;
-            if (seen.Add(m.Url)) list.Add(m);
+            yield return session.Evidence;
+            if (session.LocationEvidence is { } sessionLocation) yield return sessionLocation;
         }
-        Add(item.Value.ScheduleEvidence?.LinkedMaterial);
-        Add(item.Value.LocationEvidence?.LinkedMaterial);
-        Add(item.Value.SubjectEvidence?.LinkedMaterial);
-        foreach (var session in item.GetRegistrationSessions())
+        foreach (var proposal in proposals ?? value.ScheduleProposals ?? [])
         {
-            Add(session.Evidence.LinkedMaterial);
-            Add(session.LocationEvidence?.LinkedMaterial);
+            yield return proposal.Evidence;
+            if (proposal.LocationEvidence is { } proposalLocation) yield return proposalLocation;
         }
-        foreach (var proposal in item.PendingScheduleProposals)
-        {
-            Add(proposal.Evidence.LinkedMaterial);
-            Add(proposal.LocationEvidence?.LinkedMaterial);
-        }
-        return list;
     }
 
     private static string? BuildContextSummary(IReadOnlyList<AcademicChatContextTurn>? recentTurns, IReadOnlyList<AcademicItem> mentionedItems)
@@ -506,7 +535,7 @@ internal static class AcademicChatImportService
 
     private static string BuildQuestion(DateTimeOffset nowLocal, char weekday, string userInput,
         IReadOnlyList<AcademicItem> mentionedItems, IReadOnlyList<AcademicChatContextTurn>? recentTurns,
-        IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails = null)
+        IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails, QueryScope? sourceScope)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"当前提交时间（北京时间）：{nowLocal:yyyy-MM-dd} 周{weekday} {nowLocal:HH:mm}。");
@@ -524,6 +553,7 @@ internal static class AcademicChatImportService
         sb.AppendLine("   - 修改已有事项时，title 与 details 请输出完整更新后的内容（同步替换被改动的编号/字样，保留用户未要求改动的原有说明，不留旧的矛盾字样；若用户未要求改 details 且原说明中无须同步替换的旧字样，details 可填 null 以保留原说明）。");
         sb.AppendLine("4. 支持挂载到周历与状态移动：若用户要求把事项「挂载到/挂到/排到/排入周历/加入周历/安排到某个时间」，将 \"disposition\" 设为 \"held\"、\"place_on_calendar\" 设为 true，并按上方近几日对照表填好确切 \"calendar_date\"（yyyy-MM-dd）与 \"calendar_time\"（HH:mm，如周日下午一点 → 13:00）；若原事项没有日期或用户是在改期，也同步填到 date/time；若原事项已有不同截止日期且用户仅要把执行时段挂载到周历，保留原截止 date/time 并把周历挂载槽位填在 calendar_date/calendar_time。若用户仅要求「挂起/移到待确认/标记已读/移到与我无关」，填对应 \"disposition\"（held|pending|read|unrelated），不需要变动时填 null。");
         sb.AppendLine("5. evidence 尽量逐字摘自用户本轮输入、图片可见原话或前几轮对话上下文中对应的原文要点。卡片字段只写可读内容，不带内部引用编号。下方的「提交前的最近对话上下文」始终对本轮有效：当用户要求把上一轮总结或回答中提到的某项活动/待办/通知加入日程或周历时，直接从中提取完整标题、日期、时间、地点、链接与说明生成预览卡片，不要拒录或遗漏。");
+        sb.AppendLine("若本轮用户本人指定事项的日期或时段，把其设置时间的原话填入 user_time_quote。若用户本人指定独立的周历日期或时段，把相应原话填入 user_calendar_time_quote。沿用旧值、转述群通知、从材料提取或仅要求挂入周历时，对应字段填 null。");
         sb.AppendLine("6. 仅返回一个合法 JSON 对象，不要输出 Markdown 代码块之外的多余解释，格式如下：");
         sb.AppendLine("{\"reply\":\"一句简明中文摘要\",\"proposals\":[{\"action\":\"create|update\",\"target_item_id\":null,\"kind\":\"task|event|notice\",\"title\":\"标题\",\"course\":null,\"date\":null,\"time\":null,\"end_time\":null,\"location\":null,\"details\":\"补充要点（含链接/入口）\",\"evidence\":\"逐字关键原话\",\"change_summary\":null,\"disposition\":null,\"place_on_calendar\":false,\"calendar_date\":null,\"calendar_time\":null}]}");
         var turns = SelectContextTurns(recentTurns);
@@ -540,7 +570,7 @@ internal static class AcademicChatImportService
         if (mentionedItems.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine(BuildMentionContextBlock(mentionedItems, mentionedSourceDetails));
+            sb.AppendLine(BuildMentionContextBlock(mentionedItems, mentionedSourceDetails, sourceScope));
         }
         if (!string.IsNullOrWhiteSpace(userInput))
         {
@@ -798,5 +828,9 @@ internal static class AcademicChatImportService
         public string? CalendarDate { get; init; }
         [System.Text.Json.Serialization.JsonPropertyName("calendar_time")]
         public string? CalendarTime { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("user_time_quote")]
+        public string? UserTimeQuote { get; init; }
+        [System.Text.Json.Serialization.JsonPropertyName("user_calendar_time_quote")]
+        public string? UserCalendarTimeQuote { get; init; }
     }
 }

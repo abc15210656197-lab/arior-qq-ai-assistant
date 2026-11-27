@@ -887,16 +887,19 @@
             </Grid.Style>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
             <StackPanel Margin="0,0,8,0">
-              <TextBlock Text="旧时间" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
+              <TextBlock Text="{Binding PreviousHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
               <TextBlock Text="{Binding PreviousSchedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-              <ContentControl Content="{Binding PreviousCitation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
+              <ContentControl Content="{Binding PreviousCitation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"
+                              Visibility="{Binding HasPreviousCitation, Converter={StaticResource BooleanVisibility}}"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Margin="8,0,0,0">
-              <TextBlock Text="新时间" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
+              <TextBlock Text="{Binding CurrentHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
               <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
               <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
             </StackPanel>
           </Grid>
+          <Button Content="采用新时间" Click="AdoptUserSchedule_OnClick" Style="{StaticResource AcademicChoiceChip}"
+                  HorizontalAlignment="Right" Visibility="{Binding CanAdopt, Converter={StaticResource BooleanVisibility}}"/>
           <StackPanel Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}">
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
@@ -1190,6 +1193,9 @@
                 <Border Background="#FAF5EB" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="15,10">
                   <StackPanel>
                     <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                    <Button Content="查看原报名卡" Click="OpenRelatedSignup_OnClick" HorizontalAlignment="Left"
+                            Style="{StaticResource AcademicEvidenceAction}"
+                            Visibility="{Binding CanOpenOriginalSignup, Converter={StaticResource BooleanVisibility}}"/>
                     <ItemsControl ItemsSource="{Binding Messages}">
                       <ItemsControl.ItemTemplate><DataTemplate>
                         <StackPanel Loaded="RelatedMessage_OnLoaded" IsVisibleChanged="RelatedMessage_OnContextChanged"
@@ -1240,10 +1246,26 @@
                   <StackPanel>
                     <TextBlock Text="{Binding Heading}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
                     <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" Margin="0,2"/>
+                    <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" Margin="0,2">
+                      <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+                        <DataTrigger Binding="{Binding IsUserSchedule}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                      </Style.Triggers></Style></TextBlock.Style>
+                    </TextBlock>
+                    <UniformGrid Columns="2" Margin="0,2" Visibility="{Binding IsUserSchedule, Converter={StaticResource BooleanVisibility}}">
+                      <StackPanel Margin="0,0,7,0">
+                        <TextBlock Text="{Binding PreviousHeading}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                        <TextBlock Text="{Binding PreviousSchedule}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <StackPanel>
+                        <TextBlock Text="{Binding CurrentHeading}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                        <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                    </UniformGrid>
                     <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"
                                     Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}"/>
                     <DockPanel Margin="0,3,0,0">
+                      <Button DockPanel.Dock="Right" Content="采用新时间" Click="AdoptUserSchedule_OnClick"
+                              Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanAdopt, Converter={StaticResource BooleanVisibility}}"/>
                       <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
                               Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanRemove, Converter={StaticResource BooleanVisibility}}"/>
                       <WrapPanel>
@@ -2214,6 +2236,11 @@
                                 <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
                                            TextWrapping="Wrap" FontSize="11.5" LineHeight="17" Foreground="#5B4E3C" Margin="0,0,0,6"
                                            Visibility="{Binding HasReason, Converter={StaticResource BooleanVisibility}}"/>
+                                <StackPanel Margin="0,0,0,5" Visibility="{Binding HasReminder, Converter={StaticResource BooleanVisibility}}">
+                                  <TextBlock Text="{Binding ReminderDescription}" TextWrapping="Wrap"/>
+                                  <Button Content="{Binding ReminderSourceLabel}" Click="OpenClarificationReminder_OnClick"
+                                          HorizontalAlignment="Left" Style="{StaticResource AcademicEvidenceAction}"/>
+                                </StackPanel>
                                 <TextBlock Text="{Binding AnswerPrompt}" FontSize="11" FontWeight="SemiBold"
                                            Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap" Margin="0,0,0,5"/>
                                 <ItemsControl ItemsSource="{Binding Options}" Margin="0,0,0,4"
@@ -2231,6 +2258,9 @@
                                          MinHeight="50" MaxHeight="140" MaxLength="4000" VerticalScrollBarVisibility="Auto"
                                          AutomationProperties.Name="{Binding Question, StringFormat=回答：{0}}"/>
                                 <WrapPanel Margin="0,7,0,0">
+                                  <Button Content="另记长期偏好" Command="{x:Static p:ClarificationPreferenceNavigation.EditPreference}"
+                                          ToolTip="打开个人资料，填写希望以后也适用的偏好，再点击保存资料。"
+                                          Style="{StaticResource AcademicChoiceChip}"/>
                                   <Button Content="{Binding SaveAnswerLabel}" Click="SaveClarificationAnswer_OnClick"
                                           Style="{StaticResource AcademicLightPanePrimaryAction}" Padding="12,5" Margin="0,0,8,0"
                                           IsEnabled="{Binding CanSaveAnswer}"/>

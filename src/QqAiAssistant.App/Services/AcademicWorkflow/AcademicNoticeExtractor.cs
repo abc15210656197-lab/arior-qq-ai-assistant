@@ -241,9 +241,6 @@ public sealed partial class AcademicNoticeExtractor
     // AsyncLocal is undone when it returns, so the value never leaks into the caller or a later batch.
     private static readonly AsyncLocal<AcademicRunTokenUsage?> VerifyingReplyUsage = new();
 
-    private static AcademicRunTokenUsage? BeginVerifyingReply(AiCompletion completion) =>
-        VerifyingReplyUsage.Value = AcademicRunTokenUsage.From(completion.Usage);
-
     private static TException WithReplyUsage<TException>(TException error) where TException : Exception
     {
         if (VerifyingReplyUsage.Value is { } usage) ReplyUsages.AddOrUpdate(error, usage);
@@ -338,10 +335,8 @@ public sealed partial class AcademicNoticeExtractor
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
-        result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
-        var completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        result.TokenUsage = BeginVerifyingReply(completion);
+        var completion = await CompleteWithRuleRequestsAsync(request, byId, result, cancellationToken).ConfigureAwait(false);
+        VerifyingReplyUsage.Value = result.TokenUsage;
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
         if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 
@@ -606,7 +601,7 @@ public sealed partial class AcademicNoticeExtractor
         foreach (var item in (notice.ExistingItems ?? []).DistinctBy(item => item.Id))
         {
             if (legacyCount == AcademicExtractionWire.MaximumExistingItemsPerNotice) break;
-            if (item.IsManual || item.IsCompleted || item.Status == AcademicItemStatus.Cancelled ||
+            if (item.IsManual && !AcademicWorkflowStore.CanReceiveSourceSchedule(item) || item.IsCompleted || item.Status == AcademicItemStatus.Cancelled ||
                 item.Status == AcademicItemStatus.Dismissed && !AcademicWorkflowStore.IsLegacyReadEvent(item) ||
                 !IsText(item.Value.Title, 200) || item.Value.Course is { } course && !IsText(course, 150)) continue;
             var source = context.Where(pair => pair.Value.Source.SentAtUtc <= notice.Source.SentAtUtc &&
@@ -638,7 +633,7 @@ public sealed partial class AcademicNoticeExtractor
             foreach (var item in notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).DistinctBy(item => item.Id, StringComparer.Ordinal))
             {
                 if (!wireByItemId.TryGetValue(item.Id, out var wireId)) continue;
-                if (item.IsManual || item.IsCompleted ||
+                if (item.IsManual && !AcademicWorkflowStore.CanReceiveSourceSchedule(item) || item.IsCompleted ||
                     item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) && !AcademicWorkflowStore.IsLegacyReadEvent(item) ||
                     item.Value.Change != AcademicChange.Create ||
                     !IsText(item.Value.DisplayTitle ?? item.Value.Title, 200))
@@ -666,12 +661,16 @@ public sealed partial class AcademicNoticeExtractor
 
     private sealed record ExistingTarget(AcademicItem Item, AcademicNotice? Source);
 
-    private static bool MatchesTargetTitle(AcademicItem targetItem, string candidateTitle) =>
+    private static bool MatchesTargetTitle(AcademicItem targetItem, string candidateTitle, string groupId) =>
         string.Equals(targetItem.Value.Title, candidateTitle, StringComparison.Ordinal) ||
         AcademicExtractionWire.CleanName(targetItem.Value.Title, 200) is { } cleanedTitle &&
             string.Equals(cleanedTitle, candidateTitle, StringComparison.Ordinal) ||
         AcademicExtractionWire.CleanName(targetItem.Value.DisplayTitle, 180) is { } cleanedDisplay &&
-            string.Equals(cleanedDisplay, candidateTitle, StringComparison.Ordinal);
+            string.Equals(cleanedDisplay, candidateTitle, StringComparison.Ordinal) ||
+        targetItem.IsManual && AcademicWorkflowStore.CanReceiveSourceSchedule(targetItem) &&
+            targetItem.PreviousValues?.Any(revision => revision.Source?.GroupId == groupId &&
+                (candidateTitle == revision.Value.Title || candidateTitle == revision.Value.DisplayTitle) &&
+                AcademicQuoteGrounding.Find(revision.Value.Evidence, candidateTitle, 200) is not null) == true;
 
     private static string? ResolveCatalogItemId(AcademicNotice notice, string? rawId)
     {
@@ -698,9 +697,11 @@ public sealed partial class AcademicNoticeExtractor
             // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
             AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
             AcademicLookupStatus = notice.LookupStatus,
+            AcademicActivityClarificationContext = notice.ActivityClarificationContext,
             AcademicRepairFeedback = notice.RepairFeedback,
             AcademicRecheckTarget = notice.RecheckTarget,
             AcademicBackgroundGroupId = AcademicExtractionWire.BackgroundGroupId(notice.Source.GroupId),
+            AcademicPriorScheduleEvidence = AcademicWorkflowStore.CatalogScheduleEvidence(notice),
             AcademicMessageOrigin = new(notice.Source.MessageId, role, sentAtLabel)
         };
     }
@@ -717,6 +718,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (ReadCalendarCancellation(item, notice, targets, community: false) is { } cancellation) return cancellation;
+        item = NormalizeSavedSessionUpdate(item, notice, targets);
         if (item is { SourceOnly: true }) return ReadMaterialFollowUp(item, notice);
         if (item is null || !IsText(item.Title, 200) || !IsText(item.Evidence, 2400, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
@@ -992,7 +994,7 @@ public sealed partial class AcademicNoticeExtractor
             reviewRule = UnrepresentableRangeReviewReason;
         else if (!titleGrounded)
             reviewRule = UngroundedTitleReviewReason;
-        else if ((target is not null && !MatchesTargetTitle(target.Item, item.Title)) ||
+        else if ((target is not null && !MatchesTargetTitle(target.Item, item.Title, notice.Source.GroupId)) ||
             (target?.Source?.IsBackgroundOnlyContext == true && !titleInNotice) ||
             (change != AcademicChange.Create && target is null && course is null && GenericTitle.IsMatch(item.Title)))
             reviewRule = "这条消息没有明确说明要变更的是哪一项安排。";
@@ -1057,6 +1059,8 @@ public sealed partial class AcademicNoticeExtractor
             ConflictingSavedLocation = locationEvidence is not null && IsText(item.ConflictingSavedLocation, 200)
                 ? item.ConflictingSavedLocation : null,
             SameSavedItemId = change == AcademicChange.Create ? resolvedSameSavedItemId : null,
+            RequiredAfterDecline = titleGrounded && IsRequiredAfterDecline(item, notice, resolvedSameSavedItemId, quote),
+            UnresolvedRescheduledRegistrationSession = NeedsSessionTarget(item, notice, target?.Item),
             ExplicitScheduleCorrection = explicitCorrection,
             ScheduleChangeAffectsPlans = item.ScheduleChangeAffectsPlans && date is not null &&
                 (explicitCorrection || change == AcademicChange.Update && target is not null),
@@ -1122,6 +1126,7 @@ public sealed partial class AcademicNoticeExtractor
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
         if (ReadCalendarCancellation(item, notice, targets, communityOnly) is { } cancellation) return cancellation;
+        item = NormalizeSavedSessionUpdate(item, notice, targets);
         if (item.SourceOnly) return ReadMaterialFollowUp(item, notice);
         var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 200);
         if (string.IsNullOrWhiteSpace(title)) return null;
@@ -1240,6 +1245,7 @@ public sealed partial class AcademicNoticeExtractor
             reviewOrigin = AcademicReviewReasonOrigin.Model;
         }
 
+        var resolvedSameSavedItemId = ResolveCatalogItemId(notice, item.SameSavedItem);
         var candidate = new AcademicCandidate(title, kind, evidence, course, date, time, location,
             NeedsReview: item.NeedsReview, change, details, endTime, audience, scheduleEvidence, displayTitle,
             target is not null && date is null ? null : role, dateOptions)
@@ -1247,7 +1253,9 @@ public sealed partial class AcademicNoticeExtractor
             LocationEvidence = locationEvidence,
             ConflictingSavedLocation = locationEvidence is not null && IsText(item.ConflictingSavedLocation, 200)
                 ? item.ConflictingSavedLocation : null,
-            SameSavedItemId = change == AcademicChange.Create ? ResolveCatalogItemId(notice, item.SameSavedItem) : null,
+            SameSavedItemId = change == AcademicChange.Create ? resolvedSameSavedItemId : null,
+            RequiredAfterDecline = IsRequiredAfterDecline(item, notice, resolvedSameSavedItemId, groundedEvidence),
+            UnresolvedRescheduledRegistrationSession = NeedsSessionTarget(item, notice, target?.Item),
             ExplicitScheduleCorrection = communityOnly && item.Change == "update" && item.TargetItem is null &&
                 date is not null && groundedEvidence is not null && (scheduleEvidence is null || scheduleEvidence.Source == notice.Source),
             ScheduleChangeAffectsPlans = item.ScheduleChangeAffectsPlans && item.Change == "update" &&
@@ -2347,7 +2355,7 @@ public sealed partial class AcademicNoticeExtractor
             .ToHashSet(StringComparer.Ordinal);
         var hasPendingQuestions = HasPendingQuestionRegistry(dynamicContextMemory, groupBackgroundIds);
         var hasUserReadingRule = HasUserAcademicReadingRule(dynamicContextMemory);
-        return AcademicExtractionPrompt.BuildBatchExtraRules(
+        var rules = AcademicExtractionPrompt.BuildBatchExtraRules(
             hasLinkedOrImageMaterial: hasLinkedOrImage,
             hasRelevanceRules: hasRelevance,
             hasRepairOrLookup: hasRepairOrLookup,
@@ -2355,7 +2363,25 @@ public sealed partial class AcademicNoticeExtractor
             hasOpenFragments: hasOpenFragments,
             hasUserReadingRule: hasUserReadingRule,
             recheckExisting: recheckExisting);
+        if (!batch.Any(notice => notice.SavedItemsForComparison.Any(item => IsDeclinedRegistrationActions(item.RegistrationActions)) ||
+                notice.ExpandedSavedItems.Any(item => IsDeclinedRegistrationActions(item.RegistrationActions)))) return rules;
+        return string.IsNullOrEmpty(rules) ? DeclinedRegistrationRules : rules + "\n\n" + DeclinedRegistrationRules;
     }
+
+    private const string DeclinedRegistrationRules = """
+        已选不参加的报名卡：同一期的延期、重开、取消、结果、入选者手续和补发资料仅以 same_saved_item 关联原卡。只有原文明确要求即使未报名或不参加也须完成、且适用于用户的独立事项，才另报 create + task（无 registration），同样填 same_saved_item，并在 required_after_decline_quote 逐字引述该要求在当前消息 evidence 中的原话；具体截止只填独立事项自己的截止。
+        """;
+
+    private static bool IsDeclinedRegistrationActions(string? actions) =>
+        actions?.StartsWith("已选不参加；", StringComparison.Ordinal) == true;
+
+    private static bool IsRequiredAfterDecline(ReplyItem item, AcademicNotice notice, string? savedId, string? evidence) =>
+        item is { Kind: "task", Change: "create", Registration: null, SourceOnly: false,
+            RequiredAfterDeclineQuote: { Length: > 0 and <= 600 } quote } && savedId is not null && evidence is not null &&
+        AcademicQuoteGrounding.Find(evidence, quote, 600) is { } grounded &&
+        AcademicQuoteGrounding.Find(notice.Text, grounded, 600) is not null &&
+        (notice.SavedItemsForComparison.Any(saved => saved.ItemId == savedId && IsDeclinedRegistrationActions(saved.RegistrationActions)) ||
+            notice.ExpandedSavedItems.Any(saved => saved.ItemId == savedId && IsDeclinedRegistrationActions(saved.RegistrationActions)));
 
     private static bool HasPendingQuestionRegistry(string? dynamicContextMemory, HashSet<string> batchBackgroundGroupIds)
     {
@@ -2570,6 +2596,7 @@ public sealed partial class AcademicNoticeExtractor
         public required ReplyItem[] Items { get; init; }
         public string[]? LookupTerms { get; init; }
         public JsonElement? Lookup { get; init; }
+        public JsonElement? RequestRuleModules { get; init; }
         public JsonElement? Questions { get; init; }
         public JsonElement? Knowledge { get; init; }
         public FragmentReply? Fragment { get; init; }
@@ -2626,6 +2653,7 @@ public sealed partial class AcademicNoticeExtractor
         public required string Change { get; init; }
         public string? TargetItem { get; init; }
         public string? SameSavedItem { get; init; }
+        public string? RequiredAfterDeclineQuote { get; init; }
         public bool SourceOnly { get; init; }
         [JsonIgnore]
         public bool ScheduleCorrection { get; init; }

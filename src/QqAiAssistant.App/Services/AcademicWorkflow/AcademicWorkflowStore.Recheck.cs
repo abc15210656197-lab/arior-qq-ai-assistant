@@ -92,6 +92,7 @@ public sealed partial class AcademicWorkflowStore
                     ? target.Original.Value.RequireReview("新核对结果与已保存的日期、时刻或地点不一致；已保留原安排，请核对后编辑。")
                     : SupplementRecheckedItem(original with { Value = saved }, candidate);
                 value = MergeProposalReview(target.Original, RetainUserSchedule(target.Original, value, batch.Source), proposed);
+                value = PreserveHistoricalUserTiming(target.Original, value);
                 ValidateCandidate(value, requireEvidence: true);
                 var status = conflict && !alreadyReviewed || value.NeedsReview
                     ? AcademicItemStatus.Review

@@ -33,7 +33,11 @@ public sealed partial class AcademicWorkflowStore
             items = _state.Items.Where(item => item.Timetable is null &&
                     item.GetDisposition(autoUnrelatedIds?.Contains(item.Id) == true) is AcademicItemDisposition.Pending or AcademicItemDisposition.Held &&
                     item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review or AcademicItemStatus.Preview &&
-                    (item.IsManual || item.Sources.Any(source => scope.GroupIds.Contains(source.GroupId))))
+                    // A merged title or detail may use any contributing group. Older chat imports
+                    // can contain attachments or quoted cards without recording the original group.
+                    (item.Sources.Count == 0 ? item.IsManual && !item.IsChatImported :
+                        item.Sources.All(source => scope.GroupIds.Contains(source.GroupId))) &&
+                    CandidateScheduleEvidence(item.Value).All(evidence => scope.GroupIds.Contains(evidence.Source.GroupId)))
                 .Select(item => CopyItem(ScopeRegistrationEvidence(item, scope.GroupIds))).ToArray();
         }
         var today = DateOnly.FromDateTime(BeijingTime.Of(now).DateTime);

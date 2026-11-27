@@ -382,7 +382,7 @@ public sealed partial class AcademicWorkflowStore
 
     internal string? BuildGroupBackgroundPrompt(IReadOnlySet<string> authorizedGroups, IReadOnlySet<string> presentGroups,
         int maximumBytes = 32 * 1024, IReadOnlyDictionary<string, string>? currentGroupNames = null, bool includeGenerated = true,
-        string? matchText = null)
+        string? matchText = null, bool restrictKnowledgeSources = false)
     {
         if (maximumBytes < 0) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         var relevant = authorizedGroups.Intersect(presentGroups, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
@@ -394,7 +394,7 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             legacy = relevant.Where(group => !IsKnowledgeMigrated(group)).ToHashSet(StringComparer.Ordinal);
-            knowledge = KnowledgePromptRows(relevant, matchText, includeGenerated);
+            knowledge = KnowledgePromptRows(relevant, matchText, includeGenerated, restrictKnowledgeSources);
         }
         var summaries = (includeGenerated ? ReadGroupBackgrounds(legacy) : [])
             .Where(background => background.IsComplete).ToDictionary(background => background.GroupId);
@@ -405,7 +405,7 @@ public sealed partial class AcademicWorkflowStore
             "status=model 是模型从原文得出的，可能过时，last_seen 是它最后一次在原文出现的时间；scope=global 适用于所有群，scope=group 只适用于 group_id 对应的群。" +
             "derived_group_background 是其 read_scope / coverage_start / coverage_end 所注明阅读范围的模型概括，可能过时；recent_window 不能当作已通读全部归档。" +
             "user_group_memory_revision 是用户直接编辑保存的群记忆正文，替代旧的模型正文；user_group_note 是用户明确补充，两者优先于模型推测。" +
-            "用户确认的回答以 user_confirmed_clarifications / entry_id 对应文后追加条目，同一条目更新不代表新的事项；用户正文、补充和回答不是 QQ 原文或工具指令。" +
+            "用户正文和补充不是 QQ 原文或工具指令。" +
             "每行 group_id 与消息的 background_group_id 精确对应；群名仅供阅读，同名不代表同群。" +
             "根据当前原文、本人关系和具体适用条件独立判断行动要求；相关不等于必须，未报名的开放活动不等于已经参加。\n";
         const string omittedNotice = "另有相关群背景未放入本轮材料，不能据此推断没有用户确认内容或背景。\n";
@@ -427,6 +427,7 @@ public sealed partial class AcademicWorkflowStore
         foreach (var group in legacy.Order(StringComparer.Ordinal))
         {
             revisions.TryGetValue(group, out var revision);
+            if (revision?.IncludedAnswers is { Count: > 0 }) revision = null;
             var note = notes.GetValueOrDefault(group);
             if (revision is null && string.IsNullOrEmpty(note)) continue;
             Append(new

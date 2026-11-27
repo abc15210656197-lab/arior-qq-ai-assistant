@@ -174,47 +174,14 @@ public sealed partial class MainWindowViewModel
 
     private IReadOnlyList<AiConversationTurn> GetConversationContext(QueryScope scope,
         IReadOnlySet<string> selectedAttachments, bool qqImages, bool qqFiles, IReadOnlySet<string>? mediaGroups = null)
-    {
-        mediaGroups ??= SelectedMediaGroupIds;
-        ArgumentNullException.ThrowIfNull(scope);
-        string? account;
-        try { account = _chatHistoryStore?.AccountId; }
-        catch { ConversationContextNotice = "历史账号未能核验；本次不携带旧对话。"; return []; }
-        if (account is null) { ConversationContextNotice = "没有可核验的本地历史账号；本次不携带旧对话。"; return []; }
-        var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            ((turn.ScopeSnapshot is { } saved && saved.AccountId == account &&
-                saved.ToQueryScope().IsCoverageSubsetOf(scope) &&
-                HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
-                    selectedAttachments, qqImages, qqFiles, mediaGroupIds: mediaGroups)) ||
-             IsEligibleAcademicContextTurn(turn)))
-            .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
-        var captured = LocalAiRequestSizer.CaptureConversationTurns(eligible);
-        ConversationContextNotice = captured.Count == 0 ? "本次不携带旧对话；历史须符合当前会话、时间和附件选择。" :
-            $"最多参考最近 {captured.Count} 轮合规对话；实际随本次输入预算调整，旧回答不是 QQ 原文证据。" +
-            (captured.Count < eligible.Length ? "更早对话仅保存在历史中，未随本次发送。" : string.Empty);
-        return captured;
-    }
+        => GetRoutingConversationContext(scope, selectedAttachments, qqImages, qqFiles, includePublicWebTurns: false, mediaGroups);
 
     private IReadOnlyList<AiConversationTurn> GetRoutingConversationContext(QueryScope scope,
         IReadOnlySet<string> selectedAttachments, bool qqImages, bool qqFiles, bool includePublicWebTurns,
         IReadOnlySet<string>? mediaGroups = null)
     {
-        if (!includePublicWebTurns)
-            return GetConversationContext(scope, selectedAttachments, qqImages, qqFiles, mediaGroups);
-        mediaGroups ??= SelectedMediaGroupIds;
-        ArgumentNullException.ThrowIfNull(scope);
-        string? account;
-        try { account = _chatHistoryStore?.AccountId; }
-        catch { ConversationContextNotice = "历史账号未能核验；本次不携带旧对话。"; return []; }
-        if (account is null) { ConversationContextNotice = "没有可核验的本地历史账号；本次不携带旧对话。"; return []; }
-        var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            !string.IsNullOrWhiteSpace(turn.Answer) &&
-            ((turn.ScopeSnapshot is { } saved && saved.AccountId == account &&
-                saved.ToQueryScope().IsCoverageSubsetOf(scope) &&
-                HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
-                    selectedAttachments, qqImages, qqFiles, mediaGroupIds: mediaGroups)) ||
-             IsEligibleAcademicContextTurn(turn) ||
-             turn.IsPublicWebAnswer))
+        var eligible = GetEligibleScopedHistoryTurns(scope, selectedAttachments, qqImages, qqFiles,
+                includePublicWebTurns, mediaGroups ?? SelectedMediaGroupIds)
             .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
         var captured = LocalAiRequestSizer.CaptureConversationTurns(eligible);
         ConversationContextNotice = captured.Count == 0 ? "本次不携带旧对话；历史须符合当前会话、时间和附件选择。" :
@@ -223,26 +190,49 @@ public sealed partial class MainWindowViewModel
         return captured;
     }
 
-    private bool IsEligibleAcademicContextTurn(ChatTurnViewModel turn) =>
-        turn.IsAcademicChatContext && turn.ScopeSnapshot is null && turn.PublicWebSources is null &&
-        (turn.Sources is null || turn.Sources.Count == 0) && CarriesAcademicContext(turn);
-
-    /// <summary>
-    /// Returns completed turns already in this conversation for unscoped follow-ups (when no QQ group is
-    /// currently selected, the user cannot read the local archive again, but prior Q&amp;A in this chat still applies).
-    /// </summary>
-    private IReadOnlyList<AiConversationTurn> GetCurrentChatConversationContext()
+    private IEnumerable<ChatTurnViewModel> GetEligibleScopedHistoryTurns(QueryScope scope,
+        IReadOnlySet<string> attachments, bool images, bool files, bool includeWeb, IReadOnlySet<string> mediaGroups)
     {
-        string? account = null;
+        string? account;
         try { account = _chatHistoryStore?.AccountId; }
-        catch { account = null; }
-        var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            !string.IsNullOrWhiteSpace(turn.Answer) &&
-            (turn.ScopeSnapshot is not { } saved || account is null ||
-             string.Equals(saved.AccountId, account, StringComparison.Ordinal)))
-            .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
-        return LocalAiRequestSizer.CaptureConversationTurns(eligible);
+        catch { return []; }
+        if (account is null) return [];
+        return ChatTurns.Where(turn =>
+        {
+            if (turn.HistoryStatus != ChatHistoryTurnStatus.Completed || string.IsNullOrWhiteSpace(turn.Answer) ||
+                turn.HasReferencedAcademicItems) return false;
+            var origin = turn.ScopeSnapshot;
+            if (turn.IsAcademicChatContext || turn.IsPublicWebAnswer)
+            {
+                if (turn.IsAcademicChatContext && !CarriesAcademicContext(turn) || turn.IsPublicWebAnswer && !includeWeb) return false;
+                origin = turn.ContextScope;
+            }
+            return origin is not null && origin.AccountId == account && origin.ToQueryScope().IsCoverageSubsetOf(scope) &&
+                HarnessConversationHistory.SourcesRemainInScope(turn.Sources, scope) &&
+                HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
+                    attachments, images, files, mediaGroupIds: mediaGroups);
+        });
     }
+
+    private IEnumerable<ChatTurnViewModel> GetCurrentEligibleHistoryTurns()
+    {
+        if (_chatScopeManager?.GetCurrent()?.Scope is { } scope)
+            return GetEligibleScopedHistoryTurns(scope,
+                AttachedDocuments.Select(item => item.Info.Id).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                SelectionHasMediaAssociation, SelectionHasMediaAssociation, includeWeb: true, SelectedMediaGroupIds);
+        if (SelectedCount != 0) return [];
+        string? account;
+        try { account = _chatHistoryStore?.AccountId; }
+        catch { return []; }
+        // With no chats selected, the user may follow up on the transcript already visible in this chat.
+        return ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
+            !string.IsNullOrWhiteSpace(turn.Answer) &&
+            ((turn.ScopeSnapshot ?? turn.ContextScope) is not { } saved || saved.AccountId == account));
+    }
+
+    private IReadOnlyList<AiConversationTurn> GetCurrentChatConversationContext() =>
+        LocalAiRequestSizer.CaptureConversationTurns(GetCurrentEligibleHistoryTurns()
+            .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray());
 
     private static ChatHistoryScope? CaptureHistoryScope(string? account, QueryScope? scope) =>
         account is null || scope is null ? null : ChatHistoryScope.Capture(account, scope);
@@ -328,6 +318,7 @@ public sealed partial class MainWindowViewModel
             MediaReceipt = turn.MediaReceipt,
             PublicWebSources = turn.PublicWebSources,
             IsAcademicChatContext = turn.IsAcademicChatContext,
+            ContextScope = turn.ContextScope,
             ProcessingSteps = turn.ProcessingSteps is { Count: > 0 } steps ? steps.ToArray() : null
         };
         ChatHistorySaveTask = PersistChatTurnAsync(session, stored);
@@ -475,6 +466,9 @@ public sealed partial class MainWindowViewModel
     {
         TurnId = turn.TurnId, StartedAtUtc = turn.StartedAtUtc, CompletedAtUtc = turn.CompletedAtUtc,
         ScopeSnapshot = turn.Scope, HistoryStatus = turn.Status == ChatHistoryTurnStatus.Pending ? ChatHistoryTurnStatus.Interrupted : turn.Status,
+        ContextScope = turn.ContextScope,
+        AcademicScopeRecorded = turn.IsAcademicChatContext && turn.ContextScope is not null,
+        AcademicScope = turn.IsAcademicChatContext ? turn.ContextScope?.ToQueryScope() : null,
         MediaScope = turn.MediaScope,
         MediaReceipt = turn.MediaReceipt,
         PublicWebSources = turn.PublicWebSources,

@@ -1,11 +1,15 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicNoticeExtractor
 {
+    private static readonly Regex RegistrationIntention = Pattern(
+        "(?:想|打算|准备|计划|愿意|决定|要不要|会不会|是否会)(?:要|去)?(?:报名|参加|参与)");
+
     internal static IEnumerable<AcademicClarificationProposal> ReadClarifications(JsonElement? value,
         AcademicNotice notice, IReadOnlyList<AcademicCandidate>? candidates = null)
     {
@@ -54,6 +58,10 @@ public sealed partial class AcademicNoticeExtractor
                 subjectKey = NormalizeClarificationSubject(subject);
                 if (subjectKey.Length == 0) continue;
             }
+            if (topic == "participation" && RegistrationIntention.IsMatch(question) &&
+                candidates?.Any(candidate => candidate.Registration is { } registration &&
+                    (NormalizeClarificationSubject(registration.ActivityTitle) == subjectKey ||
+                     NormalizeClarificationSubject(candidate.Title) == subjectKey)) == true) continue;
             if (!seen.Add((topic, subjectKey))) continue;
             yield return new(topic, subjectKey, subject, question.Trim(), reason.Trim(), notice.Source, quote)
             { Options = item.TryGetProperty("options", out var options) ? ReadClarificationOptions(options) : [] };
@@ -64,6 +72,7 @@ public sealed partial class AcademicNoticeExtractor
     internal static IEnumerable<AcademicClarificationResolution> ReadClarificationResolutions(JsonElement? value,
         AcademicNotice notice, string? dynamicContextMemory)
     {
+        foreach (var reminder in ReadDeferredClarificationReminders(value, notice, dynamicContextMemory)) yield return reminder;
         if (value is not { ValueKind: JsonValueKind.Array } questions || string.IsNullOrEmpty(dynamicContextMemory)) yield break;
         var sent = new HashSet<string>(StringComparer.Ordinal);
         // Only complete registry lines actually included in this request grant resolution authority.

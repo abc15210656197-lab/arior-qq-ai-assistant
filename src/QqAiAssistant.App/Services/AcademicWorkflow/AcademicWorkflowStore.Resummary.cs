@@ -106,6 +106,7 @@ public sealed partial class AcademicWorkflowStore
                         var value = MergeResummary(items[index], candidate);
                         var proposed = IncludeConflictingSchedules(items[index].Value, candidate, target.Source);
                         value = MergeProposalReview(items[index], RetainUserSchedule(items[index], value, target.Source), proposed);
+                        value = PreserveHistoricalUserTiming(items[index], value);
                         ValidateCandidate(value, requireEvidence: true);
                         if (value != items[index].Value)
                         {

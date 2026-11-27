@@ -841,7 +841,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var receiptCapacity = Math.Min(24, AcademicWorkflowStore.MaximumPendingJobs - snapshot.Pending);
             if (receiptCapacity > 0) ReceiveRealtimeJobs(account, store, allowed, receiptCapacity, token);
             var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion, ignoredReadingGroups, token);
-            if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null) return archiveRefreshPending;
+            if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null)
+            {
+                await RefreshServiceIdentityAsync(store, token);
+                if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null) return archiveRefreshPending;
+            }
             var learningSettings = store.ReadLearningSnapshot().Settings;
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
             // The organizing interval applies when the quiet window is off, or on top of it when the advanced option
@@ -993,6 +997,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 characters += text.Length;
             }
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
+            string? dispatchedAccount = null;
             var batchStartedUtc = DateTimeOffset.UtcNow;
             var batchGroupId = first.Source.GroupId;
             var batchGroupName = first.Source.GroupName;
@@ -1032,6 +1037,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     if (!sent)
                     {
                         token.ThrowIfCancellationRequested();
+                        dispatchedAccount = store.CaptureAcademicAccount();
                         attempted = store.BeginOfficialAttempts(selected, DateTimeOffset.UtcNow);
                         if (attempted.Length == 0) throw new OfficialDispatchDeferredException();
                         selected = attempted.ToList();
@@ -1050,13 +1056,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
             {
                 _modelPrepared = false;
+                var waitingForAccount = await ObserveServiceQuotaAsync(store, error, token, dispatchedAccount);
                 var now = DateTimeOffset.UtcNow;
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (error.IsAccountQuota && error.RetryAtUtc is { } cutoff) store.ObserveAcademicServiceHold(cutoff);
                     var retryAt = error.RetryAtUtc ?? now + ModelOutagePause(++_modelOutageStreak);
-                    store.FinishOfficialAttempts(selected, now, retryAt);
+                    store.FinishOfficialAttempts(selected, now, waitingForAccount ? null : retryAt, waitingForAccount: waitingForAccount);
                 }
                 RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId,
                     batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
@@ -1164,8 +1170,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     {
         AcademicWorkflowStore? requestedStore;
         lock (_gate) requestedStore = _store;
+        if (requestedStore is not null) await RefreshServiceIdentityAsync(requestedStore, token);
         if (requestedStore?.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null) return false;
         if (_modelPrepared && _preparedSummaryModel == model.ModelId) return true;
+        var dispatchedAccount = requestedStore?.CaptureAcademicAccount();
         try
         {
             var models = await model.Client.GetModelsAsync(token);
@@ -1179,11 +1187,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (LocalAiException error) when (error.IsAccountQuota && error.RetryAtUtc.HasValue)
         {
-            lock (_gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (ReferenceEquals(requestedStore, _store)) requestedStore?.ObserveAcademicServiceHold(error.RetryAtUtc.Value);
-            }
+            if (requestedStore is not null) await ObserveServiceQuotaAsync(requestedStore, error, token, dispatchedAccount);
             SetNotice($"{model.ProviderLabel} 的额度暂不可用，已保留待处理通知。");
             return false;
         }

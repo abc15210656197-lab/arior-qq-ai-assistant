@@ -11,7 +11,7 @@ public sealed partial class AcademicWorkflowStore
             var (items, index) = FindDispositionItem(itemId);
             var item = items[index];
             var decision = participate ? AcademicParticipationDecision.Participating : AcademicParticipationDecision.Declined;
-            var disposition = participate ? AcademicItemDisposition.Held : AcademicItemDisposition.Read;
+            var disposition = participate ? AcademicItemDisposition.Held : AcademicItemDisposition.Unrelated;
             if (item.Participation == decision && item.Disposition == disposition) return;
             var previous = item.GetDisposition(autoUnrelated);
             if (item.Value is not { Registration: not null, Change: AcademicChange.Create } ||
@@ -26,9 +26,9 @@ public sealed partial class AcademicWorkflowStore
                 Participation = decision,
                 ConfirmedRegistrationSessionIds = null,
                 Disposition = disposition,
-                ReadReturnDisposition = participate ? null : previous,
+                ReadReturnDisposition = null,
                 // Keep a prior manual placement. Unplaced items use the current verified source timing.
-                CalendarPlacement = previous == AcademicItemDisposition.Held ? CaptureCalendarPlacement(item) : null
+                CalendarPlacement = participate && previous == AcademicItemDisposition.Held ? CaptureCalendarPlacement(item) : null
             };
             Persist(_state with { Items = items });
         }
@@ -308,6 +308,9 @@ public sealed partial class AcademicWorkflowStore
     {
         if (groups is null) return item;
         item = ScopeCalendarCancellations(item, groups);
+        item = ScopeUserScheduleUpdates(item, groups);
+        if (item.ReadScheduleUpdate is { } update && (!groups.Contains(update.PreviousEvidence.Source.GroupId) ||
+                !groups.Contains(update.CurrentEvidence.Source.GroupId))) item = item with { ReadScheduleUpdate = null };
         var value = ScopeFieldEvidence(ScopeScheduleProposals(item.Value, groups));
         if (value != item.Value) item = item with { Value = value };
         if (item.PreviousValues is { Count: > 0 } history)

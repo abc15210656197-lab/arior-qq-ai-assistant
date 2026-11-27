@@ -46,7 +46,6 @@ internal sealed class GroupMemoryManagementState : INotifyPropertyChanged
         AcademicDrawer.SynchronizeGroupBackgroundRows(_allGroups, snapshot);
         AcademicDrawer.SynchronizeClarificationRows(_pending, _questionEditors, snapshot, processed: false);
         AcademicDrawer.SynchronizeClarificationRows(_processed, _questionEditors, snapshot, processed: true);
-        var answers = snapshot.GroupMemoryEntries.ToLookup(entry => entry.GroupId, StringComparer.Ordinal);
         var visibleIds = snapshot.AllVisibleGroups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var stale in _backgroundEditors.Keys.Where(id => !visibleIds.Contains(id)).ToArray()) _backgroundEditors.Remove(stale);
         foreach (var group in snapshot.AllVisibleGroups)
@@ -54,8 +53,7 @@ internal sealed class GroupMemoryManagementState : INotifyPropertyChanged
             if (!_backgroundEditors.TryGetValue(group.Id, out var editor))
                 _backgroundEditors.Add(group.Id, editor = new(group.Id));
             editor.Update(snapshot.GroupBackgrounds.FirstOrDefault(background => background.GroupId == group.Id),
-                snapshot.GroupMemoryRevisions.GetValueOrDefault(group.Id),
-                answers[group.Id], group.Name);
+                snapshot.GroupMemoryRevisions.GetValueOrDefault(group.Id));
         }
         ProfileSummary = DescribeProfile(snapshot.Profile);
         RefreshSelection();
@@ -125,14 +123,12 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
     // summary arriving during an edit is only visible as a different text.
     private string _latestOriginal = "";
     private string _expectedOriginal = "";
-    private IReadOnlyDictionary<string, DateTimeOffset> _latestAnswers = new Dictionary<string, DateTimeOffset>();
     private string? _message;
     private bool _initialized;
     private bool _isEditing;
     public event PropertyChangedEventHandler? PropertyChanged;
     public string GroupId { get; } = groupId;
     public string? ExpectedVersion { get; private set; }
-    internal IReadOnlyDictionary<string, DateTimeOffset> IncludedAnswers { get; private set; } = new Dictionary<string, DateTimeOffset>();
     public string Draft
     {
         get => _draft;
@@ -144,8 +140,7 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
         set { if (_isEditing == value) return; _isEditing = value; Notify(nameof(IsEditing)); }
     }
     public bool HasUnsavedChanges => !string.Equals(_draft, _saved, StringComparison.Ordinal);
-    public bool HasExternalChanges => HasUnsavedChanges && (_latestVersion != ExpectedVersion || _latestOriginal != _expectedOriginal ||
-        IncludedAnswers.Any(entry => _latestAnswers.GetValueOrDefault(entry.Key) != entry.Value));
+    public bool HasExternalChanges => HasUnsavedChanges && (_latestVersion != ExpectedVersion || _latestOriginal != _expectedOriginal);
     public string Status => _message ?? (HasExternalChanges ? "正文已在其他位置更新，你的草稿仍保留。请重载后合并。" : HasUnsavedChanges ? "尚未保存" : "");
     public string CoverageLabel { get; private set; } = "尚无阅读记录";
     public string OriginLabel { get; private set; } = "AI 整理的正文 · 可直接校准";
@@ -154,20 +149,15 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
     public bool HasGeneratedUpdate => GeneratedUpdate.Length > 0;
     public bool IsEmpty => _draft.Length == 0;
 
-    internal void Update(AcademicGroupBackground? background, AcademicGroupMemoryRevision? revision,
-        IEnumerable<AcademicGroupMemoryEntry>? answers = null, string groupName = "")
+    internal void Update(AcademicGroupBackground? background, AcademicGroupMemoryRevision? revision)
     {
         var original = revision?.Text ?? (background is { IsComplete: true } ? background.Summary : "");
-        var included = revision?.IncludedAnswers ?? new Dictionary<string, DateTimeOffset>();
-        var entries = (answers ?? []).OrderBy(entry => entry.UpdatedAtUtc).ThenBy(entry => entry.Id, StringComparer.Ordinal)
-            .Select(entry => (entry.Id, entry.UpdatedAtUtc, Text: AsStatement(entry, groupName))).ToArray();
         _latestText = MemoryDisplayText.Clean(original);
         _latestOriginal = _latestText;
-        _latestAnswers = entries.ToDictionary(entry => entry.Id, entry => entry.UpdatedAtUtc, StringComparer.Ordinal);
-        foreach (var entry in entries.Where(entry => included.GetValueOrDefault(entry.Id) != entry.UpdatedAtUtc))
-            _latestText = AppendStatement(_latestText, entry.Text);
         _latestVersion = revision?.Version;
-        OriginLabel = revision is null ? "AI 整理的正文 · 可直接校准" :
+        OriginLabel = revision?.IncludedAnswers is { Count: > 0 }
+            ? "旧版正文曾合并活动回答。请编辑并保存适合长期使用的群背景。"
+            : revision is null ? "AI 整理的正文 · 可直接校准" :
             $"你的修订 · {revision.UpdatedAtUtc.ToOffset(TimeSpan.FromHours(8)):MM.dd HH:mm} 保存 · 自动整理不会覆盖";
         Notify(nameof(OriginLabel));
         var generated = revision is not null && background is { IsComplete: true, LastUpdateNewMessages: > 0 } &&
@@ -183,27 +173,8 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
             _draft = _saved = _latestText;
             ExpectedVersion = _latestVersion;
             _expectedOriginal = _latestOriginal;
-            IncludedAnswers = _latestAnswers;
             _initialized = true;
             Notify(nameof(Draft));
-        }
-        else if (ExpectedVersion == _latestVersion)
-        {
-            // Save replies independently. A newly confirmed answer can join an open draft
-            // without replacing user edits or silently absorbing an answer changed elsewhere.
-            var added = entries.Where(entry => !IncludedAnswers.ContainsKey(entry.Id)).ToArray();
-            if (added.Length > 0)
-            {
-                var captured = new Dictionary<string, DateTimeOffset>(IncludedAnswers, StringComparer.Ordinal);
-                foreach (var entry in added)
-                {
-                    _draft = AppendStatement(_draft, entry.Text);
-                    _saved = AppendStatement(_saved, entry.Text);
-                    captured.Add(entry.Id, entry.UpdatedAtUtc);
-                }
-                IncludedAnswers = captured;
-                Notify(nameof(Draft));
-            }
         }
         CoverageLabel = background switch
         {
@@ -232,7 +203,6 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
         _draft = _saved = _latestText;
         ExpectedVersion = _latestVersion;
         _expectedOriginal = _latestOriginal;
-        IncludedAnswers = _latestAnswers;
         _message = null;
         Notify(nameof(Draft)); NotifyState();
     }
@@ -243,7 +213,6 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
         _saved = submitted;
         if (unchanged && version == _latestVersion)
         {
-            // The refreshed snapshot may have appended another newly saved answer.
             Reload();
         }
         else if (unchanged)
@@ -254,32 +223,6 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
         _message = HasUnsavedChanges ? null : "已保存";
         NotifyState();
     }
-    private static string AppendStatement(string body, string entry) =>
-        entry.Length == 0 || body.Split('\n').Any(line => line.Trim().TrimEnd('\r') == entry)
-            ? body
-            : (body.Length == 0 ? "" : body.TrimEnd() + "\n\n") + entry;
-
-    private static string AsStatement(AcademicGroupMemoryEntry entry, string groupName)
-    {
-        var text = MemoryDisplayText.Clean(entry.Answer).Trim();
-        if (text.Length == 0) return "";
-        if (text.StartsWith('我') || text.StartsWith("本人", StringComparison.Ordinal) || text.Contains('\n') ||
-            text[^1] is '。' or '！' or '.' or '!')
-            return FinalizeSentence(text);
-        var subject = MemoryDisplayText.Clean(entry.SubjectLabel ?? "").Trim();
-        var titleStart = entry.Question.IndexOf('《');
-        var titleEnd = titleStart < 0 ? -1 : entry.Question.IndexOf('》', titleStart + 1);
-        if (titleEnd > titleStart && (text is "已正式选修" or "正式选修" or "已选修" or "未选修" or "没有选修"))
-        {
-            var course = MemoryDisplayText.Clean(entry.Question[titleStart..(titleEnd + 1)]);
-            return "我" + (entry.Question.Contains("本学期", StringComparison.Ordinal) ? "本学期" : "") + text + course + "。";
-        }
-        if (subject is "" or "self" or "本人" or "本人身份" or "我的身份")
-            subject = titleEnd > titleStart ? MemoryDisplayText.Clean(entry.Question[titleStart..(titleEnd + 1)]) : groupName;
-        return FinalizeSentence(subject.Length == 0 ? text : $"关于{subject}，我确认：{text}");
-    }
-
-    private static string FinalizeSentence(string text) => text[^1] is '。' or '！' or '？' or '.' or '!' or '?' ? text : text + "。";
     internal void SetError(string message) { _message = message; Notify(nameof(Status)); }
     private void NotifyState() { Notify(nameof(HasUnsavedChanges)); Notify(nameof(HasExternalChanges)); Notify(nameof(IsEmpty)); Notify(nameof(Status)); }
     private void Notify(string name) => PropertyChanged?.Invoke(this, new(name));

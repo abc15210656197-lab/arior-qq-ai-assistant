@@ -8,9 +8,9 @@ public sealed partial class AcademicWorkflowStore
         {
             var item = Array.Find(_state.Items, candidate => candidate.Id == itemId);
             if (item is null || item.RemovedFromUnrelated || item.Timetable is not null ||
-                !item.IsManual && !item.Sources.Any(source => visibleGroups.Contains(source.GroupId)))
+                ProjectAuthorizedItem(item, visibleGroups) is not { } visible)
                 throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
-            return CopyItem(ScopeRegistrationEvidence(item, visibleGroups));
+            return CopyItem(visible);
         }
     }
 
@@ -37,7 +37,8 @@ public sealed partial class AcademicWorkflowStore
             var next = _state with { Items = items };
             if (disposition == AcademicItemDisposition.Unrelated)
                 next = WithFeedback(next, item, AcademicFeedbackAction.Ignored, reason: "忽略并移到与我无关", markedUnrelated: true);
-            else if (previous == AcademicItemDisposition.Unrelated && disposition == AcademicItemDisposition.Pending)
+            else if (previous == AcademicItemDisposition.Unrelated && disposition == AcademicItemDisposition.Pending &&
+                item.Participation != AcademicParticipationDecision.Declined)
                 next = WithFeedback(next, item, AcademicFeedbackAction.Accepted, reason: "将与我无关中的事项移回待确认",
                     forceLearningFeedback: true);
             else if (previous == AcademicItemDisposition.Pending &&
@@ -78,8 +79,12 @@ public sealed partial class AcademicWorkflowStore
                 Disposition = destination,
                 ReadReturnDisposition = null,
                 CalendarPlacement = destination == AcademicItemDisposition.Held ? placement : null,
-                Participation = destination == AcademicItemDisposition.Held && item.Participation == AcademicParticipationDecision.Participating
-                    ? item.Participation : null,
+                Participation = (destination, item.Participation) switch
+                {
+                    (AcademicItemDisposition.Held, AcademicParticipationDecision.Participating) => item.Participation,
+                    (AcademicItemDisposition.Unrelated, AcademicParticipationDecision.Declined) => item.Participation,
+                    _ => null
+                },
                 Value = value,
                 Status = restoringCancelled ? AcademicItemStatus.Review
                     : item.Status == AcademicItemStatus.Dismissed
@@ -115,8 +120,8 @@ public sealed partial class AcademicWorkflowStore
                 item.Status is AcademicItemStatus.Cancelled or AcademicItemStatus.Dismissed)
                 throw new InvalidOperationException("请先将事项挂起，再拖入周历。");
             var placement = new AcademicCalendarPlacement(date, time);
-            if (item.CalendarPlacement == placement) return;
-            items[index] = item with { Disposition = AcademicItemDisposition.Held, CalendarPlacement = placement };
+            if (item.CalendarPlacement == placement && item.UserSetPlacementTime == true) return;
+            items[index] = item with { Disposition = AcademicItemDisposition.Held, CalendarPlacement = placement, UserSetPlacementTime = true };
             Persist(_state with { Items = items });
         }
     }
@@ -235,6 +240,8 @@ public sealed partial class AcademicWorkflowStore
             items[index] = UpdateValue(item, edited, item.Sources, DateTimeOffset.UtcNow) with
             {
                 Status = AcademicItemStatus.Active,
+                UserSetPrimaryTime = true,
+                UserSetPlacementTime = keepPlacement ? true : null,
                 Disposition = AcademicItemDisposition.Held,
                 ReadReturnDisposition = null,
                 CalendarPlacement = keepPlacement ? new AcademicCalendarPlacement(date, edited.Time) : null

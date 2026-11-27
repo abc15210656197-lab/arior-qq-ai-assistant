@@ -469,7 +469,11 @@ public partial class App : Application
             // With the API connection, background work uses the model last chosen for it, at the service default.
             captureProviderOverride: () => AcademicGroupBackgroundModelSelection.Capture(true,
                 ApiConnection.Current?.Model, effort: null, academicCodex, academicQwen),
-            deferBackgroundWorkers: true);
+            deferBackgroundWorkers: true)
+        {
+            ReadServiceIdentity = (qwen, token) => qwen ? Task.FromResult(_qwenCredentials?.ReadConnectionRevision(ApiConnection.Current?.BaseUri))
+                : directCodex.ReadAccountStampAsync(token)
+        };
         _academicWorkflow.SelectProviderRecipient(clientPreferences.GlobalAiProvider == MainWindowViewModel.QwenProvider,
             authorizeExistingScope: clientPreferences.GlobalAiProvider == MainWindowViewModel.QwenProvider);
         viewModel.ConfigureMemoryDocument(memoryDocument, _academicWorkflow.NotifyWorkspaceMemoryChanged);

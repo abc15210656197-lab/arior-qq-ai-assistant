@@ -87,6 +87,8 @@ public sealed partial class AcademicNoticeExtractor
         "带 previous 的事项要结合旧卡留存的原文摘录判断是否同一场。摘录是对照资料，不是当前通知的引文。比较同一用途的时间：开场与报到、签到、入座、领票、报名或联系截止分别处理。先核对原文各自指什么，再判断是否冲突。" +
         "如果是同一场、只是重申安排或补充资料，确认可并入旧卡时返回 consistent:true、supplement:true。活动时间已有依据时保留；如需更正提取字段，按下方格式引用当前材料。只有发布方确实用新安排取代旧安排时才确认改期。转述、传闻、其他场次不能确认改期。\n" +
         "若确认同一事项明确改期，结合新旧安排、适用对象和已知参与决定判断用户是否需要调整行动；确有影响时附 schedule_change_affects_plans:true。仅改写措辞或补齐原安排时不标，不能推定用户参加。\n" +
+        "旧卡有 previous.sessions 时，确认改期须指明新通知替代的原安排：rescheduled_session 填对应场次 id；若通知明确调整的是主活动本身，填 primary。根据通知所指对象、原安排及出处判断；无法区分时返回 consistent:false 并说明。\n" +
+        "user_set_time 表示用户自行设置的时间。判断发布方是否改期，应对照旧通知的依据与新通知；仅与用户时间不同不能证明群里改期，旧通知没有依据时不要补造。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
@@ -102,7 +104,7 @@ public sealed partial class AcademicNoticeExtractor
     internal const string SingleOptionRule = "原文给出几个可选日期或时刻（例如“周六或周日”），而事项只取了其中一个，算不一致。";
     internal const string SeparateOccurrenceRule = "判断 previous 时，不同章节、不同周次或不同场次的作业和活动是两件事，不算同一件事改期或取消。";
     internal const string NoGuessedMinutesRule = "原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，猜成具体几点几分算不一致。";
-    internal const string CancellationRule = "change 为 cancel 时，对照旧卡，判断发布方是否确实取消了同一安排。遇到转述、猜测、改期或其他安排时返回 consistent:false 并说明疑点。若范围明确，整项取消给 cancellation_scope:\"whole\"；只取消部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions 数组，逐一使用 previous.sessions 中对应的 id。材料不足以区分时返回 consistent:false。";
+    internal const string CancellationRule = "change 为 cancel 时，独立核对发布方的当前通知与旧卡。永久取消填 calendar_change:\"cancel\"；原时段延期且新时间未定填 calendar_change:\"postpone\"。calendar_change_quote 逐字摘录当前通知中能说明判断的原话。遇到转述、猜测、给出具体新时间的改期或其他安排，返回 consistent:false。整项给 cancellation_scope:\"whole\"；仅涉及部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions，使用 previous.sessions 中对应的 id。延期未定不填 schedule。材料无法确定类型或范围时返回 consistent:false 并说明。";
 
     internal static string ReviewQuestion(AcademicAdvancedOptions advanced)
     {
@@ -139,6 +141,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 var candidate = candidates[index];
                 if (candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule || candidate.AwaitsScheduleReview ||
+                    candidate.UnresolvedRescheduledRegistrationSession ||
                     reviewRoutineItems && NeedsScheduleReview(candidate, notice, verifyWithProgram, advanced))
                     targets.Add(new(messageId, index));
                 foreach (var sessionProposal in (candidate.ScheduleProposals ?? []).Where(proposal => proposal.IsRegistrationSession &&
@@ -413,6 +416,13 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (candidate.CalendarCancellationTargetId is not null)
             return ApplyCancellationVerdict(candidate, notice, verdict, advanced);
+        var reviewed = ApplyScheduleDetails(candidate, notice, verdict, advanced);
+        return BindRescheduledSession(candidate, reviewed, notice, verdict);
+    }
+
+    private static AcademicCandidate ApplyScheduleDetails(AcademicCandidate candidate, AcademicNotice notice,
+        ReviewVerdict verdict, AcademicAdvancedOptions? advanced)
+    {
         var resolvable = candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule;
         var modelReason = verdict.ModelConcernResolved == true ? null : candidate.ModelReason;
         var waiting = candidate.AwaitsScheduleReview;
@@ -578,10 +588,14 @@ public sealed partial class AcademicNoticeExtractor
         item.Summary ?? item.Details, item.Evidence);
 
     private sealed record PreviousEvidenceWire(string SentAt, string Quote);
+    private sealed record UserTimeWire(string? Date, string? Time, string? EndTime);
+    private static UserTimeWire? ReviewUserTime(AcademicUserTime? value) => value is null ? null :
+        new(value.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(value.Time), FormatReviewClock(value.EndTime));
     private sealed record PreviousWire(string Title, string? Date, string? Time, string? EndTime,
         string? DateRole, string? Location, IReadOnlyList<PreviousEvidenceWire>? Evidence = null, string? Participation = null)
     {
-        public CancellationSessionWire[]? Sessions { get; init; }
+        public SavedSessionWire[]? Sessions { get; init; }
+        public UserTimeWire? UserSetTime { get; init; }
     }
 
     // The saved item the model said this message changes or repeats, as the review is shown it.
@@ -601,14 +615,16 @@ public sealed partial class AcademicNoticeExtractor
         if (target is not null)
         {
             var value = target.Value;
-            if (!includeMatching && candidate.Change == AcademicChange.Create &&
+            var showSessions = candidate.CalendarCancellationTargetId is not null || SavedSessionParent(candidate, notice) is not null;
+            if (!showSessions && !includeMatching && candidate.Change == AcademicChange.Create &&
                 value.Date == candidate.Date && value.Time == candidate.Time && value.EndTime == candidate.EndTime) return null;
             var evidence = EarlierEvidence(target, notice);
             return new(value.DisplayTitle ?? value.Title, Day(value.Date), FormatReviewClock(value.Time),
                 FormatReviewClock(value.EndTime), Role(value.DateRole), value.Location, evidence.Length == 0 ? null : evidence,
                 target.Participation switch { AcademicParticipationDecision.Participating => "participating", AcademicParticipationDecision.Declined => "declined", _ => null })
             {
-                Sessions = candidate.CalendarCancellationTargetId is null ? null : CancellationSessions(target)
+                Sessions = showSessions ? SavedReviewSessions(target, notice) : null,
+                UserSetTime = ReviewUserTime(target.UserTimeFor())
             };
         }
         if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == id) is { } saved &&
@@ -621,22 +637,26 @@ public sealed partial class AcademicNoticeExtractor
 
     private static PreviousEvidenceWire[] EarlierEvidence(AcademicItem target, AcademicNotice notice)
     {
-        var evidence = new[] { (target.Value, target.Sources.FirstOrDefault()) }
+        var evidence = new[] { (target.Value, target.Sources.Count == 1 ? target.Sources[0] : null) }
             .Concat((target.PreviousValues ?? []).Select(revision => (revision.Value, revision.Source)))
             .SelectMany(entry => new AcademicScheduleEvidence?[]
             {
                 entry.Item1.ScheduleEvidence,
-                entry.Item2 is { } source ? new(source, entry.Item1.Evidence) : null
+                !entry.Item1.EvidenceUnverified && entry.Item2 is { } source ? new(source, entry.Item1.Evidence) : null
             });
         return evidence.OfType<AcademicScheduleEvidence>()
-            .Where(entry => entry.Source.GroupId == notice.Source.GroupId &&
-                entry.Source.SentAtUtc <= notice.Source.SentAtUtc && entry.Source.MessageId != notice.Source.MessageId &&
-                !string.IsNullOrWhiteSpace(entry.Quote))
+            .Where(entry => IsEarlierReviewEvidence(entry, notice))
             .DistinctBy(entry => entry.Quote, StringComparer.Ordinal).Take(5)
-            .Select(entry => new PreviousEvidenceWire(entry.Source.SentAtUtc.ToOffset(BeijingOffset)
-                .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
-                entry.Quote.Length <= 600 ? entry.Quote : entry.Quote[..600])).ToArray();
+            .Select(ReviewEvidence).ToArray();
     }
+
+    private static bool IsEarlierReviewEvidence(AcademicScheduleEvidence entry, AcademicNotice notice) =>
+        entry.Source.GroupId == notice.Source.GroupId && entry.Source.SentAtUtc <= notice.Source.SentAtUtc &&
+        entry.Source.MessageId != notice.Source.MessageId && !string.IsNullOrWhiteSpace(entry.Quote);
+
+    private static PreviousEvidenceWire ReviewEvidence(AcademicScheduleEvidence entry) =>
+        new(entry.Source.SentAtUtc.ToOffset(BeijingOffset).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+            entry.Quote.Length <= 600 ? entry.Quote : entry.Quote[..600]);
 
     /// <summary>The model's clock, cited verbatim as a clock, when the local reader could not confirm it.</summary>
     private static TimeOnly? CitedClock(ReplyItem item, string timingEvidence, AcademicItemKind kind) =>
@@ -653,10 +673,13 @@ public sealed partial class AcademicNoticeExtractor
         public bool? ModelConcernResolved { get; init; }
         public bool? Supplement { get; init; }
         public bool? ScheduleChangeAffectsPlans { get; init; }
+        public string? RescheduledSession { get; init; }
         public string? Reason { get; init; }
         public ReviewedSchedule? Schedule { get; init; }
         public ReviewedFields? Fields { get; init; }
         public string? CancellationScope { get; init; }
+        public string? CalendarChange { get; init; }
+        public string? CalendarChangeQuote { get; init; }
         public string[]? CancelledSessions { get; init; }
     }
 

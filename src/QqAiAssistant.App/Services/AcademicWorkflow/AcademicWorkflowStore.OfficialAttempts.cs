@@ -6,23 +6,71 @@ public sealed partial class AcademicWorkflowStore
     {
         public DateTimeOffset? CodexAcademicRetryAtUtc { get; init; }
         public DateTimeOffset? QwenAcademicRetryAtUtc { get; init; }
+        public Dictionary<string, DateTimeOffset>? AcademicAccountHolds { get; init; }
     }
+
+    private string? _codexAcademicAccount, _qwenAcademicAccount;
+    private string? CurrentAcademicAccount => _currentRecipient == QwenRecipient ? _qwenAcademicAccount : _codexAcademicAccount;
+
+    internal void SelectAcademicAccountStamp(bool useQwen, string stamp)
+    {
+        if (stamp.Length is < 1 or > 128 || !stamp.All(char.IsAsciiHexDigit)) return;
+        lock (_sync)
+        {
+            var key = (useQwen ? "qwen:" : "codex:") + stamp;
+            if (useQwen) _qwenAcademicAccount = key;
+            else _codexAcademicAccount = key;
+            // Bind a hold from an older release, which only knew the service, once an account is identified.
+            var legacy = useQwen ? _state.QwenAcademicRetryAtUtc : _state.CodexAcademicRetryAtUtc;
+            if (legacy is not { } until) return;
+            var active = AccountHolds(DateTimeOffset.UtcNow);
+            if (until > DateTimeOffset.UtcNow && until > active.GetValueOrDefault(key)) active[key] = until;
+            Persist(useQwen ? _state with { QwenAcademicRetryAtUtc = null, AcademicAccountHolds = active }
+                : _state with { CodexAcademicRetryAtUtc = null, AcademicAccountHolds = active });
+        }
+    }
+
+    private Dictionary<string, DateTimeOffset> AccountHolds(DateTimeOffset now) =>
+        (_state.AcademicAccountHolds ?? []).Where(pair => pair.Value > now).ToDictionary();
 
     internal DateTimeOffset? ReadAcademicServiceHoldUtc(DateTimeOffset now)
     {
         lock (_sync)
         {
             var until = _currentRecipient == QwenRecipient ? _state.QwenAcademicRetryAtUtc : _state.CodexAcademicRetryAtUtc;
+            if (CurrentAcademicAccount is { } key)
+                until = _state.AcademicAccountHolds?.GetValueOrDefault(key) is { } bound && (until is null || bound > until) ? bound : until;
+            else if (_state.AcademicAccountHolds is { Count: > 0 } holds)
+            {
+                // Before the login is confirmed, wait only for holds belonging to this provider.
+                var prefix = _currentRecipient == QwenRecipient ? "qwen:" : "codex:";
+                var known = holds.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(pair => pair.Value).DefaultIfEmpty().Max();
+                if (until is null || known > until) until = known;
+            }
             return until > now ? until : null;
         }
     }
 
-    internal void ObserveAcademicServiceHold(DateTimeOffset retryAtUtc)
+    internal string? CaptureAcademicAccount()
+    {
+        lock (_sync) return CurrentAcademicAccount;
+    }
+
+    internal void ObserveAcademicServiceHold(DateTimeOffset retryAtUtc, string? dispatchedAccount = null)
     {
         lock (_sync)
         {
             var now = DateTimeOffset.UtcNow;
-            if (retryAtUtc <= now || ReadAcademicServiceHoldUtc(now) >= retryAtUtc) return;
+            if (retryAtUtc <= now) return;
+            if ((dispatchedAccount ?? CurrentAcademicAccount) is { } key)
+            {
+                var holds = AccountHolds(now);
+                if (holds.GetValueOrDefault(key) >= retryAtUtc) return;
+                holds[key] = retryAtUtc;
+                Persist(_state with { AcademicAccountHolds = holds });
+                return;
+            }
+            if (ReadAcademicServiceHoldUtc(now) >= retryAtUtc) return;
             Persist(_currentRecipient == QwenRecipient
                 ? _state with { QwenAcademicRetryAtUtc = retryAtUtc }
                 : _state with { CodexAcademicRetryAtUtc = retryAtUtc });
@@ -90,7 +138,7 @@ public sealed partial class AcademicWorkflowStore
 
     public void Retry(AcademicJob job, DateTimeOffset now) => FinishOfficialAttempts([job], now);
 
-    internal void FinishOfficialAttempts(IEnumerable<AcademicJob> jobs, DateTimeOffset now, DateTimeOffset? notBefore = null, string? retryFeedback = null)
+    internal void FinishOfficialAttempts(IEnumerable<AcademicJob> jobs, DateTimeOffset now, DateTimeOffset? notBefore = null, string? retryFeedback = null, bool waitingForAccount = false)
     {
         lock (_sync)
         {
@@ -108,7 +156,7 @@ public sealed partial class AcademicWorkflowStore
                     !job.AttemptInProgress && (!IsCurrentJob(job) || IsFailed(job))) continue;
                 var attempts = job.AttemptInProgress || job.ManualRetryGranted ? job.Attempts : Math.Min(MaximumAttempts, job.Attempts + 1);
                 var manualQueued = job.AttemptInProgress && active.ManualRetryGranted;
-                var retry = manualQueued ? now : now.AddSeconds(10 * (1 << Math.Max(0, attempts - 1)));
+                var retry = manualQueued || waitingForAccount ? now : now.AddSeconds(10 * (1 << Math.Max(0, attempts - 1)));
                 if (notBefore > retry) retry = notBefore.Value;
                 updates.Add(active with { Attempts = attempts, AttemptInProgress = false, TracksAttempts = true,
                     NotBeforeUtc = notBefore, RetryFeedback = retryFeedback ?? active.RetryFeedback, ManualRetryGranted = manualQueued, AuthorizationVersion = 0,

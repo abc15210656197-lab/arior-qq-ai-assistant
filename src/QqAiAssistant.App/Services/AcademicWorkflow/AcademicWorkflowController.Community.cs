@@ -114,6 +114,7 @@ internal sealed partial class AcademicWorkflowController
         var batchStartedUtc = DateTimeOffset.UtcNow;
         var preparedBatch = new List<AcademicNotice>();
         var attemptStarted = false;
+        string? dispatchedAccount = null;
         var triggerReason = retry.ManualQueued ? "手动重试一次" : retry.TotalAttempts == 0 ? "继续已登记消息" : "自动重试失败消息";
         AcademicSummaryModel? model = null;
         try
@@ -134,8 +135,15 @@ internal sealed partial class AcademicWorkflowController
                 .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal).ToArray();
             if (matched.Length == 0)
             {
-                store.FailCommunityAttempt([retry.Source], DateTimeOffset.UtcNow);
-                lock (_gate) _communityStatus = $"未在本机归档中找到 {group.Name} 该批次的原消息。";
+                const string missing = "未在本机归档中找到原消息，本次手动重试已结束。";
+                if (!retry.ManualQueued)
+                    store.FailCommunityAttempt([retry.Source], DateTimeOffset.UtcNow);
+                else if (store.CloseMissingCommunityManualRetry(retry))
+                    RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc, group.Id,
+                        group.Name, null, [new AcademicNotice(retry.Source, string.Empty)], new InvalidOperationException(missing),
+                        triggerReason: triggerReason);
+                lock (_gate) _communityStatus = retry.ManualQueued ? $"{group.Name}：{missing}" :
+                    $"未在本机归档中找到 {group.Name} 该批次的原消息。";
                 return true;
             }
             var overlapLimit = ReadingOptionsFor(matched[0].Source).CommunityOverlapMessages;
@@ -166,6 +174,7 @@ internal sealed partial class AcademicWorkflowController
                 .TakeLast(overlapLimit == AcademicReadingOptions.Unlimited ? 200 : overlapLimit)
                 .ToArray();
             var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
+            await RefreshServiceIdentityAsync(store, token);
             model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             var dynamicMemory = BuildNoticeMemory(store, preparedBatch);
             for (var index = 0; index < preparedBatch.Count; index++)
@@ -195,6 +204,7 @@ internal sealed partial class AcademicWorkflowController
                         operation.Cancel();
                         token.ThrowIfCancellationRequested();
                     }
+                    dispatchedAccount = store.CaptureAcademicAccount();
                     attemptStarted = true;
                 }
             }, () => ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
@@ -248,9 +258,9 @@ internal sealed partial class AcademicWorkflowController
             try
             {
                 // A preparation failure delays this source without consuming an unstarted model attempt.
+                var held = await ObserveServiceQuotaAsync(store, error, token, dispatchedAccount);
                 store.FailCommunityAttempt(attemptStarted ? preparedBatch.Select(item => item.Source).ToArray() : [retry.Source],
-                    DateTimeOffset.UtcNow, (error as LocalAiException)?.RetryAtUtc);
-                if (error is LocalAiException { IsAccountQuota: true, RetryAtUtc: { } hold }) store.ObserveAcademicServiceHold(hold);
+                    DateTimeOffset.UtcNow, held ? null : (error as LocalAiException)?.RetryAtUtc, waitingForAccount: held);
             }
             catch
             {
@@ -345,6 +355,7 @@ internal sealed partial class AcademicWorkflowController
                 authorizedFromUtc: authorizedFrom);
             var notices = messages.Where(notice => notice.Source.SentAtUtc >= start).ToArray();
             var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
+            if (notices.Length > 0) await RefreshServiceIdentityAsync(store, token);
             var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             // Persist the complete observed window before starting any model call. Failed and unstarted sources
             // remain individually resumable even when this coverage cursor advances or the application restarts.
@@ -372,6 +383,7 @@ internal sealed partial class AcademicWorkflowController
                 var batchStartedUtc = DateTimeOffset.UtcNow;
                 var preparedBatch = batch.ToList();
                 var attemptStarted = false;
+                string? dispatchedAccount = null;
                 void UpdateActiveBatch(string stage)
                 {
                     var previews = AcademicProcessingLedgerBuilder.BuildLiveMessages(preparedBatch);
@@ -420,6 +432,7 @@ internal sealed partial class AcademicWorkflowController
                                 operation.Cancel();
                                 token.ThrowIfCancellationRequested();
                             }
+                            dispatchedAccount = store.CaptureAcademicAccount();
                             attemptStarted = true;
                         }
                     }, () => ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
@@ -475,10 +488,10 @@ internal sealed partial class AcademicWorkflowController
 
                 catch (Exception error) when (!token.IsCancellationRequested && error is LocalAiException or System.IO.InvalidDataException)
                 {
+                    var held = await ObserveServiceQuotaAsync(store, error, token, dispatchedAccount);
                     if (attemptStarted)
                         store.FailCommunityAttempt(batch.Select(item => item.Source).ToArray(), DateTimeOffset.UtcNow,
-                            (error as LocalAiException)?.RetryAtUtc);
-                    if (error is LocalAiException { IsAccountQuota: true, RetryAtUtc: { } hold }) store.ObserveAcademicServiceHold(hold);
+                            held ? null : (error as LocalAiException)?.RetryAtUtc, waitingForAccount: held);
                     if (attemptStarted && preparedBatch.Count > 0)
                     {
                         var firstSource = preparedBatch[0].Source;

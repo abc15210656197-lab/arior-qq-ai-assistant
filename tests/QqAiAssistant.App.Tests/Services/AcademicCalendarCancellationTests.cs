@@ -1,6 +1,8 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.Json;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -75,6 +77,144 @@ public sealed class AcademicCalendarCancellationTests : IDisposable
         Assert.False(removed.ReminderPending);
         Assert.True(removed.Removed);
         Assert.Equal(cancellation.Evidence, removed.Citation.Quote);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PostponedCalendarSlotChangesOnlyWhenTheUserAdoptsTheNewTime(bool removeFirst)
+    {
+        var store = Open();
+        store.Enable([Group], Start);
+        store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { HeldItemChange = AcademicHeldItemChange.MoveAutomatically });
+        var originalSource = Source("original", 1);
+        ApplyOfficial(store, originalSource, Activity);
+        var id = Original(store).Id;
+        store.SetItemDisposition(id, AcademicItemDisposition.Held);
+        var before = Assert.Single(Original(store).GetCalendarItems());
+
+        var delaySource = Source("postpone", 2);
+        const string body = "新时间待定，原定周五的城市夜间观测延期。";
+        var postponement = await ExtractCalendarChange(delaySource, Original(store), body, "postpone");
+        Assert.False(postponement.NeedsReview);
+        Assert.True(postponement.IsUndatedPostponement);
+        ApplyOfficial(store, delaySource, postponement);
+        var delay = Assert.Single(Original(store).CalendarCancellations ?? []);
+        Assert.True(delay.IsPostponement);
+        Assert.Equal(delaySource, delay.Citation.Source);
+        Assert.Equal(before.Value.Date, Assert.Single(Original(store).GetCalendarItems()).Value.Date);
+        store.AcknowledgeCalendarCancellation(id, delay.Key);
+        if (removeFirst) store.RemoveCancelledCalendarItem(id, delay.Key);
+
+        var newSource = Source("replacement", 3);
+        var replacement = Activity with { Change = AcademicChange.Update, TargetItemId = id,
+            Date = new DateOnly(2026, 11, 25), Evidence = "城市夜间观测改在11月25日18:30至20:00。" };
+        ApplyOfficial(store, newSource, replacement);
+        store = Open();
+        var pending = Original(store);
+        Assert.Equal(Activity.Date, pending.Value.Date);
+        Assert.Equal(removeFirst ? 0 : 1, pending.GetCalendarItems().Count());
+        var choice = Assert.Single(pending.UserScheduleUpdates ?? []);
+        Assert.True(choice.CanAdopt);
+        Assert.Equal(originalSource, choice.Previous.ScheduleEvidence?.Source);
+        Assert.Equal(newSource, choice.CurrentEvidence.Source);
+        Assert.Equal(delay.Key, choice.PostponementKey);
+
+        store.AcknowledgeUserScheduleUpdate(id, choice.Key);
+        ApplyOfficial(store, Source("same-replacement", 4), replacement);
+        Assert.Equal(choice.Key, Assert.Single(Original(store).UserScheduleUpdates ?? []).Key);
+        Assert.Equal(removeFirst ? 0 : 1, Original(store).GetCalendarItems().Count());
+        store.AdoptUserScheduleUpdate(id, choice.Key);
+        store.AdoptUserScheduleUpdate(id, choice.Key);
+        store.RemoveCancelledCalendarItem(id, delay.Key);
+
+        var saved = Original(Open());
+        Assert.Equal(id, saved.Id);
+        Assert.Equal(replacement.Date, Assert.Single(saved.GetCalendarItems()).Value.Date);
+        Assert.Null(saved.Participation);
+        Assert.True(Assert.Single(saved.CalendarCancellations ?? []).ReplacementAdopted);
+        Assert.False(Assert.Single(saved.UserScheduleUpdates ?? []).CanAdopt);
+    }
+
+    [Fact]
+    public async Task FinalCancellationAfterTheOldSlotWasRemovedRetiresItsPendingReplacement()
+    {
+        var store = Open();
+        store.Enable([Group], Start);
+        ApplyOfficial(store, Source("original", 1), Activity);
+        var id = Original(store).Id;
+        store.SetItemDisposition(id, AcademicItemDisposition.Held);
+
+        var delay = Source("delay", 2);
+        ApplyOfficial(store, delay, await ExtractCalendarChange(delay, Original(store), "新时间待定，城市夜间观测延期。", "postpone"));
+        var delayNotice = Assert.Single(Original(store).CalendarCancellations ?? []);
+        store.RemoveCancelledCalendarItem(id, delayNotice.Key);
+
+        var replacement = Activity with { Change = AcademicChange.Update, TargetItemId = id,
+            Date = new DateOnly(2026, 11, 25), Evidence = "城市夜间观测改在11月25日18:30至20:00。" };
+        ApplyOfficial(store, Source("replacement", 3), replacement);
+        var pending = Assert.Single(Original(store).UserScheduleUpdates ?? []);
+        Assert.True(pending.CanAdopt);
+
+        var cancellation = Source("final-cancellation", 4);
+        ApplyOfficial(store, cancellation, await ExtractCalendarChange(cancellation, Original(store),
+            "此前宣布延期的城市夜间观测现正式取消。", "cancel"));
+        store = Open();
+        var saved = Original(store);
+        var final = Assert.Single(saved.CalendarCancellations ?? [], notice => !notice.IsPostponement);
+        Assert.Equal(cancellation, final.Citation.Source);
+        Assert.True(final.Removed);
+        Assert.False(Assert.Single(saved.UserScheduleUpdates ?? []).CanAdopt);
+        store.AdoptUserScheduleUpdate(id, pending.Key);
+        ApplyOfficial(store, Source("repeated-old-replacement", 5), replacement);
+        saved = Assert.Single(Open().Snapshot().Items, item => item.Id == id);
+        Assert.Equal(Activity.Date, saved.Value.Date);
+        Assert.Empty(saved.GetCalendarItems());
+        Assert.DoesNotContain(saved.UserScheduleUpdates ?? [], notice => notice.CanAdopt);
+    }
+
+    [Fact]
+    public void AdoptingNewTimeForAPostponedSessionRestoresOnlyThatSession()
+    {
+        var store = Open();
+        store.Enable([Group], Start);
+        var source = Source("registration", 1);
+        var morning = new AcademicRegistrationSession(new(2026, 11, 23), new(9, 0), null, null, null,
+            new(source, "上午场11月23日09:00开始。")) { Title = "上午场" };
+        var afternoon = morning with { Time = new(15, 0), Title = "下午场" };
+        var signup = new AcademicCandidate("报名城市夜间观测", AcademicItemKind.Task, "请在11月20日17:00前报名。",
+            Date: new(2026, 11, 20), Time: new(17, 0), DateRole: AcademicDateRole.Deadline)
+            { Registration = new("城市夜间观测") { Sessions = [morning, afternoon] } };
+        ApplyOfficial(store, source, signup);
+        var id = Original(store).Id;
+        store.SetParticipation(id, true);
+        store.SetRegistrationSession(id, morning, true);
+        store.SetRegistrationSession(id, afternoon, true);
+        var slotId = Original(store).RegistrationSessionId(morning);
+        ApplyOfficial(store, Source("morning-delay", 2), new("上午场", AcademicItemKind.Event,
+            "上午场延期，新时间待定。", Change: AcademicChange.Cancel)
+        {
+            SameSavedItemId = id, CancelledRegistrationSessionIds = [slotId], IsUndatedPostponement = true
+        });
+        var delay = Assert.Single(Original(store).CalendarCancellations ?? []);
+        Assert.Equal(3, Original(store).GetCalendarItems().Count());
+        store.RemoveCancelledCalendarItem(id, delay.Key);
+        Assert.Equal(2, Original(store).GetCalendarItems().Count());
+
+        var newDate = morning.Date.AddDays(2);
+        ApplyOfficial(store, Source("new-morning", 3), new("上午场", AcademicItemKind.Event,
+            "上午场改在11月25日10:00。", Date: newDate, Time: new(10, 0), DateRole: AcademicDateRole.Start)
+        {
+            SameSavedItemId = id, RescheduledRegistrationSessionId = slotId, ConfirmedScheduleChange = true
+        });
+        var pending = Assert.Single(Original(store).UserScheduleUpdates ?? []);
+        Assert.Equal(2, Original(store).GetCalendarItems().Count());
+        store.AdoptUserScheduleUpdate(id, pending.Key);
+        var calendar = Original(Open()).GetCalendarItems().ToArray();
+        Assert.Equal(3, calendar.Length);
+        Assert.Contains(calendar, item => item.Value.Date == newDate && item.Value.Time == new TimeOnly(10, 0));
+        Assert.Contains(calendar, item => item.Value.Date == afternoon.Date && item.Value.Time == afternoon.Time);
+        Assert.Contains(calendar, item => item.Value.Date == signup.Date && item.Value.Time == signup.Time);
     }
 
     [Fact]
@@ -260,6 +400,37 @@ public sealed class AcademicCalendarCancellationTests : IDisposable
     private static AcademicCandidate WholeCancellation(string id) =>
         new(Activity.Title, AcademicItemKind.Event, "城市夜间观测取消。", Change: AcademicChange.Cancel)
             { TargetItemId = id, CancelsWholeSchedule = true };
+
+    private static async Task<AcademicCandidate> ExtractCalendarChange(AcademicSource source, AcademicItem item, string body, string change)
+    {
+        var value = item.Value;
+        var notice = new AcademicNotice(source, body)
+        {
+            CatalogSavedItems = [item],
+            SavedItemsForComparison = [new(value.Title, value.Kind, Course: null, Audience: null, DateRole: value.DateRole,
+                Date: value.Date, Time: value.Time, EndTime: value.EndTime, Location: value.Location, TimeWording: null,
+                ActivityTitle: null, Session: null, IsOfficial: true, IsCompleted: false) { ItemId = item.Id }]
+        };
+        var draft = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
+        {
+            title = value.Title, kind = "event", change, evidence = body,
+            needs_review = false, target_item = item.Id
+        } } } });
+        var verdict = JsonSerializer.Serialize(new[] { new { id = "r1", consistent = true, calendar_change = change,
+            calendar_change_quote = body, cancellation_scope = "whole" } });
+        var extractor = new AcademicNoticeExtractor(new CalendarReplies(draft, verdict), null, reviewSchedules: true);
+        return Assert.Single((await extractor.ExtractAsync([notice], verifyWithAi: true))[source.MessageId]);
+    }
+
+    private sealed class CalendarReplies(string draft, string verdict) : ILocalAiClient
+    {
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AiCompletion(request.Question.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, StringComparison.Ordinal)
+                ? verdict : draft, AiCompletionStatus.Completed, "stop"));
+    }
 
     private static AcademicItem Original(AcademicWorkflowStore store) => Assert.Single(store.Snapshot().Items);
 

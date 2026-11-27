@@ -301,6 +301,12 @@ internal static class AcademicExtractionWire
 
         if (!string.IsNullOrWhiteSpace(request.DynamicContextMemory))
             payload["dynamic_context_memory"] = request.DynamicContextMemory;
+        var priorSchedules = CatalogEvidenceRows(request);
+        if (priorSchedules.Count > 0) payload["prior_schedule_evidence_by_notice"] = priorSchedules;
+        var activityClarifications = request.Evidence
+            .Where(row => row.AcademicActivityClarificationContext is not null && row.AcademicContextFor is null && !row.AcademicTranscriptOnly)
+            .ToDictionary(row => row.MessageId, row => row.AcademicActivityClarificationContext!, StringComparer.Ordinal);
+        if (activityClarifications.Count > 0) payload["activity_clarifications_by_notice"] = activityClarifications;
         if (!string.IsNullOrWhiteSpace(request.AcademicBatchExtraRules))
             payload["batch_extra_rules"] = request.AcademicBatchExtraRules;
 
@@ -520,6 +526,8 @@ internal static class AcademicExtractionWire
             total += Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(ExpandedSavedItemRows(request), options));
         if (request.AcademicExistingItems.Count > 0)
             total += Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(request.AcademicExistingItems, options));
+        var prior = CatalogEvidenceRows(request);
+        if (prior.Count > 0) total += Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(prior, options));
         return total;
     }
 
@@ -532,6 +540,8 @@ internal static class AcademicExtractionWire
             total += JsonSerializer.Serialize(ExpandedSavedItemRows(request), options).Length;
         if (request.AcademicExistingItems.Count > 0)
             total += JsonSerializer.Serialize(request.AcademicExistingItems, options).Length;
+        var prior = CatalogEvidenceRows(request);
+        if (prior.Count > 0) total += JsonSerializer.Serialize(prior, options).Length;
         return total;
     }
 
@@ -552,6 +562,8 @@ internal static class AcademicExtractionWire
         if (item.IsReview) row["review"] = true;
         if (!item.IsOfficial) row["official"] = false;
         if (item.HasSessions || item.Session is not null || item.ScheduledSessions.Count > 0) row["has_sessions"] = true;
+        if (item.UserSetTime is { } userTime) row["user_set_time"] = ManualTimeRow(userTime);
+        if (item.UserTimedSessions.Count > 0) row["user_timed_sessions"] = item.UserTimedSessions.Select(CompactSessionRow).ToArray();
         if (item.RegistrationActions is not null) row["participation_ui"] = item.RegistrationActions;
         if (item.GroupCode is { Length: > 0 } groupCode) row["g"] = groupCode;
         return row;
@@ -577,6 +589,8 @@ internal static class AcademicExtractionWire
         if (item.TimeWording is not null) row["time_wording"] = item.TimeWording;
         if (item.Details is not null) row["details"] = item.Details;
         if (item.Evidence is not null) row["evidence"] = item.Evidence;
+        if (item.UserSetTime is { } userTime) row["user_set_time"] = ManualTimeRow(userTime);
+        if (item.PriorScheduleEvidence is { } prior) row["prior_schedule_evidence"] = CitationRow(prior);
         if (item.SourceGroupName is not null) row["source_group"] = item.SourceGroupName;
         if (item.ActivityTitle is not null) row["activity_title"] = item.ActivityTitle;
         if (item.Session is { } session) row["session"] = CompactSessionRow(session);
@@ -598,8 +612,28 @@ internal static class AcademicExtractionWire
         if (AcademicClockTime.Format(slot.Time) is { } time) row["time"] = time;
         if (AcademicClockTime.Format(slot.EndTime) is { } endTime) row["end_time"] = endTime;
         if (slot.Location is not null) row["location"] = slot.Location;
+        if (slot.UserSetTime is { } userTime) row["user_set_time"] = ManualTimeRow(userTime);
+        if (slot.PriorScheduleEvidence is { } prior) row["prior_schedule_evidence"] = CitationRow(prior);
         return row;
     }
+
+    private static object ManualTimeRow(AcademicUserTime value) => new
+    {
+        date = value.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        time = AcademicClockTime.Format(value.Time), end_time = AcademicClockTime.Format(value.EndTime)
+    };
+
+    private static object CitationRow(AcademicCatalogCitation value) => new { sent_at = value.SentAt, quote = value.Quote };
+
+    private static Dictionary<string, object[]> CatalogEvidenceRows(AiRequest request) => request.Evidence
+        .Where(row => row.AcademicContextFor is null && !row.AcademicTranscriptOnly && row.AcademicPriorScheduleEvidence.Count > 0)
+        .ToDictionary(row => row.MessageId, row => row.AcademicPriorScheduleEvidence.Select(entry =>
+        {
+            var citation = new Dictionary<string, object?> { ["item_id"] = entry.ItemId, ["sent_at"] = entry.Citation.SentAt,
+                ["quote"] = entry.Citation.Quote };
+            if (entry.SessionTitle is not null) citation["session_title"] = entry.SessionTitle;
+            return (object)citation;
+        }).ToArray(), StringComparer.Ordinal);
 
     private static string KindWire(AcademicItemKind kind) => kind switch
     {

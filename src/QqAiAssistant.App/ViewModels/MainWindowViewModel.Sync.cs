@@ -69,9 +69,11 @@ public sealed partial class MainWindowViewModel
         finally { _preparingQuestionRange = false; }
     }
 
-    public async Task<bool> EnsureArchiveReadyForQuestionAsync(CancellationToken cancellationToken)
+    public async Task<bool> EnsureArchiveReadyForQuestionAsync(CancellationToken cancellationToken, Guid? questionGeneration = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var active = _chatScopeManager?.GetCurrent();
+        if (questionGeneration.HasValue && active?.Generation != questionGeneration.Value) return false;
         _automaticSyncPaused = false;
         QuestionUsedArchivedOnly = false;
         _lastQuestionSyncReusedRecent = false;
@@ -82,7 +84,6 @@ public sealed partial class MainWindowViewModel
             return true;
         }
         if (_liveSession is not IArchiveReadinessSession readiness) return true;
-        var active = _chatScopeManager!.GetCurrent();
         if (active is null) return false;
         var version = _readinessVersion;
         var retryFromCheckpoint = false;

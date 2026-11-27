@@ -3,10 +3,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 internal sealed partial class AcademicWorkflowController
 {
     public Task AnswerClarificationAsync(string id, string answer) => ChangeAsync(store =>
-    {
-        store.AnswerClarification(id, answer, VisibleBackgroundGroups(), DateTimeOffset.UtcNow);
-        store.SaveAnswerKnowledge(id, VisibleBackgroundGroups(), DateTimeOffset.UtcNow);
-    }, cancelCurrent: true);
+        store.AnswerClarification(id, answer, VisibleBackgroundGroups(), DateTimeOffset.UtcNow), cancelCurrent: true);
 
     public Task DismissClarificationAsync(string id) => ChangeAsync(store =>
     {

@@ -128,6 +128,36 @@ public sealed class AcademicCommunityAttemptTests
     }
 
     [Fact]
+    public void MissingSourceClosesTheManualActionAndTheNextQueuedMessageCanRunAfterReopen()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        var missing = Source("missing");
+        var next = Source("present") with { SentAtUtc = Sent.AddSeconds(2) };
+        var now = Sent.AddMinutes(2);
+        var groups = new HashSet<string>(StringComparer.Ordinal) { missing.GroupId };
+        Register(store, [missing, next], Sent.AddMinutes(1));
+        Assert.Equal(1, store.QueueCommunityManualRetry(missing.GroupId, missing.GroupName,
+            [(missing.MessageId, missing.SentAtUtc)], now));
+        var queued = Assert.IsType<AcademicCommunityAttempt>(store.ReadDueCommunityAttempt(now, groups));
+        Assert.Equal(missing, queued.Source);
+        Assert.True(store.CloseMissingCommunityManualRetry(queued));
+        Assert.False(store.CloseMissingCommunityManualRetry(queued));
+
+        store = fixture.Open();
+        var state = Assert.IsType<AcademicCommunityAttempt>(store.ReadSourceAttemptState(missing));
+        Assert.False(state.ManualQueued);
+        Assert.Equal(0, state.AutomaticAttempts);
+        Assert.Equal(0, state.TotalAttempts);
+        Assert.Equal(next, store.ReadDueCommunityAttempt(now, groups)!.Source);
+        Assert.True(store.TryBeginCommunityAttempt(store.Snapshot().CommunityAuthorizationVersion, [next], now));
+        Assert.Equal(1, store.QueueCommunityManualRetry(missing.GroupId, missing.GroupName,
+            [(missing.MessageId, missing.SentAtUtc)], now));
+        Assert.True(store.ReadDueCommunityAttempt(now, groups)!.ManualQueued);
+        Assert.Equal(missing, store.ReadDueCommunityAttempt(now, groups)!.Source);
+    }
+
+    [Fact]
     public void HistoricalFailedAttemptsAreImportedOnceRatherThanResetByTheNewQueue()
     {
         using var fixture = new Fixture();

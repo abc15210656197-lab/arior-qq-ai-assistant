@@ -277,12 +277,21 @@ public sealed class AcademicAlignmentFixesTests
             [], null, BaseTime, BaseTime.AddSeconds(2), TimeSpan.FromSeconds(2).Ticks,
             new AiTokenUsage(100, 30, 130), 1, 1, ChatHistoryTurnStatus.Completed)
         {
-            IsAcademicChatContext = true
+            IsAcademicChatContext = true,
+            ContextScope = scope
         };
 
         // Codec round-trip and invariant checks.
         var roundTripped = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(academicTurn, "10001"), "10001");
         Assert.True(roundTripped.IsAcademicChatContext);
+        Assert.True(roundTripped.ContextScope!.ToQueryScope().HasSameCoverage(scope.ToQueryScope()));
+        Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(
+            academicTurn with { ContextScope = scope with { AccountId = "20002" } }, "10001"));
+        Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(
+            academicTurn with { IsAcademicChatContext = false }, "10001"));
+        var publicTurn = academicTurn with { IsAcademicChatContext = false, PublicWebSources = [] };
+        var restoredWeb = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(publicTurn, "10001"), "10001");
+        Assert.True(restoredWeb.ContextScope!.ToQueryScope().HasSameCoverage(scope.ToQueryScope()));
         Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(academicTurn with { Scope = scope }, "10001"));
         Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(academicTurn with { Sources = [new("m1", "qq")] }, "10001"));
 
@@ -300,7 +309,8 @@ public sealed class AcademicAlignmentFixesTests
         {
             TurnId = Guid.NewGuid().ToString("N"),
             Question = "本地材料记录",
-            IsAcademicChatContext = false
+            IsAcademicChatContext = false,
+            ContextScope = null
         };
         var interruptedAcademic = academicTurn with
         {
@@ -309,7 +319,12 @@ public sealed class AcademicAlignmentFixesTests
             Status = ChatHistoryTurnStatus.Interrupted
         };
 
-        var store = new InMemoryHistoryStore([academicTurn, inScopeQq, outOfScopeQq, plainUnscoped, interruptedAcademic]);
+        var legacy = academicTurn with { TurnId = Guid.NewGuid().ToString("N"), ContextScope = null };
+        var legacyJson = ChatHistoryCodec.Encode(legacy, "10001");
+        Assert.DoesNotContain("contextScope", legacyJson, StringComparison.Ordinal);
+        var localOnly = ChatHistoryCodec.Decode(legacyJson, "10001");
+        Assert.True(localOnly.IsAcademicChatContext);
+        var store = new InMemoryHistoryStore([roundTripped, inScopeQq, outOfScopeQq, plainUnscoped, interruptedAcademic, localOnly]);
         var currentScope = new QueryScope(["g-1"], BaseTime, BaseTime.AddDays(2));
         var eligible = await HarnessConversationHistory.ReadEligibleAsync(store, "session-1", currentScope);
 

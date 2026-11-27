@@ -92,6 +92,12 @@ internal sealed partial class AcademicReplayDrawerSource : IAcademicDrawerSource
     public Task AcknowledgeScheduleUpdateAsync(string itemId, string key) =>
         ChangeAsync(store => store.AcknowledgeScheduleUpdate(itemId, key, _groupIds));
 
+    public Task AcknowledgeUserScheduleUpdateAsync(string itemId, string key) =>
+        ChangeAsync(store => store.AcknowledgeUserScheduleUpdate(itemId, key, _groupIds));
+
+    public Task AdoptUserScheduleUpdateAsync(string itemId, string key) =>
+        ChangeAsync(store => store.RecordUserChange("采用群里最新时间", () => store.AdoptUserScheduleUpdate(itemId, key, _groupIds)));
+
     public Task ResolveScheduleProposalAsync(string itemId, string proposalId, bool accept, AcademicDrawerDraft? correction = null) =>
         ChangeAsync(store => store.ResolveScheduleProposal(itemId, proposalId, accept, _groupIds,
             correction is null ? null : new AcademicScheduleCorrection(correction.Title, correction.Date,

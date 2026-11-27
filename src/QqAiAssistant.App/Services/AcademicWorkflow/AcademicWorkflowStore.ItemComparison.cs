@@ -37,9 +37,7 @@ public sealed partial class AcademicWorkflowStore
             AttachReplyWebExcerpts(notices, authorized);
             var referenceInstant = referenceUtc ?? notices.Max(notice => notice.Source.SentAtUtc);
             var cutoffDate = BeijingDate(referenceInstant).AddDays(-RecentlyExpiredCatalogDays);
-            // A merged item's chosen title and time can derive from any contributing source. Require
-            // the whole current derivation to be in scope rather than sending a hidden group's words.
-            var eligible = _state.Items
+            var eligible = AuthorizedItemViews(authorized)
                 .Where(item => IsSavedComparisonItem(item, authorized) &&
                     IsWithinCatalogWindow(item, cutoffDate) &&
                     AcademicExtractionWire.CleanName(item.Value.DisplayTitle ?? item.Value.Title, 200) is not null)
@@ -121,7 +119,7 @@ public sealed partial class AcademicWorkflowStore
                 return [];
             }
 
-            var eligible = _state.Items.Where(item => IsSavedComparisonItem(item, authorized)).ToArray();
+            var eligible = AuthorizedItemViews(authorized).Where(item => IsSavedComparisonItem(item, authorized)).ToArray();
             var byId = eligible.ToDictionary(item => item.Id, StringComparer.Ordinal);
             var fallbackWireIds = BuildCatalogWireIds(eligible);
             var results = new List<AcademicSavedItemDetail>();
@@ -159,23 +157,14 @@ public sealed partial class AcademicWorkflowStore
         var title = AcademicExtractionWire.CleanName(value.DisplayTitle ?? value.Title, 200);
         if (title is null) return null;
         var registration = value.Registration;
-        var session = registration?.Session is { } original ? new AcademicSavedSessionComparison(original.Date, original.Time,
-            original.EndTime, AcademicExtractionWire.CleanName(original.Location, 200)) : null;
+        var session = registration?.Session is { } original ? DescribeSlot(original, null) : null;
         var allSessions = item.GetRegistrationSessions()
             .Take(MaximumExpandedSessions)
-            .Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime,
-                AcademicExtractionWire.CleanName(slot.Location, 200))
-            {
-                Title = AcademicExtractionWire.CleanName(slot.Title ?? registration?.ActivityTitle, 160)
-            }).ToArray();
+            .Select(slot => DescribeSlot(slot, slot.Title ?? registration?.ActivityTitle)).ToArray();
         var scheduled = item.GetDisposition() == AcademicItemDisposition.Held
             ? item.GetRegistrationSessions().Where(item.IsRegistrationSessionSelected)
                 .Take(MaximumExpandedSessions)
-                .Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime,
-                    AcademicExtractionWire.CleanName(slot.Location, 200))
-                {
-                    Title = AcademicExtractionWire.CleanName(slot.Title ?? registration?.ActivityTitle, 160)
-                }).ToArray()
+                .Select(slot => DescribeSlot(slot, slot.Title ?? registration?.ActivityTitle)).ToArray()
             : [];
         var primarySource = item.Sources
             .OrderByDescending(source => !source.IsCommunity && source.GroupId == notice.Source.GroupId)
@@ -203,17 +192,30 @@ public sealed partial class AcademicWorkflowStore
             Evidence: CleanMultilineDetail(value.Evidence, MaximumExpandedEvidenceLength),
             ActivityTitle: AcademicExtractionWire.CleanName(registration?.ActivityTitle, 160),
             Session: session,
-            IsOfficial: item.IsManual || item.Sources.Any(source => !source.IsCommunity),
+            IsOfficial: item.IsManual && item.Sources.Count == 0 || item.Sources.Any(source => !source.IsCommunity),
             IsCompleted: item.IsCompleted,
             IsReview: item.Status == AcademicItemStatus.Review)
         {
             WireId = wireId,
+            UserSetTime = item.UserTimeFor(),
+            PriorScheduleEvidence = CatalogPrimaryCitation(item, notice),
             SourceGroupName = AcademicExtractionWire.CleanName(primarySource?.GroupName, 256),
             RegistrationActions = AcademicRegistrationActions.Describe(item, autoUnrelatedIds?.Contains(item.Id) == true, authorized),
             CanUpdateTarget = canUpdateTarget,
             Sessions = allSessions,
             ScheduledSessions = scheduled
         };
+
+        AcademicSavedSessionComparison DescribeSlot(AcademicRegistrationSession slot, string? title)
+        {
+            var userTime = item.UserTimeFor(item.RegistrationSessionId(slot));
+            return new(slot.Date, slot.Time, slot.EndTime, AcademicExtractionWire.CleanName(slot.Location, 200))
+            {
+                Title = AcademicExtractionWire.CleanName(title, 160),
+                UserSetTime = userTime,
+                PriorScheduleEvidence = userTime is null ? null : CatalogCitation(slot.Evidence, notice)
+            };
+        }
     }
 
     private static bool IsSavedWebExcerpt(AcademicNotice material) =>
@@ -232,7 +234,7 @@ public sealed partial class AcademicWorkflowStore
         if (carriersByNotice.Length == 0) return;
 
         var keys = carriersByNotice.SelectMany(row => row.Carriers).Select(Key).ToHashSet();
-        var quotes = _state.Items.Where(item => !item.IsManual && item.Timetable is null &&
+        var quotes = AuthorizedItemViews(authorized).Where(item => !item.IsManual && item.Timetable is null &&
                 item.Sources.Count > 0 && item.Sources.All(source => authorized.Contains(source.GroupId)))
             .SelectMany(item => CandidateScheduleEvidence(item.Value))
             .Where(evidence => evidence.LinkedMaterial is { Origin: AcademicMaterialOrigin.Web } && keys.Contains(Key(evidence.Source)))
@@ -288,7 +290,7 @@ public sealed partial class AcademicWorkflowStore
         var value = item.Value;
         var title = AcademicExtractionWire.CleanName(value.DisplayTitle ?? value.Title, 200);
         if (title is null) return null;
-        var isOfficial = item.IsManual || item.Sources.Any(source => !source.IsCommunity);
+        var isOfficial = item.IsManual && item.Sources.Count == 0 || item.Sources.Any(source => !source.IsCommunity);
         var hasSessions = item.GetRegistrationSessions().Count > 0;
         var groupCode = CatalogGroupCode(item);
         return new(title, value.Kind, Course: null, Audience: null, value.DateRole, value.Date, value.Time, value.EndTime,
@@ -299,6 +301,12 @@ public sealed partial class AcademicWorkflowStore
             WireId = wireId,
             IsReview = item.Status == AcademicItemStatus.Review,
             HasSessions = hasSessions,
+            UserSetTime = item.UserTimeFor(),
+            UserTimedSessions = item.UserTimedSessionIds is { IsDefaultOrEmpty: false }
+                ? item.GetRegistrationSessions().Where(slot => item.UserTimeFor(item.RegistrationSessionId(slot)) is not null)
+                    .Take(MaximumExpandedSessions).Select(slot => new AcademicSavedSessionComparison(slot.Date, slot.Time, slot.EndTime, null)
+                    { Title = AcademicExtractionWire.CleanName(slot.Title ?? value.Registration?.ActivityTitle, 160) }).ToArray()
+                : [],
             RegistrationActions = AcademicRegistrationActions.Describe(item, autoUnrelatedIds?.Contains(item.Id) == true, authorized),
             GroupCode = groupCode
         };
@@ -306,7 +314,7 @@ public sealed partial class AcademicWorkflowStore
 
     private static string? CatalogGroupCode(AcademicItem item)
     {
-        if (item.IsManual) return "manual";
+        if (item.IsManual && item.Sources.Count == 0) return "manual";
         var official = item.Sources
             .Where(source => !source.IsCommunity && !string.IsNullOrWhiteSpace(source.GroupId))
             .Select(source => AcademicExtractionWire.ShortGroupCode(source.GroupId))

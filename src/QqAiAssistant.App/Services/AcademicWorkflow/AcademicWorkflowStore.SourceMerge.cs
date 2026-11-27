@@ -6,8 +6,8 @@ public sealed partial class AcademicWorkflowStore
 {
     private static bool IsSavedComparisonItem(AcademicItem item, IReadOnlySet<string> authorized) =>
         item.Timetable is null && !item.RemovedFromUnrelated &&
-        item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review &&
-        item.GetDisposition() != AcademicItemDisposition.Unrelated &&
+        (item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review || IsLegacyReadEvent(item)) &&
+        (item.GetDisposition() != AcademicItemDisposition.Unrelated || IsDeclinedRegistration(item)) &&
         item.Value.Change == AcademicChange.Create &&
         (item.IsManual && item.Sources.Count == 0 ||
             item.Sources.Count != 0 && item.Sources.All(source => authorized.Contains(source.GroupId))) &&
@@ -15,7 +15,9 @@ public sealed partial class AcademicWorkflowStore
 
     private bool TryMergeModelMatchedSource(List<AcademicItem> items, AcademicItem incoming, DateTimeOffset now)
     {
+        if (TryAttachDeclinedRegistrationSource(items, incoming, now)) return true;
         if (TryAttachConfirmedCalendarCancellation(items, incoming)) return true;
+        if (TryIntegrateRescheduledUserTime(items, incoming, now)) return true;
         if (incoming.Value is not { Change: AcademicChange.Create, SameSavedItemId: { } id } ||
             incoming.Sources.FirstOrDefault() is not { } source) return false;
         var index = items.FindIndex(item => item.Id == id);
@@ -23,8 +25,11 @@ public sealed partial class AcademicWorkflowStore
         var stored = items[index];
         var previous = stored.Value;
         var next = incoming.Value;
-        if (!IsSavedComparisonItem(stored, LearningGroups(_state))) return false;
-        if (next.SourceOnly || next.Kind == AcademicItemKind.Notice && previous.Kind != next.Kind)
+        var authorized = LearningGroups(_state);
+        if (!authorized.Contains(source.GroupId) || ProjectAuthorizedItem(stored, authorized) is not { } visible ||
+            !IsSavedComparisonItem(visible, authorized)) return false;
+        // A match against a partial view can add its own source, but cannot replace a field the model never saw.
+        if (visible.Sources.Count != stored.Sources.Count || next.SourceOnly || next.Kind == AcademicItemKind.Notice && previous.Kind != next.Kind)
         {
             items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now);
             return true;
@@ -69,7 +74,9 @@ public sealed partial class AcademicWorkflowStore
         }
 
         var venueConflict = ModelReportsLocationConflict(previous.Location, next.Location, next.ConflictingSavedLocation);
-        var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null });
+        var timeConflict = PrimaryScheduleConflicts(previous with { Location = null }, next with { Location = null }) ||
+            stored.GetDisposition() == AcademicItemDisposition.Read && (next.ConfirmedScheduleChange || next.ExplicitScheduleCorrection) &&
+            ChangesBetweenClockAndWording(previous, next);
         var proposals = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
         var title = previous.DisplayTitle ?? previous.Title;
         // A later message the model confirmed as this item's new schedule moves it, keeping the old
@@ -102,7 +109,7 @@ public sealed partial class AcademicWorkflowStore
         var value = previous;
         if (applyChange)
             value = value with { Date = next.Date, Time = next.Time, EndTime = next.EndTime, DateRole = next.DateRole ?? previous.DateRole,
-                DateOptions = null, ScheduleWording = null, UnrepresentableRange = null,
+                DateOptions = null, ScheduleWording = next.ScheduleWording, UnrepresentableRange = null,
                 DisplayTitle = title == "日程待核对" && (next.DisplayTitle ?? next.Title) != title
                     ? next.DisplayTitle ?? next.Title : previous.DisplayTitle,
                 ScheduleEvidence = next.ScheduleEvidence ?? new(source, next.Evidence) };
@@ -131,7 +138,8 @@ public sealed partial class AcademicWorkflowStore
         value = value with { Registration = MergeRegistration(previous.Registration, registration),
             ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals,
                 (corroboration.ScheduleProposals ?? []).Concat(proposals).ToImmutableArray(), stored.ReviewedScheduleProposalIds) };
-        items[index] = ApplyModelFollowUp(stored, value, incoming, source, now);
+        var updated = ApplyModelFollowUp(stored, value, incoming, source, now);
+        items[index] = applyChange ? TrackReadScheduleUpdate(stored, updated, next, source) : updated;
         return true;
     }
 
@@ -168,11 +176,11 @@ public sealed partial class AcademicWorkflowStore
         var original = stored.Sources.FirstOrDefault();
         // Keep the original evidence's anchor first and make room for the source of any new claim.
         var sources = stored.Sources.Take(1).Concat(incoming.Sources).Concat(stored.Sources.Skip(1))
-            .DistinctBy(entry => (entry.GroupId, entry.MessageId))
+            .DistinctBy(entry => (entry.GroupId, entry.MessageId, entry.SentAtUtc))
             .Take(MaximumSourcesPerItem).ToArray();
         var updated = UpdateValue(stored, value, sources, now);
         var next = incoming.Value;
-        if (stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId))
+        if (stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId && saved.SentAtUtc == source.SentAtUtc))
             return updated;
 
         earlier ??= original is not null ? new(original, stored.Value.Evidence) : null;
@@ -181,6 +189,8 @@ public sealed partial class AcademicWorkflowStore
         var current = new AcademicScheduleEvidence(source, next.EvidenceUnverified ? string.Empty : next.Evidence);
         var revision = new AcademicRevision(stored.Value, earlier?.Source ?? source, now)
         {
+            ValueGroupIds = stored.Sources.Select(s => s.GroupId)
+                .Concat(CandidateScheduleEvidence(stored.Value).Select(e => e.Source.GroupId)).Distinct(StringComparer.Ordinal).ToImmutableArray(),
             FollowUp = new(earlier, current, next.Details, next.ModelReason ?? next.SourceMatchReason ?? next.ReviewReason, sessionId)
         };
         return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])

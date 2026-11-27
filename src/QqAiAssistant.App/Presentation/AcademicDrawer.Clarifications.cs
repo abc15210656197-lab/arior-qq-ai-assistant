@@ -35,7 +35,7 @@ internal partial class AcademicDrawer
             !VisibleClarifications(_snapshot).Any(question => question.Id == row.Id)) return;
         var draft = row.Answer;
         var answer = MemoryDisplayText.Clean(draft).Trim();
-        if (answer.Length == 0) { row.SetAnswerError("请填写可以写入记忆的内容。"); return; }
+        if (answer.Length == 0) { row.SetAnswerError("请填写对这件事的回答。"); return; }
         if (answer.Length > 4000)
         {
             row.SetAnswerError("回答请控制在 4000 字以内。");
@@ -67,12 +67,20 @@ internal partial class AcademicDrawer
         await RunAsync(() => _source.OpenEvidenceAsync(row.Source), "暂时无法打开原消息，请重试。");
     }
 
+    private async void OpenClarificationReminder_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_busy || sender is not FrameworkElement { DataContext: ClarificationRow row } ||
+            row.CurrentReminderSource(_snapshot) is not { } source) return;
+        await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开新通知，请重试。");
+    }
+
     internal static AcademicClarificationQuestion[] VisibleClarifications(AcademicDrawerSnapshot snapshot)
     {
         var allowed = snapshot.AllVisibleGroups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
         return snapshot.Clarifications.Where(question => allowed.Contains(question.Source.GroupId))
             .GroupBy(question => question.Id, StringComparer.Ordinal)
-            .Select(group => group.OrderByDescending(question => question.UpdatedAtUtc).First()).ToArray();
+            .Select(group => AcademicWorkflowStore.VisibleClarification(
+                group.OrderByDescending(question => question.UpdatedAtUtc).First(), allowed)).ToArray();
     }
 
     internal static void SynchronizeClarificationRows(ObservableCollection<ClarificationRow> rows,
@@ -92,7 +100,8 @@ internal partial class AcademicDrawer
         var selected = visible.Where(question => (question.Status != AcademicClarificationStatus.Pending) == processed);
         var ordered = processed
             ? selected.OrderByDescending(question => question.Source.SentAtUtc).ThenByDescending(question => question.UpdatedAtUtc)
-            : selected.OrderByDescending(question => question.Source.SentAtUtc).ThenByDescending(question => question.CreatedAtUtc);
+            : selected.OrderByDescending(question => question.Reminders.LastOrDefault()?.Source.SentAtUtc ?? question.Source.SentAtUtc)
+                .ThenByDescending(question => question.CreatedAtUtc);
         var next = ordered.ThenBy(question => question.Id, StringComparer.Ordinal).Select(question => editors[question.Id]).ToArray();
         ReconcileRows(rows, next, row => row.Id, ReferenceEquals);
     }
@@ -118,7 +127,19 @@ internal partial class AcademicDrawer
         public IReadOnlyList<string> Options => _question.Options.Select(MemoryDisplayText.Clean)
             .Where(option => !string.IsNullOrWhiteSpace(option)).Distinct(StringComparer.Ordinal).ToArray();
         public bool HasOptions => Options.Count > 0;
-        public string AnswerPrompt => HasOptions ? "选一句写入群聊背景，也可以自己填写。" : "请写一句可以直接放进群聊背景的话。";
+        public string AnswerPrompt => HasOptions ? "可选一句，也可以自己写。回答只用于这件事。" : "回答只用于这件事。";
+        private AcademicClarificationReminder? Reminder => _question.Reminders.LastOrDefault();
+        public bool HasReminder => Reminder is not null;
+        public string ReminderDescription => Reminder is { } reminder
+            ? "重新提醒 · " + MemoryDisplayText.Clean(reminder.Reason) + "\n「" +
+                LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(MemoryDisplayText.Clean(reminder.Quote)) + "」" : "";
+        public string ReminderSourceLabel => Reminder is { } reminder
+            ? "查看新通知 · " + MemoryDisplayText.Clean(reminder.Source.GroupName) : "";
+        internal AcademicSource? CurrentReminderSource(AcademicDrawerSnapshot snapshot)
+        {
+            var current = VisibleClarifications(snapshot).FirstOrDefault(question => question.Id == Id);
+            return Reminder is { } displayed && current?.Reminders.LastOrDefault() == displayed ? displayed.Source : null;
+        }
         public AcademicSource Source => _question.Source;
         public string SourceLabel => "来源群 · " + Source.GroupName;
         public string Quote => MemoryDisplayText.Clean(_question.Quote);
@@ -158,9 +179,10 @@ internal partial class AcademicDrawer
 
         internal void Update(AcademicClarificationQuestion question)
         {
-            // Options is an array re-read on every snapshot, so record equality alone always differs; compare its items.
+            // Compare the contents of arrays re-read on each snapshot.
             if (_question == question || _question is not null && question.Options is not null && _question.Options is not null &&
-                _question.Options.SequenceEqual(question.Options) && _question with { Options = question.Options } == question) return;
+                _question.Options.SequenceEqual(question.Options) && _question.Reminders.SequenceEqual(question.Reminders) &&
+                _question with { Options = question.Options, Reminders = question.Reminders } == question) return;
             var editing = HasUnsavedAnswer;
             _question = question;
             _savedAnswer = MemoryDisplayText.Clean(question.Answer ?? "").Trim();
@@ -168,7 +190,8 @@ internal partial class AcademicDrawer
             _answerMessage = null;
             foreach (var property in new[] { nameof(Question), nameof(Reason), nameof(HasReason), nameof(Source), nameof(SourceLabel),
                 nameof(Quote), nameof(QuoteDisplay), nameof(HasQuote), nameof(StatusLabel), nameof(IsProcessed), nameof(CanDismiss), nameof(SaveAnswerLabel),
-                nameof(Options), nameof(HasOptions), nameof(AnswerPrompt), nameof(CardTone), nameof(CardToneKey), nameof(IsDarkCardHeader),
+                nameof(Options), nameof(HasOptions), nameof(AnswerPrompt), nameof(HasReminder), nameof(ReminderDescription),
+                nameof(ReminderSourceLabel), nameof(CardTone), nameof(CardToneKey), nameof(IsDarkCardHeader),
                 nameof(CardLeftTitle), nameof(CardLeftSub), nameof(CardKindLabel), nameof(CardMessageTimeLabel) }) Notify(property);
             NotifyAnswerState();
         }

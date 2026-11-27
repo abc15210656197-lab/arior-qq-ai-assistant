@@ -76,10 +76,8 @@ public sealed partial class AcademicNoticeExtractor
                 ReasoningEffort = reasoningEffort,
                 MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
             };
-            result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
-            var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            result.TokenUsage = BeginVerifyingReply(completion);
+            var completion = await CompleteWithRuleRequestsAsync(request, noticeByAlias, result, token).ConfigureAwait(false);
+            VerifyingReplyUsage.Value = result.TokenUsage;
             if (completion.FinishReason == "length")
                 throw WithReplyUsage(new LocalAiException("output_limit", "模型输出超过限制，未保存本批结果。"));
             if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
@@ -279,10 +277,8 @@ public sealed partial class AcademicNoticeExtractor
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
             MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
-        result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
-        var completion = await _client.CompleteAsync(request, token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        result.TokenUsage = BeginVerifyingReply(completion);
+        var completion = await CompleteWithRuleRequestsAsync(request, byAlias, result, token).ConfigureAwait(false);
+        VerifyingReplyUsage.Value = result.TokenUsage;
         if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
         if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 

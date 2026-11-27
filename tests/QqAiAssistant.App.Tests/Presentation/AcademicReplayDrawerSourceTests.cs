@@ -74,7 +74,9 @@ public sealed class AcademicReplayDrawerSourceTests
 
                 await review.SetParticipationAsync(relevant.Id, participate: false);
                 Assert.Empty(AcademicDrawer.PlacedCalendarItems(review.GetSnapshot()));
-                await review.RestoreReadItemAsync(relevant.Id);
+                Assert.Equal(AcademicItemDisposition.Unrelated,
+                    review.GetSnapshot().Workflow!.Items.Single(item => item.Id == relevant.Id).GetDisposition());
+                await review.KeepItemAsync(relevant.Id);
                 await review.SetParticipationAsync(relevant.Id, participate: true);
                 var registered = review.GetSnapshot();
                 Assert.Equal(relevant.Id, Assert.Single(AcademicDrawer.PlacedCalendarItems(registered)).Id);

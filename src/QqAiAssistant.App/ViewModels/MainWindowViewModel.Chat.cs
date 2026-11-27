@@ -337,7 +337,7 @@ public sealed partial class MainWindowViewModel
         ObservableCollection<AcademicChatProposalViewModel>? academicProposals = null,
         ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null,
         bool isAcademicChatContext = false, ObservableCollection<KnowledgeChatProposalViewModel>? knowledgeProposals = null,
-        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null)
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, bool allowScopedHistory = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
@@ -348,17 +348,21 @@ public sealed partial class MainWindowViewModel
         var elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero;
         var processingSteps = _aiLoadingTrail.CaptureCompletedSnapshot(elapsed,
             string.IsNullOrWhiteSpace(modelLabel) ? "已完成本次处理" : $"已完成：{modelLabel}");
+        // A card is authorized by the explicit mention in this request, not by its chat range.
+        var hasMentionedCards = referencedAcademicItems is { Count: > 0 };
+        var carriesAcademicContext = isAcademicChatContext && sources is not { Count: > 0 };
+        var historyScope = allowScopedHistory
+            ? _pendingHistoryTurn?.Scope ?? CaptureHistoryScope(account, _chatScopeManager?.GetCurrent()?.Scope) : null;
         var completed = new ChatTurnViewModel(question, AiAnswer, AiCitations, AiEvidenceNotice, modelLabel, sources)
         {
             TurnId = _pendingHistoryTurn?.TurnId ?? Guid.NewGuid().ToString("N"),
             StartedAtUtc = _pendingHistoryTurn?.StartedAtUtc ?? now,
-            ScopeSnapshot = includeInModelContext && !isAcademicChatContext
-                ? _pendingHistoryTurn?.Scope ?? CaptureHistoryScope(account, _chatScopeManager?.GetCurrent()?.Scope)
-                : null,
+            ScopeSnapshot = includeInModelContext && !isAcademicChatContext && !hasMentionedCards ? historyScope : null,
+            ContextScope = !hasMentionedCards && (carriesAcademicContext || publicWebSources is not null) ? historyScope : null,
             MediaScope = mediaScope,
             MediaReceipt = mediaReceipt,
             PublicWebSources = publicWebSources,
-            IsAcademicChatContext = isAcademicChatContext,
+            IsAcademicChatContext = carriesAcademicContext,
             AcademicScopeRecorded = isAcademicChatContext,
             AcademicScope = isAcademicChatContext ? _chatScopeManager?.GetCurrent()?.Scope : null,
             AcademicProposals = academicProposals,

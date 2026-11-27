@@ -272,12 +272,12 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         return info;
     }
 
-    private void CheckSource(string sourceId, Guid generation)
+    private QueryScope CheckSource(string sourceId, Guid generation)
     {
         var active = scopes.GetActive(generation);
         if (archive.ReadScopedMessage(active.Scope, sourceId) is null)
             throw Error("outside_scope", "这个 QQ 附件不在当前授权会话和时段内，请重新选择范围。");
-        scopes.GetActive(generation);
+        return scopes.GetActive(generation).Scope;
     }
 
     private string Account() => archive.BoundAccountId ?? throw Error("account_required", "本机归档尚未绑定账号，暂不能保存附件。");
@@ -286,26 +286,21 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
 
     internal async Task<AttachmentDocumentInfo?> TryReadPreparedQqAsync(string sourceId, int sourcePosition, Guid generation, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        var scope = CheckSource(sourceId, generation);
+        var account = Account();
+        var asset = archive.ReadRetainedQqAttachment(account, sourceId, sourcePosition);
+        if (asset?.BlobId is not { } blobId || originals?.Contains(blobId) != true)
+            asset = archive.ReadScopedPreparedQqAttachment(account, scope, sourceId, sourcePosition);
+        if (asset is null) return null;
+        var source = JsonSerializer.Deserialize<AttachmentDocumentInfo>(asset.Manifest);
+        if (source?.SourceMessageId != sourceId) throw Error("outside_scope", "附件来源与本题选定的消息不符。");
         CheckSource(sourceId, generation);
-        if (archive.ReadRetainedQqAttachment(Account(), sourceId, sourcePosition) is { BlobId: { } blobId } retained &&
-            originals?.Contains(blobId) == true)
-        {
-            var prepared = retained.ParsedUnits == 0
-                ? await ReparseLibraryAsync(retained, token, explicitSelection: false, generation).ConfigureAwait(false)
-                : RequireInfo(retained.Id);
-            CheckSource(sourceId, generation);
-            return prepared;
-        }
-        foreach (var asset in archive.ReadLibraryAssets(Account()).Where(item => item.SourcePosition == sourcePosition))
-        {
-            token.ThrowIfCancellationRequested();
-            var info = JsonSerializer.Deserialize<AttachmentDocumentInfo>(asset.Manifest) ?? throw new InvalidDataException();
-            if (info.SourceMessageId != sourceId) continue;
-            var prepared = asset.ParsedUnits == 0 ? await ReparseLibraryAsync(asset, token, explicitSelection: false).ConfigureAwait(false) : RequireInfo(asset.Id);
-            CheckSource(sourceId, generation);
-            return prepared;
-        }
-        return null;
+        var prepared = asset.ParsedUnits == 0
+            ? await ReparseLibraryAsync(asset, token, explicitSelection: false, generation).ConfigureAwait(false)
+            : RequireInfo(asset.Id);
+        CheckSource(sourceId, generation);
+        return prepared;
     }
 
     internal async Task<AttachmentDocumentInfo> ReparseLibraryAsync(ArchiveLibraryAsset asset, CancellationToken token, bool explicitSelection = true,

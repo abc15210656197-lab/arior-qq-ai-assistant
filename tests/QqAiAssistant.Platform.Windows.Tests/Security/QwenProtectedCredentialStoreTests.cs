@@ -15,6 +15,21 @@ public sealed class QwenProtectedCredentialStoreTests
     private const string SyntheticKey = "sk-synthetic-test-only-not-a-real-key";
 
     [Fact]
+    public void ConnectionRevisionDistinguishesServiceOrFileReplacementWithoutOpeningTheCredential()
+    {
+        using var fixture = new SyntheticStore();
+        var first = new Uri("https://one.example.test/v1");
+        Assert.Null(fixture.Store.ReadConnectionRevision(first));
+        File.WriteAllBytes(fixture.KeyPath, [0, 1, 2]);
+        var stamp = fixture.Store.ReadConnectionRevision(first);
+        Assert.NotNull(stamp);
+        Assert.Equal(stamp, fixture.Store.ReadConnectionRevision(new Uri(first + "/")));
+        Assert.NotEqual(stamp, fixture.Store.ReadConnectionRevision(new Uri("https://two.example.test/v1")));
+        File.SetLastWriteTimeUtc(fixture.KeyPath, File.GetLastWriteTimeUtc(fixture.KeyPath).AddSeconds(-30));
+        Assert.NotEqual(stamp, fixture.Store.ReadConnectionRevision(first));
+    }
+
+    [Fact]
     public void SyntheticRoundtripUsesProtectedCiphertextAndAtomicReplacement()
     {
         using var fixture = new SyntheticStore();

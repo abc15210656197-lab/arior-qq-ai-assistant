@@ -55,6 +55,15 @@ public partial class MainWindow
 
     private void MemoryManagement_OnClick(object sender, RoutedEventArgs args) => OpenMemoryManagement();
 
+    internal void EditLongTermPreference()
+    {
+        OpenMemoryManagement(groups: false);
+        if (DataContext is not MainWindowViewModel { CanEditMemoryDocument: true }) return;
+        SetPersonalMemoryEditing(true);
+        PersonalMemoryEditor.CaretIndex = PersonalMemoryEditor.Text.Length;
+        PersonalMemoryEditor.ScrollToEnd();
+    }
+
     private void SynchronizeSelectedGroupMemory(MainWindowViewModel viewModel)
     {
         if (!viewModel.IsMemoryManagementVisible) return;

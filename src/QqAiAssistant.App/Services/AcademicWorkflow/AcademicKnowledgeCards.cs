@@ -65,8 +65,12 @@ internal sealed record AcademicKnowledgeCard(string Id, AcademicKnowledgeKind Ki
     public DateTimeOffset? ReplacedAtUtc { get; init; }
 
     internal bool IsGlobal => GroupId is null;
-    internal bool IsInUse => Status is AcademicKnowledgeStatus.ModelProposed or AcademicKnowledgeStatus.UserWritten or
-        AcademicKnowledgeStatus.UserConfirmed;
+    // Read-time provenance of an old revision card. Its text may mix several answers with user-authored prose.
+    internal bool HasMergedActivityAnswers { get; init; }
+    internal bool IsActivityScoped => HasMergedActivityAnswers ||
+        Origin == AcademicKnowledgeOrigin.Answer && Status == AcademicKnowledgeStatus.UserConfirmed;
+    internal bool IsInUse => !IsActivityScoped && Status is (AcademicKnowledgeStatus.ModelProposed or
+        AcademicKnowledgeStatus.UserWritten or AcademicKnowledgeStatus.UserConfirmed);
     internal bool IsUsers => Status is AcademicKnowledgeStatus.UserWritten or AcademicKnowledgeStatus.UserConfirmed;
 
     /// <summary>The group a card belongs to for display: its own, or for an every-group card the group it came from.</summary>

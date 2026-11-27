@@ -189,9 +189,49 @@ public sealed class AcademicClarificationPresentationTests
         var legacy = new AcademicDrawer.ClarificationRow(Question("legacy"));
         Assert.Empty(legacy.Options);
         Assert.False(legacy.HasOptions);
-        Assert.Equal("请写一句可以直接放进群聊背景的话。", legacy.AnswerPrompt);
+        Assert.Contains("只用于这件事", legacy.AnswerPrompt);
         legacy.Answer = "直接填写的回答";
         Assert.True(legacy.CanSaveAnswer);
+    }
+
+    [Theory]
+    [InlineData("AcademicDrawer.layout.xaml", "ChecklistClarificationTemplate")]
+    [InlineData("GroupMemoryManagementView.layout.xaml", "MemoryQuestionTemplate")]
+    public void Each_question_editor_offers_a_separate_personal_editor_without_passing_an_answer(string fixture, string templateKey)
+    {
+        XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", fixture));
+        var template = Assert.Single(layout.Descendants(ui + "DataTemplate"), node => (string?)node.Attribute(xaml + "Key") == templateKey);
+        var buttons = template.Descendants(ui + "Button").ToList();
+        Assert.Contains(buttons, button => (string?)button.Attribute("Content") == "{Binding SaveAnswerLabel}");
+        var editor = Assert.Single(buttons, button => (string?)button.Attribute("Command") == "{x:Static p:ClarificationPreferenceNavigation.EditPreference}");
+        Assert.Null(editor.Attribute("CommandParameter"));
+        Assert.Contains(buttons, button => (string?)button.Attribute("Content") == "{Binding ReminderSourceLabel}");
+    }
+
+    [Fact]
+    public void A_reopened_question_shows_its_new_reason_and_evidence_only_while_the_source_is_visible()
+    {
+        var updateSource = new AcademicSource("notice-2", "other", "新通知群", Time.AddDays(1));
+        var question = Question("changed") with { Reminders = [new(updateSource, "提交时间已提前", "请在今晚提交。")] };
+        var snapshot = Snapshot(question) with { AllVisibleGroups = [new("visible", "当前群名"), new("other", "新通知群")] };
+        ObservableCollection<AcademicDrawer.ClarificationRow> rows = [];
+        Dictionary<string, AcademicDrawer.ClarificationRow> editors = [];
+        AcademicDrawer.SynchronizeClarificationRows(rows, editors, snapshot, processed: false);
+        var row = Assert.Single(rows);
+        Assert.Contains("提交时间已提前", row.ReminderDescription);
+        Assert.Contains("请在今晚提交。", row.ReminderDescription);
+        Assert.Contains("新通知群", row.ReminderSourceLabel);
+        Assert.Equal(updateSource, row.CurrentReminderSource(snapshot));
+        Assert.Equal(question.Source.MessageId, row.Source.MessageId);
+        var hidden = Snapshot(question);
+        Assert.Null(row.CurrentReminderSource(hidden));
+        AcademicDrawer.SynchronizeClarificationRows(rows, editors, hidden, processed: true);
+        Assert.False(Assert.Single(rows).HasReminder);
+        Assert.Empty(row.ReminderDescription);
+        row.Answer = "补充回答";
+        Assert.True(row.CanSaveAnswer);
     }
 
     [Fact]

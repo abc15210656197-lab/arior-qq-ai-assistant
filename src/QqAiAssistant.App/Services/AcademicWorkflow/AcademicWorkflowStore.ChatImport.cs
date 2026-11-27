@@ -50,7 +50,7 @@ public sealed partial class AcademicWorkflowStore
                     Details: updatedDetails,
                     EndTime: mergedDate is null || mergedTime is null || mergedTime == AcademicClockTime.EndOfDay
                         ? null
-                        : proposal.EndTime ?? (proposal.Time is null && (proposal.Date is null || proposal.Date == existing.Value.Date)
+                        : proposal.EndTime ?? (mergedTime == existing.Value.Time && mergedDate == existing.Value.Date
                             ? existing.Value.EndTime : null),
                     Audience: existing.Value.Audience,
                     ScheduleEvidence: existing.Value.ScheduleEvidence,
@@ -62,6 +62,9 @@ public sealed partial class AcademicWorkflowStore
                     UndatedTime = mergedDate is null ? mergedTime : null,
                     Registration = existing.Value.Registration
                 };
+                var timeChanged = (existing.Value.Date, existing.Value.Time, existing.Value.EndTime) !=
+                    (merged.Date, merged.Time, merged.EndTime);
+                if (timeChanged) merged = merged with { ScheduleEvidence = null };
                 ValidateCandidate(merged, requireEvidence: false);
 
                 var previousDisposition = existing.GetDisposition();
@@ -79,9 +82,12 @@ public sealed partial class AcademicWorkflowStore
                     if (wantsMount && (proposal.CalendarDate ?? merged.Date) is { } mountDate)
                     {
                         var mountTime = proposal.CalendarTime ?? (merged.Time == AcademicClockTime.EndOfDay ? null : merged.Time);
-                        var preserveSource = proposal.CalendarDate is null && proposal.CalendarTime is null &&
-                            merged.Date == mountDate && merged.Time == mountTime;
+                        var preserveSource = !proposal.UserSpecifiedCalendarTime && merged.Date == mountDate && merged.Time == mountTime;
                         placement = new AcademicCalendarPlacement(mountDate, mountTime) { PreserveSourceTiming = preserveSource };
+                    }
+                    else if (!timeChanged && existing.CalendarPlacement is not null)
+                    {
+                        placement = existing.CalendarPlacement;
                     }
                     else if (merged.Date is { } placedDate)
                     {
@@ -111,6 +117,8 @@ public sealed partial class AcademicWorkflowStore
                     MarkedUnrelated = effectiveDisposition == AcademicItemDisposition.Unrelated,
                     ReadReturnDisposition = readReturnDisposition,
                     CalendarPlacement = placement,
+                    UserSetPrimaryTime = proposal.UserSpecifiedTime ? true : timeChanged ? false : existing.UserSetPrimaryTime,
+                    UserSetPlacementTime = wantsMount ? proposal.UserSpecifiedCalendarTime : existing.UserSetPlacementTime,
                     IsCompleted = merged.Kind == AcademicItemKind.Task && existing.IsCompleted,
                     Status = updatedStatus
                 };
@@ -150,8 +158,7 @@ public sealed partial class AcademicWorkflowStore
                     if ((proposal.PlaceOnCalendar || proposal.CalendarDate is not null) && (proposal.CalendarDate ?? candidate.Date) is { } mountDate)
                     {
                         var mountTime = proposal.CalendarTime ?? (candidate.Time == AcademicClockTime.EndOfDay ? null : candidate.Time);
-                        var preserveSource = proposal.CalendarDate is null && proposal.CalendarTime is null &&
-                            candidate.Date == mountDate && candidate.Time == mountTime;
+                        var preserveSource = !proposal.UserSpecifiedCalendarTime && candidate.Date == mountDate && candidate.Time == mountTime;
                         placement = new AcademicCalendarPlacement(mountDate, mountTime) { PreserveSourceTiming = preserveSource };
                     }
                     else if (candidate.Date is { } placedDate)
@@ -168,6 +175,8 @@ public sealed partial class AcademicWorkflowStore
                     IsManual: true)
                 {
                     Disposition = targetDisposition,
+                    UserSetPrimaryTime = proposal.UserSpecifiedTime,
+                    UserSetPlacementTime = placement is null ? null : proposal.UserSpecifiedCalendarTime,
                     CalendarPlacement = placement
                 };
                 nextItems = [.. _state.Items, saved];

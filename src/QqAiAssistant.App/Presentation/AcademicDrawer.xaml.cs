@@ -406,7 +406,7 @@ internal partial class AcademicDrawer : UserControl
                 AcademicDrawerRow item => item.Item.Id,
                 ProposalRow proposal => proposal.Key,
                 ProposalGroupRow group => group.Key,
-                ScheduleNoticeRow notice => (notice.ItemId, notice.Key, notice.IsCancellation),
+                ScheduleNoticeRow notice => (notice.ItemId, notice.Key, notice.IsCancellation, notice.IsUserSchedule),
                 _ => row
             },
             (left, right) => (left, right) switch
@@ -1314,6 +1314,7 @@ internal partial class AcademicDrawer : UserControl
             Item.Id == other.Item.Id && Item.Value == other.Item.Value && Item.Status == other.Item.Status &&
             Item.ReadScheduleUpdate == other.Item.ReadScheduleUpdate &&
             (Item.CalendarCancellations ?? []).SequenceEqual(other.Item.CalendarCancellations ?? []) &&
+            (Item.UserScheduleUpdates ?? []).SequenceEqual(other.Item.UserScheduleUpdates ?? []) &&
             Item.IsCompleted == other.Item.IsCompleted && Item.IsManual == other.Item.IsManual && Item.Timetable == other.Item.Timetable &&
             Item.Participation == other.Item.Participation && SameSessionSelections(other) && Item.RegistrationItemId == other.Item.RegistrationItemId &&
             AttachedProposals.Count == other.AttachedProposals.Count &&

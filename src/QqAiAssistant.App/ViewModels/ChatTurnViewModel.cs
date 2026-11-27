@@ -26,6 +26,7 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     public IReadOnlyList<AttachedDocumentViewModel> QuestionImages { get; init; } = [];
     public DateTimeOffset? StartedAtUtc { get; init; }
     public ChatHistoryScope? ScopeSnapshot { get; init; }
+    internal ChatHistoryScope? ContextScope { get; init; }
     internal ChatHistoryMediaScope? MediaScope { get; init; }
     internal ChatHistoryMediaReceipt? MediaReceipt { get; init; }
     internal AiPublicWebSource[]? PublicWebSources { get; init; }

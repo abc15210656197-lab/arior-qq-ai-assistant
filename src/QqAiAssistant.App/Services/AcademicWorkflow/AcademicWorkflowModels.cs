@@ -71,6 +71,7 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     IReadOnlyList<AcademicNotice>? RelatedContext = null, bool IsExpandedContext = false)
 {
     internal string? LookupStatus { get; init; }
+    internal string? ActivityClarificationContext { get; init; }
     /// <summary>Why the model's previous answer for this notice failed local verification; set only for a repair re-read.</summary>
     internal string? RepairFeedback { get; init; }
     /// <summary>Open fragments of this notice's group, newest first, shown to the model so a new message can complete one.</summary>
@@ -123,6 +124,8 @@ internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKin
     public string? WireId { get; init; }
     public bool IsReview { get; init; }
     public bool HasSessions { get; init; }
+    internal AcademicUserTime? UserSetTime { get; init; }
+    internal IReadOnlyList<AcademicSavedSessionComparison> UserTimedSessions { get; init; } = [];
     internal bool FromHistorySearch { get; init; }
     internal string? RegistrationActions { get; init; }
     /// <summary>Stable, batch-independent short group tag ("gxxxxxx", comma-joined for multi-group, or "manual") so the comparison catalog stays byte-identical across groups.</summary>
@@ -154,6 +157,8 @@ internal sealed record AcademicSavedItemDetail(
     public string? WireId { get; init; }
     public string? SourceGroupName { get; init; }
     public bool CanUpdateTarget { get; init; }
+    internal AcademicUserTime? UserSetTime { get; init; }
+    internal AcademicCatalogCitation? PriorScheduleEvidence { get; init; }
     internal string? RegistrationActions { get; init; }
     public IReadOnlyList<AcademicSavedSessionComparison> Sessions { get; init; } = [];
     public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];
@@ -162,6 +167,8 @@ internal sealed record AcademicSavedItemDetail(
 internal sealed record AcademicSavedSessionComparison(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? Location)
 {
     public string? Title { get; init; }
+    internal AcademicUserTime? UserSetTime { get; init; }
+    internal AcademicCatalogCitation? PriorScheduleEvidence { get; init; }
 }
 
 public sealed record AcademicLinkedScheduleMaterial(string Url, string Title, bool IsImage)
@@ -236,6 +243,9 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
     public AcademicScheduleEvidence? LocationEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? SameSavedItemId { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool RequiredAfterDecline { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool SourceOnly { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
@@ -317,6 +327,9 @@ public sealed record AcademicRegistrationSession(DateOnly Date, TimeOnly? Time, 
 public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? Source, DateTimeOffset ChangedAtUtc)
 {
     public AcademicSourceFollowUp? FollowUp { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<string> ValueGroupIds { get; init; }
 }
 
 public sealed record AcademicSourceFollowUp(AcademicScheduleEvidence? Previous, AcademicScheduleEvidence Current,
@@ -359,6 +372,9 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicParticipationDecision? Participation { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RelatedDeclinedRegistrationId { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<string>? ConfirmedRegistrationSessionIds { get; init; }

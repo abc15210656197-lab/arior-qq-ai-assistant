@@ -11,6 +11,10 @@ public sealed record AcademicCalendarCancellation(
     bool ReminderPending = true, bool Removed = false)
 {
     public string? PrimaryScheduleKey { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsPostponement { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplacementAdopted { get; init; }
 }
 
 public sealed partial record AcademicItem
@@ -23,7 +27,7 @@ public sealed partial record AcademicItem
 
     internal bool PrimaryCalendarCancellationRemoved() =>
         ScopedPrimaryCalendarRemoved || CalendarCancellations is { IsDefaultOrEmpty: false } notices &&
-        notices.Any(notice => notice.Removed && notice.IncludesPrimary &&
+        notices.Any(notice => notice.Removed && !notice.ReplacementAdopted && notice.IncludesPrimary &&
             (notice.PrimaryScheduleKey ?? notice.Key) == WholeCalendarCancellationKey());
 
     internal string WholeCalendarCancellationKey()

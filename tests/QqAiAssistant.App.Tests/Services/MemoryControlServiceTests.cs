@@ -36,7 +36,7 @@ public sealed class MemoryControlServiceTests
     }
 
     [Fact]
-    public void Get_returns_user_override_append_entries_and_saved_citations_without_losing_scope_provenance()
+    public void Get_returns_the_user_body_and_separate_activity_answers_with_saved_citations()
     {
         var source = new SyntheticSource { Snapshot = Snapshot() };
         var reference = source.Snapshot.GroupBackgrounds[0];
@@ -45,8 +45,8 @@ public sealed class MemoryControlServiceTests
             GroupBackgrounds = [reference with { CoverageStartUtc = Time.AddDays(-7), CoverageEndUtc = Time }]
         };
         var group = Data(new MemoryControlRouter(source, "test").Handle(Request("arior_get_group_memory", "1001")));
-        Assert.StartsWith("用户保存正文\n\n", group["body"]!.GetValue<string>());
-        Assert.Contains("已报名", group["body"]!.GetValue<string>());
+        Assert.Equal("用户保存正文", group["body"]!.GetValue<string>());
+        Assert.DoesNotContain("已报名", group["body"]!.GetValue<string>());
         Assert.Equal("user_revision", group["body_source"]!.GetValue<string>());
         Assert.Equal("AI 完整正文", group["generated_reference_summary"]!.GetValue<string>());
         Assert.Equal("recent_window", group["reference"]!["read_scope"]!.GetValue<string>());
@@ -83,13 +83,13 @@ public sealed class MemoryControlServiceTests
     {
         var source = new SyntheticSource { Snapshot = Snapshot() };
         var router = new MemoryControlRouter(source, "test");
-        Assert.StartsWith("用户保存正文\n\n", Data(router.Handle(Request("arior_get_group_memory", "1001")))["body"]!.GetValue<string>());
+        Assert.Equal("用户保存正文", Data(router.Handle(Request("arior_get_group_memory", "1001")))["body"]!.GetValue<string>());
         source.Snapshot = source.Snapshot with
         {
             GroupMemoryRevisions = new Dictionary<string, AcademicGroupMemoryRevision>
                 { ["1001"] = new("1001", "另一账号的当前正文", "v2", Time) }
         };
-        Assert.StartsWith("另一账号的当前正文\n\n", Data(router.Handle(Request("arior_get_group_memory", "1001")))["body"]!.GetValue<string>());
+        Assert.Equal("另一账号的当前正文", Data(router.Handle(Request("arior_get_group_memory", "1001")))["body"]!.GetValue<string>());
         source.Snapshot = source.Snapshot with { AllVisibleGroups = [new("2002", "当前可见群")] };
         AssertError(router.Handle(Request("arior_get_group_memory", "1001")), "group_unavailable");
         source.Snapshot = source.Snapshot with { Workflow = null };

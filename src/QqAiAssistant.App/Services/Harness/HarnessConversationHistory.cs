@@ -72,14 +72,11 @@ public static class HarnessConversationHistory
                     // With the advanced option to drop recording conversations after the chat range changes, only the
                     // ones the view still carries go along.
                     if (academicOnly && carriedAcademicTurnIds is not null && !carriedAcademicTurnIds.Contains(turn.TurnId)) continue;
-                    if (!academicOnly)
-                    {
-                        if (turn.Scope is not { } saved ||
-                            !string.Equals(saved.AccountId, account, StringComparison.Ordinal) ||
-                            !saved.ToQueryScope().IsCoverageSubsetOf(currentScope)) continue;
-                        if (!MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice, selectedAttachmentIds,
+                    var saved = academicOnly ? turn.ContextScope : turn.Scope;
+                    if (saved is null || !string.Equals(saved.AccountId, account, StringComparison.Ordinal) ||
+                        !saved.ToQueryScope().IsCoverageSubsetOf(currentScope) || !SourcesRemainInScope(turn.Sources, currentScope) ||
+                        !MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice, selectedAttachmentIds,
                             qqImages, qqFiles, token, mediaGroupIds)) continue;
-                    }
                     if (string.IsNullOrWhiteSpace(turn.Question) || string.IsNullOrWhiteSpace(turn.Answer) ||
                         turn.Question.Contains('\0') || turn.Answer.Contains('\0')) throw InvalidHistory();
                     eligible.Add(new(turn.Question, turn.Answer));
@@ -106,6 +103,17 @@ public static class HarnessConversationHistory
     private static void RequireSameAccount(IChatHistoryStore store, string expected)
     {
         if (!string.Equals(store.AccountId, expected, StringComparison.Ordinal)) throw InvalidHistory();
+    }
+
+    internal static bool SourcesRemainInScope(IReadOnlyList<AiEvidence>? sources, QueryScope scope)
+    {
+        foreach (var source in sources ?? [])
+        {
+            // A manual card mention is authorized for its own turn. Its bundled text has no per-card scope here.
+            if (source is null || source.MessageId == "mentioned-items" ||
+                source.Metadata?.GroupId is { } groupId && !scope.ConversationIds.Contains(groupId)) return false;
+        }
+        return true;
     }
     internal static bool MediaRemainsSelected(ChatHistoryMediaScope? previous, IReadOnlyList<AiEvidence>? sources,
         string evidenceNotice, IReadOnlySet<string> selected, bool qqImages, bool qqFiles, CancellationToken token = default,

@@ -33,10 +33,14 @@ public sealed partial class AcademicWorkflowStore
         if (target.CalendarCancellations is { IsDefaultOrEmpty: false } history)
         {
             var wholeKey = value.CancelsWholeSchedule ? target.WholeCalendarCancellationKey() : null;
+            var matching = history.Where(notice => notice.IsPostponement == value.IsUndatedPostponement).ToArray();
+            bool SameMessage(AcademicCalendarCancellation notice) => notice.Citation.Source.GroupId == source.GroupId &&
+                notice.Citation.Source.MessageId == source.MessageId;
             var alreadyRecorded = value.CancelsWholeSchedule
-                ? history.Any(notice => notice.SessionId is null && (notice.Key == wholeKey ||
-                    notice.Citation.Source.GroupId == source.GroupId && notice.Citation.Source.MessageId == source.MessageId))
-                : value.CancelledRegistrationSessionIds!.Value.All(id => history.Any(notice => notice.SessionId == id));
+                ? matching.Any(notice => (notice.SessionId is null || value.IsUndatedPostponement) && SameMessage(notice) ||
+                    notice.SessionId is null && !notice.ReplacementAdopted && (notice.PrimaryScheduleKey ?? notice.Key) == wholeKey)
+                : value.CancelledRegistrationSessionIds!.Value.All(id => matching.Any(notice => notice.SessionId == id &&
+                    (SameMessage(notice) || !notice.ReplacementAdopted)));
             if (alreadyRecorded)
             {
                 items[index] = target with { Sources = MergeSources(target.Sources, incoming.Sources) };
@@ -51,10 +55,22 @@ public sealed partial class AcademicWorkflowStore
             if (!target.GetCalendarItems().Any())
             {
                 if (target.CalendarCancellations is not { IsDefaultOrEmpty: false }) return false;
-                items[index] = target with { Sources = MergeSources(target.Sources, incoming.Sources) };
+                items[index] = !value.IsUndatedPostponement && RemovedPostponements(target, null).Length > 0
+                    ? RecordCalendarCancellation(target, incoming, null)
+                    : target with { Sources = MergeSources(target.Sources, incoming.Sources) };
                 return true;
             }
-            items[index] = RecordCalendarCancellation(target, incoming, null);
+            if (value.IsUndatedPostponement && (target.Value.Registration?.GetSessions().Count > 0 ||
+                    target.Value.DateRole == AcademicDateRole.Deadline))
+            {
+                // A postponed activity does not move the deadline for signing up. Each selected
+                // occurrence can receive and adopt its own new time.
+                foreach (var session in target.GetRegistrationSessions().Where(target.IsRegistrationSessionSelected))
+                    target = RecordCalendarCancellation(target, incoming, session);
+                items[index] = target with { Sources = MergeSources(target.Sources, incoming.Sources) };
+            }
+            else
+                items[index] = RecordCalendarCancellation(target, incoming, null);
             return true;
         }
 
@@ -117,31 +133,57 @@ public sealed partial class AcademicWorkflowStore
         AcademicRegistrationSession? session)
     {
         var id = session is null ? null : target.RegistrationSessionId(session);
-        var key = id ?? target.WholeCalendarCancellationKey();
+        var oldPrimaryKey = target.WholeCalendarCancellationKey();
+        var key = incoming.Value.IsUndatedPostponement ? NewId() : id ?? oldPrimaryKey;
         var notices = target.CalendarCancellations ?? [];
         var sources = MergeSources(target.Sources, incoming.Sources);
-        if (notices.Any(notice => notice.Key == key)) return target with { Sources = sources };
+        if (notices.Any(notice => notice.Key == key || incoming.Value.IsUndatedPostponement &&
+            notice.IsPostponement && !notice.ReplacementAdopted && notice.SessionId == id &&
+            (id is not null || notice.PrimaryScheduleKey == oldPrimaryKey))) return target with { Sources = sources };
         var source = incoming.Sources[0];
         var citation = new AcademicScheduleEvidence(source, incoming.Value.Evidence);
         var entries = target.GetCalendarItems().ToArray();
-        var label = session is null
+        var withdrawn = !incoming.Value.IsUndatedPostponement &&
+            (session is null ? entries.Length == 0 : !target.IsRegistrationSessionSelected(session))
+            ? RemovedPostponements(target, id) : [];
+        var alreadyRemoved = withdrawn.Length > 0;
+        var label = alreadyRemoved
+            ? string.Join("、", withdrawn.Select(notice => notice.ScheduleLabel).Distinct())
+            : session is null
             ? string.Join("、", entries.Select(row => Describe(row.Value.DisplayTitle ?? row.Value.Title, row.Value.Date, row.Value.Time)).Distinct())
             : Describe(session.Title ?? target.Value.Registration!.ActivityTitle, session.Date, session.Time);
-        var groups = session is not null ? new[] { session.Evidence.Source.GroupId } :
+        var groups = alreadyRemoved ? withdrawn.SelectMany(notice => notice.ScheduleGroupIds).Distinct(StringComparer.Ordinal).ToArray() :
+            session is not null ? new[] { session.Evidence.Source.GroupId } :
             entries.Select(row => row.Value.ScheduleEvidence?.Source.GroupId ?? target.Sources.MinBy(s => s.SentAtUtc)?.GroupId)
                 .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
-        ImmutableArray<string> affected = id is not null ? [id] : target.ConfirmedRegistrationSessionIds ?? [];
+        ImmutableArray<string> affected = id is not null ? [id] : alreadyRemoved
+            ? [.. withdrawn.SelectMany(notice => notice.AffectedSessionIds).Distinct(StringComparer.Ordinal)]
+            : target.ConfirmedRegistrationSessionIds ?? [];
         var primary = target.GetCalendarItem();
-        var affectsPrimary = primary is not null && (id is null || target.Value is
+        var affectsPrimary = withdrawn.Any(notice => notice.IncludesPrimary) || primary is not null && (id is null || target.Value is
             { Kind: AcademicItemKind.Event, Registration: { } registration, DateRole: not AcademicDateRole.Deadline } &&
             registration.GetSessions().Count == 0);
         var notice = new AcademicCalendarCancellation(key, id, label, citation, [.. groups], affected,
-            IncludesPrimary: affectsPrimary) { PrimaryScheduleKey = affectsPrimary ? target.WholeCalendarCancellationKey() : null };
-        return target with { CalendarCancellations = notices.Add(notice), Sources = sources };
+            IncludesPrimary: affectsPrimary, ReminderPending: !alreadyRemoved, Removed: alreadyRemoved)
+        {
+            PrimaryScheduleKey = affectsPrimary ? oldPrimaryKey : null,
+            IsPostponement = incoming.Value.IsUndatedPostponement
+        };
+        var scheduleUpdates = target.UserScheduleUpdates;
+        if (scheduleUpdates is { IsDefaultOrEmpty: false } updates)
+            scheduleUpdates = updates.Select(update => update.CurrentEvidence.Source.SentAtUtc < source.SentAtUtc &&
+                (update.SessionId == id || id is null && update.SessionId is not null && affected.Contains(update.SessionId))
+                ? update with { ReminderPending = false, CanAdopt = false } : update).ToImmutableArray();
+        return target with { CalendarCancellations = notices.Add(notice), Sources = sources, UserScheduleUpdates = scheduleUpdates };
 
         static string Describe(string title, DateOnly? date, TimeOnly? time) =>
             string.Join(" ", new[] { title, date?.ToString("yyyy-MM-dd"), time?.ToString("HH:mm") }.Where(part => part is not null));
     }
+
+    private static AcademicCalendarCancellation[] RemovedPostponements(AcademicItem item, string? sessionId) =>
+        (item.CalendarCancellations ?? []).Where(notice => notice is { IsPostponement: true, Removed: true, ReplacementAdopted: false } &&
+            (sessionId is null || notice.SessionId == sessionId) &&
+            (!notice.IncludesPrimary || notice.PrimaryScheduleKey == item.WholeCalendarCancellationKey())).ToArray();
 
     private static AcademicItem ScopeCalendarCancellations(AcademicItem item, IReadOnlySet<string> groups)
     {
@@ -173,7 +215,7 @@ public sealed partial class AcademicWorkflowStore
             var notice = notices.FirstOrDefault(entry => entry.Key == key);
             if (notice is null || !CanSeeCancellation(notice, visibleGroups))
                 throw new InvalidOperationException("这条取消通知已变化，请刷新后再操作。");
-            if (notice.Removed || !remove && !notice.ReminderPending) return;
+            if (notice.ReplacementAdopted || notice.Removed || !remove && !notice.ReminderPending) return;
             if (remove)
             {
                 if (notice.IncludesPrimary && (notice.PrimaryScheduleKey ?? notice.Key) != item.WholeCalendarCancellationKey())

@@ -25,7 +25,7 @@ public sealed partial class AcademicWorkflowStore
                 status = "本条通知可附带的旧卡详情已满，未继续检索。";
                 return notice;
             }
-            var hits = _state.Items
+            var hits = AuthorizedItemViews(authorized)
                 .Where(item => !shown.Contains(item.Id) && IsSavedComparisonItem(item, authorized))
                 .Select(item => (Item: item, Score: SavedItemSearchScore(item.Value, terms)))
                 .Where(hit => hit.Score > 0)

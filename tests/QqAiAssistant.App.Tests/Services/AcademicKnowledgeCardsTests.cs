@@ -309,7 +309,7 @@ public sealed class AcademicKnowledgeCardsTests
     }
 
     [Fact]
-    public void An_answer_about_ones_own_relation_becomes_a_confirmed_card_and_is_not_repeated_in_the_prompt()
+    public void Answers_of_different_topics_stay_on_the_question_and_are_not_promoted_during_migration()
     {
         using var fixture = new TestArchive();
         var store = fixture.Open();
@@ -322,22 +322,41 @@ public sealed class AcademicKnowledgeCardsTests
         ], groups, BaseTime);
         var questions = store.ReadClarifications(groups);
         foreach (var question in questions)
-        {
             store.AnswerClarification(question.Id, question.Topic == "my_relation" ? "我修读这门课，在二班" : "已报名", groups, BaseTime);
-            store.SaveAnswerKnowledge(question.Id, groups, BaseTime);
-        }
-
-        var card = Assert.Single(fixture.Reopen().ReadKnowledgeCards(groups));
-        Assert.Equal(AcademicKnowledgeOrigin.Answer, card.Origin);
-        Assert.Equal(AcademicKnowledgeStatus.UserConfirmed, card.Status);
-        Assert.Equal(AcademicKnowledgeKind.MyRelation, card.Kind);
-        Assert.Equal("我修读这门课，在二班", card.Text);
+        store.SaveGroupBackgroundNote(Group, "群内发布活动通知。");
+        Assert.True(store.CompleteKnowledgeMigration(Assert.Single(store.ReadKnowledgeMigrationInputs(groups)), [], BaseTime));
         store = fixture.Reopen();
-        var prompt = store.BuildClarificationPrompt(groups, groups)!;
-        Assert.Contains("answered_in_memory", prompt, StringComparison.Ordinal);
-        Assert.DoesNotContain("我修读这门课，在二班", prompt, StringComparison.Ordinal);
-        Assert.Contains("已报名", prompt, StringComparison.Ordinal);
-        Assert.Contains("我修读这门课，在二班", store.BuildGroupBackgroundPrompt(groups, groups), StringComparison.Ordinal);
+        Assert.Single(store.ReadKnowledgeCards(groups));
+        var prompt = store.BuildGroupBackgroundPrompt(groups, groups)!;
+        foreach (var answered in store.ReadClarifications(groups))
+        {
+            Assert.Equal(source, answered.Source);
+            Assert.DoesNotContain(answered.Answer!, prompt, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Legacy_automatically_created_answer_card_remains_inspectable_but_is_omitted_from_general_memory()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var groups = Visible(Group);
+        var manual = store.SaveUserKnowledgeCard(null, AcademicKnowledgeKind.Convention, "通知由学委转发。", null, Group, groups, BaseTime);
+        var legacy = new AcademicKnowledgeCard("answer-historical", AcademicKnowledgeKind.MyRelation, "我参加的是第三期。", Group,
+            AcademicKnowledgeOrigin.Answer, AcademicKnowledgeStatus.UserConfirmed, BaseTime, BaseTime)
+        {
+            Citations = [new(Group, "original-third", "第三期名单", BaseTime)]
+        };
+        fixture.AddHistoricalCard(legacy);
+        store = fixture.Reopen();
+        var preserved = Assert.Single(store.ReadKnowledgeCards(groups), card => card.Id == legacy.Id);
+        Assert.Equal(legacy.Citations[0], Assert.Single(preserved.Citations));
+        Assert.False(preserved.IsInUse);
+        var prompt = store.BuildGroupBackgroundPrompt(groups, groups)!;
+        Assert.Contains(manual.Text, prompt);
+        Assert.DoesNotContain(legacy.Text, prompt);
+        var query = new QqAiAssistant.Search.Authorization.QueryScope([Group], BaseTime.AddDays(-1), BaseTime.AddDays(1));
+        Assert.DoesNotContain(legacy.Text, store.BuildDynamicMemoryPrompt(query, "我参加的是哪期？") ?? "");
     }
 
     [Fact]
@@ -491,6 +510,14 @@ public sealed class AcademicKnowledgeCardsTests
             _archive = EncryptedMessageArchive.OpenForTests(_path, _key);
             _archive.BindAccount("10001");
             return new AcademicWorkflowStore(_archive, "10001");
+        }
+
+        internal void AddHistoricalCard(AcademicKnowledgeCard card)
+        {
+            var (previous, _) = _archive!.ReadAcademicWorkflowState("10001");
+            var state = System.Text.Json.Nodes.JsonNode.Parse(previous!)!.AsObject();
+            state["KnowledgeCards"]!.AsArray().Add(System.Text.Json.JsonSerializer.SerializeToNode(card));
+            _archive.WriteAcademicWorkflowState("10001", previous, state.ToJsonString(), [], []);
         }
 
         public void Dispose()

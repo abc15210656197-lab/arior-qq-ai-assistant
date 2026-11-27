@@ -94,6 +94,10 @@
         <StackPanel>
           <TextBlock Text="{Binding Question}" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" FontWeight="SemiBold"/>
           <TextBlock Text="{Binding Reason}" Style="{StaticResource Caption}" Margin="0,5,0,8"/>
+          <StackPanel Visibility="{Binding HasReminder, Converter={StaticResource MemoryBooleanVisibility}}" Margin="0,0,0,6">
+            <TextBlock Text="{Binding ReminderDescription}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+            <Button Content="{Binding ReminderSourceLabel}" Click="QuestionReminder_OnClick" HorizontalAlignment="Left" Style="{StaticResource MemoryQuietAction}"/>
+          </StackPanel>
           <ItemsControl ItemsSource="{Binding Options}">
             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate><DataTemplate>
@@ -105,6 +109,8 @@
                    VerticalScrollBarVisibility="Auto" Foreground="{StaticResource InkBrush}" AutomationProperties.Name="{Binding Question, StringFormat=回答：{0}}"/>
           <WrapPanel Margin="0,8,0,0">
             <Button Content="{Binding SaveAnswerLabel}" Click="SaveAnswer_OnClick" IsEnabled="{Binding CanSaveAnswer}" Style="{StaticResource MemoryAction}"/>
+            <Button Content="另记长期偏好" Command="{x:Static p:ClarificationPreferenceNavigation.EditPreference}" Style="{StaticResource MemoryQuietAction}"
+                    ToolTip="打开个人资料，填写希望以后也适用的偏好，再点击保存资料。"/>
             <Button Content="AI 帮改" Click="AiEditAnswer_OnClick" Style="{StaticResource MemoryAiAction}"/>
             <Button Content="暂不回答" Click="DismissQuestion_OnClick" Visibility="{Binding CanDismiss, Converter={StaticResource MemoryBooleanVisibility}}" Style="{StaticResource MemoryQuietAction}" Margin="0,0,6,6"/>
             <Button Content="查看原文" Click="QuestionEvidence_OnClick" Style="{StaticResource MemoryQuietAction}" Margin="0,0,6,6"/>

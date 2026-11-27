@@ -26,6 +26,20 @@ public sealed class ArchiveReadinessViewModelTests
         Assert.False(vm.QuestionUsedArchivedOnly);
     }
 
+    [Fact]
+    public async Task AQuestionRoutedBeforeReauthorizationDoesNotSyncTheReplacementGroups()
+    {
+        var session = new Session();
+        using var vm = Create(session);
+        vm.Groups[0].IsSelected = true;
+        var generation = session.ScopeManager.GetCurrent()!.Generation;
+        vm.Groups[0].IsSelected = false;
+        vm.Groups[1].IsSelected = true;
+
+        Assert.False(await vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None, generation));
+        Assert.Empty(session.Ranges);
+    }
+
     [Theory]
     [InlineData(HistoryFailureCode.SourceUnavailable)]
     [InlineData(HistoryFailureCode.SourceNoHistoryAnchor)]

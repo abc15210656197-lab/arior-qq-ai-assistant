@@ -50,6 +50,31 @@ public sealed class HarnessConversationHistoryTests
     }
 
     [Fact]
+    public async Task DerivedHistoryRequiresVerifiedScopeAndCurrentMediaAndOrdinaryHistoryChecksItsSources()
+    {
+        var scope = ChatHistoryScope.Capture("10001", new QueryScope(["synthetic-group"], Start, Start.AddDays(1)));
+        var attachment = new string('a', 64);
+        ChatHistoryTurn Recording(int index) => Turn(index) with { Scope = null, ContextScope = scope, IsAcademicChatContext = true };
+        AiEvidence FromGroup(string group) =>
+            new("message", "原文", Metadata: new("群聊", "成员", Start, []) { GroupId = group });
+        var store = new Store([
+            Recording(0),
+            Recording(1) with { ContextScope = null },
+            Recording(2) with { ContextScope = scope with { ConversationIds = ["other-group"] } },
+            Recording(3) with { ContextScope = scope with { AccountId = "20002" } },
+            Recording(4) with { MediaScope = new([attachment], false, false) },
+            Turn(5) with { Sources = [FromGroup("other-group")] },
+            Turn(6) with { Sources = [new("mentioned-items", "显式提到的卡片")] },
+            Turn(7) with { Sources = [FromGroup("synthetic-group")] }
+        ]);
+        var selected = new HashSet<string> { attachment };
+        var withoutAttachment = await HarnessConversationHistory.ReadEligibleAsync(store, Session, Current);
+        Assert.Equal(["问题0", "问题7"], withoutAttachment.Select(turn => turn.Question));
+        var withAttachment = await HarnessConversationHistory.ReadEligibleAsync(store, Session, Current, selectedAttachmentIds: selected);
+        Assert.Equal(["问题0", "问题4", "问题7"], withAttachment.Select(turn => turn.Question));
+    }
+
+    [Fact]
     public async Task RemovedOrOtherAttachmentsExcludeTheEntireOldAnswerEvenInTheSameQqScope()
     {
         var selected = new string('A', 64); var removed = new string('B', 64);

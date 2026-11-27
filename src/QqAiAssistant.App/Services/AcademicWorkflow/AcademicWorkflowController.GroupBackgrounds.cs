@@ -442,11 +442,12 @@ internal sealed partial class AcademicWorkflowController
                 var profile = new Dictionary<string, object?>
                 {
                     ["user_memory_document"] = currentMemory.Text,
-                    ["user_confirmed_clarifications"] = store.BuildClarificationPrompt(visible, visible),
+                    ["user_confirmed_clarifications"] = null,
                     ["user_group_note"] = store.ReadGroupBackgroundNotes(visible).GetValueOrDefault(group.Id) is { } note
                         ? MemoryDisplayText.Clean(note) : null
                 };
-                if (store.ReadGroupMemoryRevisions(visible).GetValueOrDefault(group.Id) is { } revision)
+                if (store.ReadGroupMemoryRevisions(visible).GetValueOrDefault(group.Id) is { } revision &&
+                    revision.IncludedAnswers is not { Count: > 0 })
                     profile["user_group_memory_revision"] = revision with
                     { Text = MemoryDisplayText.Clean(revision.Text), IncludedAnswers = null };
                 if (run.StartUtc is not null)

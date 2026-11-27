@@ -415,7 +415,7 @@ public sealed partial class MainWindowViewModel
             {
                 await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
                     recentAcademicTurns, importClient, importEnsureRuntime, model, reasoningEffort, effort,
-                    capturedAttachmentWorkspace, token, questionImages: questionImages);
+                    capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope);
                 return;
             }
             if (mentionedOnly)
@@ -427,9 +427,9 @@ public sealed partial class MainWindowViewModel
             // Read once, before routing: a direct answer is final and must follow the profile and confirmed context.
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
             var mentionedSourceDetails = mentionedItems.Count > 0
-                ? await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems), token)
+                ? await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems, capturedScope?.Scope), token)
                 : new Dictionary<string, Services.AcademicWorkflow.MentionedSourceDetail>(StringComparer.Ordinal);
-            var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems, mentionedSourceDetails);
+            var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems, mentionedSourceDetails, capturedScope?.Scope);
             var dynamicContextMemory = capturedScope is null
                 ? null
                 : await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
@@ -467,7 +467,10 @@ public sealed partial class MainWindowViewModel
                     var fileCount = capturedAttachments.Length - imgCount;
                     routeNotes.Add($"【当前附带材料】用户本轮附加了 {imgCount} 张图片、{fileCount} 个文件（路由阶段未提供附件内容；严禁返回 direct 或 web，若用于新增/修改学业事项请返回 academic_import，若用于看图/看文件普通问答请返回 full）。");
                 }
-                if (allowPublicWebRoute && BuildRecentPublicUrlsNote() is { Length: > 0 } recentUrlsNote)
+                var urlTurns = capturedScope is null ? GetCurrentEligibleHistoryTurns() :
+                    GetEligibleScopedHistoryTurns(capturedScope.Scope, selectedAttachmentIds, mediaScope.QqImages,
+                        mediaScope.QqFiles, includeWeb: true, mediaGroupIds);
+                if (allowPublicWebRoute && BuildRecentPublicUrlsNote(urlTurns, accountId: null) is { Length: > 0 } recentUrlsNote)
                     routeNotes.Add(recentUrlsNote);
                 if (!string.IsNullOrWhiteSpace(dynamicContextMemory))
                     routeNotes.Add(dynamicContextMemory);
@@ -553,7 +556,7 @@ public sealed partial class MainWindowViewModel
                         routedOnDemand: true, existingBudget: routingBudget,
                         priorUsage: routingHarnessUsage, priorRequests: routingHarnessRequests,
                         priorUsageRequests: routingHarnessUsageRequests,
-                        resolvedWebQuestion: decision.WebQuery);
+                        resolvedWebQuestion: decision.WebQuery, allowScopedHistory: mentionedItems.Count == 0);
                     harnessQuestion = webSession;
                     DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Succeeded,
                         milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
@@ -575,7 +578,7 @@ public sealed partial class MainWindowViewModel
                         }
                         await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
                             recentAcademicTurns, importClient, importEnsureRuntime, model, reasoningEffort, effort,
-                            capturedAttachmentWorkspace, token, questionImages: questionImages);
+                            capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope);
                         return;
                     }
                     if (unscopedAutoRoute)
@@ -644,7 +647,7 @@ public sealed partial class MainWindowViewModel
                     CaptureRoutingUsage(routingBudget);
                     CaptureHarnessUsage(harnessQuestion);
                     var directSources = mentionedItems.Count > 0
-                        ? BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails)
+                        ? BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails, capturedScope?.Scope)
                         : null;
                     AddChatTurn(question, $"{model} · {effort} · 直接回答",
                         unscopedAutoRoute ? null : generation, token,
@@ -702,7 +705,7 @@ public sealed partial class MainWindowViewModel
             }
             else AiLoadingDetail = fullReadService is null ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
             var archiveSyncSw = System.Diagnostics.Stopwatch.StartNew();
-            if (!await EnsureArchiveReadyForQuestionAsync(token))
+            if (!await EnsureArchiveReadyForQuestionAsync(token, generation))
             {
                 PreserveAiDraft(question);
                 RestoreMentionedAcademicChips(capturedMentionChips);
@@ -1110,7 +1113,7 @@ public sealed partial class MainWindowViewModel
                     referencedAcademicItems: BuildReferencedAcademicChips(), questionImages: questionImages);
                 if (archiveAcademicImport)
                     await RecordFromArchiveAnswerAsync(question, sourceEvidence, mentionedItems, recentAcademicTurns, importClient,
-                        importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token);
+                        importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope);
                 return;
             }
             AiRuntimeStatus = "正在本地筛选当前范围的证据…";
@@ -1187,7 +1190,7 @@ public sealed partial class MainWindowViewModel
                 referencedAcademicItems: BuildReferencedAcademicChips());
             if (archiveAcademicImport)
                 await RecordFromArchiveAnswerAsync(question, request.Evidence, mentionedItems, recentAcademicTurns, importClient,
-                    importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token);
+                    importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope);
         }
         catch (OperationCanceledException exception) { var budgetFailure = (IAiQuestionBudgetFailure?)CaptureHarnessBudgetFailure(harnessQuestion) ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);
@@ -1332,14 +1335,6 @@ public sealed partial class MainWindowViewModel
         }
         if (low > 0 && char.IsHighSurrogate(text[low - 1])) low--;
         return text[..low] + suffix;
-    }
-
-    private string? BuildRecentPublicUrlsNote()
-    {
-        string? account = null;
-        try { account = _chatHistoryStore?.AccountId; }
-        catch { account = null; }
-        return BuildRecentPublicUrlsNote(ChatTurns, account);
     }
 
     internal static string? BuildRecentPublicUrlsNote(IEnumerable<ChatTurnViewModel> turns, string? accountId)

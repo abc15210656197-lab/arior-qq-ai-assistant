@@ -17,6 +17,20 @@ public sealed class QwenProtectedCredentialStore(VerifiedRuntimeLayout runtime, 
     private readonly VerifiedRuntimeLayout _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
     private readonly Lock _sync = new();
 
+    // The service exposes no account identifier for this connection. A replaced connection gets a new local revision.
+    public string? ReadConnectionRevision(Uri? endpoint)
+    {
+        lock (_sync)
+        {
+            ValidatePath(KeyPath);
+            var file = new FileInfo(KeyPath);
+            if (!file.Exists || endpoint is not { IsAbsoluteUri: true }) return null;
+            var version = file.LastWriteTimeUtc.Ticks.ToString("x", System.Globalization.CultureInfo.InvariantCulture);
+            var service = endpoint.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped).TrimEnd('/');
+            return Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(service + "|" + version)));
+        }
+    }
+
     public bool IsConfigured
     {
         get

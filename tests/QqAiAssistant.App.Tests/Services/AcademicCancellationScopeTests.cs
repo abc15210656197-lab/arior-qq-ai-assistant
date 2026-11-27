@@ -10,8 +10,8 @@ public sealed class AcademicCancellationScopeTests
     private const string Activity = "古籍影印体验";
     private const string OneSession = "古籍影印体验的校样场取消，装订场仍按计划举行。";
     private const string Whole = "古籍影印体验的全部场次取消。";
-    private const string SessionReview = """[{"id":"r1","consistent":true,"cancellation_scope":"sessions","cancelled_sessions":["s2"]}]""";
-    private const string WholeReview = """[{"id":"r1","consistent":true,"cancellation_scope":"whole"}]""";
+    private const string SessionReview = """[{"id":"r1","consistent":true,"calendar_change":"cancel","calendar_change_quote":"古籍影印体验的校样场取消，装订场仍按计划举行。","cancellation_scope":"sessions","cancelled_sessions":["s2"]}]""";
+    private const string WholeReview = """[{"id":"r1","consistent":true,"calendar_change":"cancel","calendar_change_quote":"古籍影印体验的全部场次取消。","cancellation_scope":"whole"}]""";
 
     [Theory]
     [InlineData(false, true, false)]
@@ -60,6 +60,45 @@ public sealed class AcademicCancellationScopeTests
     }
 
     [Theory]
+    [InlineData(false, "cancel")]
+    [InlineData(true, "postpone")]
+    public async Task GroundedUndatedPostponementKeepsTheOriginalSessionIdentity(bool community, string change)
+    {
+        const string body = "新时间另行通知。古籍影印体验的校样场延期。";
+        const string verdict = """[{"id":"r1","consistent":true,"calendar_change":"postpone","calendar_change_quote":"新时间另行通知。古籍影印体验的校样场延期。","cancellation_scope":"sessions","cancelled_sessions":["s2"]}]""";
+        var (candidate, saved, _) = await Extract(community, true, body, verdict, change: change);
+
+        Assert.False(candidate.NeedsReview);
+        Assert.True(candidate.IsUndatedPostponement);
+        Assert.Equal(body, candidate.Evidence);
+        Assert.Null(candidate.Date);
+        Assert.Equal(saved.RegistrationSessionId(saved.GetRegistrationSessions()[1]), Assert.Single(candidate.CancelledRegistrationSessionIds ?? []));
+    }
+
+    [Fact]
+    public async Task AFinalCancellationSupersedingAReportedDelayIsNotAPostponement()
+    {
+        const string body = "此前通知古籍影印体验延期，新时间待定。现正式取消全部场次。";
+        const string verdict = """[{"id":"r1","consistent":true,"calendar_change":"cancel","calendar_change_quote":"现正式取消全部场次。","cancellation_scope":"whole"}]""";
+        var (candidate, _, _) = await Extract(false, true, body, verdict);
+        Assert.False(candidate.NeedsReview);
+        Assert.False(candidate.IsUndatedPostponement);
+        Assert.True(candidate.CancelsWholeSchedule);
+        Assert.Equal("现正式取消全部场次。", candidate.Evidence);
+    }
+
+    [Fact]
+    public async Task AnUnverifiableCalendarChangeQuoteDoesNotConfirmPostponement()
+    {
+        const string body = "古籍影印体验的校样场延期，新时间待定。";
+        const string verdict = """[{"id":"r1","consistent":true,"calendar_change":"postpone","calendar_change_quote":"原发布方确认改到下月。","cancellation_scope":"sessions","cancelled_sessions":["s2"]}]""";
+        var (candidate, _, _) = await Extract(false, true, body, verdict, change: "postpone");
+        Assert.True(candidate.NeedsReview);
+        Assert.False(candidate.CancelsWholeSchedule);
+        Assert.Empty(candidate.CancelledRegistrationSessionIds ?? []);
+    }
+
+    [Theory]
     [InlineData("""[{"id":"r1","consistent":true}]""")]
     [InlineData("""[{"id":"r1","consistent":true,"cancellation_scope":"sessions","cancelled_sessions":["s1","s8"]}]""")]
     [InlineData("""[{"id":"r1","consistent":true,"cancellation_scope":"whole","cancelled_sessions":["s2"]}]""")]
@@ -102,7 +141,7 @@ public sealed class AcademicCancellationScopeTests
 
     private static async Task<(AcademicCandidate Candidate, AcademicItem Saved, string Review)> Extract(
         bool community, bool verifyWithProgram, string body, string verdict, bool chronological = false,
-        bool crossGroup = false, bool originalPublisher = true)
+        bool crossGroup = false, bool originalPublisher = true, string change = "cancel")
     {
         var oldSource = new AcademicSource("old", "101", "古籍社", new DateTimeOffset(2026, 10, 10, 4, 0, 0, TimeSpan.Zero),
             PublisherKey: new string('a', 64), IsCommunity: community);
@@ -132,7 +171,7 @@ public sealed class AcademicCancellationScopeTests
         };
         var draft = JsonSerializer.Serialize(new[] { new { source = "m1", items = new[] { new
         {
-            title = Activity, kind = "task", change = "cancel", evidence = body, needs_review = false,
+            title = Activity, kind = "task", change, evidence = body, needs_review = false,
             same_saved_item = community || crossGroup ? saved.Id : null, target_item = community || crossGroup ? null : saved.Id
         } } } });
         var client = new Client(draft, verdict);

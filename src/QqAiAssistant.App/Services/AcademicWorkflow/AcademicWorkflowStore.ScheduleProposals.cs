@@ -35,7 +35,9 @@ public sealed partial class AcademicWorkflowStore
                 if (correction is null && proposal.UnparsedModelTiming is not null)
                     throw new ArgumentException("请核对模型给出的日期和时间，再保存。", nameof(correction));
                 var chosen = correction ?? new(proposal.Title, proposal.Date, proposal.Time, proposal.EndTime, proposal.Location);
-                if (correction is null && !proposal.IsRegistrationSession)
+                var userEnteredTime = correction is not null && (chosen.Date, chosen.Time, chosen.EndTime) !=
+                    (proposal.Date, proposal.Time, proposal.EndTime);
+                if (!userEnteredTime && !proposal.IsRegistrationSession)
                 {
                     // A suggestion may describe just the venue or clock of an already dated event.
                     var sameDay = chosen.Date is null || chosen.Date == value.Date;
@@ -65,6 +67,11 @@ public sealed partial class AcademicWorkflowStore
                     var change = WithAcceptedSession(value, chosen, evidence,
                         proposal.Location == chosen.Location ? locationEvidence : null);
                     value = change.Value;
+                    var slotId = (item with { Value = value }).RegistrationSessionId(change.Session);
+                    if (change.Previous is { } priorSlot && item.RegistrationSessionId(priorSlot) != slotId)
+                        item = item.ClearUserTime(item.RegistrationSessionId(priorSlot));
+                    if (userEnteredTime || change.Previous is null || change.Previous.EndTime != change.Session.EndTime)
+                        item = item.WithSessionUserTime(slotId, userEnteredTime);
                     // This explicit decision amends the end of a slot the user already chose.
                     // A different start, venue or date is a new occurrence and receives no choice.
                     if (change.Previous is { } prior && item.IsRegistrationSessionSelected(prior))
@@ -78,7 +85,7 @@ public sealed partial class AcademicWorkflowStore
                 }
                 else
                 {
-                    var changesTiming = correction is not null || proposal.Date is not null || proposal.Time is not null ||
+                    var changesTiming = userEnteredTime || proposal.Date is not null || proposal.Time is not null ||
                         proposal.EndTime is not null || proposal.DateRole is { } role && role != value.DateRole;
                     value = WithAcceptedMainSchedule(value, chosen, evidence, changesTiming, proposal.DateRole) with
                         { LocationEvidence = locationEvidence };
@@ -92,6 +99,9 @@ public sealed partial class AcademicWorkflowStore
                     item = item with
                     {
                         UserConfirmedScheduleSource = evidence.Source,
+                        UserSetPrimaryTime = userEnteredTime ? chosen.Date is not null :
+                            (item.Value.Date, item.Value.Time, item.Value.EndTime) != (value.Date, value.Time, value.EndTime)
+                                ? false : item.UserSetPrimaryTime,
                         CalendarPlacement = changesTiming && value.Change == AcademicChange.Create &&
                             item.CalendarPlacement is { PreserveSourceTiming: true }
                             ? sourcePlacement : item.CalendarPlacement

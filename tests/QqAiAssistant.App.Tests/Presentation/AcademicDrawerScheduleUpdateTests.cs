@@ -57,6 +57,10 @@ public sealed class AcademicDrawerScheduleUpdateTests
         Assert.Contains("14:00–15:00", change.Schedule);
         Assert.Equal("original", change.PreviousCitation!.Source.MessageId);
         Assert.Equal("revised", change.Citation.Source.MessageId);
+
+        var declined = item with { Participation = AcademicParticipationDecision.Declined, Disposition = AcademicItemDisposition.Unrelated };
+        Assert.Empty(AcademicDrawer.PendingScheduleNotices([declined]));
+        Assert.Equal(item.Id, Assert.Single(new AcademicDrawer.AcademicDrawerRow(declined, null).ScheduleNotices).ItemId);
     }
 }
 
@@ -64,6 +68,9 @@ public sealed partial class GroupMemoryManagementRenderTests
 {
     [Fact]
     public void ScheduleNoticeOpensItsOriginalAndRemovingRequiresAnExplicitAction() => host.Run(AssertScheduleNoticeNavigation);
+
+    [Fact]
+    public void UserScheduleNoticePreservesManualTimeUntilAdopted() => host.Run(AssertUserScheduleNoticeActions);
 
     private static void AssertScheduleNoticeNavigation()
     {

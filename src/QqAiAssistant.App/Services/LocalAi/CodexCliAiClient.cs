@@ -125,6 +125,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     internal HarnessMediaOffer MaterialMediaOffer => _materials?.MediaOffer ?? default;
 
+    internal async Task<string?> ReadAccountStampAsync(CancellationToken token)
+    {
+        var work = EnsureEmptyWorkDirectory();
+        using var executable = await FindVerifiedExecutableAsync(work, token).ConfigureAwait(false);
+        return await CodexCliAppServerPool.Shared.TryReadAccountStampAsync(executable.Path, work, token).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

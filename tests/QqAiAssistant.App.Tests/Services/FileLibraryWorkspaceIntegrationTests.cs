@@ -6,6 +6,8 @@ using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Presentation;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Contracts.Sources;
 using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
@@ -18,6 +20,34 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class FileLibraryWorkspaceIntegrationTests
 {
     private const string Text = "SYNTHETIC_FILE_LIBRARY_ONLY_6e6caa\n中文资料😀";
+
+    [Fact]
+    public async Task RevokingTheScopeDuringLegacyQqAttachmentReparseLeavesTheCacheEmpty()
+    {
+        var parser = new FixedParser(new("txt", [new(1, "第1段", Text)], []));
+        using var fixture = new Fixture(parser);
+        var now = DateTimeOffset.UtcNow;
+        var group = new ConversationRef("10001", ConversationKind.Group, "20001");
+        var source = MessageIdentity.CreateStableNative(group.ScopeKey, "37");
+        var file = new CanonicalMessage(source, group.ScopeKey, "合成群", "sender", "合成成员", now, now, now,
+            [new(0, MessageElementKind.File, "[文件 说明.txt]")], group);
+        var observation = new MessageObservation("obs-file", source.MessageId, MessageSourceType.NapCatRealtime, "batch", "37",
+            new string('a', 64), "synthetic/v1", "synthetic/1",
+            new(now.ToString("O"), SourceTimestampKind.Iso8601, SourceTimeZoneStatus.ExplicitOffset,
+                originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], now);
+        fixture.Archive.Ingest([new SourceMessageEnvelope(file, observation)]);
+        var proposal = fixture.Scopes.Propose(new QueryScope([group.ScopeKey], now, now.AddMinutes(1)));
+        var active = fixture.Scopes.Apply(proposal, fixture.Scopes.Confirm(proposal));
+        using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(Text));
+        var info = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "说明.txt", source.MessageId, active.Generation, default, 0);
+        await fixture.Library.ClearParsedCacheAsync(info.Id);
+        Assert.Null(fixture.Archive.ReadRetainedQqAttachment("10001", source.MessageId, 0));
+        parser.OnParse = () => fixture.Scopes.Revoke();
+
+        await Assert.ThrowsAsync<NoActiveScopeException>(() =>
+            fixture.Workspace.TryReadPreparedQqAsync(source.MessageId, 0, active.Generation, default));
+        Assert.Equal(0, fixture.Archive.ReadLibraryAsset("10001", info.Id)!.ParsedUnits);
+    }
 
     [Fact]
     public async Task SelectedOriginalSurvivesParsingCitationAndModelFramingWithoutSendingLocalReferences()
@@ -276,6 +306,7 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         private readonly string _root = Path.Combine(Parent, Guid.NewGuid().ToString("N"));
         private readonly EncryptedMessageArchive _archive;
+        internal EncryptedMessageArchive Archive => _archive;
         internal string Database => Path.Combine(_root, "synthetic.db");
         internal VerifiedRuntimeLayout Runtime { get; }
         internal ProtectedArtifactStore Originals { get; }
@@ -336,6 +367,11 @@ public sealed class FileLibraryWorkspaceIntegrationTests
     }
     private sealed class FixedParser(AttachmentParseResult result) : ILocalAttachmentParser
     {
-        public Task<AttachmentParseResult> ParseAsync(Stream content, string displayName, CancellationToken cancellationToken = default) => Task.FromResult(result);
+        internal Action? OnParse { get; set; }
+        public Task<AttachmentParseResult> ParseAsync(Stream content, string displayName, CancellationToken cancellationToken = default)
+        {
+            OnParse?.Invoke();
+            return Task.FromResult(result);
+        }
     }
 }

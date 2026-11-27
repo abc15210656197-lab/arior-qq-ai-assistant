@@ -7,6 +7,7 @@ using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
+using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.Tests.Services;
 
@@ -78,8 +79,7 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
         Assert.True(detail.IsOfficial);
         Assert.Equal("图书馆三楼", detail.Location);
 
-        // Model matches the manual item and reports a conflicting time + venue:
-        // must attach the source and create conflict proposals WITHOUT silently overwriting the manual schedule.
+        // The matching notice gives the user a new time to compare with their current calendar entry.
         var followUpSource = new AcademicSource("msg-followup-1", GroupA, "教务通知群", BaseTime);
         var incoming = new AcademicCandidate(
             "线性代数期中复习研讨",
@@ -105,8 +105,17 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
         Assert.Equal(new TimeOnly(14, 0), merged.Value.Time);
         Assert.Equal("图书馆三楼", merged.Value.Location);
         Assert.Single(merged.Sources, s => s.MessageId == "msg-followup-1");
-        Assert.NotNull(merged.Value.ScheduleProposals);
-        Assert.Contains(merged.Value.ScheduleProposals.Value, p => p.Time == new TimeOnly(16, 0));
+        var update = Assert.Single(merged.UserScheduleUpdates ?? []);
+        Assert.True(update.CanAdopt);
+        Assert.Equal(new TimeOnly(14, 0), update.Previous.Time);
+        Assert.Equal(new TimeOnly(16, 0), update.Current.Time);
+        Assert.Equal(followUpSource, update.CurrentEvidence.Source);
+
+        store.AdoptUserScheduleUpdate(manual.Id, update.Key);
+        var adopted = Assert.Single(store.Snapshot().Items, item => item.Id == manual.Id);
+        Assert.Equal(new TimeOnly(16, 0), adopted.Value.Time);
+        Assert.Equal("图书馆三楼", adopted.Value.Location);
+        Assert.False(Assert.Single(adopted.UserScheduleUpdates ?? []).CanAdopt);
     }
 
     [Fact]
@@ -165,7 +174,8 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
             AcademicItemStatus.Active,
             [new AcademicSource("s1", GroupA, "通知群", BaseTime)],
             IsManual: false);
-        var mentionBlock = AcademicChatImportService.BuildMentionContextBlock([mentionItem]);
+        var mentionBlock = AcademicChatImportService.BuildMentionContextBlock([mentionItem],
+            sourceScope: new QueryScope([GroupA], BaseTime, BaseTime.AddHours(1)));
         Assert.Contains(longEvidence, mentionBlock, StringComparison.Ordinal);
     }
 
@@ -326,7 +336,8 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
                 [new AiSourceResource("报名表单", "https://example.edu/youthtalk", "链接", 1)])
         };
 
-        var block = AcademicChatImportService.BuildMentionContextBlock([groupItem, manualItem], details);
+        var block = AcademicChatImportService.BuildMentionContextBlock([groupItem, manualItem], details,
+            new QueryScope([source.GroupId, conflictSource.GroupId], BaseTime.AddDays(-1), BaseTime.AddDays(1)));
 
         Assert.Contains("2026级技术科学试验班通知群", block);
         Assert.Contains("官方通知群", block);

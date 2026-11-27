@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.Platform.Windows.Storage;
@@ -168,15 +169,17 @@ public sealed class AcademicWorkflowStoreTests
         store = fixture.Open();
         var declined = Assert.Single(store.Snapshot().Items);
         Assert.Equal(AcademicParticipationDecision.Declined, declined.Participation);
-        Assert.Equal(AcademicItemDisposition.Read, declined.GetDisposition());
+        Assert.Equal(AcademicItemDisposition.Unrelated, declined.GetDisposition());
         Assert.Empty(declined.GetCalendarItems());
         Assert.Empty(store.ReadFeedback());
         Assert.Null(store.GetLearningBatch(new HashSet<string> { Group }));
 
-        store.RestoreReadItem(id);
+        store.SetItemDisposition(id, AcademicItemDisposition.Pending);
         var pending = Assert.Single(store.Snapshot().Items);
         Assert.Null(pending.Participation);
         Assert.Equal(AcademicItemDisposition.Pending, pending.GetDisposition());
+        Assert.Empty(store.ReadFeedback());
+        Assert.Null(store.GetLearningBatch(new HashSet<string> { Group }));
         store.SetParticipation(id, participate: true);
         Assert.Equal(id, Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems()).Id);
     }
@@ -206,6 +209,35 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Equal(id, Assert.Single(verified.GetCalendarItems()).Id);
     }
 
+    [Theory]
+    [InlineData(AcademicItemDisposition.Pending, AcademicItemDisposition.Unrelated)]
+    [InlineData(AcademicItemDisposition.Held, AcademicItemDisposition.Unrelated)]
+    [InlineData(AcademicItemDisposition.Unrelated, AcademicItemDisposition.Read)]
+    public void LegacyDeclineRestoresTheCorrectFolderWithoutOverridingALaterMove(
+        AcademicItemDisposition previous, AcademicItemDisposition expected)
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("old-decision", Start.AddMinutes(1));
+        Process(store, source.MessageId, source.SentAtUtc, OptionalRegistration(source));
+        var (payload, _) = fixture.Archive.ReadAcademicWorkflowState("10001");
+        var state = JsonNode.Parse(payload!)!.AsObject();
+        var record = Assert.Single(state["Items"]!.AsArray())!.AsObject();
+        record["Participation"] = (int)AcademicParticipationDecision.Declined;
+        record["Disposition"] = (int)AcademicItemDisposition.Read;
+        record["ReadReturnDisposition"] = (int)previous;
+        if (previous == AcademicItemDisposition.Held)
+            record["CalendarPlacement"] = JsonSerializer.SerializeToNode(new AcademicCalendarPlacement(new(2026, 11, 11), new(19, 30)));
+        fixture.Archive.WriteAcademicWorkflowState("10001", payload, state.ToJsonString(), [], []);
+
+        var item = Assert.Single(fixture.Open().Snapshot().Items);
+        Assert.Equal(expected, item.GetDisposition());
+        Assert.Equal(AcademicParticipationDecision.Declined, item.Participation);
+        Assert.Empty(item.GetCalendarItems());
+        Assert.Empty(fixture.Open().ReadFeedback());
+    }
+
     [Fact]
     public void LegacyHeldRegistrationCanChooseAfterRecheckAndRetainsManualPlacement()
     {
@@ -230,19 +262,20 @@ public sealed class AcademicWorkflowStoreTests
         store.SetParticipation(id, participate: false);
         Assert.Empty(Assert.Single(store.Snapshot().Items).GetCalendarItems());
         store = fixture.Open();
-        store.RestoreReadItem(id);
+        Assert.Equal(AcademicItemDisposition.Unrelated, Assert.Single(store.Snapshot().Items).GetDisposition());
+        store.SetItemDisposition(id, AcademicItemDisposition.Pending);
         var restored = Assert.Single(store.Snapshot().Items);
-        Assert.Equal(AcademicItemDisposition.Held, restored.GetDisposition());
-        Assert.Equal(oldPlacement, restored.CalendarPlacement);
+        Assert.Equal(AcademicItemDisposition.Pending, restored.GetDisposition());
+        Assert.Empty(restored.GetCalendarItems());
         Assert.Null(restored.Participation);
 
         store.SetParticipation(id, participate: true);
-        Assert.Equal(oldPlacement, Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems()).CalendarPlacement);
+        Assert.Equal(complete.Date, Assert.Single(Assert.Single(store.Snapshot().Items).GetCalendarItems()).Value.Date);
         store.SetRegistrationSession(id, complete.Registration!.Session!, true);
         var projected = Assert.Single(fixture.Open().Snapshot().Items).GetCalendarItems().ToArray();
         Assert.Equal(2, projected.Length);
-        Assert.Equal(oldPlacement, projected[0].CalendarPlacement);
-        Assert.Equal(plannedDate, projected[0].Value.Date);
+        Assert.Equal(complete.Date, projected[0].Value.Date);
+        Assert.Equal(complete.Time, projected[0].Value.Time);
         Assert.Equal(complete.Registration!.Session!.Date, projected[1].Value.Date);
     }
 
@@ -2467,6 +2500,37 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
+    public void OneProviderWithDifferentAccountStampsResumesOnlyTheUnaffectedLogin()
+    {
+        using var fixture = new Fixture();
+        var now = DateTimeOffset.UtcNow;
+        var until = now.AddHours(4);
+        var store = fixture.Open();
+        store.Enable([Group], now);
+        store.SelectAcademicAccountStamp(false, "AA11");
+        Assert.True(store.Enqueue(Source("account-limited", now)));
+        var sent = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(now, 1), now));
+        store.ObserveAcademicServiceHold(until);
+        store.FinishOfficialAttempts([sent], now, waitingForAccount: true);
+        Assert.Empty(store.GetDueJobs(now, 1));
+        Assert.Equal(until, store.ReadAcademicServiceHoldUtc(now));
+        store.SelectAcademicAccountStamp(false, "BB22");
+        Assert.Null(store.ReadAcademicServiceHoldUtc(now));
+        var restored = Assert.Single(store.GetDueJobs(now, 1));
+        Assert.Equal(1, restored.Attempts);
+        store.ObserveAcademicServiceHold(now.AddHours(1));
+        store = fixture.Open();
+        Assert.Equal(until, store.ReadAcademicServiceHoldUtc(now));
+        store.SelectAcademicAccountStamp(false, "BB22");
+        Assert.Equal(now.AddHours(1), store.ReadAcademicServiceHoldUtc(now));
+        store.SelectAcademicAccountStamp(false, "AA11");
+        Assert.Equal(until, store.ReadAcademicServiceHoldUtc(now));
+        store.SelectProviderRecipient(true, true);
+        store.SelectAcademicAccountStamp(true, "AA11");
+        Assert.Null(store.ReadAcademicServiceHoldUtc(now));
+    }
+
+    [Fact]
     public void AccountCooldownRetainsIntakeAndExhaustedMessagesAndIsScopedToItsProvider()
     {
         using var fixture = new Fixture();
@@ -2516,6 +2580,12 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Equal(original.Id, review.TargetItemId);
         Assert.Equal(exam.Date, Assert.Single(store.Snapshot().Items, item => item.Status == AcademicItemStatus.Active).Value.Date);
         store.Approve(review.Id);
+        var confirmed = Assert.Single(store.Snapshot().Items);
+        Assert.Equal(exam.Date, Assert.Single(confirmed.GetCalendarItems()).Value.Date);
+        var scheduleChoice = Assert.Single(confirmed.UserScheduleUpdates ?? []);
+        Assert.True(scheduleChoice.CanAdopt);
+        Assert.Equal(review.Value.Date, scheduleChoice.Current.Date);
+        store.AdoptUserScheduleUpdate(confirmed.Id, scheduleChoice.Key);
         var revised = Assert.Single(store.Snapshot().Items);
         Assert.Equal(original.Id, revised.Id);
         Assert.Equal(review.Value.Date, revised.Value.Date);

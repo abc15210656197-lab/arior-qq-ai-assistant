@@ -39,23 +39,16 @@ public sealed partial class AcademicWorkflowStore
             var current = ReadGroupMemoryRevision(groupId, previous);
             if (!string.Equals(current?.Version, expectedVersion, StringComparison.Ordinal))
                 throw new InvalidOperationException("这个群的记忆正文已更新。当前草稿已保留，请重新读取后合并。");
-            var previousAnswers = current?.IncludedAnswers;
-            var nextAnswers = previousAnswers;
-            if (includedAnswers is not null)
-            {
-                var submitted = CaptureIncludedAnswers(includedAnswers);
-                var group = new HashSet<string>(StringComparer.Ordinal) { groupId };
-                var currentAnswers = ReadGroupMemoryEntries(group).ToDictionary(entry => entry.Id, entry => entry.UpdatedAtUtc);
-                if (submitted.Any(pair => currentAnswers.GetValueOrDefault(pair.Key) != pair.Value) ||
-                    previousAnswers?.Keys.Any(id => !submitted.ContainsKey(id)) == true)
-                    throw new InvalidOperationException("这个群的确认内容已更新。当前草稿已保留，请重新读取后合并。");
-                nextAnswers = submitted;
-            }
-            if (current?.Text == text && SameIncludedAnswers(previousAnswers, nextAnswers)) return current;
+            // Old clients may round-trip a revision's existing associations. Never attach new
+            // answers to a group document. Editing and saving the text alone creates a clean revision.
+            var nextAnswers = includedAnswers is { Count: > 0 } ? CaptureIncludedAnswers(includedAnswers) : null;
+            if (nextAnswers is not null && !SameIncludedAnswers(current?.IncludedAnswers, nextAnswers))
+                throw new InvalidOperationException("活动回答只能保存在原问题中，无法附加到群背景。");
+            if (current?.Text == text) return current;
             if (current is not null && now < current.UpdatedAtUtc)
                 throw new ArgumentException("保存时间不能早于上一版群记忆。", nameof(now));
             var revision = new AcademicGroupMemoryRevision(groupId, text, Guid.NewGuid().ToString("N"), now.ToUniversalTime())
-            { IncludedAnswers = nextAnswers is { Count: > 0 } ? nextAnswers : null };
+            { IncludedAnswers = nextAnswers };
             _archive.WriteGroupBackgroundDocuments(_accountId, groupId, UserGroupMemoryDocument, previous,
                 new Dictionary<string, string> { [UserGroupMemoryDocument] = JsonSerializer.Serialize(revision, JsonOptions) });
             return revision;
@@ -72,6 +65,21 @@ public sealed partial class AcademicWorkflowStore
 
     private AcademicGroupMemoryRevision? ReadGroupMemoryRevision(string groupId) =>
         ReadGroupMemoryRevision(groupId, _archive.ReadGroupBackgroundDocument(_accountId, groupId, UserGroupMemoryDocument));
+
+    // A migrated verbatim copy can outlive its source version. Hold that copy out of model
+    // input until the current reviewed version has been migrated, keeping the old card inspectable.
+    private AcademicKnowledgeCard WithLegacyAnswerScope(AcademicKnowledgeCard card)
+    {
+        if (card.Origin != AcademicKnowledgeOrigin.Migration || card.GroupId is not { } group ||
+            card.Id != MigratedUserCardId(group, "revision")) return card;
+        var source = ReadGroupMemoryRevision(group);
+        var migratedVersion = _state.KnowledgeMigrations?.FirstOrDefault(migration => migration.GroupId == group)?.RevisionVersion;
+        return source is not null && source.IncludedAnswers is not { Count: > 0 } && source.Version == migratedVersion
+            ? card : card with { HasMergedActivityAnswers = true };
+    }
+
+    private static string MigratedUserCardId(string group, string part) =>
+        "migration-" + part + "-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(group)))[..24];
 
     private static AcademicGroupMemoryRevision? ReadGroupMemoryRevision(string groupId, string? payload)
     {

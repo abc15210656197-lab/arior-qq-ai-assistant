@@ -383,7 +383,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         var result = GroupMetadata(snapshot, group);
         result["content_trust"] = Untrusted;
         var editor = new GroupMemoryBackgroundEditor(groupId);
-        editor.Update(reference, revision, snapshot.GroupMemoryEntries.Where(entry => entry.GroupId == groupId), group.Name);
+        editor.Update(reference, revision);
         result["body"] = editor.Draft;
         result["body_source"] = revision is not null ? "user_revision" : reference is not null ? "generated_reference" : "none";
         result["user_revision"] = revision is null ? null : new JsonObject

@@ -54,7 +54,7 @@ public sealed class AcademicGroupMemoryRevisionTests
     }
 
     [Fact]
-    public void Confirmed_answers_append_once_and_survive_regeneration_with_original_question_and_source()
+    public void Activity_answers_stay_in_the_question_history_and_survive_regeneration_with_their_source()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -74,9 +74,8 @@ public sealed class AcademicGroupMemoryRevisionTests
         Assert.Equal(entry.Id, updated.Id);
         Assert.Equal("更正：只关注活动，尚未报名。", updated.Answer);
         Assert.Empty(store.ReadGroupMemoryEntries(Visible(Other)));
-        var prompt = store.BuildClarificationPrompt(Visible(Group), Visible(Group));
-        Assert.Contains("\"entry_id\":\"" + entry.Id + "\"", prompt);
-        Assert.Contains(updated.Answer, prompt);
+        var prompt = store.BuildGroupBackgroundPrompt(Visible(Group), Visible(Group));
+        Assert.DoesNotContain(updated.Answer, prompt);
 
         store.ResetGeneratedMemoriesForFreshRead();
         store = fixture.Open();
@@ -108,7 +107,7 @@ public sealed class AcademicGroupMemoryRevisionTests
     }
 
     [Fact]
-    public void Unified_body_replaces_the_original_answer_in_context_and_remembers_the_answered_question()
+    public void Old_revision_with_known_answer_associations_stays_visible_until_its_author_edits_it()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -121,22 +120,26 @@ public sealed class AcademicGroupMemoryRevisionTests
         Assert.Equal("我已报名参加培训。", entry.Answer);
         Assert.Equal("培训", entry.SubjectLabel);
         var versions = new Dictionary<string, DateTimeOffset> { [entry.Id] = entry.UpdatedAtUtc };
-        var revision = store.SaveGroupMemoryRevision(Group, "我后来取消了培训报名。", null,
-            Visible(Group), Now.AddMinutes(2), versions);
+        var revision = new AcademicGroupMemoryRevision(Group, "我后来取消了培训报名。", Guid.NewGuid().ToString("N"), Now.AddMinutes(2))
+            { IncludedAnswers = versions };
+        fixture.Archive!.WriteGroupBackgroundDocuments("10001", Group, "user-memory", null, new Dictionary<string, string>
+            { ["user-memory"] = System.Text.Json.JsonSerializer.Serialize(revision) });
         store = fixture.Open();
         var persisted = store.ReadGroupMemoryRevisions(Visible(Group))[Group];
         Assert.Equal(revision.Version, persisted.Version);
         Assert.Equal(entry.UpdatedAtUtc, persisted.IncludedAnswers![entry.Id]);
         Assert.Equal(entry.Answer, Assert.Single(store.ReadClarifications(Visible(Group))).Answer);
-        var clarification = store.BuildClarificationPrompt(Visible(Group), Visible(Group));
-        Assert.Contains("\"status\":\"answered_in_memory\"", clarification);
-        Assert.Contains(question.Question, clarification);
-        Assert.DoesNotContain(entry.Answer, clarification);
-        Assert.Contains(revision.Text, store.BuildGroupBackgroundPrompt(Visible(Group), Visible(Group)));
+        Assert.Equal(revision.Text, persisted.Text);
+        Assert.DoesNotContain(revision.Text, store.BuildGroupBackgroundPrompt(Visible(Group), Visible(Group)) ?? "");
+        var unchanged = store.SaveGroupMemoryRevision(Group, revision.Text, revision.Version, Visible(Group), Now.AddMinutes(3));
+        Assert.NotNull(unchanged.IncludedAnswers);
+        var clean = store.SaveGroupMemoryRevision(Group, "这个群发布各期培训的通知。", revision.Version, Visible(Group), Now.AddMinutes(4));
+        Assert.Null(clean.IncludedAnswers);
+        Assert.Contains(clean.Text, store.BuildGroupBackgroundPrompt(Visible(Group), Visible(Group)));
     }
 
     [Fact]
-    public void Changed_answer_rejects_stale_edit_and_new_answers_can_join_afterward()
+    public void A_group_draft_cannot_attach_a_new_or_changed_activity_answer()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -151,21 +154,47 @@ public sealed class AcademicGroupMemoryRevisionTests
         store.AnswerClarification(first.Id, "我已报名培训。", Visible(Group), Now.AddMinutes(1));
         var old = Assert.Single(store.ReadGroupMemoryEntries(Visible(Group)));
         var captured = new Dictionary<string, DateTimeOffset> { [old.Id] = old.UpdatedAtUtc };
-        var revision = store.SaveGroupMemoryRevision(Group, old.Answer, null, Visible(Group), Now.AddMinutes(2), captured);
+        Assert.Throws<InvalidOperationException>(() =>
+            store.SaveGroupMemoryRevision(Group, old.Answer, null, Visible(Group), Now.AddMinutes(2), captured));
         store.AnswerClarification(first.Id, "我已经退出培训。", Visible(Group), Now.AddMinutes(1));
         var updated = Assert.Single(store.ReadGroupMemoryEntries(Visible(Group)));
         Assert.True(updated.UpdatedAtUtc > old.UpdatedAtUtc);
         Assert.Throws<InvalidOperationException>(() =>
-            store.SaveGroupMemoryRevision(Group, "过时草稿", revision.Version, Visible(Group), Now.AddMinutes(3), captured));
-        Assert.Contains(updated.Answer, store.BuildClarificationPrompt(Visible(Group), Visible(Group)));
+            store.SaveGroupMemoryRevision(Group, "过时草稿", null, Visible(Group), Now.AddMinutes(3), captured));
 
         captured[updated.Id] = updated.UpdatedAtUtc;
         store.AnswerClarification(second.Id, "我更方便在周末参加培训。", Visible(Group), Now.AddMinutes(4));
-        var next = store.SaveGroupMemoryRevision(Group, updated.Answer, revision.Version, Visible(Group), Now.AddMinutes(5), captured);
-        var later = Assert.Single(store.ReadGroupMemoryEntries(Visible(Group)), item => item.QuestionId == second.Id);
-        Assert.Single(next.IncludedAnswers!);
-        Assert.DoesNotContain(updated.Answer, store.BuildClarificationPrompt(Visible(Group), Visible(Group)));
-        Assert.Contains(later.Answer, store.BuildClarificationPrompt(Visible(Group), Visible(Group)));
+        Assert.Throws<InvalidOperationException>(() =>
+            store.SaveGroupMemoryRevision(Group, updated.Answer, null, Visible(Group), Now.AddMinutes(5), captured));
+        Assert.Empty(store.ReadGroupMemoryRevisions(Visible(Group)));
+        Assert.Equal(2, store.ReadGroupMemoryEntries(Visible(Group)).Count);
+    }
+
+    [Fact]
+    public void Identifiable_migrated_copy_of_a_mixed_body_is_hidden_until_a_clean_version_is_migrated()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        var groups = Visible(Group);
+        var body = store.SaveGroupMemoryRevision(Group, "这次答应负责报到。", null, groups, Now);
+        Assert.True(store.CompleteKnowledgeMigration(Assert.Single(store.ReadKnowledgeMigrationInputs(groups)), [], Now));
+        var archive = fixture.Archive!;
+        var old = archive.ReadGroupBackgroundDocument("10001", Group, "user-memory");
+        var mixed = body with
+        {
+            IncludedAnswers = new Dictionary<string, DateTimeOffset> { ["answer:clarification_" + new string('a', 64)] = Now }
+        };
+        archive.WriteGroupBackgroundDocuments("10001", Group, "user-memory", old, new Dictionary<string, string>
+            { ["user-memory"] = System.Text.Json.JsonSerializer.Serialize(mixed) });
+        store = fixture.Open();
+        var historical = Assert.Single(store.ReadKnowledgeCards(groups));
+        Assert.Equal(body.Text, historical.Text);
+        Assert.False(historical.IsInUse);
+        Assert.DoesNotContain(body.Text, store.BuildGroupBackgroundPrompt(groups, groups) ?? "");
+        var clean = store.SaveGroupMemoryRevision(Group, "这里发布报到通知。", mixed.Version, groups, Now.AddMinutes(1));
+        Assert.DoesNotContain(body.Text, store.BuildGroupBackgroundPrompt(groups, groups) ?? "");
+        Assert.True(store.CompleteKnowledgeMigration(Assert.Single(store.ReadKnowledgeMigrationInputs(groups)), [], Now.AddMinutes(2)));
+        Assert.Contains(clean.Text, store.BuildGroupBackgroundPrompt(groups, groups));
     }
 
     [Fact]

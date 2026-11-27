@@ -28,12 +28,15 @@ public sealed record AcademicRequestComposition(int Calls, long InstructionChara
         ArgumentNullException.ThrowIfNull(request);
         var background = (long)(request.WorkspaceMemory?.Length ?? 0) + (request.WorkspaceFeedback?.Length ?? 0) +
             (request.DynamicContextMemory?.Length ?? 0) +
+            request.Evidence.Sum(row => row.AcademicContextFor is null && !row.AcademicTranscriptOnly
+                ? (long)(row.AcademicActivityClarificationContext?.Length ?? 0) : 0) +
             request.AcademicOpenFragments.Sum(fragment => (long)fragment.Quote.Length + fragment.Missing.Length);
         var comparison = MeasureComparison(request);
         var messages = request.Evidence.Sum(evidence => (long)evidence.Text.Length + (evidence.SourceLabel?.Length ?? 0) +
             (evidence.AcademicLearningContext?.Length ?? 0));
-        return new(1, (long)request.Question.Length + (request.AcademicBatchExtraRules?.Length ?? 0),
-            background, comparison, messages, request.AcademicImages.Count);
+        var instructions = (long)request.Question.Length + (request.AcademicBatchExtraRules?.Length ?? 0) +
+            (request.IsAcademicExtraction ? AcademicExtractionPrompt.SystemInstructions.Length : 0);
+        return new(1, instructions, background, comparison, messages, request.AcademicImages.Count);
     }
 
     // Measuring must never stop a batch: a list that cannot be written out counts as a rough size per entry.

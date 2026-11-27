@@ -8,9 +8,11 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed partial class AcademicSavedSourceIntegrationTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MatchedResultNoticeAndQrMessageAddTwoReferencesToTheReadSignup(bool community)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task MatchedResultNoticeAndQrMessageStayWithTheReadOrDeclinedSignup(bool community, bool declined)
     {
         using var fixture = new Fixture(community);
         var signup = new AcademicSource("signup", FirstGroup, "报名通知", Start);
@@ -21,7 +23,8 @@ public sealed partial class AcademicSavedSourceIntegrationTests
             Date: Day, Time: new(17, 0), DateRole: AcademicDateRole.Deadline, ScheduleEvidence: evidence)
             { Registration = new("课程", session) });
         var original = Assert.Single(fixture.Store.Snapshot().Items);
-        fixture.Store.SetItemDisposition(original.Id, AcademicItemDisposition.Read);
+        if (declined) fixture.Store.SetParticipation(original.Id, participate: false);
+        else fixture.Store.SetItemDisposition(original.Id, AcademicItemDisposition.Read);
 
         var expected = new List<AcademicSource>();
         foreach (var (id, text) in new[] { ("result", "入选结果已公布，其他同学也可以旁听。"), ("qr", "扫描该二维码可以查询。[图片]") })
@@ -50,7 +53,13 @@ public sealed partial class AcademicSavedSourceIntegrationTests
 
         var savedItem = Assert.Single(fixture.Reopen().Snapshot().Items);
         Assert.Equal(original.Id, savedItem.Id);
-        Assert.Equal(AcademicItemDisposition.Read, savedItem.GetDisposition());
+        Assert.Equal(declined ? AcademicItemDisposition.Unrelated : AcademicItemDisposition.Read, savedItem.GetDisposition());
+        if (declined)
+        {
+            Assert.Equal(AcademicParticipationDecision.Declined, savedItem.Participation);
+            Assert.Empty(savedItem.GetCalendarItems());
+            Assert.Empty(fixture.Store.ReadFeedback());
+        }
         Assert.Equal(AcademicDateRole.Deadline, savedItem.Value.DateRole);
         Assert.Equal(Day, savedItem.Value.Date);
         Assert.Equal(new TimeOnly(17, 0), savedItem.Value.Time);
@@ -61,8 +70,13 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         Assert.All(references, reference => Assert.True(reference.HasOriginal));
 
         var separate = new AcademicSource("unrelated", NextGroup, "通知群", Start.AddMinutes(10), IsCommunity: community);
-        fixture.Receive(new(separate, "另一课程的入选结果"), new("另一课程的入选结果", AcademicItemKind.Notice, "另一课程的入选结果"));
-        Assert.Equal(2, fixture.Reopen().Snapshot().Items.Count);
+        const string nextAnnouncement = "第二期课程报名现已开放，截止时间顺延一周。";
+        fixture.Receive(new(separate, nextAnnouncement), new("第二期课程报名", AcademicItemKind.Task, nextAnnouncement,
+            Date: Day.AddDays(7), Time: new(17, 0), DateRole: AcademicDateRole.Deadline) { Registration = new("第二期课程") });
+        var other = Assert.Single(fixture.Reopen().Snapshot().Items, item => item.Id != original.Id);
+        Assert.Equal(AcademicItemDisposition.Pending, other.GetDisposition());
+        Assert.Null(other.Participation);
+        Assert.Empty(other.GetCalendarItems());
     }
 
     [Fact]

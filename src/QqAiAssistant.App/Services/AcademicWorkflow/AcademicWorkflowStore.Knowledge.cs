@@ -23,7 +23,7 @@ public sealed partial class AcademicWorkflowStore
         ArgumentNullException.ThrowIfNull(visibleGroups);
         lock (_sync)
             return KnowledgeCards.Where(card => (card.GroupId is null || visibleGroups.Contains(card.GroupId)) &&
-                (includeReplaced || card.Status != AcademicKnowledgeStatus.Replaced)).ToArray();
+                (includeReplaced || card.Status != AcademicKnowledgeStatus.Replaced)).Select(WithLegacyAnswerScope).ToArray();
     }
 
     /// <summary>Adds a card the user wrote, or saves the user's edit of an existing card (which then counts as theirs).</summary>
@@ -135,73 +135,6 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync) return _state.Items.FirstOrDefault(item => item.Id == id && !item.RemovedFromUnrelated);
     }
 
-    /// <summary>
-    /// Keeps the user's answer about who a member is, or about their own relation or preference, as a confirmed card of
-    /// that group, seen and edited with the other knowledge. An answer about taking part in one activity is the
-    /// schedule's, and stays with its question only.
-    /// </summary>
-    internal void SaveAnswerKnowledge(string questionId, IReadOnlySet<string> visibleGroups, DateTimeOffset now)
-    {
-        ArgumentNullException.ThrowIfNull(visibleGroups);
-        lock (_sync)
-        {
-            if (ReadClarifications(visibleGroups).FirstOrDefault(question => question.Id == questionId) is not { } question) return;
-            var cards = KnowledgeCards.ToList();
-            if (WriteAnswerKnowledge(cards, question, now)) PersistKnowledge(cards);
-        }
-    }
-
-    internal static string AnswerKnowledgeId(string questionId) =>
-        "answer-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(questionId)))[..24];
-
-    private static bool WriteAnswerKnowledge(List<AcademicKnowledgeCard> cards, AcademicClarificationQuestion question, DateTimeOffset now)
-    {
-        AcademicKnowledgeKind? kind = question.Topic switch
-        {
-            "member_role" => AcademicKnowledgeKind.Person,
-            "my_relation" or "preference" => AcademicKnowledgeKind.MyRelation,
-            _ => null
-        };
-        if (kind is null || question.Status != AcademicClarificationStatus.Answered || string.IsNullOrWhiteSpace(question.Answer)) return false;
-        var answer = MemoryDisplayText.Clean(question.Answer).Trim();
-        var subject = MemoryDisplayText.Clean(question.SubjectLabel).Trim();
-        var text = question.Topic switch
-        {
-            "member_role" => subject + "：" + answer,
-            "preference" => "关于" + subject + "：" + answer,
-            _ => answer
-        };
-        if (text.Length > AcademicKnowledgeCard.MaximumUserTextLength) text = text[..AcademicKnowledgeCard.MaximumUserTextLength];
-        var id = AnswerKnowledgeId(question.Id);
-        var index = cards.FindIndex(card => card.Id == id);
-        var card = new AcademicKnowledgeCard(id, kind.Value, text, question.Source.GroupId, AcademicKnowledgeOrigin.Answer,
-            AcademicKnowledgeStatus.UserConfirmed, index >= 0 ? cards[index].CreatedAtUtc : now.ToUniversalTime(), now.ToUniversalTime())
-        {
-            Key = question.Topic == "member_role" && AcademicKnowledgeText.ValidText(subject, AcademicKnowledgeCard.MaximumKeyLength) &&
-                !subject.Contains('\n') ? subject : null,
-            Citations = AcademicKnowledgeText.ValidText(question.Quote, 1600)
-                ? [new AcademicKnowledgeCitation(question.Source.GroupId, question.Source.MessageId, question.Quote, question.Source.SentAtUtc)]
-                : []
-        };
-        if (!card.IsValid) return false;
-        if (index >= 0) cards[index] = card;
-        else cards.Add(card);
-        // The user's answer is their word: another reading of the same subject the model proposed gives way to it.
-        for (var other = 0; other < cards.Count; other++)
-            if (cards[other].Id != id && cards[other].Status is AcademicKnowledgeStatus.ModelProposed or AcademicKnowledgeStatus.Pending &&
-                SameKnowledgeSubject(cards[other], card) && !SameKnowledgeText(cards[other], card))
-                cards[other] = cards[other] with
-                    { Status = AcademicKnowledgeStatus.Replaced, ReplacedById = id, ReplacedAtUtc = now.ToUniversalTime() };
-        return true;
-    }
-
-    /// <summary>Whether the user's answer to a question is kept as a card in use, so the prompt need not repeat it.</summary>
-    private bool AnswerIsKnowledge(string questionId)
-    {
-        var id = AnswerKnowledgeId(questionId);
-        return KnowledgeCards.Any(card => card.Id == id && card.IsInUse);
-    }
-
     /// <summary>Those of the given groups whose old memory text has been taken into cards.</summary>
     internal IReadOnlySet<string> ReadKnowledgeMigratedGroups(IReadOnlySet<string> groups)
     {
@@ -256,16 +189,11 @@ public sealed partial class AcademicWorkflowStore
             // The user's own text is written into a card only when it changed since it was last taken through, so a
             // later background update never overwrites their edit of that card or brings back one they deleted.
             var previous = _state.KnowledgeMigrations?.FirstOrDefault(migration => migration.GroupId == input.GroupId);
-            if (previous is null || previous.RevisionVersion != input.Stamp.RevisionVersion)
+            if (input.Revision?.IncludedAnswers is not { Count: > 0 } &&
+                (previous is null || previous.RevisionVersion != input.Stamp.RevisionVersion))
                 ReplaceMigratedUserCard(cards, input.GroupId, "revision", input.Revision?.Text, input.Revision?.UpdatedAtUtc ?? now);
             if (previous is null || previous.NoteFingerprint != input.Stamp.NoteFingerprint)
                 ReplaceMigratedUserCard(cards, input.GroupId, "note", input.Note, now);
-            // Answers given before cards existed join as cards the first time, unless the user's text already holds them.
-            if (previous is null)
-                foreach (var question in ReadClarifications(new HashSet<string>(StringComparer.Ordinal) { input.GroupId })
-                             .Where(question => input.Revision?.IncludedAnswers?.GetValueOrDefault(GroupMemoryAnswerEntryId(question.Id)) !=
-                                 question.UpdatedAtUtc))
-                    WriteAnswerKnowledge(cards, question, now);
             var migrations = (_state.KnowledgeMigrations ?? []).Where(migration => migration.GroupId != input.GroupId)
                 .Append(input.Stamp).ToArray();
             PersistKnowledge(cards, migrations);
@@ -335,7 +263,7 @@ public sealed partial class AcademicWorkflowStore
     private static void ReplaceMigratedUserCard(List<AcademicKnowledgeCard> cards, string groupId, string part, string? text,
         DateTimeOffset when)
     {
-        var id = "migration-" + part + "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(groupId)))[..24];
+        var id = MigratedUserCardId(groupId, part);
         var index = cards.FindIndex(card => card.Id == id);
         text = string.IsNullOrWhiteSpace(text) ? null : MemoryDisplayText.Clean(text.Trim());
         if (text is not null && text.Length > AcademicKnowledgeCard.MaximumUserTextLength)
@@ -388,10 +316,13 @@ public sealed partial class AcademicWorkflowStore
     /// the user's own, then those whose key appears in what is being read, then the most recently seen. Where a group
     /// has its own card for a key, the every-group card for that key is left out.
     /// </summary>
-    private IReadOnlyList<object> KnowledgePromptRows(IReadOnlySet<string> groups, string? matchText, bool includeGenerated)
+    private IReadOnlyList<object> KnowledgePromptRows(IReadOnlySet<string> groups, string? matchText, bool includeGenerated,
+        bool restrictKnowledgeSources)
     {
-        var inUse = KnowledgeCards.Where(card => card.IsInUse && (card.GroupId is null || groups.Contains(card.GroupId)) &&
-            (includeGenerated || card.IsUsers)).ToList();
+        var inUse = KnowledgeCards.Where(card => card.GroupId is null || groups.Contains(card.GroupId))
+            .Select(WithLegacyAnswerScope).Where(card => card.IsInUse &&
+            (includeGenerated || card.IsUsers) &&
+            (!restrictKnowledgeSources || IsKnowledgeSourceInScope(card, groups))).ToList();
         var groupKeys = inUse.Where(card => card.GroupId is not null && card.Key is not null)
             .Select(card => AcademicKnowledgeText.Normalize(card.Key)).ToHashSet(StringComparer.Ordinal);
         inUse.RemoveAll(card => card.GroupId is null && card.Key is not null &&
@@ -412,5 +343,17 @@ public sealed partial class AcademicWorkflowStore
                     last_seen = card.IsUsers ? (DateTimeOffset?)null : card.LastSeenUtc
                 }
             }).ToArray();
+    }
+
+    private static bool IsKnowledgeSourceInScope(AcademicKnowledgeCard card, IReadOnlySet<string> groups)
+    {
+        // Global applicability is independent of authorization to send the QQ-derived text.
+        if (card.SourceGroupId is { } source && !groups.Contains(source)) return false;
+        // Matching later QQ proposals can corroborate the user's own global wording.
+        // Only the original text is sent; citations and last-seen dates are not sent for user cards.
+        if (card.IsGlobal && card.SourceGroupId is null && card.Status == AcademicKnowledgeStatus.UserWritten &&
+            card.Origin is AcademicKnowledgeOrigin.Manual or AcademicKnowledgeOrigin.Chat) return true;
+        if (card.Citations.Length > 0) return card.Citations.All(citation => groups.Contains(citation.GroupId));
+        return card.OwnerGroupId is not null;
     }
 }

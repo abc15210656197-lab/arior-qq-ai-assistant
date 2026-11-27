@@ -44,6 +44,9 @@ public sealed record ChatHistoryTurn(string TurnId, string Question, string Answ
     public AiPublicWebSource[]? PublicWebSources { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsAcademicChatContext { get; init; }
+    /// <summary>The verified originating scope of a derived academic or public-web turn, when known.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ChatHistoryScope? ContextScope { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ChatHistoryProcessingStep[]? ProcessingSteps { get; init; }
 }
@@ -182,7 +185,10 @@ internal static class ChatHistoryCodec
             usage.CachedInputReportedRequests < 0 || usage.CachedInputReportedRequests > turn.UsageReportedRequests ||
             (usage.CachedInputTokens.HasValue != (usage.CachedInputReportedRequests > 0))))
             throw new InvalidDataException("Invalid chat history token usage.");
-        if (turn.Scope is { } scope)
+        if (turn.ContextScope is not null &&
+            (turn.Scope is not null || !turn.IsAcademicChatContext && turn.PublicWebSources is null))
+            throw new InvalidDataException("Invalid derived chat history scope.");
+        if ((turn.Scope ?? turn.ContextScope) is { } scope)
         {
             if (scope.AccountId != accountId) throw new InvalidDataException("Chat history belongs to another account.");
             _ = scope.ToQueryScope();

@@ -245,6 +245,31 @@ internal sealed class CodexCliAppServerPool
             await DeleteThreadBestEffortAsync(threadId).ConfigureAwait(false);
     }
 
+    internal async Task<string?> TryReadAccountStampAsync(string executablePath, string workDirectory, CancellationToken token)
+    {
+        if (IsTemporarilyDisabled) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(RpcTimeout);
+        try
+        {
+            await EnsureConnectedAsync(executablePath, workDirectory, timeout.Token).ConfigureAwait(false);
+            var result = await SendRpcAsync("account/read", new { refreshToken = false }, timeout.Token).ConfigureAwait(false);
+            return AccountStamp(result);
+        }
+        catch (Exception) when (!token.IsCancellationRequested) { return null; }
+    }
+
+    internal static string? AccountStamp(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("account", out var account) ||
+            account.ValueKind != JsonValueKind.Object || !account.TryGetProperty("type", out var type) ||
+            type.ValueKind != JsonValueKind.String || type.GetString() != "chatgpt" ||
+            !account.TryGetProperty("email", out var field) || field.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(field.GetString())) return null;
+        var normalized = field.GetString()!.Trim().ToUpperInvariant();
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+    }
+
     internal async Task<IReadOnlyList<CodexCatalogModelInfo>?> TryListModelsAsync(string executablePath,
         string workDirectory, CancellationToken cancellationToken)
     {

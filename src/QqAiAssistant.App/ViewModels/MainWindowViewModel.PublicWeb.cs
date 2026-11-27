@@ -106,7 +106,7 @@ public sealed partial class MainWindowViewModel
         string? reasoningEffort, string effortLabel, AiQuestionBudgetSettings settings, long version,
         CancellationToken token, bool routedOnDemand, AiQuestionBudgetLedger? existingBudget = null,
         AiTokenUsage? priorUsage = null, int priorRequests = 0, int priorUsageRequests = 0,
-        string? resolvedWebQuestion = null)
+        string? resolvedWebQuestion = null, bool allowScopedHistory = true)
     {
         var effectiveWebQuestion = string.IsNullOrWhiteSpace(resolvedWebQuestion) ? question : resolvedWebQuestion.Trim();
         var modelLabel = routedOnDemand ? $"{model} · {effortLabel} · 按需联网" : $"{model} · {effortLabel} · 联网";
@@ -177,7 +177,8 @@ public sealed partial class MainWindowViewModel
                 if (priorUsage is not null)
                     _answerTokenUsage = _answerTokenUsage is null ? priorUsage : CombineTokenUsage(priorUsage, _answerTokenUsage);
             }
-            AddChatTurn(question, modelLabel, null, token, includeInModelContext: false, publicWebSources: sources);
+            AddChatTurn(question, modelLabel, null, token, includeInModelContext: false, publicWebSources: sources,
+                allowScopedHistory: allowScopedHistory);
             if (routedOnDemand && session is not null)
             {
                 try { await session.DisposeAsync(); }

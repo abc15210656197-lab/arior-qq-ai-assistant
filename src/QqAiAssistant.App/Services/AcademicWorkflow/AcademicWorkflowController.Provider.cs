@@ -4,6 +4,49 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 internal sealed partial class AcademicWorkflowController
 {
+    internal Func<bool, CancellationToken, Task<string?>>? ReadServiceIdentity { get; init; }
+    private DateTimeOffset _nextIdentityProbeUtc;
+    private AcademicWorkflowStore? _identityProbeStore;
+    private bool _identityProbeQwen;
+
+    private async Task RefreshServiceIdentityAsync(AcademicWorkflowStore store, CancellationToken token, bool force = false)
+    {
+        if (ReadServiceIdentity is null) return;
+        bool qwen;
+        var now = DateTimeOffset.UtcNow;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(store, _store)) return;
+            qwen = _useQwenProvider;
+            if (!force && ReferenceEquals(store, _identityProbeStore) && qwen == _identityProbeQwen && _nextIdentityProbeUtc > now) return;
+            _identityProbeStore = store;
+            _identityProbeQwen = qwen;
+            _nextIdentityProbeUtc = now.AddMinutes(1);
+        }
+        string? stamp;
+        try { stamp = await ReadServiceIdentity(qwen, token).ConfigureAwait(false); }
+        catch (Exception) when (!token.IsCancellationRequested) { return; }
+        lock (_gate)
+        {
+            if (stamp is not null && ReferenceEquals(store, _store) && qwen == _useQwenProvider)
+                store.SelectAcademicAccountStamp(qwen, stamp);
+        }
+    }
+
+    private async Task<bool> ObserveServiceQuotaAsync(AcademicWorkflowStore store, Exception error, CancellationToken token, string? dispatchedAccount = null)
+    {
+        if (error is not LocalAiException { IsAccountQuota: true, RetryAtUtc: { } until } || until <= DateTimeOffset.UtcNow)
+            return false;
+        if (dispatchedAccount is null) await RefreshServiceIdentityAsync(store, token, force: true);
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(store, _store)) return false;
+            store.ObserveAcademicServiceHold(until, dispatchedAccount);
+        }
+        return true;
+    }
+
     private bool _useQwenProvider;
     private bool _authorizeExistingProviderScope;
 

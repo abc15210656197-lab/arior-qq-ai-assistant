@@ -117,41 +117,40 @@ public sealed class GroupMemoryManagementTests
     }
 
     [Fact]
-    public void Confirmed_answers_join_the_body_and_survive_refresh_without_overwriting_unsaved_edits()
+    public void New_activity_answers_leave_an_open_group_background_draft_untouched()
     {
         var state = new GroupMemoryManagementState();
         var entry = new AcademicGroupMemoryEntry("answer:q-a", "a", "q-a", "你参加了吗？", "我已经报名参加合成活动。", Time);
         var snapshot = Snapshot() with { GroupMemoryEntries = [entry] };
         state.ApplySnapshot(snapshot);
         var editor = Assert.IsType<GroupMemoryBackgroundEditor>(state.SelectedBackground);
-        Assert.Equal(entry.Answer, editor.Draft);
-        editor.Draft += "\n\n我会自行确认活动地点。";
+        Assert.Empty(editor.Draft);
+        editor.Draft = "我会自行确认活动地点。";
         state.SelectGroup("b");
         Assert.Empty(state.SelectedBackground!.Draft);
         var second = entry with { Id = "answer:q-a2", Answer = "我没有报名参加第二项活动。", UpdatedAtUtc = Time.AddMinutes(1) };
         state.ApplySnapshot(snapshot with { GroupMemoryEntries = [entry, second] });
         state.SelectGroup("a");
         Assert.Same(editor, state.SelectedBackground);
-        Assert.Contains("自行确认活动地点", editor.Draft);
-        Assert.EndsWith(second.Answer, editor.Draft);
+        Assert.Equal("我会自行确认活动地点。", editor.Draft);
         Assert.True(editor.HasUnsavedChanges);
-        Assert.Equal(second.UpdatedAtUtc, editor.IncludedAnswers[second.Id]);
         state.ApplySnapshot(snapshot with { AllVisibleGroups = [new("b", "B 班级群")] });
         Assert.Null(state.SelectedBackground);
     }
 
     [Fact]
-    public void Existing_course_answer_is_rendered_as_a_statement_and_a_saved_revision_can_remove_it()
+    public void Legacy_body_remains_visible_for_review()
     {
         var editor = new GroupMemoryBackgroundEditor("a");
         var entry = new AcademicGroupMemoryEntry("answer:q-a", "a", "q-a", "你本学期与《合成课程》这门课是什么关系？",
             "已正式选修", Time) { SubjectLabel = "本人" };
         var background = Background("a") with { IsComplete = true };
-        editor.Update(background, null, [entry], "合成课程群");
-        Assert.Equal("有来源的群背景\n\n我本学期已正式选修《合成课程》。", editor.Draft);
+        editor.Update(background, null);
+        Assert.Equal("有来源的群背景", editor.Draft);
         editor.Update(background, new("a", "我的统一正文", "saved", Time)
-        { IncludedAnswers = new Dictionary<string, DateTimeOffset> { [entry.Id] = entry.UpdatedAtUtc } }, [entry], "合成课程群");
+        { IncludedAnswers = new Dictionary<string, DateTimeOffset> { [entry.Id] = entry.UpdatedAtUtc } });
         Assert.Equal("我的统一正文", editor.Draft);
+        Assert.Contains("活动回答", editor.OriginLabel);
         Assert.False(editor.HasUnsavedChanges);
     }
 
