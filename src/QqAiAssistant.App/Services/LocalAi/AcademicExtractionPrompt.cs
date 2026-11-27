@@ -65,7 +65,7 @@ internal static class AcademicExtractionPrompt
 
     private const string WorkflowQuestions = """
 
-        每条可附 questions（≤3问，默认不附），topic 仅 member_role（subject=当前 sender）/my_relation（"self"）/participation/preference，evidence 逐字引当前 source；已有 registration 不建 participation 问题。
+        先把已确定的新信息和来源补到原卡。每条可附 questions（≤3问），topic 仅 member_role（subject=当前 sender）/my_relation（"self"）/participation/preference，evidence 逐字引当前 source。先看旧卡 participation_ui 和拟建卡的操作：新报名卡在待确认或挂起、未完成且未表态时可选报名或参加/不参加；已选参加并挂起后可对有权限的可选场次加入或移出周历。按钮记录意愿，勿重复问；已办手续等事实若仍影响下一步可问。
 
         """;
 

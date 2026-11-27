@@ -9,6 +9,42 @@ public sealed class AcademicNoticeExtractorClarificationTests
     private const string Original = "已报名 Welcome Party 的同学请提交参加表。";
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public async Task ModelCanUpdateAKnownCardWithOrWithoutAnActionChangingPersonalQuestion(int mode, bool actionDependsOnUser)
+    {
+        var text = actionDependsOnUser ? "实验室钥匙改交前台，仍持有钥匙的同学请归还。" : "实验室钥匙统一交前台，标签颜色仅供归档。";
+        var notice = Notice("notice", "g1", mode != 0) with
+        {
+            Text = text,
+            SavedItemsForComparison = [new("实验室钥匙", AcademicItemKind.Task, null, null, null, null,
+                null, null, null, null, null, null, true, false) { ItemId = "saved-key" }]
+        };
+        var item = new { title = "实验室钥匙", kind = "task", evidence = text, change = "create", same_saved_item = "saved-key" };
+        object[] questions = actionDependsOnUser ? [new { topic = "my_relation", subject = "self",
+            question = "你还保管着实验室钥匙吗？", reason = "持有钥匙才需要提醒归还。", evidence = text }] : [];
+        var client = new Client(JsonSerializer.Serialize(new[] { new { source = "m1", disposition = "actionable",
+            items = new[] { item }, questions } }));
+        var extractor = new AcademicNoticeExtractor(client);
+        var result = mode == 2
+            ? await extractor.ExtractCommunityChronologicalAsync([notice], [], CancellationToken.None, null, null,
+                LocalAiDefaults.PreferredModelId, LocalAiDefaults.ReasoningEffort, (_, _) => { })
+            : await Extract(client, notice);
+
+        Assert.Contains("实质改变一项待办、提醒或必要决定", client.Request!.Question);
+        Assert.Contains("仅为完善资料或调整个性化表述", client.Request.Question);
+        Assert.Contains("先把已确定的新信息和来源补到原卡", client.Request.Question);
+        Assert.Equal("saved-key", Assert.Single(result["notice"]).SameSavedItemId);
+        var proposals = AcademicExtractionResult.Questions(result);
+        if (actionDependsOnUser) Assert.Equal("你还保管着实验室钥匙吗？", Assert.Single(proposals).Question);
+        else Assert.Empty(proposals);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ExplicitResolutionRequiresSentPendingIdAndDoesNotUseANewQuestionSlot(bool community)
