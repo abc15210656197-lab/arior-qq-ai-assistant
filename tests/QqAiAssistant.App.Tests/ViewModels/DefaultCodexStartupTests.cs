@@ -107,6 +107,27 @@ public sealed class DefaultCodexStartupTests
     }
 
     [Fact]
+    public async Task StartupRestoresRememberedCodexModelSuchAsLunaAndFallsBackWhenMissing()
+    {
+        using var fixture = new Fixture();
+        fixture.Codex.ModelsHandler = _ => Task.FromResult<IReadOnlyList<AiModel>>(
+            [new("gpt-6.2-sol"), new("gpt-6.1-terra"), new("gpt-6-luna")]);
+        fixture.ViewModel.ConfigurePreferredCodexModel("gpt-6-luna");
+        await fixture.ViewModel.InitializeDefaultCodexAsync();
+
+        Assert.Equal("gpt-6-luna", fixture.ViewModel.SelectedAiModel);
+
+        // If a previously saved model is no longer in the catalog, startup falls back to PreferredModelId.
+        using var fallbackFixture = new Fixture();
+        fallbackFixture.Codex.ModelsHandler = _ => Task.FromResult<IReadOnlyList<AiModel>>(
+            [new("gpt-6.2-sol"), new("gpt-6.1-terra")]);
+        fallbackFixture.ViewModel.ConfigurePreferredCodexModel("gpt-6-retired");
+        await fallbackFixture.ViewModel.InitializeDefaultCodexAsync();
+
+        Assert.Equal(LocalAiDefaults.PreferredModelId, fallbackFixture.ViewModel.SelectedAiModel);
+    }
+
+    [Fact]
     public async Task GlobalQwenStartupSkipsBothCodexCatalogsAndRuntime()
     {
         using var fixture = new Fixture();

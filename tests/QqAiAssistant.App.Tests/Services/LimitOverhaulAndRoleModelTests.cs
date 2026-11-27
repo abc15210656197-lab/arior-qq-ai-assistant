@@ -494,6 +494,134 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
         AiRequestPolicy.ValidateAndCapture(goodRequest, _ => true, code => new LocalAiException(code, code));
     }
 
+    [Fact]
+    public void ClientPreferences_ParsePreferredCodexModelLastTimeRangeAndPublicWeb_HandlesLegacyAndAllModes()
+    {
+        var legacyJson = Encoding.UTF8.GetBytes("""{"schema":"qq-ai-client-preferences/v1","autoReceive":true}""");
+        Assert.Null(ClientPreferences.ParsePreferredCodexModel(legacyJson));
+        Assert.Null(ClientPreferences.ParseLastTimeRange(legacyJson));
+        Assert.True(ClientPreferences.ParsePublicWebEnabled(legacyJson));
+
+        var relativeJson = Encoding.UTF8.GetBytes("""
+            {
+              "schema": "qq-ai-client-preferences/v1",
+              "autoReceive": true,
+              "preferredCodexModel": "gpt-6-luna",
+              "publicWebEnabled": false,
+              "lastTimeRange": { "mode": "relative", "lookbackMinutes": 1440, "followNow": true }
+            }
+            """);
+        Assert.Equal("gpt-6-luna", ClientPreferences.ParsePreferredCodexModel(relativeJson));
+        Assert.False(ClientPreferences.ParsePublicWebEnabled(relativeJson));
+        Assert.Equal(new TimeRangePreference("relative", LookbackMinutes: 1440, FollowNow: true),
+            ClientPreferences.ParseLastTimeRange(relativeJson));
+
+        var fixedJson = Encoding.UTF8.GetBytes("""
+            {
+              "schema": "qq-ai-client-preferences/v1",
+              "autoReceive": true,
+              "lastTimeRange": {
+                "mode": "fixed",
+                "startUtc": "2026-11-20T00:00:00Z",
+                "endUtc": "2026-11-22T10:30:00Z",
+                "followNow": false
+              }
+            }
+            """);
+        Assert.Equal(new TimeRangePreference("fixed",
+                StartUtc: DateTimeOffset.Parse("2026-11-20T00:00:00Z"),
+                EndUtc: DateTimeOffset.Parse("2026-11-22T10:30:00Z"),
+                FollowNow: false),
+            ClientPreferences.ParseLastTimeRange(fixedJson));
+
+        var presetJson = Encoding.UTF8.GetBytes("""
+            {
+              "schema": "qq-ai-client-preferences/v1",
+              "autoReceive": true,
+              "lastTimeRange": { "mode": "preset", "preset": "今天", "followNow": true }
+            }
+            """);
+        Assert.Equal(new TimeRangePreference("preset", Preset: "今天", FollowNow: true),
+            ClientPreferences.ParseLastTimeRange(presetJson));
+
+        var invalidJson = Encoding.UTF8.GetBytes("""
+            {
+              "schema": "qq-ai-client-preferences/v1",
+              "autoReceive": true,
+              "preferredCodexModel": "bad model with spaces",
+              "lastTimeRange": { "mode": "fixed", "startUtc": "2026-11-22T10:00:00Z", "endUtc": "2026-11-20T00:00:00Z", "followNow": false }
+            }
+            """);
+        Assert.Null(ClientPreferences.ParsePreferredCodexModel(invalidJson));
+        Assert.Null(ClientPreferences.ParseLastTimeRange(invalidJson));
+    }
+
+    [Fact]
+    public void TimeRangeViewModel_CaptureAndApplyPreference_PreservesRelativeSliderFixedRangeAndPreset()
+    {
+        var day1 = new FixedTimeProvider(DateTimeOffset.Parse("2026-11-27T01:15:00Z"));
+        var range1 = new QqAiAssistant.App.ViewModels.TimeRangeViewModel(
+            day1.GetUtcNow().AddYears(-10), day1.GetUtcNow().AddYears(1),
+            day1.GetUtcNow().AddDays(-7), day1.GetUtcNow().AddMinutes(1),
+            TimeZoneInfo.Utc, day1, allowSampleFallback: false);
+        range1.LastSevenDaysCommand.Execute(null);
+        range1.FollowNow = true;
+
+        // 1. User drags left handle to 1 day ago (1440 min) while right handle stays on "现在".
+        range1.StartLocalInclusive = day1.GetUtcNow().AddDays(-1);
+        Assert.True(range1.FollowNow);
+        var relativePref = range1.CapturePreference();
+        Assert.Equal(new TimeRangePreference("relative", LookbackMinutes: 1440, FollowNow: true), relativePref);
+
+        // Reopen 3 days later: slider restores at exact 1-day lookback ending at the new "now".
+        var day4 = new FixedTimeProvider(DateTimeOffset.Parse("2026-11-30T06:40:00Z"));
+        var rangeRestored = new QqAiAssistant.App.ViewModels.TimeRangeViewModel(
+            day4.GetUtcNow().AddYears(-10), day4.GetUtcNow().AddYears(1),
+            day4.GetUtcNow().AddDays(-7), day4.GetUtcNow().AddMinutes(1),
+            TimeZoneInfo.Utc, day4, allowSampleFallback: false);
+        rangeRestored.ApplyPreference(relativePref);
+        Assert.True(rangeRestored.FollowNow);
+        Assert.Equal(day4.GetUtcNow(), rangeRestored.EndUtcExclusive);
+        Assert.Equal(1440, Math.Round((rangeRestored.EndUtcExclusive - rangeRestored.StartUtcInclusive).TotalMinutes));
+
+        // 2. User drags right handle away from "现在" to a fixed historical window.
+        var fixedStart = DateTimeOffset.Parse("2026-11-20T08:00:00Z");
+        var fixedEnd = DateTimeOffset.Parse("2026-11-22T18:30:00Z");
+        rangeRestored.SetRange(fixedStart, fixedEnd);
+        var fixedPref = rangeRestored.CapturePreference();
+        Assert.Equal(new TimeRangePreference("fixed", StartUtc: fixedStart, EndUtc: fixedEnd, FollowNow: false), fixedPref);
+
+        var rangeFixedRestored = new QqAiAssistant.App.ViewModels.TimeRangeViewModel(
+            day4.GetUtcNow().AddYears(-10), day4.GetUtcNow().AddYears(1),
+            day4.GetUtcNow().AddDays(-7), day4.GetUtcNow().AddMinutes(1),
+            TimeZoneInfo.Utc, day4, allowSampleFallback: false);
+        rangeFixedRestored.ApplyPreference(fixedPref);
+        Assert.False(rangeFixedRestored.FollowNow);
+        Assert.Equal(fixedStart, rangeFixedRestored.StartUtcInclusive);
+        Assert.Equal(fixedEnd, rangeFixedRestored.EndUtcExclusive);
+
+        // 3. Calendar preset "今天" with FollowNow restores on a new day as today's calendar range.
+        rangeFixedRestored.FollowNow = true;
+        rangeFixedRestored.TodayCommand.Execute(null);
+        var presetPref = rangeFixedRestored.CapturePreference();
+        Assert.Equal(new TimeRangePreference("preset", Preset: "今天", FollowNow: true), presetPref);
+
+        var rangePresetRestored = new QqAiAssistant.App.ViewModels.TimeRangeViewModel(
+            day4.GetUtcNow().AddYears(-10), day4.GetUtcNow().AddYears(1),
+            day4.GetUtcNow().AddDays(-7), day4.GetUtcNow().AddMinutes(1),
+            TimeZoneInfo.Utc, day4, allowSampleFallback: false);
+        rangePresetRestored.ApplyPreference(presetPref);
+        Assert.True(rangePresetRestored.FollowNow);
+        Assert.Equal("今天", rangePresetRestored.SelectedPreset);
+        Assert.Equal(DateTimeOffset.Parse("2026-11-30T00:00:00Z"), rangePresetRestored.StartUtcInclusive);
+        Assert.Equal(day4.GetUtcNow(), rangePresetRestored.EndUtcExclusive);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
     private static HarnessImageAsset CreateAsset(char hexChar, int bytes)
     {
         var id = new string(hexChar, 64);

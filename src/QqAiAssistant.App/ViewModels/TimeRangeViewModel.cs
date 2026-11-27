@@ -301,6 +301,64 @@ public sealed class TimeRangeViewModel : ObservableObject
             synchronizeEndText: true);
     }
 
+    public Services.TimeRangePreference? CapturePreference()
+    {
+        if (!IsValid) return null;
+        if (SelectedPreset is "今天" or "近 3 天" or "近 7 天")
+            return new Services.TimeRangePreference(Services.TimeRangePreference.PresetMode,
+                Preset: SelectedPreset, FollowNow: FollowNow);
+        if (FollowNow)
+        {
+            var minutes = Math.Clamp(Math.Round((EndUtcExclusive - StartUtcInclusive).TotalMinutes), 1, 3650d * 1440d);
+            return new Services.TimeRangePreference(Services.TimeRangePreference.RelativeMode,
+                LookbackMinutes: minutes, FollowNow: true);
+        }
+        return new Services.TimeRangePreference(Services.TimeRangePreference.FixedMode,
+            StartUtc: StartUtcInclusive, EndUtc: EndUtcExclusive, FollowNow: false);
+    }
+
+    public void ApplyPreference(Services.TimeRangePreference? preference)
+    {
+        if (preference is null)
+        {
+            LastSevenDaysCommand.Execute(null);
+            FollowNow = true;
+            return;
+        }
+        if (string.Equals(preference.Mode, Services.TimeRangePreference.PresetMode, StringComparison.Ordinal))
+        {
+            FollowNow = preference.FollowNow;
+            switch (preference.Preset)
+            {
+                case "今天": TodayCommand.Execute(null); break;
+                case "近 3 天": LastThreeDaysCommand.Execute(null); break;
+                default: LastSevenDaysCommand.Execute(null); break;
+            }
+            if (preference.FollowNow) FollowNow = true;
+            return;
+        }
+        if (string.Equals(preference.Mode, Services.TimeRangePreference.RelativeMode, StringComparison.Ordinal) &&
+            preference.LookbackMinutes is >= 1 and <= 3650d * 1440d)
+        {
+            var now = _timeProvider.GetUtcNow();
+            var rawStart = now.AddMinutes(-preference.LookbackMinutes.Value);
+            var startTicks = rawStart.UtcTicks - (rawStart.UtcTicks % TimeSpan.TicksPerMinute);
+            var startUtc = new DateTimeOffset(startTicks, TimeSpan.Zero);
+            if (startUtc >= now) startUtc = now.AddMinutes(-1);
+            SetRange(startUtc, now);
+            FollowNow = true;
+            return;
+        }
+        if (string.Equals(preference.Mode, Services.TimeRangePreference.FixedMode, StringComparison.Ordinal) &&
+            preference.StartUtc is { } start && preference.EndUtc is { } end && end > start)
+        {
+            SetRange(start, end);
+            if (IsValid) return;
+        }
+        LastSevenDaysCommand.Execute(null);
+        FollowNow = true;
+    }
+
     private void SelectCustomPreset()
     {
         SelectedPreset = CustomPreset;

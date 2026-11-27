@@ -87,7 +87,20 @@ public sealed partial class MainWindowViewModel
     public string? SelectedAiModel
     {
         get => _selectedAiModel;
-        set { if (!_aiBusy && SetProperty(ref _selectedAiModel, value)) { InvalidateLocalAiAnswer(clearHistory: true); RefreshLocalAiAvailability(); } }
+        set
+        {
+            if (!_aiBusy && SetProperty(ref _selectedAiModel, value))
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    _lastModelByProvider[_selectedAiProvider] = value;
+                    if (_selectedAiProvider == CodexProvider && AiModels.Contains(value))
+                        _preferredCodexModel = value;
+                }
+                InvalidateLocalAiAnswer(clearHistory: true);
+                RefreshLocalAiAvailability();
+            }
+        }
     }
     public string AiAnswer { get => _aiAnswer; private set => SetProperty(ref _aiAnswer, value); }
     public string AiCitations { get => _aiCitations; private set => SetProperty(ref _aiCitations, value); }

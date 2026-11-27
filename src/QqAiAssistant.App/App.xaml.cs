@@ -374,14 +374,13 @@ public partial class App : Application
         }, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         reportStage?.Invoke("正在载入本机设置");
-        var now = TimeProvider.System.GetUtcNow();
-        var timeRange = new TimeRangeViewModel(now.AddYears(-10), now.AddYears(1), now.AddDays(-7), now.AddMinutes(1),
-            allowSampleFallback: false);
-        timeRange.LastSevenDaysCommand.Execute(null);
-        timeRange.FollowNow = true;
         var aiDefaults = await Task.Run(AiScopeDefaultPolicy.Load, cancellationToken);
         var clientPreferences = _clientPreferences = await Task.Run(ClientPreferences.Load, cancellationToken);
         _liveSession.SetQqRequestIntensity(clientPreferences.QqRequestIntensity);
+        var now = TimeProvider.System.GetUtcNow();
+        var timeRange = new TimeRangeViewModel(now.AddYears(-10), now.AddYears(1), now.AddDays(-7), now.AddMinutes(1),
+            allowSampleFallback: false);
+        timeRange.ApplyPreference(clientPreferences.LastTimeRange);
         var memoryDocument = new AriorMemoryDocument();
         try { await Task.Run(() => memoryDocument.EnsureCreated(AriorMemoryDocument.DefaultTemplate), cancellationToken); }
         catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
@@ -423,7 +422,7 @@ public partial class App : Application
             fullReadAiService: new FullReadAiService(codexHarness, _liveSession.FullReadPlanner, _aiRuntime.EnsureRunningAsync));
         ConfigurePrimaryChatOwner(viewModel);
         viewModel.EnableAutomaticChatRouting();
-        viewModel.PublicWebEnabled = true;
+        viewModel.PublicWebEnabled = clientPreferences.PublicWebEnabled;
         var directCodex = new CodexCliAiClient();
         viewModel.ConfigureDirectCodexClient(directCodex, new FullReadAiService(directCodex,
             _liveSession.FullReadPlanner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));

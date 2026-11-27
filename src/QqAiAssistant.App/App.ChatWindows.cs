@@ -305,8 +305,7 @@ public partial class App
         var now = TimeProvider.System.GetUtcNow();
         var timeRange = new TimeRangeViewModel(now.AddYears(-10), now.AddYears(1), now.AddDays(-7), now.AddMinutes(1),
             allowSampleFallback: false);
-        timeRange.LastSevenDaysCommand.Execute(null);
-        timeRange.FollowNow = true;
+        timeRange.ApplyPreference(EffectiveLastTimeRange(configuration.Preferences));
         var planner = session.CreateChatFullReadPlanner(scope);
         // A facade owns its model allowlist. Sharing its underlying transport, gateway and
         // material host is safe; clearing one facade's catalog must not invalidate another chat.
@@ -328,7 +327,7 @@ public partial class App
             viewModel.ConfigureChatWindows(OpenAdditionalChatWindow, isAdditionalChatWindow: true);
             viewModel.SetLearningReviewOwner(primary);
             viewModel.EnableAutomaticChatRouting();
-            viewModel.PublicWebEnabled = true;
+            viewModel.PublicWebEnabled = EffectivePublicWebEnabled(configuration.Preferences);
             viewModel.ConfigureDirectCodexClient(configuration.DirectCodex, new FullReadAiService(configuration.DirectCodex,
                 planner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));
             viewModel.ConfigureQwenProvider(qwen,
@@ -347,7 +346,7 @@ public partial class App
             viewModel.ConfigureWorkspaceMemory(configuration.MemoryDocument.Read);
             if (_academicWorkflow is { } workflow) viewModel.ConfigureChatAcademicContext(workflow);
             viewModel.ConfigureAiBudgetPreferences(primary.CaptureAiBudgetSettings().TokenLimit, save: null);
-            viewModel.ConfigureAiReasoningPreferences(configuration.Reasoning.State, save: null, configuration.Reasoning.LoadNotice);
+            viewModel.ConfigureAiReasoningPreferences(configuration.Reasoning.State, configuration.Reasoning.Save, configuration.Reasoning.LoadNotice);
             viewModel.CopyChatGroupingFrom(primary);
             viewModel.ConfigureMediaAssociationOwner(primary);
             viewModel.CopyChatConnectionStatusFrom(primary);
@@ -544,6 +543,7 @@ public partial class App
     private void OnApplicationChatWindowClosed(object? sender, EventArgs args)
     {
         if (sender is not MainWindow window || !ReferenceEquals(window, _chatHostWindow) || _chatShutdownStarted) return;
+        FlushWorkspacePreferencesOnClose(window.DataContext as MainWindowViewModel);
         _chatShutdownStarted = true;
         _chatNavigationVersion++;
         window.Closed -= OnApplicationChatWindowClosed;
@@ -597,6 +597,8 @@ public partial class App
             catch { /* Preparation is cancelled by each VM lifetime. */ }
             try { await Task.WhenAll(_openingChatThreads.Values.ToArray()); }
             catch { /* History navigation cannot switch a closed host. */ }
+            try { await WaitForWorkspacePreferenceSavesAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch { /* Best-effort preference flush must never block shutdown. */ }
             try { await DisposeSessionsAsync(); }
             finally { Shutdown(); }
         }

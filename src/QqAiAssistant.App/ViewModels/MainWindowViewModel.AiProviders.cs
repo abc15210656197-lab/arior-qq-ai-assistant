@@ -9,6 +9,7 @@ public sealed partial class MainWindowViewModel
     public const string QwenProvider = "阿里云千问";
     private string _selectedAiProvider = CodexProvider;
     private string? _applicationAiProvider;
+    private string? _preferredCodexModel;
     private readonly Dictionary<string, string> _lastModelByProvider = new(StringComparer.Ordinal);
     private ILocalAiClient? _codexClient;
     private FullReadAiService? _codexFullRead;
@@ -90,14 +91,27 @@ public sealed partial class MainWindowViewModel
         return StartAiModelCatalogLoad(startupCancellation, startupDefault: true);
     }
 
+    internal void ConfigurePreferredCodexModel(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId) || !AiRequestPolicy.IsModelId(modelId.Trim()))
+        {
+            _preferredCodexModel = null;
+            return;
+        }
+        var normalized = modelId.Trim();
+        _preferredCodexModel = normalized;
+        _lastModelByProvider[CodexProvider] = normalized;
+    }
+
     internal void ShowOfflineDefaultCodex()
     {
         if (_disposed || !IsLive) return;
         if (_applicationAiProvider == QwenProvider) return;
         SelectAiProvider(CodexProvider, loadModels: false);
-        SelectedAiModel = LocalAiDefaults.PreferredModelId;
-        if (!AiModels.Contains(LocalAiDefaults.PreferredModelId) && !HasWorkspaceNotice)
-            AiRuntimeStatus = "默认使用 Codex · GPT-6.1 Terra。检测连接后即可提问。";
+        var fallback = _preferredCodexModel ?? LocalAiDefaults.PreferredModelId;
+        SelectedAiModel = fallback;
+        if (!AiModels.Contains(fallback) && !HasWorkspaceNotice)
+            AiRuntimeStatus = $"默认使用 Codex · {CodexCliModelCatalog.GetDisplayName(fallback)}。检测连接后即可提问。";
     }
 
     private Task StartAiModelCatalogLoad(CancellationToken cancellationToken = default, bool startupDefault = false)
@@ -113,7 +127,9 @@ public sealed partial class MainWindowViewModel
         var ensureRuntime = _ensureAiRuntime;
         var previousModel = SelectedAiModel ?? _lastModelByProvider.GetValueOrDefault(provider);
         if (startupDefault && (previousModel is null || _applicationAiProvider is null))
-            previousModel = provider == QwenProvider ? ApiConnection.Current?.Model ?? QwenAiDefaults.ModelId : LocalAiDefaults.PreferredModelId;
+            previousModel = provider == QwenProvider
+                ? ApiConnection.Current?.Model ?? QwenAiDefaults.ModelId
+                : _preferredCodexModel ?? LocalAiDefaults.PreferredModelId;
         AiModels.Clear();
         _selectedAiModel = null;
         OnPropertyChanged(nameof(SelectedAiModel));
@@ -160,6 +176,7 @@ public sealed partial class MainWindowViewModel
             NotifyChatRoleModelCatalogChanged();
             var selected = previousModel is not null && (AiModels.Contains(previousModel) ||
                 provider == CodexProvider && previousModel == LocalAiDefaults.PreferredModelId) ? previousModel :
+                provider == CodexProvider && _preferredCodexModel is { } savedCodex && AiModels.Contains(savedCodex) ? savedCodex :
                 provider == QwenProvider && ApiConnection.Current?.Model is { } saved && AiModels.Contains(saved) ? saved :
                 provider == QwenProvider && AiModels.Contains(QwenAiDefaults.ModelId) ? QwenAiDefaults.ModelId :
                 AiModels.Contains(LocalAiDefaults.PreferredModelId) ? LocalAiDefaults.PreferredModelId : AiModels.First();
