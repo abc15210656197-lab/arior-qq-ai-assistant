@@ -131,12 +131,32 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var work = EnsureEmptyWorkDirectory();
         using var executable = await FindVerifiedExecutableAsync(work, cancellationToken).ConfigureAwait(false);
         await RequireChatGptLoginAsync(executable.Path, work, cancellationToken).ConfigureAwait(false);
+        CodexCliModelCatalog.InvalidateDiskThrottle();
         if (CodexCliModelCatalog.IsCacheStale())
         {
-            var refreshed = await CodexCliAppServerPool.Shared
-                .TryListModelsAsync(executable.Path, work, cancellationToken).ConfigureAwait(false);
-            if (refreshed is { Count: > 0 })
-                CodexCliModelCatalog.RecordLiveRpcModels(refreshed);
+            if (CodexCliModelCatalog.HasDiskModels())
+            {
+                // Avoid stalling startup up to 10s when models_cache.json already exists; refresh in background.
+                var execPath = executable.Path;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var refreshed = await CodexCliAppServerPool.Shared
+                            .TryListModelsAsync(execPath, work, CancellationToken.None).ConfigureAwait(false);
+                        if (refreshed is { Count: > 0 })
+                            CodexCliModelCatalog.RecordLiveRpcModels(refreshed);
+                    }
+                    catch { /* Best-effort background catalog refresh. */ }
+                });
+            }
+            else
+            {
+                var refreshed = await CodexCliAppServerPool.Shared
+                    .TryListModelsAsync(executable.Path, work, cancellationToken).ConfigureAwait(false);
+                if (refreshed is { Count: > 0 })
+                    CodexCliModelCatalog.RecordLiveRpcModels(refreshed);
+            }
         }
         return SupportedModelIds.Select(id => new AiModel(id)).ToArray();
     }

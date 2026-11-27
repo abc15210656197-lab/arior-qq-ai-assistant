@@ -195,6 +195,34 @@ public sealed partial class MainWindowViewModel
         return captured;
     }
 
+    private IReadOnlyList<AiConversationTurn> GetRoutingConversationContext(QueryScope scope,
+        IReadOnlySet<string> selectedAttachments, bool qqImages, bool qqFiles, bool includePublicWebTurns,
+        IReadOnlySet<string>? mediaGroups = null)
+    {
+        if (!includePublicWebTurns)
+            return GetConversationContext(scope, selectedAttachments, qqImages, qqFiles, mediaGroups);
+        mediaGroups ??= SelectedMediaGroupIds;
+        ArgumentNullException.ThrowIfNull(scope);
+        string? account;
+        try { account = _chatHistoryStore?.AccountId; }
+        catch { ConversationContextNotice = "历史账号未能核验；本次不携带旧对话。"; return []; }
+        if (account is null) { ConversationContextNotice = "没有可核验的本地历史账号；本次不携带旧对话。"; return []; }
+        var eligible = ChatTurns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
+            !string.IsNullOrWhiteSpace(turn.Answer) &&
+            ((turn.ScopeSnapshot is { } saved && saved.AccountId == account &&
+                saved.ToQueryScope().IsCoverageSubsetOf(scope) &&
+                HarnessConversationHistory.MediaRemainsSelected(turn.MediaScope, turn.Sources, turn.EvidenceNotice,
+                    selectedAttachments, qqImages, qqFiles, mediaGroupIds: mediaGroups)) ||
+             IsEligibleAcademicContextTurn(turn) ||
+             turn.IsPublicWebAnswer))
+            .Select(turn => new AiConversationTurn(turn.Question, turn.Answer)).ToArray();
+        var captured = LocalAiRequestSizer.CaptureConversationTurns(eligible);
+        ConversationContextNotice = captured.Count == 0 ? "本次不携带旧对话；历史须符合当前会话、时间和附件选择。" :
+            $"最多参考最近 {captured.Count} 轮合规对话；实际随本次输入预算调整，旧回答不是 QQ 原文证据。" +
+            (captured.Count < eligible.Length ? "更早对话仅保存在历史中，未随本次发送。" : string.Empty);
+        return captured;
+    }
+
     private bool IsEligibleAcademicContextTurn(ChatTurnViewModel turn) =>
         turn.IsAcademicChatContext && turn.ScopeSnapshot is null && turn.PublicWebSources is null &&
         (turn.Sources is null || turn.Sources.Count == 0) && CarriesAcademicContext(turn);

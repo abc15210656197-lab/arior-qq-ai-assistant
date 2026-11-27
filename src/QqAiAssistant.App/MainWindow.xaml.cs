@@ -283,14 +283,18 @@ public partial class MainWindow : Window
 
     private async void AddAttachment_OnClick(object sender, RoutedEventArgs eventArgs)
     {
-        CloseComposerMenus();
-        if (DataContext is not MainWindowViewModel viewModel || !viewModel.CanAddLocalAttachments) return;
-        var picker = new Microsoft.Win32.OpenFileDialog
+        try
         {
-            Title = "添加附件 · 仅在发送问题时交给所选模型", Multiselect = true, CheckFileExists = true,
-            Filter = "支持的文档与图片|*.pdf;*.docx;*.pptx;*.xlsx;*.txt;*.md;*.csv;*.json;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp"
-        };
-        if (picker.ShowDialog(this) == true) await viewModel.AddLocalAttachmentsAsync(picker.FileNames);
+            CloseComposerMenus();
+            if (DataContext is not MainWindowViewModel viewModel || !viewModel.CanAddLocalAttachments) return;
+            var picker = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "添加附件 · 仅在发送问题时交给所选模型", Multiselect = true, CheckFileExists = true,
+                Filter = "支持的文档与图片|*.pdf;*.docx;*.pptx;*.xlsx;*.txt;*.md;*.csv;*.json;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp"
+            };
+            if (picker.ShowDialog(this) == true) await viewModel.AddLocalAttachmentsAsync(picker.FileNames);
+        }
+        catch { /* Attachment errors are reported inline and must not crash the UI thread. */ }
     }
 
     private void ComposerMenuAction_OnClick(object sender, RoutedEventArgs eventArgs) => CloseComposerMenus();
@@ -307,65 +311,74 @@ public partial class MainWindow : Window
 
     private async void QqAttachment_OnClick(object sender, RoutedEventArgs eventArgs)
     {
-        if (sender is FrameworkElement { DataContext: InboxAttachmentOption option } && DataContext is MainWindowViewModel viewModel)
+        try
         {
-            var before = viewModel.AttachedDocuments.Count;
-            await viewModel.PrepareQqAttachmentAsync(option);
-            if (viewModel.AttachedDocuments.Count > before) viewModel.ShowAiCommand.Execute(null);
+            if (sender is FrameworkElement { DataContext: InboxAttachmentOption option } && DataContext is MainWindowViewModel viewModel)
+            {
+                var before = viewModel.AttachedDocuments.Count;
+                await viewModel.PrepareQqAttachmentAsync(option);
+                if (viewModel.AttachedDocuments.Count > before) viewModel.ShowAiCommand.Execute(null);
+            }
         }
+        catch { /* AttachmentStatus surfaces errors inline without crashing WPF. */ }
     }
 
     private async void AttachmentPreview_OnClick(object sender, RoutedEventArgs eventArgs)
     {
-        if (sender is not FrameworkElement { DataContext: AttachedDocumentViewModel document } || DataContext is not MainWindowViewModel viewModel) return;
-        if (document.Thumbnail is { } bitmap)
+        try
         {
-            new Window
+            if (sender is not FrameworkElement { DataContext: AttachedDocumentViewModel document } || DataContext is not MainWindowViewModel viewModel) return;
+            if (document.Thumbnail is { } bitmap)
             {
-                Owner = this, Title = document.DisplayName, Width = 480, Height = 400,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White,
-                Content = new Image { Source = bitmap, Stretch = System.Windows.Media.Stretch.Uniform, Margin = new Thickness(14) }
-            }.Show();
-            return;
-        }
-        var cancellation = new CancellationTokenSource();
-        var preview = new Window { Owner = this, Title = document.DisplayName + " · 本机文字预览", Width = 760, Height = 560,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White };
-        var body = new Grid { Margin = new Thickness(18) };
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        body.RowDefinitions.Add(new RowDefinition());
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var title = new TextBlock { Text = "读取中…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,10) };
-        var text = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderThickness = new Thickness(0) };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,10,0,0) };
-        var previous = new Button { Content = "上一段", Margin = new Thickness(0,0,8,0) };
-        var next = new Button { Content = "下一段" };
-        actions.Children.Add(previous); actions.Children.Add(next);
-        Grid.SetRow(text, 1); Grid.SetRow(actions, 2);
-        body.Children.Add(title); body.Children.Add(text); body.Children.Add(actions); preview.Content = body;
-        var number = 1;
-        async Task Load(int target)
-        {
-            previous.IsEnabled = next.IsEnabled = false;
-            try
-            {
-                var unit = await viewModel.ReadAttachedUnitAsync(document.Id, target, cancellation.Token);
-                if (cancellation.IsCancellationRequested) return;
-                number = target;
-                title.Text = $"{unit.Locator} · {target}/{document.Info.UnitCount}" + (unit.IsOcr ? " · 文字识别" : "") +
-                    (document.Info.HasUnreadVisuals ? "\n仅提取文字；视觉内容未完整审阅。" : "");
-                text.Text = unit.Text;
-                previous.IsEnabled = number > 1; next.IsEnabled = number < document.Info.UnitCount;
+                new Window
+                {
+                    Owner = this, Title = document.DisplayName, Width = 480, Height = 400,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White,
+                    Content = new Image { Source = bitmap, Stretch = System.Windows.Media.Stretch.Uniform, Margin = new Thickness(14) }
+                }.Show();
+                return;
             }
-            catch (OperationCanceledException) { }
-            catch { if (!cancellation.IsCancellationRequested) title.Text = "这段附件未能读取，请重新选择附件后重试。"; }
+            var cancellation = new CancellationTokenSource();
+            var previewToken = cancellation.Token;
+            var preview = new Window { Owner = this, Title = document.DisplayName + " · 本机文字预览", Width = 760, Height = 560,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White };
+            var body = new Grid { Margin = new Thickness(18) };
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            body.RowDefinitions.Add(new RowDefinition());
+            body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var title = new TextBlock { Text = "读取中…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,10) };
+            var text = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderThickness = new Thickness(0) };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,10,0,0) };
+            var previous = new Button { Content = "上一段", Margin = new Thickness(0,0,8,0) };
+            var next = new Button { Content = "下一段" };
+            actions.Children.Add(previous); actions.Children.Add(next);
+            Grid.SetRow(text, 1); Grid.SetRow(actions, 2);
+            body.Children.Add(title); body.Children.Add(text); body.Children.Add(actions); preview.Content = body;
+            var number = 1;
+            async Task Load(int target)
+            {
+                previous.IsEnabled = next.IsEnabled = false;
+                try
+                {
+                    var unit = await viewModel.ReadAttachedUnitAsync(document.Id, target, previewToken);
+                    if (previewToken.IsCancellationRequested) return;
+                    number = target;
+                    title.Text = $"{unit.Locator} · {target}/{document.Info.UnitCount}" + (unit.IsOcr ? " · 文字识别" : "") +
+                        (document.Info.HasUnreadVisuals ? "\n仅提取文字；视觉内容未完整审阅。" : "");
+                    text.Text = unit.Text;
+                    previous.IsEnabled = number > 1; next.IsEnabled = number < document.Info.UnitCount;
+                }
+                catch (OperationCanceledException) { }
+                catch { if (!previewToken.IsCancellationRequested) title.Text = "这段附件未能读取，请重新选择附件后重试。"; }
+            }
+            previous.Click += async (_, _) => { try { await Load(number - 1); } catch { } };
+            next.Click += async (_, _) => { try { await Load(number + 1); } catch { } };
+            preview.Closed += (_, _) => { cancellation.Cancel(); cancellation.Dispose(); };
+            OwnedWindowMotion.Attach(preview);
+            preview.Show();
+            await Load(1);
         }
-        previous.Click += async (_, _) => await Load(number - 1);
-        next.Click += async (_, _) => await Load(number + 1);
-        preview.Closed += (_, _) => { cancellation.Cancel(); cancellation.Dispose(); };
-        OwnedWindowMotion.Attach(preview);
-        preview.Show();
-        await Load(1);
+        catch { /* Preview failures must never terminate the UI process. */ }
     }
 
     private void ConversationOpen_OnClick(object sender, RoutedEventArgs eventArgs)

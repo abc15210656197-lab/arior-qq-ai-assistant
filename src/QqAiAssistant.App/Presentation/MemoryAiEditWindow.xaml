@@ -26,7 +26,7 @@
                  only attach after a dispatcher pass. -->
             <Border x:Name="PreviewSurface">
             <TextBox x:Name="Preview" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
-                     VerticalScrollBarVisibility="Auto" MaxLength="16384" AutomationProperties.Name="AI 帮改正文预览">
+                     VerticalScrollBarVisibility="Auto" MaxLength="49152" AutomationProperties.Name="AI 帮改正文预览">
               <TextBox.Style>
                 <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
                   <Style.Triggers>

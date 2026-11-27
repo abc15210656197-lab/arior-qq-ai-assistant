@@ -105,8 +105,10 @@ public sealed partial class MainWindowViewModel
         string question, string model, ILocalAiClient client, Func<CancellationToken, Task>? ensureRuntime,
         string? reasoningEffort, string effortLabel, AiQuestionBudgetSettings settings, long version,
         CancellationToken token, bool routedOnDemand, AiQuestionBudgetLedger? existingBudget = null,
-        AiTokenUsage? priorUsage = null, int priorRequests = 0, int priorUsageRequests = 0)
+        AiTokenUsage? priorUsage = null, int priorRequests = 0, int priorUsageRequests = 0,
+        string? resolvedWebQuestion = null)
     {
+        var effectiveWebQuestion = string.IsNullOrWhiteSpace(resolvedWebQuestion) ? question : resolvedWebQuestion.Trim();
         var modelLabel = routedOnDemand ? $"{model} · {effortLabel} · 按需联网" : $"{model} · {effortLabel} · 联网";
         IHarnessQuestionSession? session = null;
         AiQuestionBudgetLedger? budget = existingBudget;
@@ -127,7 +129,7 @@ public sealed partial class MainWindowViewModel
             }
 
             // Strictly isolated: never attach QQ archive evidence, workspace memory, or dynamic context memory.
-            var webRequest = new AiRequest(model, question, [])
+            var webRequest = new AiRequest(model, effectiveWebQuestion, [])
             {
                 EnablePublicWeb = true,
                 ReasoningEffort = reasoningEffort,

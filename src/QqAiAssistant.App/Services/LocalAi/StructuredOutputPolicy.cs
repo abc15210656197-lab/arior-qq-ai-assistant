@@ -181,9 +181,10 @@ internal static class StructuredOutputPolicy
           "type": "object",
           "properties": {
             "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import"] },
-            "answer": { "type": ["string", "null"] }
+            "answer": { "type": ["string", "null"] },
+            "web_query": { "type": ["string", "null"] }
           },
-          "required": ["route", "answer"],
+          "required": ["route", "answer", "web_query"],
           "additionalProperties": false
         }
         """);

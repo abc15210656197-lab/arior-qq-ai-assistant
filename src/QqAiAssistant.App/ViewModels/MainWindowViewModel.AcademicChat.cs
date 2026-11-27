@@ -494,7 +494,7 @@ public sealed partial class MainWindowViewModel
             }
         }
         resources = list;
-        return sb.ToString().Trim();
+        return sb.ToString().Replace("\0", string.Empty, StringComparison.Ordinal).Trim();
     }
 
     private static List<AiEvidence> BuildMentionedItemEvidence(
@@ -503,22 +503,22 @@ public sealed partial class MainWindowViewModel
     {
         var evidence = new List<AiEvidence>();
         if (mentionedItems.Count == 0) return evidence;
-        evidence.Add(new AiEvidence(
-            "mentioned-items",
-            AcademicChatImportService.BuildMentionContextBlock(mentionedItems, sourceDetails),
-            "用户 @ 提及的已有学业事项"));
+        var summaryText = ClampEvidenceText(AcademicChatImportService.BuildMentionContextBlock(mentionedItems, sourceDetails));
+        if (!string.IsNullOrWhiteSpace(summaryText))
+            evidence.Add(new AiEvidence("mentioned-items", summaryText, "用户 @ 提及的已有学业事项"));
         if (sourceDetails is { Count: > 0 })
         {
             var beijing = TimeSpan.FromHours(8);
             foreach (var detail in sourceDetails.Values)
             {
-                if (string.IsNullOrWhiteSpace(detail.FullText)) continue;
+                var fullText = ClampEvidenceText(detail.FullText);
+                if (string.IsNullOrWhiteSpace(fullText)) continue;
                 var sender = string.IsNullOrWhiteSpace(detail.SenderName) ? "群成员" : detail.SenderName;
                 var sentLocal = detail.SentAtUtc.ToOffset(beijing);
                 var label = $"{detail.GroupName} · {sender} · {sentLocal:yyyy-MM-dd HH:mm}";
                 evidence.Add(new AiEvidence(
                     detail.MessageId,
-                    detail.FullText,
+                    fullText,
                     label,
                     new AiSourceMetadata(detail.GroupName, sender, detail.SentAtUtc, detail.Resources)
                     {
@@ -527,6 +527,16 @@ public sealed partial class MainWindowViewModel
             }
         }
         return evidence;
+    }
+
+    private static string ClampEvidenceText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        var clean = text.Replace("\0", string.Empty, StringComparison.Ordinal).Trim();
+        var maxChars = LocalAiClient.MaximumEvidenceCharacters - 64;
+        if (clean.Length <= maxChars) return clean;
+        var cut = char.IsHighSurrogate(clean[maxChars - 1]) ? maxChars - 1 : maxChars;
+        return clean[..cut] + "…（内容已截断）";
     }
 
     private static AcademicMentionOption ToMentionOption(AcademicItem item)
@@ -784,7 +794,7 @@ public sealed partial class MainWindowViewModel
             EnterAiLoadingStep("academic_parse", AiLoadingStepKind.Arrange,
                 "正在提取并生成待确认预览卡片…", "已生成学业事项预览卡片",
                 "点击确认前不会改动日程");
-            var mentionedSourceDetails = ResolveMentionedSourceDetails(mentionedItems);
+            var mentionedSourceDetails = await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems), token);
             var parsed = await AcademicChatImportService.ParseAsync(
                 importClient, importModel, importReasoningEffort, rawInput, attachmentEvidence, imageAssets,
                 mentionedItems, workspaceMemory, token, recentTurns, mentionedSourceDetails);
@@ -915,7 +925,7 @@ public sealed partial class MainWindowViewModel
                 ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
                 : [];
 
-            var mentionedSourceDetails = ResolveMentionedSourceDetails(mentionedItems);
+            var mentionedSourceDetails = await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems), token);
             var evidence = BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails);
             var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
             foreach (var item in attachmentEvidence)
@@ -928,6 +938,8 @@ public sealed partial class MainWindowViewModel
                     evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容回答。", "用户附加图片"));
             }
 
+            // Manual visual attachments flow via CodexCliAiClient.WithImages (never AcademicImages, which is
+            // reserved strictly for background IsAcademicExtraction requests and rejected by AiRequestPolicy).
             var effectiveClient = client is CodexCliAiClient codex && imageAssets.Count > 0
                 ? codex.WithImages(imageAssets)
                 : client;
@@ -938,7 +950,6 @@ public sealed partial class MainWindowViewModel
                 ConversationTurns = academicConversation,
                 ReasoningEffort = reasoningEffort,
                 WorkspaceMemory = workspaceMemory,
-                AcademicImages = imageAssets,
                 MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
             };
             AiLoadingHeadline = mentionedItems.Count > 0 ? "正在结合提及事项回答" : "正在结合附加材料回答";

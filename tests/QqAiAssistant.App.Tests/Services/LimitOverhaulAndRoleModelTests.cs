@@ -435,6 +435,65 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
         Assert.Equal(["none", "low", "high"], nova.SupportedReasoningEfforts);
     }
 
+    [Fact]
+    public void ClampDynamicMemoryForRequest_StripsNullBytesAndClampsOversizedUtf8Safely()
+    {
+        var huge = "正常\0内容" + string.Concat(Enumerable.Repeat("南大🔥背景记忆", 40_000));
+        Assert.True(Encoding.UTF8.GetByteCount(huge) > WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes);
+
+        var clamped = QqAiAssistant.App.ViewModels.MainWindowViewModel.ClampDynamicMemoryForRequest(huge);
+        Assert.NotNull(clamped);
+        Assert.DoesNotContain('\0', clamped!);
+        Assert.True(Encoding.UTF8.GetByteCount(clamped) <= WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes);
+        Assert.EndsWith("（背景内容过长已截断）", clamped, StringComparison.Ordinal);
+
+        // Must pass WorkspaceMemoryPrompt.CaptureDynamic without throwing input_too_large or invalid_input.
+        var captured = WorkspaceMemoryPrompt.CaptureDynamic(clamped, code => new LocalAiException(code, code));
+        Assert.Equal(clamped, captured);
+    }
+
+    [Fact]
+    public void BuildRecentPublicUrlsNote_PreservesOrderMovesReusedLinkToLatestTurnAndKeepsFirstAndLastWhenOver24()
+    {
+        var lines = Enumerable.Range(1, 30)
+            .Select(i => $"第 {i} 个网站 https://site{i}.example.com/page")
+            .ToArray();
+        var turn1 = new QqAiAssistant.App.ViewModels.ChatTurnViewModel(
+            "总结", string.Join("\n", lines), string.Empty, string.Empty, "test");
+        var turn2 = new QqAiAssistant.App.ViewModels.ChatTurnViewModel(
+            "回看第一个", "补充说明 https://site1.example.com/page", string.Empty, string.Empty, "test");
+
+        var note = QqAiAssistant.App.ViewModels.MainWindowViewModel.BuildRecentPublicUrlsNote([turn1, turn2], accountId: null);
+        Assert.NotNull(note);
+        Assert.Contains("https://site2.example.com/page", note!, StringComparison.Ordinal);
+        Assert.Contains("中间省略 6 个链接", note!, StringComparison.Ordinal);
+        Assert.Contains("https://site30.example.com/page", note!, StringComparison.Ordinal);
+        // site1 reappeared in turn2 so it must now be at the very end ("最后那个网页").
+        var index30 = note!.IndexOf("https://site30.example.com/page", StringComparison.Ordinal);
+        var index1 = note!.IndexOf("https://site1.example.com/page", StringComparison.Ordinal);
+        Assert.True(index1 > index30);
+    }
+
+    [Fact]
+    public void AiRequestPolicy_AllowsMentionedOnlyRequestWithoutAcademicImagesAndRejectsMisplacedAcademicImages()
+    {
+        using var image = CreateAsset('a', 1024);
+        var badRequest = new AiRequest(LocalAiDefaults.PreferredModelId, "看看这张图和 @事项", [new AiEvidence("mentioned-items", "事项详情", "提及事项")])
+        {
+            IsAcademicExtraction = false,
+            AcademicImages = [image]
+        };
+        var ex = Assert.Throws<LocalAiException>(() =>
+            AiRequestPolicy.ValidateAndCapture(badRequest, _ => true, code => new LocalAiException(code, code)));
+        Assert.Equal("invalid_input", ex.Code);
+
+        var goodRequest = new AiRequest(LocalAiDefaults.PreferredModelId, "看看这张图和 @事项", [new AiEvidence("mentioned-items", "事项详情", "提及事项")])
+        {
+            IsAcademicExtraction = false
+        };
+        AiRequestPolicy.ValidateAndCapture(goodRequest, _ => true, code => new LocalAiException(code, code));
+    }
+
     private static HarnessImageAsset CreateAsset(char hexChar, int bytes)
     {
         var id = new string(hexChar, 64);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 
@@ -13,13 +14,14 @@ internal sealed record CodexCatalogModelInfo(
 /// <summary>
 /// Dynamic Codex CLI model catalog backed by Codex CLI's own <c>models_cache.json</c> and live
 /// <c>app-server model/list</c> refreshes, with a verified static baseline fallback when no cache exists.
-/// Automatically detects file updates on disk (zero background polling threads) so newly released models
-/// such as GPT-6.2 appear without hardcoding or app updates.
+/// Automatically detects file updates on disk with a 3-second stat throttle (zero hot-path I/O and zero
+/// background polling threads) so newly released models such as GPT-6.2 appear without hardcoding.
 /// </summary>
 internal static class CodexCliModelCatalog
 {
     private const int MaximumCacheBytes = 4 * 1024 * 1024;
     private static readonly TimeSpan DefaultRefreshInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan DiskStatInterval = TimeSpan.FromSeconds(3);
     private static readonly Lock Gate = new();
 
     private static readonly string[] DefaultEffortsNoNone = ["low", "medium", "high", "xhigh", "max"];
@@ -42,6 +44,7 @@ internal static class CodexCliModelCatalog
     private static string? _cachedFilePath;
     private static DateTime _cachedLastWriteUtc;
     private static long _cachedFileLength = -1;
+    private static long _lastDiskCheckTimestamp;
     private static DateTimeOffset? _cachedFetchedAtUtc;
     private static IReadOnlyList<CodexCatalogModelInfo>? _fileModels;
     private static IReadOnlyList<CodexCatalogModelInfo>? _liveRpcModels;
@@ -62,6 +65,20 @@ internal static class CodexCliModelCatalog
             if (_fileModels is { Count: > 0 } disk) return disk;
             return BaselineModels;
         }
+    }
+
+    internal static bool HasDiskModels()
+    {
+        lock (Gate)
+        {
+            RefreshFromDiskLocked();
+            return _fileModels is { Count: > 0 };
+        }
+    }
+
+    internal static void InvalidateDiskThrottle()
+    {
+        lock (Gate) _lastDiskCheckTimestamp = 0;
     }
 
     internal static bool IsKnownModelId(string? modelId)
@@ -114,16 +131,29 @@ internal static class CodexCliModelCatalog
         if (models.Count == 0) return;
         lock (Gate)
         {
-            _liveRpcModels = Array.AsReadOnly(models.ToArray());
+            // Force a fresh disk read so models_cache.json (just updated by Codex CLI) supplies context windows.
+            _lastDiskCheckTimestamp = 0;
+            RefreshFromDiskLocked();
+            var diskById = _fileModels?.ToDictionary(m => m.Id, StringComparer.Ordinal);
+            var merged = models.Select(m =>
+            {
+                var window = m.ContextWindow;
+                if (diskById is not null && diskById.TryGetValue(m.Id, out var disk) && disk.ContextWindow > window)
+                    window = disk.ContextWindow;
+                if (BaselineById.TryGetValue(m.Id, out var baseline) && baseline.ContextWindow > window)
+                    window = baseline.ContextWindow;
+                return window > m.ContextWindow ? m with { ContextWindow = window } : m;
+            }).ToArray();
+            _liveRpcModels = Array.AsReadOnly(merged);
             _liveRpcFetchedAtUtc = DateTimeOffset.UtcNow;
         }
     }
 
-    internal static IReadOnlyList<CodexCatalogModelInfo> ParseModelsCacheJson(ReadOnlySpan<byte> utf8Json, out DateTimeOffset? fetchedAtUtc)
+    internal static IReadOnlyList<CodexCatalogModelInfo> ParseModelsCacheJson(ReadOnlyMemory<byte> utf8Json, out DateTimeOffset? fetchedAtUtc)
     {
         fetchedAtUtc = null;
         if (utf8Json.Length is < 2 or > MaximumCacheBytes) return [];
-        using var document = JsonDocument.Parse(utf8Json.ToArray());
+        using var document = JsonDocument.Parse(utf8Json);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return [];
         if (root.TryGetProperty("fetched_at", out var fetchedProp) && fetchedProp.ValueKind == JsonValueKind.String &&
@@ -253,6 +283,11 @@ internal static class CodexCliModelCatalog
 
     private static void RefreshFromDiskLocked()
     {
+        var now = Stopwatch.GetTimestamp();
+        if (_lastDiskCheckTimestamp != 0 && Stopwatch.GetElapsedTime(_lastDiskCheckTimestamp, now) < DiskStatInterval)
+            return;
+        _lastDiskCheckTimestamp = now;
+
         var path = ResolveCachePath();
         if (string.IsNullOrWhiteSpace(path)) return;
         try
@@ -285,3 +320,4 @@ internal static class CodexCliModelCatalog
         }
     }
 }
+

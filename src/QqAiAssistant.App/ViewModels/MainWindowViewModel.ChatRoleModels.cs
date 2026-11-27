@@ -10,6 +10,10 @@ public sealed partial class MainWindowViewModel
     private ILocalAiClient? _directApiClient;
     private AiRoleModelSetting _chatRoutingModelSetting = AiRoleModelSetting.DefaultFastRole;
     private AiRoleModelSetting _chatAcademicImportModelSetting = AiRoleModelSetting.DefaultFastRole;
+    private string _chatRoutingModelText = AiRoleModelSetting.DefaultFastRole.ModelId ?? string.Empty;
+    private string _chatAcademicImportModelText = AiRoleModelSetting.DefaultFastRole.ModelId ?? string.Empty;
+    private IReadOnlyList<string>? _chatRoutingModelOptionsCache;
+    private IReadOnlyList<string>? _chatAcademicImportModelOptionsCache;
     private Action<AiRoleModelSetting, AiRoleModelSetting>? _saveChatRoleModels;
     private string _chatRoleModelsStatus = string.Empty;
     private RelayCommand? _saveChatRoleModelsCommand;
@@ -36,20 +40,25 @@ public sealed partial class MainWindowViewModel
             var nextModel = DefaultModelForRoleProvider(normalized, _chatRoutingModelSetting.ModelId);
             var nextEffort = CoerceRoleEffort(normalized, nextModel, _chatRoutingModelSetting.ReasoningEffort);
             _chatRoutingModelSetting = AiRoleModelSetting.Normalize(normalized, nextModel, nextEffort);
-            NotifyChatRoutingRoleChanged();
+            _chatRoutingModelText = _chatRoutingModelSetting.ModelId ?? string.Empty;
+            _chatRoutingModelOptionsCache = null;
+            NotifyChatRoutingRoleChanged(refreshModelOptions: true);
         }
     }
 
     public string ChatRoutingModelId
     {
-        get => _chatRoutingModelSetting.ModelId ?? string.Empty;
+        get => _chatRoutingModelText;
         set
         {
-            var trimmed = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-            if (string.Equals(_chatRoutingModelSetting.ModelId, trimmed, StringComparison.Ordinal)) return;
+            var raw = value ?? string.Empty;
+            if (string.Equals(_chatRoutingModelText, raw, StringComparison.Ordinal)) return;
+            _chatRoutingModelText = raw;
+            var trimmed = string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
             var nextEffort = CoerceRoleEffort(_chatRoutingModelSetting.Provider, trimmed, _chatRoutingModelSetting.ReasoningEffort);
             _chatRoutingModelSetting = _chatRoutingModelSetting with { ModelId = trimmed, ReasoningEffort = nextEffort };
-            NotifyChatRoutingRoleChanged();
+            // Never refresh ItemsSource (ChatRoutingModelOptions) during text entry or WPF resets the editable ComboBox caret/text.
+            NotifyChatRoutingRoleChanged(refreshModelOptions: false);
         }
     }
 
@@ -65,7 +74,8 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    public IReadOnlyList<string> ChatRoutingModelOptions => GetRoleModelSuggestions(_chatRoutingModelSetting.Provider);
+    public IReadOnlyList<string> ChatRoutingModelOptions =>
+        _chatRoutingModelOptionsCache ??= GetRoleModelSuggestions(_chatRoutingModelSetting.Provider);
     public IReadOnlyList<AiReasoningOption> ChatRoutingEffortOptions =>
         GetRoleEffortOptions(_chatRoutingModelSetting.Provider, _chatRoutingModelSetting.ModelId);
 
@@ -80,20 +90,24 @@ public sealed partial class MainWindowViewModel
             var nextModel = DefaultModelForRoleProvider(normalized, _chatAcademicImportModelSetting.ModelId);
             var nextEffort = CoerceRoleEffort(normalized, nextModel, _chatAcademicImportModelSetting.ReasoningEffort);
             _chatAcademicImportModelSetting = AiRoleModelSetting.Normalize(normalized, nextModel, nextEffort);
-            NotifyChatAcademicImportRoleChanged();
+            _chatAcademicImportModelText = _chatAcademicImportModelSetting.ModelId ?? string.Empty;
+            _chatAcademicImportModelOptionsCache = null;
+            NotifyChatAcademicImportRoleChanged(refreshModelOptions: true);
         }
     }
 
     public string ChatAcademicImportModelId
     {
-        get => _chatAcademicImportModelSetting.ModelId ?? string.Empty;
+        get => _chatAcademicImportModelText;
         set
         {
-            var trimmed = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-            if (string.Equals(_chatAcademicImportModelSetting.ModelId, trimmed, StringComparison.Ordinal)) return;
+            var raw = value ?? string.Empty;
+            if (string.Equals(_chatAcademicImportModelText, raw, StringComparison.Ordinal)) return;
+            _chatAcademicImportModelText = raw;
+            var trimmed = string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
             var nextEffort = CoerceRoleEffort(_chatAcademicImportModelSetting.Provider, trimmed, _chatAcademicImportModelSetting.ReasoningEffort);
             _chatAcademicImportModelSetting = _chatAcademicImportModelSetting with { ModelId = trimmed, ReasoningEffort = nextEffort };
-            NotifyChatAcademicImportRoleChanged();
+            NotifyChatAcademicImportRoleChanged(refreshModelOptions: false);
         }
     }
 
@@ -109,7 +123,8 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    public IReadOnlyList<string> ChatAcademicImportModelOptions => GetRoleModelSuggestions(_chatAcademicImportModelSetting.Provider);
+    public IReadOnlyList<string> ChatAcademicImportModelOptions =>
+        _chatAcademicImportModelOptionsCache ??= GetRoleModelSuggestions(_chatAcademicImportModelSetting.Provider);
     public IReadOnlyList<AiReasoningOption> ChatAcademicImportEffortOptions =>
         GetRoleEffortOptions(_chatAcademicImportModelSetting.Provider, _chatAcademicImportModelSetting.ModelId);
 
@@ -128,8 +143,10 @@ public sealed partial class MainWindowViewModel
             _chatAcademicImportModelSetting.Provider, _chatAcademicImportModelSetting.ModelId, _chatAcademicImportModelSetting.ReasoningEffort);
         _chatRoutingModelSetting = routing;
         _chatAcademicImportModelSetting = import;
-        NotifyChatRoutingRoleChanged();
-        NotifyChatAcademicImportRoleChanged();
+        _chatRoutingModelText = routing.ModelId ?? string.Empty;
+        _chatAcademicImportModelText = import.ModelId ?? string.Empty;
+        NotifyChatRoutingRoleChanged(refreshModelOptions: false);
+        NotifyChatAcademicImportRoleChanged(refreshModelOptions: false);
         try
         {
             _saveChatRoleModels?.Invoke(routing, import);
@@ -148,8 +165,12 @@ public sealed partial class MainWindowViewModel
         if (_disposed) return;
         _chatRoutingModelSetting = AiRoleModelSetting.DefaultFastRole;
         _chatAcademicImportModelSetting = AiRoleModelSetting.DefaultFastRole;
-        NotifyChatRoutingRoleChanged();
-        NotifyChatAcademicImportRoleChanged();
+        _chatRoutingModelText = _chatRoutingModelSetting.ModelId ?? string.Empty;
+        _chatAcademicImportModelText = _chatAcademicImportModelSetting.ModelId ?? string.Empty;
+        _chatRoutingModelOptionsCache = null;
+        _chatAcademicImportModelOptionsCache = null;
+        NotifyChatRoutingRoleChanged(refreshModelOptions: true);
+        NotifyChatAcademicImportRoleChanged(refreshModelOptions: true);
         try
         {
             _saveChatRoleModels?.Invoke(_chatRoutingModelSetting, _chatAcademicImportModelSetting);
@@ -173,9 +194,13 @@ public sealed partial class MainWindowViewModel
     {
         _chatRoutingModelSetting = AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort);
         _chatAcademicImportModelSetting = AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort);
+        _chatRoutingModelText = _chatRoutingModelSetting.ModelId ?? string.Empty;
+        _chatAcademicImportModelText = _chatAcademicImportModelSetting.ModelId ?? string.Empty;
         _saveChatRoleModels = save;
-        NotifyChatRoutingRoleChanged();
-        NotifyChatAcademicImportRoleChanged();
+        _chatRoutingModelOptionsCache = null;
+        _chatAcademicImportModelOptionsCache = null;
+        NotifyChatRoutingRoleChanged(refreshModelOptions: true);
+        NotifyChatAcademicImportRoleChanged(refreshModelOptions: true);
     }
 
     internal void CopyChatRoleModelsFrom(MainWindowViewModel primary)
@@ -183,8 +208,12 @@ public sealed partial class MainWindowViewModel
         if (_disposed || ReferenceEquals(primary, this)) return;
         _chatRoutingModelSetting = primary._chatRoutingModelSetting;
         _chatAcademicImportModelSetting = primary._chatAcademicImportModelSetting;
-        NotifyChatRoutingRoleChanged();
-        NotifyChatAcademicImportRoleChanged();
+        _chatRoutingModelText = _chatRoutingModelSetting.ModelId ?? string.Empty;
+        _chatAcademicImportModelText = _chatAcademicImportModelSetting.ModelId ?? string.Empty;
+        _chatRoutingModelOptionsCache = null;
+        _chatAcademicImportModelOptionsCache = null;
+        NotifyChatRoutingRoleChanged(refreshModelOptions: true);
+        NotifyChatAcademicImportRoleChanged(refreshModelOptions: true);
     }
 
     internal (ILocalAiClient Client, string ModelId, string? ReasoningEffort, string EffortLabel, bool IsApiProvider)
@@ -318,6 +347,8 @@ public sealed partial class MainWindowViewModel
 
     internal void NotifyChatRoleModelCatalogChanged()
     {
+        _chatRoutingModelOptionsCache = null;
+        _chatAcademicImportModelOptionsCache = null;
         OnPropertyChanged(nameof(ChatRoutingModelOptions));
         OnPropertyChanged(nameof(ChatRoutingEffortOptions));
         OnPropertyChanged(nameof(ChatAcademicImportModelOptions));
@@ -356,21 +387,21 @@ public sealed partial class MainWindowViewModel
         };
     }
 
-    private void NotifyChatRoutingRoleChanged()
+    private void NotifyChatRoutingRoleChanged(bool refreshModelOptions = false)
     {
         OnPropertyChanged(nameof(ChatRoutingProvider));
         OnPropertyChanged(nameof(ChatRoutingModelId));
         OnPropertyChanged(nameof(ChatRoutingEffort));
-        OnPropertyChanged(nameof(ChatRoutingModelOptions));
+        if (refreshModelOptions) OnPropertyChanged(nameof(ChatRoutingModelOptions));
         OnPropertyChanged(nameof(ChatRoutingEffortOptions));
     }
 
-    private void NotifyChatAcademicImportRoleChanged()
+    private void NotifyChatAcademicImportRoleChanged(bool refreshModelOptions = false)
     {
         OnPropertyChanged(nameof(ChatAcademicImportProvider));
         OnPropertyChanged(nameof(ChatAcademicImportModelId));
         OnPropertyChanged(nameof(ChatAcademicImportEffort));
-        OnPropertyChanged(nameof(ChatAcademicImportModelOptions));
+        if (refreshModelOptions) OnPropertyChanged(nameof(ChatAcademicImportModelOptions));
         OnPropertyChanged(nameof(ChatAcademicImportEffortOptions));
     }
 }

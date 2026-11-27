@@ -454,7 +454,7 @@ internal static class AcademicChatImportService
                 }
             }
         }
-        return sb.ToString().TrimEnd();
+        return sb.ToString().Replace("\0", string.Empty, StringComparison.Ordinal).TrimEnd();
     }
 
     private static IReadOnlyList<AcademicLinkedScheduleMaterial> CollectLinkedMaterials(AcademicItem item)

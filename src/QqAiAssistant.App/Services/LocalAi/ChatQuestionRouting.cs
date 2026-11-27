@@ -6,7 +6,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 internal enum ChatQuestionRoute { Full, Search, Direct, AcademicImport, Web }
 
 internal sealed record ChatRoutingDecision(ChatQuestionRoute Route, string? Answer = null,
-    IReadOnlyList<string>? SearchTerms = null);
+    IReadOnlyList<string>? SearchTerms = null, string? WebQuery = null);
 
 internal static class ChatQuestionRouting
 {
@@ -23,10 +23,11 @@ internal static class ChatQuestionRouting
 
     internal const string WebRouteGuidance =
         """
-        当前已开启「按需联网搜索」，可在需要公开互联网信息时额外返回 {"route":"web"}：
-        - 只要问题涉及本地 QQ 群聊归档里的任何内容（通知、作业、考试、报名、活动、时间、地点、人物、附件、群友讨论、群里发过什么），或用户在记录/修改自己的日程待办（应返回 academic_import），绝不能改走 web。
-        - 仅当问题明确需要公开互联网的外部/实时信息（如用户粘贴了公开网页链接、询问新闻/天气/官网公告/公开资料/最新文档/实时行情，或明确要求上网搜/联网查）且不依赖本地群聊归档时，才返回 {"route":"web"}（本机会使用隔离的公开联网通道检索网页，不发送本地群聊原文）。
-        - 通用稳定知识、改写或仅需解释上一条回答仍返回 {"route":"direct","answer":"..."}，既不读归档也不联网。
+        当前已开启「按需联网搜索」，可在需要公开互联网信息时额外返回 {"route":"web","answer":null,"web_query":"..."}：
+        - 只要问题涉及本地 QQ 群聊归档里的任何内部消息内容（群里发过什么、群友说了什么、未提供的作业/考试/群内讨论），或用户在记录/修改自己的日程待办（应返回 academic_import），绝不能改走 web。
+        - 当问题需要打开或检索公开互联网信息（如用户粘贴了公开网页链接、询问新闻/天气/官网公告/公开资料/最新文档/实时行情、明确要求上网搜/联网查，或要求打开/查看上一轮回答或 @ 提及事项中已经出现的某个公开网页链接/公开产品/公开活动）时，返回 {"route":"web","answer":null,"web_query":"..."}（本机会使用隔离的公开联网通道执行，不发送本地群聊原文）。
+        - 填写 web_query 规范（极重要）：隔离联网通道看不到本轮之前的对话历史。如果用户本轮用了指代词（例如「你看看最后那个网页是干啥的」「打开刚才那个链接」「上面说的那个游戏什么时候公测」「它收费吗」），必须在 web_query 里将其改写为完全自包含的独立中文问题，并把对应的完整公开网址（以 http:// 或 https:// 开头，优先参考上下文列出的公开链接）或公开专有名词明确写进 web_query；严禁在 web_query 中带入任何 QQ 群聊名称、群号、发信人昵称、个人身份或私聊原话！若原问题本身已自包含且无指代，web_query 填 null 或原问题。非 web 路由时 web_query 一律填 null。
+        - 通用稳定知识、改写或仅需解释上一条回答仍返回 {"route":"direct","answer":"...","web_query":null}，既不读归档也不联网。
         """;
 
     internal static string GetInstructions(bool allowPublicWebRoute) =>
@@ -311,20 +312,33 @@ internal static class ChatQuestionRouting
             if (document.RootElement is not { ValueKind: JsonValueKind.Object } root ||
                 !root.TryGetProperty("route", out var route) || route.ValueKind != JsonValueKind.String)
                 return new(ChatQuestionRoute.Full);
-            // Under strict json_schema, optional nullable fields ("terms": null, "answer": null) may be present.
+            // Under strict json_schema, optional nullable fields ("terms": null, "answer": null, "web_query": null) may be present.
             // Reject any unknown property names, while ignoring null optional properties of the known schema.
+            var routeName = route.GetString();
             var nonNullFields = new List<JsonProperty>();
             foreach (var field in root.EnumerateObject())
             {
-                if (field.Value.ValueKind == JsonValueKind.Null && field.Name is "terms" or "answer") continue;
+                if (field.Value.ValueKind == JsonValueKind.Null && field.Name is "terms" or "answer" or "web_query") continue;
+                if (field.Name == "web_query" && field.Value.ValueKind == JsonValueKind.String &&
+                    string.IsNullOrWhiteSpace(field.Value.GetString())) continue;
+                if (field.Name == "answer" && routeName != "direct" && field.Value.ValueKind == JsonValueKind.String &&
+                    string.IsNullOrWhiteSpace(field.Value.GetString())) continue;
                 nonNullFields.Add(field);
             }
-            if (nonNullFields.Count == 1 && route.GetString() == "academic_import")
+            if (nonNullFields.Count == 1 && routeName == "academic_import")
                 return new(ChatQuestionRoute.AcademicImport);
-            if (allowWeb && nonNullFields.Count == 1 && route.GetString() == "web")
-                return new(ChatQuestionRoute.Web);
+            if (allowWeb && routeName == "web")
+            {
+                if (nonNullFields.Count == 1)
+                    return new(ChatQuestionRoute.Web);
+                if (nonNullFields.Count == 2 &&
+                    root.TryGetProperty("web_query", out var webQueryProp) && webQueryProp.ValueKind == JsonValueKind.String &&
+                    webQueryProp.GetString()?.Trim() is { Length: > 0 and <= LocalAiClient.MaximumQuestionCharacters } webQuery &&
+                    !webQuery.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
+                    return new(ChatQuestionRoute.Web, WebQuery: webQuery);
+            }
             // The targeted keyword search is no longer offered: a reply that still asks for it reads the whole range.
-            if (nonNullFields.Count == 2 && route.GetString() == "direct" &&
+            if (nonNullFields.Count == 2 && routeName == "direct" &&
                 root.TryGetProperty("answer", out var value) && value.ValueKind == JsonValueKind.String &&
                 value.GetString()?.Trim() is { Length: > 0 } answer && !answer.Any(character =>
                     char.IsControl(character) && character is not ('\n' or '\r' or '\t')) &&

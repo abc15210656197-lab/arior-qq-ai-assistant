@@ -873,7 +873,7 @@
                       </ScrollViewer>
                       <TextBox x:Name="PersonalMemoryEditor" Text="{Binding MemoryDocumentDraft, UpdateSourceTrigger=PropertyChanged}"
                                Visibility="Collapsed" IsEnabled="{Binding CanEditMemoryDocument}" Background="Transparent" BorderThickness="0" Padding="23,18"
-                               FontSize="14" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" MaxLength="16384"
+                               FontSize="14" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" MaxLength="49152"
                                VerticalScrollBarVisibility="Auto" AutomationProperties.Name="记忆文档内容"/>
                     </Grid>
                   </Border>

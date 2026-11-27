@@ -79,12 +79,16 @@ internal partial class AcademicDrawer
 
     private async void HeldWeek_OnPreviewDrop(object sender, DragEventArgs args)
     {
-        if (_heldWeekDragItemId is not { } itemId || !IsLocalHeldDrag(args)) return;
-        args.Handled = true;
-        StopHeldWeekPreview();
-        var target = ReadHeldWeekTarget(args.GetPosition(WeekCalendarBody));
-        args.Effects = target is null ? DragDropEffects.None : DragDropEffects.Move;
-        if (target is { } placement) await PlaceHeldWeekItemAsync(itemId, placement.Date, placement.Time);
+        try
+        {
+            if (_heldWeekDragItemId is not { } itemId || !IsLocalHeldDrag(args)) return;
+            args.Handled = true;
+            StopHeldWeekPreview();
+            var target = ReadHeldWeekTarget(args.GetPosition(WeekCalendarBody));
+            args.Effects = target is null ? DragDropEffects.None : DragDropEffects.Move;
+            if (target is { } placement) await PlaceHeldWeekItemAsync(itemId, placement.Date, placement.Time);
+        }
+        catch { /* Drop errors are surfaced by PlaceHeldWeekItemAsync and must not crash the UI dispatcher. */ }
     }
 
     private bool IsLocalHeldDrag(DragEventArgs args) => _heldWeekDragItemId is not null &&

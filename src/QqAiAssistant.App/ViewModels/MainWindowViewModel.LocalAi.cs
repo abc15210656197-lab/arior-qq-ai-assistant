@@ -1,6 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Services.Harness;
@@ -272,9 +275,7 @@ public sealed partial class MainWindowViewModel
         var questionImages = attachedViewModels.Where(item => AttachmentWorkspace.IsImageFormat(item.Info.Format)).ToArray();
         var capturedMentionChips = _mentionedAcademicItems.ToArray();
         var mentionedItems = ResolveMentionedItemsSnapshot();
-        var mentionedSourceDetails = ResolveMentionedSourceDetails(mentionedItems);
         var recentAcademicTurns = CaptureRecentAcademicChatContext();
-        var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems, mentionedSourceDetails);
         var explicitAcademicImport = !localOnly && !hasModelRouter && _academicFeedback is not null &&
             RecognizesImportWording(chatOptions) &&
             ChatQuestionRouting.IsExplicitAcademicImportIntent(question, mentionedItems.Count > 0, capturedAttachments.Length > 0,
@@ -327,7 +328,7 @@ public sealed partial class MainWindowViewModel
         var questionBudgetSettings = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : null;
         var baseClient = client;
         var baseFullReadService = fullReadService;
-        var allowPublicWebRoute = onDemandPublicWeb && capturedAttachments.Length == 0 && mentionedItems.Count == 0 &&
+        var allowPublicWebRoute = onDemandPublicWeb && capturedAttachments.Length == 0 &&
             !explicitAcademicImport && !archiveAcademicImport;
         // Pure LLM semantic routing: when automatic routing is enabled, every natural-language prompt
         // (with or without selected chats, @ mentions, or attachments) goes through the lightweight router first;
@@ -417,6 +418,10 @@ public sealed partial class MainWindowViewModel
             var generation = capturedScope?.Generation ?? Guid.Empty;
             // Read once, before routing: a direct answer is final and must follow the profile and confirmed context.
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
+            var mentionedSourceDetails = mentionedItems.Count > 0
+                ? await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems), token)
+                : new Dictionary<string, Services.AcademicWorkflow.MentionedSourceDetail>(StringComparer.Ordinal);
+            var mentionContext = Services.AcademicWorkflow.AcademicChatImportService.BuildMentionContextBlock(mentionedItems, mentionedSourceDetails);
             var dynamicContextMemory = capturedScope is null
                 ? null
                 : await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
@@ -424,6 +429,7 @@ public sealed partial class MainWindowViewModel
                 dynamicContextMemory = string.IsNullOrWhiteSpace(dynamicContextMemory)
                     ? mentionContext
                     : mentionContext + "\n\n" + dynamicContextMemory;
+            dynamicContextMemory = ClampDynamicMemoryForRequest(dynamicContextMemory);
             if (!string.IsNullOrWhiteSpace(workspaceMemory) || !string.IsNullOrWhiteSpace(dynamicContextMemory))
             {
                 var memoryNote = (!string.IsNullOrWhiteSpace(workspaceMemory), !string.IsNullOrWhiteSpace(dynamicContextMemory)) switch
@@ -442,8 +448,8 @@ public sealed partial class MainWindowViewModel
                 // two turns within 6 KiB left it without any long answer to explain.
                 var context = capturedScope is null
                     ? GetCurrentChatConversationContext()
-                    : GetConversationContext(capturedScope.Scope, selectedAttachmentIds,
-                        mediaScope.QqImages, mediaScope.QqFiles);
+                    : GetRoutingConversationContext(capturedScope.Scope, selectedAttachmentIds,
+                        mediaScope.QqImages, mediaScope.QqFiles, allowPublicWebRoute);
                 var routeNotes = new List<string>();
                 if (capturedScope is null)
                     routeNotes.Add("【当前界面状态】左侧尚未勾选任何 QQ 会话。");
@@ -453,9 +459,13 @@ public sealed partial class MainWindowViewModel
                     var fileCount = capturedAttachments.Length - imgCount;
                     routeNotes.Add($"【当前附带材料】用户本轮附加了 {imgCount} 张图片、{fileCount} 个文件（路由阶段未提供附件内容；严禁返回 direct 或 web，若用于新增/修改学业事项请返回 academic_import，若用于看图/看文件普通问答请返回 full）。");
                 }
+                if (allowPublicWebRoute && BuildRecentPublicUrlsNote() is { Length: > 0 } recentUrlsNote)
+                    routeNotes.Add(recentUrlsNote);
                 if (!string.IsNullOrWhiteSpace(dynamicContextMemory))
                     routeNotes.Add(dynamicContextMemory);
-                var routeDynamicContext = routeNotes.Count == 0 ? null : string.Join("\n\n", routeNotes);
+                var routeDynamicContext = routeNotes.Count == 0
+                    ? null
+                    : ClampDynamicMemoryForRequest(string.Join("\n\n", routeNotes));
                 // Resolve dedicated semantic-routing model & effort (default: gpt-6.1-terra with thinking off,
                 // configurable per role in Settings for future multi-provider / API setups).
                 var useRoleOverrideClient = client is not IHarnessQuestionLifecycle ||
@@ -534,7 +544,8 @@ public sealed partial class MainWindowViewModel
                         reasoningEffort, effort, questionBudgetSettings ?? new(), operationVersion, token,
                         routedOnDemand: true, existingBudget: routingBudget,
                         priorUsage: routingHarnessUsage, priorRequests: routingHarnessRequests,
-                        priorUsageRequests: routingHarnessUsageRequests);
+                        priorUsageRequests: routingHarnessUsageRequests,
+                        resolvedWebQuestion: decision.WebQuery);
                     harnessQuestion = webSession;
                     DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Succeeded,
                         milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
@@ -1246,6 +1257,163 @@ public sealed partial class MainWindowViewModel
             if (fullTimings.ArrangementRequests > 0) parts.Add($"编排 {FormatMs(fullTimings.ArrangementMs)}");
         }
         return parts.Count == 0 ? null : string.Join(" · ", parts);
+    }
+
+    private static readonly Regex RecentPublicUrlPattern = new(
+        "https?://[^\\s<>\"'\\[\\]{}。．，；：！？、（）《》〈〉【】「」『』“”‘’]+",
+        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    internal static string? ClampDynamicMemoryForRequest(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (text.IndexOf('\0') >= 0) text = text.Replace("\0", string.Empty, StringComparison.Ordinal);
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var maxBytes = WorkspaceMemoryPrompt.MaximumDynamicUtf8Bytes - 128;
+        if (text.Length <= maxBytes && Encoding.UTF8.GetByteCount(text) <= maxBytes) return text;
+        const string suffix = "\n…（背景内容过长已截断）";
+        var budget = Math.Max(0, maxBytes - Encoding.UTF8.GetByteCount(suffix));
+        var low = 0;
+        var high = Math.Min(text.Length, budget);
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            if (Encoding.UTF8.GetByteCount(text.AsSpan(0, mid)) <= budget) low = mid;
+            else high = mid - 1;
+        }
+        if (low > 0 && char.IsHighSurrogate(text[low - 1])) low--;
+        return text[..low] + suffix;
+    }
+
+    private string? BuildRecentPublicUrlsNote()
+    {
+        string? account = null;
+        try { account = _chatHistoryStore?.AccountId; }
+        catch { account = null; }
+        return BuildRecentPublicUrlsNote(ChatTurns, account);
+    }
+
+    internal static string? BuildRecentPublicUrlsNote(IEnumerable<ChatTurnViewModel> turns, string? accountId)
+    {
+        var recentTurns = turns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
+            (turn.ScopeSnapshot is not { } saved || accountId is null ||
+             string.Equals(saved.AccountId, accountId, StringComparison.Ordinal)))
+            .TakeLast(2)
+            .ToArray();
+        if (recentTurns.Length == 0) return null;
+
+        var ordered = new List<(string Identity, string Url, string? Title)>();
+        foreach (var turn in recentTurns)
+        {
+            var turnEntries = new List<(string Identity, string Url, string? Title)>();
+            var turnSeen = new HashSet<string>(StringComparer.Ordinal);
+            void AddCandidate(string? raw, string? title = null)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                var trimmed = raw.Trim().TrimEnd('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '、', ')', '）');
+                if (!AnswerLinkPolicy.TryGetWebUri(trimmed, out var uri) || uri is null || AnswerLinkPolicy.IsQqAttachmentHost(uri))
+                    return;
+                var absolute = uri.AbsoluteUri;
+                var identity = AnswerLinkPolicy.PublicSourceIdentity(absolute);
+                if (!turnSeen.Add(identity)) return;
+                var cleanTitle = string.IsNullOrWhiteSpace(title) ? null
+                    : string.Concat(title.Where(ch => !char.IsControl(ch))).Trim();
+                if (cleanTitle is { Length: > 48 })
+                    cleanTitle = cleanTitle[..(char.IsHighSurrogate(cleanTitle[47]) ? 47 : 48)] + "…";
+                if (string.Equals(cleanTitle, uri.IdnHost, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cleanTitle, absolute, StringComparison.OrdinalIgnoreCase))
+                    cleanTitle = null;
+                turnEntries.Add((identity, absolute, cleanTitle));
+            }
+
+            void AddUrlsFromText(string? text)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return;
+                try
+                {
+                    foreach (Match match in RecentPublicUrlPattern.Matches(text))
+                        AddCandidate(match.Value);
+                }
+                catch (RegexMatchTimeoutException) { }
+            }
+
+            AddUrlsFromText(turn.Question);
+            var presentation = turn.Presentation;
+            foreach (var section in presentation.Sections)
+            {
+                if (section.HeadingInlines is { } headingInlines)
+                    foreach (var inline in headingInlines) AddCandidate(inline.Url, inline.Text);
+                foreach (var block in section.Blocks)
+                {
+                    foreach (var inline in block.Inlines) AddCandidate(inline.Url, inline.Text);
+                    if (block.TableRows is { } rows)
+                        foreach (var row in rows)
+                            foreach (var cell in row)
+                                foreach (var inline in cell) AddCandidate(inline.Url, inline.Text);
+                }
+                foreach (var resource in section.Resources)
+                    if (resource.Attachment is null) AddCandidate(resource.Url, resource.Title);
+            }
+            AddUrlsFromText(turn.Answer);
+            if (turn.PublicWebSources is { Length: > 0 } webSources)
+                foreach (var source in webSources) AddCandidate(source.Url, source.Title);
+            // If a very large answer hit the per-section card cap, also recover URLs from cited sources in citation order.
+            if (turn.Sources is { Count: > 0 } && presentation.Sections.Any(section => section.ResourceNotice.Length > 0))
+            {
+                var sourceById = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
+                foreach (var source in turn.Sources)
+                    if (source is not null && !string.IsNullOrEmpty(source.MessageId))
+                        sourceById.TryAdd(source.MessageId, source);
+                foreach (var citation in presentation.Citations)
+                {
+                    if (!sourceById.TryGetValue(citation.MessageId, out var source)) continue;
+                    if (source.Metadata?.Resources is { } resources)
+                        foreach (var resource in resources)
+                            if (resource is not null && resource.Kind?.ToLowerInvariant() is not ("file" or "文件" or "群文件" or "image" or "图片"))
+                                AddCandidate(resource.Url, resource.Title);
+                    AddUrlsFromText(source.Text);
+                }
+            }
+
+            // A URL appearing again in a newer turn moves to the newer turn's position so "最后那个网页" stays accurate.
+            if (turnEntries.Count > 0)
+            {
+                for (var i = ordered.Count - 1; i >= 0; i--)
+                {
+                    if (turnSeen.Contains(ordered[i].Identity))
+                        ordered.RemoveAt(i);
+                }
+                ordered.AddRange(turnEntries);
+            }
+        }
+
+        if (ordered.Count == 0) return null;
+        var sb = new StringBuilder();
+        sb.AppendLine("【最近回答中出现的公开网页链接（按页面从上到下顺序；若用户指代「最后那个网页」「刚才那个链接」「第N个链接」等，请在 route=\"web\" 时把对应完整网址写入 web_query）】");
+        if (ordered.Count <= 24)
+        {
+            for (var i = 0; i < ordered.Count; i++)
+                AppendEntry(sb, i + 1, ordered[i]);
+        }
+        else
+        {
+            // Keep both the earliest links ("第一个") and the latest 20 links ("最后那个").
+            for (var i = 0; i < 4; i++)
+                AppendEntry(sb, i + 1, ordered[i]);
+            var omitted = ordered.Count - 24;
+            sb.AppendLine($"…（中间省略 {omitted} 个链接）…");
+            for (var i = ordered.Count - 20; i < ordered.Count; i++)
+                AppendEntry(sb, i + 1, ordered[i]);
+        }
+        return sb.ToString().TrimEnd();
+
+        static void AppendEntry(StringBuilder target, int index, (string Identity, string Url, string? Title) item)
+        {
+            target.Append(index).Append(". ").Append(item.Url);
+            if (!string.IsNullOrWhiteSpace(item.Title))
+                target.Append("（").Append(item.Title).Append('）');
+            target.AppendLine();
+        }
     }
 
     private static string? ReadWorkspaceMemory(Func<string?> readMemory)
