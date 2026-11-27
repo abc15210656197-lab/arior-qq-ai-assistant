@@ -2,7 +2,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 internal static class AcademicLedgerRetryHistory
 {
-    private readonly record struct Source(AcademicProcessingRunMode Mode, string GroupId, string MessageId, DateTimeOffset SentAtUtc);
+    private readonly record struct Source(string GroupId, string MessageId, DateTimeOffset SentAtUtc);
 
     /// <summary>Project one account's retained ledger; original attempts remain available for usage accounting.</summary>
     internal static IReadOnlyList<AcademicProcessingRunRecord> VisibleRuns(IReadOnlyList<AcademicProcessingRunRecord> runs)
@@ -15,7 +15,7 @@ internal static class AcademicLedgerRetryHistory
             foreach (var entry in run.Entries)
             {
                 if (entry.Outcome == AcademicProcessingEntryOutcome.Failed) continue;
-                var source = new Source(run.Mode, run.GroupId, entry.MessageId, entry.SentAtUtc);
+                var source = new Source(run.GroupId, entry.MessageId, entry.SentAtUtc);
                 if (run.FinishedAtUtc > succeeded.GetValueOrDefault(source)) succeeded[source] = run.FinishedAtUtc;
             }
         }
@@ -34,7 +34,7 @@ internal static class AcademicLedgerRetryHistory
             var repeats = new Dictionary<string, List<AcademicProcessingRunEntry>>(StringComparer.Ordinal);
             foreach (var entry in run.Entries)
             {
-                var key = new Source(run.Mode, run.GroupId, entry.MessageId, entry.SentAtUtc);
+                var key = new Source(run.GroupId, entry.MessageId, entry.SentAtUtc);
                 if (run.Status == AcademicProcessingRunStatus.Succeeded && entry.Outcome != AcademicProcessingEntryOutcome.Failed)
                     remaining.Add(entry);
                 else if (succeeded.TryGetValue(key, out var finished) && finished > run.FinishedAtUtc)

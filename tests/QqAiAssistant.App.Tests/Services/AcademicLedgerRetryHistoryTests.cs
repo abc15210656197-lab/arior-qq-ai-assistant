@@ -38,7 +38,7 @@ public sealed class AcademicLedgerRetryHistoryTests
     {
         var initial = Run(1, AcademicProcessingRunStatus.Rejected, Entry("a"), Entry("b"), Entry("c"));
         var otherGroup = Run(2, AcademicProcessingRunStatus.Succeeded, Entry("b", AcademicProcessingEntryOutcome.Created)) with { GroupId = "other" };
-        var otherMode = otherGroup with { Id = "other-mode", GroupId = initial.GroupId, Mode = AcademicProcessingRunMode.Community };
+        var otherMode = otherGroup with { Id = "other-mode", GroupId = initial.GroupId, Mode = AcademicProcessingRunMode.ChatSummary };
         var otherMessage = Run(3, AcademicProcessingRunStatus.Succeeded,
             Entry("c", AcademicProcessingEntryOutcome.Updated) with { SentAtUtc = Sent.AddMinutes(2) });
         var partial = Run(4, AcademicProcessingRunStatus.Succeeded,
@@ -65,6 +65,18 @@ public sealed class AcademicLedgerRetryHistoryTests
         Assert.Equal(1, earlier.MessageCount);
         Assert.Empty(earlier.Entries);
         Assert.Empty(Assert.Single(rows, run => run.Id == fresh.Id).PreviousFailedAttempts);
+    }
+
+    [Theory]
+    [InlineData(AcademicProcessingRunMode.Official, AcademicProcessingRunMode.Community)]
+    [InlineData(AcademicProcessingRunMode.Community, AcademicProcessingRunMode.Official)]
+    public void MovingAGroupBetweenNoticeRulesDoesNotStrandItsOldFailures(AcademicProcessingRunMode first, AcademicProcessingRunMode next)
+    {
+        var old = Run(1, AcademicProcessingRunStatus.Failed, Entry("a"), Entry("b")) with { Mode = first };
+        var resolved = Run(2, AcademicProcessingRunStatus.Succeeded, Entry("a", AcademicProcessingEntryOutcome.Background)) with { Mode = next };
+        var snapshot = Snapshot([resolved, old]);
+        Assert.Equal("b", Assert.Single(Assert.Single(snapshot.ProcessingLedger, row => row.Id == old.Id).Entries).MessageId);
+        Assert.Equal(200, snapshot.RecordedProcessingLedger.Sum(run => run.TokenUsage!.InputTokens));
     }
 
     private static AcademicDrawerSnapshot Snapshot(AcademicProcessingRunRecord[] runs) =>
