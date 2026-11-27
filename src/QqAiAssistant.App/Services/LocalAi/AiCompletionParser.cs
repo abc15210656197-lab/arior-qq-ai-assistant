@@ -11,6 +11,9 @@ internal static class AiCompletionParser
     internal static AiCompletion Parse(JsonElement response, CancellationToken token,
         Func<string, LocalAiException> error)
     {
+        if (response.ValueKind == JsonValueKind.Object && response.TryGetProperty("error", out var failure) &&
+            failure.ValueKind == JsonValueKind.Object)
+            throw ProviderQuotaDetails.EnvelopeError(failure, error, "invalid_response");
         var choices = RequiredProperty(response, "choices", error);
         if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() != 1) throw error("invalid_response");
         var choice = choices[0];

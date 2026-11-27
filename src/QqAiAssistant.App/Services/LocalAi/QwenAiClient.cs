@@ -64,7 +64,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         try
         {
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            ValidateResponseStatus(response);
+            await ValidateResponseStatusAsync(response, timeout.Token);
             if (response.Content.Headers.ContentLength > MaximumModelListBytes) throw Error("response_too_large");
             var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
             if (bytes.Length > MaximumModelListBytes) throw Error("response_too_large");
@@ -177,7 +177,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                         continue;
                     }
                 }
-                ValidateResponseStatus(response);
+                await ValidateResponseStatusAsync(response, timeout.Token);
                 if (response.Content.Headers.ContentLength > LocalAiClient.MaximumResponseBytes)
                     throw Error("response_too_large");
                 await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
@@ -278,7 +278,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                         continue;
                     }
                 }
-                ValidateResponseStatus(response);
+                await ValidateResponseStatusAsync(response, timeout.Token);
                 if (response.Content.Headers.ContentLength > MaximumStreamingResponseBytes)
                     throw Error("response_too_large");
                 if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",
@@ -456,16 +456,17 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         return message;
     }
 
-    private static void ValidateResponseStatus(HttpResponseMessage response)
+    private static async Task ValidateResponseStatusAsync(HttpResponseMessage response, CancellationToken token)
     {
         if (response.IsSuccessStatusCode) return;
-        throw Error((int)response.StatusCode switch
+        var code = (int)response.StatusCode switch
         {
             401 or 403 => "authentication_failed",
             402 or 429 => "rate_limited",
             >= 300 and < 400 => "redirect_rejected",
             _ => "request_failed"
-        });
+        };
+        throw await ProviderQuotaDetails.HttpErrorAsync(response, Error, code, token);
     }
 
     public void Dispose()

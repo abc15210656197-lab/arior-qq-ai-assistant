@@ -251,4 +251,6 @@ internal interface ILocalAiVisualBudget
 public sealed class LocalAiException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;
+    public DateTimeOffset? RetryAtUtc { get; init; }
+    public bool IsAccountQuota { get; init; }
 }

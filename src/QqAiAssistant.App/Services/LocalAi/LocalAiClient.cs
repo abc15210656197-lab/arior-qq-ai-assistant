@@ -194,13 +194,14 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                throw Error((int)response.StatusCode switch
+                var code = (int)response.StatusCode switch
                 {
                     401 or 403 => "authentication_failed",
-                    429 => "rate_limited",
+                    402 or 429 => "rate_limited",
                     >= 300 and < 400 => "redirect_rejected",
                     _ => "request_failed"
-                });
+                };
+                throw await ProviderQuotaDetails.HttpErrorAsync(response, Error, code, timeout.Token);
             }
             if (response.Content.Headers.ContentLength > MaximumResponseBytes) throw Error("response_too_large");
             await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);

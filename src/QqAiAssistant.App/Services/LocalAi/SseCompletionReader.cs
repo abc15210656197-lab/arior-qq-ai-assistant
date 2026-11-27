@@ -104,7 +104,18 @@ internal static class SseCompletionReader
             var eventName = _eventName;
             _eventName = null;
             _eventBytes = 0;
-            if (eventName is "error") throw error("request_failed");
+            if (eventName is "error")
+            {
+                try
+                {
+                    using var body = JsonDocument.Parse(_data.ToString(), new JsonDocumentOptions { MaxDepth = 16 });
+                    var rootError = body.RootElement;
+                    var errorPayload = rootError.ValueKind == JsonValueKind.Object && rootError.TryGetProperty("error", out var inner)
+                        ? inner : rootError;
+                    throw ProviderQuotaDetails.EnvelopeError(errorPayload, error, "request_failed");
+                }
+                catch (JsonException) { throw error("request_failed"); }
+            }
             if (eventName is not (null or "" or "message")) throw error("unsupported_response");
             if (_data.Length == 0) return false;
             var data = _data.ToString();
@@ -117,7 +128,8 @@ internal static class SseCompletionReader
             }
             using var json = JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 16 });
             var root = json.RootElement;
-            if (Optional(root, "error") is { ValueKind: not JsonValueKind.Null }) throw error("request_failed");
+            if (Optional(root, "error") is { ValueKind: not JsonValueKind.Null } failure)
+                throw ProviderQuotaDetails.EnvelopeError(failure, error, "request_failed");
             var choices = Required(root, "choices");
             if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() > 1)
                 throw error("invalid_response");

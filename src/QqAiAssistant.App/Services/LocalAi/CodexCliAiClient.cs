@@ -1085,7 +1085,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         private bool _started;
         private bool _finished;
         private string? _finalText;
-        private string? _streamErrorCode;
+        private LocalAiException? _streamError;
         private string? _webStage;
         private AiTokenUsage? _usage;
 
@@ -1145,13 +1145,11 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     case "error":
                         // A reconnect notice can be followed by a successful terminal event.
                         // Keep only the classification until the CLI reports the turn's outcome.
-                        _streamErrorCode = ClassifyProviderError(ErrorMessage(value)) ?? _streamErrorCode ?? "provider_error";
+                        _streamError = ProviderQuotaDetails.CliError(value, _streamError, terminal: false);
                         break;
                     case "turn.failed":
-                        var message = value.TryGetProperty("error", out var failure) ? ErrorMessage(failure) : null;
-                        var hasFailureDetail = !string.IsNullOrWhiteSpace(message) &&
-                            !message.Trim().Equals("turn failed", StringComparison.OrdinalIgnoreCase);
-                        throw Error(ClassifyProviderError(message) ?? (hasFailureDetail ? null : _streamErrorCode) ?? "provider_error");
+                        value.TryGetProperty("error", out var failure);
+                        throw ProviderQuotaDetails.CliError(failure, _streamError, terminal: true);
                     default: throw Error("unsupported_response");
                 }
             }
@@ -1161,7 +1159,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
         public AiCompletion Complete()
         {
-            if (!_finished) throw Error(_streamErrorCode ?? "invalid_response");
+            if (!_finished) throw _streamError ?? Error("invalid_response");
             if (string.IsNullOrWhiteSpace(_finalText)) throw Error("empty_response");
             if (Utf8.GetByteCount(_finalText) > LocalAiClient.MaximumResponseBytes) throw Error("response_too_large");
             return new(_finalText, AiCompletionStatus.Completed, "stop")
@@ -1220,10 +1218,6 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
         private static string? OptionalText(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object &&
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-        private static string? ErrorMessage(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
-            value.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
-                ? message.GetString() : null;
 
         private static AiTokenUsage? ReadUsage(JsonElement turn)
         {

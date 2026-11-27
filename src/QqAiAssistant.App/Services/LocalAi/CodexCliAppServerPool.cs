@@ -43,6 +43,7 @@ internal sealed class CodexCliAppServerPool
     private readonly Timer _idleSweepTimer;
 
     private Process? _process;
+    private DateTimeOffset? _accountResetUtc;
     private StreamWriter? _stdin;
     private string? _executablePath;
     private string? _workDirectory;
@@ -142,6 +143,7 @@ internal sealed class CodexCliAppServerPool
         var outputSchema = turn.OutputSchema is { JsonObjectOnly: false } spec ? spec.ParseSchemaElement() : (JsonElement?)null;
         lock (_stateGate)
         {
+            session.SetAccountReset(_accountResetUtc);
             _inFlightCount++;
             _lastActivityTimestamp = Stopwatch.GetTimestamp();
         }
@@ -299,6 +301,7 @@ internal sealed class CodexCliAppServerPool
                 throw new AppServerTransportException("Failed to start codex app-server.", error);
             }
 
+            lock (_stateGate) _accountResetUtc = null;
             _process = process;
             _stdin = process.StandardInput;
             _executablePath = executablePath;
@@ -822,10 +825,15 @@ internal sealed class CodexCliAppServerPool
         if (root.TryGetProperty("error", out var errorElement) && errorElement.ValueKind == JsonValueKind.Object)
         {
             var message = OptionalText(errorElement, "message");
-            var classified = CodexCliAiClient.ClassifyProviderError(message);
-            if (classified is "authentication_failed" or "input_too_large" or "provider_rate_limited" or "provider_unavailable")
+            var classified = ProviderQuotaDetails.CliError(errorElement, null, terminal: true);
+            if (classified.Code is "authentication_failed" or "input_too_large" or "provider_rate_limited" or "provider_unavailable")
             {
-                pending.TrySetException(CodexCliAiClient.Error(classified));
+                lock (_stateGate)
+                {
+                    if (classified.IsAccountQuota && classified.RetryAtUtc is null && _accountResetUtc > DateTimeOffset.UtcNow)
+                        classified = new ProviderQuotaDetails(true, _accountResetUtc).Apply(classified);
+                }
+                pending.TrySetException(classified);
                 return;
             }
             pending.TrySetException(new AppServerTransportException(
@@ -870,10 +878,30 @@ internal sealed class CodexCliAppServerPool
     private void HandleNotification(string method, JsonElement root, int rawChars)
     {
         if (!root.TryGetProperty("params", out var parameters) || parameters.ValueKind != JsonValueKind.Object) return;
+        if (method == "account/rateLimits/updated" && parameters.TryGetProperty("rateLimits", out var limits) &&
+            ProviderQuotaDetails.TryReadCodexAccountWindow(limits, DateTimeOffset.UtcNow, out var reset))
+        {
+            SetAccountReset(reset);
+            return;
+        }
+        if (method == "account/updated")
+        {
+            SetAccountReset(null);
+            return;
+        }
         var threadId = OptionalText(parameters, "threadId");
         if (string.IsNullOrEmpty(threadId)) return;
         if (!_activeTurns.TryGetValue(threadId, out var session)) return;
         session.HandleNotification(method, parameters, rawChars);
+    }
+
+    private void SetAccountReset(DateTimeOffset? reset)
+    {
+        lock (_stateGate)
+        {
+            _accountResetUtc = reset;
+            foreach (var active in _activeTurns.Values) active.SetAccountReset(reset);
+        }
     }
 
     private void FailAllInFlight(Exception error)
@@ -1131,13 +1159,19 @@ internal sealed class CodexCliAppServerPool
         private readonly StringBuilder _streamingDraft = new();
         private string? _activeAgentItemId;
         private string? _finalText;
-        private string? _streamErrorCode;
+        private LocalAiException? _streamError;
+        private DateTimeOffset? _accountReset;
         private AiTokenUsage? _usage;
         private long _receivedEventChars;
         private bool _settled;
 
         public Task<AiCompletion> WaitAsync(CancellationToken cancellationToken) =>
             _completion.Task.WaitAsync(cancellationToken);
+
+        public void SetAccountReset(DateTimeOffset? reset)
+        {
+            lock (_gate) _accountReset = reset;
+        }
 
         public void Fail(Exception error)
         {
@@ -1233,11 +1267,8 @@ internal sealed class CodexCliAppServerPool
                                 break;
 
                             case "error":
-                                var errorMessage = parameters.TryGetProperty("error", out var errObj)
-                                    ? OptionalText(errObj, "message")
-                                    : OptionalText(parameters, "message");
-                                _streamErrorCode = CodexCliAiClient.ClassifyProviderError(errorMessage) ??
-                                    _streamErrorCode ?? "provider_error";
+                                var errorNode = parameters.TryGetProperty("error", out var errObj) ? errObj : parameters;
+                                _streamError = ProviderQuotaDetails.CliError(errorNode, _streamError, terminal: false);
                                 break;
 
                             case "turn/completed":
@@ -1267,12 +1298,11 @@ internal sealed class CodexCliAppServerPool
             var status = OptionalText(turn, "status");
             if (string.Equals(status, "failed", StringComparison.Ordinal))
             {
-                var message = turn.TryGetProperty("error", out var failureObj) ? OptionalText(failureObj, "message") : null;
-                var hasDetail = !string.IsNullOrWhiteSpace(message) &&
-                    !message.Trim().Equals("turn failed", StringComparison.OrdinalIgnoreCase);
-                var code = CodexCliAiClient.ClassifyProviderError(message) ??
-                    (hasDetail ? null : _streamErrorCode) ?? "provider_error";
-                return (null, CodexCliAiClient.Error(code));
+                turn.TryGetProperty("error", out var failureObj);
+                var failure = ProviderQuotaDetails.CliError(failureObj, _streamError, terminal: true);
+                if (failure.IsAccountQuota && failure.RetryAtUtc is null && _accountReset > DateTimeOffset.UtcNow)
+                    failure = new ProviderQuotaDetails(true, _accountReset).Apply(failure);
+                return (null, failure);
             }
             if (string.Equals(status, "interrupted", StringComparison.Ordinal))
                 return (null, new OperationCanceledException("Codex turn was interrupted."));
