@@ -343,6 +343,7 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
         IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions advanced, string? rawOutput = null)
     {
+        if (ReadCalendarCancellation(item, notice, targets: null, community: true) is { } cancellation) return cancellation;
         if (item is null || item.TargetItem is not null ||
             item.Change != "create" && (item.Change != "update" || item.SameSavedItem is null))
             throw Rejected(DiagnosticFailure.ExtractionCommunityShape, rawOutput);

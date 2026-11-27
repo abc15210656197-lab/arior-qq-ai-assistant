@@ -42,7 +42,7 @@ internal static class AcademicExtractionPrompt
         4. 合并与查重
         - 同结果合并：同结果的填表/二维码/入群/附件归入一条（绝不拆出“加入志愿者群”）；同批多条讲同一新安排只留最完整一条，纯复述判 background。
         - 查重目录（saved_items_for_comparison）：授权范围内未移除旧项精简目录（含手动项 g="manual" 及各群短代号 g，对照顶层 group_code 判同群；省默认值 task=deadline/event=start/official=true）。建项前跨群核对；不确定简称/地点/场次时用 lookup.expand_items（≤8）展开。
-        - 同一安排：转发、提醒、跨群通知或匹配手动项（g="manual"）一律 create+same_saved_item（target_item=null），**绝不静默覆写手动或跨群旧卡**；冲突保留新说法并标 needs_review。旧报名已选场次不重报；入选/签到提醒仍挂该报名卡 same_saved_item，不以签到截止覆写活动开始。
+        - 同一安排的转发、提醒、跨群补充或匹配手动项（g="manual"）用 create+same_saved_item（target_item=null），**绝不静默覆写手动或跨群旧卡**；冲突标 needs_review。发布方明确变更或取消时按来源模式填报。旧报名已选场次不重报；入选/签到提醒挂原报名卡，不以签到截止覆写活动开始。
         - 与旧卡比地点时，先分清集合、活动、领票等各指什么。全称、简称指向同一地点只补来源。同一安排（或同一报名场次）的同一用途地点确实矛盾，才在该 item 或 session 填 conflicting_saved_location，逐字抄所比对的旧地点，新地点附 location_quote；信息不足可展开旧卡或补查。是否需要本人参加等其他疑点单独写 review_reason。
         - 发布方明确替换同一事项的原定时间时，结合适用对象和已知参与决定判断用户是否需要调整安排；确有影响才填 schedule_change_affects_plans=true。重述或补齐原安排时省略，不能推定用户参加。
         - 补发无正文资料：二维码/图片/文件无正文时以该消息为 source 返回 actionable+source_only=true（填旧卡 title/kind/same_saved_item/change="create"，summary 写新增资料，无正文 evidence=""）。
@@ -90,7 +90,7 @@ internal static class AcademicExtractionPrompt
     private const string OfficialMode = """
         来源模式：通知与学业（官方群）
         - 本批均来自顶层 group_name（短代号 group_code）。每条 kind=notice 恰好返回一行（无事项返回 background+items=[]）；kind=context 不单独返回不跨通知借用。
-        - 仅当目录中 **g 等于本批 group_code** 且未完成的本群旧项（或 existing_items）被正式通知**明确替换**已定时间/地点/条件时用 update，明确取消用 cancel，target_item 填其 item_id（title/kind 沿用旧值）。仅重申、补资料、跨群转发或匹配手动项（g="manual"）一律 create+same_saved_item（target_item=null）。
+        - 目录中 **g 等于本批 group_code** 的未完成旧项（或 existing_items）被正式通知明确改动用 update，明确取消用 cancel，target_item 填原 item_id（沿用旧 title/kind）。发布方确证取消另一群已存活动或其场次，可用 cancel+same_saved_item，target_item=null。重申、补资料、普通转发或手动项（g="manual"）用 create+same_saved_item。
         - 借时间：本条无时间时仅可借绑定同事项原文/资料（schedule_source+schedule_evidence，相对日按所引消息算）；历史“照旧”只沿用固定时刻与地点，本次日期按当前消息算。
 
         """;
@@ -104,7 +104,7 @@ internal static class AcademicExtractionPrompt
         来源模式：其他群联合汇总
         - 无事项且无必要问题可省略该行；有问题无事项返回 background+items=[]+questions。每条最多一行。
         - context 含 content_ref 时，c 开头指 shared_context，m 开头指 notice，引用字段仍填该 context 自身 message_id。
-        - 普通群权威隔离：群名/人数/转发不提权，**绝不以普通群传闻覆盖、改期或取消已存官方群事项**（传闻按 create + needs_review=true 留疑点）。仅原发布方明确改期同一已存普通群项时用 update+same_saved_item（target_item 恒 null），其余一律 create、target_item=null、禁跨群借时间、group_course 取当前 source 群名。
+        - 普通群权威隔离：群名/人数/转发不提权，**绝不以普通群传闻覆盖、改期或取消已存官方群事项**（传闻按 create + needs_review=true 留疑点）。原发布方明确改期或取消同一普通群旧项时，用 update 或 cancel 并填 same_saved_item；其余用 create。target_item 恒 null，禁跨群借时间，group_course 取当前 source 群名。
 
         """;
 
@@ -112,7 +112,7 @@ internal static class AcademicExtractionPrompt
         来源模式：其他群按时间通读
         - untrusted_evidence 按时间排序。kind=transcript 仅作衔接语境与补主语，**严禁作结果 source**，transcript 已出现且无新信息的事项不重复提炼。kind=notice 为本轮新消息（无事项无问题可省略）。
         - 优先按 reply_to 关联问答，短答借问句补 display_title 与 display_title_sources；时间在较晚消息时以其作 source。
-        - 权威隔离：绝不替换或取消官方群旧项；仅原发布方明确改期同一普通群旧项时用 update+same_saved_item，其余一律 create、target_item=null、group_course 取顶层 group_name。证据不足按第 9 节加 lookup。
+        - 权威隔离：绝不替换或取消官方群旧项；原发布方明确改期或取消同一普通群旧项时，用 update 或 cancel 并填 same_saved_item，其余用 create。target_item 恒 null，group_course 取顶层 group_name。证据不足按第 9 节加 lookup。
 
         """ + OutputContract;
 

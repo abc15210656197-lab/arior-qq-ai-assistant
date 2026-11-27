@@ -102,7 +102,7 @@ public sealed partial class AcademicNoticeExtractor
     internal const string SingleOptionRule = "原文给出几个可选日期或时刻（例如“周六或周日”），而事项只取了其中一个，算不一致。";
     internal const string SeparateOccurrenceRule = "判断 previous 时，不同章节、不同周次或不同场次的作业和活动是两件事，不算同一件事改期或取消。";
     internal const string NoGuessedMinutesRule = "原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，猜成具体几点几分算不一致。";
-    internal const string CancellationRule = "change 为 cancel 的事项：判断这条消息是否确实取消了 previous 那件事；只是改期、提醒，或取消的是别的事，算不一致。";
+    internal const string CancellationRule = "change 为 cancel 时，对照旧卡，判断发布方是否确实取消了同一安排。遇到转述、猜测、改期或其他安排时返回 consistent:false 并说明疑点。若范围明确，整项取消给 cancellation_scope:\"whole\"；只取消部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions 数组，逐一使用 previous.sessions 中对应的 id。材料不足以区分时返回 consistent:false。";
 
     internal static string ReviewQuestion(AcademicAdvancedOptions advanced)
     {
@@ -411,6 +411,8 @@ public sealed partial class AcademicNoticeExtractor
     internal static AcademicCandidate ApplyScheduleVerdict(AcademicCandidate candidate, AcademicNotice notice, ReviewVerdict verdict,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials = null, AcademicAdvancedOptions? advanced = null)
     {
+        if (candidate.CalendarCancellationTargetId is not null)
+            return ApplyCancellationVerdict(candidate, notice, verdict, advanced);
         var resolvable = candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule;
         var modelReason = verdict.ModelConcernResolved == true ? null : candidate.ModelReason;
         var waiting = candidate.AwaitsScheduleReview;
@@ -577,7 +579,10 @@ public sealed partial class AcademicNoticeExtractor
 
     private sealed record PreviousEvidenceWire(string SentAt, string Quote);
     private sealed record PreviousWire(string Title, string? Date, string? Time, string? EndTime,
-        string? DateRole, string? Location, IReadOnlyList<PreviousEvidenceWire>? Evidence = null, string? Participation = null);
+        string? DateRole, string? Location, IReadOnlyList<PreviousEvidenceWire>? Evidence = null, string? Participation = null)
+    {
+        public CancellationSessionWire[]? Sessions { get; init; }
+    }
 
     // The saved item the model said this message changes or repeats, as the review is shown it.
     private static PreviousWire? PreviousOf(AcademicCandidate candidate, AcademicNotice notice, bool includeMatching = false)
@@ -589,7 +594,8 @@ public sealed partial class AcademicNoticeExtractor
             AcademicDateRole.Deadline => "deadline",
             _ => null
         };
-        var id = candidate.Change is AcademicChange.Update or AcademicChange.Cancel ? candidate.TargetItemId : candidate.SameSavedItemId;
+        var id = candidate.CalendarCancellationTargetId ??
+            (candidate.Change is AcademicChange.Update or AcademicChange.Cancel ? candidate.TargetItemId : candidate.SameSavedItemId);
         if (id is null) return null;
         var target = notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).FirstOrDefault(item => item.Id == id);
         if (target is not null)
@@ -600,7 +606,10 @@ public sealed partial class AcademicNoticeExtractor
             var evidence = EarlierEvidence(target, notice);
             return new(value.DisplayTitle ?? value.Title, Day(value.Date), FormatReviewClock(value.Time),
                 FormatReviewClock(value.EndTime), Role(value.DateRole), value.Location, evidence.Length == 0 ? null : evidence,
-                target.Participation switch { AcademicParticipationDecision.Participating => "participating", AcademicParticipationDecision.Declined => "declined", _ => null });
+                target.Participation switch { AcademicParticipationDecision.Participating => "participating", AcademicParticipationDecision.Declined => "declined", _ => null })
+            {
+                Sessions = candidate.CalendarCancellationTargetId is null ? null : CancellationSessions(target)
+            };
         }
         if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == id) is { } saved &&
             (includeMatching || candidate.Change != AcademicChange.Create || saved.Date != candidate.Date || saved.Time != candidate.Time ||
@@ -647,6 +656,8 @@ public sealed partial class AcademicNoticeExtractor
         public string? Reason { get; init; }
         public ReviewedSchedule? Schedule { get; init; }
         public ReviewedFields? Fields { get; init; }
+        public string? CancellationScope { get; init; }
+        public string[]? CancelledSessions { get; init; }
     }
 
     private static AcademicScheduleEvidence? ReviewCitation(IReadOnlyDictionary<string, AcademicNotice> sources, string? source, string? quote)

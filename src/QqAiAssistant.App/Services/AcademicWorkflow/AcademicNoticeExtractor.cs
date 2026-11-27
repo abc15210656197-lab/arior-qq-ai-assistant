@@ -606,7 +606,8 @@ public sealed partial class AcademicNoticeExtractor
         foreach (var item in (notice.ExistingItems ?? []).DistinctBy(item => item.Id))
         {
             if (legacyCount == AcademicExtractionWire.MaximumExistingItemsPerNotice) break;
-            if (item.IsManual || item.IsCompleted || item.Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled ||
+            if (item.IsManual || item.IsCompleted || item.Status == AcademicItemStatus.Cancelled ||
+                item.Status == AcademicItemStatus.Dismissed && !AcademicWorkflowStore.IsLegacyReadEvent(item) ||
                 !IsText(item.Value.Title, 200) || item.Value.Course is { } course && !IsText(course, 150)) continue;
             var source = context.Where(pair => pair.Value.Source.SentAtUtc <= notice.Source.SentAtUtc &&
                     item.Sources.Any(saved => saved.MessageId == pair.Value.Source.MessageId && saved.GroupId == notice.Source.GroupId &&
@@ -638,7 +639,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 if (!wireByItemId.TryGetValue(item.Id, out var wireId)) continue;
                 if (item.IsManual || item.IsCompleted ||
-                    item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) ||
+                    item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) && !AcademicWorkflowStore.IsLegacyReadEvent(item) ||
                     item.Value.Change != AcademicChange.Create ||
                     !IsText(item.Value.DisplayTitle ?? item.Value.Title, 200))
                     continue;
@@ -715,6 +716,7 @@ public sealed partial class AcademicNoticeExtractor
         AcademicAdvancedOptions? advanced = null)
     {
         advanced ??= AcademicAdvancedOptions.Default;
+        if (ReadCalendarCancellation(item, notice, targets, community: false) is { } cancellation) return cancellation;
         if (item is { SourceOnly: true }) return ReadMaterialFollowUp(item, notice);
         if (item is null || !IsText(item.Title, 200) || !IsText(item.Evidence, 2400, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
@@ -1119,6 +1121,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
+        if (ReadCalendarCancellation(item, notice, targets, communityOnly) is { } cancellation) return cancellation;
         if (item.SourceOnly) return ReadMaterialFollowUp(item, notice);
         var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 200);
         if (string.IsNullOrWhiteSpace(title)) return null;
