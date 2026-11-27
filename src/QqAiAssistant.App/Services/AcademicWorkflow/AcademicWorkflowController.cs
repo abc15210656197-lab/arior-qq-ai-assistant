@@ -42,9 +42,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private int _quietWindowWaitingCount;
     private int _quietWindowMinutes;
     private IReadOnlyList<AcademicQuietWaitingGroup> _quietWaitingGroups = [];
+    private IReadOnlyList<AcademicProcessingLiveMessage> _quietWaitingMessages = [];
+    private string[] _quietWaitingMessageIds = [];
     private string? _activeRunGroupName;
     private string? _activeRunStage;
     private DateTimeOffset? _activeRunStartedUtc;
+    private IReadOnlyList<AcademicProcessingLiveMessage> _activeRunMessages = [];
+    private int _activeRunMessageTotalCount;
     private IReadOnlySet<string> _ignoredReadingGroups = new HashSet<string>(StringComparer.Ordinal);
     // An unexpected failure leaves the same notices due. If it happens after the model has
     // already replied (for example a refused archive write), retrying every cycle would resend
@@ -241,14 +245,26 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 OpenFragments = _store?.ReadOpenFragments(null, DateTimeOffset.UtcNow, availableGroups) ?? [],
                 ProcessingLiveState = new AcademicProcessingLiveState(
                     IsActive: _busy || _communityRun is not null || _itemRecheckRun is not null,
-                    ActiveGroupName: _busy ? _activeRunGroupName : _communityRun is not null ? _communityActiveGroup : _itemRecheckRun is not null ? "单条重核" : null,
+                    ActiveGroupName: _busy ? _activeRunGroupName : _communityRun is not null ? _communityActiveGroup : _itemRecheckRun is not null ? (_recheckActiveGroup ?? "单条重核") : null,
                     ActiveStage: _busy ? _activeRunStage ?? "正在整理学业通知…" : _communityRun is not null
                         ? string.Join(" · ", new[] { _communityActiveStage, _communityStatus ?? "正在准备定时整理…" }
                             .Where(part => !string.IsNullOrWhiteSpace(part)))
-                        : _itemRecheckRun is not null ? "正在回查同群原文…" : null,
-                    ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : _communityActiveStartedUtc,
+                        : _itemRecheckRun is not null ? (_recheckActiveStage ?? "正在回查同群原文…") : null,
+                    ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : _communityRun is not null ? _communityActiveStartedUtc : _itemRecheckRun is not null ? _recheckActiveStartedUtc : null,
                     PendingCount: workflow?.Pending ?? 0,
-                    QuietWaitingGroups: _quietWaitingGroups) { ArchiveStatus = archiveStatus },
+                    QuietWaitingGroups: _quietWaitingGroups)
+                {
+                    ArchiveStatus = archiveStatus,
+                    ActiveMessages = _busy ? _activeRunMessages
+                        : _communityRun is not null ? _communityActiveMessages
+                        : _itemRecheckRun is not null ? _recheckActiveMessages
+                        : [],
+                    ActiveMessageTotalCount = _busy ? _activeRunMessageTotalCount
+                        : _communityRun is not null ? _communityActiveMessageTotalCount
+                        : _itemRecheckRun is not null ? _recheckActiveMessages.Count
+                        : 0,
+                    QuietWaitingMessages = _quietWaitingMessages
+                },
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
             };
             if (!includeGroupMemories || _store is null) return snapshot;
@@ -340,6 +356,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _quietWindowWakeUtc = null;
         _quietWindowWaitingCount = 0;
         _quietWaitingGroups = [];
+        _quietWaitingMessages = [];
+        _quietWaitingMessageIds = [];
         ClearFailureHold();
         store.ClearPendingQueue();
     }, cancelCurrent: true);
@@ -434,11 +452,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task SaveAsync(AcademicDrawerDraft draft) => ChangeAsync(store =>
     {
-        var before = draft.Id is null ? null : store.ReadItem(draft.Id);
         store.SaveManual(draft.Id, new(draft.Title, draft.Kind, "", draft.Course, draft.Date, draft.Time,
             draft.Location, Details: draft.Details, EndTime: draft.EndTime));
-        // A corrected place may tell what a phrase of the group means; the card waits for the user.
-        if (before is not null) store.ProposeLocationKnowledge(before, draft.Location, LearningGroups(store), DateTimeOffset.UtcNow);
     });
 
     public Task SaveProfileAsync(AcademicProfile profile) => Task.FromException(
@@ -802,18 +817,31 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var jobs = store.GetDueJobsWithQuietWindow(DateTimeOffset.UtcNow, AcademicNoticeExtractor.MaximumBatchSize,
                 allowed.Keys.ToHashSet(StringComparer.Ordinal), TimeSpan.FromMinutes(quietMinutes),
                 TimeSpan.FromMinutes(maxAgeMinutes), bypassQuiet,
-                out var nextQuietWake, out var quietWaiting, out var waitingGroups,
+                out var nextQuietWake, out var quietWaiting, out var waitingGroups, out var waitingJobs,
                 isShortLowUrgencyJob: job => IsShortLowUrgencyOfficialJob(account, job));
+            var waitingIds = waitingJobs.Take(AcademicProcessingLedgerBuilder.MaximumLivePreviewMessages)
+                .Select(job => job.Source.MessageId).ToArray();
+            IReadOnlyList<AcademicProcessingLiveMessage>? nextQuietMessages = null;
+            bool needQuietMessageRefresh;
+            lock (_gate) needQuietMessageRefresh = !_quietWaitingMessageIds.SequenceEqual(waitingIds, StringComparer.Ordinal);
+            if (needQuietMessageRefresh)
+                nextQuietMessages = waitingJobs.Count == 0 ? [] : BuildQuietWaitingMessages(account, waitingJobs, token);
             var quietStatusChanged = false;
             lock (_gate)
             {
                 if (_quietWindowWakeUtc != nextQuietWake || _quietWindowWaitingCount != quietWaiting ||
-                    _quietWindowMinutes != quietMinutes || !_quietWaitingGroups.SequenceEqual(waitingGroups))
+                    _quietWindowMinutes != quietMinutes || !_quietWaitingGroups.SequenceEqual(waitingGroups) ||
+                    nextQuietMessages is not null)
                 {
                     _quietWindowWakeUtc = nextQuietWake;
                     _quietWindowWaitingCount = quietWaiting;
                     _quietWindowMinutes = quietMinutes;
                     _quietWaitingGroups = waitingGroups;
+                    if (nextQuietMessages is not null)
+                    {
+                        _quietWaitingMessages = nextQuietMessages;
+                        _quietWaitingMessageIds = waitingIds;
+                    }
                     quietStatusChanged = true;
                 }
             }
@@ -930,7 +958,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 : wasRefreshRequested ? "全面刷新"
                 : quietMinutes > 0 ? "新消息静默封批"
                 : "新消息到达";
-            SetBusy(true, batchGroupName, $"准备本批 {notices.Count} 条通知的上下文和附件…", batchStartedUtc);
+            SetBusy(true, batchGroupName, $"准备本批 {notices.Count} 条通知的上下文和附件…", batchStartedUtc, notices);
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -945,7 +973,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 var verification = VerificationOptionsFor(first.Source);
                 using var checks = UseChecksOf(model, first.Source);
-                SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc);
+                SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc, notices);
                 extracted = await ExtractInImageBudgetBatchesAsync(notices, subBatch =>
                     ExtractWithContextExpansionAsync(account, store, subBatch, part =>
                         part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
@@ -1143,6 +1171,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var knowledge = new List<AcademicKnowledgeProposal>();
         AcademicRequestComposition? composition = null;
         AcademicRunTokenUsage? usage = null;
+        var reviewRequests = 0;
         const int chunkLength = AcademicNoticeExtractor.MaximumBatchCharacters / 2;
         for (var start = 0; start < notice.Text.Length;)
         {
@@ -1158,11 +1187,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             knowledge.AddRange(AcademicExtractionResult.ProposedKnowledge(parts));
             composition = AcademicRequestComposition.Sum(composition, AcademicExtractionResult.InputComposition(parts));
             usage = AcademicRunTokenUsage.Sum(usage, AcademicExtractionResult.Usage(parts));
+            reviewRequests += AcademicExtractionResult.TotalReviewRequests(parts);
             start += length;
         }
         var result = new AcademicExtractionResult
         {
-            [notice.Source.MessageId] = results.Distinct().ToArray(), Composition = composition, TokenUsage = usage
+            [notice.Source.MessageId] = results.Distinct().ToArray(), Composition = composition, TokenUsage = usage,
+            ReviewRequestCount = reviewRequests
         };
         result.Clarifications.AddRange(questions);
         result.ClarificationResolutions.AddRange(resolutions);
@@ -1439,14 +1470,65 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         Changed?.Invoke();
     }
 
-    private void SetBusy(bool value, string? groupName = null, string? stage = null, DateTimeOffset? startedAtUtc = null)
+    private IReadOnlyList<AcademicProcessingLiveMessage> BuildQuietWaitingMessages(
+        string account, IReadOnlyList<AcademicJob> waitingJobs, CancellationToken token)
     {
+        var list = new List<AcademicProcessingLiveMessage>(Math.Min(waitingJobs.Count, AcademicProcessingLedgerBuilder.MaximumLivePreviewMessages));
+        foreach (var job in waitingJobs.Take(AcademicProcessingLedgerBuilder.MaximumLivePreviewMessages))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var message = _session.ReadAcademicSource(account, job.Source);
+                var text = AcademicNoticeContextSelector.PlainText(message);
+                var mediaCount = AcademicNoticeContextSelector.MediaOf(message, job.Source).Count;
+                list.Add(new AcademicProcessingLiveMessage(
+                    job.Source.MessageId,
+                    job.Source.GroupId,
+                    AcademicProcessingLedgerBuilder.CleanSingleLine(job.Source.GroupName, 128) ?? job.Source.GroupId,
+                    job.Source.SentAtUtc,
+                    AcademicProcessingLedgerBuilder.CleanSingleLine(message?.SenderDisplayName, 64),
+                    AcademicProcessingLedgerBuilder.Truncate(text, AcademicProcessingLedgerBuilder.MaximumLivePreviewLength),
+                    mediaCount,
+                    job.Source.IsCommunity));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch
+            {
+                list.Add(new AcademicProcessingLiveMessage(
+                    job.Source.MessageId,
+                    job.Source.GroupId,
+                    AcademicProcessingLedgerBuilder.CleanSingleLine(job.Source.GroupName, 128) ?? job.Source.GroupId,
+                    job.Source.SentAtUtc,
+                    null,
+                    string.Empty,
+                    0,
+                    job.Source.IsCommunity));
+            }
+        }
+        return list.ToArray();
+    }
+
+    private void SetBusy(bool value, string? groupName = null, string? stage = null, DateTimeOffset? startedAtUtc = null,
+        IReadOnlyList<AcademicNotice>? notices = null)
+    {
+        var liveMessages = value && notices is not null ? AcademicProcessingLedgerBuilder.BuildLiveMessages(notices) : null;
         lock (_gate)
         {
             _busy = value;
             _activeRunGroupName = value ? groupName : null;
             _activeRunStage = value ? stage : null;
             _activeRunStartedUtc = value ? startedAtUtc : null;
+            if (!value)
+            {
+                _activeRunMessages = [];
+                _activeRunMessageTotalCount = 0;
+            }
+            else if (liveMessages is not null)
+            {
+                _activeRunMessages = liveMessages;
+                _activeRunMessageTotalCount = notices!.Count;
+            }
         }
         Changed?.Invoke();
     }

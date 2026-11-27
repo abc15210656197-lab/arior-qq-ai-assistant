@@ -166,10 +166,14 @@ internal static class StructuredOutputPolicy
         {
           "type": "object",
           "properties": {
-            "route": { "type": "string", "enum": ["direct", "full", "academic_import"] },
-            "answer": { "type": ["string", "null"] }
+            "route": { "type": "string", "enum": ["direct", "full", "academic_import", "remember"] },
+            "answer": { "type": ["string", "null"] },
+            "memory_fact": { "type": ["string", "null"] },
+            "memory_kind": { "type": ["string", "null"] },
+            "memory_key": { "type": ["string", "null"] },
+            "memory_scope": { "type": ["string", "null"] }
           },
-          "required": ["route", "answer"],
+          "required": ["route", "answer", "memory_fact", "memory_kind", "memory_key", "memory_scope"],
           "additionalProperties": false
         }
         """);
@@ -180,11 +184,15 @@ internal static class StructuredOutputPolicy
         {
           "type": "object",
           "properties": {
-            "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import"] },
+            "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import", "remember"] },
             "answer": { "type": ["string", "null"] },
-            "web_query": { "type": ["string", "null"] }
+            "web_query": { "type": ["string", "null"] },
+            "memory_fact": { "type": ["string", "null"] },
+            "memory_kind": { "type": ["string", "null"] },
+            "memory_key": { "type": ["string", "null"] },
+            "memory_scope": { "type": ["string", "null"] }
           },
-          "required": ["route", "answer", "web_query"],
+          "required": ["route", "answer", "web_query", "memory_fact", "memory_kind", "memory_key", "memory_scope"],
           "additionalProperties": false
         }
         """);

@@ -82,7 +82,7 @@ internal sealed partial class AcademicWorkflowController
         string? itemCoverage = null;
         if (request.RequestedExpandItemIds.Count > 0)
         {
-            SetNotice(LookupProgressSavedItems, true);
+            ReportLookupProgress(LookupProgressSavedItems);
             var existingIds = notice.ExpandedSavedItems.Select(item => item.ItemId).ToHashSet(StringComparer.Ordinal);
             var resolved = store.ResolveSavedItemDetails(notice, request.RequestedExpandItemIds, allowed, out var rejectedCount);
             var mergedDetails = notice.ExpandedSavedItems.Concat(resolved)
@@ -123,8 +123,8 @@ internal sealed partial class AcademicWorkflowController
             : "所请求方向在授权时间内没有可查询的区间。");
         var existing = (updatedNotice.Context ?? []).Concat(updatedNotice.RelatedContext ?? [])
             .Select(item => item.Source.MessageId).ToHashSet(StringComparer.Ordinal);
-        SetNotice(request.Direction == AcademicLookupDirection.Later ? LookupProgressLater :
-            includeRelatedGroups && request.Direction == AcademicLookupDirection.Search ? LookupProgressWithRelated : LookupProgressSameGroup, true);
+        ReportLookupProgress(request.Direction == AcademicLookupDirection.Later ? LookupProgressLater :
+            includeRelatedGroups && request.Direction == AcademicLookupDirection.Search ? LookupProgressWithRelated : LookupProgressSameGroup);
         var additions = await Task.Run(() =>
         {
             token.ThrowIfCancellationRequested();
@@ -219,6 +219,18 @@ internal sealed partial class AcademicWorkflowController
                     ArchiveReplyIds = LiveDesktopSession.AcademicReplyIds(row.Message).ToArray()
                 };
             }).ToArray();
+    }
+
+    private void ReportLookupProgress(string progress)
+    {
+        lock (_gate)
+        {
+            _notice = progress;
+            if (_busy) _activeRunStage = progress;
+            else if (_communityRun is not null) _communityActiveStage = progress;
+            else if (_itemRecheckRun is not null) _recheckActiveStage = progress;
+        }
+        Changed?.Invoke();
     }
 
 }

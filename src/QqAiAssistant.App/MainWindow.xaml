@@ -2375,14 +2375,20 @@
                 </Border>
               </Popup>
               <Grid x:Name="ComposerQuickPrompts" Grid.Column="1" ClipToBounds="True" Margin="4,0,4,0">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <Button x:Name="ComposerImportAcademicPrompt" Content="整理为事项" Command="{Binding ImportToAcademicCommand}"
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Button x:Name="ComposerSaveMemoryPrompt" Content="存入记忆" Command="{Binding SaveToMemoryCommand}"
+                        ToolTip="将当前输入内容直接生成记忆预览卡片，确认后存入整体知识"
+                        Visibility="{Binding CanSaveToMemoryPrompt, Converter={StaticResource BooleanVisibility}}"
+                        IsVisibleChanged="ComposerQuickPrompt_OnIsVisibleChanged"
+                        Style="{StaticResource ComposerQuickPrompt}"/>
+                <Button x:Name="ComposerImportAcademicPrompt" Grid.Column="1" Content="整理为事项" Command="{Binding ImportToAcademicCommand}"
                         ToolTip="将当前输入的外部通知、截图或 @ 事项变更解析为预览卡片，确认后再写入日程"
                         Visibility="{Binding CanImportToAcademic, Converter={StaticResource BooleanVisibility}}"
+                        IsVisibleChanged="ComposerQuickPrompt_OnIsVisibleChanged"
                         Style="{StaticResource ComposerQuickPrompt}"/>
-                <Button x:Name="ComposerSummaryPrompt" Grid.Column="1" Content="{Binding SummaryQuickQuestion}" Command="{Binding SendSummaryQuestionCommand}"
+                <Button x:Name="ComposerSummaryPrompt" Grid.Column="2" Content="{Binding SummaryQuickQuestion}" Command="{Binding SendSummaryQuestionCommand}"
                         Style="{StaticResource ComposerQuickPrompt}"/>
-                <Button x:Name="ComposerUnusualPrompt" Grid.Column="2" Content="{Binding UnusualQuickQuestion}" Command="{Binding SendUnusualQuestionCommand}"
+                <Button x:Name="ComposerUnusualPrompt" Grid.Column="3" Content="{Binding UnusualQuickQuestion}" Command="{Binding SendUnusualQuestionCommand}"
                         Style="{StaticResource ComposerQuickPrompt}"/>
               </Grid>
               <ContentControl x:Name="ComposerContextRing" Grid.Column="2" Width="24" Height="24" Margin="5,0,3,0" VerticalAlignment="Center"

@@ -72,6 +72,7 @@ internal partial class AcademicDrawer : UserControl
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
         LedgerFragmentsList.ItemsSource = _ledgerFragments;
+        LedgerHeroMessageList.ItemsSource = _ledgerHeroMessages;
         DrawerRoot.Children.Clear();
         Content = RightChecklistSurface;
         _clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(1) };
@@ -315,7 +316,6 @@ internal partial class AcademicDrawer : UserControl
         SetFolderTab(HeldTab, HeldBadge, HeldCount, "挂起", held, _page == DrawerPage.Held);
         SetFolderTab(ReadTab, ReadBadge, ReadCount, "已读", read, _page == DrawerPage.Read);
         var ledgerTotal = _snapshot.ProcessingLedger?.Count ?? 0;
-        var ledgerFailed = _snapshot.ProcessingLedger?.Count(r => r.Status != AcademicProcessingRunStatus.Succeeded) ?? 0;
         var ledgerSummarizing = Math.Max(
             _snapshot.ProcessingLiveState?.PendingCount ?? workflow?.Pending ?? 0,
             _snapshot.ProcessingLiveState?.QuietWaitingGroups?.Sum(group => group.MessageCount) ?? 0);
@@ -334,7 +334,7 @@ internal partial class AcademicDrawer : UserControl
         {
             DrawerPage.Profile => "学业档案",
             DrawerPage.GroupBackgrounds => "群聊背景",
-            DrawerPage.Ledger => ledgerFailed > 0 ? $"整理流水 · {ledgerTotal} 批（{ledgerFailed} 批失败）" : $"整理流水 · {ledgerTotal} 批",
+            DrawerPage.Ledger => $"整理流水 · {ledgerTotal} 批",
             DrawerPage.Unrelated => $"与我无关 · {unrelated} 项",
             DrawerPage.Held => $"挂起 · {held} 项",
             DrawerPage.Read => $"已读 · {read} 项",

@@ -85,23 +85,116 @@ public sealed class KnowledgeChatProposalViewModel : ObservableObject
 
 public sealed partial class MainWindowViewModel
 {
-    // Answered on this computer without a model: the stated fact becomes a card the user saves or drops. With one
-    // group chosen for the chat it is offered for that group, otherwise for every group.
-    private void AnswerRememberRequest(string question, string fact, QueryScope? scope, CancellationToken token)
+    public AsyncRelayCommand SaveToMemoryCommand { get; private set; } = null!;
+
+    /// <summary>
+    /// Shown directly under the composer when no QQ group is selected on the left and the user typed text,
+    /// giving a one-click entry to the memory preview confirmation flow without needing any fixed prefix.
+    /// </summary>
+    public bool CanSaveToMemoryPrompt => IsAiAvailable && !_disposed && !_historyDraining && !_aiBusy &&
+        !IsAttachmentBusy && !IsFileLibraryBusy && !IsStorageManagementBusy && !IsSharedStorageBusy &&
+        _academicFeedback is not null && SelectedCount == 0 && !HasAttachments &&
+        !string.IsNullOrWhiteSpace(AiQuestion) && AiQuestion.Trim().Length <= AcademicKnowledgeCard.MaximumUserTextLength;
+
+    private void InitializeKnowledgeChat()
+    {
+        SaveToMemoryCommand = new AsyncRelayCommand(SaveToMemoryAsync, () => CanSaveToMemoryPrompt);
+        PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(SelectedCount))
+                NotifyKnowledgeChatCommands();
+        };
+    }
+
+    private void NotifyKnowledgeChatCommands()
+    {
+        OnPropertyChanged(nameof(CanSaveToMemoryPrompt));
+        SaveToMemoryCommand?.NotifyCanExecuteChanged();
+    }
+
+    private async Task SaveToMemoryAsync()
+    {
+        if (!CanSaveToMemoryPrompt || _academicFeedback is null) return;
+        var rawInput = AiQuestion.Trim();
+        AiQuestion = string.Empty;
+        _failedAiDraft = string.Empty;
+        OnPropertyChanged(nameof(HasRecoverableAiDraft));
+        var token = StartAiOperation(question: true);
+        AiPendingQuestion = rawInput;
+        AiAnswer = string.Empty;
+        AiCitations = string.Empty;
+        try
+        {
+            if (!await BeginPendingChatTurnAsync(rawInput, scope: null, includeInModelContext: false))
+            {
+                PreserveAiDraft(rawInput);
+                return;
+            }
+            token.ThrowIfCancellationRequested();
+            AnswerRememberRequest(rawInput, rawInput, scope: null, token, routedByModel: false);
+        }
+        catch (OperationCanceledException)
+        {
+            PreserveAiDraft(rawInput);
+            AiRuntimeStatus = "已取消记忆预览，草稿可恢复。";
+            RecordAiFailure(rawInput, AiRuntimeStatus, cancelled: true);
+        }
+        catch (Exception)
+        {
+            PreserveAiDraft(rawInput);
+            AiRuntimeStatus = "未能生成记忆预览卡片，请重试。";
+            RecordAiFailure(rawInput, AiRuntimeStatus, cancelled: false);
+            SetWorkspaceNotice(AiRuntimeStatus);
+        }
+        finally
+        {
+            await MarkPendingChatTurnInterruptedAsync();
+            await ChatHistorySaveTask;
+            FinishAiOperation();
+        }
+    }
+
+    // Turns a stated or semantically routed fact into a preview card the user explicitly saves or drops.
+    // Never writes silently: with one group chosen (unless explicitly global) it targets that group, otherwise global.
+    private void AnswerRememberRequest(string question, string fact, QueryScope? scope, CancellationToken token,
+        string? memoryKind = null, string? memoryKey = null, string? memoryScope = null,
+        bool routedByModel = false, string? modelLabel = null)
     {
         token.ThrowIfCancellationRequested();
         if (_academicFeedback is not { } workflow) return;
-        var group = scope is { GroupIds.Count: 1 }
+        var forceGlobal = string.Equals(memoryScope, "global", StringComparison.OrdinalIgnoreCase);
+        var group = !forceGlobal && scope is { GroupIds.Count: 1 }
             ? Groups.FirstOrDefault(option => option.GroupId == scope.GroupIds.First() && option.IsGroup && !option.IsBulkSelectionIgnored)
             : null;
         var text = MemoryDisplayText.Clean(fact).Trim();
-        var (kind, key) = AcademicKnowledgeText.ReadStatement(text);
+        if (text.Length == 0) text = MemoryDisplayText.Clean(question).Trim();
+        if (text.Length > AcademicKnowledgeCard.MaximumUserTextLength)
+            text = text[..AcademicKnowledgeCard.MaximumUserTextLength];
+        var (inferredKind, inferredKey) = AcademicKnowledgeText.ReadStatement(text);
+        var kind = ParseRoutedKnowledgeKind(memoryKind) ?? inferredKind;
+        var cleanedKey = string.IsNullOrWhiteSpace(memoryKey) ? null : MemoryDisplayText.Clean(memoryKey).Trim();
+        var key = cleanedKey is { Length: > 0 and <= AcademicKnowledgeCard.MaximumKeyLength } && !cleanedKey.Contains('\n')
+            ? cleanedKey
+            : inferredKey;
+        if (kind == AcademicKnowledgeKind.Overview) key = null;
         var proposal = new KnowledgeChatProposalViewModel(text, KnowledgeCardsView.KindLabel(kind), group?.GroupId, group?.DisplayName,
             target => workflow.SaveChatKnowledgeCardAsync(kind, text, key, target));
         AiAnswer = "这句话可以作为知识存入记忆，帮助以后看懂群消息。确认后保存，之后可在记忆管理里修改或删除。";
-        AiEvidenceNotice = "本地整理 · 未读取 QQ 归档。";
-        AiRuntimeStatus = "未调用模型，不消耗订阅额度。";
-        AddChatTurn(question, "记忆预览", null, token, includeInModelContext: false,
+        AiEvidenceNotice = routedByModel ? "语义识别为记忆 · 未读取 QQ 归档。" : "本地整理 · 未读取 QQ 归档。";
+        AiRuntimeStatus = routedByModel ? "已生成记忆预览卡片，请确认后保存。" : "未调用模型，不消耗订阅额度。";
+        AddChatTurn(question, modelLabel ?? "记忆预览", null, token, includeInModelContext: false,
             knowledgeProposals: new ObservableCollection<KnowledgeChatProposalViewModel>([proposal]));
     }
+
+    private static AcademicKnowledgeKind? ParseRoutedKnowledgeKind(string? kind) =>
+        kind?.Trim().ToLowerInvariant() switch
+        {
+            "wording" => AcademicKnowledgeKind.Wording,
+            "person" => AcademicKnowledgeKind.Person,
+            "place" => AcademicKnowledgeKind.Place,
+            "convention" => AcademicKnowledgeKind.Convention,
+            "my_relation" => AcademicKnowledgeKind.MyRelation,
+            "overview" => AcademicKnowledgeKind.Overview,
+            _ => null
+        };
 }

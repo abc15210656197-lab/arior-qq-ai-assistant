@@ -21,6 +21,7 @@ internal partial class AcademicDrawer
     private LedgerFilter _ledgerFilter = LedgerFilter.All;
     private readonly ObservableCollection<LedgerRunViewModel> _ledgerRuns = [];
     private readonly ObservableCollection<LedgerFragmentViewModel> _ledgerFragments = [];
+    private readonly ObservableCollection<LedgerLiveMessageViewModel> _ledgerHeroMessages = [];
     private DispatcherTimer? _ledgerTick;
     private string? _heroRetryRunId;
 
@@ -106,6 +107,13 @@ internal partial class AcademicDrawer
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
             LedgerHeroClearPendingButton.Visibility = Visibility.Visible;
             LedgerHeroClearPendingButton.IsEnabled = !_busy;
+            var activeTotal = Math.Max(live.ActiveMessageTotalCount, live.ActiveMessages.Count);
+            var activeHeader = live.ActiveMessages.Count == 0
+                ? null
+                : activeTotal > live.ActiveMessages.Count
+                    ? $"正在总结本批消息（展示前 {live.ActiveMessages.Count} 条，共 {activeTotal:N0} 条）"
+                    : $"正在总结本批 {activeTotal:N0} 条消息";
+            SetLedgerHeroMessages(activeHeader, live.ActiveMessages, showGroupName: false);
             UpdateLedgerTick(active: true);
             return;
         }
@@ -136,11 +144,18 @@ internal partial class AcademicDrawer
             LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
             LedgerHeroClearPendingButton.Visibility = Visibility.Visible;
             LedgerHeroClearPendingButton.IsEnabled = !_busy;
+            var waitingHeader = live.QuietWaitingMessages.Count == 0
+                ? null
+                : totalWaiting > live.QuietWaitingMessages.Count
+                    ? $"静默缓冲中的消息（展示前 {live.QuietWaitingMessages.Count} 条，共 {totalWaiting:N0} 条）"
+                    : $"静默缓冲中的 {totalWaiting:N0} 条消息";
+            SetLedgerHeroMessages(waitingHeader, live.QuietWaitingMessages, showGroupName: live.QuietWaitingGroups.Count > 1);
             UpdateLedgerTick(active: true);
             return;
         }
 
         UpdateLedgerTick(active: false);
+        SetLedgerHeroMessages(null, null, showGroupName: false);
 
         if (live is { ArchiveStatus: not null } || pendingCount > 0)
         {
@@ -219,6 +234,21 @@ internal partial class AcademicDrawer
         LedgerHeroClearPendingButton.Visibility = Visibility.Collapsed;
     }
 
+    private void SetLedgerHeroMessages(string? headerText, IReadOnlyList<AcademicProcessingLiveMessage>? messages, bool showGroupName)
+    {
+        if (LedgerHeroMessagesPanel is null) return;
+        if (messages is null || messages.Count == 0)
+        {
+            LedgerHeroMessagesPanel.Visibility = Visibility.Collapsed;
+            if (_ledgerHeroMessages.Count > 0) _ledgerHeroMessages.Clear();
+            return;
+        }
+        LedgerHeroMessagesHeader.Text = headerText ?? "";
+        LedgerHeroMessagesPanel.Visibility = Visibility.Visible;
+        var next = messages.Select(message => new LedgerLiveMessageViewModel(message, showGroupName)).ToArray();
+        ReconcileUniqueRows(_ledgerHeroMessages, next, item => item.Key, (left, right) => left.SameContent(right));
+    }
+
     private static string JoinLedgerStatus(string? first, string? second) =>
         string.Join(" · ", new[] { first, second }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
@@ -268,9 +298,9 @@ internal partial class AcademicDrawer
         var usageNote = total is null ? null : $"{total.Describe()}（合计 {total.InputTokens + total.OutputTokens:N0} token）";
         var composition = matchedRuns.Aggregate((AcademicRequestComposition?)null, (sum, run) => AcademicRequestComposition.Sum(sum, run.InputComposition));
         var compositionNote = composition is { TotalCharacters: > 0 } ? composition.DescribeShares() : null;
-        var scopeLabel = _ledgerFilter == LedgerFilter.All ? $"已保存的 {matchedRuns.Length} 条记录" : $"当前筛选 {matchedRuns.Length} 条记录";
+        var scopeLabel = _ledgerFilter == LedgerFilter.All ? $"已保存的 {matchedRuns.Length} 批记录" : $"当前筛选 {matchedRuns.Length} 批记录";
         LedgerUsageTotalText.Text = matchedRuns.Length == 0 ? "" :
-            $"{scopeLabel}（{reported.Length} 条有用量记录）：" +
+            $"{scopeLabel}（{reported.Length} 批有用量记录）：" +
             string.Join(" · ", new[] { durationNote, usageNote }.Where(part => !string.IsNullOrWhiteSpace(part))) +
             (compositionNote is null ? "" : "\n" + compositionNote);
 
@@ -423,6 +453,63 @@ internal partial class AcademicDrawer
         await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开这条 QQ 原消息。");
     }
 
+    private async void OpenLedgerHeroMessageEvidence_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: LedgerLiveMessageViewModel { CanOpenSource: true } message }) return;
+        var source = new AcademicSource(message.MessageId, message.GroupId, message.GroupName, message.SentAtUtc,
+            IsCommunity: message.IsCommunity);
+        await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开这条 QQ 原消息。");
+    }
+
+    internal sealed class LedgerLiveMessageViewModel
+    {
+        private static readonly TimeSpan Beijing = TimeSpan.FromHours(8);
+
+        internal LedgerLiveMessageViewModel(AcademicProcessingLiveMessage message, bool showGroupName)
+        {
+            MessageId = message.MessageId;
+            GroupId = message.GroupId;
+            GroupName = message.GroupName;
+            SentAtUtc = message.SentAtUtc;
+            IsCommunity = message.IsCommunity;
+            Key = $"{message.GroupId}:{message.MessageId}";
+            CanOpenSource = !string.IsNullOrWhiteSpace(message.MessageId) &&
+                !string.IsNullOrWhiteSpace(message.GroupId) &&
+                message.SentAtUtc != default;
+            var sentLabel = message.SentAtUtc == default ? "" : message.SentAtUtc.ToOffset(Beijing).ToString("MM-dd HH:mm");
+            HeaderLabel = string.Join(" · ", new[]
+            {
+                showGroupName ? message.GroupName : null,
+                string.IsNullOrWhiteSpace(message.SenderName) ? null : message.SenderName,
+                sentLabel
+            }.Where(part => !string.IsNullOrWhiteSpace(part)));
+            MetaLabel = message.MediaCount > 0 ? $"含 {message.MediaCount} 份图/文" : "";
+            HasMeta = MetaLabel.Length > 0;
+            TextPreview = string.IsNullOrWhiteSpace(message.TextPreview) ? "（无正文，含图片或附件）" : message.TextPreview;
+        }
+
+        public string Key { get; }
+        public string MessageId { get; }
+        public string GroupId { get; }
+        public string GroupName { get; }
+        public DateTimeOffset SentAtUtc { get; }
+        public bool IsCommunity { get; }
+        public bool CanOpenSource { get; }
+        public string HeaderLabel { get; }
+        public string MetaLabel { get; }
+        public bool HasMeta { get; }
+        public string TextPreview { get; }
+
+        internal bool SameContent(LedgerLiveMessageViewModel other) =>
+            string.Equals(Key, other.Key, StringComparison.Ordinal) &&
+            SentAtUtc == other.SentAtUtc &&
+            IsCommunity == other.IsCommunity &&
+            CanOpenSource == other.CanOpenSource &&
+            string.Equals(HeaderLabel, other.HeaderLabel, StringComparison.Ordinal) &&
+            string.Equals(MetaLabel, other.MetaLabel, StringComparison.Ordinal) &&
+            string.Equals(TextPreview, other.TextPreview, StringComparison.Ordinal);
+    }
+
     internal static string FormatDuration(TimeSpan duration)
     {
         if (duration <= TimeSpan.Zero) return "0s";
@@ -486,6 +573,7 @@ internal partial class AcademicDrawer
         if (run.SkippedCount > 0) parts.Add($"跳过 {run.SkippedCount} 条");
         if (run.LookupRounds > 0) parts.Add($"补查 {run.LookupRounds} 轮");
         if (run.RepairRequested > 0) parts.Add($"修复轮修正 {run.RepairFixed}/{run.RepairRequested} 条");
+        if (run.ReviewRequestCount > 0) parts.Add($"AI复核 {run.ReviewRequestCount} 次");
         var heldBack = run.Status == AcademicProcessingRunStatus.Succeeded
             ? run.Entries.Count(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed) : 0;
         if (heldBack > 0) parts.Add($"退回重试 {heldBack} 条");
@@ -512,14 +600,33 @@ internal partial class AcademicDrawer
             TriggerLabel = string.IsNullOrWhiteSpace(run.TriggerReason) ||
                 string.Equals(run.TriggerReason, ModeLabel, StringComparison.Ordinal) ? "" : run.TriggerReason;
             HasTrigger = TriggerLabel.Length > 0;
+            var heldBack = run.Status == AcademicProcessingRunStatus.Succeeded
+                ? run.Entries.Count(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed)
+                : 0;
+            var allHeldBack = run.Status == AcademicProcessingRunStatus.Succeeded &&
+                run.Entries.Length > 0 && heldBack == run.Entries.Length;
+            IsFailed = run.Status != AcademicProcessingRunStatus.Succeeded || allHeldBack;
+            var historicalMultiCallReview = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community &&
+                run.TokenUsage is { Requests: > 1 } &&
+                run.Entries.All(entry => entry.MediaCount == 0);
+            IsAssisted = !IsFailed && (heldBack > 0 || run.RepairRequested > 0 || run.ReviewRequestCount > 0 ||
+                run.LookupRounds > 0 || historicalMultiCallReview);
+            CardTone = IsFailed ? AcademicCardTone.LedgerFailed
+                : IsAssisted ? AcademicCardTone.LedgerAssisted
+                : AcademicCardTone.LedgerSuccess;
             StatusLabel = run.Status switch
             {
-                AcademicProcessingRunStatus.Succeeded => run.Mode is AcademicProcessingRunMode.ChatSummary or AcademicProcessingRunMode.GroupMemory
-                    ? "已完成" : "已消化",
                 AcademicProcessingRunStatus.Rejected => "未通过核验",
-                _ => "未处理"
+                AcademicProcessingRunStatus.Failed => "未处理",
+                _ when allHeldBack => "全部退回重试",
+                _ when heldBack > 0 => "部分退回重试",
+                _ when run.RepairRequested > 0 => "修复后已消化",
+                _ when run.ReviewRequestCount > 0 => run.Mode == AcademicProcessingRunMode.ChatSummary ? "复核后已完成" : "复核后已消化",
+                _ when run.LookupRounds > 0 => "补查后已消化",
+                _ when IsAssisted => "复核后已消化",
+                _ => run.Mode is AcademicProcessingRunMode.ChatSummary or AcademicProcessingRunMode.GroupMemory
+                    ? "已完成" : "已消化"
             };
-            IsFailed = run.Status != AcademicProcessingRunStatus.Succeeded;
             IsExpanded = IsFailed;
             var effortLabel = FormatEffort(run.ReasoningEffort);
             ModelLabel = string.IsNullOrWhiteSpace(run.ModelId)
@@ -562,6 +669,8 @@ internal partial class AcademicDrawer
         public bool HasTrigger { get; }
         public string StatusLabel { get; }
         public bool IsFailed { get; }
+        public bool IsAssisted { get; }
+        internal AcademicCardTone CardTone { get; }
         public bool IsExpanded { get; set; }
         public string ModelLabel { get; }
         public bool HasModel { get; }
@@ -591,6 +700,8 @@ internal partial class AcademicDrawer
                 !string.Equals(TriggerLabel, other.TriggerLabel, StringComparison.Ordinal) ||
                 !string.Equals(StatusLabel, other.StatusLabel, StringComparison.Ordinal) ||
                 IsFailed != other.IsFailed ||
+                IsAssisted != other.IsAssisted ||
+                CardTone != other.CardTone ||
                 !string.Equals(ModelLabel, other.ModelLabel, StringComparison.Ordinal) ||
                 !string.Equals(SummaryLabel, other.SummaryLabel, StringComparison.Ordinal) ||
                 !string.Equals(UsageLabel, other.UsageLabel, StringComparison.Ordinal) ||

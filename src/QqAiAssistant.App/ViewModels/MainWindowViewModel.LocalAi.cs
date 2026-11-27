@@ -58,7 +58,6 @@ public sealed partial class MainWindowViewModel
         !string.IsNullOrWhiteSpace(question) && question.Trim().Length <= LocalAiEvidenceBuilder.MaximumQuestionCharacters &&
         (PublicWebEnabled ? HasAvailableAiModel
             : ((!HasAttachments && (IsCapabilityQuestion(question) || IsMediaReceiptQuestion(question))) ||
-                  (!HasAttachments && _academicFeedback is not null && ChatQuestionRouting.TryReadRememberRequest(question, out _)) ||
                   (_academicFeedback is not null && HasAvailableAiModel &&
                       (!HasAttachments || _attachmentWorkspace is not null) && RecognizesImportWording(_advancedOptions) &&
                       ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments,
@@ -116,6 +115,7 @@ public sealed partial class MainWindowViewModel
         FullReadAiService? fullReadAiService)
     {
         InitializeAcademicChat();
+        InitializeKnowledgeChat();
         InitializeAttachments();
         _localAiClient = client;
         _localAiEvidence = evidence;
@@ -159,6 +159,7 @@ public sealed partial class MainWindowViewModel
         AuthorizeCommand.NotifyCanExecuteChanged();
         _saveAiBudgetPreferenceCommand?.NotifyCanExecuteChanged();
         NotifyAcademicChatCommands();
+        NotifyKnowledgeChatCommands();
         RefreshChatProperties();
     }
 
@@ -253,9 +254,7 @@ public sealed partial class MainWindowViewModel
         var quickFullRead = string.Equals(Interlocked.Exchange(ref _fullReadQuestion, null), question, StringComparison.Ordinal);
         var capabilitiesOnly = !HasAttachments && IsCapabilityQuestion(question);
         var mediaReceiptOnly = !HasAttachments && IsMediaReceiptQuestion(question);
-        var rememberFact = !HasAttachments && !capabilitiesOnly && !mediaReceiptOnly && _academicFeedback is not null &&
-            ChatQuestionRouting.TryReadRememberRequest(question, out var fact) ? fact : null;
-        var localOnly = capabilitiesOnly || mediaReceiptOnly || rememberFact is not null;
+        var localOnly = capabilitiesOnly || mediaReceiptOnly;
         var hasModelRouter = _enableAutomaticChatRouting && (_fullReadAiService is not null || _directCodexFullRead is not null);
         var mentionedTitlesForRouting = _mentionedAcademicItems.Select(chip => chip.Title).ToArray();
         // When automatic model routing is active, only explicit quick-action buttons bypass the LLM router;
@@ -411,11 +410,6 @@ public sealed partial class MainWindowViewModel
                 AnswerMediaReceipt(question, token);
                 return;
             }
-            if (rememberFact is not null)
-            {
-                AnswerRememberRequest(question, rememberFact, capturedScope?.Scope, token);
-                return;
-            }
             if (explicitAcademicImport)
             {
                 await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
@@ -532,7 +526,7 @@ public sealed partial class MainWindowViewModel
                 // Only the full-range path reads QQ images and files; a targeted search would silently drop them.
                 if (route == ChatQuestionRoute.Search && usesMedia) route = ChatQuestionRoute.Full;
                 // Recording what the group chats said needs them read first; the preview cards follow the answer.
-                if (archiveAcademicImport && route is ChatQuestionRoute.AcademicImport or ChatQuestionRoute.Direct or ChatQuestionRoute.Web)
+                if (archiveAcademicImport && route is ChatQuestionRoute.AcademicImport or ChatQuestionRoute.Direct or ChatQuestionRoute.Web or ChatQuestionRoute.Remember)
                     route = ChatQuestionRoute.Full;
                 if (route == ChatQuestionRoute.Web)
                 {
@@ -590,6 +584,46 @@ public sealed partial class MainWindowViewModel
                         AiAnswer = "当前窗口未启用学业日程录入功能，无法直接生成日程预览卡片。";
                         AiEvidenceNotice = "未发送至联网检索。";
                         AiRuntimeStatus = "学业日程录入尚未就绪。";
+                        CaptureRoutingUsage(routingBudget);
+                        CaptureHarnessUsage(harnessQuestion);
+                        AddChatTurn(question, $"{model} · {effort} · 提示", null, token, includeInModelContext: false);
+                        return;
+                    }
+                    route = ChatQuestionRoute.Full;
+                }
+                if (route == ChatQuestionRoute.Remember)
+                {
+                    if (_academicFeedback is not null)
+                    {
+                        CompleteAiLoadingStep("route", "已确定路径：生成记忆预览卡片",
+                            elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
+                        CaptureRoutingUsage(routingBudget);
+                        CaptureHarnessUsage(harnessQuestion);
+                        if (harnessQuestion is not null)
+                        {
+                            try { await harnessQuestion.DisposeAsync(); }
+                            catch { SetWorkspaceNotice("本次路由会话的结束清理未能确认。"); }
+                            harnessQuestion = null;
+                        }
+                        AnswerRememberRequest(
+                            question,
+                            string.IsNullOrWhiteSpace(decision.MemoryFact) ? question : decision.MemoryFact,
+                            capturedScope?.Scope,
+                            token,
+                            decision.MemoryKind,
+                            decision.MemoryKey,
+                            decision.MemoryScope,
+                            routedByModel: true,
+                            modelLabel: $"{model} · {effort} · 记忆预览");
+                        return;
+                    }
+                    if (unscopedAutoRoute)
+                    {
+                        CompleteAiLoadingStep("route", "记忆模块尚未就绪",
+                            elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
+                        AiAnswer = "当前窗口未启用记忆保存功能，无法生成记忆预览卡片。";
+                        AiEvidenceNotice = "未发送至联网检索。";
+                        AiRuntimeStatus = "记忆保存功能尚未就绪。";
                         CaptureRoutingUsage(routingBudget);
                         CaptureHarnessUsage(harnessQuestion);
                         AddChatTurn(question, $"{model} · {effort} · 提示", null, token, includeInModelContext: false);

@@ -250,12 +250,21 @@ public sealed partial class AcademicWorkflowStore
     internal IReadOnlyList<AcademicJob> GetDueJobsWithQuietWindow(DateTimeOffset now, int maximum,
         IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow, bool bypassQuietWindow,
         out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups,
+        Func<AcademicJob, bool>? isShortLowUrgencyJob = null) =>
+        GetDueJobsWithQuietWindow(now, maximum, availableGroupIds, quietWindow, maxAgeWindow, bypassQuietWindow,
+            out nextWakeUtc, out waitingCount, out waitingGroups, out _, isShortLowUrgencyJob);
+
+    internal IReadOnlyList<AcademicJob> GetDueJobsWithQuietWindow(DateTimeOffset now, int maximum,
+        IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow, bool bypassQuietWindow,
+        out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups,
+        out IReadOnlyList<AcademicJob> waitingJobs,
         Func<AcademicJob, bool>? isShortLowUrgencyJob = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximum, 1);
         nextWakeUtc = null;
         waitingCount = 0;
         waitingGroups = [];
+        waitingJobs = [];
         AcademicJob[] eligible;
         long authorizationVersion;
         lock (_sync)
@@ -275,6 +284,7 @@ public sealed partial class AcademicWorkflowStore
             : TimeSpan.FromMinutes(AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes);
         var ready = new List<AcademicJob>(Math.Min(eligible.Length, maximum));
         var waiting = new List<AcademicQuietWaitingGroup>();
+        var waitingByGroup = new List<(DateTimeOffset ReadyAtUtc, string GroupName, AcademicJob[] Jobs)>();
         // Preview jobs and retries bypass the live per-group quiet window.
         foreach (var job in eligible.Where(item => item.IsPreview || item.Attempts > 0))
             ready.Add(job);
@@ -316,13 +326,21 @@ public sealed partial class AcademicWorkflowStore
             else
             {
                 waitingCount += list.Length;
-                waiting.Add(new AcademicQuietWaitingGroup(group.Key, list[^1].Source.GroupName, list.Length, readyAt));
+                var groupName = list[^1].Source.GroupName;
+                waiting.Add(new AcademicQuietWaitingGroup(group.Key, groupName, list.Length, readyAt));
+                waitingByGroup.Add((readyAt, groupName, list));
                 if (nextWakeUtc is null || readyAt < nextWakeUtc) nextWakeUtc = readyAt;
             }
         }
 
         if (waiting.Count > 0)
+        {
             waitingGroups = waiting.OrderBy(item => item.ReadyAtUtc).ThenBy(item => item.GroupName, StringComparer.CurrentCulture).ToArray();
+            waitingJobs = waitingByGroup
+                .OrderBy(item => item.ReadyAtUtc).ThenBy(item => item.GroupName, StringComparer.CurrentCulture)
+                .SelectMany(item => item.Jobs)
+                .ToArray();
+        }
 
         return ready.OrderBy(job => job.IsPreview).ThenBy(job => job.Source.SentAtUtc)
             .ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)

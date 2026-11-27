@@ -1,0 +1,275 @@
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Tests.Presentation;
+
+public sealed class LedgerOptimizationTests
+{
+    // Run from GroupMemoryManagementRenderTests, which owns the one WPF Application and its resources.
+    internal static void AssertLedgerHeadingAndHeroMessages()
+    {
+        var now = new DateTimeOffset(2026, 11, 27, 4, 0, 0, TimeSpan.Zero);
+        var activeMsg1 = new AcademicProcessingLiveMessage("m-live-1", "g1", "线代课程群", now.AddMinutes(-2), "王老师", "本周五晚 7 点交第六章习题", 1);
+        var activeMsg2 = new AcademicProcessingLiveMessage("m-live-2", "g1", "线代课程群", now.AddMinutes(-1), "助教", "提交到教学立方", 0);
+        var failedRun = new AcademicProcessingRunRecord("run-fail", now.AddMinutes(-20), now.AddMinutes(-19),
+            AcademicProcessingRunMode.Official, "g1", "线代课程群", "gpt-6.1-terra", AcademicProcessingRunStatus.Failed,
+            1, 0, 0, 0, 0, "请求超时",
+            [new AcademicProcessingRunEntry("m-f1", now.AddMinutes(-21), "老师", "原文", AcademicProcessingEntryOutcome.Failed, "超时", [])]);
+        var okRun = new AcademicProcessingRunRecord("run-ok", now.AddMinutes(-10), now.AddMinutes(-9),
+            AcademicProcessingRunMode.Official, "g1", "线代课程群", "gpt-6.1-terra", AcademicProcessingRunStatus.Succeeded,
+            1, 1, 0, 0, 0, null,
+            [new AcademicProcessingRunEntry("m-o1", now.AddMinutes(-11), "老师", "下周一小测", AcademicProcessingEntryOutcome.Created, null, ["小测"])]);
+
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 2, 0, true, true, null, 1);
+        var source = new StaticDrawerSource(new AcademicDrawerSnapshot(workflow, [new("g1", "线代课程群")], "整理中", false)
+        {
+            ProcessingLedger = [okRun, failedRun],
+            ProcessingLiveState = new AcademicProcessingLiveState(true, "线代课程群", "模型正在提炼并核对本批 2 条通知", now.AddSeconds(-12), 2, [])
+            {
+                ActiveMessages = [activeMsg1, activeMsg2],
+                ActiveMessageTotalCount = 2
+            }
+        });
+
+        var drawer = new AcademicDrawer(source);
+        var window = new Window
+        {
+            Content = drawer, Width = 960, Height = 760,
+            WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false, Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            Drain(drawer.SnapshotRefreshTask);
+
+            var ledgerTab = Assert.IsType<ToggleButton>(drawer.FindName("LedgerTab"));
+            ledgerTab.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, ledgerTab));
+            Flush();
+
+            // Header must NOT include "(N 批失败)".
+            var heading = Assert.IsType<TextBlock>(drawer.FindName("ChecklistHeading"));
+            Assert.Equal("整理流水 · 2 批", heading.Text);
+            Assert.DoesNotContain("失败", heading.Text, StringComparison.Ordinal);
+
+            // Active hero card displays the concrete messages currently being summarized.
+            var heroPanel = Assert.IsType<StackPanel>(drawer.FindName("LedgerHeroMessagesPanel"));
+            var heroHeader = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroMessagesHeader"));
+            var heroList = Assert.IsType<ItemsControl>(drawer.FindName("LedgerHeroMessageList"));
+            Assert.Equal(Visibility.Visible, heroPanel.Visibility);
+            Assert.Contains("2 条", heroHeader.Text, StringComparison.Ordinal);
+            Assert.Equal(2, heroList.Items.Count);
+            var firstLive = Assert.IsType<AcademicDrawer.LedgerLiveMessageViewModel>(heroList.Items[0]);
+            Assert.Contains("王老师", firstLive.HeaderLabel, StringComparison.Ordinal);
+            Assert.Contains("本周五晚 7 点交第六章习题", firstLive.TextPreview, StringComparison.Ordinal);
+
+            // Quiet waiting state displays buffered waiting messages (with group name when multiple groups wait).
+            var waitMsg1 = new AcademicProcessingLiveMessage("m-w1", "g1", "线代课程群", now.AddSeconds(-30), "助教", "课件已更新", 0);
+            var waitMsg2 = new AcademicProcessingLiveMessage("m-w2", "g2", "大物通知群", now.AddSeconds(-20), "班长", "实验报告周五交", 0);
+            source.Snapshot = new AcademicDrawerSnapshot(workflow, [new("g1", "线代课程群"), new("g2", "大物通知群")], "静默等待", false)
+            {
+                ProcessingLedger = [okRun, failedRun],
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 2,
+                    [
+                        new AcademicQuietWaitingGroup("g1", "线代课程群", 1, now.AddMinutes(2)),
+                        new AcademicQuietWaitingGroup("g2", "大物通知群", 1, now.AddMinutes(3))
+                    ])
+                {
+                    QuietWaitingMessages = [waitMsg1, waitMsg2]
+                }
+            };
+            source.RaiseChanged();
+            Drain(drawer.SnapshotRefreshTask);
+
+            Assert.Equal(Visibility.Visible, heroPanel.Visibility);
+            Assert.Contains("静默缓冲中的 2 条消息", heroHeader.Text, StringComparison.Ordinal);
+            Assert.Equal(2, heroList.Items.Count);
+            var firstWait = Assert.IsType<AcademicDrawer.LedgerLiveMessageViewModel>(heroList.Items[0]);
+            Assert.Contains("线代课程群", firstWait.HeaderLabel, StringComparison.Ordinal);
+
+            // Idle state keeps hero compact (no duplicate message list, since latest run is right below).
+            source.Snapshot = new AcademicDrawerSnapshot(
+                workflow with { Pending = 0 }, [new("g1", "线代课程群")], "空闲", false)
+            {
+                ProcessingLedger = [okRun, failedRun],
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 0, [])
+            };
+            source.RaiseChanged();
+            Drain(drawer.SnapshotRefreshTask);
+
+            Assert.Equal(Visibility.Collapsed, heroPanel.Visibility);
+            Assert.Empty(heroList.Items);
+        }
+        finally
+        {
+            drawer.Detach();
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void Ledger_run_view_model_classifies_green_orange_red_tones_and_status_labels()
+    {
+        var now = new DateTimeOffset(2026, 11, 27, 4, 0, 0, TimeSpan.Zero);
+        AcademicProcessingRunEntry Entry(string id, AcademicProcessingEntryOutcome outcome) =>
+            new(id, now.AddMinutes(-5), "老师", "通知正文", outcome, null, []);
+
+        // 1. Clean single-pass succeeded -> Green
+        var clean = new AcademicProcessingRunRecord("r-clean", now, now.AddSeconds(4), AcademicProcessingRunMode.Official,
+            "g1", "课程群", "gpt-6.1-terra", AcademicProcessingRunStatus.Succeeded, 1, 1, 0, 0, 0, null,
+            [Entry("m1", AcademicProcessingEntryOutcome.Created)])
+        { TokenUsage = new AcademicRunTokenUsage(1, 100, 20, 1, 0) };
+        var cleanVm = new AcademicDrawer.LedgerRunViewModel(clean);
+        Assert.Equal(AcademicCardTone.LedgerSuccess, cleanVm.CardTone);
+        Assert.False(cleanVm.IsAssisted);
+        Assert.False(cleanVm.IsFailed);
+        Assert.Equal("已消化", cleanVm.StatusLabel);
+
+        // 2. Repaired by program -> Orange
+        var repaired = clean with { Id = "r-repair", RepairRequested = 1, RepairFixed = 1 };
+        var repairedVm = new AcademicDrawer.LedgerRunViewModel(repaired);
+        Assert.Equal(AcademicCardTone.LedgerAssisted, repairedVm.CardTone);
+        Assert.True(repairedVm.IsAssisted);
+        Assert.False(repairedVm.IsFailed);
+        Assert.Equal("修复后已消化", repairedVm.StatusLabel);
+
+        // 3. AI schedule/knowledge review -> Orange + summary includes AI复核
+        var reviewed = clean with { Id = "r-review", ReviewRequestCount = 1 };
+        var reviewedVm = new AcademicDrawer.LedgerRunViewModel(reviewed);
+        Assert.Equal(AcademicCardTone.LedgerAssisted, reviewedVm.CardTone);
+        Assert.True(reviewedVm.IsAssisted);
+        Assert.Equal("复核后已消化", reviewedVm.StatusLabel);
+        Assert.Contains("AI复核 1 次", reviewedVm.SummaryLabel, StringComparison.Ordinal);
+
+        // 4. Context lookup rounds -> Orange
+        var lookup = clean with { Id = "r-lookup", LookupRounds = 1 };
+        var lookupVm = new AcademicDrawer.LedgerRunViewModel(lookup);
+        Assert.Equal(AcademicCardTone.LedgerAssisted, lookupVm.CardTone);
+        Assert.Equal("补查后已消化", lookupVm.StatusLabel);
+
+        // 5. Partial held-back retry -> Orange
+        var partialHeldBack = clean with
+        {
+            Id = "r-partial",
+            MessageCount = 2,
+            Entries = [Entry("m1", AcademicProcessingEntryOutcome.Created), Entry("m2", AcademicProcessingEntryOutcome.Failed)]
+        };
+        var partialVm = new AcademicDrawer.LedgerRunViewModel(partialHeldBack);
+        Assert.Equal(AcademicCardTone.LedgerAssisted, partialVm.CardTone);
+        Assert.True(partialVm.IsAssisted);
+        Assert.False(partialVm.IsFailed);
+        Assert.Equal("部分退回重试", partialVm.StatusLabel);
+
+        // 6. All entries held back (0 succeeded) -> Red & auto-expanded
+        var allHeldBack = clean with
+        {
+            Id = "r-all-held",
+            CreatedCount = 0,
+            Entries = [Entry("m1", AcademicProcessingEntryOutcome.Failed)]
+        };
+        var allHeldVm = new AcademicDrawer.LedgerRunViewModel(allHeldBack);
+        Assert.Equal(AcademicCardTone.LedgerFailed, allHeldVm.CardTone);
+        Assert.True(allHeldVm.IsFailed);
+        Assert.False(allHeldVm.IsAssisted);
+        Assert.True(allHeldVm.IsExpanded);
+        Assert.Equal("全部退回重试", allHeldVm.StatusLabel);
+
+        // 7. Rejected / Failed -> Red
+        var rejected = clean with { Id = "r-rej", Status = AcademicProcessingRunStatus.Rejected };
+        var rejectedVm = new AcademicDrawer.LedgerRunViewModel(rejected);
+        Assert.Equal(AcademicCardTone.LedgerFailed, rejectedVm.CardTone);
+        Assert.True(rejectedVm.IsFailed);
+        Assert.Equal("未通过核验", rejectedVm.StatusLabel);
+
+        var failed = clean with { Id = "r-fail", Status = AcademicProcessingRunStatus.Failed };
+        var failedVm = new AcademicDrawer.LedgerRunViewModel(failed);
+        Assert.Equal(AcademicCardTone.LedgerFailed, failedVm.CardTone);
+        Assert.True(failedVm.IsFailed);
+        Assert.Equal("未处理", failedVm.StatusLabel);
+    }
+
+    [Theory]
+    [InlineData((int)AcademicCardTone.LedgerSuccess, 0xBA, 0xE0, 0xC4)]
+    [InlineData((int)AcademicCardTone.LedgerAssisted, 0xF3, 0xC4, 0x8B)]
+    [InlineData((int)AcademicCardTone.LedgerFailed, 0xF0, 0xB4, 0xB0)]
+    public void Ledger_halo_surface_renders_expected_left_vignette_fading_into_paper_light(
+        int toneValue, byte coreR, byte coreG, byte coreB)
+    {
+        var tone = (AcademicCardTone)toneValue;
+        InSta(() =>
+        {
+            var surface = new AcademicCardHaloSurface { Tone = tone, Width = 520, Height = 110 };
+            surface.Measure(new Size(520, 110));
+            surface.Arrange(new Rect(0, 0, 520, 110));
+            surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+
+            var brush = Assert.IsType<RadialGradientBrush>(surface.Background);
+            Assert.True(brush.IsFrozen);
+            Assert.Equal(BrushMappingMode.Absolute, brush.MappingMode);
+            Assert.Equal(Color.FromRgb(coreR, coreG, coreB), brush.GradientStops[0].Color);
+            Assert.Equal(Color.FromRgb(0xFF, 0xFC, 0xF6), brush.GradientStops[^1].Color);
+        });
+    }
+
+    private static void Flush()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Drain(Task task)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(5) };
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        timer.Tick += (_, _) => { if (task.IsCompleted || DateTime.UtcNow >= deadline) frame.Continue = false; };
+        timer.Start();
+        try { Dispatcher.PushFrame(frame); }
+        finally { timer.Stop(); }
+        Assert.True(task.IsCompleted);
+        Flush();
+    }
+
+    private static void InSta(Action action)
+    {
+        ExceptionDispatchInfo? error = null;
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try { action(); }
+            catch (Exception failure) { error = ExceptionDispatchInfo.Capture(failure); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "STA UI test timed out.");
+        error?.Throw();
+    }
+
+    private sealed class StaticDrawerSource(AcademicDrawerSnapshot snapshot) : IAcademicDrawerSource
+    {
+        public event Action? Changed;
+        internal AcademicDrawerSnapshot Snapshot { get; set; } = snapshot;
+        internal void RaiseChanged() => Changed?.Invoke();
+        public AcademicDrawerSnapshot GetSnapshot() => Snapshot;
+        public Task EnableAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
+        public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
+        public Task SetPausedAsync(bool paused) => Task.CompletedTask;
+        public Task ImportPreviewAsync() => Task.CompletedTask;
+        public Task RetryAsync() => Task.CompletedTask;
+        public Task RefreshAsync() => Task.CompletedTask;
+        public Task RecheckItemAsync(string itemId) => Task.CompletedTask;
+        public Task SaveAsync(AcademicDrawerDraft draft) => Task.CompletedTask;
+        public Task SetCompletedAsync(string itemId, bool completed) => Task.CompletedTask;
+        public Task ResolveReviewAsync(string itemId, bool accept) => Task.CompletedTask;
+        public Task OpenEvidenceAsync(AcademicSource evidence) => Task.CompletedTask;
+        public Task<AcademicProfileDiscovery?> DiscoverProfileAsync() => Task.FromResult<AcademicProfileDiscovery?>(null);
+        public Task SaveProfileAsync(AcademicProfile profile) => Task.CompletedTask;
+        public Task KeepItemAsync(string itemId) => Task.CompletedTask;
+    }
+}

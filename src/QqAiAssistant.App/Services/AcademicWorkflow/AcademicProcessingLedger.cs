@@ -37,6 +37,16 @@ public sealed record AcademicQuietWaitingGroup(
     int MessageCount,
     DateTimeOffset ReadyAtUtc);
 
+public sealed record AcademicProcessingLiveMessage(
+    string MessageId,
+    string GroupId,
+    string GroupName,
+    DateTimeOffset SentAtUtc,
+    string? SenderName,
+    string TextPreview,
+    int MediaCount = 0,
+    bool IsCommunity = false);
+
 public sealed record AcademicProcessingLiveState(
     bool IsActive,
     string? ActiveGroupName,
@@ -46,6 +56,9 @@ public sealed record AcademicProcessingLiveState(
     IReadOnlyList<AcademicQuietWaitingGroup> QuietWaitingGroups)
 {
     public string? ArchiveStatus { get; init; }
+    public IReadOnlyList<AcademicProcessingLiveMessage> ActiveMessages { get; init; } = [];
+    public int ActiveMessageTotalCount { get; init; }
+    public IReadOnlyList<AcademicProcessingLiveMessage> QuietWaitingMessages { get; init; } = [];
 }
 
 public sealed record AcademicProcessingRunRecord(
@@ -101,11 +114,35 @@ internal static class AcademicProcessingLedgerBuilder
 {
     internal const int MaximumRuns = 120;
     internal const int MaximumEntriesPerRun = 60;
+    internal const int MaximumLivePreviewMessages = 30;
+    internal const int MaximumLivePreviewLength = 240;
     internal const int MaximumMessageCount = 1_000_000;
     internal const int MaximumPreviewLength = 1_500;
     internal const int MaximumErrorLength = 1_000;
     internal const int MaximumRawOutputLength = 16_000;
     internal const int MaximumContextSummaryLength = 6_000;
+
+    internal static AcademicProcessingLiveMessage[] BuildLiveMessages(
+        IReadOnlyList<AcademicNotice> notices, int maximum = MaximumLivePreviewMessages)
+    {
+        if (notices is null || notices.Count == 0 || maximum <= 0) return [];
+        var list = new List<AcademicProcessingLiveMessage>(Math.Min(notices.Count, maximum));
+        foreach (var notice in notices.Take(maximum))
+        {
+            var mediaCount = (notice.VisualImages?.Count ?? 0) + (notice.AttachedMaterials?.Count ?? 0) +
+                (notice.MediaReferences?.Count ?? 0);
+            list.Add(new AcademicProcessingLiveMessage(
+                notice.Source.MessageId,
+                notice.Source.GroupId,
+                CleanSingleLine(notice.Source.GroupName, 128) ?? notice.Source.GroupId,
+                notice.Source.SentAtUtc,
+                CleanSingleLine(notice.SenderName, 64),
+                Truncate(notice.Text, MaximumLivePreviewLength),
+                mediaCount,
+                notice.Source.IsCommunity));
+        }
+        return list.ToArray();
+    }
 
     internal static AcademicProcessingRunRecord BuildSucceeded(
         AcademicProcessingRunMode mode,
@@ -224,6 +261,7 @@ internal static class AcademicProcessingLedgerBuilder
             InputComposition = AcademicExtractionResult.InputComposition(extracted) is { IsValid: true } composition ? composition : null,
             RepairRequested = Math.Min(AcademicExtractionResult.Repairs(extracted).Requested, MaximumEntriesPerRun * 4),
             RepairFixed = Math.Min(AcademicExtractionResult.Repairs(extracted).Fixed, MaximumEntriesPerRun * 4),
+            ReviewRequestCount = Math.Min(AcademicExtractionResult.TotalReviewRequests(extracted), 1_000),
             TriggerReason = CleanSingleLine(triggerReason, 120),
             ReasoningEffort = CleanSingleLine(reasoningEffort, 32)
         };

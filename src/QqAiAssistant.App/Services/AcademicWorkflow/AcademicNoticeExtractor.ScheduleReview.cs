@@ -332,6 +332,7 @@ public sealed partial class AcademicNoticeExtractor
         result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
         var completion = await _client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        result.ReviewRequestCount++;
         var usage = AcademicRunTokenUsage.From(completion.Usage);
         InvalidDataException Unusable() => WithUsage(Rejected(DiagnosticFailure.ScheduleReviewUnavailable), usage);
         if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length") throw Unusable();

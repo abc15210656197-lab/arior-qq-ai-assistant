@@ -340,48 +340,61 @@ public sealed class AcademicKnowledgeCardsTests
         Assert.Contains("我修读这门课，在二班", store.BuildGroupBackgroundPrompt(groups, groups), StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("老地方", "仙二201", true)]
-    [InlineData("仙二201", "仙二203", false)]
-    [InlineData("图书馆", "杜厦图书馆", false)]
-    [InlineData(null, "仙二201", false)]
-    public void Correcting_a_place_phrase_proposes_a_card_that_waits_for_the_user(string? before, string after, bool proposed)
+    [Fact]
+    public void Historical_correction_origin_cards_remain_valid_for_deserialization()
     {
-        using var fixture = new TestArchive();
-        var store = fixture.Open();
-        var groups = Visible(Group);
-        var item = new AcademicItem("item-1", new AcademicCandidate("习题课", AcademicItemKind.Event, "周三晚上老地方上习题课", Location: before),
-            AcademicItemStatus.Active, [Notice("m-1", Group).Source]);
-
-        Assert.Equal(proposed, store.ProposeLocationKnowledge(item, after, groups, BaseTime));
-
-        var cards = store.ReadKnowledgeCards(groups);
-        if (!proposed)
+        var card = new AcademicKnowledgeCard("corr-1", AcademicKnowledgeKind.Place, "老地方指仙二201", Group,
+            AcademicKnowledgeOrigin.Correction, AcademicKnowledgeStatus.Pending, BaseTime, BaseTime)
         {
-            Assert.Empty(cards);
-            return;
-        }
-        var card = Assert.Single(cards);
-        Assert.Equal(AcademicKnowledgeStatus.Pending, card.Status);
-        Assert.Equal(AcademicKnowledgeOrigin.Correction, card.Origin);
-        Assert.Equal("老地方", card.Key);
-        Assert.Equal("老地方指仙二201", card.Text);
-        Assert.Equal("m-1", Assert.Single(card.Citations).MessageId);
+            Key = "老地方"
+        };
+
+        var roundTripped = System.Text.Json.JsonSerializer.Deserialize<AcademicKnowledgeCard>(
+            System.Text.Json.JsonSerializer.Serialize(card));
+        Assert.NotNull(roundTripped);
+        Assert.True(roundTripped!.IsValid);
+        Assert.Equal(AcademicKnowledgeOrigin.Correction, roundTripped.Origin);
     }
 
-    [Theory]
-    [InlineData("记住：老地方就是仙二201", "老地方就是仙二201")]
-    [InlineData("帮我记住 每周三习题课在仙二201", "每周三习题课在仙二201")]
-    [InlineData("请记住，我是二班的学委", "我是二班的学委")]
-    [InlineData("你记住了吗？", null)]
-    [InlineData("记住了", null)]
-    [InlineData("记住明天交作业", null)]
-    [InlineData("记一下周五交实验报告", null)]
-    [InlineData("老地方是哪里", null)]
-    public void Chat_tells_a_request_to_remember_knowledge_from_questions_and_dated_matters(string question, string? fact)
+    [Fact]
+    public void Chat_routing_parses_remember_route_and_rejects_unknown_or_invalid_fields()
     {
-        Assert.Equal(fact is not null, QqAiAssistant.App.Services.LocalAi.ChatQuestionRouting.TryReadRememberRequest(question, out var read));
-        if (fact is not null) Assert.Equal(fact, read);
+        var parsed = QqAiAssistant.App.Services.LocalAi.ChatQuestionRouting.Parse(new(
+            """{"route":"remember","answer":null,"memory_fact":"每月底提交一次实验总结","memory_kind":"convention","memory_key":null,"memory_scope":"global"}""",
+            AiCompletionStatus.Completed, "stop"));
+        Assert.Equal(QqAiAssistant.App.Services.LocalAi.ChatQuestionRoute.Remember, parsed.Route);
+        Assert.Equal("每月底提交一次实验总结", parsed.MemoryFact);
+        Assert.Equal("convention", parsed.MemoryKind);
+        Assert.Null(parsed.MemoryKey);
+        Assert.Equal("global", parsed.MemoryScope);
+
+        var bare = QqAiAssistant.App.Services.LocalAi.ChatQuestionRouting.Parse(new(
+            """{"route":"remember","answer":null,"memory_fact":null,"memory_kind":null,"memory_key":null,"memory_scope":null}""",
+            AiCompletionStatus.Completed, "stop"));
+        Assert.Equal(QqAiAssistant.App.Services.LocalAi.ChatQuestionRoute.Remember, bare.Route);
+        Assert.Null(bare.MemoryFact);
+
+        var badKind = QqAiAssistant.App.Services.LocalAi.ChatQuestionRouting.Parse(new(
+            """{"route":"remember","memory_fact":"测试","memory_kind":"invalid"}""",
+            AiCompletionStatus.Completed, "stop"));
+        Assert.Equal(QqAiAssistant.App.Services.LocalAi.ChatQuestionRoute.Full, badKind.Route);
+
+        var extra = QqAiAssistant.App.Services.LocalAi.ChatQuestionRouting.Parse(new(
+            """{"route":"remember","memory_fact":"测试","extra":"1"}""",
+            AiCompletionStatus.Completed, "stop"));
+        Assert.Equal(QqAiAssistant.App.Services.LocalAi.ChatQuestionRoute.Full, extra.Route);
+    }
+
+    [Fact]
+    public async Task Knowledge_review_uses_default_output_token_budget()
+    {
+        var client = new ScriptedClient("""[{"id":"k1","consistent":true}]""");
+        var (approved, _) = await AcademicKnowledgeReview.ReviewAsync(client, "gpt-6.1-terra", "medium",
+            [new AcademicKnowledgeReview.Claim("老地方指仙二201", "老地方", "周三老地方见")], CancellationToken.None);
+
+        Assert.Contains(0, approved);
+        Assert.Equal(QqAiAssistant.App.Services.AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
+            Assert.Single(client.Requests).MaximumOutputTokens);
     }
 
     [Theory]

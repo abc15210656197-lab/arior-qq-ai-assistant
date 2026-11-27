@@ -670,4 +670,114 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Empty(test.Client.Requests);
         Assert.Equal("由独立 API 路由模型直接回复。", test.ViewModel.AiAnswer);
     }
+
+    [Fact]
+    public async Task UnscopedNaturalRememberRoutesViaLlmToConfirmationCardWithoutSilentSave()
+    {
+        var archivePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"arior-remember-route-{Guid.NewGuid():N}.db");
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        const string account = "10001";
+        try
+        {
+            using var archive = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.OpenForTests(archivePath, key);
+            archive.BindAccount(account);
+            var desktop = (LiveDesktopSession)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+            typeof(LiveDesktopSession).GetField("_archive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(desktop, archive);
+            await using var workflow = new QqAiAssistant.App.Services.AcademicWorkflow.AcademicWorkflowController(
+                desktop, new FakeClient(), _ => Task.CompletedTask, deferBackgroundWorkers: true);
+            workflow.SetContext(account, []);
+
+            using var test = new Fixture(harness: false);
+            test.ViewModel.ConfigureAcademicFeedback(workflow);
+            await PrepareAsync(test);
+            test.ViewModel.EnableAutomaticChatRouting();
+            foreach (var group in test.ViewModel.Groups) group.IsSelected = false;
+            Assert.Equal(0, test.ViewModel.SelectedCount);
+
+            test.Client.CompletionHandler = (request, _) =>
+            {
+                Assert.True(request.IsChatRouting);
+                return Task.FromResult(new AiCompletion(
+                    """{"route":"remember","answer":null,"memory_fact":"每月底提交一次实验总结","memory_kind":"convention","memory_key":null,"memory_scope":"global"}""",
+                    AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(45, 20, 65) });
+            };
+
+            test.ViewModel.AiQuestion = "以后注意一下，每月底都要提交一次实验总结";
+            Assert.True(test.ViewModel.CanAskAi);
+            await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+            var turn = Assert.Single(test.ViewModel.ChatTurns);
+            var proposal = Assert.Single(turn.KnowledgeProposals!);
+            Assert.Equal("每月底提交一次实验总结", proposal.Text);
+            Assert.True(proposal.IsPending);
+            // Must NOT save silently before user clicks SaveCommand.
+            Assert.Empty(new QqAiAssistant.App.Services.AcademicWorkflow.AcademicWorkflowStore(archive, account)
+                .ReadKnowledgeCards(new HashSet<string>(StringComparer.Ordinal)));
+
+            // Clicking SaveCommand persists the card.
+            proposal.SaveCommand.Execute(null);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (proposal.SaveCommand.IsRunning && DateTime.UtcNow < deadline) await Task.Delay(10);
+            Assert.False(proposal.IsPending);
+            var saved = Assert.Single(new QqAiAssistant.App.Services.AcademicWorkflow.AcademicWorkflowStore(archive, account)
+                .ReadKnowledgeCards(new HashSet<string>(StringComparer.Ordinal)));
+            Assert.Equal("每月底提交一次实验总结", saved.Text);
+        }
+        finally
+        {
+            if (System.IO.File.Exists(archivePath)) System.IO.File.Delete(archivePath);
+        }
+    }
+
+    [Fact]
+    public async Task UnscopedComposerSaveToMemoryQuickButtonAppearsOnlyWithoutSelectedGroupsAndGeneratesPreviewCard()
+    {
+        var archivePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"arior-quick-mem-{Guid.NewGuid():N}.db");
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        const string account = "10001";
+        try
+        {
+            using var archive = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.OpenForTests(archivePath, key);
+            archive.BindAccount(account);
+            var desktop = (LiveDesktopSession)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+            typeof(LiveDesktopSession).GetField("_archive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(desktop, archive);
+            await using var workflow = new QqAiAssistant.App.Services.AcademicWorkflow.AcademicWorkflowController(
+                desktop, new FakeClient(), _ => Task.CompletedTask, deferBackgroundWorkers: true);
+            workflow.SetContext(account, []);
+
+            using var test = new Fixture(harness: false);
+            test.ViewModel.ConfigureAcademicFeedback(workflow);
+            await PrepareAsync(test);
+
+            // With a group selected, quick memory prompt stays hidden.
+            Assert.True(test.ViewModel.SelectedCount > 0);
+            test.ViewModel.AiQuestion = "老地方是仙二201";
+            Assert.False(test.ViewModel.CanSaveToMemoryPrompt);
+
+            // Deselecting all groups while text is present surfaces the quick button.
+            foreach (var group in test.ViewModel.Groups) group.IsSelected = false;
+            Assert.Equal(0, test.ViewModel.SelectedCount);
+            Assert.True(test.ViewModel.CanSaveToMemoryPrompt);
+
+            // Clearing input hides it again.
+            test.ViewModel.AiQuestion = "   ";
+            Assert.False(test.ViewModel.CanSaveToMemoryPrompt);
+
+            // Typing natural text without prefix and clicking SaveToMemoryCommand creates a confirmation card locally.
+            test.ViewModel.AiQuestion = "老地方就是仙二201";
+            Assert.True(test.ViewModel.CanSaveToMemoryPrompt);
+            await RunAsync(test.ViewModel, test.ViewModel.SaveToMemoryCommand);
+
+            Assert.Empty(test.Client.Requests);
+            var turn = Assert.Single(test.ViewModel.ChatTurns);
+            var proposal = Assert.Single(turn.KnowledgeProposals!);
+            Assert.Equal("老地方就是仙二201", proposal.Text);
+            Assert.True(proposal.IsPending);
+            Assert.False(proposal.HasGroup);
+        }
+        finally
+        {
+            if (System.IO.File.Exists(archivePath)) System.IO.File.Delete(archivePath);
+        }
+    }
 }

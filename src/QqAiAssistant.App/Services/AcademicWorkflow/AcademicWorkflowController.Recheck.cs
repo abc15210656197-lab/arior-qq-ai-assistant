@@ -5,6 +5,10 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 internal sealed partial class AcademicWorkflowController
 {
     private CancellationTokenSource? _itemRecheckRun;
+    private string? _recheckActiveGroup;
+    private string? _recheckActiveStage;
+    private DateTimeOffset? _recheckActiveStartedUtc;
+    private IReadOnlyList<AcademicProcessingLiveMessage> _recheckActiveMessages = [];
 
     public Task RecheckItemAsync(string itemId) => RecheckItemAsync(itemId, afterParticipation: false);
 
@@ -48,6 +52,10 @@ internal sealed partial class AcademicWorkflowController
                 (_learningRetryAfter, _learningFailures) = (learningRetry, learningFailures);
             }
             operation = _itemRecheckRun = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            _recheckActiveGroup = batch.Source.GroupName;
+            _recheckActiveStage = afterParticipation ? "正在回查通知与附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
+            _recheckActiveStartedUtc = DateTimeOffset.UtcNow;
+            _recheckActiveMessages = [];
             _notice = afterParticipation ? "已记下你的选择，正在读取通知和附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
         }
         Changed?.Invoke();
@@ -90,6 +98,16 @@ internal sealed partial class AcademicWorkflowController
             var recheckContext = _session.SelectAcademicContext(account, anchor, batch.Source.GroupName, refreshedNeighbors,
                 enabledAt.AddDays(-7), end, AcademicNoticeExtractor.MaximumBatchCharacters - text.Length, token, reading.Window);
             if (recheckContext.Count != 0) notices[0] = notices[0] with { Context = recheckContext };
+            var recheckPreviews = AcademicProcessingLedgerBuilder.BuildLiveMessages(notices);
+            lock (_gate)
+            {
+                if (ReferenceEquals(_itemRecheckRun, operation))
+                {
+                    _recheckActiveMessages = recheckPreviews;
+                    _recheckActiveStage = "模型正在单条重核这条通知…";
+                }
+            }
+            Changed?.Invoke();
             var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
             if (memory.Unavailable) throw new InvalidOperationException("记忆文档暂不可读，原事项已保留。");
             var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
@@ -138,7 +156,13 @@ internal sealed partial class AcademicWorkflowController
         {
             lock (_gate)
             {
-                if (ReferenceEquals(_itemRecheckRun, operation)) _itemRecheckRun = null;
+                if (ReferenceEquals(_itemRecheckRun, operation))
+                {
+                    _itemRecheckRun = null;
+                    _recheckActiveGroup = _recheckActiveStage = null;
+                    _recheckActiveStartedUtc = null;
+                    _recheckActiveMessages = [];
+                }
                 operation.Dispose();
                 if (!_disposed) Signal();
             }

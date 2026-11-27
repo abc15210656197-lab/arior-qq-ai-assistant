@@ -18,6 +18,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal Dictionary<string, string> RejectedRuleIds { get; } = new(StringComparer.Ordinal);
     internal string? RawModelOutput { get; set; }
     internal int LookupRounds { get; set; }
+    internal int ReviewRequestCount { get; set; }
     /// <summary>Provider-reported tokens of every reply merged into this result, including rejected ones.</summary>
     internal AcademicRunTokenUsage? TokenUsage { get; set; }
     /// <summary>What every organizing request merged into this result sent, measured locally.</summary>
@@ -94,6 +95,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     {
         TokenUsage = AcademicRunTokenUsage.Sum(TokenUsage, repaired.TokenUsage);
         Composition = AcademicRequestComposition.Sum(Composition, repaired.Composition);
+        ReviewRequestCount += repaired.ReviewRequestCount;
         foreach (var messageId in Failures.Keys.ToArray())
         {
             if (!repaired.ContainsKey(messageId)) continue;
@@ -142,6 +144,9 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal static int TotalLookupRounds(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.LookupRounds : 0;
 
+    internal static int TotalReviewRequests(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
+        result is AcademicExtractionResult extraction ? extraction.ReviewRequestCount : 0;
+
     internal static IReadOnlyList<AcademicClarificationProposal> Questions(
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.Clarifications : [];
@@ -164,6 +169,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         {
             RawModelOutput = RawOutput(second) ?? RawOutput(first),
             LookupRounds = TotalLookupRounds(first) + (second.Count == 0 ? TotalLookupRounds(second) : Math.Max(1, TotalLookupRounds(second))),
+            ReviewRequestCount = TotalReviewRequests(first) + TotalReviewRequests(second),
             TokenUsage = AcademicRunTokenUsage.Sum(Usage(first), Usage(second)),
             Composition = AcademicRequestComposition.Sum(InputComposition(first), InputComposition(second)),
             RepairRequested = Repairs(first).Requested + Repairs(second).Requested,

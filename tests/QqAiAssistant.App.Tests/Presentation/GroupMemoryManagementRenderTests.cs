@@ -285,6 +285,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             AcademicSnapshotOffUiThreadTests.AssertMemoryViewReadsOffTheUiThreadAndOnlyWhileShown();
             AcademicSnapshotOffUiThreadTests.AssertDrawerRefreshReadsOffTheUiThread();
             AcademicSnapshotOffUiThreadTests.AssertLedgerSkipsOffPageRebuildsVirtualizesListAndReconcilesInPlace();
+            LedgerOptimizationTests.AssertLedgerHeadingAndHeroMessages();
         }
         finally
         {

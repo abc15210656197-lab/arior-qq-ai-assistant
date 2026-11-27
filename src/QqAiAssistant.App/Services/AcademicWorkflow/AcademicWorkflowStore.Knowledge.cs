@@ -202,40 +202,6 @@ public sealed partial class AcademicWorkflowStore
         return KnowledgeCards.Any(card => card.Id == id && card.IsInUse);
     }
 
-    /// <summary>
-    /// When the user corrects an item's place from a phrase that names no place by itself (老地方, 那间教室) to a concrete
-    /// place, proposes that reading as a card of the item's group. One correction is a single case, so the card waits
-    /// for the user whatever 新规则生效方式 says.
-    /// </summary>
-    internal bool ProposeLocationKnowledge(AcademicItem before, string? location, IReadOnlySet<string> groups, DateTimeOffset now)
-    {
-        ArgumentNullException.ThrowIfNull(before);
-        ArgumentNullException.ThrowIfNull(groups);
-        var phrase = MemoryDisplayText.Clean(before.Value.Location ?? "").Trim();
-        var place = MemoryDisplayText.Clean(location ?? "").Trim();
-        if (phrase.Length is 0 or > 12 || place.Length is 0 or > 60 || phrase.Contains('\n') || place.Contains('\n') ||
-            phrase.Any(char.IsDigit) || AcademicKnowledgeText.Normalize(phrase).Length == 0 ||
-            AcademicKnowledgeText.Mentions(place, phrase) || AcademicKnowledgeText.Mentions(phrase, place)) return false;
-        if (before.Sources.FirstOrDefault(source => groups.Contains(source.GroupId)) is not { } origin) return false;
-        var evidence = before.Value.Evidence;
-        var card = new AcademicKnowledgeCard(NewId(), AcademicKnowledgeKind.Place, phrase + "指" + place, origin.GroupId,
-            AcademicKnowledgeOrigin.Correction, AcademicKnowledgeStatus.Pending, now.ToUniversalTime(), now.ToUniversalTime())
-        {
-            Key = phrase,
-            Citations = AcademicKnowledgeText.ValidText(evidence, 1600) && AcademicKnowledgeText.Mentions(evidence, phrase)
-                ? [new AcademicKnowledgeCitation(origin.GroupId, origin.MessageId, evidence, origin.SentAtUtc)]
-                : []
-        };
-        if (!card.IsValid) return false;
-        lock (_sync)
-        {
-            var cards = KnowledgeCards.ToList();
-            IntegrateKnowledge(cards, card, autoApply: false, now);
-            PersistKnowledge(cards);
-            return true;
-        }
-    }
-
     /// <summary>Those of the given groups whose old memory text has been taken into cards.</summary>
     internal IReadOnlySet<string> ReadKnowledgeMigratedGroups(IReadOnlySet<string> groups)
     {

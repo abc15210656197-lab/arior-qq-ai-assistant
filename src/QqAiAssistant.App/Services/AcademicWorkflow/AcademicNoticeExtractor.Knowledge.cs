@@ -104,6 +104,7 @@ public sealed partial class AcademicNoticeExtractor
                 doubtful.Select(proposal => new AcademicKnowledgeReview.Claim(proposal.Text, proposal.Key,
                     texts.GetValueOrDefault(proposal.Source.MessageId) ?? proposal.Quote)).ToArray(),
                 cancellationToken).ConfigureAwait(false);
+            result.ReviewRequestCount += Math.Max(1, (doubtful.Length + AcademicKnowledgeReview.MaximumClaimsPerCall - 1) / AcademicKnowledgeReview.MaximumClaimsPerCall);
             result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, usage);
             result.Knowledge.AddRange(approved.Order().Select(index => doubtful[index] with { Accepted = true }));
         }

@@ -299,6 +299,12 @@ public partial class MainWindow : Window
 
     private void ComposerMenuAction_OnClick(object sender, RoutedEventArgs eventArgs) => CloseComposerMenus();
 
+    private void ComposerQuickPrompt_OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)
+    {
+        if (sender is FrameworkElement element && eventArgs.NewValue is true && element.IsLoaded)
+            MotionReveal.Play(element, offsetY: 0, offsetX: 0, durationMs: 160);
+    }
+
     private void CloseComposerMenus()
     {
         ComposerPlusToggle.IsChecked = false;

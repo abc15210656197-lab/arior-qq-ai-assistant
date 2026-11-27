@@ -19,6 +19,8 @@ internal sealed partial class AcademicWorkflowController
     private string? _communityActiveGroup;
     private string? _communityActiveStage;
     private DateTimeOffset? _communityActiveStartedUtc;
+    private IReadOnlyList<AcademicProcessingLiveMessage> _communityActiveMessages = [];
+    private int _communityActiveMessageTotalCount;
     private bool _communityRefreshRequested;
     private DateTimeOffset? _communitySucceededStart;
     private long _communitySucceededAuthorization;
@@ -47,6 +49,8 @@ internal sealed partial class AcademicWorkflowController
         _communityStatus = null;
         _communityActiveGroup = _communityActiveStage = null;
         _communityActiveStartedUtc = null;
+        _communityActiveMessages = [];
+        _communityActiveMessageTotalCount = 0;
         _communityRefreshRequested = false;
         _communitySucceededStart = null;
         _communitySucceededIds.Clear();
@@ -104,6 +108,11 @@ internal sealed partial class AcademicWorkflowController
             authorizedFrom = snapshot.EnabledAtUtc.Value.AddDays(-7);
             selectedProvider = CaptureProviderOverride();
             operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            _communityActiveGroup = group.Name;
+            _communityActiveStage = $"准备重新整理指定批次（{retry.Messages.Length:N0} 条）…";
+            _communityActiveStartedUtc = DateTimeOffset.UtcNow;
+            _communityActiveMessages = [];
+            _communityActiveMessageTotalCount = retry.Messages.Length;
             _communityStatus = $"正在重新整理 {group.Name} 的指定批次…";
         }
 
@@ -132,6 +141,21 @@ internal sealed partial class AcademicWorkflowController
                 return true;
             }
             preparedBatch = matched.ToList();
+            void UpdateRetryBatch(string stage)
+            {
+                var previews = AcademicProcessingLedgerBuilder.BuildLiveMessages(preparedBatch);
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(_communityRun, operation) || token.IsCancellationRequested) return;
+                    _communityActiveGroup = group.Name;
+                    _communityActiveStage = stage;
+                    _communityActiveStartedUtc = batchStartedUtc;
+                    _communityActiveMessages = previews;
+                    _communityActiveMessageTotalCount = preparedBatch.Count;
+                }
+                Changed?.Invoke();
+            }
+            UpdateRetryBatch($"准备本批 {preparedBatch.Count:N0} 条消息和附件");
             var overlapLimit = ReadingOptionsFor(preparedBatch[0].Source).CommunityOverlapMessages;
             var firstAnchorTime = preparedBatch[0].Source.SentAtUtc;
             var transcript = messages
@@ -150,6 +174,7 @@ internal sealed partial class AcademicWorkflowController
             var originalTranscript = transcript.Concat(preparedBatch).ToArray();
             var verification = VerificationOptionsFor(preparedBatch[0].Source);
             using var checks = UseChecksOf(model, preparedBatch[0].Source);
+            UpdateRetryBatch($"模型正在重新通读本批 {preparedBatch.Count:N0} 条消息");
             var candidates = await ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
                 ExtractWithContextExpansionAsync(account, store, subBatch,
                     part => model.Extractor.ExtractCommunityChronologicalAsync(part,
@@ -210,7 +235,14 @@ internal sealed partial class AcademicWorkflowController
             {
                 lock (_gate)
                 {
-                    if (ReferenceEquals(_communityRun, operation)) _communityRun = null;
+                    if (ReferenceEquals(_communityRun, operation))
+                    {
+                        _communityRun = null;
+                        _communityActiveGroup = _communityActiveStage = null;
+                        _communityActiveStartedUtc = null;
+                        _communityActiveMessages = [];
+                        _communityActiveMessageTotalCount = 0;
+                    }
                     operation.Dispose();
                 }
                 if (!stop.IsCancellationRequested) Changed?.Invoke();
@@ -301,12 +333,15 @@ internal sealed partial class AcademicWorkflowController
                 var preparedBatch = batch.ToList();
                 void UpdateActiveBatch(string stage)
                 {
+                    var previews = AcademicProcessingLedgerBuilder.BuildLiveMessages(preparedBatch);
                     lock (_gate)
                     {
                         if (!ReferenceEquals(_communityRun, operation) || token.IsCancellationRequested) return;
                         _communityActiveGroup = batch[0].Source.GroupName;
                         _communityActiveStage = stage;
                         _communityActiveStartedUtc = batchStartedUtc;
+                        _communityActiveMessages = previews;
+                        _communityActiveMessageTotalCount = preparedBatch.Count;
                     }
                     Changed?.Invoke();
                 }
@@ -478,6 +513,8 @@ internal sealed partial class AcademicWorkflowController
                         _communityRun = null;
                         _communityActiveGroup = _communityActiveStage = null;
                         _communityActiveStartedUtc = null;
+                        _communityActiveMessages = [];
+                        _communityActiveMessageTotalCount = 0;
                     }
                     operation.Dispose();
                 }
