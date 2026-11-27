@@ -341,15 +341,18 @@ internal partial class AcademicDrawer
         LedgerFragmentsHeader.Text = $"存疑碎片（{fragments.Length}）";
         ReconcileUniqueRows(_ledgerFragments, fragments, fragment => fragment.Id, (left, right) => left.SameContent(right));
 
-        var totalDuration = TimeSpan.FromTicks(matchedRuns.Sum(run => Math.Max(0, (run.FinishedAtUtc - run.StartedAtUtc).Ticks)));
-        var reported = matchedRuns.Where(run => run.TokenUsage is not null).ToArray();
+        var usageRuns = _ledgerFilter == LedgerFilter.All ? _snapshot.RecordedProcessingLedger :
+            matchedRuns.SelectMany(run => run.PreviousFailedAttempts.Prepend(run)).DistinctBy(run => run.Id).ToArray();
+        var totalDuration = TimeSpan.FromTicks(usageRuns.Sum(run => Math.Max(0, (run.FinishedAtUtc - run.StartedAtUtc).Ticks)));
+        var reported = usageRuns.Where(run => run.TokenUsage is not null).ToArray();
         var total = reported.Aggregate((AcademicRunTokenUsage?)null, (sum, run) => AcademicRunTokenUsage.Sum(sum, run.TokenUsage));
         LedgerUsageTotalText.Visibility = Visible(matchedRuns.Length > 0 && (total is not null || totalDuration.TotalSeconds >= 0.2));
         var durationNote = totalDuration.TotalSeconds >= 0.2 ? $"累计耗时 {FormatDuration(totalDuration)}" : null;
         var usageNote = total is null ? null : $"{total.Describe()}（合计 {total.InputTokens + total.OutputTokens:N0} token）";
-        var composition = matchedRuns.Aggregate((AcademicRequestComposition?)null, (sum, run) => AcademicRequestComposition.Sum(sum, run.InputComposition));
+        var composition = usageRuns.Aggregate((AcademicRequestComposition?)null, (sum, run) => AcademicRequestComposition.Sum(sum, run.InputComposition));
         var compositionNote = composition is { TotalCharacters: > 0 } ? composition.DescribeShares() : null;
-        var scopeLabel = _ledgerFilter == LedgerFilter.All ? $"已保存的 {matchedRuns.Length} 批记录" : $"当前筛选 {matchedRuns.Length} 批记录";
+        var scopeLabel = _ledgerFilter == LedgerFilter.All ? $"已保存的 {usageRuns.Count} 批记录" : $"当前筛选 {usageRuns.Count} 批记录";
+        if (usageRuns.Count > matchedRuns.Length) scopeLabel += $"，显示 {matchedRuns.Length} 张卡";
         LedgerUsageTotalText.Text = matchedRuns.Length == 0 ? "" :
             $"{scopeLabel}（{reported.Length} 批有用量记录）：" +
             string.Join(" · ", new[] { durationNote, usageNote }.Where(part => !string.IsNullOrWhiteSpace(part))) +
@@ -638,43 +641,21 @@ internal partial class AcademicDrawer
         var result = new Dictionary<string, LedgerLiveRunState>(StringComparer.Ordinal);
         if (allRuns.Count == 0 || live is not { IsActive: true }) return result;
 
-        var activeIds = live.ActiveMessages
-            .Select(m => m.MessageId)
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .ToHashSet(StringComparer.Ordinal);
+        var activeSources = live.ActiveMessages.Select(message =>
+            (message.IsCommunity ? AcademicProcessingRunMode.Community : AcademicProcessingRunMode.Official,
+                message.GroupId, message.MessageId, message.SentAtUtc)).ToHashSet();
 
-        if (activeIds.Count == 0) return result;
+        if (activeSources.Count == 0) return result;
 
-        var claimedIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var run in allRuns)
         {
-            if (run.Entries.Length == 0) continue;
-            var allHeldBack = run.Status == AcademicProcessingRunStatus.Succeeded &&
-                run.Entries.All(e => e.Outcome == AcademicProcessingEntryOutcome.Failed);
-            var isNonSucceeded = run.Status != AcademicProcessingRunStatus.Succeeded || allHeldBack;
-
-            if (!isNonSucceeded)
+            foreach (var entry in run.Entries)
             {
-                foreach (var entry in run.Entries)
-                {
-                    if (entry.Outcome != AcademicProcessingEntryOutcome.Failed)
-                        claimedIds.Add(entry.MessageId);
-                }
-                continue;
+                if (activeSources.Remove((run.Mode, run.GroupId, entry.MessageId, entry.SentAtUtc)) &&
+                    (run.Status != AcademicProcessingRunStatus.Succeeded || entry.Outcome == AcademicProcessingEntryOutcome.Failed))
+                    result[run.Id] = LedgerLiveRunState.Processing;
             }
-
-            var unmatched = run.Entries
-                .Select(e => e.MessageId)
-                .Where(id => !string.IsNullOrWhiteSpace(id) && !claimedIds.Contains(id))
-                .ToArray();
-            if (unmatched.Length == 0) continue;
-
-            if (unmatched.Any(activeIds.Contains))
-            {
-                result[run.Id] = LedgerLiveRunState.Processing;
-                foreach (var id in unmatched)
-                    if (activeIds.Contains(id)) claimedIds.Add(id);
-            }
+            if (activeSources.Count == 0) break;
         }
         return result;
     }
@@ -740,12 +721,20 @@ internal partial class AcademicDrawer
                 : string.IsNullOrEmpty(effortLabel) ? run.ModelId : $"{run.ModelId}（{effortLabel}）";
             HasModel = ModelLabel.Length > 0;
             ErrorSummary = run.ErrorSummary ?? "";
-            HasError = ErrorSummary.Length > 0;
             CanRetry = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && run.Entries.Length > 0;
             SummaryLabel = BuildRunSummary(run);
             UsageLabel = run.TokenUsage is { } usage
                 ? $"用量：{usage.Describe()}（合计 {usage.InputTokens + usage.OutputTokens:N0} token）"
                 : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
+            if (run.PreviousFailedAttempts.Count > 0)
+            {
+                var attempts = run.PreviousFailedAttempts.Prepend(run);
+                SummaryLabel += $" · 失败 {run.PreviousFailedAttempts.Count + 1} 次 · 最近原因：{FailureReason(run)}";
+                ErrorSummary = string.Join(Environment.NewLine, attempts.Select(attempt =>
+                    $"{FormatTimeRange(attempt.StartedAtUtc, attempt.FinishedAtUtc)} · {FailureReason(attempt)}"));
+                UsageLabel = "最近一次" + UsageLabel;
+            }
+            HasError = ErrorSummary.Length > 0;
             CompositionLabel = run.InputComposition is { TotalCharacters: > 0 } sent ? sent.Describe() : "";
             HasComposition = CompositionLabel.Length > 0;
             StageTimingLabel = string.IsNullOrWhiteSpace(run.StageTimingSummary)
@@ -765,6 +754,15 @@ internal partial class AcademicDrawer
             var isCommunity = run.Mode == AcademicProcessingRunMode.Community;
             var canOpenSource = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community or AcademicProcessingRunMode.Recheck;
             Entries = run.Entries.Select(entry => new LedgerEntryViewModel(entry, run.GroupId, run.GroupName, isCommunity, canOpenSource, run.Mode)).ToArray();
+        }
+
+        private static string FailureReason(AcademicProcessingRunRecord run)
+        {
+            if (!string.IsNullOrWhiteSpace(run.ErrorSummary)) return run.ErrorSummary;
+            var reasons = run.Entries.Where(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed)
+                .Select(entry => entry.DecisionReason).Where(reason => !string.IsNullOrWhiteSpace(reason)).Distinct();
+            var description = string.Join("；", reasons);
+            return description.Length > 0 ? description : "未记录具体原因";
         }
 
         public string Id { get; }

@@ -39,12 +39,13 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    /// <summary>Resolve the retry button against the current ledger, including successes recorded since the drawer opened.</summary>
     internal AcademicProcessingRunRecord? FindProcessingRun(string runId)
     {
         if (!ValidIdentifier(runId)) return null;
         lock (_sync)
         {
-            var found = (_state.ProcessingLedger ?? []).FirstOrDefault(run => run.Id == runId);
+            var found = AcademicLedgerRetryHistory.FindForRetry(_state.ProcessingLedger ?? [], runId);
             return found is null ? null : CopyProcessingRun(found);
         }
     }

@@ -168,7 +168,17 @@ internal sealed record AcademicDrawerSnapshot(
     internal IReadOnlySet<string> KnowledgeMigratedGroups { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     /// <summary>What taking old memory into cards is doing, or why it is waiting; null when there is nothing to tell.</summary>
     internal string? KnowledgeStatus { get; init; }
-    internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger { get; init; } = [];
+    private readonly IReadOnlyList<AcademicProcessingRunRecord> _visibleLedger = [];
+    internal IReadOnlyList<AcademicProcessingRunRecord> RecordedProcessingLedger { get; private init; } = [];
+    internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger
+    {
+        get => _visibleLedger;
+        init
+        {
+            RecordedProcessingLedger = value;
+            _visibleLedger = AcademicLedgerRetryHistory.VisibleRuns(value);
+        }
+    }
     /// <summary>Open fragments of authorized groups, newest first.</summary>
     internal IReadOnlyList<AcademicOpenFragment> OpenFragments { get; init; } = [];
     internal AcademicProcessingLiveState? ProcessingLiveState { get; init; }

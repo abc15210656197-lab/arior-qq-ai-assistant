@@ -79,6 +79,9 @@ public sealed record AcademicProcessingRunRecord(
     string? ErrorSummary,
     AcademicProcessingRunEntry[] Entries)
 {
+    /// <summary>Earlier attempts for the same unresolved notices, attached only to the drawer projection.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<AcademicProcessingRunRecord> PreviousFailedAttempts { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? RawModelOutput { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
