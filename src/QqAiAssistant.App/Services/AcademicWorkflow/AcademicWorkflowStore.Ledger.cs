@@ -64,7 +64,7 @@ public sealed partial class AcademicWorkflowStore
     /// With <paramref name="replaceEarlierResults"/>, each message's earlier untouched results are replaced when it is applied.
     /// </summary>
     internal int ReenqueueOfficialMessagesForRetry(string groupId, string groupName,
-        IReadOnlyList<(string MessageId, DateTimeOffset SentAtUtc)> messages, DateTimeOffset now, bool replaceEarlierResults = false)
+        IReadOnlyList<(string MessageId, DateTimeOffset SentAtUtc)> messages, DateTimeOffset now, bool replaceEarlierResults = false, bool failedRun = false)
     {
         ArgumentNullException.ThrowIfNull(messages);
         if (!ValidGroupId(groupId) || string.IsNullOrWhiteSpace(groupName) || now == default)
@@ -74,12 +74,23 @@ public sealed partial class AcademicWorkflowStore
             if (!CanSendToCurrentRecipient || !IsAuthorized(groupId))
                 throw new InvalidOperationException("该群当前未在已授权的立即读取范围内，无法直接重跑。");
             var jobs = new List<AcademicJob>();
+            var historical = failedRun ? HistoricalOfficialFailures(_state.ProcessingLedger ?? []) : null;
             foreach (var (messageId, sentAtUtc) in messages.DistinctBy(m => m.MessageId, StringComparer.Ordinal))
             {
                 if (!ValidIdentifier(messageId) || sentAtUtc == default) continue;
                 var source = new AcademicSource(messageId, groupId, groupName, sentAtUtc.ToUniversalTime());
-                jobs.Add(new AcademicJob(source, IsPreview: false, Attempts: 0, RetryAtUtc: now.ToUniversalTime(), AuthorizationVersion: 0)
-                    { ReplacesEarlierResults = replaceEarlierResults });
+                if (_pending.TryGetValue(messageId, out var pending))
+                {
+                    if (pending.Source.GroupId != groupId || pending.Source.SentAtUtc != sentAtUtc ||
+                        pending.ManualRetryGranted || pending.AttemptInProgress && pending.AutomaticClosed) continue;
+                    jobs.Add(GrantManualAttempt(pending, now) with { ReplacesEarlierResults = pending.AttemptInProgress ? pending.ReplacesEarlierResults : replaceEarlierResults });
+                }
+                else
+                {
+                    var attempts = historical?.GetValueOrDefault((groupId, messageId, sentAtUtc)) ?? 0;
+                    jobs.Add(RestoreSourceBudget(new AcademicJob(source, IsPreview: false, attempts, now.ToUniversalTime(), AuthorizationVersion: 0)
+                        { TracksAttempts = true, AutomaticClosed = true, ManualRetryGranted = true, ReplacesEarlierResults = replaceEarlierResults }, manual: true)!);
+                }
             }
             if (jobs.Count == 0) return 0;
             var newlyPending = jobs.Count(job => !_pending.ContainsKey(job.Source.MessageId));

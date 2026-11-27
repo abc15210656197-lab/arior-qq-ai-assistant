@@ -218,6 +218,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 else if (archiveStatus is not null)
                     status = archiveStatus;
             }
+            if (workflow is { Enabled: true, ServiceRetryAtUtc: { } serviceRetry })
+                status = $"供应商额度暂不可用，预计 {serviceRetry.ToLocalTime():MM-dd HH:mm} 恢复。新消息继续收取。";
             var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
                     workflow.GroupIds.Count + workflow.CommunityGroupIds.Count > 0, workflow?.PreviewFailures ?? 0, scopeChanged,
@@ -309,10 +311,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _resummaryBlocked = false;
         ClearFailureHold();
         _officialNextSummaryUtc = default;
-        _communityRetryAfter = default;
-        _communityRefreshRequested |= _communityFailures > 0;
-        if (_communityRefreshRequested) SignalCommunity();
-        store.RetryPending(DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        if (store.QueueAllFailedCommunityRetries(now) > 0) SignalCommunity();
+        store.RetryPending(now);
     });
 
     public Task RefreshAsync() => ChangeAsync(store =>
@@ -326,7 +327,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _officialNextSummaryUtc = default;
         _officialSummaryCycleActive = false;
         ClearFailureHold();
-        store.RetryPending(now);
         store.StartArchiveRefresh(snapshot.AuthorizationVersion, now);
         store.StartResummary(snapshot.AuthorizationVersion, force: true);
         _refreshRequestVersion++;
@@ -754,11 +754,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     internal static TimeSpan ModelOutagePause(int consecutiveOutages) =>
         GrowingPause(TimeSpan.FromMinutes(5), TimeSpan.FromHours(1), consecutiveOutages);
 
-    private static string ModelOutageNotice(string code, TimeSpan pause, string service) =>
-        (code is "rate_limited" or "provider_rate_limited"
-            ? $"{service}额度或请求频率受限，"
-            : code == "cli_unavailable" ? "本机 Codex CLI 暂不可用，" : $"{service}暂时连不上，") +
-        $"待处理通知已保留，未计入失败次数；约 {Math.Max(1, (int)Math.Round(pause.TotalMinutes))} 分钟后自动重试，也可在学业页手动重试。";
 
     private AcademicCandidate RecoverStoredSchedule(string account, Dictionary<string, string> allowed,
         AcademicItem item, CancellationToken token, AcademicCandidate? previous = null)
@@ -782,6 +777,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
         return recovered ?? item.Value;
     }
+
+    private sealed class OfficialDispatchDeferredException : Exception { }
 
     private async Task<bool> ProcessAsync(CancellationToken stop)
     {
@@ -808,6 +805,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             operation = _running = CancellationTokenSource.CreateLinkedTokenSource(stop);
         }
         var token = operation.Token;
+        AcademicJob[] attempted = [];
         try
         {
             // Read on the worker once. Every model call in this batch uses this exact snapshot.
@@ -843,6 +841,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var receiptCapacity = Math.Min(24, AcademicWorkflowStore.MaximumPendingJobs - snapshot.Pending);
             if (receiptCapacity > 0) ReceiveRealtimeJobs(account, store, allowed, receiptCapacity, token);
             var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion, ignoredReadingGroups, token);
+            if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null) return archiveRefreshPending;
             var learningSettings = store.ReadLearningSnapshot().Settings;
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
             // The organizing interval applies when the quiet window is off, or on top of it when the advanced option
@@ -956,8 +955,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var first = jobs[0];
             // Retrying separately lets a malformed or unusually dense notice
             // fail independently of the other notices in its original batch.
-            var batch = first.Attempts > 0 ? [first] : jobs.Where(job =>
-                job.Attempts == 0 && job.Source.GroupId == first.Source.GroupId && job.IsPreview == first.IsPreview).ToArray();
+            var batch = first.Attempts > 0 || first.ManualRetryGranted ? [first] : jobs.Where(job =>
+                job.Attempts == 0 && !job.ManualRetryGranted && job.Source.GroupId == first.Source.GroupId && job.IsPreview == first.IsPreview).ToArray();
             if (memory.Unavailable) return false;
             var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             if (!first.IsPreview)
@@ -986,6 +985,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var reading = ReadingOptionsFor(job.Source);
                 notices.Add(new(job.Source, text, message?.SenderDisplayName)
                 {
+                    RepairFeedback = job.RetryFeedback,
                     LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
                     ReadsWebLinks = reading.ReadWebLinks,
                     MediaReferences = AcademicNoticeContextSelector.MediaOf(message, job.Source)
@@ -996,7 +996,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var batchStartedUtc = DateTimeOffset.UtcNow;
             var batchGroupId = first.Source.GroupId;
             var batchGroupName = first.Source.GroupName;
-            var triggerReason = first.Attempts > 0 ? "失败重试"
+            var triggerReason = first.ManualRetryGranted ? "手动重试一次" : first.Attempts > 0 ? "失败重试"
                 : selected.Any(job => job.ReplacesEarlierResults) ? "手动重跑批次"
                 : wasFlushQuietRequested ? "手动立即整理"
                 : wasRefreshRequested ? "全面刷新"
@@ -1009,6 +1009,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 AttachContext(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
                     AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token);
                 await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token);
+                // Commit one image-budget batch at a time. Later batches have not been sent and keep their full budget.
+                var firstImageBatch = AcademicNoticeMediaReader.SplitByImageBudget(notices).FirstOrDefault();
+                if (firstImageBatch is not null && firstImageBatch.Count < notices.Count)
+                {
+                    var retainedIds = firstImageBatch.Select(notice => notice.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+                    notices.RemoveAll(notice => !retainedIds.Contains(notice.Source.MessageId));
+                    selected.RemoveAll(job => !retainedIds.Contains(job.Source.MessageId));
+                }
                 // Fragments left on earlier messages of this group, so a new message can complete one.
                 var openFragments = store.ReadOpenFragments(batchGroupId, DateTimeOffset.UtcNow);
                 if (openFragments.Count > 0)
@@ -1018,40 +1026,42 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var verification = VerificationOptionsFor(first.Source);
                 using var checks = UseChecksOf(model, first.Source);
                 SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc, notices);
-                extracted = await ExtractInImageBudgetBatchesAsync(notices, subBatch =>
-                    ExtractWithContextExpansionAsync(account, store, subBatch, part =>
-                        part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
-                            ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
-                                verification.VerifyWithProgram, verification.VerifyWithAi)
-                            : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                                model.ModelId, model.ReasoningEffort, acceptPartialResults: true,
-                                verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token), token);
+                bool sent = false;
+                extracted = await ExtractWithContextExpansionAsync(account, store, notices, part => BackgroundLocalAiClient.OnDispatchAsync(model.Client, () =>
+                {
+                    if (!sent)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        attempted = store.BeginOfficialAttempts(selected, DateTimeOffset.UtcNow);
+                        if (attempted.Length == 0) throw new OfficialDispatchDeferredException();
+                        selected = attempted.ToList();
+                        sent = true;
+                    }
+                }, () => part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
+                        ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
+                            verification.VerifyWithProgram, verification.VerifyWithAi, useQueueForRepair: true)
+                        : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
+                            model.ModelId, model.ReasoningEffort, acceptPartialResults: true,
+                            verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi, useQueueForRepair: true)), token);
             }
+            catch (OfficialDispatchDeferredException) { return false; }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (LocalAiException error) when (error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
+            catch (LocalAiException error) when (error.IsAccountQuota || IsModelOutage(error.Code) ||
+                error.Code is "authentication_failed" or "credential_unavailable" or "model_not_listed")
             {
                 _modelPrepared = false;
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
-                // Without a pause the worker would resend the same batch on every wake-up until the sign-in is fixed.
-                lock (_gate) _retryAfterUtc = DateTimeOffset.UtcNow + ModelOutagePause(++_modelOutageStreak);
-                SetNotice($"{model.ProviderLabel} 暂无法使用 {model.ModelId}。待处理通知已保存在本机。", true);
-                return false;
-            }
-            catch (LocalAiException error) when (IsModelOutage(error.Code))
-            {
-                // Quota, rate limit or an unreachable service says nothing about these notices. Retrying them
-                // at 10/20/40 s would mark every pending notice as failed within a minute of a quota running out.
-                // Keep their attempts and pause the whole worker instead, growing while the outage lasts.
-                _modelPrepared = false;
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
-                TimeSpan pause;
+                var now = DateTimeOffset.UtcNow;
                 lock (_gate)
                 {
-                    pause = ModelOutagePause(++_modelOutageStreak);
-                    _retryAfterUtc = DateTimeOffset.UtcNow + pause;
+                    token.ThrowIfCancellationRequested();
+                    if (error.IsAccountQuota && error.RetryAtUtc is { } cutoff) store.ObserveAcademicServiceHold(cutoff);
+                    var retryAt = error.RetryAtUtc ?? now + ModelOutagePause(++_modelOutageStreak);
+                    store.FinishOfficialAttempts(selected, now, retryAt);
                 }
-                SetNotice(ModelOutageNotice(error.Code, pause, model.ProviderLabel), true);
-                return false;
+                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId,
+                    batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
+                SetNotice("服务暂未完成本批通知，已保存处理进度。", true);
+                return true;
             }
             catch (Exception error)
             {
@@ -1060,7 +1070,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
-                    foreach (var job in selected) store.Retry(job, DateTimeOffset.UtcNow);
+                    var feedback = AcademicNoticeExtractor.RejectionReason(error) is { } rule
+                        ? AcademicNoticeExtractor.RepairFeedbackFor(rule) : null;
+                    store.FinishOfficialAttempts(selected, DateTimeOffset.UtcNow, retryFeedback: feedback);
                 }
                 var failed = store.Snapshot(includeTimetableItems: false).Failed;
                 SetNotice(failed > 0
@@ -1087,7 +1099,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 {
                     token.ThrowIfCancellationRequested();
                     foreach (var job in selected.Where(job => failedNotices.ContainsKey(job.Source.MessageId)))
-                        store.Retry(job, DateTimeOffset.UtcNow);
+                        store.FinishOfficialAttempts([job], DateTimeOffset.UtcNow, retryFeedback:
+                            AcademicNoticeExtractor.RepairFeedbackFor(failedNotices[job.Source.MessageId]));
                 }
             }
             Apply(store, selected.Where(job => !failedNotices.ContainsKey(job.Source.MessageId))
@@ -1099,6 +1112,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
         finally
         {
+            store.FinishOfficialAttempts(attempted, DateTimeOffset.UtcNow);
             lock (_gate)
             {
                 if (ReferenceEquals(_running, operation)) _running = null;
@@ -1148,6 +1162,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private async Task<bool> PrepareModelAsync(AcademicSummaryModel model, CancellationToken token)
     {
+        AcademicWorkflowStore? requestedStore;
+        lock (_gate) requestedStore = _store;
+        if (requestedStore?.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null) return false;
         if (_modelPrepared && _preparedSummaryModel == model.ModelId) return true;
         try
         {
@@ -1160,6 +1177,16 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             return prepared;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (LocalAiException error) when (error.IsAccountQuota && error.RetryAtUtc.HasValue)
+        {
+            lock (_gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (ReferenceEquals(requestedStore, _store)) requestedStore?.ObserveAcademicServiceHold(error.RetryAtUtc.Value);
+            }
+            SetNotice($"{model.ProviderLabel} 的额度暂不可用，已保留待处理通知。");
+            return false;
+        }
         catch
         {
             SetNotice($"暂时连不上 {model.ProviderLabel}。待处理通知已保存在本机，请检查模型连接设置。");
@@ -1207,7 +1234,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractLongNoticeAsync(
         AcademicNotice notice, CancellationToken token, string? workspaceMemory, string? workspaceFeedback,
-        string? dynamicContextMemory, AcademicSummaryModel model, bool verifyWithProgram = true, bool? verifyWithAi = null)
+        string? dynamicContextMemory, AcademicSummaryModel model, bool verifyWithProgram = true, bool? verifyWithAi = null, bool useQueueForRepair = false)
     {
         var results = new List<AcademicCandidate>();
         var questions = new List<AcademicClarificationProposal>();
@@ -1223,7 +1250,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (start + length < notice.Text.Length && char.IsHighSurrogate(notice.Text[start + length - 1])) length--;
             var parts = await model.Extractor.ExtractAsync([notice with { Text = notice.Text.Substring(start, length) }], token,
                 workspaceMemory, workspaceFeedback, dynamicContextMemory, model.ModelId, model.ReasoningEffort,
-                verifyWithProgram: verifyWithProgram, verifyWithAi: verifyWithAi);
+                verifyWithProgram: verifyWithProgram, verifyWithAi: verifyWithAi, useQueueForRepair: useQueueForRepair);
             results.AddRange(parts[notice.Source.MessageId].Select(candidate => candidate.ReviewReason is not null
                 ? candidate : candidate.RequireReview("原通知过长，已分段整理，请核对其他段落是否有补充条件。")));
             questions.AddRange(AcademicExtractionResult.Questions(parts));
@@ -1378,8 +1405,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         if (run.Mode == AcademicProcessingRunMode.Official)
         {
             var messages = run.Entries.Select(e => (e.MessageId, e.SentAtUtc)).ToArray();
-            var queued = store.ReenqueueOfficialMessagesForRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow, replace);
-            if (queued == 0) throw new InvalidOperationException("没有可重新整理的原消息。");
+            var queued = store.ReenqueueOfficialMessagesForRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow, replace,
+                failedRun: run.Status != AcademicProcessingRunStatus.Succeeded || run.Entries.Any(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed));
+            if (queued == 0) return;
             _officialNextSummaryUtc = default;
             _quietWindowWakeUtc = null;
             _flushQuietRequested = true;
@@ -1397,10 +1425,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 .DistinctBy(e => e.MessageId, StringComparer.Ordinal)
                 .Select(e => (e.MessageId, e.SentAtUtc)).ToArray();
             if (messages.Length == 0) throw new InvalidOperationException("没有可重新整理的原消息。");
-            _communityRetryAfter = default;
-            _communityFailures = 0;
-            foreach (var entry in messages) _communitySucceededIds.Remove(entry.MessageId);
-            _communityLedgerRetries.Enqueue(new CommunityLedgerRetry(run.GroupId, run.GroupName, messages, replace));
+            store.QueueCommunityManualRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow, replace);
             SignalCommunity();
             return;
         }

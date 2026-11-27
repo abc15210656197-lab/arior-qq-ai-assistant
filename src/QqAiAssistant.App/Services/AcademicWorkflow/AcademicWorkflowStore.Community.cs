@@ -143,8 +143,8 @@ public sealed partial class AcademicWorkflowStore
             var learnedResults = results.ToDictionary(result => result.Source.MessageId, result => result.Candidates, StringComparer.Ordinal);
             // A successful extraction may correctly produce no item while still supplying useful background.
             foreach (var notice in successfulNotices ?? []) learnedResults.TryAdd(notice.Source.MessageId, []);
-            Persist(WithLearningSummaries(_state with { Items = items.ToArray(),
-                CommunityThroughUtc = advanceCursor ? throughUtc.ToUniversalTime() : _state.CommunityThroughUtc },
+            Persist(WithLearningSummaries(WithSuccessfulCommunityAttempts(_state with { Items = items.ToArray(),
+                CommunityThroughUtc = advanceCursor ? throughUtc.ToUniversalTime() : _state.CommunityThroughUtc }, results.Select(result => result.Source)),
                 successfulNotices, learnedResults, DateTimeOffset.UtcNow));
             return true;
         }
@@ -220,7 +220,7 @@ public sealed partial class AcademicWorkflowStore
                 { Source = notice.Source with { IsCommunity = true } }).ToArray();
             var learnedResults = results.ToDictionary(result => result.Source.MessageId, result => result.Candidates, StringComparer.Ordinal);
             foreach (var notice in successfulNotices ?? []) learnedResults.TryAdd(notice.Source.MessageId, []);
-            Persist(WithLearningSummaries(_state with { Items = items.ToArray() },
+            Persist(WithLearningSummaries(WithSuccessfulCommunityAttempts(_state with { Items = items.ToArray() }, results.Select(result => result.Source)),
                 successfulNotices, learnedResults, DateTimeOffset.UtcNow));
             return true;
         }

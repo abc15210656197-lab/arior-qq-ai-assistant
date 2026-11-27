@@ -22,7 +22,7 @@ public sealed partial class AcademicWorkflowStore
     private const int MaximumRevisionsPerItem = 20;
     private const int MaximumAuthorizedGroups = 256;
     internal const int MaximumResultsPerMessage = 128;
-    private const int MaximumAttempts = 4;
+    private const int MaximumAttempts = 3;
     private static readonly IReadOnlyDictionary<string, DateTimeOffset> NoHandledJobs = new Dictionary<string, DateTimeOffset>();
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -50,6 +50,8 @@ public sealed partial class AcademicWorkflowStore
         _advancedOptions = CurrentAdvancedOptions;
         _timetableItems = ProjectTimetables(_state.Timetables);
         _previousPayload = payload;
+        var recoveredJobs = new List<AcademicJob>();
+        var historicalAttempts = HistoricalOfficialFailures(_state.ProcessingLedger ?? []);
         foreach (var row in jobs)
         {
             if (row.PendingPayload is null)
@@ -60,15 +62,19 @@ public sealed partial class AcademicWorkflowStore
                     ?? throw new InvalidDataException("Invalid academic workflow job.");
                 ValidateSource(job.Source);
                 if (job.Source.MessageId != row.MessageId || job.Source.SentAtUtc.UtcTicks != row.SentUtcTicks ||
-                    job.Attempts is < 0 or > MaximumAttempts || job.RetryAtUtc == default ||
-                    IsFailed(job) != (job.Attempts == MaximumAttempts) || job.Source.IsCommunity ||
+                    job.Attempts < 0 || job.Attempts > (job.TracksAttempts ? MaximumAttempts : 4) || job.RetryAtUtc == default || job.Source.IsCommunity ||
                     !_state.GroupIds.Contains(job.Source.GroupId))
                     throw new InvalidDataException("Invalid academic workflow job identity.");
-                _pending.Add(row.MessageId, job);
+                var recovered = RecoverOfficialJob(job, historicalAttempts);
+                _pending.Add(row.MessageId, recovered);
+                if (recovered != job) recoveredJobs.Add(recovered);
             }
         }
         if (_pending.Count > MaximumPendingJobs || _processed.Count > MaximumProcessedJobs)
             throw new InvalidDataException("Academic workflow jobs exceed their storage limit.");
+        // Record recovered budgets once, even if the visible ledger is later cleared.
+        if (recoveredJobs.Count > 0) Persist(_state, recoveredJobs, NoHandledJobs, []);
+        RecoverCommunityAttempts();
     }
 
     public AcademicWorkflowSnapshot Snapshot(bool includeTimetableItems = true, IReadOnlySet<string>? availableGroupIds = null)
@@ -86,7 +92,7 @@ public sealed partial class AcademicWorkflowStore
                     : items.Select(CopyItem).ToArray(),
                 pending.Length, pending.Count(job => job.IsPreview),
                 _state.PreviewConfirmed, _state.PreviewSeeded,
-                CanSendToCurrentRecipient ? pending.Where(job => !IsFailed(job)).Select(job => (DateTimeOffset?)job.RetryAtUtc).Min() : null,
+                CanSendToCurrentRecipient ? pending.Where(job => !IsFailed(job) && !job.AttemptInProgress).Select(job => (DateTimeOffset?)job.RetryAtUtc).Min() : null,
                 _state.AuthorizationVersion, pending.Count(IsFailed), pending.Count(job => job.IsPreview && IsFailed(job)),
                 _state.EnabledAtUtc is not null && _state.Recipient != _currentRecipient,
                 includeTimetableItems ? Array.AsReadOnly(_state.Timetables) : null)
@@ -94,6 +100,7 @@ public sealed partial class AcademicWorkflowStore
                 CommunityGroupIds = Array.AsReadOnly(_state.CommunityGroupIds),
                 CommunityThroughUtc = _state.CommunityThroughUtc,
                 CommunityAuthorizationVersion = _state.CommunityAuthorizationVersion,
+                ServiceRetryAtUtc = ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow),
                 UndoState = GetUndoState()
             };
         }
@@ -135,9 +142,6 @@ public sealed partial class AcademicWorkflowStore
             var authorizedGroups = groups.ToHashSet(StringComparer.Ordinal);
             var removed = _pending.Values.Where(job => !authorizedGroups.Contains(job.Source.GroupId))
                 .Select(job => job.Source.MessageId).ToArray();
-            var migrated = _state.Recipient == _currentRecipient ? [] : _pending.Values
-                .Where(job => authorizedGroups.Contains(job.Source.GroupId))
-                .Select(job => job with { Attempts = 0, RetryAtUtc = now, AuthorizationVersion = 0 }).ToArray();
             var community = _state.CommunityGroupIds.Where(group => !authorizedGroups.Contains(group)).ToArray();
             Persist(_state with
             {
@@ -150,7 +154,7 @@ public sealed partial class AcademicWorkflowStore
                 CommunityThroughUtc = community.Length == 0 ? null : _state.CommunityThroughUtc,
                 CommunityAuthorizationVersion = _state.CommunityAuthorizationVersion +
                     (community.Length != _state.CommunityGroupIds.Length || community.Length > 0 && !CanSendToCurrentRecipient ? 1 : 0)
-            }, migrated, NoHandledJobs, removed);
+            }, [], NoHandledJobs, removed);
         }
     }
 
@@ -205,8 +209,8 @@ public sealed partial class AcademicWorkflowStore
             {
                 ValidateSource(source);
                 if (!source.IsCommunity && source.SentAtUtc >= cutoff && source.SentAtUtc < enabledAt && IsAuthorized(source.GroupId) &&
-                    !HasSeen(source.MessageId))
-                    jobs.TryAdd(source.MessageId, new(source, true, 0, enabledAt, 0));
+                    !HasSeen(source.MessageId) && RestoreSourceBudget(new(source, true, 0, enabledAt, 0) { TracksAttempts = true }) is { } preview)
+                    jobs.TryAdd(source.MessageId, preview);
             }
             RequirePendingCapacity(jobs.Count);
             Persist(_state with { PreviewSeeded = true }, jobs.Values.ToArray(), NoHandledJobs, []);
@@ -234,13 +238,17 @@ public sealed partial class AcademicWorkflowStore
             {
                 ValidateSource(source);
                 if (source.IsCommunity || !IsAuthorized(source.GroupId) || _processed.ContainsKey(source.MessageId)) continue;
-                if (_pending.TryGetValue(source.MessageId, out var pending) &&
-                    (!pending.IsPreview || respectPreviewBoundary)) continue;
-                var isPreview = respectPreviewBoundary && !_state.PreviewConfirmed && source.SentAtUtc < enabledAt;
-                jobs.TryAdd(source.MessageId, new(source, isPreview, 0, enabledAt, 0)
+                if (_pending.TryGetValue(source.MessageId, out var pending))
                 {
-                    ReceivedAtUtc = isPreview ? null : arrivedAt
-                });
+                    if (pending.IsPreview && !respectPreviewBoundary && !pending.AttemptInProgress)
+                        jobs.TryAdd(source.MessageId, pending with { IsPreview = false, ReceivedAtUtc = arrivedAt });
+                    continue;
+                }
+                var isPreview = respectPreviewBoundary && !_state.PreviewConfirmed && source.SentAtUtc < enabledAt;
+                if (RestoreSourceBudget(new(source, isPreview, 0, enabledAt, 0)
+                {
+                    TracksAttempts = true, ReceivedAtUtc = isPreview ? null : arrivedAt
+                }) is { } queued) jobs.TryAdd(source.MessageId, queued);
             }
             if (jobs.Count == 0) return 0;
             RequirePendingCapacity(jobs.Keys.Count(id => !_pending.ContainsKey(id)));
@@ -281,9 +289,9 @@ public sealed partial class AcademicWorkflowStore
         long authorizationVersion;
         lock (_sync)
         {
-            if (!CanSendToCurrentRecipient) return [];
+            if (!CanSendToCurrentRecipient || ReadAcademicServiceHoldUtc(now) is not null) return [];
             authorizationVersion = _state.AuthorizationVersion;
-            eligible = _pending.Values.Where(job => !IsFailed(job) && job.RetryAtUtc <= now &&
+            eligible = _pending.Values.Where(job => !IsFailed(job) && CanDispatchOfficial(job, now) &&
                     (availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId)))
                 .OrderBy(job => job.IsPreview).ThenBy(job => job.Source.SentAtUtc).ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
                 .ToArray();
@@ -298,10 +306,10 @@ public sealed partial class AcademicWorkflowStore
         var waiting = new List<AcademicQuietWaitingGroup>();
         var waitingByGroup = new List<(DateTimeOffset ReadyAtUtc, string GroupName, AcademicJob[] Jobs)>();
         // Preview jobs and retries bypass the live per-group quiet window.
-        foreach (var job in eligible.Where(item => item.IsPreview || item.Attempts > 0))
+        foreach (var job in eligible.Where(item => item.IsPreview || item.ManualRetryGranted || item.Attempts > 0))
             ready.Add(job);
 
-        foreach (var group in eligible.Where(item => !item.IsPreview && item.Attempts == 0)
+        foreach (var group in eligible.Where(item => !item.IsPreview && !item.ManualRetryGranted && item.Attempts == 0)
             .GroupBy(item => item.Source.GroupId, StringComparer.Ordinal))
         {
             var list = group.ToArray();
@@ -467,29 +475,6 @@ public sealed partial class AcademicWorkflowStore
             !ModelContextSources(current, job.Source, enabledAt.AddDays(-7)).Any(source => MayFollowPublisher(source, job.Source)))
             return null;
         return current;
-    }
-
-    public void Retry(AcademicJob job, DateTimeOffset now)
-    {
-        lock (_sync)
-        {
-            if (!IsCurrentJob(job)) return;
-            var attempts = Math.Min(job.Attempts + 1, MaximumAttempts);
-            var retryAt = attempts == MaximumAttempts ? DateTimeOffset.MaxValue : now.AddSeconds(10 * (1 << job.Attempts));
-            var updated = job with { Attempts = attempts, RetryAtUtc = retryAt, AuthorizationVersion = 0 };
-            Persist(_state, [updated], NoHandledJobs, []);
-        }
-    }
-
-    public void RetryPending(DateTimeOffset now)
-    {
-        lock (_sync)
-        {
-            if (!CanSendToCurrentRecipient) return;
-            var delayed = _pending.Values.Where(job => job.RetryAtUtc > now)
-                .Select(job => job with { Attempts = 0, RetryAtUtc = now }).ToArray();
-            if (delayed.Length > 0) Persist(_state, delayed, NoHandledJobs, []);
-        }
     }
 
     internal AcademicItem[]? GetScheduleRepairItems(string[] groups)
@@ -1024,6 +1009,7 @@ public sealed partial class AcademicWorkflowStore
     {
         if (next.Items.Length > MaximumItems)
             throw new InvalidOperationException("The academic workflow has reached its item limit.");
+        next = WithOfficialAttemptHistory(next, jobs, handled, removed);
         next = PruneRegistrationSessionSelections(next);
         next = next with { Revision = _state.Revision + 1 };
         var payload = JsonSerializer.Serialize(next, JsonOptions);
@@ -1068,7 +1054,7 @@ public sealed partial class AcademicWorkflowStore
     private bool IsCurrentJob(AcademicJob job) =>
         CanSendToCurrentRecipient && job.AuthorizationVersion == _state.AuthorizationVersion &&
         _pending.TryGetValue(job.Source.MessageId, out var pending) &&
-        (pending with { AuthorizationVersion = job.AuthorizationVersion }) == job;
+        SameOfficialAttempt(pending, job);
 
     private static AcademicWorkflowState ReadState(string payload)
     {
@@ -1085,7 +1071,7 @@ public sealed partial class AcademicWorkflowStore
             state.Enabled && (state.EnabledAtUtc is null || state.GroupIds.Length + state.CommunityGroupIds.Length == 0) ||
             state.PreviewConfirmed && !state.PreviewSeeded || !ValidResummary(state.Resummary) || !ValidArchiveRefresh(state.ArchiveRefresh) ||
             !ValidArchiveReconciliation(state.ArchiveReconciliation) || !ValidReadingRules(state.ReadingRules) ||
-            !ValidProcessingLedger(state.ProcessingLedger) || !ValidOpenFragments(state.OpenFragments))
+            !ValidCommunityAttempts(state.CommunityAttempts) || !ValidProcessingLedger(state.ProcessingLedger) || !ValidOpenFragments(state.OpenFragments))
             throw new InvalidDataException("Invalid academic workflow state.");
         return state with
         {
@@ -1174,7 +1160,7 @@ public sealed partial class AcademicWorkflowStore
 
     private static string NewId() => Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
 
-    private sealed record AcademicWorkflowState
+    private sealed partial record AcademicWorkflowState
     {
         public AcademicWorkflowState() { }
 

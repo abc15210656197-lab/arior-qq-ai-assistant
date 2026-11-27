@@ -40,6 +40,7 @@ public sealed partial class AcademicWorkflowStore
             var available = _state.Items.Where(item => remaining.Contains(item.Id) && IsResummaryItem(item))
                 .Select(item => (Item: item, Source: item.Sources.OrderBy(source => source.IsCommunity).FirstOrDefault(source =>
                     source.SentAtUtc >= start && allowed.Contains(source.GroupId) &&
+                    !(source.IsCommunity ? IsCommunityAttemptPending(source) : _pending.ContainsKey(source.MessageId)) &&
                     IsAuthorizedResummarySource(source, state))))
                 .Where(entry => entry.Source is not null).ToArray();
             if (available.Length == 0) return new([], 0, state.Updated, state.Skipped, state.Rejected);

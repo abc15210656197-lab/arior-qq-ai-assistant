@@ -122,9 +122,6 @@ public sealed partial class AcademicWorkflowStore
         var changedCommunity = !_state.CommunityGroupIds.SequenceEqual(community) || activated && community.Length > 0;
         var removed = _pending.Values.Where(job => !official.Contains(job.Source.GroupId, StringComparer.Ordinal))
             .Select(job => job.Source.MessageId).ToArray();
-        var migrated = confirm && _state.Recipient != _currentRecipient ? _pending.Values
-            .Where(job => official.Contains(job.Source.GroupId, StringComparer.Ordinal))
-            .Select(job => job with { Attempts = 0, RetryAtUtc = now, AuthorizationVersion = 0 }).ToArray() : [];
         var firstCommunity = _state.CommunityAuthorizationVersion == 0;
         // Keep the progress shared by retained groups when a rule joins their scope. When
         // the recipient or the full periodic scope changes there is no retained cursor.
@@ -144,7 +141,7 @@ public sealed partial class AcademicWorkflowStore
             CommunityThroughUtc = communityThrough,
             CommunityAuthorizationVersion = _state.CommunityAuthorizationVersion + (changedCommunity ? 1 : 0),
             CommunityCoverageVersion = firstCommunity && community.Length > 0 ? CurrentCommunityCoverageVersion : _state.CommunityCoverageVersion
-        }, migrated, NoHandledJobs, removed);
+        }, [], NoHandledJobs, removed);
     }
 
     private static bool ValidReadingRules(AcademicReadingRule[]? rules) => rules is null ||

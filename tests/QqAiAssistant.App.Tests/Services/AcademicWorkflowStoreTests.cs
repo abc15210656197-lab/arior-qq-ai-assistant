@@ -2268,7 +2268,7 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Empty(store.GetDueJobs(Start.AddSeconds(1), 2));
         store.RetryPending(Start.AddSeconds(1));
         var resumed = Assert.Single(store.GetDueJobs(Start.AddSeconds(1), 2));
-        Assert.Equal(0, resumed.Attempts);
+        Assert.Equal(1, resumed.Attempts);
         store.Apply(started, [Assignment("旧授权不会写入")], Start);
         store.Apply(resumed, [Assignment("读取课程讲义")], Start);
         Assert.Equal("读取课程讲义", Assert.Single(store.Snapshot().Items).Value.Title);
@@ -2282,7 +2282,7 @@ public sealed class AcademicWorkflowStoreTests
         store.Enable([Group], Start);
         Assert.True(store.SeedPreview([Source("failing", Start.AddMinutes(-1))], store.Snapshot().AuthorizationVersion));
         var now = Start;
-        for (var attempt = 0; attempt < 4; attempt++)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
             var job = Assert.Single(store.GetDueJobs(now, 1));
             Assert.Equal(attempt, job.Attempts);
@@ -2296,7 +2296,203 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Null(reopened.Snapshot().NextAttemptUtc);
         reopened.RetryPending(now);
         Assert.Equal(0, reopened.Snapshot().Failed);
-        Assert.Equal(0, Assert.Single(reopened.GetDueJobs(now, 1)).Attempts);
+        var granted = Assert.Single(reopened.GetDueJobs(now, 1));
+        Assert.Equal(3, granted.Attempts);
+        var started = Assert.Single(reopened.BeginOfficialAttempts([granted], now));
+        Assert.Empty(reopened.BeginOfficialAttempts([granted], now));
+        reopened.RetryPending(now);
+        reopened.FinishOfficialAttempts([started], now);
+        Assert.Empty(fixture.Open().GetDueJobs(now.AddDays(1), 2));
+    }
+
+    [Fact]
+    public void ExhaustedNoticeWaitsAcrossReopensWhileAnotherGroupAndOneManualAttemptCanComplete()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group, OtherGroup], Start);
+        var failed = Source("exhausted", Start);
+        Assert.True(store.Enqueue(failed));
+        for (var count = 1; count <= 3; count++)
+        {
+            var now = Start.AddHours(count);
+            var due = Assert.Single(store.GetDueJobs(now, 5));
+            var inFlight = Assert.Single(store.BeginOfficialAttempts([due], now));
+            Assert.Equal(count, inFlight.Attempts);
+            Assert.Empty(store.GetDueJobs(now, 5));
+            // Simulate closing the app after dispatch; the call was already made.
+            store = fixture.Open();
+        }
+        var later = Start.AddDays(1);
+        Assert.False(store.Enqueue(failed));
+        Assert.True(store.Enqueue(Source("fresh", later, OtherGroup)));
+        var fresh = Assert.Single(store.GetDueJobs(later, 5));
+        Assert.Equal("fresh", fresh.Source.MessageId);
+        store.Apply(Assert.Single(store.BeginOfficialAttempts([fresh], later)), [], later);
+        var message = new[] { (failed.MessageId, failed.SentAtUtc) };
+        Assert.Equal(1, store.ReenqueueOfficialMessagesForRetry(Group, "学业", message, later, failedRun: true));
+        Assert.Equal(0, store.ReenqueueOfficialMessagesForRetry(Group, "学业", message, later, failedRun: true));
+        var manual = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(later, 1), later));
+        Assert.Equal(0, store.ReenqueueOfficialMessagesForRetry(Group, "学业", message, later, failedRun: true));
+        store.FinishOfficialAttempts([manual], later);
+        Assert.Empty(fixture.Open().GetDueJobs(later.AddDays(1), 5));
+        store = fixture.Open();
+        store.RetryPending(later);
+        var last = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(later, 1), later));
+        store.Apply(last, [], later);
+        Assert.Equal(0, fixture.Open().Snapshot().Pending);
+    }
+
+    [Fact]
+    public void EarlyManualRetryConsumesOneClickWithoutResettingOrSpendingRemainingAutomaticAttempts()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("early-manual", Start);
+        Assert.True(store.Enqueue(source));
+        var first = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(Start, 1), Start));
+        store.FinishOfficialAttempts([first], Start);
+        var later = Start.AddHours(1);
+        var staleTimer = Assert.Single(store.GetDueJobs(later, 1));
+        store.RetryPending(later);
+        Assert.Empty(store.BeginOfficialAttempts([staleTimer], later));
+        var manual = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(later, 1), later));
+        Assert.Equal(1, manual.Attempts);
+        store.FinishOfficialAttempts([manual], later);
+        store = fixture.Open();
+        Assert.Empty(store.GetDueJobs(later.AddDays(1), 1));
+        store.RetryPending(later);
+        var again = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(later, 1), later));
+        Assert.Equal(1, again.Attempts);
+        // Restart immediately after dispatch, before receiving a response.
+        Assert.Empty(fixture.Open().GetDueJobs(later.AddDays(1), 1));
+    }
+
+    [Fact]
+    public void SourceRetryBudgetAndManualOwnershipSurviveChangesBetweenOfficialAndCommunity()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group, OtherGroup], Start);
+        var source = Source("mode-change", Start);
+        Assert.True(store.Enqueue(source));
+        var first = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(Start, 1), Start));
+        store.FinishOfficialAttempts([first], Start);
+        store.Enable([OtherGroup], Start);
+        store.SetCommunityScope([Group], Start);
+        var later = Start.AddHours(1);
+        var periodic = source with { IsCommunity = true };
+        var communityVersion = store.Snapshot().CommunityAuthorizationVersion;
+        Assert.True(store.TryBeginCommunityAttempt(communityVersion, [periodic], later));
+        store.FailCommunityAttempt([periodic], later);
+        Assert.Equal(2, store.ReadSourceAttemptState(source)!.AutomaticAttempts);
+        store.Enable([Group, OtherGroup], later);
+        Assert.True(store.Enqueue(source));
+        later = later.AddHours(1);
+        var resumed = Assert.Single(store.GetDueJobs(later, 1));
+        Assert.Equal(2, resumed.Attempts);
+        store.RetryPending(later);
+        Assert.Empty(store.BeginOfficialAttempts([resumed], later));
+        var manual = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(later, 1), later));
+        Assert.Equal(2, manual.Attempts);
+        store.FinishOfficialAttempts([manual], later);
+        store.Enable([OtherGroup], later);
+        store.SetCommunityScope([Group], later);
+        store = fixture.Open();
+        Assert.Null(store.ReadDueCommunityAttempt(later.AddDays(1), new HashSet<string> { Group }));
+        Assert.Equal(1, store.QueueCommunityManualRetry(Group, "通知", [(source.MessageId, source.SentAtUtc)], later));
+        communityVersion = store.Snapshot().CommunityAuthorizationVersion;
+        Assert.True(store.TryBeginCommunityAttempt(communityVersion, [periodic], later));
+        Assert.True(store.TryApplyCommunityRetryBatch(communityVersion, Group, later, [(periodic, Array.Empty<AcademicCandidate>())]));
+        store.Enable([Group, OtherGroup], later);
+        Assert.False(store.Enqueue(source));
+    }
+
+    [Fact]
+    public void RefreshCannotReadAnExhaustedSourceThroughAnEarlierSavedItem()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+        var source = Source("original", Start.AddMinutes(1));
+        Process(store, source.MessageId, source.SentAtUtc, Assignment("第一次已生成的作业"));
+        var initialVersion = store.Snapshot().AuthorizationVersion;
+        store.StartResummary(initialVersion, force: true);
+        Assert.Single(store.GetResummaryBatch(new HashSet<string> { Group }, initialVersion, 6).Targets);
+        Assert.Equal(1, store.ReenqueueOfficialMessagesForRetry(Group, "通知", [(source.MessageId, source.SentAtUtc)], Start));
+        var now = Start.AddHours(1);
+        var sent = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(now, 1), now));
+        store.FinishOfficialAttempts([sent], now);
+        var reopened = fixture.Open();
+        var version = reopened.Snapshot().AuthorizationVersion;
+        reopened.StartResummary(version, force: true);
+        Assert.Empty(reopened.GetResummaryBatch(new HashSet<string> { Group }, version, 6).Targets);
+        Assert.Equal(1, reopened.Snapshot().Failed);
+    }
+
+    [Fact]
+    public void LegacyJobsRecoverCompletedAttemptsFromMatchingGroupAndStopAtThree()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group, OtherGroup], Start);
+        foreach (var id in new[] { "limited", "succeeded", "other-group" }) Assert.True(store.Enqueue(Source(id, Start)));
+        for (var number = 1; number <= 3; number++)
+        {
+            var time = Start.AddMinutes(number);
+            var entries = new[] { "limited", "succeeded" }.Select(id => new AcademicProcessingRunEntry(id, Start, null,
+                id, AcademicProcessingEntryOutcome.Failed, null, [])).ToArray();
+            store.RecordProcessingRun(new($"failed-{number}", time, time, AcademicProcessingRunMode.Official,
+                Group, "通知", null, AcademicProcessingRunStatus.Failed, 2, 0, 0, 0, 0, "失败", entries));
+            store.RecordProcessingRun(new($"other-{number}", time, time, AcademicProcessingRunMode.Official,
+                OtherGroup, "其他", null, AcademicProcessingRunStatus.Failed, 1, 0, 0, 0, 0, "失败",
+                [new("other-group", Start, null, "", AcademicProcessingEntryOutcome.Failed, null, [])]));
+        }
+        var end = Start.AddHours(1);
+        var done = Assert.Single(store.GetDueJobs(end, 4), job => job.Source.MessageId == "succeeded");
+        store.Apply(done, [], end);
+        var (payload, rows) = fixture.Archive.ReadAcademicWorkflowState("10001");
+        var legacyRows = rows.Where(row => row.PendingPayload is not null).Select(row =>
+        {
+            var json = JsonNode.Parse(row.PendingPayload!)!.AsObject();
+            json.Remove("TracksAttempts");
+            return row with { PendingPayload = json.ToJsonString() };
+        }).ToArray();
+        fixture.Archive.WriteAcademicWorkflowState("10001", payload, payload!, legacyRows, []);
+        var recovered = fixture.Open();
+        Assert.Equal(1, recovered.Snapshot().Failed);
+        Assert.Equal("other-group", Assert.Single(recovered.GetDueJobs(end, 5)).Source.MessageId);
+        Assert.False(recovered.Enqueue(Source("succeeded", Start)));
+    }
+
+    [Fact]
+    public void AccountCooldownRetainsIntakeAndExhaustedMessagesAndIsScopedToItsProvider()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        var now = DateTimeOffset.UtcNow;
+        var until = now.AddHours(2);
+        store.Enable([Group, OtherGroup], now);
+        var first = Source("first", now);
+        Assert.True(store.Enqueue(first));
+        var inFlight = Assert.Single(store.BeginOfficialAttempts(store.GetDueJobs(now, 10), now));
+        store.ObserveAcademicServiceHold(until);
+        store.FinishOfficialAttempts([inFlight], now, until);
+        Assert.True(store.Enqueue(Source("other", now, OtherGroup)));
+        store.RetryPending(now);
+        store = fixture.Open();
+        Assert.Equal(until, store.Snapshot().ServiceRetryAtUtc);
+        Assert.Empty(store.GetDueJobs(until.AddSeconds(-1), 10));
+        store.SelectProviderRecipient(useQwen: true, authorizeExistingScope: true);
+        Assert.Null(store.ReadAcademicServiceHoldUtc(now));
+        Assert.Contains(store.GetDueJobs(now, 10), job => job.Source.MessageId == "other" && job.Attempts == 0);
+        store.SelectProviderRecipient(useQwen: false, authorizeExistingScope: true);
+        Assert.Equal(until, store.ReadAcademicServiceHoldUtc(now));
+        Assert.Null(store.ReadAcademicServiceHoldUtc(until));
+        var ready = store.GetDueJobs(until, 10);
+        Assert.Equal(2, ready.Count);
+        Assert.Equal(1, Assert.Single(ready, job => job.Source.MessageId == "first").Attempts);
     }
 
     [Fact]
