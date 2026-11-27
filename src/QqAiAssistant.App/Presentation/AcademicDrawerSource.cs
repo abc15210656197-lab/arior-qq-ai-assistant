@@ -46,6 +46,10 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持恢复已读事项。"));
     Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持将挂起事项加入周历。"));
+    Task RescheduleWeekItemAsync(string itemId, DateOnly date, TimeOnly? time) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持调整周历时间。"));
+    Task DeleteWeekItemAsync(string itemId) =>
+        Task.FromException(new NotSupportedException("当前学业数据源不支持删除周历事项。"));
     Task DismissReviewBeforeAsync(DateTimeOffset cutoffExclusiveUtc) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持批量忽略。"));
     Task OpenEvidenceAsync(AcademicSource source);

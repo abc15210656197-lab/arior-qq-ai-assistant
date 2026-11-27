@@ -845,6 +845,8 @@
     </DataTemplate>
     <DataTemplate x:Key="WeekUntimedCardTemplate">
       <Button x:Name="WeekUntimedCard" Click="WeekItemDetails_OnClick" Style="{StaticResource WeekCardButton}"
+              PreviewMouseLeftButtonDown="WeekCard_OnPreviewMouseLeftButtonDown"
+              PreviewMouseMove="WeekCard_OnPreviewMouseMove"
               AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding TimeLabel}">
         <Button.ToolTip><ContentControl Content="{Binding}" ContentTemplate="{StaticResource WeekCardToolTip}"/></Button.ToolTip>
         <Border x:Name="WeekUntimedCardVisual" Style="{StaticResource WeekNoticeFill}" BorderThickness="2,0,0,0" CornerRadius="8" Margin="4,4" Padding="8,6">
@@ -2676,6 +2678,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
               </Grid.RowDefinitions>
               <Border Style="{StaticResource WeekDayHeader}">
                 <TextBlock Text="时间" Foreground="{StaticResource AcademicGoldInk}" FontSize="12"
@@ -2757,6 +2760,8 @@
                               </Style></Border.Style>
                             </Border>
                             <Button x:Name="WeekTimedCard" DataContext="{Binding Row}" Click="WeekItemDetails_OnClick" Style="{StaticResource WeekCardButton}"
+                                    PreviewMouseLeftButtonDown="WeekCard_OnPreviewMouseLeftButtonDown"
+                                    PreviewMouseMove="WeekCard_OnPreviewMouseMove"
                                     AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding TimeLabel}">
                               <Button.ToolTip>
                                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource WeekCardToolTip}"/>
@@ -2807,8 +2812,43 @@
                   </Border>
                 </DataTemplate></ItemsControl.ItemTemplate>
               </ItemsControl>
+              <Border x:Name="WeekDragBottomSpacer" Grid.Row="6" Grid.ColumnSpan="2" Height="0" IsHitTestVisible="False"/>
             </Grid>
           </ScrollViewer>
+          <Grid x:Name="WeekTrashOverlay" Grid.Row="2" VerticalAlignment="Bottom" Height="132"
+                Visibility="Collapsed" Opacity="0" ClipToBounds="True" SnapsToDevicePixels="True" Panel.ZIndex="20">
+            <Border x:Name="WeekTrashGlow" IsHitTestVisible="False" Opacity="0.7">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                  <GradientStop Color="#00D32F2F" Offset="0"/>
+                  <GradientStop Color="#33D32F2F" Offset="0.62"/>
+                  <GradientStop Color="#66D32F2F" Offset="1"/>
+                </LinearGradientBrush>
+              </Border.Background>
+            </Border>
+            <Ellipse x:Name="WeekTrashBloom" IsHitTestVisible="False" Fill="#D32F2F" Opacity="0.3" Height="110"
+                     VerticalAlignment="Bottom" Margin="48,0,48,-64">
+              <Ellipse.Effect>
+                <BlurEffect Radius="44"/>
+              </Ellipse.Effect>
+            </Ellipse>
+            <Border x:Name="WeekTrashDropZone" Background="Transparent" AllowDrop="True" Height="100" VerticalAlignment="Bottom"
+                    DragEnter="WeekTrash_OnDragOver" DragOver="WeekTrash_OnDragOver" DragLeave="WeekTrash_OnDragLeave" Drop="WeekTrash_OnDrop"
+                    AutomationProperties.Name="拖到这里，删除事项">
+              <Border x:Name="WeekTrashPill" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      CornerRadius="22" Padding="16,9" Background="#F7FFFFFF" BorderBrush="#66D32F2F" BorderThickness="1">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="WeekTrashIcon" FontFamily="Segoe Fluent Icons" Text="&#xE74D;" FontSize="18" Foreground="#C62828"
+                             VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                    <TextBlock.RenderTransform>
+                      <ScaleTransform x:Name="WeekTrashScale" ScaleX="1" ScaleY="1"/>
+                    </TextBlock.RenderTransform>
+                  </TextBlock>
+                  <TextBlock x:Name="WeekTrashLabel" Text="拖到这里，删除事项" Foreground="#B71C1C" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Border>
+            </Border>
+          </Grid>
           </Grid>
         </Border>
       </Grid>

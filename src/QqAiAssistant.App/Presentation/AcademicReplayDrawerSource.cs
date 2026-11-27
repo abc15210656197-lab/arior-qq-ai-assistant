@@ -97,6 +97,12 @@ internal sealed class AcademicReplayDrawerSource : IAcademicDrawerSource, IDispo
     public Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
         store.PlaceHeldItem(itemId, date, time));
 
+    public Task RescheduleWeekItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
+        store.RecordUserChange("调整周历时间", () => store.RescheduleWeekItem(itemId, date, time)));
+
+    public Task DeleteWeekItemAsync(string itemId) => ChangeAsync(store =>
+        store.RecordUserChange("删除周历事项", () => store.DeleteWeekItem(itemId)));
+
     public Task MarkItemUnrelatedAsync(string itemId) => SetItemDispositionAsync(itemId, AcademicItemDisposition.Unrelated);
 
     public Task DeleteUnrelatedItemAsync(string itemId) => ChangeAsync(store =>

@@ -121,6 +121,154 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    internal static (TimeOnly Start, TimeOnly End) ComputeRescheduledRange(TimeOnly targetStart, int durationMinutes)
+    {
+        var dur = Math.Max(5, durationMinutes);
+        var maxEndMins = 23 * 60 + 59;
+        var startMins = targetStart.Hour * 60 + targetStart.Minute;
+        if (startMins + dur <= maxEndMins)
+            return (targetStart, TimeOnly.FromTimeSpan(TimeSpan.FromMinutes(startMins + dur)));
+        if (dur < maxEndMins)
+        {
+            var clampedStart = Math.Max(0, ((maxEndMins - dur) / 5) * 5);
+            return (TimeOnly.FromTimeSpan(TimeSpan.FromMinutes(clampedStart)),
+                TimeOnly.FromTimeSpan(TimeSpan.FromMinutes(clampedStart + dur)));
+        }
+        return (TimeOnly.MinValue, new TimeOnly(23, 59));
+    }
+
+    internal static AcademicCandidate ComputeRescheduledSchedule(AcademicCandidate current, DateOnly targetDate, TimeOnly? targetTime)
+    {
+        if (targetTime is null)
+        {
+            return current.ClearReview() with
+            {
+                Date = targetDate,
+                Time = null,
+                EndTime = null,
+                DateOptions = null,
+                UnrepresentableRange = null,
+                ScheduleEvidence = null,
+                Change = AcademicChange.Create,
+                ScheduleWording = "全天",
+                DateRole = current.DateRole is AcademicDateRole.Deadline or AcademicDateRole.ExamStartCutoff
+                    ? AcademicDateRole.Unspecified
+                    : current.DateRole
+            };
+        }
+
+        var snapped = targetTime.Value;
+        var isCutoffOrDeadline = current.DateRole is AcademicDateRole.Deadline or AcademicDateRole.ExamStartCutoff ||
+            (current.DateRole is null && current.Kind == AcademicItemKind.Task && current.EndTime is null);
+        if (isCutoffOrDeadline)
+        {
+            var clamped = snapped == TimeOnly.MinValue ? new TimeOnly(0, 5) : snapped;
+            return current.ClearReview() with
+            {
+                Date = targetDate,
+                Time = clamped,
+                EndTime = null,
+                DateOptions = null,
+                UnrepresentableRange = null,
+                ScheduleEvidence = null,
+                Change = AcademicChange.Create,
+                ScheduleWording = null
+            };
+        }
+
+        if (current.Time is { } oldStart && current.EndTime is { } oldEnd && oldEnd > oldStart)
+        {
+            var durationMinutes = (int)Math.Round((oldEnd - oldStart).TotalMinutes);
+            var (newStart, newEnd) = ComputeRescheduledRange(snapped, durationMinutes);
+            return current.ClearReview() with
+            {
+                Date = targetDate,
+                Time = newStart,
+                EndTime = newEnd,
+                DateOptions = null,
+                UnrepresentableRange = null,
+                ScheduleEvidence = null,
+                Change = AcademicChange.Create,
+                ScheduleWording = null,
+                DateRole = AcademicDateRole.Start
+            };
+        }
+
+        return current.ClearReview() with
+        {
+            Date = targetDate,
+            Time = snapped,
+            EndTime = null,
+            DateOptions = null,
+            UnrepresentableRange = null,
+            ScheduleEvidence = null,
+            Change = AcademicChange.Create,
+            ScheduleWording = null,
+            DateRole = AcademicDateRole.Start
+        };
+    }
+
+    internal void RescheduleWeekItem(string itemId, DateOnly date, TimeOnly? time)
+    {
+        if (date == default || time == AcademicClockTime.EndOfDay)
+            throw new ArgumentException("请指定有效的日期和时刻。");
+        lock (_sync)
+        {
+            var (items, index) = FindDispositionItem(itemId);
+            var item = items[index];
+            if (item.Status is AcademicItemStatus.Preview or AcademicItemStatus.Cancelled)
+                throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+
+            var displayed = item.GetCalendarItem()?.Value ?? item.Value;
+            var edited = ComputeRescheduledSchedule(displayed, date, time);
+            if (displayed.Date == edited.Date &&
+                displayed.Time == edited.Time &&
+                displayed.EndTime == edited.EndTime &&
+                string.Equals(displayed.ScheduleWording, edited.ScheduleWording, StringComparison.Ordinal) &&
+                displayed.DateRole == edited.DateRole &&
+                item.Status == AcademicItemStatus.Active)
+                return;
+
+            var keepPlacement = item.Participation == AcademicParticipationDecision.Participating &&
+                item.Value.Registration is not null &&
+                edited.DateRole != AcademicDateRole.Deadline;
+            items[index] = UpdateValue(item, edited, item.Sources, DateTimeOffset.UtcNow) with
+            {
+                Status = AcademicItemStatus.Active,
+                Disposition = AcademicItemDisposition.Held,
+                ReadReturnDisposition = null,
+                CalendarPlacement = keepPlacement ? new AcademicCalendarPlacement(date, edited.Time) : null
+            };
+            Persist(_state with { Items = items });
+        }
+    }
+
+    internal void DeleteWeekItem(string itemId)
+    {
+        lock (_sync)
+        {
+            var (items, index) = FindDispositionItem(itemId);
+            var item = items[index];
+            if (item.Sources.Count == 0)
+            {
+                var nextItems = items.Where((_, i) => i != index).ToArray();
+                Persist(_state with { Items = nextItems });
+            }
+            else
+            {
+                items[index] = item with
+                {
+                    Status = AcademicItemStatus.Dismissed,
+                    RemovedFromUnrelated = true,
+                    Disposition = null,
+                    ReadReturnDisposition = null,
+                    CalendarPlacement = null
+                };
+                Persist(_state with { Items = items });
+            }
+        }
+    }
+
     private (AcademicItem[] Items, int Index) FindDispositionItem(string itemId)
     {
         if (!ValidIdentifier(itemId)) throw new ArgumentException("无效的学业事项标识。", nameof(itemId));

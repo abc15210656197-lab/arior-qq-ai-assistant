@@ -426,6 +426,18 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         store.RecordUserChange("排入周历", () => store.PlaceHeldItem(itemId, date, time));
     });
 
+    public Task RescheduleWeekItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
+    {
+        RequireVisibleDispositionItem(GetSnapshot(), itemId);
+        store.RecordUserChange("调整周历时间", () => store.RescheduleWeekItem(itemId, date, time));
+    });
+
+    public Task DeleteWeekItemAsync(string itemId) => ChangeAsync(store =>
+    {
+        RequireVisibleDispositionItem(GetSnapshot(), itemId);
+        store.RecordUserChange("删除周历事项", () => store.DeleteWeekItem(itemId));
+    });
+
     private static void RequireVisibleDispositionItem(AcademicDrawerSnapshot snapshot, string itemId)
     {
         if (snapshot.Workflow?.Items.Any(item => item.Id == itemId && item.Timetable is null) != true)

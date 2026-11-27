@@ -587,6 +587,8 @@ internal partial class AcademicDrawer : UserControl
 
     private void WeekItemDetails_OnClick(object sender, RoutedEventArgs args)
     {
+        _weekCardDragStart = null;
+        if (_activeWeekDrag is not null) return;
         if (sender is Control { DataContext: AcademicDrawerRow row } control)
             OpenWeekDetails(row, control);
     }
@@ -1070,6 +1072,8 @@ internal partial class AcademicDrawer : UserControl
         public bool CanDeleteUnrelated => Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
         public bool CanPlaceInWeek => Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;
+        public bool CanDragInWeek => Item.Timetable is null && Item.RegistrationItemId is null &&
+            Item.Status is not (AcademicItemStatus.Preview or AcademicItemStatus.Cancelled);
         public string HeldTraySubtitle
         {
             get
