@@ -123,6 +123,7 @@ internal sealed record AcademicSavedItemComparison(string Title, AcademicItemKin
     public string? WireId { get; init; }
     public bool IsReview { get; init; }
     public bool HasSessions { get; init; }
+    internal bool FromHistorySearch { get; init; }
     /// <summary>Stable, batch-independent short group tag ("gxxxxxx", comma-joined for multi-group, or "manual") so the comparison catalog stays byte-identical across groups.</summary>
     public string? GroupCode { get; init; }
     public IReadOnlyList<AcademicSavedSessionComparison> ScheduledSessions { get; init; } = [];

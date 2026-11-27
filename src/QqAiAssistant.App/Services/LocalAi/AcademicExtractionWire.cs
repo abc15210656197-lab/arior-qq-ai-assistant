@@ -465,6 +465,7 @@ internal static class AcademicExtractionWire
         {
             foreach (var item in notice.SavedItemsForComparison)
             {
+                if (item.FromHistorySearch) continue;
                 if (item.ItemId is { Length: > 0 } id)
                 {
                     if (seenIds.Add(id)) items.Add(item);
