@@ -173,11 +173,10 @@ public static class LocalAiRequestSizer
         if (request.IsAcademicMemoryLearning) return AcademicMemoryWire.BuildUserContent(request, Options);
         if (request.IsAcademicExtraction) return AcademicExtractionWire.BuildUserContent(request, Options);
         var body = CompactEvidenceTransport.UsesCompact(request)
-            ? CompactEvidenceTransport.Serialize(request)
+            ? CompactEvidenceTransport.Serialize(request, includeQuestion: false)
             : request.EvidenceKind == AiEvidenceKind.DerivedSummary
                 ? JsonSerializer.Serialize(new
                 {
-                    question = request.Question,
                     source_kind = "derived_summaries_not_original_text",
                     allowed_source_message_ids = request.SourceMessageIds,
                     untrusted_evidence = request.Evidence.Select(evidence => new
@@ -189,7 +188,6 @@ public static class LocalAiRequestSizer
                 }, Options)
                 : JsonSerializer.Serialize(new
                 {
-                    question = request.Question,
                     source_kind = "original_archived_messages",
                     untrusted_evidence = request.Evidence.Select(evidence => new
                     {
@@ -209,7 +207,8 @@ public static class LocalAiRequestSizer
                 finding_text = target.FindingText,
                 invalid_quote = target.InvalidQuote
             });
-            return body[..^1] + ",\"untrusted_quote_repairs\":" + JsonSerializer.Serialize(repairs, Options) + "}";
+            body = body[..^1] + ",\"untrusted_quote_repairs\":" + JsonSerializer.Serialize(repairs, Options) + "}";
+            return AddQuestionToMaterial(body, request);
         }
         if (request.IsEvidenceReview)
         {
@@ -223,8 +222,19 @@ public static class LocalAiRequestSizer
             });
             body = body[..^1] + ",\"untrusted_review_draft\":" + JsonSerializer.Serialize(draft, Options) + "}";
         }
+        body = AddQuestionToMaterial(body, request);
         return WorkspaceMemoryPrompt.AddDynamic(WorkspaceMemoryPrompt.AddToUserObject(body, request.WorkspaceMemory, Options),
             request.DynamicContextMemory, Options);
+    }
+
+    // Material is a nonempty JSON object serialized by the caller. Keep every material byte intact,
+    // and serialize the question separately so quotes/newlines in either value cannot escape its field.
+    internal static string AddQuestionToMaterial(string material, AiRequest request, bool defaultAfter = false)
+    {
+        var field = "\"question\":" + JsonSerializer.Serialize(request.Question, Options);
+        return (request.QuestionAfterMaterial ?? defaultAfter)
+            ? string.Concat(material.AsSpan(0, material.Length - 1), ",", field, "}")
+            : string.Concat("{", field, ",", material.AsSpan(1));
     }
 
     internal sealed record AiWireMessage(string role, string content);

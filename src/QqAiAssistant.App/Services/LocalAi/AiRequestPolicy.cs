@@ -162,6 +162,7 @@ internal static class AiRequestPolicy
             sourceIds is null ? null : Array.AsReadOnly(sourceIds))
         {
             EnablePublicWeb = request.EnablePublicWeb,
+            QuestionAfterMaterial = request.QuestionAfterMaterial,
             FullReadResponse = request.FullReadResponse,
             IsStandaloneArchiveSummary = request.IsStandaloneArchiveSummary,
             QuoteRepairTargets = Array.AsReadOnly(repairs),

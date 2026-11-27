@@ -10,7 +10,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// <summary>
 /// Builds Append-Only multi-turn wire messages for OpenAI-compatible HTTP APIs (Aliyun Bailian,
 /// DeepSeek, OpenAI, and custom gateways). Every initial turn places system rules, memory, and the
-/// user question BEFORE untrusted evidence so causal attention works reliably on all models; same-scope
+/// user question in the selected order relative to evidence (question first by default); same-scope
 /// follow-ups (QuoteRepair, EvidenceReview, follow-up Q&amp;A) append only the new delta turn after the
 /// exact prior (user, assistant) history to preserve full server-side prefix prompt caching.
 /// </summary>
@@ -69,7 +69,7 @@ internal sealed class QwenWireCachePolicy : IDisposable
             return appendMessages.AsReadOnly();
         }
 
-        // Standard rules-and-question-before-evidence layout for all models and request kinds.
+        // A fresh user turn contains all authorized material in its selected order.
         var includeCitations = !request.IsChatRouting && !request.IsMemoryEditing && !request.IsKnowledgeReading &&
             !request.IsAcademicMemoryLearning && !request.IsAcademicExtraction;
         var extraSystem = includeCitations ? CitationAliasTransport.InstructionsFor(request) : null;
@@ -89,11 +89,11 @@ internal sealed class QwenWireCachePolicy : IDisposable
             });
             var payload = JsonSerializer.Serialize(new
             {
-                question = request.Question,
                 untrusted_quote_repairs = repairs
             }, Options);
             return FullReadPrompt.QuoteRepairSystemInstructions + "\n" +
-                CitationAliasTransport.InstructionsFor(request).TrimStart('\n') + "\n" + payload;
+                CitationAliasTransport.InstructionsFor(request).TrimStart('\n') + "\n" +
+                LocalAiRequestSizer.AddQuestionToMaterial(payload, request);
         }
 
         if (request.IsEvidenceReview)
@@ -108,11 +108,11 @@ internal sealed class QwenWireCachePolicy : IDisposable
             });
             var payload = JsonSerializer.Serialize(new
             {
-                question = request.Question,
                 untrusted_review_draft = draft
             }, Options);
             return FullReadPrompt.EvidenceReviewSystemInstructions + "\n" +
-                CitationAliasTransport.InstructionsFor(request).TrimStart('\n') + "\n" + payload;
+                CitationAliasTransport.InstructionsFor(request).TrimStart('\n') + "\n" +
+                LocalAiRequestSizer.AddQuestionToMaterial(payload, request);
         }
 
         var body = JsonSerializer.Serialize(new { question = request.Question }, Options);

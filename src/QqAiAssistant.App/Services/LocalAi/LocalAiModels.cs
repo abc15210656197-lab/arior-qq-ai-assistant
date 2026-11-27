@@ -154,6 +154,8 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     AiEvidenceKind EvidenceKind = AiEvidenceKind.Original, IReadOnlyList<string>? SourceMessageIds = null)
 {
     public bool EnablePublicWeb { get; init; }
+    // Set only on archive chat requests. Other workflows retain their own wire format.
+    internal bool? QuestionAfterMaterial { get; init; }
     internal FullReadResponseKind FullReadResponse { get; init; }
     internal bool IsStandaloneArchiveSummary { get; init; }
     internal AiAppendSession? AppendSession { get; init; }

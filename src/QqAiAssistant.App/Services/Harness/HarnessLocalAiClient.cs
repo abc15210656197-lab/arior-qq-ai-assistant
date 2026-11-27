@@ -427,9 +427,9 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         {
             current_authorized_material = JsonSerializer.Deserialize<JsonElement>(QwenWireCachePolicy.BuildMaterialContent(request)),
             untrusted_derived_conversation_memory_not_source = request.IsQuoteRepair ? null : memory,
-            untrusted_recent_completed_dialogue_not_source = request.IsQuoteRepair ? Array.Empty<AiConversationTurn>() : request.ConversationTurns,
-            question = request.Question
+            untrusted_recent_completed_dialogue_not_source = request.IsQuoteRepair ? Array.Empty<AiConversationTurn>() : request.ConversationTurns
         }, JsonOptions);
+        body = LocalAiRequestSizer.AddQuestionToMaterial(body, request, defaultAfter: true);
         return request.IsQuoteRepair ? body : WorkspaceMemoryPrompt.AddDynamic(
             WorkspaceMemoryPrompt.AddToUserObject(body, request.WorkspaceMemory, JsonOptions),
             request.DynamicContextMemory, JsonOptions);
