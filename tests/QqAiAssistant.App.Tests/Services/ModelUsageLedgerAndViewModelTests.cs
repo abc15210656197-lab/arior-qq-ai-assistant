@@ -169,6 +169,45 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
             QuestionBytes = 9000,
             EvidenceBytes = 21000
         });
+        // Add a second & third event with non-integer ratios and cache hits so decimal formatting (:0.0 vs broken :0.1) is strictly verified.
+        ledger.TryRecord(new LocalTokenAuditEvent(
+            TokenAuditProvider.CodexCli,
+            TokenAuditCallKind.AcademicScheduleReview,
+            DiagnosticOutcome.Succeeded,
+            DiagnosticFailure.None,
+            "gpt-6.1-terra",
+            "medium",
+            5600)
+        {
+            ObservedAtUtc = nowUtc.AddHours(-1),
+            InputTokens = 9000,
+            CachedInputTokens = 2000,
+            UncachedInputTokens = 7000,
+            OutputTokens = 300,
+            TotalTokens = 9300,
+            WireInputBytes = 10000,
+            QuestionBytes = 3000,
+            EvidenceBytes = 7000
+        });
+        ledger.TryRecord(new LocalTokenAuditEvent(
+            TokenAuditProvider.CodexCli,
+            TokenAuditCallKind.AcademicOfficial,
+            DiagnosticOutcome.Failed,
+            DiagnosticFailure.ModelRateLimited,
+            "gpt-6.1-terra",
+            "medium",
+            1700)
+        {
+            ObservedAtUtc = nowUtc.AddMinutes(-30),
+            InputTokens = 1000,
+            CachedInputTokens = 0,
+            UncachedInputTokens = 1000,
+            OutputTokens = 0,
+            TotalTokens = 1000,
+            WireInputBytes = 2000,
+            QuestionBytes = 1000,
+            EvidenceBytes = 1000
+        });
         await ledger.FlushAsync();
 
         using var vm = CreateViewModel();
@@ -176,13 +215,31 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
         await vm.RefreshModelUsageAsync(nowUtc);
 
         Assert.True(vm.HasModelUsageData);
-        Assert.Equal("10.5K", vm.ModelUsageEffectiveTokensText);
-        Assert.Equal("未上报", vm.ModelUsageCacheRateText);
-        Assert.Equal("1", vm.ModelUsageCallsHeadlineText);
-        Assert.Single(vm.ModelUsageCategories);
-        Assert.Equal("学业首次提取", vm.ModelUsageCategories[0].Name);
+        // 10500 + 7300 + 1000 = 18.8K
+        Assert.Equal("18.8K", vm.ModelUsageEffectiveTokensText);
+        // Cache reported: 2000 / (9000 + 1000) = 20.0%
+        Assert.Equal("20.0%", vm.ModelUsageCacheRateText);
+        Assert.Equal("3", vm.ModelUsageCallsHeadlineText);
+        // 2 / 3 = 66.7% (would be 661% with the old :0.1 format bug!)
+        Assert.Equal("(66.7%)", vm.ModelUsageSuccessRateText);
+        // (8000 + 5600 + 1700) / 3000 = 5.1s (would be 51s with the old :0.1 format bug!)
+        Assert.Equal("5.1s", vm.ModelUsageAvgLatencyText);
+        Assert.Equal(2, vm.ModelUsageCategories.Count);
+        // 11500 / 19800 = 58.1%, 9300 / 19800 = 47.0% -> exact sum check: 11500/20800=55.3%, 9300/20800=44.7%
+        Assert.Equal("55.3%", vm.ModelUsageCategories[0].ShareText);
+        Assert.Equal("44.7%", vm.ModelUsageCategories[1].ShareText);
         Assert.Equal(4, vm.ModelUsageCompositionRows.Count);
-        Assert.Single(vm.ModelUsageModels);
+        // 29000 / 42000 = 69.0%, 13000 / 42000 = 31.0%
+        Assert.Equal("69.0%", vm.ModelUsageCompositionRows[0].ShareText);
+        Assert.Equal("31.0%", vm.ModelUsageCompositionRows[1].ShareText);
+        Assert.Equal(2, vm.ModelUsageModels.Count);
+        Assert.Equal("未上报", vm.ModelUsageModels[0].CachedText);
+        Assert.Equal("8.0s", vm.ModelUsageModels[0].AverageLatencyText);
+        Assert.Equal("2.0K (20.0%)", vm.ModelUsageModels[1].CachedText);
+        // (5600 + 1700) / 2000 = 3.65s -> 3.6s or 3.7s depending on IEEE rounding; 7.3/2 = 3.65 -> 3.6
+        Assert.Equal("3.6s", vm.ModelUsageModels[1].AverageLatencyText);
+        var incident = Assert.Single(vm.ModelUsageIncidents);
+        Assert.Equal("1.7s", incident.LatencyText);
 
         // Two-step clear flow
         Assert.False(vm.IsConfirmingClearModelUsage);
@@ -240,6 +297,23 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
                 RenderVisual(donut, 144, 144);
                 donut.Slices = [];
                 RenderVisual(donut, 144, 144);
+
+                // Verify INotifyCollectionChanged updates (Clear + Add) trigger re-render and paint colored pixels!
+                var liveBuckets = new System.Collections.ObjectModel.ObservableCollection<ModelUsageChartBucket>();
+                trend.Buckets = liveBuckets;
+                var emptyTrendPixels = RenderVisual(trend, 640, 195);
+                liveBuckets.Add(new("2026-11-27", "11-27", 8, 0, 0, 20000, 5000, 15000, 600, 20600, 25.0, "tip2"));
+                var populatedTrendPixels = RenderVisual(trend, 640, 195);
+                Assert.False(emptyTrendPixels.AsSpan().SequenceEqual(populatedTrendPixels));
+                Assert.True(HasPixelColor(populatedTrendPixels, 0x6A, 0x00, 0x5E), "Trend bar color #6A005E must be rendered after CollectionChanged.");
+
+                var liveSlices = new System.Collections.ObjectModel.ObservableCollection<ModelUsageCategoryRow>();
+                donut.Slices = liveSlices;
+                var emptyDonutPixels = RenderVisual(donut, 144, 144);
+                liveSlices.Add(new("学业首次提取", "官方群 4", "#6A005E", 4, 20000, 100.0, "20.0K", "100.0%", "4 次", "tip"));
+                var populatedDonutPixels = RenderVisual(donut, 144, 144);
+                Assert.False(emptyDonutPixels.AsSpan().SequenceEqual(populatedDonutPixels));
+                Assert.True(HasPixelColor(populatedDonutPixels, 0x6A, 0x00, 0x5E), "Donut arc color #6A005E must be rendered after CollectionChanged.");
             }
             catch (Exception ex) { failure = ex; }
         });
@@ -249,16 +323,29 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
         Assert.Null(failure);
     }
 
-    private static void RenderVisual(UIElement element, double width, double height)
+    private static byte[] RenderVisual(UIElement element, double width, double height)
     {
         element.Measure(new Size(width, height));
         element.Arrange(new Rect(0, 0, width, height));
         element.UpdateLayout();
-        var visual = new DrawingVisual();
-        using var dc = visual.RenderOpen();
-        // Force Measure/Arrange + OnRender via RenderTargetBitmap
         var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
         rtb.Render(element);
+        var pixels = new byte[(int)width * (int)height * 4];
+        rtb.CopyPixels(pixels, (int)width * 4, 0);
+        return pixels;
+    }
+
+    private static bool HasPixelColor(byte[] bgraPixels, byte r, byte g, byte b)
+    {
+        for (var i = 0; i + 3 < bgraPixels.Length; i += 4)
+        {
+            if (bgraPixels[i + 3] > 200 &&
+                Math.Abs(bgraPixels[i + 2] - r) <= 4 &&
+                Math.Abs(bgraPixels[i + 1] - g) <= 4 &&
+                Math.Abs(bgraPixels[i] - b) <= 4)
+                return true;
+        }
+        return false;
     }
 
     private static MainWindowViewModel CreateViewModel()

@@ -2979,12 +2979,12 @@
         <TabItem Header="模型用量">
           <ScrollViewer x:Name="ModelUsagePage" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled"
                         Foreground="{StaticResource InkBrush}" Background="White" Padding="24,10,24,24">
-            <StackPanel MaxWidth="1000">
+            <StackPanel MaxWidth="960" HorizontalAlignment="Stretch">
               <StackPanel.Resources>
                 <Style x:Key="UsageSegmentPill" TargetType="RadioButton">
                   <Setter Property="Foreground" Value="#6B6170"/>
                   <Setter Property="FontSize" Value="12"/>
-                  <Setter Property="Padding" Value="10,4"/>
+                  <Setter Property="Padding" Value="9,4"/>
                   <Setter Property="Cursor" Value="Hand"/>
                   <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
                   <Setter Property="Template">
@@ -3025,10 +3025,12 @@
                 </Style>
               </StackPanel.Resources>
 
-              <!-- Top Header & Controls -->
-              <DockPanel Margin="0,2,0,12" LastChildFill="True">
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                  <Border Background="#EFEBF1" CornerRadius="8" Padding="2" Margin="0,0,8,0">
+              <!-- Top Header & Responsive Controls (wraps cleanly on narrow windows without clipping) -->
+              <StackPanel Margin="0,2,0,10">
+                <TextBlock Text="模型用量分析" FontSize="22" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding ModelUsageCoverageCaption}" Style="{StaticResource Caption}" Margin="0,3,0,10" TextWrapping="Wrap"/>
+                <WrapPanel VerticalAlignment="Center">
+                  <Border Background="#EFEBF1" CornerRadius="8" Padding="2" Margin="0,0,8,6">
                     <StackPanel Orientation="Horizontal">
                       <RadioButton Content="近 5 小时" GroupName="ModelUsageRange" Style="{StaticResource UsageSegmentPill}" IsChecked="{Binding IsModelUsageRange5Hours, Mode=TwoWay}"/>
                       <RadioButton Content="今天" GroupName="ModelUsageRange" Style="{StaticResource UsageSegmentPill}" IsChecked="{Binding IsModelUsageRangeToday, Mode=TwoWay}"/>
@@ -3038,15 +3040,11 @@
                     </StackPanel>
                   </Border>
                   <ComboBox ItemsSource="{Binding ModelUsageProviderFilters}" SelectedItem="{Binding SelectedModelUsageProvider, Mode=TwoWay}"
-                            DisplayMemberPath="Label" MinWidth="104" Height="30" Margin="0,0,8,0"
+                            DisplayMemberPath="Label" MinWidth="104" Height="30" Margin="0,0,8,6"
                             AutomationProperties.Name="筛选模型通道"/>
-                  <Button Content="刷新" Command="{Binding RefreshModelUsageCommand}" Padding="14,5" MinHeight="30"/>
-                </StackPanel>
-                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                  <TextBlock Text="模型用量分析" FontSize="22" FontWeight="SemiBold"/>
-                  <TextBlock Text="{Binding ModelUsageCoverageCaption}" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-              </DockPanel>
+                  <Button Content="刷新" Command="{Binding RefreshModelUsageCommand}" Padding="14,5" MinHeight="30" Margin="0,0,0,6"/>
+                </WrapPanel>
+              </StackPanel>
 
               <Border Height="1" Background="#EEE9F1" Margin="0,0,0,14"/>
 
@@ -3111,31 +3109,39 @@
               <Border Background="#F5F4F7" BorderBrush="#ECE8EF" BorderThickness="1" CornerRadius="15" Padding="16,14" Margin="0,0,0,14">
                 <StackPanel>
                   <DockPanel Margin="0,0,0,10" LastChildFill="True">
-                    <Border DockPanel.Dock="Right" Background="#EFEBF1" CornerRadius="8" Padding="2">
+                    <Border DockPanel.Dock="Right" Background="#EFEBF1" CornerRadius="8" Padding="2" VerticalAlignment="Center" Margin="8,0,0,0">
                       <StackPanel Orientation="Horizontal">
                         <RadioButton Content="按 Token" GroupName="ModelUsageMetric" Style="{StaticResource UsageSegmentPill}" IsChecked="{Binding IsModelUsageTokensMode, Mode=TwoWay}"/>
                         <RadioButton Content="按调用数" GroupName="ModelUsageMetric" Style="{StaticResource UsageSegmentPill}" IsChecked="{Binding IsModelUsageCallsMode, Mode=TwoWay}"/>
                       </StackPanel>
                     </Border>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                      <TextBlock Text="消耗趋势与缓存命中率" FontSize="14" FontWeight="SemiBold" Margin="0,0,14,0" VerticalAlignment="Center"/>
-                      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding IsModelUsageTokensMode, Converter={StaticResource BooleanVisibility}}">
-                        <Border Width="9" Height="9" CornerRadius="2" Background="#6A005E" Margin="0,0,4,0"/>
-                        <TextBlock Text="未命中" FontSize="11" Foreground="#6E6474" Margin="0,0,10,0"/>
-                        <Border Width="9" Height="9" CornerRadius="2" Background="#48A37D" Margin="0,0,4,0"/>
-                        <TextBlock Text="缓存命中" FontSize="11" Foreground="#6E6474" Margin="0,0,10,0"/>
-                        <Border Width="9" Height="9" CornerRadius="2" Background="#D8963B" Margin="0,0,4,0"/>
-                        <TextBlock Text="输出" FontSize="11" Foreground="#6E6474" Margin="0,0,10,0"/>
-                        <Border Width="12" Height="2" Background="#A8834A" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="命中率(右轴)" FontSize="11" Foreground="#6E6474"/>
-                      </StackPanel>
+                    <WrapPanel VerticalAlignment="Center">
+                      <TextBlock Text="消耗趋势与缓存命中率" FontSize="14" FontWeight="SemiBold" Margin="0,0,14,2" VerticalAlignment="Center"/>
+                      <WrapPanel VerticalAlignment="Center" Visibility="{Binding IsModelUsageTokensMode, Converter={StaticResource BooleanVisibility}}">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,10,2" VerticalAlignment="Center">
+                          <Border Width="9" Height="9" CornerRadius="2" Background="#6A005E" Margin="0,0,4,0"/>
+                          <TextBlock Text="未命中" FontSize="11" Foreground="#6E6474"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,10,2" VerticalAlignment="Center">
+                          <Border Width="9" Height="9" CornerRadius="2" Background="#48A37D" Margin="0,0,4,0"/>
+                          <TextBlock Text="缓存命中" FontSize="11" Foreground="#6E6474"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,10,2" VerticalAlignment="Center">
+                          <Border Width="9" Height="9" CornerRadius="2" Background="#D8963B" Margin="0,0,4,0"/>
+                          <TextBlock Text="输出" FontSize="11" Foreground="#6E6474"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,4,2" VerticalAlignment="Center">
+                          <Border Width="12" Height="2" Background="#A8834A" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                          <TextBlock Text="命中率(右轴)" FontSize="11" Foreground="#6E6474"/>
+                        </StackPanel>
+                      </WrapPanel>
                       <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding IsModelUsageCallsMode, Converter={StaticResource BooleanVisibility}}">
                         <Border Width="9" Height="9" CornerRadius="2" Background="#6A005E" Margin="0,0,4,0"/>
                         <TextBlock Text="成功调用" FontSize="11" Foreground="#6E6474" Margin="0,0,10,0"/>
                         <Border Width="9" Height="9" CornerRadius="2" Background="#C4454D" Margin="0,0,4,0"/>
                         <TextBlock Text="失败 / 取消" FontSize="11" Foreground="#6E6474"/>
                       </StackPanel>
-                    </StackPanel>
+                    </WrapPanel>
                   </DockPanel>
                   <p:ModelUsageTrendChart Height="195" Buckets="{Binding ModelUsageSeries}" IsCallsMode="{Binding IsModelUsageCallsMode}"/>
                 </StackPanel>
@@ -3193,13 +3199,17 @@
                       <ItemsControl.ItemTemplate>
                         <DataTemplate>
                           <StackPanel Margin="0,0,0,10">
-                            <DockPanel Margin="0,0,0,4">
-                              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Grid Margin="0,0,0,4">
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                              </Grid.ColumnDefinitions>
+                              <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12" FontWeight="Medium" Foreground="#362E3A" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+                              <StackPanel Grid.Column="1" Orientation="Horizontal">
                                 <TextBlock Text="{Binding ShareText}" FontFamily="Segoe UI" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"/>
                                 <TextBlock Text="{Binding SizeText, StringFormat=' · {0}'}" FontSize="11.5" Foreground="#6E6474"/>
                               </StackPanel>
-                              <TextBlock Text="{Binding Name}" FontSize="12" FontWeight="Medium" Foreground="#362E3A"/>
-                            </DockPanel>
+                            </Grid>
                             <ProgressBar Style="{StaticResource UsageBarProgress}" Value="{Binding SharePercent}" Foreground="{Binding AccentColor}"/>
                           </StackPanel>
                         </DataTemplate>

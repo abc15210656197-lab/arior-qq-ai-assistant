@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -44,9 +45,20 @@ public sealed class ModelUsageDonutChart : FrameworkElement
     private static void OnSlicesChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
     {
         var chart = (ModelUsageDonutChart)owner;
+        if (args.OldValue is INotifyCollectionChanged oldCollection)
+            oldCollection.CollectionChanged -= chart.OnSlicesCollectionChanged;
+        if (args.NewValue is INotifyCollectionChanged newCollection)
+            newCollection.CollectionChanged += chart.OnSlicesCollectionChanged;
         chart._hoveredIndex = -1;
         chart.ToolTip = null;
         chart.InvalidateVisual();
+    }
+
+    private void OnSlicesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        _hoveredIndex = -1;
+        ToolTip = null;
+        InvalidateVisual();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -161,7 +173,7 @@ public sealed class ModelUsageDonutChart : FrameworkElement
 
         // Center readout: show hovered slice or top #1 slice
         var featured = _hoveredIndex >= 0 && _hoveredIndex < _arcs.Count ? _arcs[_hoveredIndex].Row : _arcs[0].Row;
-        var headline = CreateText($"{featured.SharePercent:0.#}%", 18, SemiBoldTypeface, InkBrush, dpi);
+        var headline = CreateText(featured.SharePercent.ToString("0.0", CultureInfo.InvariantCulture) + "%", 18, SemiBoldTypeface, InkBrush, dpi);
         var caption = CreateText(_hoveredIndex >= 0 ? ShortLabel(featured.Name) : "第一消耗项", 10.5, NormalTypeface, MutedBrush, dpi);
         dc.DrawText(headline, new Point(cx - headline.Width / 2, cy - headline.Height + 3));
         dc.DrawText(caption, new Point(cx - caption.Width / 2, cy + 4));

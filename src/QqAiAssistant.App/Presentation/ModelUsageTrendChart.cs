@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -62,9 +63,23 @@ public sealed class ModelUsageTrendChart : FrameworkElement
     private static void OnDataChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
     {
         var chart = (ModelUsageTrendChart)owner;
+        if (args.Property == BucketsProperty)
+        {
+            if (args.OldValue is INotifyCollectionChanged oldCollection)
+                oldCollection.CollectionChanged -= chart.OnBucketsCollectionChanged;
+            if (args.NewValue is INotifyCollectionChanged newCollection)
+                newCollection.CollectionChanged += chart.OnBucketsCollectionChanged;
+        }
         chart._hoveredIndex = -1;
         chart.ToolTip = null;
         chart.InvalidateVisual();
+    }
+
+    private void OnBucketsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        _hoveredIndex = -1;
+        ToolTip = null;
+        InvalidateVisual();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)

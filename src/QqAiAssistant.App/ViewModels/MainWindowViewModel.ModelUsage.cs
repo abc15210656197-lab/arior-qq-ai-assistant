@@ -202,7 +202,7 @@ public sealed partial class MainWindowViewModel
 
     public string ModelUsageCacheRateText => _modelUsageSnapshot is { TotalCalls: > 0 } s
         ? s.CachedReportedCalls > 0 && s.CachedReportedInputTokens > 0
-            ? $"{s.CachedInputTokens * 100.0 / s.CachedReportedInputTokens:0.1}%"
+            ? (s.CachedInputTokens * 100.0 / s.CachedReportedInputTokens).ToString("0.0", CultureInfo.InvariantCulture) + "%"
             : "未上报"
         : "—";
     public string ModelUsageCacheSavedCaption => _modelUsageSnapshot is { TotalCalls: > 0 } s
@@ -216,14 +216,14 @@ public sealed partial class MainWindowViewModel
     public string ModelUsageCallsHeadlineText => _modelUsageSnapshot is { TotalCalls: > 0 } s
         ? $"{s.TotalCalls:N0}" : "0";
     public string ModelUsageSuccessRateText => _modelUsageSnapshot is { TotalCalls: > 0 } s
-        ? $"({s.SucceededCalls * 100.0 / s.TotalCalls:0.1}%)" : "";
+        ? "(" + (s.SucceededCalls * 100.0 / s.TotalCalls).ToString("0.0", CultureInfo.InvariantCulture) + "%)" : "";
     public string ModelUsageCallsOutcomeCaption => _modelUsageSnapshot is { TotalCalls: > 0 } s
         ? $"成功 {s.SucceededCalls:N0} · 失败 {s.FailedCalls:N0} · 取消 {s.CancelledCalls:N0}"
         : "尚未记录模型调用";
     public bool HasModelUsageFailures => _modelUsageSnapshot is { FailedCalls: > 0 };
 
     public string ModelUsageAvgLatencyText => _modelUsageSnapshot is { TotalCalls: > 0 } s
-        ? $"{s.TotalElapsedMs / 1000.0 / s.TotalCalls:0.1}s" : "—";
+        ? (s.TotalElapsedMs / 1000.0 / s.TotalCalls).ToString("0.0", CultureInfo.InvariantCulture) + "s" : "—";
     public string ModelUsageLatencyAndIncidentCaption => _modelUsageSnapshot is { TotalCalls: > 0 } s
         ? $"累计 {FormatElapsedSeconds(s.TotalElapsedMs / 1000.0)}" +
           (s.LastIncidentUtc is { } last ? $" · 最近异常 {last.ToOffset(BeijingOffset):MM-dd HH:mm}" : " · 期间无异常")
@@ -448,7 +448,7 @@ public sealed partial class MainWindowViewModel
             var failSuffix = (b.FailedCalls + b.CancelledCalls) > 0
                 ? $"（失败 {b.FailedCalls} · 取消 {b.CancelledCalls}）" : "";
             var cacheLine = cacheRate is { } r
-                ? $"缓存命中：{b.CachedInputTokens:N0}（{r:0.1}%）"
+                ? $"缓存命中：{b.CachedInputTokens:N0}（{r.ToString("0.0", CultureInfo.InvariantCulture)}%）"
                 : "缓存命中：服务商未上报";
             var tip = $"{b.Label} · {b.Calls:N0} 次调用{failSuffix}\n" +
                       $"未命中输入：{b.UncachedInputTokens:N0}\n" +
@@ -467,10 +467,11 @@ public sealed partial class MainWindowViewModel
         foreach (var g in grouped)
         {
             var pct = g.Tokens * 100.0 / catTotalTokens;
-            var tip = $"{g.Name}\n{g.Tokens:N0} token（{pct:0.1}%）\n{g.Calls:N0} 次调用 · {g.Detail}";
+            var pctText = pct.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+            var tip = $"{g.Name}\n{g.Tokens:N0} token（{pctText}）\n{g.Calls:N0} 次调用 · {g.Detail}";
             ModelUsageCategories.Add(new ModelUsageCategoryRow(
                 g.Name, g.Detail, g.Color, g.Calls, g.Tokens, pct,
-                FormatCompactTokens(g.Tokens), $"{pct:0.1}%", $"{g.Calls:N0} 次", tip));
+                FormatCompactTokens(g.Tokens), pctText, $"{g.Calls:N0} 次", tip));
         }
 
         // 3. Prompt Byte Composition (4 bars)
@@ -489,7 +490,7 @@ public sealed partial class MainWindowViewModel
         {
             var pct = byteTotal > 0 ? p.Bytes * 100.0 / denom : 0;
             ModelUsageCompositionRows.Add(new ModelUsageCompositionRow(
-                p.Name, p.Color, p.Bytes, pct, $"{pct:0.1}%", FormatBytesCompact(p.Bytes)));
+                p.Name, p.Color, p.Bytes, pct, pct.ToString("0.0", CultureInfo.InvariantCulture) + "%", FormatBytesCompact(p.Bytes)));
         }
 
         // 4. Models + Reasoning Effort table
@@ -499,9 +500,9 @@ public sealed partial class MainWindowViewModel
             var modelName = string.IsNullOrWhiteSpace(m.ModelId) ? "（未上报模型）" : m.ModelId;
             var effort = string.IsNullOrWhiteSpace(m.ReasoningEffort) ? "default" : m.ReasoningEffort;
             var cacheText = m.CachedReportedCalls > 0 && m.CachedReportedInputTokens > 0
-                ? $"{FormatCompactTokens(m.CachedInputTokens)} ({m.CachedInputTokens * 100.0 / m.CachedReportedInputTokens:0.1}%)"
+                ? $"{FormatCompactTokens(m.CachedInputTokens)} ({(m.CachedInputTokens * 100.0 / m.CachedReportedInputTokens).ToString("0.0", CultureInfo.InvariantCulture)}%)"
                 : "未上报";
-            var avgLatency = m.Calls > 0 ? $"{m.TotalElapsedMs / 1000.0 / m.Calls:0.1}s" : "—";
+            var avgLatency = m.Calls > 0 ? (m.TotalElapsedMs / 1000.0 / m.Calls).ToString("0.0", CultureInfo.InvariantCulture) + "s" : "—";
             ModelUsageModels.Add(new ModelUsageModelSummaryRow(
                 ProviderDisplayName(m.Provider),
                 modelName,
@@ -525,7 +526,7 @@ public sealed partial class MainWindowViewModel
                 CallKindDisplayName(inc.CallKind),
                 IncidentStatusLabel(inc.Outcome, inc.Failure),
                 isFailure,
-                $"{inc.ElapsedMilliseconds / 1000.0:0.1}s"));
+                (inc.ElapsedMilliseconds / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + "s"));
         }
         if (ModelUsageIncidents.Count == 0) _showModelUsageIncidents = false;
 
