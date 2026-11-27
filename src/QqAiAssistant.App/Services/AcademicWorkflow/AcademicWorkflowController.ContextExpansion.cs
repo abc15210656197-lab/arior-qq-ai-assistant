@@ -19,20 +19,31 @@ internal sealed partial class AcademicWorkflowController
     {
         token.ThrowIfCancellationRequested();
         HashSet<string> authorized;
+        IReadOnlySet<string>? autoUnrelatedIds = null;
         lock (_gate)
         {
             if (_disposed || !ReferenceEquals(store, _store) || account != _account)
                 throw new OperationCanceledException("The academic extraction account changed.", token);
             authorized = LearningGroups(store);
+            var snapshot = store.Snapshot(includeTimetableItems: false, availableGroupIds: authorized);
+            if (snapshot.Items.Any(item => item.Value.Registration is not null && item.Disposition is null))
+            {
+                try
+                {
+                    var profile = PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text);
+                    autoUnrelatedIds = ClassifyVisibleItems(store, snapshot, profile, authorized).Keys.ToHashSet(StringComparer.Ordinal);
+                }
+                catch (System.IO.InvalidDataException) { /* The drawer also uses the saved disposition when the profile is unavailable. */ }
+            }
         }
-        store.AttachSavedItemComparisons(notices, authorized);
+        store.AttachSavedItemComparisons(notices, authorized, autoUnrelatedIds: autoUnrelatedIds);
         token.ThrowIfCancellationRequested();
         var counters = new AcademicLookupCounters();
         try
         {
             return await AcademicContextExpansion.RunAsync(notices, extract,
                 (notice, request, cancellation) => ExpandContextAsync(account, store, notice, request, cancellation,
-                    includeRelatedGroups), token,
+                    includeRelatedGroups, autoUnrelatedIds), token,
                 limits: notice => AcademicLookupLimits.From(ReadingOptionsFor(notice.Source)), counters: counters).ConfigureAwait(false);
         }
         finally
@@ -47,7 +58,8 @@ internal sealed partial class AcademicWorkflowController
     }
 
     private async Task<AcademicNotice?> ExpandContextAsync(string expectedAccount, AcademicWorkflowStore expectedStore,
-        AcademicNotice notice, AcademicContextExpansionRequest request, CancellationToken token, bool includeRelatedGroups)
+        AcademicNotice notice, AcademicContextExpansionRequest request, CancellationToken token, bool includeRelatedGroups,
+        IReadOnlySet<string>? autoUnrelatedIds)
     {
         AcademicWorkflowStore store;
         string account;
@@ -84,7 +96,7 @@ internal sealed partial class AcademicWorkflowController
         {
             ReportLookupProgress(LookupProgressSavedItems);
             var existingIds = notice.ExpandedSavedItems.Select(item => item.ItemId).ToHashSet(StringComparer.Ordinal);
-            var resolved = store.ResolveSavedItemDetails(notice, request.RequestedExpandItemIds, allowed, out var rejectedCount);
+            var resolved = store.ResolveSavedItemDetails(notice, request.RequestedExpandItemIds, allowed, out var rejectedCount, autoUnrelatedIds);
             var mergedDetails = notice.ExpandedSavedItems.Concat(resolved)
                 .DistinctBy(item => item.ItemId, StringComparer.Ordinal)
                 .Take(AcademicExtractionWire.MaximumExpandedSavedItemsPerNotice)
@@ -103,7 +115,7 @@ internal sealed partial class AcademicWorkflowController
         if (request.Direction == AcademicLookupDirection.SavedItems)
         {
             ReportLookupProgress(LookupProgressSavedItems);
-            updatedNotice = store.SearchAdditionalSavedItems(updatedNotice, request.QueryTerms, allowed, out var searchStatus);
+            updatedNotice = store.SearchAdditionalSavedItems(updatedNotice, request.QueryTerms, allowed, out var searchStatus, autoUnrelatedIds);
             return updatedNotice with { LookupStatus = itemCoverage + searchStatus };
         }
         if (!request.HasMessageLookup)

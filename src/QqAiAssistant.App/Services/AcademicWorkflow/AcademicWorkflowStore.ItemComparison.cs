@@ -10,7 +10,7 @@ public sealed partial class AcademicWorkflowStore
     private const int MaximumExpandedSessions = 24;
 
     internal void AttachSavedItemComparisons(List<AcademicNotice> notices, IReadOnlySet<string> visibleAuthorizedGroups,
-        DateTimeOffset? referenceUtc = null)
+        DateTimeOffset? referenceUtc = null, IReadOnlySet<string>? autoUnrelatedIds = null)
     {
         for (var index = 0; index < notices.Count; index++)
         {
@@ -61,7 +61,7 @@ public sealed partial class AcademicWorkflowStore
             // Stable ItemId order and batch-independent group codes keep the prompt-cache prefix byte-identical across groups and rounds.
             Array.Sort(eligible, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
             var wireIds = BuildCatalogWireIds(eligible);
-            catalog = eligible.Select(item => CompactComparisonValue(item, wireIds.GetValueOrDefault(item.Id))!)
+            catalog = eligible.Select(item => CompactComparisonValue(item, wireIds.GetValueOrDefault(item.Id), authorized, autoUnrelatedIds)!)
                 .ToArray();
             snapshotItems = eligible.Select(CopyItem).ToArray();
         }
@@ -84,7 +84,8 @@ public sealed partial class AcademicWorkflowStore
     /// Re-verifies live authorization under lock so revoked or unauthorized items are never expanded or disclosed.
     /// </summary>
     internal AcademicSavedItemDetail[] ResolveSavedItemDetails(AcademicNotice notice,
-        IReadOnlyList<string> requestedItemIds, IReadOnlySet<string> visibleAuthorizedGroups, out int rejectedCount)
+        IReadOnlyList<string> requestedItemIds, IReadOnlySet<string> visibleAuthorizedGroups, out int rejectedCount,
+        IReadOnlySet<string>? autoUnrelatedIds = null)
     {
         ArgumentNullException.ThrowIfNull(notice);
         ArgumentNullException.ThrowIfNull(requestedItemIds);
@@ -138,7 +139,7 @@ public sealed partial class AcademicWorkflowStore
                     continue;
                 }
                 var wireId = wireByFullId.GetValueOrDefault(stored.Id) ?? fallbackWireIds.GetValueOrDefault(stored.Id);
-                var detail = BuildSavedItemDetail(stored, notice, enabledAt, wireId);
+                var detail = BuildSavedItemDetail(stored, notice, authorized, autoUnrelatedIds, enabledAt, wireId);
                 if (detail is null)
                 {
                     rejectedCount++;
@@ -151,6 +152,7 @@ public sealed partial class AcademicWorkflowStore
     }
 
     internal static AcademicSavedItemDetail? BuildSavedItemDetail(AcademicItem item, AcademicNotice notice,
+        IReadOnlySet<string> authorized, IReadOnlySet<string>? autoUnrelatedIds,
         DateTimeOffset? enabledAtUtc = null, string? wireId = null)
     {
         var value = item.Value;
@@ -207,6 +209,7 @@ public sealed partial class AcademicWorkflowStore
         {
             WireId = wireId,
             SourceGroupName = AcademicExtractionWire.CleanName(primarySource?.GroupName, 256),
+            RegistrationActions = AcademicRegistrationActions.Describe(item, autoUnrelatedIds?.Contains(item.Id) == true, authorized),
             CanUpdateTarget = canUpdateTarget,
             Sessions = allSessions,
             ScheduledSessions = scheduled
@@ -279,7 +282,8 @@ public sealed partial class AcademicWorkflowStore
     private static DateOnly BeijingDate(DateTimeOffset instant) =>
         DateOnly.FromDateTime(BeijingTime.Of(instant).DateTime);
 
-    private static AcademicSavedItemComparison? CompactComparisonValue(AcademicItem item, string? wireId)
+    private static AcademicSavedItemComparison? CompactComparisonValue(AcademicItem item, string? wireId,
+        IReadOnlySet<string> authorized, IReadOnlySet<string>? autoUnrelatedIds)
     {
         var value = item.Value;
         var title = AcademicExtractionWire.CleanName(value.DisplayTitle ?? value.Title, 200);
@@ -295,6 +299,7 @@ public sealed partial class AcademicWorkflowStore
             WireId = wireId,
             IsReview = item.Status == AcademicItemStatus.Review,
             HasSessions = hasSessions,
+            RegistrationActions = AcademicRegistrationActions.Describe(item, autoUnrelatedIds?.Contains(item.Id) == true, authorized),
             GroupCode = groupCode
         };
     }

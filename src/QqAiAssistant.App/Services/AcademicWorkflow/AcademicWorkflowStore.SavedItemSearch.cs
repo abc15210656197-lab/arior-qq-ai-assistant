@@ -5,7 +5,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 public sealed partial class AcademicWorkflowStore
 {
     internal AcademicNotice SearchAdditionalSavedItems(AcademicNotice notice, IReadOnlyList<string> terms,
-        IReadOnlySet<string> visibleAuthorizedGroups, out string status)
+        IReadOnlySet<string> visibleAuthorizedGroups, out string status, IReadOnlySet<string>? autoUnrelatedIds = null)
     {
         lock (_sync)
         {
@@ -40,8 +40,8 @@ public sealed partial class AcademicWorkflowStore
             foreach (var (item, _) in hits.Take(available))
             {
                 // Use the full ID to avoid collisions with the current compact catalog's short aliases.
-                if (CompactComparisonValue(item, null) is not { } comparison ||
-                    BuildSavedItemDetail(item, notice, _state.EnabledAtUtc) is not { } detail)
+                if (CompactComparisonValue(item, null, authorized, autoUnrelatedIds) is not { } comparison ||
+                    BuildSavedItemDetail(item, notice, authorized, autoUnrelatedIds, _state.EnabledAtUtc) is not { } detail)
                     continue;
                 comparisons.Add(comparison with { FromHistorySearch = true });
                 snapshots.Add(CopyItem(item));

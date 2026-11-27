@@ -54,8 +54,6 @@ public sealed partial class AcademicNoticeExtractor
                 subjectKey = NormalizeClarificationSubject(subject);
                 if (subjectKey.Length == 0) continue;
             }
-            if (topic == "participation" && candidates?.Any(candidate => candidate.Registration is { } registration &&
-                NormalizeClarificationSubject(registration.ActivityTitle) == subjectKey) == true) continue;
             if (!seen.Add((topic, subjectKey))) continue;
             yield return new(topic, subjectKey, subject, question.Trim(), reason.Trim(), notice.Source, quote)
             { Options = item.TryGetProperty("options", out var options) ? ReadClarificationOptions(options) : [] };

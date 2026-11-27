@@ -60,6 +60,7 @@ internal static class AcademicExtractionWire
         if (comparisons.Count > MaximumSavedItemComparisons || comparisons.Any(item => item is null ||
             !IsLabel(item.Title, 200) || !Enum.IsDefined(item.Kind) ||
             item.ItemId is { } id && !IsLabel(id, 160) ||
+            item.RegistrationActions is { } actions && !IsLabel(actions, 120) ||
             item.WireId is { } wireId && !IsLabel(wireId, 160) ||
             item.GroupCode is { } groupCode && !IsLabel(groupCode, 40) ||
             item.DateRole is { } role && !Enum.IsDefined(role) ||
@@ -141,6 +142,7 @@ internal static class AcademicExtractionWire
                 !Enum.IsDefined(item.Kind) ||
                 item.WireId is { } wireId && !IsLabel(wireId, 160) ||
                 item.DateRole is { } role && !Enum.IsDefined(role) ||
+                item.RegistrationActions is { } actions && !IsLabel(actions, 120) ||
                 item.Course is { } course && !IsLabel(course, 150) ||
                 item.Audience is { } audience && !IsLabel(audience, 300) ||
                 item.Location is { } location && !IsLabel(location, 200) ||
@@ -550,6 +552,7 @@ internal static class AcademicExtractionWire
         if (item.IsReview) row["review"] = true;
         if (!item.IsOfficial) row["official"] = false;
         if (item.HasSessions || item.Session is not null || item.ScheduledSessions.Count > 0) row["has_sessions"] = true;
+        if (item.RegistrationActions is not null) row["participation_ui"] = item.RegistrationActions;
         if (item.GroupCode is { Length: > 0 } groupCode) row["g"] = groupCode;
         return row;
     }
@@ -583,6 +586,7 @@ internal static class AcademicExtractionWire
         if (item.IsCompleted) row["completed"] = true;
         if (item.IsReview) row["review"] = true;
         if (item.CanUpdateTarget) row["can_update_target"] = true;
+        if (item.RegistrationActions is not null) row["participation_ui"] = item.RegistrationActions;
         return row;
     }
 

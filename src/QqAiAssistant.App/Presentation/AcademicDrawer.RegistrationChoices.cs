@@ -59,8 +59,7 @@ internal partial class AcademicDrawer
             PropertyChanged?.Invoke(this, new(nameof(HighlightsRegistration)));
         }
 
-        public bool ShowsRegistrationChoices => Folder == AcademicItemDisposition.Held &&
-            Item.Participation == AcademicParticipationDecision.Participating && Item.GetRegistrationSessions().Count > 0;
+        public bool ShowsRegistrationChoices => AcademicRegistrationActions.OffersSessions(Item, Folder);
         public bool ShowsRegistrationSummary => HasRegistration && !ShowsRegistrationChoices &&
             (Item.Value.Registration?.GetSessions().Count > 0 || !HasAttachedProposals);
 
