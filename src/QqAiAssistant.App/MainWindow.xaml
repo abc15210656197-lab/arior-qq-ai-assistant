@@ -936,16 +936,15 @@
                                 <TextBlock Text="{Binding ProcessingStepsHeaderText}" FontSize="12" FontWeight="Medium"
                                            Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="StepsChevron" Text="&#xE76C;" FontFamily="Segoe Fluent Icons" FontSize="8.5"
-                                           Foreground="{StaticResource MutedInkBrush}" Margin="5,1,0,0" VerticalAlignment="Center"/>
+                                           Foreground="{StaticResource MutedInkBrush}" Margin="5,1,0,0" VerticalAlignment="Center"
+                                           RenderTransformOrigin="0.5,0.5"
+                                           p:MotionReveal.IsRotated="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}"/>
                                 <TextBlock Text="{Binding ProcessingStepsElapsedText}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
                                            Margin="8,1,0,0" VerticalAlignment="Center" Opacity="0.78"
                                            Visibility="{Binding HasProcessingStepsElapsed, Converter={StaticResource BooleanVisibility}}"/>
                               </StackPanel>
                             </Border>
                             <ControlTemplate.Triggers>
-                              <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="StepsChevron" Property="Text" Value="&#xE70D;"/>
-                              </Trigger>
                               <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="StepsHeaderSurface" Property="Background" Value="{StaticResource MemoryPaper}"/>
                               </Trigger>
@@ -955,6 +954,7 @@
                       </ToggleButton>
                       <ItemsControl ItemsSource="{Binding ProcessingStepItems}" Margin="2,6,0,2" Focusable="False"
                                     Visibility="{Binding IsChecked, ElementName=TurnStepsToggle, Converter={StaticResource BooleanVisibility}}"
+                                    p:MotionReveal.RevealOnVisible="True"
                                     AutomationProperties.Name="已完成的处理步骤">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
@@ -1116,7 +1116,7 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
             <StackPanel Visibility="{Binding IsAiBusy, Converter={StaticResource BooleanVisibility}}">
-              <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
+              <Border x:Name="PendingQuestionBubble" Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
                 <StackPanel>
                   <ContentControl Content="{Binding PendingQuestionImages}" ContentTemplate="{StaticResource ChatQuestionImages}"/>
                   <TextBox Text="{Binding AiPendingQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
@@ -1135,15 +1135,14 @@
                           <TextBlock Text="{Binding AiLoadingHeadline}" FontSize="13.5" FontWeight="SemiBold"
                                      Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
                           <TextBlock x:Name="HeaderChevron" Text="&#xE76C;" FontFamily="Segoe Fluent Icons" FontSize="9"
-                                     Foreground="{StaticResource MutedInkBrush}" Margin="6,1,0,0" VerticalAlignment="Center"/>
+                                     Foreground="{StaticResource MutedInkBrush}" Margin="6,1,0,0" VerticalAlignment="Center"
+                                     RenderTransformOrigin="0.5,0.5"
+                                     p:MotionReveal.IsRotated="{Binding IsChecked, RelativeSource={RelativeSource TemplatedParent}}"/>
                           <TextBlock Text="{Binding AiElapsedText}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
                                      Margin="10,1,0,0" VerticalAlignment="Center" Opacity="0.82"/>
                         </StackPanel>
                       </Border>
                       <ControlTemplate.Triggers>
-                        <Trigger Property="IsChecked" Value="True">
-                          <Setter TargetName="HeaderChevron" Property="Text" Value="&#xE70D;"/>
-                        </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                           <Setter TargetName="HeaderSurface" Property="Background" Value="{StaticResource MemoryPaper}"/>
                         </Trigger>
@@ -1169,6 +1168,7 @@
                 </TextBlock>
                 <ItemsControl ItemsSource="{Binding AiLoadingSteps}" Margin="2,10,0,0" Focusable="False"
                               Visibility="{Binding IsAiLoadingStepsExpanded, Converter={StaticResource BooleanVisibility}}"
+                              p:MotionReveal.RevealOnVisible="True"
                               AutomationProperties.Name="提问处理足迹">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
@@ -1381,7 +1381,7 @@
           </Button>
         </Grid>
       </Grid>
-      <Grid Margin="30,24" Visibility="{Binding IsInboxMode, Converter={StaticResource BooleanVisibility}}">
+      <Grid x:Name="InboxPanel" Margin="30,24" Visibility="{Binding IsInboxMode, Converter={StaticResource BooleanVisibility}}">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <StackPanel><TextBlock Text="{Binding InboxTitle}" FontSize="19" FontWeight="SemiBold" Margin="0,0,0,12"/>
           <DockPanel Margin="0,0,0,10" Visibility="{Binding IsInboxMessageContext, Converter={StaticResource BooleanVisibility}}">
@@ -1533,7 +1533,7 @@
                        Background="Transparent" BorderThickness="0" Padding="3,2" MinHeight="20" FontSize="14" MaxLength="16000" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
                        FocusVisualStyle="{x:Null}" IsEnabled="{Binding IsAiAvailable}" PreviewKeyDown="QuestionInput_OnPreviewKeyDown" AutomationProperties.Name="提问"/>
               <Popup x:Name="AcademicMentionPopup" Placement="Top" PlacementTarget="{Binding ElementName=QuestionInput}"
-                     IsOpen="{Binding IsAcademicMentionPopupOpen, Mode=TwoWay}" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None" VerticalOffset="-8">
+                     StaysOpen="True" AllowsTransparency="True" PopupAnimation="None" VerticalOffset="-8">
                 <Border Background="White" BorderBrush="#CDB48A" BorderThickness="1" CornerRadius="14" Padding="12,10,12,10" Width="600" Height="410">
                   <Border.Effect>
                     <DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.14" Color="#3A2A14"/>
@@ -3245,7 +3245,7 @@
       </TabControl>
     </Grid>
 
-    <Grid Grid.ColumnSpan="2" Grid.RowSpan="2" Background="White" Panel.ZIndex="20" Visibility="Collapsed"
+    <Grid x:Name="HistoryOverlay" Grid.ColumnSpan="2" Grid.RowSpan="2" Background="White" Panel.ZIndex="20" Visibility="Collapsed"
           p:RightSlideVisibility.IsOpen="{Binding IsHistoryVisible}">
       <Grid.RowDefinitions><RowDefinition Height="76"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="24,0">

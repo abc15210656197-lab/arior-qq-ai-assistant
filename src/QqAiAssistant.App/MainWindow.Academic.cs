@@ -308,20 +308,11 @@ public partial class MainWindow
     {
         if (_closed || _academicDrawer is null || string.IsNullOrWhiteSpace(itemId)) return;
         if (DataContext is MainWindowViewModel vm && !vm.IsAiMode) vm.ShowAiCommand.Execute(null);
-        // On non-empty chats AcademicDrawerLayer's style collapses it; temporarily elevate local visibility
-        // while the drawer is opened from a chat reference chip, and restore style control on close.
-        if (!AcademicDrawerLayer.IsVisible) AcademicDrawerLayer.Visibility = Visibility.Visible;
-        if (!_academicDrawerOpen && AcademicDrawerHost.Visibility != Visibility.Visible)
-        {
-            CloseComposerMenus();
-            _academicDrawerOpen = true;
-            AcademicDrawerHost.Visibility = Visibility.Visible;
-            AcademicDrawerHost.IsHitTestVisible = true;
-            AcademicSchedulePeek.Visibility = Visibility.Hidden;
-            _academicDrawer.ShowPreparedSnapshot();
-            SetAcademicSidebarOpen(true, animate: false);
-        }
-        _ = Dispatcher.InvokeAsync(() => _academicDrawer?.FocusItem(itemId), DispatcherPriority.Loaded);
+        OpenAcademicDrawerDirect(() =>
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (!_closed && _academicDrawerOpen) _academicDrawer?.FocusItem(itemId);
+            }, DispatcherPriority.Loaded));
     }
 
     // From memory management: current matters live in the schedule, so the page closes and the drawer opens.
@@ -330,15 +321,31 @@ public partial class MainWindow
         if (_closed || _academicDrawer is null || DataContext is not MainWindowViewModel viewModel) return;
         viewModel.CloseMemoryManagementCommand.Execute(null);
         if (!viewModel.IsAiMode) viewModel.ShowAiCommand.Execute(null);
+        OpenAcademicDrawerDirect();
+    }
+
+    private void OpenAcademicDrawerDirect(Action? afterOpened = null)
+    {
+        // On non-empty chats AcademicDrawerLayer's style collapses it; temporarily elevate local visibility
+        // while the drawer is opened directly, and restore style control on close.
         if (!AcademicDrawerLayer.IsVisible) AcademicDrawerLayer.Visibility = Visibility.Visible;
-        if (_academicDrawerOpen || AcademicDrawerHost.Visibility == Visibility.Visible) return;
+        if (_academicDrawerOpen || AcademicDrawerHost.Visibility == Visibility.Visible)
+        {
+            afterOpened?.Invoke();
+            return;
+        }
         CloseComposerMenus();
         _academicDrawerOpen = true;
-        AcademicDrawerHost.Visibility = Visibility.Visible;
-        AcademicDrawerHost.IsHitTestVisible = true;
-        AcademicSchedulePeek.Visibility = Visibility.Hidden;
-        _academicDrawer.ShowPreparedSnapshot();
-        SetAcademicSidebarOpen(true, animate: false);
+        AnimateAcademicDrawer(opening: true, () =>
+        {
+            AcademicSchedulePeek.Visibility = Visibility.Hidden;
+            afterOpened?.Invoke();
+        });
+        if (!SystemParameters.ClientAreaAnimation) SetAcademicSidebarOpen(true, animate: false);
+        else _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (_academicDrawerOpen) SetAcademicSidebarOpen(true);
+        }, DispatcherPriority.Background);
     }
 
     private void AcademicSchedulePeek_OnClick(object sender, RoutedEventArgs args)
@@ -411,11 +418,16 @@ public partial class MainWindow
         var transition = ++_academicDrawerTransition;
         var workspace = new Rect(AcademicDrawerLayer.RenderSize);
         var peek = AcademicSchedulePeekBounds(workspace);
-        if (!SystemParameters.ClientAreaAnimation || peek.IsEmpty || peek.Width <= 0 || peek.Height <= 0)
+        if (!SystemParameters.ClientAreaAnimation)
         {
             if (opening) ShowAcademicDrawerContent();
             ResetAcademicDrawerMotion();
             finished();
+            return;
+        }
+        if (peek.IsEmpty || peek.Width <= 0 || peek.Height <= 0)
+        {
+            AnimateAcademicDrawerFallback(opening, transition, finished);
             return;
         }
 
@@ -678,18 +690,101 @@ public partial class MainWindow
             }
         };
 
+    private void AnimateAcademicDrawerFallback(bool opening, int transition, Action finished)
+    {
+        if (opening)
+        {
+            ShowAcademicDrawerContent();
+            ResetAcademicDrawerMotion();
+            ShowAcademicDrawerEdge(AcademicDrawerLayer.Clip);
+            var shift = new TranslateTransform();
+            AcademicDrawerHost.RenderTransform = shift;
+            AcademicDrawerHost.Opacity = 1;
+            AcademicDrawerEdge.Opacity = 1;
+            var duration = TimeSpan.FromMilliseconds(220);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var fade = new DoubleAnimation(0, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
+            fade.Completed += (_, _) => Finish();
+            AcademicDrawerHost.BeginAnimation(OpacityProperty, fade);
+            AcademicDrawerEdge.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration)
+            {
+                EasingFunction = ease,
+                FillBehavior = FillBehavior.Stop
+            });
+            shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12, 0, duration)
+            {
+                EasingFunction = ease,
+                FillBehavior = FillBehavior.Stop
+            });
+        }
+        else
+        {
+            if (AcademicDrawerHost.Visibility != Visibility.Visible)
+            {
+                ResetAcademicDrawerMotion();
+                finished();
+                return;
+            }
+            AcademicDrawerHost.IsHitTestVisible = false;
+            KeyboardNavigation.SetTabNavigation(AcademicDrawerHost, KeyboardNavigationMode.None);
+            var startOpacity = AcademicDrawerHost.Opacity;
+            var shift = AcademicDrawerHost.RenderTransform as TranslateTransform;
+            if (shift is null || shift.IsFrozen)
+            {
+                shift = new TranslateTransform();
+                AcademicDrawerHost.RenderTransform = shift;
+            }
+            var startY = shift.Y;
+            var duration = TimeSpan.FromMilliseconds(180);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+            var fade = new DoubleAnimation(startOpacity, 0, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd };
+            fade.Completed += (_, _) => Finish();
+            AcademicDrawerHost.BeginAnimation(OpacityProperty, fade);
+            if (AcademicDrawerEdge.Visibility == Visibility.Visible)
+            {
+                AcademicDrawerEdge.BeginAnimation(OpacityProperty, new DoubleAnimation(AcademicDrawerEdge.Opacity, 0, duration)
+                {
+                    EasingFunction = ease,
+                    FillBehavior = FillBehavior.HoldEnd
+                });
+            }
+            shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startY, 12, duration)
+            {
+                EasingFunction = ease,
+                FillBehavior = FillBehavior.HoldEnd
+            });
+        }
+
+        void Finish()
+        {
+            if (transition != _academicDrawerTransition) return;
+            ResetAcademicDrawerMotion();
+            finished();
+        }
+    }
+
     private void ResetAcademicDrawerMotion()
     {
-        _academicDrawerReveal?.BeginAnimation(RectangleGeometry.RectProperty, null);
-        _academicDrawerReveal = null;
+        if (_academicDrawerReveal is not null)
+        {
+            _academicDrawerReveal.BeginAnimation(RectangleGeometry.RectProperty, null);
+            _academicDrawerReveal.BeginAnimation(RectangleGeometry.RadiusXProperty, null);
+            _academicDrawerReveal.BeginAnimation(RectangleGeometry.RadiusYProperty, null);
+            _academicDrawerReveal = null;
+        }
         _academicDrawerPeekDrawing = null;
         _academicDrawerPeekBody = null;
         _academicDrawerPeekRest = Rect.Empty;
         AcademicDrawerMotion.Visibility = Visibility.Collapsed;
         AcademicDrawerMotion.ShowDrawing(null);
+        AcademicDrawerEdge.BeginAnimation(OpacityProperty, null);
+        AcademicDrawerEdge.ClearValue(OpacityProperty);
         ShowAcademicDrawerEdge(_academicDrawerOpen ? AcademicDrawerLayer.Clip : null);
         AcademicDrawerHost.BeginAnimation(OpacityProperty, null);
         AcademicDrawerHost.ClearValue(OpacityProperty);
+        if (AcademicDrawerHost.RenderTransform is TranslateTransform { IsFrozen: false } hostShift)
+            hostShift.BeginAnimation(TranslateTransform.YProperty, null);
+        AcademicDrawerHost.ClearValue(RenderTransformProperty);
         AcademicDrawerHost.IsHitTestVisible = true;
         AcademicDrawerHost.ClearValue(KeyboardNavigation.TabNavigationProperty);
         AcademicDrawerLayer.Background = null;

@@ -142,6 +142,28 @@ public sealed class RightSlideVisibilityTests
         Assert.Equal("合成群：启动补查未完成。", display.WorkspaceNoticeMessage);
     });
 
+    [Fact]
+    public void FullWidthSurfaceUsesParentWidthOnFirstOpenBeforeMeasuring() => InSta(() =>
+    {
+        var hostGrid = new Grid { Width = 1000, Height = 600 };
+        var overlay = new Grid { Visibility = Visibility.Collapsed };
+        hostGrid.Children.Add(overlay);
+        using var host = AttachToHiddenRenderHost(hostGrid);
+        hostGrid.Measure(new Size(1000, 600));
+        hostGrid.Arrange(new Rect(0, 0, 1000, 600));
+        hostGrid.UpdateLayout();
+        Assert.Equal(0, overlay.ActualWidth);
+        Assert.True(double.IsPositiveInfinity(overlay.MaxWidth));
+
+        using var transition = new RightSlideTransition(overlay, () => true);
+        overlay.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        transition.SetOpen(true);
+
+        // Full-width overlays must travel from the host's full width (+24px margin), not the narrow 360px fallback.
+        Assert.True(Offset(overlay).X >= 1000, $"Expected first-open travel >= 1000px, got {Offset(overlay).X:F1}px.");
+        Assert.True(PumpUntil(() => Offset(overlay).X == 0 && overlay.Opacity == 1));
+    });
+
     private static Border Surface() => new()
     {
         Width = 240, Height = 90, MaxWidth = 240, Visibility = Visibility.Collapsed,

@@ -303,6 +303,8 @@ public partial class MainWindow : Window
     {
         ComposerPlusToggle.IsChecked = false;
         ComposerModelToggle.IsChecked = false;
+        _mentionTriggerStart = -1;
+        _chatViewModel?.CloseAcademicMentionPopup();
     }
 
     // The in-app confirmation of 存储管理 captures the selected file; only that file is deleted, after 删除 there.
@@ -330,12 +332,14 @@ public partial class MainWindow : Window
             if (sender is not FrameworkElement { DataContext: AttachedDocumentViewModel document } || DataContext is not MainWindowViewModel viewModel) return;
             if (document.Thumbnail is { } bitmap)
             {
-                new Window
+                var imagePreview = new Window
                 {
                     Owner = this, Title = document.DisplayName, Width = 480, Height = 400,
                     WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = System.Windows.Media.Brushes.White,
                     Content = new Image { Source = bitmap, Stretch = System.Windows.Media.Stretch.Uniform, Margin = new Thickness(14) }
-                }.Show();
+                };
+                OwnedWindowMotion.Attach(imagePreview);
+                imagePreview.Show();
                 return;
             }
             var cancellation = new CancellationTokenSource();
@@ -446,7 +450,12 @@ public partial class MainWindow : Window
         ObserveChat(viewModel);
         if (!IsLoaded || _closed || viewModel is null) return;
         if (!animatedDestination) ResetThreadWelcome(viewModel);
-        if (!viewModel.IsChatEmpty) ScheduleConversationScroll(viewModel);
+        if (!viewModel.IsChatEmpty)
+        {
+            if (!animatedDestination && _shellEntranceFinished && ConversationStage.IsVisible)
+                MotionReveal.Play(ConversationContent, offsetY: 6, durationMs: 200);
+            ScheduleConversationScroll(viewModel);
+        }
     }
 
     private void HistorySession_OnClick(object sender, RoutedEventArgs args)
@@ -472,6 +481,7 @@ public partial class MainWindow : Window
         RefreshWorkspaceNoticeCountdown();
         UpdateInboxForeground();
         UpdateSettingsSidebar(animate: false);
+        SetAcademicMentionPopupOpen(viewModel?.IsAcademicMentionPopupOpen == true, animate: false);
         _lastPendingQuestion = viewModel?.AiPendingQuestion ?? string.Empty;
         if (viewModel is null || _closed) return;
         viewModel.PropertyChanged += OnChatViewModelPropertyChanged;
@@ -481,13 +491,31 @@ public partial class MainWindow : Window
 
     private void OnChatViewModelPropertyChanged(object? sender, PropertyChangedEventArgs eventArgs)
     {
+        if (sender is MainWindowViewModel mentionViewModel &&
+            eventArgs.PropertyName == nameof(MainWindowViewModel.IsAcademicMentionPopupOpen))
+        {
+            ForActiveChat(mentionViewModel, () => SetAcademicMentionPopupOpen(mentionViewModel.IsAcademicMentionPopupOpen));
+            return;
+        }
         if (sender is MainWindowViewModel memoryViewModel && eventArgs.PropertyName is
             nameof(MainWindowViewModel.SelectedMemoryGroupId) or nameof(MainWindowViewModel.IsMemoryManagementVisible))
         {
             ForActiveChat(memoryViewModel, () =>
             {
+                if (_academicDrawerOpen && memoryViewModel.IsMemoryManagementVisible)
+                    CloseAcademicDrawer(animate: false, restoreFocus: false);
                 SynchronizeSelectedGroupMemory(memoryViewModel);
                 UpdateInboxForeground();
+            });
+            return;
+        }
+        if (sender is MainWindowViewModel modeViewModel && eventArgs.PropertyName is
+            nameof(MainWindowViewModel.IsInboxMode) or nameof(MainWindowViewModel.IsAiMode) or nameof(MainWindowViewModel.IsWorkspaceVisible))
+        {
+            ForActiveChat(modeViewModel, () =>
+            {
+                if (_academicDrawerOpen && (!modeViewModel.IsWorkspaceVisible || !modeViewModel.IsAiMode))
+                    CloseAcademicDrawer(animate: false, restoreFocus: false);
             });
             return;
         }
@@ -510,6 +538,12 @@ public partial class MainWindow : Window
         }
         if (eventArgs.PropertyName is nameof(MainWindowViewModel.IsSettingsVisible) or nameof(MainWindowViewModel.IsHistoryVisible))
         {
+            if (sender is MainWindowViewModel navViewModel)
+                ForActiveChat(navViewModel, () =>
+                {
+                    if (_academicDrawerOpen && (navViewModel.IsSettingsVisible || navViewModel.IsHistoryVisible))
+                        CloseAcademicDrawer(animate: false, restoreFocus: false);
+                });
             // Queue the rail first: a failing inbox refresh must not keep the settings rail beside the workspace.
             QueueSettingsSidebarUpdate();
             UpdateInboxForeground();
@@ -530,6 +564,11 @@ public partial class MainWindow : Window
                 }
                 PlayFirstQuestionLandmarkExit();
                 ScheduleConversationScroll(viewModel);
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (!_closed && PendingQuestionBubble.IsVisible)
+                        MotionReveal.Play(PendingQuestionBubble, offsetY: 8, durationMs: 200);
+                }, DispatcherPriority.Loaded);
             }
         });
     }
@@ -582,6 +621,9 @@ public partial class MainWindow : Window
         _answerAttachmentLifetime.Dispose();
         StopWorkspaceTransitions();
         DisposeWorkspaceLandmark();
+        RightSlideVisibility.Stop(HistoryOverlay);
+        RightSlideVisibility.Stop(AcademicSettingsSectionPage);
+        RightSlideVisibility.Stop(NewConversationGroupingOverlay);
         DataContextChanged -= OnChatDataContextChanged;
         Closed -= OnChatWindowClosed;
         Activated -= OnInboxForegroundChanged;

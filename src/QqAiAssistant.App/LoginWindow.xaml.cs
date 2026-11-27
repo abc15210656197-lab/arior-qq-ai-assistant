@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 
 namespace QqAiAssistant.App;
@@ -41,6 +42,7 @@ public partial class LoginWindow : Window
         };
         _cooldownTimer.Tick += OnCooldownTick;
         InitializeComponent();
+        OwnedWindowMotion.Attach(this);
         if (skipStartup is not null)
         {
             CancelButton.Content = "跳过，先进入";

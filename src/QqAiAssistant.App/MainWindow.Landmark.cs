@@ -64,6 +64,7 @@ public partial class MainWindow
         StopLandmarkPlayback();
         WorkspaceGreetingText.BeginAnimation(OpacityProperty, null);
         ChatLandmarkImage.BeginAnimation(OpacityProperty, null);
+        PlayNewChatAcademicPeek();
         try { await RevealEmptyWorkspaceAsync(_transitionsLifetime.Token); }
         catch (OperationCanceledException) { }
     }

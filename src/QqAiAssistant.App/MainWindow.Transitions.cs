@@ -46,6 +46,37 @@ public partial class MainWindow
         ChatLandmarkImage.Opacity = 0;
         Loaded += ShowInitialWorkspaceGreeting;
         ContentRendered += StartShellEntrance;
+        ConfigureViewTransitions();
+    }
+
+    private void ConfigureViewTransitions()
+    {
+        ConversationStage.IsVisibleChanged += (_, args) =>
+        {
+            if (args.NewValue is not true || !_shellEntranceFinished || _closed || _newChatTransitionRunning) return;
+            if (_chatViewModel is { IsChatEmpty: true } viewModel)
+                ReplayEmptyWorkspaceReturn(viewModel);
+            else
+                MotionReveal.Play(ConversationContent, offsetY: 6, durationMs: 200);
+        };
+        InboxPanel.IsVisibleChanged += (_, args) =>
+        {
+            if (args.NewValue is true && _shellEntranceFinished && !_closed)
+                MotionReveal.Play(InboxPanel, offsetY: 6, durationMs: 200);
+        };
+        MemoryManagementPage.IsVisibleChanged += (_, args) =>
+        {
+            if (args.NewValue is true && _shellEntranceFinished && !_closed)
+                MotionReveal.Play(MemoryManagementPage, offsetY: 6, durationMs: 200);
+        };
+        MemoryManagementTabs.SelectionChanged += (_, args) =>
+        {
+            if (!ReferenceEquals(args.OriginalSource, MemoryManagementTabs) || !_shellEntranceFinished || _closed ||
+                !MemoryManagementPage.IsVisible) return;
+            MemoryManagementTabs.ApplyTemplate();
+            if (MemoryManagementTabs.Template?.FindName("PART_SelectedContentHost", MemoryManagementTabs) is FrameworkElement host)
+                MotionReveal.Play(host, offsetY: 6, durationMs: 185);
+        };
     }
 
     private void ShowInitialWorkspaceGreeting(object sender, RoutedEventArgs args)
@@ -107,12 +138,9 @@ public partial class MainWindow
         await RevealEmptyWorkspaceAsync(token, animateGreeting: false);
     }
 
-    private void SettingsBack_OnClick(object sender, RoutedEventArgs args)
+    private void ReplayEmptyWorkspaceReturn(MainWindowViewModel viewModel)
     {
-        if (_closed || !_shellEntranceFinished || _newChatTransitionRunning || !SystemParameters.ClientAreaAnimation ||
-            _chatViewModel is not { IsSettingsVisible: true, IsAiMode: true, IsChatEmpty: true } viewModel) return;
-
-        // Stage the welcome visuals before the Back command reveals the workspace.
+        if (_closed || !_shellEntranceFinished || _newChatTransitionRunning || !SystemParameters.ClientAreaAnimation) return;
         CancelGreetingAnimation();
         WorkspaceGreetingText.Text = viewModel.WorkspaceGreeting;
         FadeInAfterSettings(WorkspaceGreetingText, 250);

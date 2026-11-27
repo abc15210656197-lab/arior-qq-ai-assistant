@@ -151,8 +151,8 @@ internal partial class AcademicDrawer
     {
         var session = _backdropSession;
         if (DialogBackdrop.Visibility == Visibility.Visible)
-            DialogBackdrop.BeginAnimation(OpacityProperty, DialogAnimation(DialogBackdrop.Opacity, 0, DialogExitMilliseconds));
-        var fade = DialogAnimation(scrim.Opacity, 0, DialogExitMilliseconds);
+            DialogBackdrop.BeginAnimation(OpacityProperty, DialogAnimation(DialogBackdrop.Opacity, 0, DialogExitMilliseconds, EasingMode.EaseIn));
+        var fade = DialogAnimation(scrim.Opacity, 0, DialogExitMilliseconds, EasingMode.EaseIn);
         fade.Completed += (_, _) =>
         {
             if (session == _backdropSession) onSettled();
@@ -329,12 +329,12 @@ internal partial class AcademicDrawer
         if (!_weekDetailsOpen || _weekDetailsClosing) return;
         var origin = _weekDetailsCentered ? null : VisibleWeekCardBounds(_weekDetailsSourceVisual);
         if (!IsLoaded || !SystemParameters.ClientAreaAnimation || !HasDialogBackdrop ||
-            (!_weekDetailsCentered && origin is null) ||
             TryGetBounds(WeekDetailsMotionFrame, WeekDetailsDialog) is not { } current)
         {
             FinishWeekDetailsClose();
             return;
         }
+        var centeredExit = _weekDetailsCentered || origin is null;
         var matrix = WeekDetailsMotionFrame.RenderTransform.Value;
         var target = new Rect(current.Left - matrix.OffsetX, current.Top - matrix.OffsetY, WeekDetailsMotionFrame.ActualWidth, WeekDetailsMotionFrame.ActualHeight);
 
@@ -342,9 +342,9 @@ internal partial class AcademicDrawer
         BeginDialogMotion();
         WeekDetailsDialog.IsEnabled = false;
         FadeOutDialogContent(WeekDetailsContent);
-        if (_weekDetailsCentered)
+        if (centeredExit)
             WeekDetailsMotionFrame.BeginAnimation(OpacityProperty, DialogAnimation(WeekDetailsMotionFrame.Opacity, 0, DialogExitMilliseconds, EasingMode.EaseIn));
-        TransformWeekDetails(WeekDetailsStartTransform(current, target), WeekDetailsStartTransform(origin, target), DialogExitMilliseconds, closing: true);
+        TransformWeekDetails(WeekDetailsStartTransform(current, target), WeekDetailsStartTransform(centeredExit ? null : origin, target), DialogExitMilliseconds, closing: true);
         CloseDialogBackdrop(WeekDetailsScrim, () =>
         {
             if (_weekDetailsClosing) FinishWeekDetailsClose();

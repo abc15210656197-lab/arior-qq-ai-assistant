@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using QqAiAssistant.App.ViewModels;
@@ -22,14 +23,17 @@ public sealed class StorageConfirmationOverlay : Grid
     public static readonly DependencyProperty ConfirmationProperty = DependencyProperty.Register(nameof(Confirmation),
         typeof(StorageConfirmation), typeof(StorageConfirmationOverlay), new PropertyMetadata(null, OnConfirmationChanged));
 
+    private const double ModalStartScale = 0.94;
     private static readonly Brush ScrimBrush = Frozen(Color.FromArgb(0x47, 0x2A, 0x1F, 0x2A));
     private static readonly Brush CardBorderBrush = Frozen(Color.FromRgb(0xEC, 0xE8, 0xEF));
     private static readonly Brush DangerBrush = Frozen(Color.FromRgb(0xB1, 0x3C, 0x42));
     private readonly Border _card;
+    private readonly ScaleTransform _cardScale = new(1, 1);
     private readonly TextBlock _body;
     private readonly Button _cancel;
     private readonly Button _confirm;
     private IInputElement? _returnFocus;
+    private int _motionVersion;
 
     public StorageConfirmationOverlay()
     {
@@ -90,11 +94,13 @@ public sealed class StorageConfirmationOverlay : Grid
             Background = Brushes.White, BorderBrush = CardBorderBrush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
             Padding = new Thickness(22, 20, 22, 18), Margin = new Thickness(24), MaxWidth = 460,
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, Child = content,
+            RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = _cardScale,
             Effect = new DropShadowEffect { BlurRadius = 20, ShadowDepth = 3, Opacity = 0.16, Color = Color.FromRgb(0x4A, 0x1D, 0x44) }
         };
         _card.SetBinding(AutomationProperties.NameProperty, new Binding(nameof(StorageConfirmation.Title)));
         Children.Add(_card);
         PreviewKeyDown += OnPreviewKeyDown;
+        Unloaded += OnUnloaded;
     }
 
     public StorageConfirmation? Confirmation
@@ -118,12 +124,13 @@ public sealed class StorageConfirmationOverlay : Grid
         var overlay = (StorageConfirmationOverlay)owner;
         if (change.OldValue is StorageConfirmation old) old.PropertyChanged -= overlay.OnConfirmationPropertyChanged;
         if (change.NewValue is not StorageConfirmation current) { overlay.Close(); return; }
-        if (change.OldValue is null) overlay._returnFocus = overlay.ReturnFocusTarget ?? Keyboard.FocusedElement;
+        var opening = change.OldValue is null;
+        if (opening) overlay._returnFocus = overlay.ReturnFocusTarget ?? Keyboard.FocusedElement;
         overlay.ReturnFocusTarget = null;
         current.PropertyChanged += overlay.OnConfirmationPropertyChanged;
         overlay._card.DataContext = current;
         overlay.ApplyAppearance(current);
-        overlay.Visibility = Visibility.Visible;
+        overlay.Open(animateEntrance: opening);
         overlay.FocusCard();
     }
 
@@ -150,17 +157,108 @@ public sealed class StorageConfirmationOverlay : Grid
         if (!IsKeyboardFocusWithin) _cancel.Focus();
     }, DispatcherPriority.Input);
 
+    private void Open(bool animateEntrance)
+    {
+        var version = ++_motionVersion;
+        var wasVisible = Visibility == Visibility.Visible;
+        var startOpacity = wasVisible ? Opacity : 0d;
+        var startScaleX = wasVisible ? _cardScale.ScaleX : ModalStartScale;
+        var startScaleY = wasVisible ? _cardScale.ScaleY : ModalStartScale;
+        StopMotion();
+        IsHitTestVisible = true;
+        Visibility = Visibility.Visible;
+        Opacity = 1;
+        _cardScale.ScaleX = 1;
+        _cardScale.ScaleY = 1;
+        if (!animateEntrance || !IsLoaded || !SystemParameters.ClientAreaAnimation) return;
+
+        var duration = TimeSpan.FromMilliseconds(220);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var fade = new DoubleAnimation(startOpacity, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _motionVersion) return;
+            StopMotion();
+            Opacity = 1;
+            _cardScale.ScaleX = 1;
+            _cardScale.ScaleY = 1;
+        };
+        BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+        _cardScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+            new DoubleAnimation(startScaleX, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop },
+            HandoffBehavior.SnapshotAndReplace);
+        _cardScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+            new DoubleAnimation(startScaleY, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop },
+            HandoffBehavior.SnapshotAndReplace);
+    }
+
     private void Close()
     {
+        var version = ++_motionVersion;
+        var target = _returnFocus; _returnFocus = null;
+        if (Visibility != Visibility.Visible || !IsLoaded || !SystemParameters.ClientAreaAnimation)
+        {
+            SettleClosed(target);
+            return;
+        }
+
+        // Keep DataContext intact while fading out so text does not flash blank during exit.
+        IsHitTestVisible = false;
+        var startOpacity = Opacity;
+        var startScaleX = _cardScale.ScaleX;
+        var startScaleY = _cardScale.ScaleY;
+        StopMotion();
+        Opacity = startOpacity;
+        _cardScale.ScaleX = startScaleX;
+        _cardScale.ScaleY = startScaleY;
+
+        var duration = TimeSpan.FromMilliseconds(165);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(startOpacity, 0, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _motionVersion) return;
+            SettleClosed(target);
+        };
+        BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+        _cardScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+            new DoubleAnimation(startScaleX, ModalStartScale, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd },
+            HandoffBehavior.SnapshotAndReplace);
+        _cardScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+            new DoubleAnimation(startScaleY, ModalStartScale, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd },
+            HandoffBehavior.SnapshotAndReplace);
+    }
+
+    private void SettleClosed(IInputElement? returnTarget)
+    {
+        StopMotion();
+        Opacity = 1;
+        _cardScale.ScaleX = 1;
+        _cardScale.ScaleY = 1;
+        IsHitTestVisible = true;
         Visibility = Visibility.Collapsed;
         _card.DataContext = null;
-        var target = _returnFocus; _returnFocus = null;
+        if (returnTarget is null && FallbackFocusTarget is null) return;
         Dispatcher.InvokeAsync(() =>
         {
             if (Confirmation is not null) return;
-            if (target is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } element && element.Focus()) return;
+            if (returnTarget is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } element && element.Focus()) return;
             if (FallbackFocusTarget is UIElement { IsVisible: true } fallback) fallback.Focus();
         }, DispatcherPriority.Input);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs args)
+    {
+        if (Confirmation is not null) return;
+        _motionVersion++;
+        SettleClosed(null);
+    }
+
+    private void StopMotion()
+    {
+        BeginAnimation(OpacityProperty, null);
+        _cardScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        _cardScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
     }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs args)

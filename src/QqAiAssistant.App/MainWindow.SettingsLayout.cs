@@ -14,6 +14,7 @@ public partial class MainWindow
     private int _settingsSidebarSweepLaunch;
     private bool _settingsLayoutHooked;
     private DispatcherOperation? _settingsSelectionSync;
+    private int _lastRevealedSettingsTab = -1;
 
     private void HookSettingsLayout()
     {
@@ -34,8 +35,22 @@ public partial class MainWindow
         _settingsSelectionSync = Dispatcher.InvokeAsync(() =>
         {
             _settingsSelectionSync = null;
-            if (!_closed) SettingsTabSelection.Synchronize(SettingsTabs);
+            if (_closed) return;
+            SettingsTabSelection.Synchronize(SettingsTabs);
+            if (_settingsSidebarOpen && SettingsTabs.SelectedIndex != _lastRevealedSettingsTab)
+            {
+                _lastRevealedSettingsTab = SettingsTabs.SelectedIndex;
+                RevealSettingsSelectedContent();
+            }
         }, DispatcherPriority.DataBind);
+    }
+
+    private void RevealSettingsSelectedContent()
+    {
+        if (_closed || !_shellEntranceFinished || !_settingsSidebarOpen || SettingsHost.Visibility != Visibility.Visible) return;
+        SettingsTabs.ApplyTemplate();
+        if (SettingsTabs.Template?.FindName("PART_SelectedContentHost", SettingsTabs) is FrameworkElement host)
+            MotionReveal.Play(host, offsetY: 6, durationMs: 195);
     }
 
     private void QueueSettingsSidebarUpdate()
@@ -65,14 +80,20 @@ public partial class MainWindow
         {
             if (open)
             {
-                if (!wasOpen) SettingsTabSelection.Synchronize(SettingsTabs);
+                if (!wasOpen)
+                {
+                    SettingsTabSelection.Synchronize(SettingsTabs);
+                    _lastRevealedSettingsTab = SettingsTabs.SelectedIndex;
+                }
                 SettingsHost.Visibility = Visibility.Visible;
             }
+            else _lastRevealedSettingsTab = -1;
             var canAnimate = animate && !history && _shellEntranceFinished && SystemParameters.ClientAreaAnimation &&
                 WorkspaceEntranceViewport.IsVisible && WorkspaceEntranceViewport.ActualHeight >= 1;
             if (!canAnimate || wasOpen == open && _settingsSidebarSweep is null)
             {
                 SettleSettingsSidebar(navigation, open, showWorkspace: !history);
+                if (open && !wasOpen) RevealSettingsSelectedContent();
                 return;
             }
             if (wasOpen == open) return;
@@ -85,10 +106,11 @@ public partial class MainWindow
                 if (!shown.IsVisible)
                 {
                     SettleSettingsSidebar(navigation, open, showWorkspace: true);
+                    if (open) RevealSettingsSelectedContent();
                     return;
                 }
                 if (shown.IsKeyboardFocusWithin) Keyboard.ClearFocus();
-                if (open) CloseSidebarSearch();
+                if (open) CloseSidebarSearch(animate: false);
                 SetAcademicSidebarInteraction(WorkspaceSidebarSurface, false);
                 SetAcademicSidebarInteraction(navigation, false);
                 _settingsSidebarSweep = new SidebarSweep(shown, target, WorkspaceEntranceViewport.ActualHeight,
@@ -99,6 +121,7 @@ public partial class MainWindow
             var launch = ++_settingsSidebarSweepLaunch;
             if (!fresh)
             {
+                if (open) RevealSettingsSelectedContent();
                 sweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
                 return;
             }
@@ -107,6 +130,7 @@ public partial class MainWindow
             _ = Dispatcher.InvokeAsync(() =>
             {
                 if (_closed || launch != _settingsSidebarSweepLaunch || !ReferenceEquals(_settingsSidebarSweep, sweep)) return;
+                if (open) RevealSettingsSelectedContent();
                 sweep.SetHeight(WorkspaceEntranceViewport.ActualHeight);
                 sweep.AnimateTo(target, () => SettleSettingsSidebar(navigation, open, showWorkspace: true));
             }, DispatcherPriority.Loaded);
@@ -135,8 +159,6 @@ public partial class MainWindow
         SetAcademicSidebarSurface(navigation, open);
         SetAcademicSidebarSurface(WorkspaceSidebarSurface, showWorkspace && !open);
         if (!open || SettingsTabs.Template.FindName("SettingsBackButton", SettingsTabs) is not Button back) return;
-        back.Click -= SettingsBack_OnClick;
-        back.Click += SettingsBack_OnClick;
         _ = Dispatcher.InvokeAsync(() =>
         {
             if (IsActive && _settingsSidebarOpen && back.IsVisible && !SettingsHost.IsKeyboardFocusWithin) back.Focus();

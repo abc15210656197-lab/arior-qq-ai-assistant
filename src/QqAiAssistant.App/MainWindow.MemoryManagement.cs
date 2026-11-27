@@ -40,6 +40,8 @@ public partial class MainWindow
         PersonalMemoryReading.Visibility = editing ? Visibility.Collapsed : Visibility.Visible;
         PersonalMemoryEditor.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         PersonalMemoryEditButton.Content = editing ? "预览" : "编辑";
+        if (_shellEntranceFinished && MemoryManagementPage.IsVisible)
+            MotionReveal.Play(editing ? PersonalMemoryEditor : PersonalMemoryReading, offsetY: 4, durationMs: 165);
         if (editing) PersonalMemoryEditor.Focus();
     }
     internal void OpenMemoryManagement(bool groups = true)

@@ -100,6 +100,8 @@ internal sealed class RightSlideTransition : IDisposable
         var width = _element.ActualWidth;
         if (width < 1) width = _element.DesiredSize.Width;
         if (width < 1 && double.IsFinite(_element.MaxWidth)) width = _element.MaxWidth;
+        if (width < 1 && VisualTreeHelper.GetParent(_element) is FrameworkElement parent && parent.ActualWidth >= 1)
+            width = parent.ActualWidth;
         if (!double.IsFinite(width) || width < 1) width = 360;
         return width + Math.Max(0, _element.Margin.Right) + 24;
     }

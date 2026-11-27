@@ -73,6 +73,7 @@ public sealed class LowSpaceCleanupWindow : Window
         _cleanReleases.Click += async (_, _) => await CleanReleasesAsync();
         _cleanTemporary.Click += async (_, _) => await CleanTemporaryAsync();
         Closing += (_, args) => args.Cancel = _busy;
+        OwnedWindowMotion.Attach(this);
         Loaded += async (_, _) => await RefreshAsync(null);
     }
 

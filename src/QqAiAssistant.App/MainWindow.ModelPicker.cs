@@ -3,13 +3,15 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
 
 namespace QqAiAssistant.App;
 
 public partial class MainWindow
 {
+    private FrameworkElement? _activeComposerModelPage;
+
     private void ComposerContextRing_OnLoaded(object sender, RoutedEventArgs eventArgs)
     {
         if (sender is ContentControl host) InstallContextRing(host);
@@ -33,6 +35,7 @@ public partial class MainWindow
         if (sender is not Popup { Child: FrameworkElement panel } popup ||
             popup.CustomPopupPlacementCallback is not null) return;
         popup.CustomPopupPlacementCallback = ComposerModelPlacements;
+        popup.Closed += (_, _) => _activeComposerModelPage = null;
         var maximumHeight = panel.MaxHeight;
         ResizeComposerModelPopup(panel, RenderSize, maximumHeight);
         SizeChanged += (_, args) => ResizeComposerModelPopup(panel, args.NewSize, maximumHeight);
@@ -49,12 +52,15 @@ public partial class MainWindow
     {
         if (sender is not FrameworkElement page) return;
         page.BeginAnimation(OpacityProperty, null);
-        if (args.NewValue is not true || !ComposerModelPopup.IsOpen || !SystemParameters.ClientAreaAnimation) return;
-        page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(155))
+        if (args.NewValue is not true) return;
+        if (!ComposerModelPopup.IsOpen || _activeComposerModelPage is null || ReferenceEquals(_activeComposerModelPage, page))
         {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        });
+            _activeComposerModelPage = page;
+            return;
+        }
+        _activeComposerModelPage = page;
+        // Directional subpage slide: model list enters from the right, returning to overview slides from the left.
+        MotionReveal.Play(page, offsetY: 0, offsetX: page is Grid ? 12 : -12, durationMs: 165);
     }
 
     internal static CustomPopupPlacement[] ComposerModelPlacements(Size popup, Size anchor, Point offset)

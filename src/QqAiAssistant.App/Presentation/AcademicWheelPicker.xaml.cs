@@ -3,26 +3,33 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Presentation;
 
 internal partial class AcademicWheelPicker : UserControl
 {
+    private const double PopupSlideDistance = -6;
+    private readonly TranslateTransform _popupOffset = new();
     private DateOnly? _selectedDate;
     private TimeOnly? _selectedTime;
     private bool _isDate;
     private bool _settingWheels;
+    private bool _popupTargetOpen;
+    private int _popupMotionVersion;
 
     public AcademicWheelPicker()
     {
         InitializeComponent();
+        WheelPopupSurface.RenderTransform = _popupOffset;
         YearWheel.SelectionChanged += RangeChanged;
         MonthWheel.SelectionChanged += RangeChanged;
         HourWheel.SelectionChanged += RangeChanged;
         Loaded += (_, _) => RefreshLabel();
-        Unloaded += (_, _) => WheelPopup.IsOpen = false;
-        IsVisibleChanged += (_, _) => { if (!IsVisible) WheelPopup.IsOpen = false; };
+        Unloaded += (_, _) => ClosePopup(animate: false);
+        IsVisibleChanged += (_, _) => { if (!IsVisible) ClosePopup(animate: false); };
         RefreshLabel();
     }
 
@@ -56,9 +63,9 @@ internal partial class AcademicWheelPicker : UserControl
 
     private void Open_OnClick(object sender, RoutedEventArgs e)
     {
-        if (WheelPopup.IsOpen)
+        if (_popupTargetOpen)
         {
-            WheelPopup.IsOpen = false;
+            ClosePopup();
             return;
         }
         var (today, now) = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow);
@@ -83,7 +90,87 @@ internal partial class AcademicWheelPicker : UserControl
             }
         }
         finally { _settingWheels = false; }
-        WheelPopup.IsOpen = true;
+        OpenPopup();
+    }
+
+    private void OpenPopup()
+    {
+        _popupTargetOpen = true;
+        var version = ++_popupMotionVersion;
+        var wasOpen = WheelPopup.IsOpen;
+        var animate = IsLoaded && IsVisible && SystemParameters.ClientAreaAnimation;
+        var startY = wasOpen ? _popupOffset.Y : animate ? PopupSlideDistance : 0;
+        var startOpacity = wasOpen ? WheelPopupSurface.Opacity : animate ? 0 : 1;
+        StopPopupAnimations();
+        _popupOffset.X = 0;
+        _popupOffset.Y = startY;
+        WheelPopupSurface.Opacity = startOpacity;
+        WheelPopupSurface.IsHitTestVisible = true;
+        if (!wasOpen) WheelPopup.IsOpen = true;
+        if (!animate)
+        {
+            _popupOffset.Y = 0;
+            WheelPopupSurface.Opacity = 1;
+            return;
+        }
+
+        var duration = TimeSpan.FromMilliseconds(165);
+        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var fade = new DoubleAnimation(startOpacity, 1, duration) { EasingFunction = easing };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _popupMotionVersion) return;
+            StopPopupAnimations();
+            _popupOffset.Y = 0;
+            WheelPopupSurface.Opacity = 1;
+        };
+        _popupOffset.BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(startY, 0, duration) { EasingFunction = easing });
+        WheelPopupSurface.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void ClosePopup(bool animate = true)
+    {
+        _popupTargetOpen = false;
+        var version = ++_popupMotionVersion;
+        if (!WheelPopup.IsOpen) return;
+        var shouldAnimate = animate && IsLoaded && IsVisible && SystemParameters.ClientAreaAnimation;
+        var startY = _popupOffset.Y;
+        var startOpacity = WheelPopupSurface.Opacity;
+        StopPopupAnimations();
+        if (!shouldAnimate)
+        {
+            _popupOffset.Y = 0;
+            WheelPopupSurface.Opacity = 1;
+            WheelPopupSurface.IsHitTestVisible = true;
+            WheelPopup.IsOpen = false;
+            return;
+        }
+
+        WheelPopupSurface.IsHitTestVisible = false;
+        _popupOffset.Y = startY;
+        WheelPopupSurface.Opacity = startOpacity;
+        var duration = TimeSpan.FromMilliseconds(125);
+        var easing = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(startOpacity, 0, duration) { EasingFunction = easing };
+        fade.Completed += (_, _) =>
+        {
+            if (version != _popupMotionVersion) return;
+            StopPopupAnimations();
+            WheelPopup.IsOpen = false;
+            _popupOffset.Y = 0;
+            WheelPopupSurface.Opacity = 1;
+            WheelPopupSurface.IsHitTestVisible = true;
+        };
+        _popupOffset.BeginAnimation(TranslateTransform.YProperty,
+            new DoubleAnimation(startY, PopupSlideDistance, duration) { EasingFunction = easing });
+        WheelPopupSurface.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void StopPopupAnimations()
+    {
+        _popupOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        WheelPopupSurface.BeginAnimation(OpacityProperty, null);
     }
 
     private void RangeChanged(object sender, SelectionChangedEventArgs e)
@@ -103,28 +190,34 @@ internal partial class AcademicWheelPicker : UserControl
 
     private void Popup_OnClosed(object? sender, EventArgs e)
     {
+        _popupMotionVersion++;
+        _popupTargetOpen = false;
+        StopPopupAnimations();
+        _popupOffset.Y = 0;
+        WheelPopupSurface.Opacity = 1;
+        WheelPopupSurface.IsHitTestVisible = true;
         InputManager.Current.PreProcessInput -= CloseOnOutsideInput;
         if (OpenButton.IsVisible && Keyboard.FocusedElement is null) OpenButton.Focus();
     }
 
     private void CloseOnOutsideInput(object sender, PreProcessInputEventArgs e)
     {
-        if (WheelPopup.Child is not UIElement panel) return;
+        if (WheelPopup.Child is not UIElement panel || !_popupTargetOpen) return;
         var input = e.StagingItem.Input;
         if (input is MouseButtonEventArgs mouse && mouse.RoutedEvent == Mouse.PreviewMouseDownEvent &&
             !panel.IsMouseOver && !OpenButton.IsMouseOver)
-            WheelPopup.IsOpen = false;
+            ClosePopup();
         else if (input is TouchEventArgs touch && touch.RoutedEvent == PreviewTouchDownEvent &&
             !new Rect(panel.RenderSize).Contains(touch.GetTouchPoint(panel).Position) &&
             !new Rect(OpenButton.RenderSize).Contains(touch.GetTouchPoint(OpenButton).Position))
-            WheelPopup.IsOpen = false;
+            ClosePopup();
     }
 
     private void Popup_OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
-            WheelPopup.IsOpen = false;
+            ClosePopup();
             OpenButton.Focus();
             e.Handled = true;
         }
@@ -141,7 +234,7 @@ internal partial class AcademicWheelPicker : UserControl
     {
         if (IsDate) SelectedDate = new(YearWheel.Value, MonthWheel.Value, DayWheel.Value);
         else SelectedTime = HourWheel.Value == 24 ? AcademicClockTime.EndOfDay : new TimeOnly(HourWheel.Value, MinuteWheel.Value);
-        WheelPopup.IsOpen = false;
+        ClosePopup();
         OpenButton.Focus();
     }
 
@@ -149,7 +242,7 @@ internal partial class AcademicWheelPicker : UserControl
     {
         if (IsDate) SelectedDate = null;
         else SelectedTime = null;
-        WheelPopup.IsOpen = false;
+        ClosePopup();
         OpenButton.Focus();
     }
 }
