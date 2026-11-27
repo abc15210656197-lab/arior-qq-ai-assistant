@@ -2395,7 +2395,9 @@
             </Border>
             <StackPanel Grid.Row="1" Margin="13,10,13,0">
               <Border x:Name="LedgerHeroCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLineStrong}"
-                      BorderThickness="1" CornerRadius="10" Padding="14,11" Margin="0,0,0,10">
+                      BorderThickness="1" CornerRadius="10" Margin="0,0,0,10">
+                <p:AcademicRoundedClipHost Radius="9">
+                  <p:AcademicCardHaloSurface x:Name="LedgerHeroHalo" Tone="Neutral" Padding="14,11">
                 <StackPanel>
                   <DockPanel LastChildFill="True">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
@@ -2456,6 +2458,8 @@
                     </Border>
                   </StackPanel>
                 </StackPanel>
+                  </p:AcademicCardHaloSurface>
+                </p:AcademicRoundedClipHost>
               </Border>
               <Border x:Name="LedgerFragmentsCard" Background="{StaticResource AcademicPaperLight}" BorderBrush="{StaticResource AcademicGoldLine}"
                       BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,10" Visibility="Collapsed">
@@ -2549,6 +2553,9 @@
                                           </DataTrigger>
                                           <DataTrigger Binding="{Binding IsFailed}" Value="True">
                                             <Setter Property="Foreground" Value="#B71C1C"/>
+                                          </DataTrigger>
+                                          <DataTrigger Binding="{Binding IsProcessing}" Value="True">
+                                            <Setter Property="Foreground" Value="#1D4ED8"/>
                                           </DataTrigger>
                                         </Style.Triggers>
                                       </Style>

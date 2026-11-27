@@ -59,6 +59,7 @@ public sealed record AcademicProcessingLiveState(
     public IReadOnlyList<AcademicProcessingLiveMessage> ActiveMessages { get; init; } = [];
     public int ActiveMessageTotalCount { get; init; }
     public IReadOnlyList<AcademicProcessingLiveMessage> QuietWaitingMessages { get; init; } = [];
+    public IReadOnlyList<string> QueuedMessageIds { get; init; } = [];
 }
 
 public sealed record AcademicProcessingRunRecord(

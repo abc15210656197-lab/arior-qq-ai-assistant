@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
@@ -10,9 +11,9 @@ namespace QqAiAssistant.App.Presentation;
 internal partial class AcademicDrawer
 {
     private enum LedgerFilter { All, ChatSummary, GroupMemory, Failed, Extracted, Skipped }
+    internal enum LedgerLiveRunState { None, Queued, Processing }
 
-    private static readonly SolidColorBrush LedgerHeroAmberBrush = CreateFrozenBrush(0xD9, 0x77, 0x06);
-    private static readonly SolidColorBrush LedgerHeroGoldBrush = CreateFrozenBrush(0x8A, 0x60, 0x2B);
+    private static readonly SolidColorBrush LedgerHeroProcessingBrush = CreateFrozenBrush(0x25, 0x63, 0xEB);
     private static readonly SolidColorBrush LedgerHeroIdleBrush = CreateFrozenBrush(0x9E, 0x9E, 0x9E);
     private static readonly SolidColorBrush LedgerHeroErrorDotBrush = CreateFrozenBrush(0xB7, 0x1C, 0x1C);
     private static readonly SolidColorBrush LedgerHeroErrorTextBrush = CreateFrozenBrush(0x9A, 0x1B, 0x1B);
@@ -24,6 +25,7 @@ internal partial class AcademicDrawer
     private readonly ObservableCollection<LedgerLiveMessageViewModel> _ledgerHeroMessages = [];
     private DispatcherTimer? _ledgerTick;
     private string? _heroRetryRunId;
+    private bool _heroDotBreathing;
 
     private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
     {
@@ -51,6 +53,30 @@ internal partial class AcademicDrawer
     private void StopLedgerTick()
     {
         _ledgerTick?.Stop();
+        SetHeroDotBreathing(false);
+    }
+
+    private void SetHeroDotBreathing(bool active)
+    {
+        if (LedgerHeroDot is null) return;
+        var shouldBreathe = active && IsVisible && SystemParameters.ClientAreaAnimation;
+        if (_heroDotBreathing == shouldBreathe) return;
+        _heroDotBreathing = shouldBreathe;
+        if (shouldBreathe)
+        {
+            var animation = new DoubleAnimation(1.0, 0.35, new Duration(TimeSpan.FromMilliseconds(1800)))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            LedgerHeroDot.BeginAnimation(OpacityProperty, animation);
+        }
+        else
+        {
+            LedgerHeroDot.BeginAnimation(OpacityProperty, null);
+            LedgerHeroDot.Opacity = 1.0;
+        }
     }
 
     private void UpdateLedgerTick(bool active)
@@ -92,7 +118,9 @@ internal partial class AcademicDrawer
             var elapsed = live.ActiveStartedAtUtc is { } started
                 ? Math.Max(0, (int)Math.Floor((now - started).TotalSeconds))
                 : 0;
-            LedgerHeroDot.Fill = LedgerHeroAmberBrush;
+            LedgerHeroDot.Fill = LedgerHeroProcessingBrush;
+            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
+            SetHeroDotBreathing(true);
             LedgerHeroTitle.Text = "整理中";
             LedgerHeroMeta.Text = string.Join(" · ", new[]
             {
@@ -132,7 +160,9 @@ internal partial class AcademicDrawer
                 return $"{group.GroupName} {group.MessageCount} 条（{countdown}）";
             }).ToArray();
             var more = live.QuietWaitingGroups.Count > 3 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "";
-            LedgerHeroDot.Fill = LedgerHeroGoldBrush;
+            LedgerHeroDot.Fill = LedgerHeroProcessingBrush;
+            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
+            SetHeroDotBreathing(true);
             LedgerHeroTitle.Text = "静默打包等待中";
             LedgerHeroMeta.Text = $"缓冲 {totalWaiting} 条新消息";
             LedgerHeroSubtitle.Text = JoinLedgerStatus(string.Join("；", parts) + more, live.ArchiveStatus);
@@ -163,7 +193,19 @@ internal partial class AcademicDrawer
                 run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community);
             var retryCount = _snapshot.Workflow?.Failed ?? 0;
             var queued = Math.Max(0, pendingCount - retryCount);
-            LedgerHeroDot.Fill = LedgerHeroAmberBrush;
+            var isManualOnlyFailed = retryCount > 0 && queued == 0 && live?.ArchiveStatus is null;
+            if (isManualOnlyFailed)
+            {
+                LedgerHeroDot.Fill = LedgerHeroErrorDotBrush;
+                if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerFailed;
+                SetHeroDotBreathing(false);
+            }
+            else
+            {
+                LedgerHeroDot.Fill = LedgerHeroProcessingBrush;
+                if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
+                SetHeroDotBreathing(true);
+            }
             LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "学业通知等待手动重试" : "学业通知待处理";
             LedgerHeroMeta.Text = JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
                 retryCount > 0 ? $"多次处理未完成 {retryCount:N0} 条" : null);
@@ -187,6 +229,8 @@ internal partial class AcademicDrawer
         if (latest is null)
         {
             LedgerHeroDot.Fill = LedgerHeroIdleBrush;
+            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.Neutral;
+            SetHeroDotBreathing(false);
             LedgerHeroTitle.Text = "空闲";
             LedgerHeroMeta.Text = "";
             LedgerHeroSubtitle.Text = "等待第一批学业消息（开启自动整理，或在对话框点「整理为事项」后即可留痕）。";
@@ -202,6 +246,8 @@ internal partial class AcademicDrawer
         if (latest.Status != AcademicProcessingRunStatus.Succeeded)
         {
             LedgerHeroDot.Fill = LedgerHeroErrorDotBrush;
+            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerFailed;
+            SetHeroDotBreathing(false);
             LedgerHeroTitle.Text = "空闲 · 最近一批未处理";
             LedgerHeroMeta.Text = $"{latest.GroupName} · {latestTime}";
             LedgerHeroSubtitle.Text = string.IsNullOrWhiteSpace(latest.ErrorSummary)
@@ -219,6 +265,8 @@ internal partial class AcademicDrawer
         }
 
         LedgerHeroDot.Fill = LedgerHeroSuccessBrush;
+        if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerSuccess;
+        SetHeroDotBreathing(false);
         LedgerHeroTitle.Text = "空闲";
         LedgerHeroMeta.Text = string.Join(" · ", new[]
         {
@@ -270,6 +318,7 @@ internal partial class AcademicDrawer
         RefreshLedgerHeroCard();
 
         var all = _snapshot.ProcessingLedger ?? [];
+        var liveStates = ComputeRunLiveStates(all, _snapshot.ProcessingLiveState);
         var matchedRuns = all.Where(run => _ledgerFilter switch
         {
             LedgerFilter.ChatSummary => run.Mode == AcademicProcessingRunMode.ChatSummary,
@@ -280,7 +329,7 @@ internal partial class AcademicDrawer
             LedgerFilter.Skipped => run.SkippedCount > 0,
             _ => true
         }).ToArray();
-        var filtered = matchedRuns.Select(run => new LedgerRunViewModel(run)).ToArray();
+        var filtered = matchedRuns.Select(run => new LedgerRunViewModel(run, liveStates.GetValueOrDefault(run.Id))).ToArray();
 
         ReconcileUniqueRows(_ledgerRuns, filtered, row => row.Id, (left, right) => left.SameContent(right));
         LedgerList.Visibility = Visible(filtered.Length > 0);
@@ -580,9 +629,67 @@ internal partial class AcademicDrawer
         return string.Join(" · ", parts);
     }
 
+    internal static Dictionary<string, LedgerLiveRunState> ComputeRunLiveStates(
+        IReadOnlyList<AcademicProcessingRunRecord> allRuns,
+        AcademicProcessingLiveState? live)
+    {
+        var result = new Dictionary<string, LedgerLiveRunState>(StringComparer.Ordinal);
+        if (allRuns.Count == 0 || live is null) return result;
+
+        var activeIds = live.ActiveMessages
+            .Select(m => m.MessageId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.Ordinal);
+        var queuedIds = live.QueuedMessageIds
+            .Concat(live.QuietWaitingMessages.Select(m => m.MessageId))
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (activeIds.Count == 0 && queuedIds.Count == 0) return result;
+
+        var claimedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var run in allRuns)
+        {
+            if (run.Entries.Length == 0) continue;
+            var allHeldBack = run.Status == AcademicProcessingRunStatus.Succeeded &&
+                run.Entries.All(e => e.Outcome == AcademicProcessingEntryOutcome.Failed);
+            var isNonSucceeded = run.Status != AcademicProcessingRunStatus.Succeeded || allHeldBack;
+
+            if (!isNonSucceeded)
+            {
+                foreach (var entry in run.Entries)
+                {
+                    if (entry.Outcome != AcademicProcessingEntryOutcome.Failed)
+                        claimedIds.Add(entry.MessageId);
+                }
+                continue;
+            }
+
+            var unmatched = run.Entries
+                .Select(e => e.MessageId)
+                .Where(id => !string.IsNullOrWhiteSpace(id) && !claimedIds.Contains(id))
+                .ToArray();
+            if (unmatched.Length == 0) continue;
+
+            if (unmatched.Any(activeIds.Contains))
+            {
+                result[run.Id] = LedgerLiveRunState.Processing;
+                foreach (var id in unmatched)
+                    if (activeIds.Contains(id)) claimedIds.Add(id);
+            }
+            else if (unmatched.Any(queuedIds.Contains))
+            {
+                result[run.Id] = LedgerLiveRunState.Queued;
+                foreach (var id in unmatched)
+                    if (queuedIds.Contains(id)) claimedIds.Add(id);
+            }
+        }
+        return result;
+    }
+
     internal sealed class LedgerRunViewModel
     {
-        internal LedgerRunViewModel(AcademicProcessingRunRecord run)
+        internal LedgerRunViewModel(AcademicProcessingRunRecord run, LedgerLiveRunState liveState = LedgerLiveRunState.None)
         {
             Id = run.Id;
             GroupName = run.GroupName;
@@ -611,21 +718,28 @@ internal partial class AcademicDrawer
                 run.Entries.All(entry => entry.MediaCount == 0);
             IsAssisted = !IsFailed && (heldBack > 0 || run.RepairRequested > 0 || run.ReviewRequestCount > 0 ||
                 run.LookupRounds > 0 || historicalMultiCallReview);
-            CardTone = IsFailed ? AcademicCardTone.LedgerFailed
+            IsProcessing = liveState != LedgerLiveRunState.None;
+            CardTone = IsProcessing ? AcademicCardTone.LedgerProcessing
+                : IsFailed ? AcademicCardTone.LedgerFailed
                 : IsAssisted ? AcademicCardTone.LedgerAssisted
                 : AcademicCardTone.LedgerSuccess;
-            StatusLabel = run.Status switch
+            StatusLabel = liveState switch
             {
-                AcademicProcessingRunStatus.Rejected => "未通过核验",
-                AcademicProcessingRunStatus.Failed => "未处理",
-                _ when allHeldBack => "全部退回重试",
-                _ when heldBack > 0 => "部分退回重试",
-                _ when run.RepairRequested > 0 => "修复后已消化",
-                _ when run.ReviewRequestCount > 0 => run.Mode == AcademicProcessingRunMode.ChatSummary ? "复核后已完成" : "复核后已消化",
-                _ when run.LookupRounds > 0 => "补查后已消化",
-                _ when IsAssisted => "复核后已消化",
-                _ => run.Mode is AcademicProcessingRunMode.ChatSummary or AcademicProcessingRunMode.GroupMemory
-                    ? "已完成" : "已消化"
+                LedgerLiveRunState.Processing => "重新整理中",
+                LedgerLiveRunState.Queued => "排队等待中",
+                _ => run.Status switch
+                {
+                    AcademicProcessingRunStatus.Rejected => "未通过核验",
+                    AcademicProcessingRunStatus.Failed => "未处理",
+                    _ when allHeldBack => "全部退回重试",
+                    _ when heldBack > 0 => "部分退回重试",
+                    _ when run.RepairRequested > 0 => "修复后已消化",
+                    _ when run.ReviewRequestCount > 0 => run.Mode == AcademicProcessingRunMode.ChatSummary ? "复核后已完成" : "复核后已消化",
+                    _ when run.LookupRounds > 0 => "补查后已消化",
+                    _ when IsAssisted => "复核后已消化",
+                    _ => run.Mode is AcademicProcessingRunMode.ChatSummary or AcademicProcessingRunMode.GroupMemory
+                        ? "已完成" : "已消化"
+                }
             };
             IsExpanded = false;
             var effortLabel = FormatEffort(run.ReasoningEffort);
@@ -670,6 +784,7 @@ internal partial class AcademicDrawer
         public string StatusLabel { get; }
         public bool IsFailed { get; }
         public bool IsAssisted { get; }
+        public bool IsProcessing { get; }
         public AcademicCardTone CardTone { get; }
         public bool IsExpanded { get; set; }
         public string ModelLabel { get; }
@@ -701,6 +816,7 @@ internal partial class AcademicDrawer
                 !string.Equals(StatusLabel, other.StatusLabel, StringComparison.Ordinal) ||
                 IsFailed != other.IsFailed ||
                 IsAssisted != other.IsAssisted ||
+                IsProcessing != other.IsProcessing ||
                 CardTone != other.CardTone ||
                 !string.Equals(ModelLabel, other.ModelLabel, StringComparison.Ordinal) ||
                 !string.Equals(SummaryLabel, other.SummaryLabel, StringComparison.Ordinal) ||

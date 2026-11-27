@@ -74,7 +74,9 @@ public sealed class LedgerOptimizationTests
             Assert.True(orangeCore.R > orangeCore.G && orangeCore.G > orangeCore.B, $"Expected orange core, got {orangeCore}");
             Assert.True(redCore.R > redCore.G + 40 && redCore.R > redCore.B + 40, $"Expected red core, got {redCore}");
 
-            // Active hero card displays the concrete messages currently being summarized.
+            // Active hero card displays the concrete messages currently being summarized and uses breathing blue halo.
+            var heroHalo = Assert.IsType<AcademicCardHaloSurface>(drawer.FindName("LedgerHeroHalo"));
+            Assert.Equal(AcademicCardTone.LedgerProcessing, heroHalo.Tone);
             var heroPanel = Assert.IsType<StackPanel>(drawer.FindName("LedgerHeroMessagesPanel"));
             var heroHeader = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroMessagesHeader"));
             var heroList = Assert.IsType<ItemsControl>(drawer.FindName("LedgerHeroMessageList"));
@@ -233,6 +235,54 @@ public sealed class LedgerOptimizationTests
             Assert.Equal(Color.FromRgb(coreR, coreG, coreB), brush.GradientStops[0].Color);
             Assert.Equal(Color.FromRgb(0xFF, 0xFC, 0xF6), brush.GradientStops[^1].Color);
         });
+    }
+
+    [Fact]
+    public void Ledger_halo_surface_renders_breathing_blue_for_processing_tone()
+    {
+        InSta(() =>
+        {
+            var surface = new AcademicCardHaloSurface { Tone = AcademicCardTone.LedgerProcessing, Width = 520, Height = 110 };
+            surface.Measure(new Size(520, 110));
+            surface.Arrange(new Rect(0, 0, 520, 110));
+            surface.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+
+            var brush = Assert.IsType<RadialGradientBrush>(surface.Background);
+            Assert.Equal(BrushMappingMode.Absolute, brush.MappingMode);
+            var core = brush.GradientStops[0].Color;
+            Assert.True(core.B > core.R && core.B > core.G, $"Expected blue core, got {core}");
+            Assert.Equal(0, brush.GradientStops[^1].Color.A);
+        });
+    }
+
+    [Fact]
+    public void Ledger_run_view_model_shows_breathing_blue_for_active_and_queued_retries_and_claims_newest_only()
+    {
+        var now = new DateTimeOffset(2026, 11, 27, 14, 0, 0, TimeSpan.Zero);
+        var entry = new AcademicProcessingRunEntry("m-retry", now.AddMinutes(-10), "老师", "通知原文",
+            AcademicProcessingEntryOutcome.Failed, "频率受限", []);
+        var newerFailed = new AcademicProcessingRunRecord("run-new", now.AddMinutes(-2), now.AddMinutes(-1),
+            AcademicProcessingRunMode.Official, "g1", "课程群", "gpt-6.1-terra", AcademicProcessingRunStatus.Failed,
+            1, 0, 0, 0, 0, "429", [entry]);
+        var olderDuplicate = newerFailed with { Id = "run-old", StartedAtUtc = now.AddMinutes(-20), FinishedAtUtc = now.AddMinutes(-19) };
+
+        var processingVm = new AcademicDrawer.LedgerRunViewModel(newerFailed, AcademicDrawer.LedgerLiveRunState.Processing);
+        Assert.Equal(AcademicCardTone.LedgerProcessing, processingVm.CardTone);
+        Assert.True(processingVm.IsProcessing);
+        Assert.Equal("重新整理中", processingVm.StatusLabel);
+
+        var queuedVm = new AcademicDrawer.LedgerRunViewModel(newerFailed, AcademicDrawer.LedgerLiveRunState.Queued);
+        Assert.Equal(AcademicCardTone.LedgerProcessing, queuedVm.CardTone);
+        Assert.True(queuedVm.IsProcessing);
+        Assert.Equal("排队等待中", queuedVm.StatusLabel);
+
+        var live = new AcademicProcessingLiveState(false, null, null, null, 1, [])
+        {
+            QueuedMessageIds = ["m-retry"]
+        };
+        var liveStates = AcademicDrawer.ComputeRunLiveStates([newerFailed, olderDuplicate], live);
+        Assert.Equal(AcademicDrawer.LedgerLiveRunState.Queued, liveStates["run-new"]);
+        Assert.False(liveStates.ContainsKey("run-old"));
     }
 
     private static void Flush()

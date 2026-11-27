@@ -99,6 +99,17 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    internal IReadOnlyList<string> ReadQueuedMessageIds(IReadOnlySet<string>? availableGroupIds = null)
+    {
+        lock (_sync)
+        {
+            return _pending.Values
+                .Where(job => !IsFailed(job) && (availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId)))
+                .Select(job => job.Source.MessageId)
+                .ToArray();
+        }
+    }
+
     private bool HasExamScheduleQuote(AcademicSource source, string quote)
     {
         if (source.SentAtUtc == DateTimeOffset.MaxValue) return false;

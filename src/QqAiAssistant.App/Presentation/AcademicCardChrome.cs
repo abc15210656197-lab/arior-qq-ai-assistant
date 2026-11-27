@@ -18,7 +18,8 @@ internal enum AcademicCardTone
     Archive,
     LedgerSuccess,
     LedgerAssisted,
-    LedgerFailed
+    LedgerFailed,
+    LedgerProcessing
 }
 
 internal sealed class AcademicAttachmentClickEventArgs(RoutedEvent routedEvent, object source, AcademicCardAttachment attachment)
@@ -114,17 +115,30 @@ internal sealed class AcademicCardHaloSurface : Border
         Color.FromRgb(0xF7, 0xD7, 0xD3),
         Color.FromRgb(0xFF, 0xFC, 0xF6));
 
+    private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) LedgerProcessingPalette = (
+        Color.FromRgb(0x6B, 0xA3, 0xE6),
+        Color.FromRgb(0x9B, 0xC2, 0xF0),
+        Color.FromRgb(0xCF, 0xE3, 0xFA),
+        Color.FromArgb(0x00, 0xFF, 0xFC, 0xF6));
+
     public static readonly DependencyProperty ToneProperty = DependencyProperty.Register(
         nameof(Tone), typeof(AcademicCardTone), typeof(AcademicCardHaloSurface),
         new FrameworkPropertyMetadata(AcademicCardTone.Community, OnToneChanged));
 
     private double _renderedHeight = -1;
     private AcademicCardTone _renderedTone = (AcademicCardTone)(-1);
+    private RadialGradientBrush? _breathingBrush;
 
     public AcademicCardHaloSurface()
     {
         SizeChanged += (_, _) => UpdateHaloBrush();
-        Loaded += (_, _) => UpdateHaloBrush();
+        Loaded += (_, _) =>
+        {
+            UpdateHaloBrush();
+            UpdateBreathingState();
+        };
+        Unloaded += (_, _) => StopBreathing();
+        IsVisibleChanged += (_, _) => UpdateBreathingState();
     }
 
     public AcademicCardTone Tone
@@ -156,6 +170,8 @@ internal sealed class AcademicCardHaloSurface : Border
         _renderedHeight = height;
         _renderedTone = Tone;
 
+        StopBreathing();
+
         var (core, mid1, mid2, outer) = Tone switch
         {
             AcademicCardTone.Official => OfficialPalette,
@@ -164,6 +180,7 @@ internal sealed class AcademicCardHaloSurface : Border
             AcademicCardTone.LedgerSuccess => LedgerSuccessPalette,
             AcademicCardTone.LedgerAssisted => LedgerAssistedPalette,
             AcademicCardTone.LedgerFailed => LedgerFailedPalette,
+            AcademicCardTone.LedgerProcessing => LedgerProcessingPalette,
             _ => CommunityPalette
         };
 
@@ -181,8 +198,46 @@ internal sealed class AcademicCardHaloSurface : Border
         brush.GradientStops.Add(new GradientStop(mid1, (r0 + DefaultHorizontalSpan * 0.38) / rEnd));
         brush.GradientStops.Add(new GradientStop(mid2, (r0 + DefaultHorizontalSpan * 0.72) / rEnd));
         brush.GradientStops.Add(new GradientStop(outer, 1.0));
-        brush.Freeze();
-        Background = brush;
+
+        if (Tone == AcademicCardTone.LedgerProcessing)
+        {
+            _breathingBrush = brush;
+            Background = brush;
+            UpdateBreathingState();
+        }
+        else
+        {
+            _breathingBrush = null;
+            brush.Freeze();
+            Background = brush;
+        }
+    }
+
+    private void UpdateBreathingState()
+    {
+        if (_breathingBrush is null) return;
+        if (!IsLoaded || !IsVisible || !SystemParameters.ClientAreaAnimation)
+        {
+            _breathingBrush.BeginAnimation(Brush.OpacityProperty, null);
+            _breathingBrush.Opacity = 1.0;
+            return;
+        }
+
+        var animation = new DoubleAnimation(1.0, 0.34, new Duration(TimeSpan.FromMilliseconds(1800)))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+        };
+        _breathingBrush.BeginAnimation(Brush.OpacityProperty, animation);
+    }
+
+    private void StopBreathing()
+    {
+        if (_breathingBrush is null) return;
+        _breathingBrush.BeginAnimation(Brush.OpacityProperty, null);
+        _breathingBrush.Opacity = 1.0;
+        _breathingBrush = null;
     }
 }
 

@@ -263,7 +263,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         : _communityRun is not null ? _communityActiveMessageTotalCount
                         : _itemRecheckRun is not null ? _recheckActiveMessages.Count
                         : 0,
-                    QuietWaitingMessages = _quietWaitingMessages
+                    QuietWaitingMessages = _quietWaitingMessages,
+                    QueuedMessageIds = _store?.ReadQueuedMessageIds(availableGroups) ?? []
                 },
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
             };
