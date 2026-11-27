@@ -766,6 +766,8 @@ public sealed partial class AcademicWorkflowStore
                     item.Status == AcademicItemStatus.Review && value.Change == AcademicChange.Update)
                 : item.Status == AcademicItemStatus.Active && SameSubject(item, incoming))).ToArray();
         var target = matching.Length == 1 ? matching[0] : null;
+        if (value.Change == AcademicChange.Cancel && target is not null &&
+            ProtectCalendarFromLegacyCancellation(items, target, incoming, approved)) return;
         if (!approved)
         {
             string? changeReviewRule = null;

@@ -307,6 +307,7 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicItem ScopeRegistrationEvidence(AcademicItem item, IReadOnlySet<string>? groups)
     {
         if (groups is null) return item;
+        item = ScopeCalendarCancellations(item, groups);
         var value = ScopeFieldEvidence(ScopeScheduleProposals(item.Value, groups));
         if (value != item.Value) item = item with { Value = value };
         if (item.PreviousValues is { Count: > 0 } history)

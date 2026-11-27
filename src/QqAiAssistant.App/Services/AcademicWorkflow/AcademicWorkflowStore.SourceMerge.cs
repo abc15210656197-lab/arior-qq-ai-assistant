@@ -15,6 +15,7 @@ public sealed partial class AcademicWorkflowStore
 
     private bool TryMergeModelMatchedSource(List<AcademicItem> items, AcademicItem incoming, DateTimeOffset now)
     {
+        if (TryAttachConfirmedCalendarCancellation(items, incoming)) return true;
         if (incoming.Value is not { Change: AcademicChange.Create, SameSavedItemId: { } id } ||
             incoming.Sources.FirstOrDefault() is not { } source) return false;
         var index = items.FindIndex(item => item.Id == id);

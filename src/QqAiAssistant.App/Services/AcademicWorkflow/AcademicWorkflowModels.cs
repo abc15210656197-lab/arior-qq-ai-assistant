@@ -383,7 +383,7 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
 
     public AcademicItem? GetCalendarItem()
     {
-        if (GetDisposition() != AcademicItemDisposition.Held || RemovedFromUnrelated ||
+        if (GetDisposition() != AcademicItemDisposition.Held || RemovedFromUnrelated || PrimaryCalendarCancellationRemoved() ||
             Status is AcademicItemStatus.Cancelled or AcademicItemStatus.Dismissed) return null;
         if (Participation == AcademicParticipationDecision.Participating && Value.Registration is not null &&
             CalendarPlacement is not { PreserveSourceTiming: false })
