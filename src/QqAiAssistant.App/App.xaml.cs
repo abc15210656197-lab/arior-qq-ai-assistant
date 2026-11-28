@@ -7,6 +7,7 @@ using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.Search.Authorization;
+using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Platform.Windows.Security;
 using QqAiAssistant.SecurityPolicy;
@@ -16,6 +17,7 @@ namespace QqAiAssistant.App;
 public partial class App : Application
 {
     private LiveDesktopSession? _liveSession;
+    private VerifiedRuntimeLayout? _startupRuntime;
     private ClientPreferences? _clientPreferences;
     private IQqLoginSession? _loginSession;
     private CliProxyRuntime? _aiRuntime;
@@ -124,28 +126,6 @@ public partial class App : Application
                 startupCancellation.Token, ReportStartupStage);
             var viewModel = preparedViewModel = await localPreparation;
             startupCancellation.Token.ThrowIfCancellationRequested();
-            var onlinePrepared = await PrepareStartupServicesOrSkipAsync(viewModel, loading, startupCancellation.Token);
-
-            ReportStartupStage("准备就绪");
-            await loading.WaitForEntranceAsync(startupCancellation.Token);
-            startupCancellation.Token.ThrowIfCancellationRequested();
-            while (!loading.SkipForegroundWaitRequested && onlinePrepared &&
-                viewModel.ReceptionHealth.State != ReceptionHealthState.Receiving)
-            {
-                var action = await PromptForegroundAsync(loading, new StartupPromptOptions(
-                    "QQ 收件通道在交接前断开，暂不能显示在线就绪。可重新准备，或明确按已有归档进入。"),
-                    startupCancellation.Token);
-                if (action is null) break;
-                if (action == StartupPromptChoice.Retry)
-                    onlinePrepared = await PrepareStartupServicesOrSkipAsync(viewModel, loading, startupCancellation.Token);
-                else if (action == StartupPromptChoice.Offline)
-                {
-                    await EnterStartupOfflineAsync(viewModel, startupCancellation.Token);
-                    onlinePrepared = false;
-                }
-                else throw new OperationCanceledException(startupCancellation.Token);
-            }
-            startupCancellation.Token.ThrowIfCancellationRequested();
             var window = new MainWindow { DataContext = viewModel };
             if (_academicWorkflow is not null) window.ConfigureAcademicDrawer(_academicWorkflow, _clientPreferences);
             window.PrepareWorkspaceLandmark(workspaceLandmark);
@@ -180,6 +160,7 @@ public partial class App : Application
             window.ReleaseWorkspaceEntrance();
             // Closed numeric evidence of UI-thread stalls once the workspace is interactive (never in the preview).
             _uiStallMonitor ??= UiStallMonitor.Start(Dispatcher, ReadUiStallContext);
+            StartBackgroundStartupServices(viewModel, startupCancellation.Token);
             _academicWorkflow?.StartBackgroundWorkers();
             if (loading.AnimationFailure is not null)
                 viewModel.AddApplicationNotice(loading.AnimationFailure);
@@ -366,6 +347,7 @@ public partial class App : Application
         var runtime = await Task.Run(() => WindowsStorageProbe.RunForManagedApplication(
             AppContext.BaseDirectory, cancellationToken, limitedEntry: _limitedStorageEntry), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
+        _startupRuntime = runtime;
         reportStage?.Invoke("正在打开加密归档与会话目录");
         _diagnostics = await Task.Run(() => new LocalDiagnosticLog(runtime), cancellationToken);
         DiagnosticEvents.Current = _diagnostics;
@@ -582,7 +564,7 @@ public partial class App : Application
         finally { _qqLoginOperation.Release(); }
     }
 
-    private async Task<bool> TryRestoreQqLoginAsync(CancellationToken cancellationToken)
+    private async Task<bool> TryRestoreQqLoginAsync(VerifiedRuntimeLayout runtime, CancellationToken cancellationToken)
     {
         _silentLogin?.Dispose();
         _silentLogin = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -599,7 +581,7 @@ public partial class App : Application
                 _loginSession = null;
             }
             if (RememberedQqAccount.Load() is not { Enabled: true }) return false;
-            candidate = await QqLoginSessions.CreateAsync(token);
+            candidate = await QqLoginSessions.CreateAsync(runtime, token);
             await candidate.LoginAsync(new SilentLoginProgress(), token, interactive: false);
             token.ThrowIfCancellationRequested();
             _loginSession = candidate;

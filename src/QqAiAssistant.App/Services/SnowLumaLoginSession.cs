@@ -84,7 +84,11 @@ public sealed class SnowLumaLoginSession : IQqLoginSession
         finally { token = string.Empty; }
     }
 
-    public static async Task<SnowLumaLoginSession> CreateAsync(CancellationToken cancellation = default)
+    public static Task<SnowLumaLoginSession> CreateAsync(CancellationToken cancellation = default) =>
+        CreateAsync(null, cancellation);
+
+    internal static async Task<SnowLumaLoginSession> CreateAsync(VerifiedRuntimeLayout? startupRuntime,
+        CancellationToken cancellation)
     {
         try
         {
@@ -94,7 +98,7 @@ public sealed class SnowLumaLoginSession : IQqLoginSession
                 using var identity = WindowsIdentity.GetCurrent();
                 if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new NapCatLoginException("请以普通用户身份打开助手。SnowLuma 与 QQ 需在同一普通权限下运行。");
-                var runtime = WindowsStorageProbe.Run();
+                var runtime = startupRuntime ?? WindowsStorageProbe.Run();
                 cancellation.ThrowIfCancellationRequested();
                 ValidatePackage(cancellation);
                 return new SnowLumaLoginSession(runtime);

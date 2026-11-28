@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using QqAiAssistant.Core.Storage;
 using QqAiAssistant.OneBotGateway;
 using QqAiAssistant.Platform.Windows.Security;
 
@@ -23,10 +24,14 @@ public static class QqLoginSessions
 
     public static OneBotSourceDialect Dialect => Current == QqKernel.SnowLuma ? OneBotSourceDialect.SnowLuma : OneBotSourceDialect.NapCat;
 
-    public static async Task<IQqLoginSession> CreateAsync(CancellationToken cancellation = default) => Current switch
+    public static Task<IQqLoginSession> CreateAsync(CancellationToken cancellation = default) =>
+        CreateAsync(null, cancellation);
+
+    internal static async Task<IQqLoginSession> CreateAsync(VerifiedRuntimeLayout? runtime,
+        CancellationToken cancellation) => Current switch
     {
-        QqKernel.SnowLuma => await SnowLumaLoginSession.CreateAsync(cancellation),
-        _ => await NapCatLoginSession.CreateAsync(cancellation),
+        QqKernel.SnowLuma => await SnowLumaLoginSession.CreateAsync(runtime, cancellation),
+        _ => await NapCatLoginSession.CreateAsync(runtime, cancellation),
     };
 }
 

@@ -73,7 +73,11 @@ public sealed class NapCatLoginSession : IQqLoginSession
         finally { token = string.Empty; }
     }
 
-    public static async Task<NapCatLoginSession> CreateAsync(CancellationToken cancellation = default)
+    public static Task<NapCatLoginSession> CreateAsync(CancellationToken cancellation = default) =>
+        CreateAsync(null, cancellation);
+
+    internal static async Task<NapCatLoginSession> CreateAsync(VerifiedRuntimeLayout? startupRuntime,
+        CancellationToken cancellation)
     {
         try
         {
@@ -83,10 +87,9 @@ public sealed class NapCatLoginSession : IQqLoginSession
                 using var identity = WindowsIdentity.GetCurrent();
                 if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new NapCatLoginException("请以普通用户身份打开助手。日常 QQ 登录不能使用管理员权限。");
-                var runtime = WindowsStorageProbe.Run();
+                var runtime = startupRuntime ?? WindowsStorageProbe.Run();
                 cancellation.ThrowIfCancellationRequested();
-                // Run verifies the same root, volume and complete managed tree;
-                // do not scan it a second time before checking the login gate.
+
                 ValidateApproval();
                 ValidatePinnedFiles(cancellation);
                 ValidateConfiguration();

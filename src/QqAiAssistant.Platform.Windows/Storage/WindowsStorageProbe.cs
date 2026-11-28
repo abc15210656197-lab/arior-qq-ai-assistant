@@ -50,8 +50,8 @@ public static class WindowsStorageProbe
     /// <summary>
     /// The desktop startup preflight: validates the application path before any
     /// probe write and inspects the complete managed tree once. The returned
-    /// write capability is passed directly to the archive composition; it is
-    /// neither persisted nor reused by another startup operation.
+    /// write capability serves archive composition and the same launch's QQ
+    /// login preparation. It is never persisted.
     /// </summary>
     public static VerifiedRuntimeLayout RunForManagedApplication(
         string applicationDirectory, CancellationToken cancellationToken = default, bool limitedEntry = false)
