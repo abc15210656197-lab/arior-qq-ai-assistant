@@ -67,10 +67,14 @@ internal partial class AcademicDrawer
 
         internal AcademicEvidenceSourceNumbers EvidenceNumbers => _evidenceNumbers ??= new(EvidenceSources());
 
-        public AcademicEvidenceBadgeEntry? TitleEvidenceBadge => FieldBadge("标题",
-            value => (CanUseLayeredCardText ? Clean(value.LayeredText?.Headline) : null) ?? Clean(value.DisplayTitle) ?? Clean(value.Title),
-            value => CanUseLayeredCardText && Clean(value.LayeredText?.Headline) is not null
-                ? value.LayeredTextEvidence ?? value.SubjectEvidence : value.SubjectEvidence);
+        public AcademicEvidenceBadgeEntry? TitleEvidenceBadge => HistoricalNoticeHeading is { } heading
+            ? EvidenceVersion?.Evidence is { } notice
+                ? new(EvidenceNumbers.LabelFor(notice.Source) ?? "原文", "本次更新", [Excerpt(notice, heading)])
+                : null
+            : FieldBadge("标题",
+                value => (CanUseLayeredCardText ? Clean(value.LayeredText?.Headline) : null) ?? Clean(value.DisplayTitle) ?? Clean(value.Title),
+                value => CanUseLayeredCardText && Clean(value.LayeredText?.Headline) is not null
+                    ? value.LayeredTextEvidence ?? value.SubjectEvidence : value.SubjectEvidence);
         public AcademicEvidenceBadgeEntry? DetailsEvidenceBadge => FieldBadge("详情",
             value => (CanUseLayeredCardText ? Clean(value.OriginalDetails) : null) ?? Clean(value.Details),
             value => CanUseLayeredCardText && Clean(value.OriginalDetails) is not null ? value.LayeredTextEvidence : null);

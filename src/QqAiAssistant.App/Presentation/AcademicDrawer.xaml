@@ -1822,12 +1822,12 @@
                           </Grid>
                         </p:AcademicCardHaloSurface>
 
+                        <StackPanel Grid.Row="2" Margin="0" Style="{StaticResource AcademicCardBottomBars}">
+                          <p:AcademicCardUpdateHistory ItemsSource="{Binding UpdateHistory}"/>
+                        </StackPanel>
                       </Grid>
                     </p:AcademicRoundedClipHost>
                   </Border>
-                  <StackPanel IsEnabled="{Binding CanInteract}" Style="{StaticResource AcademicCardBottomBars}">
-                    <p:AcademicCardUpdateHistory ItemsSource="{Binding UpdateHistory}"/>
-                  </StackPanel>
                 </StackPanel>
               </DataTemplate>
 

@@ -427,7 +427,12 @@ public sealed class AcademicDrawerLayoutTests
             (string?)element.Attribute("ItemsSource") == "{Binding CardContextPills}");
         Assert.Contains(context.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding Text}");
         Assert.Contains(card.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding CardSourceShort}");
-        Assert.Single(card.Descendants(Presentation + "AcademicCardUpdateHistory"));
+        var history = Assert.Single(card.Descendants(Presentation + "AcademicCardUpdateHistory"));
+        var clip = Assert.Single(history.Ancestors(Presentation + "AcademicRoundedClipHost"));
+        var historyRow = Assert.IsType<XElement>(history.Parent);
+        Assert.Equal("{StaticResource AcademicCardBottomBars}", (string?)historyRow.Attribute("Style"));
+        Assert.Equal("0", (string?)historyRow.Attribute("Margin"));
+        Assert.Same(historyRow.Parent, Assert.Single(clip.Descendants(Presentation + "AcademicCardHaloSurface")).Parent);
         Assert.Contains(card.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "关联卡片");
         Assert.DoesNotContain(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "查看整件事");
         Assert.DoesNotContain(layout.Descendants(), element => (string?)element.Attribute(Xaml + "Name") == "ActivityThreadPage");

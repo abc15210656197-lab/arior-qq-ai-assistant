@@ -56,6 +56,7 @@ internal partial class AcademicCardUpdateHistory : UserControl
         {
             host.Content = null;
             host.ContentTemplate = null;
+            host.Tag = null;
         }
         if (_original is not null) _original.IsOpen = false;
         // Having opened and closed the history, the user has seen these updates.
@@ -71,11 +72,13 @@ internal partial class AcademicCardUpdateHistory : UserControl
     {
         if (host.DataContext is not AcademicTimelineEntry { ShowsSnapshot: true } entry || host.Content is not null ||
             DataContext is not AcademicDrawer.AcademicDrawerRow owner || FindDrawer() is not { } drawer) return;
-        // Snapshots start folded: the change line above already says what is different.
-        if (AcademicDrawer.CreateHistoricalVersionRow(owner, entry.Version) is { } snapshot)
+        if (AcademicDrawer.CreateHistoricalVersionRow(owner, entry.Version, entry.Changes) is { } snapshot)
         {
             host.ContentTemplate = drawer.HistoricalVersionCardTemplate;
             host.Content = snapshot;
+            // Only remove a line once the matching heading is hosted in a real snapshot.
+            if (snapshot.HistoricalNoticeHeading is { } heading)
+                host.Tag = entry.ChangeLines.Where(line => !string.Equals(line.Trim(), heading, StringComparison.Ordinal)).ToArray();
         }
         else
         {

@@ -7,7 +7,8 @@ internal partial class AcademicDrawer
 {
     internal DataTemplate HistoricalVersionCardTemplate => (DataTemplate)ItemList.Resources["ChecklistItemTemplate"];
 
-    internal static AcademicDrawerRow? CreateHistoricalVersionRow(AcademicDrawerRow current, AcademicCardVersion version)
+    internal static AcademicDrawerRow? CreateHistoricalVersionRow(AcademicDrawerRow current, AcademicCardVersion version,
+        IReadOnlyList<AcademicVersionChange>? changes = null)
     {
         if (version.Value is not { } value || current.VersionOwner.IsUpdateHistoryRestricted) return null;
         var item = new AcademicItem(current.PersistedItemId, value with { ScheduleProposals = null },
@@ -17,7 +18,8 @@ internal partial class AcademicDrawer
         {
             IsHistoricalActivity = true,
             EvidenceHistoryOwner = current.VersionOwner,
-            EvidenceVersion = version
+            EvidenceVersion = version,
+            HistoricalNoticeHeading = current.HistoricalHeadingFor(item, version, changes)
         };
     }
 
@@ -29,6 +31,7 @@ internal partial class AcademicDrawer
         private AcademicItem StoredUpdateCard => UpdateHistorySource ?? Item;
 
         public bool IsHistoricalActivity { get; init; }
+        internal string? HistoricalNoticeHeading { get; init; }
         public bool CanChangeActivity => !IsHistoricalActivity;
         // Earlier versions keep the same gold as the current card; the frame around them marks them as history.
         public AcademicCardTone ActivityHaloTone => CardTone;
@@ -38,5 +41,22 @@ internal partial class AcademicDrawer
 
         public IReadOnlyList<AcademicCardUpdate> UpdateHistory => _updateHistory ??= AcademicCardUpdates.ForItem(StoredUpdateCard);
         public bool HasUpdateHistory => UpdateHistory.Count > 0;
+
+        internal string? HistoricalHeadingFor(AcademicItem snapshot, AcademicCardVersion version,
+            IReadOnlyList<AcademicVersionChange>? changes)
+        {
+            if (version.IsOriginal) return null;
+            var eventTitle = AcademicItemTitle.Display(snapshot).Trim();
+            var headline = Clean(snapshot.Value.LayeredText?.Headline);
+            var structuralChange = changes?.FirstOrDefault(change => change.Kind is AcademicChangeKind.Reschedule or
+                AcademicChangeKind.Relocate or AcademicChangeKind.SessionsAdded or AcademicChangeKind.SessionsRemoved or
+                AcademicChangeKind.Cancelled or AcademicChangeKind.Renamed)?.Text;
+            foreach (var text in new[] { UpdateDescriptionFor(version), version.Summary, structuralChange })
+            {
+                var heading = Clean(text)?.Split('\n', 2)[0].Trim();
+                if (!string.IsNullOrEmpty(heading) && heading != eventTitle && heading != headline) return heading;
+            }
+            return null;
+        }
     }
 }

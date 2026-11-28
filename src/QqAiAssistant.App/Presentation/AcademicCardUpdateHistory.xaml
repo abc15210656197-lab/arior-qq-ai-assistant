@@ -130,8 +130,20 @@
                     </Border>
                     <Button Content="原文" Click="Original_OnClick" Style="{StaticResource OriginalButton}" ToolTip="查看这条消息的原话"/>
                   </WrapPanel>
-                  <ItemsControl ItemsSource="{Binding ChangeLines}" Focusable="False" Margin="0,3,0,0"
-                                Visibility="{Binding HasChangeLines, Converter={StaticResource HistoryVisibility}}">
+                  <ItemsControl Focusable="False" Margin="0,3,0,0">
+                    <ItemsControl.Style>
+                      <Style TargetType="ItemsControl">
+                        <Setter Property="ItemsSource" Value="{Binding ElementName=SnapshotHost, Path=Tag}"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding ElementName=SnapshotHost, Path=Tag}" Value="{x:Null}">
+                            <Setter Property="ItemsSource" Value="{Binding ChangeLines}"/>
+                          </DataTrigger>
+                          <Trigger Property="HasItems" Value="False">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                          </Trigger>
+                        </Style.Triggers>
+                      </Style>
+                    </ItemsControl.Style>
                     <ItemsControl.ItemTemplate>
                       <DataTemplate><TextBlock p:LinkText.Text="{Binding}" Style="{StaticResource HistoryText}"/></DataTemplate>
                     </ItemsControl.ItemTemplate>

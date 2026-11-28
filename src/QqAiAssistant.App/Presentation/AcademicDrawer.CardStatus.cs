@@ -35,11 +35,12 @@ internal partial class AcademicDrawer
         private bool _isSessionListExpanded;
         private bool _isDetailsTextExpanded;
 
-        /// <summary>The card header names the item only; its details are a separate, folded paragraph.</summary>
+        /// <summary>The current card names the item. A historical card can describe its own update.</summary>
         public string CardTitle
         {
             get
             {
+                if (HistoricalNoticeHeading is { } noticeHeading) return noticeHeading;
                 if (CanUseLayeredCardText && Clean(Item.Value.LayeredText?.Headline) is { } headline) return headline;
                 var title = AcademicItemTitle.Display(Item).Trim();
                 var details = Item.Value.Details?.Trim();

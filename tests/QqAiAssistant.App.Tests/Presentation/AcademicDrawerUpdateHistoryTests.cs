@@ -112,6 +112,52 @@ public sealed class AcademicDrawerUpdateHistoryTests
     }
 
     [Fact]
+    public void SavedNoticesGiveTheirOwnHeadingsAndEvidenceToHistoricalCards()
+    {
+        const string eventTitle = "科研体验营";
+        const string firstChange = "新增二维码，可扫码查询入选结果";
+        const string secondChange = "补充现场签到要求";
+        const string latestChange = "补充材料提交方式";
+        var value = Value(0) with { Title = eventTitle, SubjectEvidence = new(Original, eventTitle) };
+        var first = Update(value, message: 1, applied: 1) with { ChangeDescription = firstChange, ResultValue = value };
+        var second = Update(value, message: 2, applied: 2);
+        second = second with
+        {
+            FollowUp = second.FollowUp! with { Summary = $"  {secondChange}\r\n备注留在原文" },
+            ResultValue = value
+        };
+        var latest = Update(value, message: 3, applied: 3) with { ChangeDescription = latestChange, ResultValue = value };
+        var current = new AcademicDrawer.AcademicDrawerRow(Item(value, latest, second, first), null);
+
+        Assert.Equal(eventTitle, current.CardTitle);
+        Assert.Equal(latestChange, Assert.Single(Assert.Single(current.UpdateTimeline, entry => entry.IsCurrent).ChangeLines));
+        var snapshots = current.UpdateTimeline.Where(entry => entry.ShowsSnapshot)
+            .Select(entry => AcademicDrawer.CreateHistoricalVersionRow(current, entry.Version, entry.Changes)!).ToArray();
+        Assert.Equal(new[] { secondChange, firstChange, eventTitle }, snapshots.Select(row => row.CardTitle));
+        Assert.All(snapshots, snapshot => Assert.Equal(eventTitle, snapshot.Item.Value.Title));
+        Assert.Equal(new[] { "③", "②", "①" }, snapshots.Select(row => row.TitleEvidenceBadge?.Label));
+        Assert.Equal(Source(1), Assert.Single(snapshots[1].TitleEvidenceBadge!.Excerpts).Source);
+    }
+
+    [Theory]
+    [InlineData(true, "地点 教学楼 → 活动室")]
+    [InlineData(false, "科研体验营")]
+    public void AHistoricalHeadingUsesASpecificFieldChangeOrFallsBackToTheEventName(bool relocated, string expected)
+    {
+        var value = Value(0) with { Title = "科研体验营", Location = "教学楼" };
+        var edited = value with { Location = relocated ? "活动室" : value.Location, Details = "请提前到场" };
+        var earlier = Update(value, message: 1, applied: 1);
+        earlier = earlier with { ResultValue = edited, FollowUp = earlier.FollowUp! with { Summary = null } };
+        var latest = Update(edited, message: 2, applied: 2) with { ResultValue = edited };
+        var current = new AcademicDrawer.AcademicDrawerRow(Item(edited, latest, earlier), null);
+        var entry = Assert.Single(current.UpdateTimeline, entry => entry.Version.Source == Source(1));
+
+        var snapshot = AcademicDrawer.CreateHistoricalVersionRow(current, entry.Version, entry.Changes)!;
+
+        Assert.Equal(expected, snapshot.CardTitle);
+    }
+
+    [Fact]
     public void ExactForwardingsPointToTheirMatchedNoticeWithoutChangingTheTimeline()
     {
         var initial = Value(0) with { Location = "教学楼" };
