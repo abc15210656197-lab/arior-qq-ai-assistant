@@ -2744,8 +2744,8 @@
                 <TextBlock Text="{Binding QqRequestIntensityCompactSummary}" FontSize="12" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
               </WrapPanel>
               <WrapPanel>
-                <Button Content="补查所选时段" Command="{Binding SynchronizeCommand}" Margin="0,0,8,6"/>
-                <Button Content="同步新消息" Command="{Binding RefreshMessagesCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,6"/>
+                <Button Content="补查缺口" Command="{Binding RefreshMessagesCommand}" Margin="0,0,8,6"/>
+                <Button Content="全量重查" Command="{Binding RecheckMessagesCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,6"/>
                 <Button Content="暂停补查" Command="{Binding PauseHistoryCommand}" Style="{StaticResource QuietButton}" Margin="0,0,8,6"/>
                 <Button Content="选用归档时间" Command="{Binding UseArchivedRangeCommand}" Style="{StaticResource QuietButton}" Margin="0,0,16,6"/>
                 <CheckBox Content="发送问题前先补查" IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" VerticalAlignment="Center" Margin="0,0,0,6"/>

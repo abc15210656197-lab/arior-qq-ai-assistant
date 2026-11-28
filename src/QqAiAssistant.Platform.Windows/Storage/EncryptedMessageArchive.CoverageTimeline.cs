@@ -25,7 +25,7 @@ public sealed partial class EncryptedMessageArchive
 
     /// <summary>Bounded metadata only: no original body, sender, URL or alternate content is selected.</summary>
     public ArchiveCoverageTimeline ReadCoverageTimeline(QueryScope scope, int bucketCount = 24,
-        CancellationToken token = default)
+        CancellationToken token = default, bool includeMessageCounts = true)
     {
         ArgumentNullException.ThrowIfNull(scope);
         if (bucketCount is < 1 or > MaximumTimelineBuckets) throw new ArgumentOutOfRangeException(nameof(bucketCount));
@@ -52,16 +52,19 @@ public sealed partial class EncryptedMessageArchive
                 var catalog = _connection.Query($"SELECT scope_key,display_name FROM conversations WHERE scope_key IN ({slots}) AND account_id=?", identityParameters);
                 if (catalog.Count != batch.Length) throw new InvalidOperationException("Timeline scope is not in the verified catalog.");
                 names.AddRange(catalog.Select(row => new ArchiveTimelineConversation(row[0]!, row[1]!)));
-                var parameters = new List<object?> { start, step };
-                parameters.AddRange(batch); parameters.Add(start); parameters.Add(end);
-                foreach (var row in _connection.Query($"SELECT group_id,(sent_ticks-?)/?,COUNT(*) FROM messages WHERE group_id IN ({slots}) AND sent_ticks>=? AND sent_ticks<? GROUP BY group_id,(sent_ticks-?)/?",
-                    parameters.Concat(new object?[] { start, step }).ToArray()))
-                    counts[(row[0]!, checked((int)ParseLong(row[1]!)))] = (ParseLong(row[2]!), 0);
-                foreach (var row in _connection.Query($"SELECT group_id,(sent_ticks-?)/?,COUNT(DISTINCT message_id) FROM history_content_conflicts WHERE group_id IN ({slots}) AND sent_ticks>=? AND sent_ticks<? GROUP BY group_id,(sent_ticks-?)/?",
-                    parameters.Concat(new object?[] { start, step }).ToArray()))
+                if (includeMessageCounts)
                 {
-                    var key = (row[0]!, checked((int)ParseLong(row[1]!)));
-                    counts[key] = (counts.GetValueOrDefault(key).Messages, ParseLong(row[2]!));
+                    var parameters = new List<object?> { start, step };
+                    parameters.AddRange(batch); parameters.Add(start); parameters.Add(end);
+                    foreach (var row in _connection.Query($"SELECT group_id,(sent_ticks-?)/?,COUNT(*) FROM messages WHERE group_id IN ({slots}) AND sent_ticks>=? AND sent_ticks<? GROUP BY group_id,(sent_ticks-?)/?",
+                        parameters.Concat(new object?[] { start, step }).ToArray()))
+                        counts[(row[0]!, checked((int)ParseLong(row[1]!)))] = (ParseLong(row[2]!), 0);
+                    foreach (var row in _connection.Query($"SELECT group_id,(sent_ticks-?)/?,COUNT(DISTINCT message_id) FROM history_content_conflicts WHERE group_id IN ({slots}) AND sent_ticks>=? AND sent_ticks<? GROUP BY group_id,(sent_ticks-?)/?",
+                        parameters.Concat(new object?[] { start, step }).ToArray()))
+                    {
+                        var key = (row[0]!, checked((int)ParseLong(row[1]!)));
+                        counts[key] = (counts.GetValueOrDefault(key).Messages, ParseLong(row[2]!));
+                    }
                 }
                 var coverageParameters = batch.Cast<object?>().ToList();
                 coverageParameters.Add(start); coverageParameters.Add(end);

@@ -24,14 +24,24 @@ internal static class StartupHistoryReusePolicy
     /// the enlarged window and miss the newly arrived tail.
     /// </summary>
     internal static IReadOnlyList<ArchiveRequestedInterval> PlanStartup(QueryScope scope,
-        ArchiveCoverageTimeline timeline, IReadOnlyList<ArchiveResumableHistoryWindow> checkpoints)
+        ArchiveCoverageTimeline timeline, IReadOnlyList<ArchiveResumableHistoryWindow> checkpoints) =>
+        PlanResumableGaps(scope, MissingForStartup(scope, timeline), checkpoints);
+
+    internal static IReadOnlyList<ArchiveRequestedInterval> PlanManualGapFill(QueryScope scope,
+        ArchiveCoverageTimeline timeline, IReadOnlyList<ArchiveResumableHistoryWindow> checkpoints) =>
+        PlanResumableGaps(scope, MissingForStartup(scope,
+            timeline with { Receipts = timeline.Receipts.Where(item => item.State == ArchiveTimelineReceiptState.Finished).ToArray() }),
+            checkpoints);
+
+    private static IReadOnlyList<ArchiveRequestedInterval> PlanResumableGaps(QueryScope scope,
+        IReadOnlyList<ArchiveRequestedInterval> missing, IReadOnlyList<ArchiveResumableHistoryWindow> checkpoints)
     {
         ArgumentNullException.ThrowIfNull(checkpoints);
         if (checkpoints.Count > EncryptedMessageArchive.MaximumResumableHistoryWindows ||
             checkpoints.Any(item => !scope.GroupIds.Contains(item.ScopeKey) ||
                 item.StartUtc < scope.StartUtcInclusive || item.EndUtc > scope.EndUtcExclusive || item.EndUtc <= item.StartUtc))
             throw new ArgumentException("Startup continuation metadata escaped the exact scope.", nameof(checkpoints));
-        var remaining = MissingForStartup(scope, timeline).ToList();
+        var remaining = missing.ToList();
         var plan = new List<ArchiveRequestedInterval>();
         foreach (var checkpoint in checkpoints.OrderByDescending(item => item.EndUtc).ThenBy(item => item.StartUtc))
         {

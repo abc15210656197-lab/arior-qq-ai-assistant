@@ -296,6 +296,30 @@ public sealed class StartupHistoryReusePolicyTests
                 EncryptedMessageArchive.MaximumResumableHistoryWindows + 1).ToArray()));
     }
 
+    [Fact]
+    public void ManualGapFillKeepsGreenAfterFullRecheckFailedAndResumesTheExactOlderGap()
+    {
+        var scope = Scope();
+        var timeline = Timeline(scope, [
+            Receipt("1", 0, 1), Receipt("1", 0, 4, ArchiveTimelineReceiptState.Failed, observedDays: 2)]);
+        var saved = new ArchiveResumableHistoryWindow("1", Start.AddHours(1), Start.AddHours(3));
+
+        var gaps = StartupHistoryReusePolicy.PlanManualGapFill(scope, timeline, [saved]);
+
+        AssertMissing(gaps, Interval("1", 3, 4), Interval("1", 1, 3));
+        AssertPartition(gaps, [Interval("1", 1, 4)]);
+    }
+
+    [Fact]
+    public void ManualGapFillMakesNoSourcePlanWhenFinishedReceiptsCoverTheSelection()
+    {
+        var scope = Scope();
+        var timeline = Timeline(scope, [
+            Receipt("1", 0, 2), Receipt("1", 2, 4), Receipt("1", 1, 3, ArchiveTimelineReceiptState.Paused)]);
+        Assert.Empty(StartupHistoryReusePolicy.PlanManualGapFill(scope, timeline, [
+            new("1", Start.AddHours(1), Start.AddHours(3))]));
+    }
+
     private static void AssertPartition(IReadOnlyList<ArchiveRequestedInterval> plan,
         IReadOnlyList<ArchiveRequestedInterval> missing)
     {

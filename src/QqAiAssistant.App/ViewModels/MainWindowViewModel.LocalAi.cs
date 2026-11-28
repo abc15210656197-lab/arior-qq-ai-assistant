@@ -153,7 +153,7 @@ public sealed partial class MainWindowViewModel
         CancelAiCommand.NotifyCanExecuteChanged();
         RestoreAiDraftCommand?.NotifyCanExecuteChanged();
         ConfigureQwenKeyCommand?.NotifyCanExecuteChanged();
-        RefreshMessagesCommand?.NotifyCanExecuteChanged();
+        NotifyManualHistoryCommandAvailability();
         OnPropertyChanged(nameof(CanChangeAiProvider));
         OnPropertyChanged(nameof(CanAuthorize));
         AuthorizeCommand.NotifyCanExecuteChanged();

@@ -12,6 +12,7 @@ public sealed record ArchiveRangeReadiness(bool RequestsFinished, IReadOnlyList<
     public bool HasNoArchivedMessages { get; init; }
     /// <summary>The whole window lies in the future, so no source request was sent.</summary>
     public bool NothingRequested { get; init; }
+    public bool AlreadyCovered { get; init; }
     public bool BackgroundBusy { get; init; }
     /// <summary>The caller's inactivity wait expired, not a QQ request failure for each conversation.</summary>
     public bool ProgressWaitExpired { get; init; }

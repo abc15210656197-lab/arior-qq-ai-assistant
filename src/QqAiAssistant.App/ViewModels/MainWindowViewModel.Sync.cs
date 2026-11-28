@@ -30,6 +30,7 @@ public sealed partial class MainWindowViewModel
     public RelayCommand ContinueWithArchivedCommand { get; private set; } = null!;
     public RelayCommand RetrySyncFromNoticeCommand { get; private set; } = null!;
     public AsyncRelayCommand RefreshMessagesCommand { get; private set; } = null!;
+    public AsyncRelayCommand RecheckMessagesCommand { get; private set; } = null!;
     public Task AutomaticArchiveSyncTask { get; private set; } = Task.CompletedTask;
     internal TimeSpan QuestionReadinessWait { get; set; } = TimeSpan.FromSeconds(90);
 
@@ -43,8 +44,11 @@ public sealed partial class MainWindowViewModel
                 !IsCurrentGeneration(generation)) return;
             if (decision.TrySetResult(true)) IsSettingsVisible = false;
         }, () => CanContinueWithArchived);
-        RefreshMessagesCommand = new AsyncRelayCommand(RefreshMessagesAsync,
-            () => !_disposed && !_aiBusy && !IsStorageManagementBusy && _liveSession is IArchiveRefreshSession);
+        bool CanRequestHistory() => !_disposed && !_aiBusy && !_manualArchiveSyncRunning &&
+            !IsStorageManagementBusy && _liveSession is IArchiveRefreshSession;
+        RefreshMessagesCommand = new AsyncRelayCommand(() => RefreshMessagesAsync(fullRecheck: false), CanRequestHistory);
+        RecheckMessagesCommand = new AsyncRelayCommand(() => RefreshMessagesAsync(fullRecheck: true),
+            () => CanRequestHistory() && _liveSession is IArchiveFullRecheckSession);
         RetrySyncFromNoticeCommand = new RelayCommand(() =>
         {
             if (_archivedOnlyDecision is { } decision && _archivedOnlyGeneration is { } generation && IsCurrentGeneration(generation))
@@ -256,7 +260,7 @@ public sealed partial class MainWindowViewModel
         return $"{count} 个会话暂不能补查（当前内核尚无翻页起点，或为减少对 QQ 的请求暂缓）。详情见同步详情。";
     }
 
-    private async Task RefreshMessagesAsync()
+    private async Task RefreshMessagesAsync(bool fullRecheck)
     {
         if (_liveSession is not IArchiveRefreshSession refresh || _disposed || IsStorageManagementBusy) return;
         _automaticSyncPaused = false;
@@ -283,9 +287,11 @@ public sealed partial class MainWindowViewModel
         _manualArchiveSync = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var token = _manualArchiveSync.Token;
         _manualArchiveSyncRunning = true;
+        NotifyManualHistoryCommandAvailability();
+
         try
         {
-            var result = await SynchronizeCapturedRangeAsync(refresh, scope, token, forcedRefresh: refresh);
+            var result = await SynchronizeCapturedRangeAsync(refresh, scope, token, forcedRefresh: refresh, fullRecheck: fullRecheck);
             if (_disposed || version != _readinessVersion) return;
             if (result.NothingRequested)
             {
@@ -297,12 +303,15 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             var partial = result.Issues.Count > 0 && result.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.Incomplete);
-            AutoSyncStatus = result.RequestsFinished
-                ? result.Warnings.Count == 0
-                    ? "来源补查请求已结束，正在显示最新本地归档；不保证 QQ 历史完整。"
-                    : "来源翻页已结束；存在消息内容冲突，保留原文并在引用中标记不确定性。"
-                : DescribeUnfinished(result) + (partial ? " 已有本地记录仍保留，可以继续补查。" :
-                    " 已有本地记录仍保留；需要登录时请手动点连接。");
+            AutoSyncStatus = result switch
+            {
+                { AlreadyCovered: true, Warnings.Count: 0 } => "所选时段没有待补的缺口，已使用本地归档。",
+                { AlreadyCovered: true } => "所选时段没有待补的缺口，本地保留了消息内容冲突的记录。",
+                { RequestsFinished: true, Warnings.Count: 0 } => "来源补查请求已结束，正在显示最新本地归档；不保证 QQ 历史完整。",
+                { RequestsFinished: true } => "来源翻页已结束；存在消息内容冲突，保留原文并在引用中标记不确定性。",
+                _ => DescribeUnfinished(result) + (partial ? " 已有本地记录仍保留，可以继续补查。" :
+                    " 已有本地记录仍保留；需要登录时请手动点连接。")
+            };
             AutoSyncIssueDetails = result.RequestsFinished ? DescribeWarnings(result) : AutoSyncIssueDetails;
             SetWorkspaceNotice(!result.RequestsFinished || result.Warnings.Count > 0
                     ? AutoSyncStatus + (AutoSyncIssueDetails.Length == 0 ? string.Empty : "\n" + AutoSyncIssueDetails)
@@ -330,12 +339,17 @@ public sealed partial class MainWindowViewModel
                 SetWorkspaceNotice(AutoSyncStatus + "\n" + AutoSyncIssueDetails);
             }
         }
-        finally { _manualArchiveSyncRunning = false; }
+        finally
+        {
+            _manualArchiveSyncRunning = false;
+            NotifyManualHistoryCommandAvailability();
+        }
     }
 
     private async Task<ArchiveRangeReadiness> SynchronizeCapturedRangeAsync(IArchiveReadinessSession readiness,
         QueryScope scope, CancellationToken cancellationToken, IArchiveRefreshSession? forcedRefresh = null,
-        bool questionPreflight = false, bool retryFromCheckpoint = false, bool reportSyncStatus = true)
+        bool questionPreflight = false, bool retryFromCheckpoint = false, bool reportSyncStatus = true,
+        bool fullRecheck = false)
     {
         // Future portions cannot be synchronized. Query boundaries remain visible and unchanged.
         var now = TimeRange.CaptureUtcNow();
@@ -355,23 +369,31 @@ public sealed partial class MainWindowViewModel
             if (reportSyncStatus)
             {
                 AutoSyncIssueDetails = string.Empty;
-                AutoSyncStatus = forcedRefresh is null
-                    ? $"正在核对并同步 {choices.Length} 个会话的缺少区段；补查记录只保存本机。"
-                    : $"正在重新核对 {choices.Length} 个会话的来源历史；未完成断点继续，本次只保存本机。";
+                AutoSyncStatus = fullRecheck
+                    ? $"正在全量重查 {choices.Length} 个会话在所选时段的历史。"
+                    : $"正在补查 {choices.Length} 个会话的缺少区段，有断点时继续。";
             }
             if (questionPreflight && readiness is IQuestionArchiveReadinessSession question)
                 return await question.EnsureQuestionArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken,
                     retryFromCheckpoint);
-            return forcedRefresh is null
-                ? await readiness.EnsureArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken)
-                : await forcedRefresh.RefreshArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken);
+            if (forcedRefresh is null)
+                return await readiness.EnsureArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken);
+            if (fullRecheck && forcedRefresh is IArchiveFullRecheckSession recheck)
+                return await recheck.RecheckArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken);
+            return await forcedRefresh.RefreshArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken);
         }
         finally { _archiveSyncOperation.Release(); }
     }
 
-    private void ScheduleAutomaticRangeSync()
+    private void NotifyManualHistoryCommandAvailability()
     {
         RefreshMessagesCommand?.NotifyCanExecuteChanged();
+        RecheckMessagesCommand?.NotifyCanExecuteChanged();
+    }
+
+    private void ScheduleAutomaticRangeSync()
+    {
+        NotifyManualHistoryCommandAvailability();
         if (RefreshMessagesCommand is null || !SyncBeforeAsk || TimeRange.IsTimelineInteracting || _startupOfflineSelected || _automaticSyncPaused || _preparingQuestionRange || _confirmingScope || _manualArchiveSyncRunning || _disposed || _aiBusy || IsStorageManagementBusy || !_isConnected ||
             _liveSession is not IArchiveReadinessSession readiness || CaptureSelectedLocalScope() is not { } scope) return;
         var key = ScopeKey(scope);

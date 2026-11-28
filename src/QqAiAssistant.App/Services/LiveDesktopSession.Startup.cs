@@ -56,7 +56,8 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         if (clearedBefore > window.StartUtc)
             window = window with { StartUtc = clearedBefore.Value };
         var scope = new QueryScope([window.ScopeKey], window.StartUtc, window.EndUtc);
-        var metadata = await Task.Run(() => _archive.ReadCoverageTimeline(scope, CoverageTimelinePlanner.DisplayBucketCount, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var metadata = await Task.Run(() => _archive.ReadCoverageTimeline(scope, 1, cancellationToken,
+            includeMessageCounts: false), cancellationToken).ConfigureAwait(false);
         var checkpoints = await Task.Run(() => _archive.GetResumableHistoryWindows(window.ScopeKey,
             window.StartUtc, window.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
         var gaps = StartupHistoryReusePolicy.PlanStartup(scope, metadata, checkpoints);

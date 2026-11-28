@@ -71,7 +71,7 @@ public sealed partial class MainWindowViewModel
             RefreshStorageManagementAvailability(); RefreshCacheProperties();
             RefreshLocalAiAvailability(); RefreshAttachmentAvailability(); RefreshFileLibraryAvailability();
             RefreshHistoryCommands(); RefreshSearchAvailability(); RefreshWorkspaceStatus();
-            RefreshMessagesCommand?.NotifyCanExecuteChanged(); RetrySyncFromNoticeCommand?.NotifyCanExecuteChanged();
+            NotifyManualHistoryCommandAvailability(); RetrySyncFromNoticeCommand?.NotifyCanExecuteChanged();
         }
     }
     public bool CanReadStorageManagement => !_disposed && _storageManagementService is not null && !IsStorageManagementBusy && !IsSharedStorageBusy &&

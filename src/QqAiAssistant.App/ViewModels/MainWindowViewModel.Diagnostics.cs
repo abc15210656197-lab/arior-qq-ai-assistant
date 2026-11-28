@@ -31,7 +31,8 @@ public sealed partial class MainWindowViewModel
         foreach (var (command, operation) in new[]
         {
             (ConnectCommand, DiagnosticOperation.ConnectQq), (SynchronizeCommand, DiagnosticOperation.Backfill),
-            (RefreshMessagesCommand, DiagnosticOperation.RefreshMessages), (AskAiCommand, DiagnosticOperation.AskAi),
+            (RefreshMessagesCommand, DiagnosticOperation.RefreshMessages),
+            (RecheckMessagesCommand, DiagnosticOperation.RefreshMessages), (AskAiCommand, DiagnosticOperation.AskAi),
             (ConnectAiModelCommand, DiagnosticOperation.ConnectModel), (RefreshInboxCommand, DiagnosticOperation.OpenInbox)
         }) command.DiagnosticOperation = operation;
         foreach (var (command, operation) in new[]

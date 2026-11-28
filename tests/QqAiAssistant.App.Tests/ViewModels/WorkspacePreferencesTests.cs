@@ -111,6 +111,26 @@ public sealed class WorkspacePreferencesTests
         Assert.Empty(saves);
     }
     [Fact]
+    public async Task FullRecheckRequiresItsOwnButtonAndDoesNotChangeReception()
+    {
+        var session = new Session();
+        using var vm = Create(session);
+        vm.ConfigureReceptionPreference(false, null);
+        vm.Groups[0].IsSelected = true;
+
+        await Execute(vm.RefreshMessagesCommand);
+        Assert.Equal(1, session.RefreshCalls);
+        Assert.Equal(0, session.RecheckCalls);
+
+        await Execute(vm.RecheckMessagesCommand);
+        Assert.Equal(1, session.RefreshCalls);
+        Assert.Equal(1, session.RecheckCalls);
+        Assert.Equal(0, session.ConnectCalls);
+        Assert.Equal(0, session.StartCalls);
+        Assert.Empty(vm.ChatTurns);
+    }
+
+    [Fact]
     public async Task NewDefaultStartsReceptionOnceAndSwitchOffIsPersisted()
     {
         var session = new Session();
@@ -616,7 +636,7 @@ public sealed class WorkspacePreferencesTests
         while (!command.CanExecute(null)) await Task.Delay(1, timeout.Token);
     }
     private sealed class Store : IMessageQueryStore { public IReadOnlyList<CanonicalMessage> SnapshotMessages() => []; }
-    private sealed class Session : IConversationDesktopSession, IAutomaticReceptionSession, IArchiveRefreshSession
+    private sealed class Session : IConversationDesktopSession, IAutomaticReceptionSession, IArchiveFullRecheckSession
     {
         public ActiveQueryScopeManager ScopeManager { get; } = new();
         public IReadOnlyList<DesktopGroup> Catalog { get; } = [new("10001", "合成课程群")];
@@ -631,6 +651,7 @@ public sealed class WorkspacePreferencesTests
         public int StopReceptionCalls { get; private set; }
         public int ConnectCalls { get; private set; }
         public int RefreshCalls { get; private set; }
+        public int RecheckCalls { get; private set; }
         public int EnsureCalls { get; private set; }
         public Func<CancellationToken, Task> StartHandler { get; set; } = _ => Task.CompletedTask;
         public IReadOnlyList<DesktopGroup> GetCachedConversations() => Catalog;
@@ -645,5 +666,7 @@ public sealed class WorkspacePreferencesTests
         { EnsureCalls++; return Task.FromResult(ArchiveRangeReadiness.Ready); }
         public Task<ArchiveRangeReadiness> RefreshArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> groups, DateTimeOffset start, DateTimeOffset end, CancellationToken token)
         { RefreshCalls++; return Task.FromResult(ArchiveRangeReadiness.Ready); }
+        public Task<ArchiveRangeReadiness> RecheckArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> groups, DateTimeOffset start, DateTimeOffset end, CancellationToken token)
+        { RecheckCalls++; return Task.FromResult(ArchiveRangeReadiness.Ready); }
     }
 }

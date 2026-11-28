@@ -161,10 +161,18 @@ public interface IHistoryCollectionSession
     void StopHistoryCollection();
 }
 
-/// <summary>User-requested source recheck, never satisfied solely by receipts from an older run.</summary>
+/// <summary>Explicit user history requests for the selected conversations and time range.</summary>
 public interface IArchiveRefreshSession : IArchiveReadinessSession
 {
+    /// <summary>Fill remaining gaps, resuming a saved cursor when its window still matches.</summary>
     Task<ArchiveRangeReadiness> RefreshArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
+        DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken);
+}
+
+/// <summary>Recheck the full selected source interval, including covered sections.</summary>
+public interface IArchiveFullRecheckSession : IArchiveRefreshSession
+{
+    Task<ArchiveRangeReadiness> RecheckArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
         DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken);
 }
 

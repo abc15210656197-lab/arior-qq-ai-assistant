@@ -9,7 +9,7 @@ using QqAiAssistant.OneBotGateway;
 
 namespace QqAiAssistant.App.Services;
 
-public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutomaticReceptionSession, IHistoryCollectionSession,
+public sealed partial class LiveDesktopSession : IArchiveFullRecheckSession, IAutomaticReceptionSession, IHistoryCollectionSession,
     IInboxMessageContextSession
 {
     private CancellationTokenSource? _historyCancellation;
@@ -513,18 +513,29 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
 
     public Task<ArchiveRangeReadiness> RefreshArchiveRangeAsync(
         IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
-        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken)
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken) =>
+        RunManualArchiveRefreshAsync(conversations, startUtcInclusive, endUtcExclusive, cancellationToken, fullRecheck: false);
+
+    public Task<ArchiveRangeReadiness> RecheckArchiveRangeAsync(
+        IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken) =>
+        RunManualArchiveRefreshAsync(conversations, startUtcInclusive, endUtcExclusive, cancellationToken, fullRecheck: true);
+
+    private Task<ArchiveRangeReadiness> RunManualArchiveRefreshAsync(
+        IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
+        DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool fullRecheck)
     {
         ArgumentNullException.ThrowIfNull(conversations);
         var captured = conversations.ToArray();
+        var readOptions = new HistoryBackfillReadOptions(startUtcInclusive, endUtcExclusive, StartFromNewest: fullRecheck);
         return HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(captured, startUtcInclusive,
-            endUtcExclusive, cancellationToken, manualRetry: true), cancellationToken);
+            endUtcExclusive, cancellationToken, manualRetry: true, readOptions: readOptions, onlyGaps: !fullRecheck), cancellationToken);
     }
 
     private async Task<ArchiveRangeReadiness> RefreshArchiveRangeCoreAsync(
         IReadOnlyList<DesktopCollectionChoice> conversations, DateTimeOffset startUtcInclusive,
         DateTimeOffset endUtcExclusive, CancellationToken cancellationToken, bool manualRetry = false,
-        HistoryPageBudget? budget = null, HistoryBackfillReadOptions? readOptions = null)
+        HistoryPageBudget? budget = null, HistoryBackfillReadOptions? readOptions = null, bool onlyGaps = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(conversations);
@@ -538,10 +549,10 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
             await _operation.WaitAsync(cancellationToken);
             try
             {
-                if (_client is null)
+                if (_client is null && (!onlyGaps || _archive.BoundAccountId is null))
                     return new(false, conversations.Select(item => new ArchiveSyncIssue(item.GroupId,
                         HistoryFailureCode.SourceUnavailable)).ToArray());
-                // Called per startup window gap: read directory rows, never the counted catalog.
+                // Read directory rows without counting the archived messages.
                 var selected = _archive.GetConversationDescriptors()
                     .Where(item => scope.ConversationIds.Contains(item.Identity.ScopeKey)).ToArray();
                 if (selected.Length != conversations.Count)
@@ -555,14 +566,63 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
                 }
                 _historyCancellation?.Dispose();
                 _historyCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-                // Ordinary refreshes and explicit retries resume incomplete windows; a new question starts newest.
-                // The return value only observes this run, never earlier successful receipts.
+                if (onlyGaps)
+                    return await FillArchiveGapsCoreAsync(selected, scope, _historyCancellation.Token);
                 return await BackfillConversationsAsync(selected, startUtcInclusive, endUtcExclusive,
                     _historyCancellation.Token, returnFailureResult: true, budget: budget, readOptions: readOptions);
             }
             finally { _operation.Release(); }
         }
         finally { _rangeReadinessOperation.Release(); }
+    }
+
+    // Runs under the range and source-operation locks. The same token also stops future gaps on pause.
+    private async Task<ArchiveRangeReadiness> FillArchiveGapsCoreAsync(
+        IReadOnlyList<ConversationDescriptor> selected, QueryScope scope, CancellationToken token)
+    {
+        var readOptions = new HistoryBackfillReadOptions(scope.StartUtcInclusive, scope.EndUtcExclusive);
+        var budget = HistoryPageBudget.WithoutPageLimit();
+        var issues = new List<ArchiveSyncIssue>();
+        var warnings = _archive.GetHistoryContentConflictCounts(scope)
+            .Select(item => new ArchiveSyncIssue(item.Key, HistoryFailureCode.MessageIdentityConflict)).ToHashSet();
+        var requested = false;
+        foreach (var conversation in selected)
+        {
+            token.ThrowIfCancellationRequested();
+            var key = conversation.Identity.ScopeKey;
+            var start = scope.StartUtcInclusive;
+            var end = scope.EndUtcExclusive;
+            if (_archive.GetManuallyClearedBefore(key) is { } cutoff && cutoff > start) start = cutoff;
+            if (start >= end) continue;
+            var window = new QueryScope([key], start, end);
+            var metadata = _archive.ReadCoverageTimeline(window, 1, token, includeMessageCounts: false);
+            var checkpoints = _archive.GetResumableHistoryWindows(key, start, end, token);
+            var gaps = StartupHistoryReusePolicy.PlanManualGapFill(window, metadata, checkpoints);
+            if (gaps.Count == 0) continue;
+            if (_client is null)
+            {
+                issues.Add(new(key, HistoryFailureCode.SourceUnavailable));
+                continue;
+            }
+
+            foreach (var gap in gaps)
+            {
+                token.ThrowIfCancellationRequested();
+                requested = true;
+                var part = await BackfillConversationsAsync([conversation], gap.StartUtc, gap.EndUtc, token,
+                    returnFailureResult: true, budget: budget, readOptions: readOptions);
+                warnings.UnionWith(part.Warnings);
+                issues.AddRange(part.Issues);
+                if (!part.RequestsFinished && part.Issues.Count == 0)
+                    issues.Add(new(key, HistoryFailureCode.Incomplete));
+                if (part.Issues.Any(issue => issue.ErrorCode is HistoryFailureCode.MessageIdentityConflict or
+                    HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or HistoryFailureCode.AccessDenied or
+                    HistoryFailureCode.InvalidData or HistoryFailureCode.StateInvalid))
+                    return new(false, issues.Distinct().ToArray()) { Warnings = warnings.ToArray() };
+            }
+        }
+        return new(issues.Count == 0, issues.Distinct().ToArray())
+            { Warnings = warnings.ToArray(), AlreadyCovered = !requested && issues.Count == 0 };
     }
 
     public Task<ArchiveRangeReadiness> EnsureArchiveRangeAsync(
