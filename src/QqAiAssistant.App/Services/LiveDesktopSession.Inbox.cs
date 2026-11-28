@@ -462,7 +462,9 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
             var finalError = (limitation
                     ? readiness.Issues.FirstOrDefault(issue => issue.ErrorCode == HistoryFailureCode.RateLimitDeferred) ??
                         readiness.Issues.FirstOrDefault(issue => issue.ErrorCode == HistoryFailureCode.SourceNoHistoryAnchor)
-                    : readiness.Issues.FirstOrDefault(issue => !Limited(issue.ErrorCode)))?.ErrorCode ??
+                    : readiness.Issues.FirstOrDefault(issue => !Limited(issue.ErrorCode) &&
+                        issue.ErrorCode != HistoryFailureCode.Incomplete) ??
+                        readiness.Issues.FirstOrDefault(issue => !Limited(issue.ErrorCode)))?.ErrorCode ??
                 readiness.Issues.FirstOrDefault()?.ErrorCode ??
                 (result.Conflicts > 0 ? HistoryFailureCode.MessageIdentityConflict : HistoryFailureCode.None);
             history = new(result.Paused ? DesktopHistoryPhase.Paused : result.Failed != 0 ? DesktopHistoryPhase.Failed :
@@ -494,7 +496,8 @@ public sealed partial class LiveDesktopSession : IArchiveRefreshSession, IAutoma
         }
 
         void PublishHistory(DesktopHistoryProgress update) => Publish(new(_client is not null, update.DisplayText,
-            _allInboxRequested ? "● 全部会话收件任务运行中" : "○ 历史补查任务", update));
+            _allInboxRequested ? "● 全部会话收件任务运行中" : "○ 历史补查任务",
+            update with { IsQuestionPreflight = readOptions?.IsQuestionPreflight == true }));
 
         HistoryPageStoreResult StoreHistoryPageWithReport(IReadOnlyList<SourceMessageEnvelope> messages)
         {

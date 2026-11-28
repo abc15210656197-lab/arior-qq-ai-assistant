@@ -184,17 +184,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             else if (value.Phase == DesktopHistoryPhase.Failed)
             {
                 AddApplicationNotice(value.DisplayText);
-                // A source limit is recorded, but "check QQ and retry" would be wrong advice.
-                if (!value.IsSourceLimitation)
+                // The question pipeline presents its own archive decision if the selected route needs it.
+                if (!value.IsSourceLimitation && !value.IsQuestionPreflight)
                 {
                     _historyFailureNoticeText = HistoryFailureNotice(value);
-                    SetWorkspaceNotice(_historyFailureNoticeText);
+                    SetWorkspaceNotice(_historyFailureNoticeText, isError: value.ErrorCode != HistoryFailureCode.Incomplete);
                 }
             }
         }
     }
     private static string HistoryFailureNotice(DesktopHistoryProgress progress) =>
-        progress.DisplayText + "\n可以检查 QQ 连接后重试；已有本地归档不会删除。";
+        progress.DisplayText + (progress.ErrorCode == HistoryFailureCode.Incomplete
+            ? "\n当前会话仍有时段待核对，可继续补查；已有归档仍可使用。"
+            : "\n可以检查 QQ 连接后重试；已有本地归档不会删除。");
     public string HistoryStatus => HistoryProgress.DisplayText;
     public string AuthorizationStatus { get => _authorizationStatus; private set => SetProperty(ref _authorizationStatus, value); }
     public string AiStatus => IsLive && _chatScopeManager!.GetCurrent() is not null

@@ -69,7 +69,11 @@ public sealed partial class MainWindowViewModel
         finally { _preparingQuestionRange = false; }
     }
 
-    public async Task<bool> EnsureArchiveReadyForQuestionAsync(CancellationToken cancellationToken, Guid? questionGeneration = null)
+    public Task<bool> EnsureArchiveReadyForQuestionAsync(CancellationToken cancellationToken, Guid? questionGeneration = null) =>
+        EnsureArchiveReadyForQuestionAsync(cancellationToken, questionGeneration, initialCheck: null);
+
+    private async Task<bool> EnsureArchiveReadyForQuestionAsync(CancellationToken cancellationToken, Guid? questionGeneration,
+        Task<ArchiveRangeReadiness>? initialCheck)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var active = _chatScopeManager?.GetCurrent();
@@ -96,7 +100,14 @@ public sealed partial class MainWindowViewModel
                     $"正在核对 {active.Scope.GroupIds.Count} 个会话的近期归档…",
                     $"已完成 {active.Scope.GroupIds.Count} 个会话的发送前补查");
             }
-            var result = await CheckQuestionHistoryAsync(readiness, active.Scope, cancellationToken, retryFromCheckpoint);
+            if (initialCheck is { IsCompleted: false })
+            {
+                AutoSyncIssueDetails = string.Empty;
+                AutoSyncStatus = $"正在核对 {active.Scope.GroupIds.Count} 个会话的所选归档。";
+            }
+            var result = await (initialCheck ??
+                CheckQuestionHistoryAsync(readiness, active.Scope, cancellationToken, retryFromCheckpoint));
+            initialCheck = null;
             cancellationToken.ThrowIfCancellationRequested();
             if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
 
@@ -159,7 +170,7 @@ public sealed partial class MainWindowViewModel
     }
 
     private async Task<ArchiveRangeReadiness> CheckQuestionHistoryAsync(IArchiveReadinessSession readiness,
-        QueryScope scope, CancellationToken cancellationToken, bool retryFromCheckpoint)
+        QueryScope scope, CancellationToken cancellationToken, bool retryFromCheckpoint, bool reportSyncStatus = true)
     {
         // Limit inactivity, not the total duration of a healthy multi-page read.
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -191,7 +202,7 @@ public sealed partial class MainWindowViewModel
         try
         {
             return await SynchronizeCapturedRangeAsync(readiness, scope, wait.Token, questionPreflight: true,
-                retryFromCheckpoint: retryFromCheckpoint).WaitAsync(wait.Token);
+                retryFromCheckpoint: retryFromCheckpoint, reportSyncStatus: reportSyncStatus).WaitAsync(wait.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (OperationCanceledException)
@@ -285,16 +296,18 @@ public sealed partial class MainWindowViewModel
                     await LoadInboxPageAsync(older: false);
                 return;
             }
+            var partial = result.Issues.Count > 0 && result.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.Incomplete);
             AutoSyncStatus = result.RequestsFinished
                 ? result.Warnings.Count == 0
                     ? "来源补查请求已结束，正在显示最新本地归档；不保证 QQ 历史完整。"
                     : "来源翻页已结束；存在消息内容冲突，保留原文并在引用中标记不确定性。"
-                : DescribeUnfinished(result) + " 已有本地记录仍保留；需要登录时请手动点连接。";
+                : DescribeUnfinished(result) + (partial ? " 已有本地记录仍保留，可以继续补查。" :
+                    " 已有本地记录仍保留；需要登录时请手动点连接。");
             AutoSyncIssueDetails = result.RequestsFinished ? DescribeWarnings(result) : AutoSyncIssueDetails;
             SetWorkspaceNotice(!result.RequestsFinished || result.Warnings.Count > 0
                     ? AutoSyncStatus + (AutoSyncIssueDetails.Length == 0 ? string.Empty : "\n" + AutoSyncIssueDetails)
                     : string.Empty,
-                isError: !result.RequestsFinished);
+                isError: !result.RequestsFinished && !partial);
             RefreshArchiveAvailability(force: true);
             if (IsInboxMode && IsInboxForeground && ActiveConversation is not null)
                 await LoadInboxPageAsync(older: false);
@@ -322,7 +335,7 @@ public sealed partial class MainWindowViewModel
 
     private async Task<ArchiveRangeReadiness> SynchronizeCapturedRangeAsync(IArchiveReadinessSession readiness,
         QueryScope scope, CancellationToken cancellationToken, IArchiveRefreshSession? forcedRefresh = null,
-        bool questionPreflight = false, bool retryFromCheckpoint = false)
+        bool questionPreflight = false, bool retryFromCheckpoint = false, bool reportSyncStatus = true)
     {
         // Future portions cannot be synchronized. Query boundaries remain visible and unchanged.
         var now = TimeRange.CaptureUtcNow();
@@ -333,16 +346,19 @@ public sealed partial class MainWindowViewModel
         if (!await _archiveSyncOperation.WaitAsync(0, cancellationToken))
         {
             // Say why the question is waiting instead of looking stalled behind an unrelated sync.
-            AutoSyncStatus = "另一项历史同步正在进行；它完成后再核对本题所选范围。";
+            if (reportSyncStatus) AutoSyncStatus = "另一项历史同步正在进行；它完成后再核对本题所选范围。";
             await _archiveSyncOperation.WaitAsync(cancellationToken);
         }
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            AutoSyncIssueDetails = string.Empty;
-            AutoSyncStatus = forcedRefresh is null
-                ? $"正在核对并同步 {choices.Length} 个会话的缺少区段；只保存本机，尚未发送 AI。"
-                : $"正在重新核对 {choices.Length} 个会话的来源历史；未完成断点继续，本次只保存本机。";
+            if (reportSyncStatus)
+            {
+                AutoSyncIssueDetails = string.Empty;
+                AutoSyncStatus = forcedRefresh is null
+                    ? $"正在核对并同步 {choices.Length} 个会话的缺少区段；补查记录只保存本机。"
+                    : $"正在重新核对 {choices.Length} 个会话的来源历史；未完成断点继续，本次只保存本机。";
+            }
             if (questionPreflight && readiness is IQuestionArchiveReadinessSession question)
                 return await question.EnsureQuestionArchiveRangeAsync(choices, scope.StartUtcInclusive, end, cancellationToken,
                     retryFromCheckpoint);

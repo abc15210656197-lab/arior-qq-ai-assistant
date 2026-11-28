@@ -378,6 +378,9 @@ public sealed partial class MainWindowViewModel
         long archiveSyncMs = 0;
         var ranArchiveSync = false;
         var reusedRecentSync = false;
+        CancellationTokenSource? routingArchiveCancellation = null;
+        Task<ArchiveRangeReadiness>? routingArchiveCheck = null;
+        long routingArchiveVersion = 0;
         long mediaPrepMs = 0;
         long planningMs = 0;
         try
@@ -514,8 +517,19 @@ public sealed partial class MainWindowViewModel
                         ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
                 }
                 var routingSw = System.Diagnostics.Stopwatch.StartNew();
-                var routingResponse = await CompleteChatRouteRequestAsync(routingClient, routeRequest, routingBudget,
+                var routingTask = CompleteChatRouteRequestAsync(routingClient, routeRequest, routingBudget,
                     unscopedAutoRoute ? null : generation, token);
+                if (!routingTask.IsCompleted && capturedScope is not null && SyncBeforeAsk &&
+                    _liveSession is IArchiveReadinessSession readiness && IsCurrentGeneration(generation))
+                {
+                    routingArchiveCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    routingArchiveVersion = _readinessVersion;
+                    routingArchiveCheck = CheckQuestionHistoryAsync(readiness, capturedScope.Scope,
+                        routingArchiveCancellation.Token, retryFromCheckpoint: false, reportSyncStatus: false);
+                    AiLoadingDetail = "正在根据问题语义选择处理方式，同时在本机补查所选归档。";
+                    UpdateAiLoadingStep(detail: "同时在本机补查所选归档");
+                }
+                var routingResponse = await routingTask;
                 routingSw.Stop();
                 ranAutoRoute = true;
                 routingMs = routingSw.ElapsedMilliseconds;
@@ -534,6 +548,7 @@ public sealed partial class MainWindowViewModel
                     route = ChatQuestionRoute.Full;
                 if (route == ChatQuestionRoute.Web)
                 {
+                    routingArchiveCancellation?.Cancel();
                     CompleteAiLoadingStep("route", "已确定路径：按需联网检索公开网页",
                         elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
                     AiTokenUsage? routingHarnessUsage = null;
@@ -566,6 +581,7 @@ public sealed partial class MainWindowViewModel
                 {
                     if (_academicFeedback is not null && FollowsImportRoute(chatOptions))
                     {
+                        routingArchiveCancellation?.Cancel();
                         CompleteAiLoadingStep("route", "已确定路径：整理为学业事项预览卡片",
                             elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
                         CaptureRoutingUsage(routingBudget);
@@ -599,6 +615,7 @@ public sealed partial class MainWindowViewModel
                 {
                     if (_academicFeedback is not null)
                     {
+                        routingArchiveCancellation?.Cancel();
                         CompleteAiLoadingStep("route", "已确定路径：生成记忆预览卡片",
                             elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
                         CaptureRoutingUsage(routingBudget);
@@ -637,6 +654,7 @@ public sealed partial class MainWindowViewModel
                 }
                 if (route == ChatQuestionRoute.Direct)
                 {
+                    routingArchiveCancellation?.Cancel();
                     CompleteAiLoadingStep("route", "已确定路径：直接回答",
                         elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
                     AiAnswer = decision.Answer!;
@@ -705,7 +723,9 @@ public sealed partial class MainWindowViewModel
             }
             else AiLoadingDetail = fullReadService is null ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
             var archiveSyncSw = System.Diagnostics.Stopwatch.StartNew();
-            if (!await EnsureArchiveReadyForQuestionAsync(token, generation))
+            var initialArchiveCheck = SyncBeforeAsk && routingArchiveVersion == _readinessVersion ? routingArchiveCheck : null;
+            if (initialArchiveCheck is null) routingArchiveCancellation?.Cancel();
+            if (!await EnsureArchiveReadyForQuestionAsync(token, generation, initialArchiveCheck))
             {
                 PreserveAiDraft(question);
                 RestoreMentionedAcademicChips(capturedMentionChips);
@@ -1254,6 +1274,19 @@ public sealed partial class MainWindowViewModel
         }
         finally
         {
+            if (routingArchiveCancellation is not null)
+            {
+                routingArchiveCancellation.Cancel();
+                try { await routingArchiveCheck!; }
+                catch (OperationCanceledException) when (routingArchiveCancellation.IsCancellationRequested) { }
+                catch (Exception exception)
+                {
+                    // This is speculative work when the router does not use it. Its failure cannot replace the answer.
+                    DiagnosticEvents.Record(DiagnosticOperation.AskAiArchiveSync, DiagnosticOutcome.Failed,
+                        DiagnosticEvents.ForHistory(HistoryFailureClassifier.Classify(exception)));
+                }
+                finally { routingArchiveCancellation.Dispose(); }
+            }
             CaptureRoutingUsage(routingBudget);
             CaptureHarnessUsage(harnessQuestion);
             if (harnessQuestion is not null)

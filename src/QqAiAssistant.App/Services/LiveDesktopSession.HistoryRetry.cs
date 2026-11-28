@@ -46,7 +46,7 @@ public sealed partial class LiveDesktopSession : IHistoryRetrySession, IQuestion
         var recentStart = ArchiveRangeReadinessPlanner.QuestionFreshStart(start, end);
         var budget = HistoryPageBudget.WithoutPageLimit();
         var readOptions = new HistoryBackfillReadOptions(start, end, StartFromNewest: true,
-            RetryFromCheckpoint: retryFromCheckpoint);
+            RetryFromCheckpoint: retryFromCheckpoint) { IsQuestionPreflight = true };
 
         // When live reception has been continuously healthy without gaps and a conversation just
         // finished syncing moments ago, reuse that fresh receipt instead of re-paging 24h of QQ history.

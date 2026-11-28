@@ -39,6 +39,106 @@ public sealed partial class FullReadMainWindowViewModelTests
         AssertNoQqOperations(test);
     }
 
+    [Fact]
+    public async Task ArchiveRouteUsesTheSingleCheckStartedDuringRoutingAndWaitsForTheArchiveDecision()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        var model = test.ViewModel;
+        model.EnableAutomaticChatRouting();
+        var active = test.Session.ScopeManager.GetCurrent()!;
+        var routeResult = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var archiveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var archiveResult = new TaskCompletionSource<ArchiveRangeReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var decisionOffered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Session.ReadinessHandler = token =>
+        {
+            archiveStarted.TrySetResult();
+            return archiveResult.Task.WaitAsync(token);
+        };
+        test.Client.CompletionHandler = (request, token) =>
+            request.IsChatRouting ? routeResult.Task.WaitAsync(token) : Task.FromResult(CompletionFor(request));
+        model.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(model.CanContinueWithArchived) && model.CanContinueWithArchived)
+                decisionOffered.TrySetResult();
+        };
+
+        var ask = RunAsync(model, model.AskAiCommand);
+        await archiveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(Assert.Single(test.Client.Requests).Evidence);
+        Assert.True(model.IsAiBusy);
+        Assert.False(model.CanContinueWithArchived);
+        var key = Assert.Single(active.Scope.ConversationIds);
+        archiveResult.SetResult(new(false, [new(key, HistoryFailureCode.Incomplete)]));
+        Assert.False(model.CanContinueWithArchived);
+        Assert.Equal(0, test.Store.FullReads);
+        routeResult.SetResult(new("""{"route":"full"}""", AiCompletionStatus.Completed, "stop"));
+        await decisionOffered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, test.Session.ReadinessCalls);
+        Assert.Equal(0, test.Store.FullReads);
+
+        model.ContinueWithArchivedCommand.Execute(null);
+        await ask;
+        Assert.Equal(1, test.Session.ReadinessCalls);
+        Assert.Equal(1, test.Store.FullReads);
+        Assert.True(model.QuestionUsedArchivedOnly);
+        AssertNoQqOperations(test);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DelayedDirectRouteCancelsAnyOptedInArchiveCheckWithoutWaitingForArchiveEvidence(bool syncBeforeAsk)
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        var model = test.ViewModel;
+        model.EnableAutomaticChatRouting();
+        model.SyncBeforeAsk = syncBeforeAsk;
+        var syncStatusBeforeQuestion = model.AutoSyncStatus;
+        var routingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var routeResult = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var archiveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var archiveCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Session.ReadinessHandler = async token =>
+        {
+            archiveStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return ArchiveRangeReadiness.Ready;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                archiveCancelled.TrySetResult();
+                throw;
+            }
+        };
+        test.Client.CompletionHandler = (request, token) =>
+        {
+            Assert.True(request.IsChatRouting);
+            Assert.Empty(request.Evidence);
+            routingStarted.TrySetResult();
+            return routeResult.Task.WaitAsync(token);
+        };
+
+        var ask = RunAsync(model, model.AskAiCommand);
+        await routingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (syncBeforeAsk) await archiveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        routeResult.SetResult(new("""{"route":"direct","answer":"合成直接回答"}""", AiCompletionStatus.Completed, "stop"));
+        await ask;
+
+        Assert.Equal(syncBeforeAsk ? 1 : 0, test.Session.ReadinessCalls);
+        if (syncBeforeAsk) await archiveCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("合成直接回答", Assert.Single(model.ChatTurns).Answer);
+        Assert.False(model.CanContinueWithArchived);
+        Assert.Equal(syncStatusBeforeQuestion, model.AutoSyncStatus);
+        Assert.Equal(0, test.Store.FullReads);
+        Assert.Equal(0, test.Store.BoundedReads);
+        AssertNoQqOperations(test);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

@@ -15,7 +15,10 @@ public sealed record HistoryPageStoreResult(int Stored, int Conflicts);
 /// This only retains in-scope messages already returned on a page; it never expands paging.
 /// </summary>
 public sealed record HistoryBackfillReadOptions(DateTimeOffset StoreStartUtcInclusive,
-    DateTimeOffset StoreEndUtcExclusive, bool StartFromNewest = false, bool RetryFromCheckpoint = false);
+    DateTimeOffset StoreEndUtcExclusive, bool StartFromNewest = false, bool RetryFromCheckpoint = false)
+{
+    internal bool IsQuestionPreflight { get; init; }
+}
 
 /// <summary>Resumable, page-persisted best-effort history. A completed request is never a completeness assertion.</summary>
 public sealed class ConversationHistoryBackfill(

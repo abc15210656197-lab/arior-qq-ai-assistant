@@ -49,6 +49,7 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
     public Guid HistoryRunId { get; init; }
     public string? ConversationScopeKey { get; init; }
     public long ProgressTimestamp { get; init; }
+    public bool IsQuestionPreflight { get; init; }
 
     /// <summary>QQ refused the newest page of conversations that have no archived message.</summary>
     public bool EmptyConversationRejected { get; init; }
@@ -76,6 +77,7 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
         DesktopHistoryPhase.Starting => "历史补查正在启动",
         DesktopHistoryPhase.Reading => "历史补查进行中",
         DesktopHistoryPhase.Completed => "历史补查请求结束（不代表历史完整）",
+        DesktopHistoryPhase.Failed when ErrorCode == HistoryFailureCode.Incomplete => "历史补查未完成；已保存记录保留",
         DesktopHistoryPhase.Failed => "历史补查失败；已保存记录保留",
         DesktopHistoryPhase.Paused => "历史补查已暂停；可续传",
         _ => "历史补查状态未知"

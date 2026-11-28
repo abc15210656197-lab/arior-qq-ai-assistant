@@ -798,10 +798,14 @@ public sealed partial class FullReadMainWindowViewModelTests
     private sealed class FakeSession : ILiveDesktopSession, IArchiveReadinessSession
     {
         public ArchiveRangeReadiness Readiness { get; set; } = ArchiveRangeReadiness.Ready;
+        public Func<CancellationToken, Task<ArchiveRangeReadiness>>? ReadinessHandler { get; set; }
         public int ReadinessCalls { get; private set; }
         public Task<ArchiveRangeReadiness> EnsureArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> conversations,
             DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken)
-        { ReadinessCalls++; return Task.FromResult(Readiness); }
+        {
+            ReadinessCalls++;
+            return ReadinessHandler?.Invoke(cancellationToken) ?? Task.FromResult(Readiness);
+        }
         public ActiveQueryScopeManager ScopeManager { get; } = new();
         public event Action<DesktopSessionStatus>? StatusChanged { add { } remove { } }
         public int ConnectCalls { get; private set; }
