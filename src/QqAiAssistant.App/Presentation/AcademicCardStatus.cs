@@ -7,6 +7,8 @@ internal enum AcademicStatusTone { Normal, Highlight, Passed, Ended }
 
 internal sealed record AcademicStatusChip(string Text, AcademicStatusTone Tone)
 {
+    internal AcademicRegistrationSession? Session { get; init; }
+    public AcademicEvidenceBadgeEntry? EvidenceBadge { get; init; }
     public bool IsHighlight => Tone == AcademicStatusTone.Highlight;
     public bool IsPassed => Tone == AcademicStatusTone.Passed;
     public bool IsEnded => Tone == AcademicStatusTone.Ended;
@@ -21,6 +23,7 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
     bool ActivityOver, string? LeadDate, string? LeadTime)
 {
     internal static readonly AcademicCardStatus None = new([], false, false, null, null);
+    internal AcademicRegistrationSession? LeadSession { get; init; }
 
     internal static AcademicCardStatus For(AcademicCandidate value, DateTimeOffset instant)
     {
@@ -49,7 +52,7 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
         }
 
         var occurrences = registration?.GetSessions() is { Count: > 0 } sessions
-            ? sessions.Select(session => new Occurrence(session.Date, session.Time, session.EndTime)).ToList()
+            ? sessions.Select(session => new Occurrence(session.Date, session.Time, session.EndTime, session)).ToList()
             : value.Kind == AcademicItemKind.Event && role == AcademicDateRole.Start && singleDay
                 ? [new Occurrence(value.Date!.Value, value.Time, value.EndTime)]
                 : new List<Occurrence>();
@@ -81,7 +84,8 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
             };
             // A plain event further ahead is already shown in the date column.
             if (days <= 1 || registration is not null)
-                activity = new(text, days == 0 || days == 1 && closed ? AcademicStatusTone.Highlight : AcademicStatusTone.Normal);
+                activity = new(text, days == 0 || days == 1 && closed ? AcademicStatusTone.Highlight : AcademicStatusTone.Normal)
+                    { Session = upcoming.Session };
             if (closed && registration is not null)
             {
                 var monthDay = upcoming.Date.ToString("MM-dd", CultureInfo.InvariantCulture);
@@ -93,7 +97,7 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
         {
             over = true;
             activity = new((registration is null ? "已于 " : "活动已于 ") + AcademicDrawer.FormatCompactCardDay(occurrences[^1].Date) + " 结束",
-                AcademicStatusTone.Ended);
+                AcademicStatusTone.Ended) { Session = occurrences[^1].Session };
         }
 
         var chips = new List<AcademicStatusChip>(2);
@@ -108,7 +112,8 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
             if (deadline is not null) chips.Add(deadline);
             if (activity is not null) chips.Add(activity);
         }
-        return new(chips, closed && registration is not null, over, leadDate, leadTime);
+        return new(chips, closed && registration is not null, over, leadDate, leadTime)
+            { LeadSession = leadDate is null ? null : next?.Session };
     }
 
     internal static string Range(TimeOnly? start, TimeOnly? end) =>
@@ -118,11 +123,12 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
 
     private static string Spaced(string? text) => string.IsNullOrEmpty(text) ? "" : " " + text;
 
-    private readonly record struct Occurrence(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime);
+    private readonly record struct Occurrence(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, AcademicRegistrationSession? Session = null);
 }
 
 internal sealed record AcademicSessionLine(string? Room, string Title)
 {
+    public AcademicEvidenceBadgeEntry? EvidenceBadge { get; init; }
     public bool HasRoom => !string.IsNullOrWhiteSpace(Room);
 }
 
@@ -139,7 +145,8 @@ internal sealed record AcademicSessionOverview(string? Summary, IReadOnlyList<Ac
 
     public bool StartsCollapsed => Summary is not null;
 
-    internal static AcademicSessionOverview? For(AcademicRegistration? registration)
+    internal static AcademicSessionOverview? For(AcademicRegistration? registration,
+        Func<AcademicRegistrationSession, AcademicEvidenceBadgeEntry?>? evidenceFor = null)
     {
         if (registration?.GetSessions() is not { Count: > 0 } sessions) return null;
         var ordered = sessions.OrderBy(session => session.Date).ThenBy(session => session.Time ?? TimeOnly.MinValue)
@@ -150,7 +157,8 @@ internal sealed record AcademicSessionOverview(string? Summary, IReadOnlyList<Ac
                 When(group.Key.Date, group.Key.Time, group.Key.EndTime, group.Key.ScheduleWording, manyDays) + $" · {group.Count()} 场",
                 group.Select(session => new AcademicSessionLine(
                     string.IsNullOrWhiteSpace(session.Location) ? null : session.Location.Trim(),
-                    string.IsNullOrWhiteSpace(session.Title) ? registration.ActivityTitle : session.Title.Trim())).ToArray()))
+                    string.IsNullOrWhiteSpace(session.Title) ? registration.ActivityTitle : session.Title.Trim())
+                    { EvidenceBadge = evidenceFor?.Invoke(session) }).ToArray()))
             .ToArray();
         if (ordered.Length <= ListedWithoutSummary) return new(null, slots);
 

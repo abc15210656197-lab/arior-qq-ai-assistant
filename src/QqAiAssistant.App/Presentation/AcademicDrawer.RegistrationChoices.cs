@@ -67,7 +67,8 @@ internal partial class AcademicDrawer
             Item.GetRegistrationSessions().OrderBy(session => session.Date).ThenBy(session => session.Time)
                 .ThenBy(session => session.Title, StringComparer.CurrentCulture)
                 .Select(session => new RegistrationChoice(PersistedItemId, session,
-                    session.Title ?? Item.Value.Registration!.ActivityTitle, Item.IsRegistrationSessionSelected(session))).ToArray();
+                    session.Title ?? Item.Value.Registration!.ActivityTitle, Item.IsRegistrationSessionSelected(session))
+                    { EvidenceBadge = SessionEvidenceBadge(session) }).ToArray();
 
         private bool SameSessionSelections(AcademicDrawerRow other) =>
             (Item.ConfirmedRegistrationSessionIds ?? []).SequenceEqual(other.Item.ConfirmedRegistrationSessionIds ?? []);
@@ -75,6 +76,7 @@ internal partial class AcademicDrawer
 
     internal sealed record RegistrationChoice(string ItemId, AcademicRegistrationSession Session, string Title, bool IsSelected)
     {
+        public AcademicEvidenceBadgeEntry? EvidenceBadge { get; init; }
         public string Arrangement => string.Join(" · ", new[]
         {
             FormatDay(Session.Date),

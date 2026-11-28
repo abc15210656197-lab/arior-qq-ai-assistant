@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -156,6 +157,7 @@ internal partial class AcademicDrawer : UserControl
     internal void Detach()
     {
         _detached = true;
+        CloseCardPopup();
         ClearActivityThread();
         _pendingFocusItemId = null;
         _folderSaveSnapshot?.TrySetResult(false);
@@ -394,7 +396,13 @@ internal partial class AcademicDrawer : UserControl
     private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time,
         ProposalRow[]? proposals = null, ScheduleNoticeRow[]? scheduleNotices = null)
     {
-        if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger or DrawerPage.ActivityThread)
+        if (_page == DrawerPage.ActivityThread)
+        {
+            ItemList.Visibility = Visibility.Hidden;
+            EmptyItems.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger)
         {
             ItemList.Visibility = EmptyItems.Visibility = Visibility.Collapsed;
             return;
@@ -641,7 +649,89 @@ internal partial class AcademicDrawer : UserControl
     private void EditItem_OnClick(object sender, RoutedEventArgs args)
     {
         if (sender is Control { DataContext: AcademicDrawerRow { CanEdit: true } row } control)
-            ShowEditor(row.Item, control);
+        {
+            var anchor = control is MenuItem menuItem &&
+                         ItemsControl.ItemsControlFromItemContainer(menuItem) is ContextMenu { PlacementTarget: Control opener }
+                ? opener : control;
+            ShowEditor(row.Item, anchor);
+        }
+    }
+
+    private void OpenCardActions_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: AcademicDrawerRow { HasCardMenuActions: true }, ContextMenu: { } menu } opener)
+            return;
+        menu.PlacementTarget = opener;
+        menu.IsOpen = true;
+        args.Handled = true;
+    }
+
+    private void OpenCardPopup_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (_detached || sender is not Button { Tag: DataTemplate template, DataContext: { } content } opener)
+            return;
+        args.Handled = true;
+        CloseCardPopup();
+        CardInfoPopupContent.ContentTemplate = template;
+        CardInfoPopupContent.Content = content;
+        CardInfoPopupSurface.Width = Math.Min(430, Math.Max(240, ActualWidth - 24));
+        CardInfoPopup.PlacementTarget = opener;
+        opener.Unloaded += CardPopupOwner_OnUnloaded;
+        opener.DataContextChanged += CardPopupOwner_OnDataContextChanged;
+        CardInfoPopup.IsOpen = true;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (CardInfoPopup.IsOpen && ReferenceEquals(CardInfoPopup.PlacementTarget, opener))
+                CardInfoPopupSurface.Focus();
+        }, DispatcherPriority.Input);
+    }
+
+    private void CardPopupOwner_OnUnloaded(object sender, RoutedEventArgs args) => CloseCardPopup();
+    private void CardPopupOwner_OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args) => CloseCardPopup();
+
+    private void CardInfoPopup_OnClosed(object? sender, EventArgs args)
+    {
+        if (!CardInfoPopup.IsOpen) ReleaseCardPopupOwner();
+    }
+
+    private void ReleaseCardPopupOwner()
+    {
+        if (CardInfoPopup.PlacementTarget is FrameworkElement opener)
+        {
+            opener.Unloaded -= CardPopupOwner_OnUnloaded;
+            opener.DataContextChanged -= CardPopupOwner_OnDataContextChanged;
+        }
+        CardInfoPopup.PlacementTarget = null;
+        CardInfoPopupContent.Content = null;
+        CardInfoPopupContent.ContentTemplate = null;
+    }
+
+    private void CardInfoPopup_OnPreviewKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape) return;
+        args.Handled = true;
+        var opener = CardInfoPopup.PlacementTarget as Control;
+        CloseCardPopup();
+        opener?.Focus();
+    }
+
+    private void CloseCardPopup()
+    {
+        CardInfoPopup.IsOpen = false;
+        ReleaseCardPopupOwner();
+    }
+
+    private void OpenCardPopupRelatedItem_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is not Button { DataContext: RelatedCard card }) return;
+        CloseCardPopup();
+        OpenRelatedCard(card);
+    }
+
+    private void OpenClarificationPopupEvidence_OnClick(object sender, RoutedEventArgs args)
+    {
+        OpenClarificationEvidence_OnClick(sender, args);
+        CloseCardPopup();
     }
 
     private void ShowEditor(AcademicItem? item, Control anchor, ProposalRow? proposal = null)
@@ -776,6 +866,7 @@ internal partial class AcademicDrawer : UserControl
             GroupBackgroundCitationRow citation => citation.Source,
             _ => null
         };
+        CloseCardPopup();
         if (source is not null)
             await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开收件会话，请重试。");
     }
@@ -1097,6 +1188,7 @@ internal partial class AcademicDrawer : UserControl
         public bool CanIgnore => CanMove && Folder == AcademicItemDisposition.Pending;
         public bool CanReturnPending => CanMove && !Item.IsManual && Folder is AcademicItemDisposition.Unrelated or AcademicItemDisposition.Held;
         public bool CanRestoreRead => CanMove && Folder == AcademicItemDisposition.Read;
+        public bool HasCardMenuActions => CanEdit || CanRecheck || CanDeleteUnrelated;
         public bool CanDeleteUnrelated => CanChangeActivity && Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
         public bool CanPlaceInWeek => CanChangeActivity && Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;
@@ -1347,7 +1439,7 @@ internal partial class AcademicDrawer : UserControl
             Item.Sources.SequenceEqual(other.Item.Sources) &&
             (Item.PreviousValues ?? []).SequenceEqual(other.Item.PreviousValues ?? []) &&
             StoredUpdateCard.UpdatesSeenAtUtc == other.StoredUpdateCard.UpdatesSeenAtUtc &&
-            StatusChips.SequenceEqual(other.StatusChips);
+            Status.Chips.SequenceEqual(other.Status.Chips);
 
         private static string TimetableDetails(AcademicCourseOrigin origin)
         {

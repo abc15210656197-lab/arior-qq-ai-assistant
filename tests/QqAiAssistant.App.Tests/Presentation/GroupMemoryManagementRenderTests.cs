@@ -875,13 +875,17 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             {
                 Assert.False(row.AsksParticipation);
                 Assert.True(row.CanRecheck);
-                var details = Assert.Single(Descendants(rows).OfType<Expander>(), element => Equals(element.Header, "详情与来源"));
-                details.IsExpanded = true;
+                var more = Assert.Single(Descendants(rows).OfType<Button>(), button => button.IsVisible && button.Name == "CardMoreActionsButton");
+                more.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, more));
+                var menu = Assert.IsType<ContextMenu>(more.ContextMenu);
+                Assert.True(menu.IsOpen);
                 Layout(drawer, 850, 620);
-                var recheck = Assert.Single(Descendants(details).OfType<Button>(), button => Equals(button.Content, "重新核对"));
+                var recheck = Assert.Single(menu.Items.OfType<MenuItem>(), action => Equals(action.Header, "重新核对"));
+                Assert.Equal(Visibility.Visible, recheck.Visibility);
                 AsInApplication(() =>
                 {
-                    recheck.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, recheck));
+                    recheck.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, recheck));
+                    menu.IsOpen = false;
                     Drain(drawer.SnapshotRefreshTask);
                 });
                 Layout(drawer, 850, 620);
@@ -900,22 +904,13 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
                 Assert.Contains("20:30–21:20", row.RegistrationSessionLabel);
                 Assert.Contains("展示区", row.RegistrationSessionLabel);
             }
-            var sourceDetails = Assert.Single(Descendants(rows).OfType<Expander>(), element => Equals(element.Header, "详情与来源"));
-            sourceDetails.IsExpanded = true;
-            Layout(drawer, 850, 620);
-            var fieldText = Descendants(sourceDetails).OfType<TextBlock>().Where(block => block.IsVisible).ToArray();
-            var links = fieldText
-                .Where(block => block.DataContext is AcademicDrawer.LinkedScheduleRow field && block.Text == field.Heading)
-                .Select(block => Assert.IsType<AcademicDrawer.LinkedScheduleRow>(block.DataContext)).ToArray();
-            string[] expectedHeadings = legacyHeld
-                ? ["报名截止依据", "公开讲座 · 时间依据", "现场交流 · 时间依据"]
-                : ["报名截止依据", "活动时间依据"];
+            Assert.DoesNotContain(Descendants(rows).OfType<Expander>(), element => Equals(element.Header, "详情与来源"));
+            var badges = Descendants(rows).OfType<AcademicEvidenceBadge>().Where(badge => badge.IsVisible).ToArray();
+            Assert.Contains(badges, badge => badge.Entry?.Field == "截止时间" &&
+                badge.Entry.Excerpts.Any(excerpt => excerpt.Quote == deadlineProof.Quote));
             AcademicScheduleEvidence[] expectedProofs = legacyHeld ? [deadlineProof, sessionProof, secondProof] : [deadlineProof, sessionProof];
-            Assert.Equal(expectedHeadings, links.Select(link => link.Heading));
-            Assert.Equal(expectedProofs.Select(proof => proof.Quote), links.Select(link => link.Quote));
-            Assert.All(links, link => Assert.Contains(fieldText,
-                block => ReferenceEquals(block.DataContext, link) && block.Text == link.Quote));
-            Assert.Equal(expectedProofs.Select(proof => proof.LinkedMaterial!.Url), links.Select(link => link.Uri?.AbsoluteUri));
+            Assert.All(expectedProofs, proof => Assert.Contains(badges, badge => badge.Entry?.Excerpts.Any(excerpt =>
+                excerpt.Quote == proof.Quote && excerpt.MaterialUri?.AbsoluteUri == proof.LinkedMaterial!.Url) == true));
             var strip = Assert.Single(Descendants(rows).OfType<AcademicAttachmentStrip>(),
                 control => control.IsVisible && Equals(control.ItemsSource, row.CardAttachments.Items));
             foreach (var proof in expectedProofs)

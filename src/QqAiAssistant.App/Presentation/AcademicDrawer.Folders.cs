@@ -201,7 +201,7 @@ internal partial class AcademicDrawer
 
     private async void DeleteUnrelatedItem_OnClick(object sender, RoutedEventArgs args)
     {
-        if (sender is Button { DataContext: AcademicDrawerRow { CanDeleteUnrelated: true } row })
+        if (sender is FrameworkElement { DataContext: AcademicDrawerRow { CanDeleteUnrelated: true } row })
             await RunAsync(() => _source.DeleteUnrelatedItemAsync(row.Item.Id), "事项未能删除，请重试。");
     }
 }

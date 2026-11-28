@@ -75,14 +75,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                 var grouped = Assert.IsType<AcademicDrawer.ProposalGroupRow>(Assert.Single(rows.Items));
                 Assert.Equal("工作坊", grouped.Title);
                 Assert.Equal(3, ProposalCount());
-                var firstRow = Row(first.Title);
-                var expand = Assert.Single(Descendants(firstRow).OfType<Expander>(), e => Equals(e.Header, "对照原文"));
-                expand.IsExpanded = true;
-                Layout(drawer);
-                Assert.Contains(Descendants(expand).OfType<TextBox>(), text => text.Text == evidence.Quote);
-                Click(Action(firstRow, "打开 QQ 原消息"));
-                Assert.Equal(first.Evidence.Source, openedSource);
-                Drain(drawer.SnapshotRefreshTask);
+                AssertProposalEvidence(first);
                 Click(Action(Row(first.Title), "采用"));
                 WaitForProposals(2);
                 Assert.Equal(2, Assert.IsType<AcademicDrawer.ProposalGroupRow>(Assert.Single(rows.Items)).Rows.Length);
@@ -103,6 +96,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Click(Assert.IsType<Button>(drawer.FindName("SaveItemButton")));
                 WaitForProposals(1);
                 Assert.Equal(decline.Title, Assert.IsType<AcademicDrawer.ProposalRow>(Assert.Single(rows.Items)).Title);
+                AssertProposalEvidence(decline);
                 Click(Action(Row(decline.Title), "舍弃"));
                 WaitForProposals(0);
                 Assert.Empty(rows.Items);
@@ -116,6 +110,26 @@ public sealed partial class GroupMemoryManagementRenderTests
                 });
                 ContentPresenter Row(string label) => Assert.Single(Descendants(rows).OfType<ContentPresenter>(), presenter =>
                     presenter.Content is AcademicDrawer.ProposalRow proposal && proposal.Title == label);
+                void AssertProposalEvidence(AcademicScheduleProposal proposal)
+                {
+                    var row = Row(proposal.Title);
+                    var opener = Action(row, "对照原文");
+                    var popup = Assert.IsType<Popup>(drawer.FindName("CardInfoPopup"));
+                    Assert.False(popup.IsOpen);
+                    Assert.True(opener.IsVisible);
+                    Click(opener);
+                    var content = Assert.IsAssignableFrom<FrameworkElement>(popup.Child);
+                    WaitFor(() => popup.IsOpen && Descendants(content).OfType<TextBox>().Any(
+                        text => text.IsVisible && text.Text == proposal.Evidence.Quote));
+                    Assert.Same(opener, popup.PlacementTarget);
+                    openedSource = null;
+                    Click(Action(content, "打开 QQ 原消息"));
+                    Assert.Equal(proposal.Evidence.Source, openedSource);
+                    Assert.False(popup.IsOpen);
+                    Drain(drawer.SnapshotRefreshTask);
+                    Layout(drawer);
+                }
+
                 void WaitForProposals(int count)
                 {
                     var frame = new DispatcherFrame();

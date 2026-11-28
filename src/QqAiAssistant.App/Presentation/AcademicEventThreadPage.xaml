@@ -37,50 +37,68 @@
       <Border BorderBrush="{DynamicResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="0,7,0,3">
         <StackPanel>
           <TextBlock p:LinkText.Text="{Binding Summary}" Style="{StaticResource ThreadText}"/>
-          <TextBlock p:LinkText.Text="{Binding SourceLabel}" Style="{StaticResource ThreadMetadata}" Margin="0,2,0,0"/>
-          <Button Content="打开 QQ 原消息" Click="Source_OnClick" DataContext="{Binding Message}"
-                  Style="{StaticResource ThreadSourceButton}" Margin="0,5,0,0"/>
+          <WrapPanel>
+            <TextBlock p:LinkText.Text="{Binding SourceLabel}" Style="{StaticResource ThreadMetadata}" VerticalAlignment="Center"/>
+            <p:AcademicEvidenceBadge Entry="{Binding Original}" Margin="5,0,0,0"/>
+          </WrapPanel>
         </StackPanel>
       </Border>
     </DataTemplate>
-    <DataTemplate x:Key="ThreadVersionTemplate">
-      <StackPanel Margin="0,0,0,13">
-        <Border Margin="13,0,13,0" CornerRadius="7" Padding="10,7" BorderThickness="2,0,0,0"
-                BorderBrush="#C69B56" Background="{DynamicResource AcademicPaperLight}"
-                Visibility="{Binding HasUpdateHeading, Converter={StaticResource ThreadVisibility}}">
-          <StackPanel>
-            <WrapPanel>
-              <TextBlock p:LinkText.Text="{Binding Label}" Style="{StaticResource ThreadMetadata}"
-                         FontWeight="SemiBold" Margin="0,0,9,0"/>
-              <TextBlock p:LinkText.Text="{Binding SourceLabel}" Style="{StaticResource ThreadMetadata}"/>
-            </WrapPanel>
-            <TextBlock p:LinkText.Text="{Binding Summary}" Style="{StaticResource ThreadText}" FontWeight="SemiBold"
-                       Margin="0,4,0,0"/>
-          </StackPanel>
-        </Border>
-        <ContentControl Content="{Binding Card}" ContentTemplate="{Binding NativeTemplate}"
-                        HorizontalContentAlignment="Stretch" Visibility="{Binding HasCard, Converter={StaticResource ThreadVisibility}}"/>
-        <Border Style="{DynamicResource AcademicTwoZoneCardBorder}"
-                Visibility="{Binding MissingCard, Converter={StaticResource ThreadVisibility}}">
-          <p:AcademicRoundedClipHost Radius="11">
-            <p:AcademicCardHaloSurface Tone="HistoryGray" Padding="13,9">
-              <TextBlock p:LinkText.Text="当时的卡片版本当前无法核对。" Style="{StaticResource ThreadText}"/>
-            </p:AcademicCardHaloSurface>
-          </p:AcademicRoundedClipHost>
-        </Border>
-        <Button Content="打开该版 QQ 原消息" Click="Source_OnClick" DataContext="{Binding Message}"
-                Style="{StaticResource ThreadSourceButton}" Margin="13,0,13,0"
-                Visibility="{Binding DataContext.HasVersionSource, RelativeSource={RelativeSource AncestorType=StackPanel}, Converter={StaticResource ThreadVisibility}}"/>
-      </StackPanel>
-    </DataTemplate>
     <DataTemplate x:Key="ThreadRelatedCardTemplate">
-      <StackPanel>
-        <ContentControl x:Name="RelatedCurrentCard" Content="{Binding Latest}" ContentTemplate="{StaticResource ThreadVersionTemplate}"
-                        HorizontalContentAlignment="Stretch"/>
-        <ItemsControl x:Name="RelatedHistoryEntries" ItemsSource="{Binding History}" ItemTemplate="{StaticResource ThreadVersionTemplate}"
-                      HorizontalContentAlignment="Stretch"/>
+      <StackPanel Margin="0,0,0,8">
+        <ContentControl x:Name="RelatedCurrentCard" Content="{Binding Current}" ContentTemplate="{Binding CardTemplate}"
+                        HorizontalContentAlignment="Stretch" Focusable="False"/>
         <ItemsControl ItemsSource="{Binding AdditionalEvidence}" ItemTemplate="{StaticResource ThreadSourceTemplate}"
                       HorizontalContentAlignment="Stretch" Margin="11,0,11,8"/>
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="ThreadProgressTemplate">
+      <StackPanel AutomationProperties.Name="{Binding AccessibleLabel}">
+        <Grid Height="13">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Border Background="{DynamicResource AcademicGoldLine}" Height="2" VerticalAlignment="Center"
+                  Visibility="{Binding ConnectsFromPrevious, Converter={StaticResource ThreadVisibility}}"/>
+          <Border Grid.Column="1" Background="{DynamicResource AcademicGoldLine}" Height="2" VerticalAlignment="Center"
+                  Visibility="{Binding ConnectsToNext, Converter={StaticResource ThreadVisibility}}"/>
+          <Ellipse Grid.ColumnSpan="2" Width="11" Height="11" StrokeThickness="1.5">
+            <Ellipse.Style>
+              <Style TargetType="Ellipse">
+                <Setter Property="Fill" Value="{DynamicResource AcademicPaperLight}"/>
+                <Setter Property="Stroke" Value="{DynamicResource AcademicGoldLine}"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsPast}" Value="True">
+                    <Setter Property="Fill" Value="#CFB98F"/>
+                    <Setter Property="Stroke" Value="#CFB98F"/>
+                  </DataTrigger>
+                  <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                    <Setter Property="Fill" Value="#F4DCA8"/>
+                    <Setter Property="Stroke" Value="#976A2A"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Ellipse.Style>
+          </Ellipse>
+        </Grid>
+        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" TextAlignment="Center" Margin="2,3,2,0" FontSize="12">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock">
+              <Setter Property="Foreground" Value="{DynamicResource AcademicGoldInk}"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+                  <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+                  <Setter Property="FontWeight" Value="SemiBold"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+        <TextBlock Text="{Binding DateLabel}" Foreground="{DynamicResource AcademicGoldInk}" TextAlignment="Center"
+                   TextWrapping="Wrap" Margin="2,1" FontSize="11"/>
+        <TextBlock Text="现在" FontSize="11" FontWeight="SemiBold" Foreground="#80551F" TextAlignment="Center"
+                   Visibility="{Binding IsCurrent, Converter={StaticResource ThreadVisibility}}"/>
       </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="ThreadQuestionTemplate">
@@ -131,10 +149,15 @@
     <ScrollViewer x:Name="ThreadScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Padding="13,10,13,12">
       <StackPanel x:Name="ThreadContent">
-        <ContentControl x:Name="CurrentCard" ContentTemplate="{StaticResource ThreadVersionTemplate}"
-                        HorizontalContentAlignment="Stretch"/>
-        <ItemsControl x:Name="HistoryEntries" ItemTemplate="{StaticResource ThreadVersionTemplate}"
-                      HorizontalContentAlignment="Stretch"/>
+        <Border Background="{DynamicResource AcademicPaperLight}" BorderBrush="{DynamicResource AcademicGoldLine}"
+                BorderThickness="1" CornerRadius="10" Padding="7,9" Margin="0,0,0,10"
+                Visibility="{Binding HasItems, ElementName=ProgressSteps, Converter={StaticResource ThreadVisibility}}">
+          <ItemsControl x:Name="ProgressSteps" AutomationProperties.Name="事项进度"
+                        ItemTemplate="{StaticResource ThreadProgressTemplate}" Focusable="False">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+          </ItemsControl>
+        </Border>
+        <ContentControl x:Name="CurrentCard" HorizontalContentAlignment="Stretch" Focusable="False"/>
         <StackPanel Visibility="{Binding HasItems, ElementName=AdditionalEvidence, Converter={StaticResource ThreadVisibility}}">
           <TextBlock Text="补充来源" Style="{StaticResource ThreadSectionHeading}"/>
           <ItemsControl x:Name="AdditionalEvidence" ItemTemplate="{StaticResource ThreadSourceTemplate}"

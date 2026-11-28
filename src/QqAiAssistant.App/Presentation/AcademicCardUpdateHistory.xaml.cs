@@ -12,12 +12,23 @@ internal partial class AcademicCardUpdateHistory : UserControl
     public static readonly DependencyProperty ItemsSourceProperty = DependencyProperty.Register(
         nameof(ItemsSource), typeof(IEnumerable), typeof(AcademicCardUpdateHistory));
 
+    public static readonly DependencyProperty IsInitiallyExpandedProperty = DependencyProperty.Register(
+        nameof(IsInitiallyExpanded), typeof(bool), typeof(AcademicCardUpdateHistory),
+        new PropertyMetadata(false, (element, _) => ((AcademicCardUpdateHistory)element).ResetExpansion()));
+
     private Popup? _original;
+    private bool _resettingExpansion;
 
     public IEnumerable? ItemsSource
     {
         get => (IEnumerable?)GetValue(ItemsSourceProperty);
         set => SetValue(ItemsSourceProperty, value);
+    }
+
+    public bool IsInitiallyExpanded
+    {
+        get => (bool)GetValue(IsInitiallyExpandedProperty);
+        set => SetValue(IsInitiallyExpandedProperty, value);
     }
 
     public AcademicCardUpdateHistory()
@@ -26,9 +37,24 @@ internal partial class AcademicCardUpdateHistory : UserControl
         // A recycled row must not inherit another card's open history.
         DataContextChanged += (_, _) =>
         {
-            HistoryExpander.IsExpanded = false;
+            ResetExpansion();
             if (_original is not null) _original.IsOpen = false;
         };
+    }
+
+    private void ResetExpansion()
+    {
+        _resettingExpansion = true;
+        try { HistoryExpander.IsExpanded = IsInitiallyExpanded; }
+        finally { _resettingExpansion = false; }
+    }
+
+    internal FrameworkElement? FindVersion(string key)
+    {
+        HistoryItems.UpdateLayout();
+        return HistoryItems.Items.OfType<AcademicTimelineEntry>().FirstOrDefault(entry => entry.Version.Key == key) is { } match
+            ? HistoryItems.ItemContainerGenerator.ContainerFromItem(match) as FrameworkElement
+            : null;
     }
 
     private void History_OnExpanded(object sender, RoutedEventArgs e)
@@ -51,7 +77,7 @@ internal partial class AcademicCardUpdateHistory : UserControl
         }
         if (_original is not null) _original.IsOpen = false;
         // Having opened and closed the history, the user has seen these updates.
-        if (DataContext is AcademicDrawer.AcademicDrawerRow row) FindDrawer()?.MarkUpdatesSeen(row);
+        if (!_resettingExpansion && DataContext is AcademicDrawer.AcademicDrawerRow row) FindDrawer()?.MarkUpdatesSeen(row);
     }
 
     private void Snapshot_OnLoaded(object sender, RoutedEventArgs e)

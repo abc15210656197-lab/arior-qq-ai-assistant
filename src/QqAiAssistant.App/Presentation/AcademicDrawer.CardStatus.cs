@@ -26,6 +26,7 @@ internal partial class AcademicDrawer
         internal const double CollapsedDetailsHeight = 40;
         private bool _cardDetailsOverflows;
         private AcademicCardStatus? _status;
+        private IReadOnlyList<AcademicStatusChip>? _statusChips;
         private AcademicSessionOverview? _sessionOverview;
         private bool _sessionOverviewRead;
         private bool _isSessionListExpanded;
@@ -92,7 +93,10 @@ internal partial class AcademicDrawer
         private bool ShowsStatus => Item.Timetable is null && !Item.IsCompleted && Item.Status != AcademicItemStatus.Cancelled &&
             Item.Value.Change != AcademicChange.Cancel && !IsHistoricalActivity;
 
-        public IReadOnlyList<AcademicStatusChip> StatusChips => Status.Chips;
+        public IReadOnlyList<AcademicStatusChip> StatusChips => _statusChips ??= Status.Chips.Select(chip => chip with
+        {
+            EvidenceBadge = chip.Session is { } session ? SessionEvidenceBadge(session) : ScheduleEvidenceBadge
+        }).ToArray();
         public bool HasStatusChips => Status.Chips.Count > 0;
 
         public AcademicSessionOverview? SessionOverview
@@ -101,7 +105,7 @@ internal partial class AcademicDrawer
             {
                 if (_sessionOverviewRead) return _sessionOverview;
                 _sessionOverviewRead = true;
-                return _sessionOverview = AcademicSessionOverview.For(Item.Value.Registration);
+                return _sessionOverview = AcademicSessionOverview.For(Item.Value.Registration, SessionEvidenceBadge);
             }
         }
 

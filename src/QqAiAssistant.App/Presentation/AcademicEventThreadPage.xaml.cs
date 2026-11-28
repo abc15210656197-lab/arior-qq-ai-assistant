@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -9,7 +10,6 @@ namespace QqAiAssistant.App.Presentation;
 
 internal partial class AcademicEventThreadPage : UserControl
 {
-    private AcademicDrawer? _owner;
     private ActivityThreadView? _model;
     private DispatcherOperation? _pendingAnchor;
 
@@ -23,19 +23,18 @@ internal partial class AcademicEventThreadPage : UserControl
         var previous = _model;
         var sameRoute = previous is not null &&
             previous.AnchorItemId == model.AnchorItemId && previous.AnchorVersionKey == model.AnchorVersionKey;
-        _owner = owner;
         _model = model;
         DataContext = model;
         ThreadTitle.Text = model.Title;
-        var template = owner.ActivityThreadCardTemplate;
-        var cards = model.Cards.Select(card => ToTrack(card, template)).ToArray();
-        var primary = cards.FirstOrDefault();
-        CurrentCard.Content = primary?.Latest;
-        HistoryEntries.ItemsSource = primary?.History;
-        AdditionalEvidence.ItemsSource = primary?.AdditionalEvidence;
-        RelatedCards.ItemsSource = cards.Skip(1).ToArray();
+        var primary = model.Cards.FirstOrDefault();
+        CurrentCard.ContentTemplate = primary is null ? null : owner.ActivityThreadCardTemplate;
+        CurrentCard.Content = primary?.Current;
+        AdditionalEvidence.ItemsSource = primary?.AdditionalEvidence.Select(message => new ThreadSource(message)).ToArray();
+        RelatedCards.ItemsSource = model.Cards.Skip(1).Select(card => new ThreadTrack(card.Current,
+            owner.ActivityThreadCardTemplate, card.AdditionalEvidence.Select(message => new ThreadSource(message)).ToArray())).ToArray();
         RelatedQuestions.ItemsSource = model.Questions.Select(question =>
             new ThreadQuestion(question.Question, new(question.Evidence))).ToArray();
+        RefreshProgress();
 
         if (sameRoute)
         {
@@ -54,12 +53,12 @@ internal partial class AcademicEventThreadPage : UserControl
     {
         _pendingAnchor?.Abort();
         _pendingAnchor = null;
-        _owner = null;
         _model = null;
         DataContext = null;
         ThreadTitle.Text = "";
         CurrentCard.Content = null;
-        HistoryEntries.ItemsSource = null;
+        CurrentCard.ContentTemplate = null;
+        ProgressSteps.ItemsSource = null;
         AdditionalEvidence.ItemsSource = null;
         RelatedCards.ItemsSource = null;
         RelatedQuestions.ItemsSource = null;
@@ -68,32 +67,30 @@ internal partial class AcademicEventThreadPage : UserControl
 
     private static bool HasAnchor(ActivityThreadView model) =>
         model.Cards.Any(card => card.Current.Item.Id == model.AnchorItemId &&
-            (model.AnchorVersionKey is null || card.Versions.Any(version => version.Key == model.AnchorVersionKey)));
+            (model.AnchorVersionKey is null || card.Current.CardVersions.Any(version => version.Key == model.AnchorVersionKey)));
 
     private void ShowAnchor(bool focusBack)
     {
         _pendingAnchor = null;
         if (_model is not { } model || !IsVisible) return;
         if (focusBack) BackButton.Focus();
-        if (CurrentCard.Content is ThreadEntry primary && primary.Card?.Item.Id == model.AnchorItemId)
+        if (CurrentCard.Content is AcademicDrawerRow primary && primary.Item.Id == model.AnchorItemId)
         {
-            ScrollTo(FindVersion(HistoryEntries, model.AnchorVersionKey));
+            ScrollTo(FindVersion(CurrentCard, primary, model.AnchorVersionKey));
             return;
         }
 
-        var related = RelatedCards.Items.OfType<ThreadTrack>().FirstOrDefault(track => track.ItemId == model.AnchorItemId);
+        var related = RelatedCards.Items.OfType<ThreadTrack>().FirstOrDefault(track => track.Current.Item.Id == model.AnchorItemId);
         if (related is null ||
             RelatedCards.ItemContainerGenerator.ContainerFromItem(related) is not ContentPresenter container)
             return;
-        var relatedHistory = RelatedCards.ItemTemplate.FindName("RelatedHistoryEntries", container) as ItemsControl;
-        ScrollTo(FindVersion(relatedHistory, model.AnchorVersionKey) ?? container);
+        ScrollTo(FindVersion(container, related.Current, model.AnchorVersionKey) ?? container);
     }
 
-    private static FrameworkElement? FindVersion(ItemsControl? control, string? key)
+    private static FrameworkElement? FindVersion(DependencyObject card, AcademicDrawerRow row, string? key)
     {
-        if (control is null || key is null) return null;
-        var version = control.Items.OfType<ThreadEntry>().FirstOrDefault(entry => entry.Version?.Key == key);
-        return version is null ? null : control.ItemContainerGenerator.ContainerFromItem(version) as FrameworkElement;
+        if (key is null || key == row.LatestVersion?.Key) return null;
+        return FindActivityHistory(card, row)?.FindVersion(key);
     }
 
     private void ScrollTo(FrameworkElement? entry)
@@ -102,73 +99,80 @@ internal partial class AcademicEventThreadPage : UserControl
             ThreadScroll.ScrollToVerticalOffset(entry.TranslatePoint(new Point(), ThreadContent).Y);
     }
 
-    private static ThreadTrack ToTrack(ActivityThreadCard card, DataTemplate? template)
+    internal void RefreshProgress()
     {
-        var latest = new ThreadEntry(card.Current, template, card.Versions.FirstOrDefault(version => version.IsLatest));
-        var history = card.Versions.Where(version => !version.IsLatest)
-            .Select(version => new ThreadEntry(CreateActivityThreadVersionRow(card.Current, version), template, version)).ToArray();
-        return new(card.Current.Item.Id, latest, history, AdditionalSources(card));
+        var item = _model?.Cards.FirstOrDefault()?.Current.Item;
+        IReadOnlyList<ProgressStep> steps = item is null ? [] : BuildProgress(item, DateTimeOffset.UtcNow);
+        if (ProgressSteps.ItemsSource is not IReadOnlyList<ProgressStep> previous || !previous.SequenceEqual(steps))
+            ProgressSteps.ItemsSource = steps;
     }
 
-    private static ThreadSource[] AdditionalSources(ActivityThreadCard card)
+    internal static IReadOnlyList<ProgressStep> BuildProgress(AcademicItem item, DateTimeOffset instant)
     {
-        var published = card.Versions.Select(version => version.Source).OfType<AcademicSource>()
-            .Select(SourceKey).ToHashSet();
-        return card.AdditionalEvidence
-            .Where(message => published.Add(SourceKey(message.Original.Source)))
-            .Select(message => new ThreadSource(message)).ToArray();
-    }
+        var value = item.Value;
+        var registration = value.Registration;
+        var role = value.DateRole ?? (value.Kind == AcademicItemKind.Task ? AcademicDateRole.Deadline : AcademicDateRole.Start);
+        var now = BeijingTime.Of(instant);
+        var milestones = new List<Milestone>();
+        var published = item.Sources.Where(source => source.SentAtUtc != default).MinBy(source => source.SentAtUtc);
+        if (published is not null)
+            milestones.Add(new(registration is null ? "通知发布" : "报名通知", BeijingTime.Of(published.SentAtUtc), ShowTime: true));
 
-    private static (string Group, string Message, DateTimeOffset SentAt, bool IsCommunity) SourceKey(AcademicSource source) =>
-        (source.GroupId, source.MessageId, source.SentAtUtc, source.IsCommunity);
-
-    private void Back_OnClick(object sender, RoutedEventArgs args) => CloseRequested?.Invoke(this, args);
-
-    private async void Source_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (sender is Button { DataContext: RelatedMessage message } && _owner is { } owner)
-            await owner.OpenRelatedEvidenceAsync(message);
-    }
-
-    private sealed record ThreadEntry(AcademicDrawerRow? Card, DataTemplate? NativeTemplate, AcademicCardVersion? Version)
-    {
-        public bool HasCard => Card is not null;
-        public bool MissingCard => Card is null;
-        public bool HasUpdateHeading => Version is not null;
-        public string? Label => Version switch
+        if (item.Status == AcademicItemStatus.Cancelled || value.Change == AcademicChange.Cancel)
         {
-            { IsOriginal: true } => "原始卡片",
-            { IsLatest: true } => "最新更新",
-            not null => "补充通知",
-            _ => null
-        };
-        public string? Summary => Version is { IsSupplement: true } version && string.IsNullOrWhiteSpace(version.Summary)
-            ? "本次补充未留存可显示的整理摘要" : Version?.Summary;
-        public string SourceLabel => string.Join(" · ", new[]
+            milestones.Add(new("已取消", now, ShowTime: false, ShowDate: false));
+        }
+        else
         {
-            Version?.PublishedAt is { } published ? BeijingTime.DateTimeWithWeekday(published) : null,
-            Version?.Source?.GroupName
-        }.Where(part => !string.IsNullOrWhiteSpace(part)));
-        public bool HasVersionSource => Version?.Source is { } source && !CardShowsSource(source);
-        public RelatedMessage? Message => Version?.Source is { } source ? new("版本来源", null, new(source)) : null;
+            if (value.HasSingleDayCalendarSchedule && value.Date is { } date)
+            {
+                if (value.Kind == AcademicItemKind.Task && role == AcademicDateRole.Deadline)
+                    milestones.Add(At(registration is null ? "截止" : "报名截止", date, value.Time, AcademicClockTime.EndOfDay));
+                else if (value.Kind == AcademicItemKind.Event && registration?.GetSessions().Count is not > 0 &&
+                         role is AcademicDateRole.Start or AcademicDateRole.ExamStartCutoff)
+                    milestones.Add(At(role == AcademicDateRole.ExamStartCutoff ? "考试开始" : "活动开始", date, value.Time, TimeOnly.MinValue));
+            }
+            var firstSession = registration?.GetSessions().Where(session => session.Date != default)
+                .OrderBy(session => session.Date).ThenBy(session => session.Time).FirstOrDefault();
+            if (firstSession is not null)
+                milestones.Add(At("活动开始", firstSession.Date, firstSession.Time, TimeOnly.MinValue));
+        }
 
-        private bool CardShowsSource(AcademicSource source)
+        var ordered = milestones.OrderBy(step => step.At).ToArray();
+        var current = Array.FindIndex(ordered, step => step.At >= now);
+        if (current < 0) current = ordered.Length - 1;
+        return ordered.Select((step, index) => new ProgressStep(step.Label, DateLabel(step, now.Year),
+            IsPast: step.At < now, IsCurrent: index == current, ConnectsFromPrevious: index > 0,
+            ConnectsToNext: index + 1 < ordered.Length)).ToArray();
+
+        static Milestone At(string label, DateOnly date, TimeOnly? time, TimeOnly fallback) =>
+            new(label, new DateTimeOffset(date.ToDateTime(time ?? fallback), BeijingTime.Offset), time is not null);
+
+        static string DateLabel(Milestone step, int year)
         {
-            if (Card is null) return false;
-            var key = SourceKey(source);
-            return Card.Sources.Any(evidence => SourceKey(evidence.Source) == key) ||
-                Card.ScheduleEvidence is { } schedule && SourceKey(schedule.Source) == key ||
-                Card.LinkedScheduleEvidence.Any(evidence =>
-                    evidence.HasOriginal && evidence.Source is { } original && SourceKey(original) == key);
+            if (!step.ShowDate) return "";
+            var day = step.At.Year == year ? "MM-dd" : "yyyy-MM-dd";
+            return step.At.ToString(step.ShowTime ? day + " HH:mm" : day, CultureInfo.InvariantCulture);
         }
     }
 
-    private sealed record ThreadTrack(string ItemId, ThreadEntry Latest, IReadOnlyList<ThreadEntry> History,
-        IReadOnlyList<ThreadSource> AdditionalEvidence);
+    private void Back_OnClick(object sender, RoutedEventArgs args) => CloseRequested?.Invoke(this, args);
+
+    private sealed record Milestone(string Label, DateTimeOffset At, bool ShowTime, bool ShowDate = true);
+
+    internal sealed record ProgressStep(string Label, string DateLabel, bool IsPast, bool IsCurrent,
+        bool ConnectsFromPrevious, bool ConnectsToNext)
+    {
+        public string AccessibleLabel => $"{(IsCurrent ? "现在 · " : "")}{Label} {DateLabel}".TrimEnd();
+    }
+
+    private sealed record ThreadTrack(AcademicDrawerRow Current, DataTemplate CardTemplate, IReadOnlyList<ThreadSource> AdditionalEvidence);
 
     private sealed record ThreadSource(RelatedMessage Message)
     {
         public string? Summary => Message.Summary;
+        public AcademicEvidenceBadgeEntry Original => AcademicEvidenceBadgeEntry.Related(Message.Heading, Message.Original.Source,
+            Message.Quote ?? Message.Original.RawQuote);
         public string SourceLabel => string.Join(" · ", new[] { Message.SentAtLabel, Message.SourceLabel }
             .Where(part => !string.IsNullOrWhiteSpace(part)));
     }

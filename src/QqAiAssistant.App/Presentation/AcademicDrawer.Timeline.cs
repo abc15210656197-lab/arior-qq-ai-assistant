@@ -49,7 +49,7 @@ internal partial class AcademicDrawer
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats)? _timeline;
 
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) Timeline =>
-            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc);
+            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, EvidenceNumbers);
 
         /// <summary>Newest first, without repeats; each entry says what changed and shows the card as it then stood.</summary>
         public IReadOnlyList<AcademicTimelineEntry> UpdateTimeline => Timeline.Updates;
@@ -62,34 +62,37 @@ internal partial class AcademicDrawer
         public string UpdateCountLabel => $"更新记录 · {UpdateHistory.Count} 次";
         public bool HasUnseenUpdates => !IsActivityThreadCard && UpdateTimeline.Any(entry => entry.IsUnseen);
 
+        internal DateTimeOffset? LatestVisibleUnseenUpdateUtc => UpdateTimeline.Where(entry => entry.IsUnseen)
+            .Max(entry => entry.Version.AppliedAtUtc);
+
         public string? LatestUnseenChange => UpdateTimeline.FirstOrDefault(entry => entry.IsUnseen) is { } entry
             ? $"最近 {entry.ShortTimeLabel}：{entry.ChangeLines.FirstOrDefault() ?? entry.KindLabel}" : null;
 
         internal static (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) BuildTimeline(
-            IReadOnlyList<AcademicCardVersion> versions, DateTimeOffset seenThroughUtc)
+            IReadOnlyList<AcademicCardVersion> versions, DateTimeOffset seenThroughUtc, AcademicEvidenceSourceNumbers? sourceNumbers = null)
         {
             if (versions.Count <= 1 && versions.All(version => !version.IsSupplement)) return ([], []);
+            sourceNumbers ??= new(versions.Select(version => version.Source).OfType<AcademicSource>());
             var updates = new List<AcademicTimelineEntry>();
             var repeats = new List<AcademicTimelineEntry>();
             var anyUnseen = false;
             var dividerPlaced = false;
-            // Versions arrive newest first; numbering follows publication order, oldest ①.
             for (var index = 0; index < versions.Count; index++)
             {
                 var version = versions[index];
+                var number = sourceNumbers.NumberFor(version.Source) ?? versions.Count - index;
                 var previous = index + 1 < versions.Count ? versions[index + 1] : null;
                 IReadOnlyList<AcademicVersionChange> changes = version.IsOriginal
                     ? [new(AcademicChangeKind.FirstNotice, "")]
                     : previous?.Value is null || version.Value is null
                         ? [new(AcademicChangeKind.Unverifiable, version.Summary is { Length: > 0 } summary ? summary.Trim() : "这次更新的内容当前无法核对")]
                         : AcademicVersionChanges.Between(previous.Value, version.Value, version.Summary);
-                var number = versions.Count - index;
                 var unseen = version.IsSupplement && version.AppliedAtUtc is { } applied && applied > seenThroughUtc;
                 if (changes[0].Kind == AcademicChangeKind.Repeat)
                 {
                     repeats.Add(new(version, number, changes)
                     {
-                        RepeatOf = previous is null ? null : $"与 {AcademicTimelineEntry.CircledNumber(number - 1)} 内容相同"
+                        RepeatOf = sourceNumbers.LabelFor(previous?.Source) is { } original ? $"与 {original} 内容相同" : null
                     });
                     continue;
                 }
@@ -110,15 +113,18 @@ internal partial class AcademicDrawer
     /// <summary>Called when the user closes a card's update history or acts on the card.</summary>
     internal void MarkUpdatesSeen(AcademicDrawerRow row)
     {
-        if (_detached || !row.HasUnseenUpdates || !row.CanChangeActivity) return;
+        if (_detached || row.IsActivityThreadSnapshot || row.IsHistoricalActivity || row.LatestVisibleUnseenUpdateUtc is not { } seenAt) return;
         var itemId = row.PersistedItemId;
         _ = Task.Run(async () =>
         {
-            try { await _source.MarkUpdatesSeenAsync(itemId, DateTimeOffset.UtcNow).ConfigureAwait(false); }
+            try { await _source.MarkUpdatesSeenAsync(itemId, seenAt).ConfigureAwait(false); }
             catch (Exception) { } // Only a convenience marker; the next look tries again.
         });
     }
 
-    internal Task OpenTimelineOriginalAsync(AcademicSource source) =>
-        RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开原消息，请重试。");
+    internal async Task OpenTimelineOriginalAsync(AcademicSource source)
+    {
+        if (await CanOpenPopupOriginalAsync(source))
+            await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开原消息，请重试。");
+    }
 }

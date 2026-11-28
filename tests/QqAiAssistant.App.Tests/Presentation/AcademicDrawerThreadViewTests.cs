@@ -9,6 +9,30 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed partial class GroupMemoryManagementRenderTests
 {
     [Fact]
+    public void Academic_whole_case_progress_moves_at_the_beijing_registration_deadline()
+    {
+        var deadline = new DateOnly(2027, 1, 2);
+        var sessionDate = deadline.AddDays(1);
+        var publication = new AcademicSource("notice", "workshops", "工作坊群", new(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var candidate = new AcademicCandidate("陶艺工作坊报名", AcademicItemKind.Task,
+            "1月2日截止报名，1月3日下午2点开始。", Date: deadline, DateRole: AcademicDateRole.Deadline)
+        {
+            Registration = new("陶艺工作坊", new(sessionDate, new(14, 0), new(16, 0), null, null,
+                new(publication, "1月3日下午2点开始")))
+        };
+        var item = new AcademicItem("workshop", candidate, AcademicItemStatus.Active, [publication]);
+        var beforeMidnight = new DateTimeOffset(2027, 1, 2, 15, 59, 0, TimeSpan.Zero);
+
+        var open = AcademicEventThreadPage.BuildProgress(item, beforeMidnight);
+        var closed = AcademicEventThreadPage.BuildProgress(item, beforeMidnight.AddMinutes(1));
+
+        Assert.Equal(["报名通知", "报名截止", "活动开始"], open.Select(step => step.Label));
+        Assert.Equal("报名截止", Assert.Single(open, step => step.IsCurrent).Label);
+        Assert.Equal("活动开始", Assert.Single(closed, step => step.IsCurrent).Label);
+        Assert.True(closed[1].IsPast);
+    }
+
+    [Fact]
     public void Academic_whole_case_shows_only_the_selected_case_and_restores_the_drawer_twice() => host.Run(() =>
     {
         var now = DateTimeOffset.UtcNow;
@@ -34,6 +58,9 @@ public sealed partial class GroupMemoryManagementRenderTests
         var related = new AcademicItem("workshop-result", new("陶艺工作坊录取结果", AcademicItemKind.Notice, "名单已经公布。"),
             AcademicItemStatus.Active, [original with { MessageId = "workshop-result" }])
             { Disposition = AcademicItemDisposition.Read, RelatedDeclinedRegistrationId = item.Id };
+        var question = new AcademicClarificationQuestion("workshop-question", "参加", "陶艺工作坊", "陶艺工作坊",
+            "你会参加陶艺工作坊吗？", "确认场次", final, "请确认参加场次。", AcademicClarificationStatus.Answered,
+            "会参加", now, now) { ActivityItemId = item.Id };
         var distractions = Enumerable.Range(1, 14).Select(number => new AcademicItem($"different-{number}",
             new($"另一期陶艺活动 {number}", AcademicItemKind.Notice, "此活动有自己的安排。"), AcademicItemStatus.Active,
             [original with { MessageId = $"different-{number}", SentAtUtc = now.AddMinutes(number) }])
@@ -42,7 +69,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             "Temp", "AcademicReplay", Guid.NewGuid().ToString("N"));
         try
         {
-            using var replay = AcademicReplayDrawerSource.Open(directory, [item, related, .. distractions], []);
+            using var replay = AcademicReplayDrawerSource.Open(directory, [item, related, .. distractions], [question]);
             var scheduled = Assert.Single(AcademicDrawer.PlacedCalendarItems(replay.GetSnapshot()), entry => entry.Id == item.Id);
             Assert.Equal(current.Title, scheduled.Value.Title);
             AsInApplication(() =>
@@ -74,59 +101,112 @@ public sealed partial class GroupMemoryManagementRenderTests
                     var normalCard = RealizeCard(normalRow);
                     Assert.NotEqual(AcademicCardTone.HistoryGray, normalRow.CardTone);
                     Assert.Equal(normalRow.CardTone, Assert.Single(Descendants(normalCard).OfType<AcademicCardHaloSurface>()).Tone);
-                    var history = Find<Expander>(normalCard, "HistoryExpander");
-                    var links = Find<Expander>(normalCard, "RelatedCardsExpander");
-                    Assert.True(history.IsVisible && links.IsVisible);
+                    var history = Assert.IsType<Expander>(CardHistory(normalCard).FindName("HistoryExpander"));
+                    Assert.True(history.IsVisible);
                     Assert.False(history.IsExpanded);
-                    Assert.False(links.IsExpanded);
                     Toggle(history, expanded: true);
-                    normalCard = RealizeCard(normalRow);
                     var listScroll = Assert.Single(Descendants(list).OfType<ScrollViewer>(), viewer => viewer.Name == "PART_ScrollViewer");
-                    var startOffset = listScroll.VerticalOffset;
-                    Assert.True(startOffset > 0, "The fixture must start at a nonzero scroll position.");
                     Assert.True(heldTab.IsChecked == true);
 
                     var page = Assert.IsAssignableFrom<FrameworkElement>(drawer.FindName("ActivityThreadPage"));
                     for (var visit = 0; visit < 2; visit++)
                     {
-                        var opener = Find<Button>(normalCard, "OpenActivityThreadButton");
+                        var opener = RealizeOpener();
+                        var startOffset = listScroll.VerticalOffset;
+                        Assert.True(startOffset > 0, "The fixture must start at a nonzero scroll position.");
                         Assert.True(opener.IsVisible && opener.IsEnabled);
                         Assert.Equal("查看整件事", opener.Content);
+                        var openerY = opener.TranslatePoint(new Point(), listScroll).Y;
+                        Assert.InRange(openerY, 0, listScroll.ViewportHeight - opener.ActualHeight + 1);
                         Click(opener);
                         WaitFor(() => page.IsVisible && !list.IsVisible, "Opening the case did not hide the other cards.");
                         Layout(drawer, 1060, 680);
                         Assert.Contains(VisibleTexts(page), text => text == current.Title);
                         Assert.Contains(VisibleTexts(page), text => text == related.Value.Title);
+                        Assert.Contains(VisibleTexts(page), text => text == question.Question);
                         Assert.DoesNotContain(VisibleTexts(drawer), text => text.StartsWith("另一期陶艺活动 ", StringComparison.Ordinal));
+                        var progress = Find<ItemsControl>(page, "ProgressSteps");
+                        Assert.Equal(["通知发布", "活动开始"], progress.Items.Cast<AcademicEventThreadPage.ProgressStep>().Select(step => step.Label));
+                        Assert.Equal("活动开始", Assert.Single(progress.Items.Cast<AcademicEventThreadPage.ProgressStep>(), step => step.IsCurrent).Label);
+                        Assert.Contains("现在", VisibleTexts(progress));
                         var latest = Find<ContentControl>(page, "CurrentCard");
                         Assert.Equal(normalRow.CardTone, Assert.Single(Descendants(latest).OfType<AcademicCardHaloSurface>(),
-                            surface => surface.IsVisible).Tone);
-                        Assert.True(Find<Expander>(latest, "EvidenceExpander").IsExpanded);
-                        var oldVersions = Find<ItemsControl>(page, "HistoryEntries");
-                        Assert.Equal(2, oldVersions.Items.Count);
-                        var oldHalos = Descendants(oldVersions).OfType<AcademicCardHaloSurface>().Where(surface => surface.IsVisible).ToArray();
-                        Assert.Equal(2, oldHalos.Length);
-                        Assert.All(oldHalos, surface => Assert.Equal(normalRow.CardTone, surface.Tone));
-                        var oldEvidence = Descendants(oldVersions).OfType<Expander>()
-                            .Where(expander => expander.IsVisible && expander.Name == "EvidenceExpander").ToArray();
-                        Assert.Equal(2, oldEvidence.Length);
-                        Assert.All(oldEvidence, expander => Assert.True(expander.IsExpanded));
-                        Assert.Contains(VisibleTexts(oldVersions), text => text == initial.Title);
-                        Assert.Contains(VisibleTexts(oldVersions), text => text == historical.Title);
-                        Assert.DoesNotContain(VisibleTexts(oldVersions), text => text == current.Title || text == "西厅");
-                        Assert.Contains(VisibleTexts(oldVersions), text => text.Contains("东厅"));
+                            surface => surface.IsVisible && surface.DataContext is AcademicDrawer.AcademicDrawerRow { IsActivityThreadSnapshot: false }).Tone);
+                        Assert.DoesNotContain(Descendants(latest).OfType<Expander>(), expander => expander.Name == "EvidenceExpander");
+                        var timeline = CardHistory(latest);
+                        var threadHistory = Assert.IsType<Expander>(timeline.FindName("HistoryExpander"));
+                        Assert.True(threadHistory.IsVisible && threadHistory.IsExpanded);
+                        var versions = Assert.IsType<ItemsControl>(timeline.FindName("HistoryItems"));
+                        Assert.Equal(3, versions.Items.Count);
+                        Assert.Single(versions.Items.Cast<AcademicTimelineEntry>(), entry => entry.IsCurrent);
+                        WaitFor(() => Descendants(versions).OfType<AcademicCardHaloSurface>().Count(surface => surface.IsVisible) == 2,
+                            "The two previous versions were not rendered inside the timeline.");
+                        var previousCards = Descendants(page).OfType<AcademicCardHaloSurface>().Where(surface => surface.IsVisible &&
+                            surface.DataContext is AcademicDrawer.AcademicDrawerRow { IsActivityThreadSnapshot: true }).ToArray();
+                        Assert.Equal(2, previousCards.Length);
+                        Assert.All(previousCards, surface =>
+                        {
+                            Assert.Equal(normalRow.CardTone, surface.Tone);
+                            Assert.Contains(surface, Descendants(versions));
+                        });
+                        Assert.Contains(VisibleTexts(versions), text => text == initial.Title);
+                        Assert.Contains(VisibleTexts(versions), text => text == historical.Title);
+                        Assert.DoesNotContain(VisibleTexts(versions), text => text == current.Title);
                         if (visit == 0) CaptureWhenRequested(drawer, "academic-whole-case-expanded.png");
 
                         var back = Find<Button>(page, "BackButton");
                         Click(back);
                         WaitFor(() => list.IsVisible && !page.IsVisible, "Returning did not restore the previous list.");
-                        WaitFor(() => Math.Abs(listScroll.VerticalOffset - startOffset) <= .5, "Returning changed the scroll position.");
+                        try
+                        {
+                            WaitFor(() => CaseContainer() is { } visibleCard &&
+                                Math.Abs(Opener(visibleCard).TranslatePoint(new Point(), listScroll).Y - openerY) <= 1);
+                        }
+                        catch (Xunit.Sdk.TrueException)
+                        {
+                            var actualY = CaseContainer() is { } restoredCard
+                                ? Opener(restoredCard).TranslatePoint(new Point(), listScroll).Y.ToString("F1") : "unrealized";
+                            Assert.Fail($"Visit {visit + 1} expected opener Y={openerY:F1}, offset={startOffset:F1}. " +
+                                $"After return opener Y={actualY}, offset={listScroll.VerticalOffset:F1}, viewport={listScroll.ViewportHeight:F1}.");
+                        }
                         Layout(drawer, 1060, 680);
-                        Assert.InRange(Math.Abs(listScroll.VerticalOffset - startOffset), 0, .5);
                         Assert.True(heldTab.IsChecked == true);
-                        normalCard = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(normalRow));
-                        Assert.True(Find<Expander>(normalCard, "HistoryExpander").IsExpanded);
-                        Assert.False(Find<Expander>(normalCard, "RelatedCardsExpander").IsExpanded);
+                        normalCard = Assert.IsType<ListBoxItem>(CaseContainer());
+                        Assert.InRange(Math.Abs(Opener(normalCard).TranslatePoint(new Point(), listScroll).Y - openerY), 0, 1);
+                        Assert.True(Assert.IsType<Expander>(CardHistory(normalCard).FindName("HistoryExpander")).IsExpanded);
+                    }
+
+                    AcademicDrawer.AcademicDrawerRow CaseRow() => Assert.Single(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>(),
+                        row => row.PersistedItemId == item.Id);
+
+                    ListBoxItem? CaseContainer() => list.ItemContainerGenerator.ContainerFromItem(CaseRow()) as ListBoxItem;
+
+                    static Button Opener(ListBoxItem card) => Assert.Single(Descendants(card).OfType<Button>(), button =>
+                        button.Name == "OpenActivityThreadButton" && ReferenceEquals(button.DataContext, card.DataContext));
+
+                    Button RealizeOpener()
+                    {
+                        Button? opener = null;
+                        WaitFor(() =>
+                        {
+                            if (CaseContainer() is not { } card)
+                            {
+                                list.ScrollIntoView(CaseRow());
+                                return false;
+                            }
+                            var button = Opener(card);
+                            var y = button.TranslatePoint(new Point(), listScroll).Y;
+                            if (y < 0 || y + button.ActualHeight > listScroll.ViewportHeight + 1)
+                            {
+                                // An expanded card can be taller than the viewport. Bring the action
+                                // rather than the bottom of its update history onto the screen.
+                                button.BringIntoView();
+                                return false;
+                            }
+                            opener = button;
+                            return true;
+                        }, "The card's whole-event action did not enter the viewport.");
+                        return opener!;
                     }
 
                     ListBoxItem RealizeCard(object row)
@@ -158,5 +238,8 @@ public sealed partial class GroupMemoryManagementRenderTests
 
         static IEnumerable<string> VisibleTexts(DependencyObject scope) =>
             Descendants(scope).OfType<TextBlock>().Where(text => text.IsVisible).Select(text => text.Text);
+
+        static AcademicCardUpdateHistory CardHistory(DependencyObject scope) =>
+            Assert.Single(Descendants(scope).OfType<AcademicCardUpdateHistory>(), timeline => timeline.IsVisible);
     });
 }

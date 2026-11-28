@@ -1,0 +1,88 @@
+<UserControl x:Class="QqAiAssistant.App.Presentation.AcademicEvidenceBadge"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
+             x:ClassModifier="internal" Focusable="False" x:Name="Badge">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="ToVisibility"/>
+    <Style x:Key="EvidenceButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#755523"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Padding" Value="3,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Surface" Property="Background" Value="#F1E4CC"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Surface" Property="BorderBrush" Value="#947041"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="EvidenceAction" TargetType="Button" BasedOn="{StaticResource EvidenceButton}">
+      <Setter Property="Background" Value="#FAF2E2"/>
+      <Setter Property="BorderBrush" Value="#E6D5B9"/>
+      <Setter Property="Padding" Value="7,3"/>
+      <Setter Property="Margin" Value="0,0,6,3"/>
+    </Style>
+    <DataTemplate x:Key="EvidencePopupContent">
+      <Border Background="#FFFCF6" BorderBrush="#CFB58E" BorderThickness="1" CornerRadius="9" Padding="12,9"
+              MinWidth="220" MaxWidth="365" TextElement.Foreground="#40311F"
+              KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="Popup_OnPreviewKeyDown">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+            <Button x:Name="CloseEvidence" Content="×" DockPanel.Dock="Right" Width="22" Height="22"
+                    Click="Close_OnClick" Loaded="Close_OnLoaded" Style="{StaticResource EvidenceButton}"
+                    AutomationProperties.Name="关闭依据"/>
+            <TextBlock Text="{Binding Field}" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+          </DockPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="320">
+            <ItemsControl ItemsSource="{Binding Excerpts}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#EFE2CE" BorderThickness="0,1,0,0" Padding="0,6,0,5">
+                    <StackPanel>
+                      <TextBlock Text="{Binding Excerpt.Heading}" FontSize="11" Foreground="#745C3E" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding Excerpt.Value}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
+                                 Visibility="{Binding Excerpt.HasValue, Converter={StaticResource ToVisibility}}"/>
+                      <TextBlock Text="{Binding Excerpt.Annotation}" FontSize="11" Foreground="#745C3E" TextWrapping="Wrap"
+                                 Visibility="{Binding Excerpt.HasAnnotation, Converter={StaticResource ToVisibility}}"/>
+                      <TextBlock Text="本机识别的图片文字（可能有误）" FontSize="11" Foreground="#745C3E" TextWrapping="Wrap"
+                                 Visibility="{Binding IsRecognizedText, Converter={StaticResource ToVisibility}}"/>
+                      <TextBlock p:LinkText.Text="{Binding Excerpt.DisplayQuote}" p:LinkText.CompactProseLinks="True"
+                                 p:LinkText.LinkForeground="#805B24" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,6"/>
+                      <WrapPanel>
+                        <Button Content="打开 QQ 原消息" Click="OpenOriginal_OnClick" Style="{StaticResource EvidenceAction}"
+                                Visibility="{Binding CanOpenOriginal, Converter={StaticResource ToVisibility}}"/>
+                        <Button Content="{Binding Excerpt.MaterialLabel}" ToolTip="{Binding Excerpt.MaterialTitle}"
+                                Click="OpenMaterial_OnClick" Style="{StaticResource EvidenceAction}"
+                                Visibility="{Binding Excerpt.HasMaterialLink, Converter={StaticResource ToVisibility}}"/>
+                      </WrapPanel>
+                      <p:AcademicAttachmentStrip ItemsSource="{Binding Attachments.Items}" AttachmentClick="Attachment_OnClick"
+                                                Visibility="{Binding Attachments.HasItems, Converter={StaticResource ToVisibility}}"/>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+    </DataTemplate>
+  </UserControl.Resources>
+  <Button x:Name="BadgeButton" Click="Badge_OnClick"
+          AutomationProperties.Name="{Binding Entry.AccessibleName, ElementName=Badge}"
+          ToolTip="{Binding Entry.AccessibleName, ElementName=Badge}" Style="{StaticResource EvidenceButton}"/>
+</UserControl>
