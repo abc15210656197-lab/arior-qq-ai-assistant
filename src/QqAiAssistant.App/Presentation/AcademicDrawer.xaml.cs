@@ -1101,7 +1101,7 @@ internal partial class AcademicDrawer : UserControl
     };
 
     private static DateTimeOffset LatestSourceTime(AcademicItem item) =>
-        item.Sources.Select(source => source.SentAtUtc).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
+        AcademicCardUpdates.ContentSources(item).Select(source => source.SentAtUtc).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
 
     internal static DateTimeOffset DisplaySentTime(AcademicItem item) =>
         PublicationSource(item)?.SentAtUtc is { } published && published != default
@@ -1119,7 +1119,7 @@ internal partial class AcademicDrawer : UserControl
 
     // Sources keep the latest primary notice first. Prefer that official notice to a later
     // community corroboration, without mistaking its publication time for the item's schedule.
-    internal static AcademicSource? PublicationSource(AcademicItem item) => item.Sources
+    internal static AcademicSource? PublicationSource(AcademicItem item) => AcademicCardUpdates.ContentSources(item)
         .Where(source => source.SentAtUtc != default)
         .OrderBy(source => source.IsCommunity)
         .ThenByDescending(source => source.SentAtUtc)

@@ -55,14 +55,15 @@ public sealed partial class AcademicWorkflowStore
         if (earlier is not null && earlier.CurrentEvidence.Source.GroupId == source.GroupId &&
             earlier.CurrentEvidence.Source.MessageId == source.MessageId)
             return true;
-        var publisher = saved.Sources.MinBy(prior => prior.SentAtUtc);
+        var contentSources = saved.ContentSources();
+        var publisher = contentSources.MinBy(prior => prior.SentAtUtc);
         var publisherCorrection = change.ExplicitScheduleCorrection && source.IsCommunity && IsCommunityOnly(saved) &&
             source.PublisherKey is not null && publisher?.PublisherKey == source.PublisherKey && publisher.GroupId == source.GroupId;
         if (change.Change != AcademicChange.Update && !change.ConfirmedScheduleChange && !publisherCorrection) return false;
         var authorized = source.IsCommunity && !IsCommunityOnly(saved)
             ? CurrentAdvancedOptions.CommunityOverOfficial == AcademicCommunityOverOfficial.ApplyWhenReviewAgrees
             : !source.IsCommunity && (IsCommunityOnly(saved) || saved.IsManual && saved.Sources.Count == 0) ||
-              saved.Sources.Any(prior => MayFollowPublisher(prior, source));
+              contentSources.Any(prior => MayFollowPublisher(prior, source));
         if (postponed is not null)
             return TryQueueCalendarReplacement(items, index, incoming, source, sessionId, authorized, postponed);
         var mismatchedRole = sessionId is null && (saved.Value.Kind != change.Kind ||
@@ -73,7 +74,7 @@ public sealed partial class AcademicWorkflowStore
         if (manual is null && TryQueueCalendarReplacement(items, index, incoming, source, sessionId, authorized)) return true;
         if (change.NeedsReview || change.EvidenceUnverified || change.Date is null) return false;
         if (!authorized) return false;
-        if (saved.Sources.Any(prior => prior.SentAtUtc > source.SentAtUtc))
+        if (contentSources.Any(prior => prior.SentAtUtc > source.SentAtUtc))
         {
             if (earlier is null) return false;
             items[index] = saved with { Sources = MergeSources(saved.Sources, incoming.Sources) };

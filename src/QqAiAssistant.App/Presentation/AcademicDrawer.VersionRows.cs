@@ -40,10 +40,11 @@ internal partial class AcademicDrawer
         private IReadOnlyList<AcademicCardVersion>? _cardVersions;
         internal AcademicItem VersionOwner => StoredUpdateCard;
         internal IReadOnlyList<AcademicCardVersion> CardVersions => _cardVersions ??= AcademicCardUpdates.VersionsFor(VersionOwner);
+        internal bool HasMultipleContentVersions => CardVersions.Count(version => !version.IsExactDuplicate) > 1;
         public AcademicCardVersion? LatestVersion => CardVersions.FirstOrDefault(version => version.IsLatest);
-        public string? LatestVersionSentAtLabel => CardVersions.Count > 1 && LatestVersion?.PublishedAt is { } published && published != default
+        public string? LatestVersionSentAtLabel => HasMultipleContentVersions && LatestVersion?.PublishedAt is { } published && published != default
             ? BeijingTime.DateTimeWithWeekday(published) : null;
-        public string? LatestVersionSummary => CardVersions.Count > 1 && LatestVersion?.Summary is { } summary &&
+        public string? LatestVersionSummary => HasMultipleContentVersions && LatestVersion?.Summary is { } summary &&
             !Title.Contains(summary, StringComparison.Ordinal) ? summary : null;
         public bool HasLatestVersionSummary => !string.IsNullOrWhiteSpace(LatestVersionSummary);
     }
@@ -53,13 +54,13 @@ internal partial class AcademicDrawer
     /// versions are not separate list cards; they appear in the card's update history.
     /// </summary>
     internal static object[] OrderByLatestUpdate(object[] rows) =>
-        rows.Any(row => row is AcademicDrawerRow { CardVersions.Count: > 1 })
+        rows.Any(row => row is AcademicDrawerRow { HasMultipleContentVersions: true })
             ? rows.OrderByDescending(RowSentAt).ToArray() // Stable: ties keep the timeline's own order.
             : rows;
 
     private static DateTimeOffset RowSentAt(object row) => row switch
     {
-        AcademicDrawerRow { CardVersions.Count: > 1 } item when item.LatestVersion?.PublishedAt is { } published && published != default => published,
+        AcademicDrawerRow { HasMultipleContentVersions: true } item when item.LatestVersion?.PublishedAt is { } published && published != default => published,
         AcademicDrawerRow item => DisplaySentTime(item.Item),
         ClarificationRow question => question.Source.SentAtUtc,
         ProposalRow proposal => proposal.Proposal.Evidence.Source.SentAtUtc,

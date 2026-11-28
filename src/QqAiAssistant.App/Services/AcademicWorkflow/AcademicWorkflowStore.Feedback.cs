@@ -37,11 +37,12 @@ public sealed partial class AcademicWorkflowStore
         AcademicFeedbackAction action, AcademicCandidate? edited = null, string? reason = null, bool isBulk = false,
         bool markedUnrelated = false, bool forceLearningFeedback = false)
     {
-        if (item.Sources.Count == 0) return state;
+        var contentSources = item.ContentSources();
+        if (contentSources.Count == 0) return state;
         var before = AcademicFeedbackValue.Capture(item.Value);
         var after = edited is null ? null : AcademicFeedbackValue.Capture(edited);
         if (after == before) return state;
-        var sources = item.Value.ScheduleEvidence is { } schedule ? item.Sources.Append(schedule.Source) : item.Sources;
+        var sources = item.Value.ScheduleEvidence is { } schedule ? contentSources.Append(schedule.Source) : contentSources;
         var origins = sources.Select(source => new AcademicFeedbackOrigin(source.GroupId, source.SentAtUtc))
             .Distinct().ToArray();
         var entry = new AcademicFeedbackEntry(item.Id, action, DateTimeOffset.UtcNow, origins, before, after,

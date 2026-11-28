@@ -13,11 +13,11 @@ public sealed partial class AcademicWorkflowStore
         {
             if (!CanSendToCurrentRecipient || _state.EnabledAtUtc is not { } enabled ||
                 _state.Items.FirstOrDefault(item => item.Id == itemId) is not { } selected || !CanRecheckItem(selected)) return null;
-            var source = selected.Sources.Where(source => source.SentAtUtc >= enabled.AddDays(-7) && source.SentAtUtc < now &&
+            var source = selected.ContentSources().Where(source => source.SentAtUtc >= enabled.AddDays(-7) && source.SentAtUtc < now &&
                     availableGroups.Contains(source.GroupId) && IsRecheckSourceAuthorized(source))
                 .OrderBy(source => source.IsCommunity).ThenByDescending(source => source.SentAtUtc).FirstOrDefault();
             if (source is null) return null;
-            var sameSource = _state.Items.Where(item => item.Sources.Contains(source)).ToArray();
+            var sameSource = _state.Items.Where(item => item.ContentSources().Contains(source)).ToArray();
             var targets = sameSource.Where(CanRecheckItem)
                 .Select(item => new AcademicResummaryTarget(item, source, sameSource.Length == 1)).ToArray();
             return new(source, targets, _state.AuthorizationVersion, _state.CommunityAuthorizationVersion);
@@ -105,8 +105,7 @@ public sealed partial class AcademicWorkflowStore
                     Value = value, Status = status,
                     PreviousValues = (value with { LearnedRelevance = items[index].Value.LearnedRelevance }) == items[index].Value
                         ? items[index].PreviousValues
-                        : [.. (items[index].PreviousValues ?? []).Prepend(new(items[index].Value, batch.Source, now))
-                            .Take(MaximumRevisionsPerItem)]
+                        : RetainAcademicRevisions((items[index].PreviousValues ?? []).Prepend(new(items[index].Value, batch.Source, now)))
                 };
                 updated++;
             }

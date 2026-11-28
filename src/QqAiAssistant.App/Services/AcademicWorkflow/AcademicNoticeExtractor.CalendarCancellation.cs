@@ -43,7 +43,7 @@ public sealed partial class AcademicNoticeExtractor
             target.Value.Kind != AcademicItemKind.Event && target.Value.Registration is null ||
             !target.GetCalendarItems().Any() && target.CalendarCancellations is not { IsDefaultOrEmpty: false }) return null;
 
-        if (!target.Sources.Any(saved => saved.SentAtUtc < notice.Source.SentAtUtc)) return null;
+        if (!target.ContentSources().Any(saved => saved.SentAtUtc < notice.Source.SentAtUtc)) return null;
 
         var candidate = new AcademicCandidate(target.Value.Title, target.Value.Kind,
             quote ?? notice.Text[..Math.Min(2400, notice.Text.Length)],
@@ -94,7 +94,7 @@ public sealed partial class AcademicNoticeExtractor
         // The store rechecks the configured publisher policy against the live card. A later ordinary-group
         // repost cannot take the place of an authoritative announcement, even if the quoted text is accurate.
         if (notice.Source.IsCommunity && (target.Sources.Any(saved => !saved.IsCommunity) ||
-                notice.Source.PublisherKey is null || target.Sources.MinBy(saved => saved.SentAtUtc) is not { } owner ||
+                notice.Source.PublisherKey is null || target.ContentSources().MinBy(saved => saved.SentAtUtc) is not { } owner ||
                 owner.PublisherKey != notice.Source.PublisherKey || owner.GroupId != notice.Source.GroupId))
             return candidate.RequireReview("这条取消消息无法核实为原发布方通知。");
         if (verdict.CancellationScope == "whole" && verdict.CancelledSessions is not { Length: > 0 })

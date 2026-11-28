@@ -376,7 +376,7 @@ public sealed partial class AcademicWorkflowStore
         item.Value.Change == AcademicChange.Create;
 
     private static IEnumerable<AcademicSource> ModelContextSources(AcademicItem item, AcademicSource trigger,
-        DateTimeOffset start) => item.Sources.Where(source => !source.IsCommunity && source.GroupId == trigger.GroupId &&
+        DateTimeOffset start) => item.ContentSources().Where(source => !source.IsCommunity && source.GroupId == trigger.GroupId &&
         source.SentAtUtc >= start && (source.SentAtUtc < trigger.SentAtUtc ||
             source.SentAtUtc == trigger.SentAtUtc && StringComparer.Ordinal.Compare(source.MessageId, trigger.MessageId) < 0));
 
@@ -769,7 +769,7 @@ public sealed partial class AcademicWorkflowStore
                 changeReviewRule = CurrentAdvancedOptions.ChangePublisher == AcademicChangePublisher.AnyoneInSameGroup
                     ? "这条变更不是从原安排所在的群发出的，需要你确认。"
                     : "这条变更的发布者与原安排无法核对为同一来源。";
-            else if (target.Sources.Any(source => !source.IsCommunity &&
+            else if (target.ContentSources().Any(source => !source.IsCommunity &&
                 source.SentAtUtc > incoming.Sources.Where(other => !other.IsCommunity).Max(other => other.SentAtUtc)))
                 changeReviewRule = "原事项有更新的来源消息，不能直接应用这条较早的变更。";
             else if (KeepsHeldSchedule(target))
@@ -902,8 +902,8 @@ public sealed partial class AcademicWorkflowStore
         Value = value,
         Sources = sources,
         PreviousValues = item.Value == value ? item.PreviousValues :
-            new[] { new AcademicRevision(item.Value, item.Sources.FirstOrDefault(), now) }
-                .Concat(item.PreviousValues ?? []).Take(MaximumRevisionsPerItem).ToArray()
+            RetainAcademicRevisions(new[] { new AcademicRevision(item.Value, item.Sources.FirstOrDefault(), now) }
+                .Concat(item.PreviousValues ?? []))
     };
 
     private static IReadOnlyList<AcademicSource> MergeSources(IReadOnlyList<AcademicSource> existing, IReadOnlyList<AcademicSource> incoming) =>
@@ -967,7 +967,7 @@ public sealed partial class AcademicWorkflowStore
 
     private bool HasMatchingPublisher(AcademicItem target, AcademicItem incoming) =>
         incoming.Sources.Any(source => !source.IsCommunity &&
-            target.Sources.Any(previous => MayFollowPublisher(previous, source)));
+            target.ContentSources().Any(previous => MayFollowPublisher(previous, source)));
 
     /// <summary>
     /// Whether the sender of <paramref name="source"/> may change what <paramref name="previous"/> published, as the
@@ -997,13 +997,17 @@ public sealed partial class AcademicWorkflowStore
     private void Persist(AcademicWorkflowState next) => Persist(next, [], NoHandledJobs, []);
 
     private void Persist(AcademicWorkflowState next, IReadOnlyList<AcademicJob> jobs,
-        IReadOnlyDictionary<string, DateTimeOffset> handled, IReadOnlyList<string> removed)
+        IReadOnlyDictionary<string, DateTimeOffset> handled, IReadOnlyList<string> removed, bool refreshItemDerivedState = true)
     {
         if (next.Items.Length > MaximumItems)
             throw new InvalidOperationException("The academic workflow has reached its item limit.");
         next = WithOfficialAttemptHistory(next, jobs, handled, removed);
-        next = PruneRegistrationSessionSelections(next);
-        next = RefreshUserScheduleComparisons(next);
+        if (refreshItemDerivedState)
+        {
+            next = PreserveExactDuplicateSources(next);
+            next = PruneRegistrationSessionSelections(next);
+            next = RefreshUserScheduleComparisons(next);
+        }
         next = next with { Revision = _state.Revision + 1 };
         var payload = JsonSerializer.Serialize(next, JsonOptions);
         var rows = jobs.Select(job => new ArchiveAcademicWorkflowJob(job.Source.MessageId, job.Source.SentAtUtc.UtcTicks,

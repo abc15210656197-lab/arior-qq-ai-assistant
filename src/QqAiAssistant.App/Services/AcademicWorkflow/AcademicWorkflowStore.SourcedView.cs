@@ -13,6 +13,7 @@ public sealed partial class AcademicWorkflowStore
         var history = item.PreviousValues ?? [];
         var scoped = ScopeRegistrationEvidence(item, groups);
         if (sources.Length == item.Sources.Count && !history.Any(r => r.Source is { } old && !Allowed(old) ||
+                r.ExactDuplicateOf is { } match && !Allowed(match) ||
                 r.FollowUp is { } update && (!Allowed(update.Current.Source) ||
                     update.Previous is { } prior && !Allowed(prior.Source)) ||
                 !r.ValueGroupIds.IsDefaultOrEmpty && !r.ValueGroupIds.All(groups.Contains) || !CandidateAllowed(r.Value) ||
@@ -20,14 +21,14 @@ public sealed partial class AcademicWorkflowStore
             CandidateAllowed(item.Value))
             return scoped;
 
-        var original = history.FirstOrDefault(r => r.ValueGroupIds is { IsDefault: false } inputs &&
+        var original = history.FirstOrDefault(r => !r.IsExactDuplicate && r.ValueGroupIds is { IsDefault: false } inputs &&
             inputs.All(groups.Contains) && (inputs.Length != 0 || item.IsManual) && CandidateAllowed(r.Value));
         var value = scoped.Value;
         var evidence = new List<AcademicScheduleEvidence>();
         if (value.SubjectEvidence is { } named && Allowed(named.Source)) evidence.Add(named);
         foreach (var entry in history)
         {
-            if (entry.FollowUp is not { } update) continue;
+            if (entry.IsExactDuplicate || entry.FollowUp is not { } update) continue;
             if (update.Previous is { } prior && Allowed(prior.Source)) evidence.Add(prior);
             if (Allowed(update.Current.Source)) evidence.Add(update.Current);
         }
@@ -53,11 +54,13 @@ public sealed partial class AcademicWorkflowStore
         // placement still needs the same time in the authorized projection.
         var keptPlacement = scoped.CalendarPlacement is { } placement && (scoped.UserSetPlacementTime == true ||
             placement.PreserveSourceTiming && placement.Date == safe.Date && placement.Time == safe.Time) ? placement : null;
-        var visibleUpdates = history.Select(r => (r.ChangedAtUtc, r.FollowUp)).Where(r => r.FollowUp is { } update && Allowed(update.Current.Source))
+        var visibleUpdates = history.Where(r => r.FollowUp is { } update && Allowed(update.Current.Source))
             .Select(r => new AcademicRevision(safe, r.FollowUp!.Current.Source, r.ChangedAtUtc)
             {
                 FollowUp = new(r.FollowUp.Previous is { } previous && Allowed(previous.Source) ? previous : null,
-                    r.FollowUp.Current, null, null)
+                    r.FollowUp.Current, null, null),
+                ExactDuplicateOf = r.ExactDuplicateOf is { } match && Allowed(match) ? match : null,
+                IsDuplicateMatchRestricted = r.IsExactDuplicate && (r.ExactDuplicateOf is null || !Allowed(r.ExactDuplicateOf))
             }).ToArray();
         return new(item.Id, safe, item.Status, sources, item.IsCompleted, item.IsManual,
             PreviousValues: visibleUpdates, IsAdopted: item.IsAdopted)

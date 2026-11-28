@@ -189,7 +189,7 @@ internal partial class AcademicDrawer
             var raw = value.Evidence;
             var owner = EvidenceOwner;
             // A stored field can keep its earlier evidence through later updates. Match the exact saved quote first.
-            var matching = string.IsNullOrWhiteSpace(raw) ? null : CardHistoryVersions().Reverse()
+            var matching = string.IsNullOrWhiteSpace(raw) ? null : CardHistoryVersions().Reverse().Where(version => !version.IsExactDuplicate)
                 .Select(version => version.Evidence)
                 .FirstOrDefault(evidence => evidence is not null && string.Equals(evidence.Quote.Trim(), raw.Trim(), StringComparison.Ordinal));
             var source = matching?.Source ?? owner.Sources.FirstOrDefault() ?? fallback;
@@ -211,7 +211,8 @@ internal partial class AcademicDrawer
             if (EvidenceVersion is { Source: { } source } version)
                 revisions = revisions.SkipWhile(revision => revision.FollowUp is not { } followUp ||
                     !IsSameEvidenceMessage(followUp.Current.Source, source) || version.AppliedAtUtc != revision.ChangedAtUtc);
-            return revisions.Select(revision => new EvidenceSnapshot(revision.Value, revision.Source)).ToArray();
+            return revisions.Where(revision => !revision.IsExactDuplicate)
+                .Select(revision => new EvidenceSnapshot(revision.Value, revision.Source)).ToArray();
         }
 
         private IEnumerable<AcademicSource> EvidenceSources()

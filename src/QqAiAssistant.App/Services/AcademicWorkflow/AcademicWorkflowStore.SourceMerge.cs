@@ -124,7 +124,7 @@ public sealed partial class AcademicWorkflowStore
         // calendar, an older message, or anything still in review stays a suggestion.
         var permitted = source.IsCommunity && !IsCommunityOnly(stored)
             ? CurrentAdvancedOptions.CommunityOverOfficial == AcademicCommunityOverOfficial.ApplyWhenReviewAgrees
-            : !source.IsCommunity && IsCommunityOnly(stored) || stored.Sources.Any(saved => MayFollowPublisher(saved, source));
+            : !source.IsCommunity && IsCommunityOnly(stored) || stored.ContentSources().Any(saved => MayFollowPublisher(saved, source));
         // Without optional independent review, only the original publisher in the same ordinary group
         // can move their own event when the extraction found an explicit correction in their new message.
         var publisherCorrection = next.ExplicitScheduleCorrection && source.IsCommunity && IsCommunityOnly(stored) &&
@@ -134,7 +134,7 @@ public sealed partial class AcademicWorkflowStore
         var applyChange = permitted && !KeepsHeldSchedule(stored) && timeConflict &&
             (next.ConfirmedScheduleChange || publisherCorrection) &&
             next.Date is not null && !next.NeedsReview && !stored.IsManual && stored.UserConfirmedScheduleSource is null &&
-            stored.Sources.All(saved => saved.SentAtUtc < source.SentAtUtc);
+            stored.ContentSources().All(saved => saved.SentAtUtc < source.SentAtUtc);
         if (timeConflict && !applyChange && (next.Date is not null || next.Time is not null))
             proposals.Add(new(false, title, next.Date, next.Time, next.EndTime, null,
                 next.ScheduleEvidence ?? new(source, next.Evidence), "同一事项有不同的日期或时段，请对照来源。")
@@ -233,13 +233,12 @@ public sealed partial class AcademicWorkflowStore
         var summary = string.IsNullOrWhiteSpace(next.Details) ? SupplementTitle(next.DisplayTitle) ?? SupplementTitle(next.Title) : next.Details;
         var revision = new AcademicRevision(stored.Value, earlier?.Source ?? source, now)
         {
-            ValueGroupIds = stored.Sources.Select(s => s.GroupId)
+            ValueGroupIds = stored.ContentSources().Select(s => s.GroupId)
                 .Concat(CandidateScheduleEvidence(stored.Value).Select(e => e.Source.GroupId)).Distinct(StringComparer.Ordinal).ToImmutableArray(),
             ResultValue = updated.Value,
             FollowUp = new(earlier, current, summary, reviewReason ?? next.ModelReason ?? next.SourceMatchReason ?? next.ReviewReason, sessionId)
         };
-        return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])
-            .Take(MaximumRevisionsPerItem).ToArray() };
+        return updated with { PreviousValues = RetainAcademicRevisions(new[] { revision }.Concat(stored.PreviousValues ?? [])) };
 
         string? SupplementTitle(string? value)
         {

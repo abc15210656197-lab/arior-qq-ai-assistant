@@ -24,7 +24,8 @@ public sealed partial class AcademicWorkflowStore
             value.NeedsReview && !(source.IsCommunity && value.ReviewReason == CommunityChangeReviewReason && value.ModelReason is null))
             return QueueCancellationReview(value.ReviewReason ?? "请核对这条取消通知。");
 
-        var origin = target.Sources.MinBy(prior => prior.SentAtUtc);
+        var contentSources = target.ContentSources();
+        var origin = contentSources.MinBy(prior => prior.SentAtUtc);
         var authorized = source.IsCommunity
             ? IsCommunityOnly(target) && origin?.GroupId == source.GroupId && source.PublisherKey is not null &&
                   source.PublisherKey == origin.PublisherKey
@@ -47,7 +48,7 @@ public sealed partial class AcademicWorkflowStore
                 return true;
             }
         }
-        if (target.Sources.Any(prior => prior.SentAtUtc > source.SentAtUtc))
+        if (contentSources.Any(prior => prior.SentAtUtc > source.SentAtUtc))
             return QueueCancellationReview("原事项有更新的来源，请核对这条较早的取消通知。");
 
         if (value.CancelsWholeSchedule)

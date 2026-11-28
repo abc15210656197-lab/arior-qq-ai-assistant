@@ -16,7 +16,8 @@ public enum AcademicProcessingEntryOutcome
     Unrelated,
     RejectedByRule,
     Background,
-    Failed
+    Failed,
+    Duplicate
 }
 
 public sealed record AcademicProcessingRunEntry(
@@ -125,6 +126,22 @@ internal static class AcademicProcessingLedgerBuilder
     internal const int MaximumErrorLength = 1_000;
     internal const int MaximumRawOutputLength = 16_000;
     internal const int MaximumContextSummaryLength = 6_000;
+
+    internal static AcademicProcessingRunRecord BuildExactDuplicates(AcademicProcessingRunMode mode,
+        DateTimeOffset started, DateTimeOffset finished, IReadOnlyList<AcademicExactDuplicateMatch> matches)
+    {
+        var first = matches[0].Notice.Source;
+        var entries = matches.Select(match => new AcademicProcessingRunEntry(match.Notice.Source.MessageId,
+            match.Notice.Source.SentAtUtc, CleanSingleLine(match.Notice.SenderName, 64),
+            Truncate(match.SourceQuote.Replace("\0", "", StringComparison.Ordinal), MaximumPreviewLength),
+            AcademicProcessingEntryOutcome.Duplicate, "与本机归档中的较早来源文字及附件完全相同，已记录为重复通知。", [],
+            MediaCount: match.Notice.MediaReferences.Count)).ToArray();
+        return new(Guid.NewGuid().ToString("N"), started, finished, mode, first.GroupId, first.GroupName, null,
+            AcademicProcessingRunStatus.Succeeded, entries.Length, 0, 0, 0, entries.Length, null, entries)
+        {
+            TriggerReason = "本机核对重复通知"
+        };
+    }
 
     internal static AcademicProcessingLiveMessage[] BuildLiveMessages(
         IReadOnlyList<AcademicNotice> notices, int maximum = MaximumLivePreviewMessages)

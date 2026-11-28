@@ -10,23 +10,32 @@ internal static class AcademicCardUpdates
     internal static IReadOnlyList<AcademicCardUpdate> ForItem(AcademicItem item) => VersionsFor(item)
         .Where(version => version.IsSupplement).Select(version => new AcademicCardUpdate(version)).ToArray();
 
+    internal static IEnumerable<AcademicSource> ContentSources(AcademicItem item)
+    {
+        var duplicates = ExactDuplicates(item).Select(revision => revision.FollowUp!.Current.Source).ToArray();
+        return item.Sources.Where(source => !duplicates.Any(duplicate => SameSource(source, duplicate)));
+    }
+
     internal static IReadOnlyList<AcademicCardVersion> VersionsFor(AcademicItem item)
     {
-        var history = item.PreviousValues ?? [];
+        // A forwarded notice does not establish a new value or a historical value boundary.
+        var history = (item.PreviousValues ?? []).Where(revision => !revision.IsExactDuplicate).ToArray();
         var storedFollowUps = history.Where(revision => revision.FollowUp is not null).ToArray();
         // Community imports historically used the source timestamp as ChangedAtUtc.
         // Their stored order represents application order even when delivery was late.
         var timedFollowUps = new Queue<AcademicRevision>(storedFollowUps.Where(revision => !UsesPublicationClock(revision))
             .OrderByDescending(revision => revision.ChangedAtUtc));
         var followUps = storedFollowUps.Select(revision => UsesPublicationClock(revision) ? revision : timedFollowUps.Dequeue()).ToArray();
-        var source = item.Sources.FirstOrDefault();
-        if (followUps.Length == 0)
-            return [new(Key(item, source), item.Value, source, null, true,
-                history.Count == 0 && item.Sources.Count <= 1 && !item.IsUpdateHistoryRestricted,
-                source is null ? null : OriginalEvidence(item.Value, source))];
+        var contentSources = ContentSources(item).ToArray();
+        var source = contentSources.FirstOrDefault();
+        var duplicates = ExactDuplicates(item).ToArray();
+        var versions = new List<AcademicCardVersion>();
+        if (followUps.Length == 0 && (source is not null || duplicates.Length == 0))
+            versions.Add(new(Key(item, source), item.Value, source, null, true,
+                history.Length == 0 && contentSources.Length <= 1 && !item.IsUpdateHistoryRestricted,
+                source is null ? null : OriginalEvidence(item.Value, source)));
 
         var otherChanges = history.Where(revision => revision.FollowUp is null).ToArray();
-        var versions = new List<AcademicCardVersion>();
         for (var index = 0; index < followUps.Length; index++)
         {
             var revision = followUps[index];
@@ -40,15 +49,30 @@ internal static class AcademicCardUpdates
                 { AppliedAtUtc = revision.ChangedAtUtc });
         }
 
-        if (!item.IsUpdateHistoryRestricted && source is not null && history.Count < AcademicWorkflowStore.MaximumRevisionsPerItem &&
+        if (followUps.Length > 0 && !item.IsUpdateHistoryRestricted && source is not null &&
+            history.Length < AcademicWorkflowStore.MaximumRevisionsPerItem &&
             followUps.All(revision => !SameSource(revision.FollowUp!.Current.Source, source)) &&
             HistoricOriginal(followUps, otherChanges) is { } originalValue)
             versions.Add(new(Key(item, source), originalValue, source, null, false, true, OriginalEvidence(originalValue, source)));
+
+        foreach (var duplicate in duplicates)
+        {
+            var evidence = duplicate.FollowUp!.Current;
+            versions.Add(new(Key(item, evidence.Source), null, evidence.Source, null, false, false, evidence, IsSupplement: true)
+            {
+                AppliedAtUtc = duplicate.ChangedAtUtc,
+                IsExactDuplicate = true,
+                ExactDuplicateOf = duplicate.ExactDuplicateOf
+            });
+        }
 
         // Publication time controls position. The version and newest marker stay attached
         // to their persisted changes, including messages processed out of publication order.
         return versions.OrderByDescending(version => version.PublishedAt).ToArray();
     }
+
+    private static IEnumerable<AcademicRevision> ExactDuplicates(AcademicItem item) => (item.PreviousValues ?? [])
+        .Where(revision => revision.IsExactDuplicate && revision.FollowUp is not null);
 
     private static AcademicCandidate? HistoricResult(AcademicCandidate current, AcademicRevision revision, int index,
         IReadOnlyList<AcademicRevision> followUps, IReadOnlyList<AcademicRevision> otherChanges)
@@ -133,6 +157,8 @@ internal sealed record AcademicCardVersion(string Key, AcademicCandidate? Value,
     public DateTimeOffset? PublishedAt => Source?.SentAtUtc;
     /// <summary>When the program applied this update; compared with when the user last looked at the item.</summary>
     public DateTimeOffset? AppliedAtUtc { get; init; }
+    public bool IsExactDuplicate { get; init; }
+    public AcademicSource? ExactDuplicateOf { get; init; }
     public AcademicCardUpdateSnapshot? Snapshot => Value is null ? null : AcademicCardUpdateSnapshot.From(Value);
 }
 

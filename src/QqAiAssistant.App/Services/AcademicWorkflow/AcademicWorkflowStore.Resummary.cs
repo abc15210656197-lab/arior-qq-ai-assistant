@@ -20,7 +20,7 @@ public sealed partial class AcademicWorkflowStore
             var community = _state.CommunityGroupIds.ToHashSet(StringComparer.Ordinal);
             var start = _state.EnabledAtUtc!.Value.AddDays(-7);
             var pending = _state.Items.Where(item => IsResummaryItem(item) &&
-                    item.Sources.Any(source => source.SentAtUtc >= start &&
+                    item.ContentSources().Any(source => source.SentAtUtc >= start &&
                         (source.IsCommunity ? community.Contains(source.GroupId) : authorized.Contains(source.GroupId))))
                 .Select(item => item.Id).ToArray();
             // Fix the cohort before new extraction. A later restart cannot replay a committed item.
@@ -38,7 +38,7 @@ public sealed partial class AcademicWorkflowStore
             var remaining = state.Remaining.ToHashSet(StringComparer.Ordinal);
             var start = _state.EnabledAtUtc!.Value.AddDays(-7);
             var available = _state.Items.Where(item => remaining.Contains(item.Id) && IsResummaryItem(item))
-                .Select(item => (Item: item, Source: item.Sources.OrderBy(source => source.IsCommunity).FirstOrDefault(source =>
+                .Select(item => (Item: item, Source: item.ContentSources().OrderBy(source => source.IsCommunity).FirstOrDefault(source =>
                     source.SentAtUtc >= start && allowed.Contains(source.GroupId) &&
                     !(source.IsCommunity ? IsCommunityAttemptPending(source) : _pending.ContainsKey(source.MessageId)) &&
                     IsAuthorizedResummarySource(source, state))))

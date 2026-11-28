@@ -55,7 +55,7 @@ internal partial class AcademicDrawer
         public IReadOnlyList<AcademicTimelineEntry> UpdateTimeline => Timeline.Updates;
         public IReadOnlyList<AcademicTimelineEntry> RepeatedUpdates => Timeline.Repeats;
         public bool HasUpdateTimeline => UpdateTimeline.Count > 0 || RepeatedUpdates.Count > 0;
-        public string? LatestVersionShortTime => CardVersions.Count > 1 && LatestVersion?.PublishedAt is { } sent && sent != default
+        public string? LatestVersionShortTime => HasMultipleContentVersions && LatestVersion?.PublishedAt is { } sent && sent != default
             ? BeijingTime.Of(sent).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture) : null;
         public bool HasRepeatedUpdates => RepeatedUpdates.Count > 0;
         public string RepeatedUpdatesLabel => $"另有 {RepeatedUpdates.Count} 次重复通知，内容无变化";
@@ -81,7 +81,16 @@ internal partial class AcademicDrawer
             {
                 var version = versions[index];
                 var number = sourceNumbers.NumberFor(version.Source) ?? versions.Count - index;
-                var previous = index + 1 < versions.Count ? versions[index + 1] : null;
+                if (version.IsExactDuplicate)
+                {
+                    repeats.Add(new(version, number, [new(AcademicChangeKind.Repeat, "内容无变化")])
+                    {
+                        RepeatOf = sourceNumbers.LabelFor(version.ExactDuplicateOf) is { } original
+                            ? $"与 {original} 一字不差" : "与较早的通知一字不差"
+                    });
+                    continue;
+                }
+                var previous = versions.Skip(index + 1).FirstOrDefault(entry => !entry.IsExactDuplicate);
                 IReadOnlyList<AcademicVersionChange> changes = version.IsOriginal
                     ? [new(AcademicChangeKind.FirstNotice, "")]
                     : previous?.Value is null || version.Value is null

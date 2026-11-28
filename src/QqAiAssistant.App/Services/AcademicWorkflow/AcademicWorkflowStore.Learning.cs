@@ -667,7 +667,8 @@ public sealed partial class AcademicWorkflowStore
     {
         var settings = state.Learning?.Settings ?? new();
         if (!retractedUnrelated && (!feedback.MarkedUnrelated || !settings.Enabled && standaloneDecision is null)) return state;
-        var sources = item.Value.ScheduleEvidence is { } schedule ? item.Sources.Append(schedule.Source) : item.Sources;
+        var originals = item.ContentSources();
+        var sources = item.Value.ScheduleEvidence is { } schedule ? originals.Append(schedule.Source) : originals;
         var origins = sources.Distinct().ToArray();
         var action = feedback.MarkedUnrelated ? "移到与我无关" : FeedbackActionLabel(feedback.Action);
         var before = JsonSerializer.Serialize(feedback.Before, JsonOptions);
@@ -689,10 +690,11 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicWorkflowState WithInAppLearningComparison(AcademicWorkflowState state,
         AcademicItem item, AcademicItemDisposition disposition)
     {
-        if (state.Learning?.Settings.Enabled == false || item.IsManual || item.Sources.Count == 0 ||
+        var originals = item.ContentSources();
+        if (state.Learning?.Settings.Enabled == false || item.IsManual || originals.Count == 0 ||
             item.Status is not (AcademicItemStatus.Active or AcademicItemStatus.Review) ||
             string.IsNullOrWhiteSpace(item.Value.Evidence)) return state;
-        var sources = item.Value.ScheduleEvidence is { } schedule ? item.Sources.Append(schedule.Source) : item.Sources;
+        var sources = item.Value.ScheduleEvidence is { } schedule ? originals.Append(schedule.Source) : originals;
         var origins = sources.Distinct().ToArray();
         var group = origins[0].GroupId;
         if (origins.Any(source => source.GroupId != group) || !LearningGroups(state).Contains(group)) return state;

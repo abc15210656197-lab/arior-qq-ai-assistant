@@ -759,12 +759,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         AcademicItem item, CancellationToken token, AcademicCandidate? previous = null)
     {
         AcademicCandidate? recovered = null;
-        foreach (var source in item.Sources)
+        var contentSources = item.ContentSources();
+        foreach (var source in contentSources)
         {
             token.ThrowIfCancellationRequested();
             if (source.IsCommunity || !allowed.ContainsKey(source.GroupId)) continue;
             var text = AcademicNoticeContextSelector.PlainText(_session.ReadAcademicSource(account, source));
-            if (text.Length == 0 && item.Sources.Count == 1) text = item.Value.Evidence;
+            if (text.Length == 0 && contentSources.Count == 1) text = item.Value.Evidence;
             if (!text.Contains(item.Value.Evidence, StringComparison.Ordinal)) continue;
             var candidate = AcademicNoticeExtractor.RecoverGroundedSchedule(item.Value, new(source, text), previous);
             if (candidate == item.Value) continue;
@@ -960,8 +961,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             // fail independently of the other notices in its original batch.
             var batch = first.Attempts > 0 || first.ManualRetryGranted ? [first] : jobs.Where(job =>
                 job.Attempts == 0 && !job.ManualRetryGranted && job.Source.GroupId == first.Source.GroupId && job.IsPreview == first.IsPreview).ToArray();
-            if (memory.Unavailable) return false;
-            var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             if (!first.IsPreview)
             {
                 lock (_gate)
@@ -971,7 +970,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     _officialSummaryCycleActive = true;
                 }
             }
-            if (!await PrepareModelAsync(model, token)) return false;
             var notices = new List<AcademicNotice>();
             var anchors = new List<CanonicalMessage?>();
             var selected = new List<AcademicJob>();
@@ -995,6 +993,41 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 });
                 characters += text.Length;
             }
+            if (CaptureExactDuplicateCatalog(store, first.IsPreview, token) is { } catalog)
+            {
+                var started = DateTimeOffset.UtcNow;
+                var eligibleIds = selected.Where(job => !job.ReplacesEarlierResults)
+                    .Select(job => job.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+                var matches = await FindExactDuplicatesAsync(account, catalog,
+                    notices.Where(notice => eligibleIds.Contains(notice.Source.MessageId)).ToArray(), token);
+                IReadOnlyList<AcademicExactDuplicateMatch> accepted;
+                lock (_gate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(store, _store)) return false;
+                    accepted = store.ApplyOfficialExactDuplicates(catalog, matches, selected, DateTimeOffset.UtcNow);
+                    RecordExactDuplicateRuns(store, AcademicProcessingRunMode.Official, accepted, started);
+                }
+                if (accepted.Count > 0)
+                {
+                    var handledIds = accepted.Select(match => match.Notice.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+                    for (var index = selected.Count - 1; index >= 0; index--)
+                    {
+                        if (!handledIds.Contains(selected[index].Source.MessageId)) continue;
+                        characters -= notices[index].Text.Length;
+                        selected.RemoveAt(index);
+                        notices.RemoveAt(index);
+                        anchors.RemoveAt(index);
+                    }
+                    _session.MarkConversationsSummarized(account,
+                        accepted.Select(match => (match.Notice.Source.GroupId, match.Notice.Source.SentAtUtc)));
+                    SetNotice(null, true);
+                    if (selected.Count == 0) return true;
+                }
+            }
+            if (memory.Unavailable) return false;
+            var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
+            if (!await PrepareModelAsync(model, token)) return false;
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
             string? dispatchedAccount = null;
             var batchStartedUtc = DateTimeOffset.UtcNow;

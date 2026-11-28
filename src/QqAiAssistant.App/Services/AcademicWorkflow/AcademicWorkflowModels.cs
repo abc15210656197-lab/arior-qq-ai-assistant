@@ -324,7 +324,7 @@ public sealed record AcademicRegistrationSession(DateOnly Date, TimeOnly? Time, 
             known.Location.Contains(Location, StringComparison.Ordinal));
 }
 
-public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? Source, DateTimeOffset ChangedAtUtc)
+public sealed partial record AcademicRevision(AcademicCandidate Value, AcademicSource? Source, DateTimeOffset ChangedAtUtc)
 {
     public AcademicSourceFollowUp? FollowUp { get; init; }
 
@@ -503,7 +503,7 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
                     key = FormattableString.Invariant($"{key}\n{session.Date.DayNumber}\n{session.Time?.Ticks}\n{session.Location}");
                 childId += "-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 12));
             }
-            yield return new(childId, sessionValue, AcademicItemStatus.Active, Sources, IsAdopted: IsAdopted)
+            yield return new(childId, sessionValue, AcademicItemStatus.Active, ContentSources(), IsAdopted: IsAdopted)
             {
                 Disposition = AcademicItemDisposition.Held,
                 CalendarPlacement = new(session.Date, session.Time) { PreserveSourceTiming = true },

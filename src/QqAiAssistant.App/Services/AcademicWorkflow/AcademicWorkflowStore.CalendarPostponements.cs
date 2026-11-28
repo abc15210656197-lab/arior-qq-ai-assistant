@@ -34,7 +34,7 @@ public sealed partial class AcademicWorkflowStore
         }
         if (prior?.CurrentEvidence.Source == source) return true;
         if (prior?.CurrentEvidence.Source.SentAtUtc >= source.SentAtUtc ||
-            saved.Sources.Any(previous => previous.SentAtUtc > source.SentAtUtc)) return true;
+            saved.ContentSources().Any(previous => previous.SentAtUtc > source.SentAtUtc)) return true;
 
         if (!authorized || previous is null || change.NeedsReview || change.EvidenceUnverified ||
             !change.HasSingleDayCalendarSchedule)

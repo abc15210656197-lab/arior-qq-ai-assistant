@@ -151,6 +151,15 @@ internal sealed partial class AcademicWorkflowController
                 messages.Where(item => !targetIds.Contains(item.Source.MessageId)).Select(item => item.Source.MessageId).ToHashSet(StringComparer.Ordinal),
                 _ => overlapLimit).FirstOrDefault();
             if (retryReading is not null) matched = retryReading.Anchors.ToArray();
+            if (!retry.ManualQueued)
+            {
+                var exact = await SettleCommunityExactDuplicatesAsync(store, account, authorizationVersion, matched, token);
+                if (exact.Count > 0)
+                {
+                    matched = matched.Where(notice => !exact.Contains(notice.Source.MessageId)).ToArray();
+                    if (matched.Length == 0) return true;
+                }
+            }
             preparedBatch = matched.ToList();
             void UpdateRetryBatch(string stage)
             {
@@ -354,9 +363,6 @@ internal sealed partial class AcademicWorkflowController
             var messages = _session.ReadCommunityAcademicMessages(account, groups, contextStart, end, token, out var skippedGroups,
                 authorizedFromUtc: authorizedFrom);
             var notices = messages.Where(notice => notice.Source.SentAtUtc >= start).ToArray();
-            var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
-            if (notices.Length > 0) await RefreshServiceIdentityAsync(store, token);
-            var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             // Persist the complete observed window before starting any model call. Failed and unstarted sources
             // remain individually resumable even when this coverage cursor advances or the application restarts.
             lock (_gate)
@@ -366,10 +372,17 @@ internal sealed partial class AcademicWorkflowController
                         notices.Select(item => item.Source).ToArray(), advanceCursor: skippedGroups == 0)) return;
             }
             var succeededIds = store.ReadCommunityCompletedOrWaiting(DateTimeOffset.UtcNow).ToHashSet(StringComparer.Ordinal);
+            var settled = await SettleCommunityExactDuplicatesAsync(store, account, authorizationVersion,
+                notices.Where(notice => !succeededIds.Contains(notice.Source.MessageId)).ToArray(), token).ConfigureAwait(false);
+            succeededIds.UnionWith(settled);
             var remainingNotices = notices.Where(notice => !succeededIds.Contains(notice.Source.MessageId)).ToArray();
             var oversized = remainingNotices.Count(notice => notice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters);
-            var pendingBatches = new Stack<AcademicCommunityReadBatch>(AcademicCommunityReadBatch.Plan(messages, start, succeededIds,
+            var pendingBatches = new Stack<AcademicCommunityReadBatch>(AcademicCommunityReadBatch.Plan(
+                messages.Where(notice => !settled.Contains(notice.Source.MessageId)).ToArray(), start, succeededIds,
                 groupId => ReadingOptionsFor(new(string.Empty, groupId, string.Empty, default, IsCommunity: true)).CommunityOverlapMessages).Reverse());
+            var memory = pendingBatches.Count > 0 ? ReadWorkspaceMemory(_readWorkspaceMemory) : default;
+            if (pendingBatches.Count > 0) await RefreshServiceIdentityAsync(store, token);
+            var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             var totalBatches = pendingBatches.Count;
             int succeeded = 0, failed = 0;
             var failures = new Dictionary<string, int>(StringComparer.Ordinal);

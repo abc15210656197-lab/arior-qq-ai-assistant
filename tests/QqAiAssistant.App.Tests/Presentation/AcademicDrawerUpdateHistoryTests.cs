@@ -112,6 +112,82 @@ public sealed class AcademicDrawerUpdateHistoryTests
     }
 
     [Fact]
+    public void ExactForwardingsPointToTheirMatchedNoticeWithoutChangingTheTimeline()
+    {
+        var initial = Value(0) with { Location = "教学楼" };
+        var relocated = initial with { Location = "活动室" };
+        var firstUpdate = Update(initial, message: 1, applied: 1);
+        var supplement = Update(relocated, message: 3, applied: 3);
+        var betweenUpdates = ExactRepeat(relocated, message: 2, applied: 4);
+        var newestNotice = ExactRepeat(relocated, message: 4, applied: 5);
+        var item = Item(relocated, newestNotice, betweenUpdates, supplement, firstUpdate);
+
+        var versions = AcademicCardUpdates.VersionsFor(item);
+        var (updates, repeats) = AcademicDrawer.AcademicDrawerRow.BuildTimeline(versions, Start.AddHours(3));
+
+        Assert.Equal(new[] { Source(3), Source(1), Original }, updates.Select(entry => entry.Version.Source));
+        var current = Assert.Single(updates, entry => entry.IsCurrent);
+        Assert.Equal(AcademicChangeKind.Supplement, current.Kind);
+        Assert.Equal("整理后的补充 3", Assert.Single(current.ChangeLines));
+        Assert.Equal("地点 教学楼 → 活动室", Assert.Single(updates[1].ChangeLines));
+        Assert.All(updates, update => Assert.False(update.IsUnseen));
+        Assert.Equal(new[] { "⑤", "③" }, repeats.Select(entry => entry.NumberLabel));
+        Assert.Equal(new[] { Source(4), Source(2) }, repeats.Select(entry => entry.OriginalSource));
+        Assert.All(repeats, repeat =>
+        {
+            Assert.Equal("与 ① 一字不差", repeat.RepeatOf);
+            Assert.Equal(Original, repeat.Version.ExactDuplicateOf);
+            Assert.Equal(initial.Evidence, repeat.OriginalQuote);
+            Assert.Null(repeat.Version.Snapshot);
+            Assert.False(repeat.IsCurrent);
+            Assert.False(repeat.IsUnseen);
+        });
+    }
+
+    [Fact]
+    public void ExactForwardingAloneKeepsTheOriginalAsTheCurrentNotice()
+    {
+        var originalValue = Value(0);
+        var duplicate = ExactRepeat(originalValue, message: 1, applied: 1);
+        var item = Item(originalValue, duplicate) with { Sources = [Source(1), Original] };
+        var row = new AcademicDrawer.AcademicDrawerRow(item, null);
+
+        Assert.Equal(Original, Assert.Single(AcademicCardUpdates.ContentSources(item)));
+        Assert.Equal(Original, AcademicDrawer.PublicationSource(item));
+        Assert.Equal(Original.SentAtUtc, AcademicDrawer.DisplaySentTime(item));
+        Assert.Equal(Original, row.LatestVersion?.Source);
+        Assert.Null(row.LatestVersionSentAtLabel);
+        Assert.Null(row.LatestVersionShortTime);
+        Assert.True(row.HasUpdateTimeline);
+        var original = Assert.Single(row.UpdateTimeline);
+        Assert.Equal(AcademicChangeKind.FirstNotice, original.Kind);
+        Assert.True(original.IsCurrent);
+        Assert.Equal(Source(1), Assert.Single(row.RepeatedUpdates).OriginalSource);
+        Assert.False(row.HasUnseenUpdates);
+    }
+
+    [Fact]
+    public void AForwardingWithARestrictedMatchKeepsOnlyItsOwnVisibleOriginal()
+    {
+        var value = Value(0);
+        var duplicate = ExactRepeat(value, message: 1, applied: 1) with
+        {
+            ExactDuplicateOf = null,
+            IsDuplicateMatchRestricted = true
+        };
+        var item = Item(value, duplicate) with { Sources = [Source(1)], IsUpdateHistoryRestricted = true };
+        var row = new AcademicDrawer.AcademicDrawerRow(item, null);
+
+        Assert.Empty(row.UpdateTimeline);
+        Assert.Null(row.LatestVersion);
+        var repeat = Assert.Single(row.RepeatedUpdates);
+        Assert.Equal("①", repeat.NumberLabel);
+        Assert.Equal("与较早的通知一字不差", repeat.RepeatOf);
+        Assert.Equal(Source(1), repeat.OriginalSource);
+        Assert.Null(repeat.Version.ExactDuplicateOf);
+    }
+
+    [Fact]
     public void FullHistoryLimitDoesNotClaimThatTheOldestRemainingUpdateWasTheOriginal()
     {
         var history = Enumerable.Range(1, AcademicWorkflowStore.MaximumRevisionsPerItem)
@@ -170,6 +246,14 @@ public sealed class AcademicDrawerUpdateHistoryTests
         new(prior, Original, Start.AddHours(applied))
         {
             FollowUp = new(new(Original, "原始通知"), new(Source(message), $"原消息 {message}"), $"整理后的补充 {message}", null)
+        };
+
+    private static AcademicRevision ExactRepeat(AcademicCandidate value, int message, int applied) =>
+        new(value, Source(message), Start.AddHours(applied))
+        {
+            FollowUp = new(null, new(Source(message), value.Evidence), null, null),
+            ExactDuplicateOf = Original,
+            ResultValue = value
         };
 
     private static AcademicItem Item(AcademicCandidate current, params AcademicRevision[] history) => new("workshop", current,

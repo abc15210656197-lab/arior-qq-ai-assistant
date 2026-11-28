@@ -624,6 +624,8 @@ internal partial class AcademicDrawer
         if (run.CreatedCount > 0) parts.Add($"建 {run.CreatedCount} 项");
         if (run.UpdatedCount > 0) parts.Add($"更新 {run.UpdatedCount} 项");
         if (run.NoticeCount > 0) parts.Add($"通知 {run.NoticeCount} 条");
+        var repeated = run.Entries.Count(entry => entry.Outcome == AcademicProcessingEntryOutcome.Duplicate);
+        if (repeated > 0) parts.Add($"重复通知 {repeated} 条");
         if (run.SkippedCount > 0) parts.Add($"跳过 {run.SkippedCount} 条");
         if (run.LookupRounds > 0) parts.Add($"补查 {run.LookupRounds} 轮");
         if (run.RepairRequested > 0) parts.Add($"修复轮修正 {run.RepairFixed}/{run.RepairRequested} 条");
@@ -723,9 +725,10 @@ internal partial class AcademicDrawer
             ErrorSummary = run.ErrorSummary ?? "";
             CanRetry = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && run.Entries.Length > 0;
             SummaryLabel = BuildRunSummary(run);
+            var duplicateOnly = run.Entries.Length > 0 && run.Entries.All(entry => entry.Outcome == AcademicProcessingEntryOutcome.Duplicate);
             UsageLabel = run.TokenUsage is { } usage
                 ? $"用量：{usage.Describe()}（合计 {usage.InputTokens + usage.OutputTokens:N0} token）"
-                : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
+                : duplicateOnly ? "程序比对 · 0 token" : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
             if (run.PreviousFailedAttempts.Count > 0)
             {
                 var attempts = run.PreviousFailedAttempts.Prepend(run);
@@ -856,6 +859,7 @@ internal partial class AcademicDrawer
                     AcademicProcessingEntryOutcome.Updated => "更新事项",
                     AcademicProcessingEntryOutcome.Cancelled => "取消事项",
                     AcademicProcessingEntryOutcome.Notice => "纯知晓通知",
+                    AcademicProcessingEntryOutcome.Duplicate => "重复通知",
                     AcademicProcessingEntryOutcome.Unrelated => "归入无关",
                     AcademicProcessingEntryOutcome.RejectedByRule => "手动拒收",
                     AcademicProcessingEntryOutcome.Failed => "未处理",
