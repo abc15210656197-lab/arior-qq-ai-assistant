@@ -2,6 +2,7 @@ using System.IO;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services;
 
@@ -39,15 +40,15 @@ public sealed partial class LiveDesktopSession
     /// Nothing is uploaded or newly stored. The caller has checked that the group is authorized for the drawer.
     /// </summary>
     internal async Task<AcademicEvidenceImages> ReadAcademicEvidenceImagesAsync(string accountId, AcademicSource academicSource,
-        CancellationToken token, int? position = null)
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var source = ReadAcademicSource(accountId, academicSource);
         if (source is null || source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
             source.Conversation is { } conversation && (conversation.Kind != ConversationKind.Group || conversation.AccountId != accountId))
             return AcademicEvidenceImages.None;
-        var images = source.Elements.Where(element => element.Kind == MessageElementKind.Image &&
-            (position is null || element.Position == position)).Take(MaximumAcademicEvidenceImages).ToArray();
+        var images = source.Elements.Where(element => element.Kind == MessageElementKind.Image)
+            .Take(MaximumAcademicEvidenceImages).ToArray();
         if (images.Length == 0) return AcademicEvidenceImages.None;
         var imageOnly = source.Elements.All(element => element.Kind == MessageElementKind.Image || string.IsNullOrWhiteSpace(element.Text));
 
@@ -85,6 +86,37 @@ public sealed partial class LiveDesktopSession
             if (!string.Equals(_archive.BoundAccountId, accountId, StringComparison.Ordinal))
                 throw QqAttachmentFailures.Create("outside_scope");
             return ReadAcademicSource(accountId, academicSource) ?? throw QqAttachmentFailures.Create("outside_scope");
+        }
+    }
+
+    internal async Task OpenAcademicEvidenceImageAsync(string accountId, AcademicSource academicSource, int position,
+        Action verifyAuthorization, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        deadline.CancelAfter(AcademicImageReadTimeout);
+        var token = deadline.Token;
+        token.ThrowIfCancellationRequested();
+        verifyAuthorization();
+        var source = ReadAcademicSource(accountId, academicSource);
+        if (source is null || source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
+            source.Conversation is { } conversation && (conversation.Kind != ConversationKind.Group || conversation.AccountId != accountId) ||
+            source.Elements.SingleOrDefault(element => element.Position == position && element.Kind == MessageElementKind.Image)
+                is not { } image)
+            throw QqAttachmentFailures.Create("qq_attachment_unavailable");
+
+        VerifySource();
+        using var original = TryOpenAutomaticallyRetainedQqAttachment(source, image, token) ??
+            (await ReadQqImageSnapshotAsync(source, image, VerifySource, token).ConfigureAwait(false)).Bytes;
+        var identity = FormattableString.Invariant(
+            $"{accountId}\nqq-academic-image\n{source.GroupId}\n{source.MessageId}\n{source.ServerTimestampUtc:O}\n{position}");
+        await new AcademicOriginalImage(new OpenedAttachmentStore(_runtime))
+            .OpenAsync(identity, original, VerifySource, token).ConfigureAwait(false);
+
+        void VerifySource()
+        {
+            token.ThrowIfCancellationRequested();
+            verifyAuthorization();
+            QqImageDownload.VerifySameSource(source, image, ReadAcademicSource(accountId, academicSource));
         }
     }
 

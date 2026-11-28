@@ -86,7 +86,6 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         GroupMemoryManagementView? view = null;
         try
         {
-            AssertRelatedMessagesDisclosure();
             AssertHorizontalScrollBarIsSlimInHeldTray();
             AssertHeldTrayItemClicksIntoZoomingWeekDetailsAndSurvivesRefresh();
             AssertProposalResolutionRemovesRowImmediatelyWithoutDoubleSnapshotRead();

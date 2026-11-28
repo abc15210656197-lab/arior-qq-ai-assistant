@@ -100,13 +100,13 @@ internal sealed class AcademicCardAttachmentsModel : INotifyPropertyChanged
             {
                 imageIndex++;
                 var title = totalImages > 1 ? $"QQ 原图 {imageIndex}" : "QQ 原图";
-                var subtitle = "点击查看图片预览";
+                var subtitle = "用默认图片查看器打开";
                 TryAdd(new AcademicCardAttachment(
                     AcademicCardAttachmentKind.Image,
                     title,
                     subtitle,
                     source: item.Source,
-                    toolTip: $"查看{title}",
+                        toolTip: $"用系统默认图片查看器打开{title}",
                     imagePosition: item.Position),
                     dedupeKey: $"img:{item.Source.GroupId}:{item.Source.MessageId}:{item.Position}");
             }
@@ -238,16 +238,26 @@ internal partial class AcademicDrawer
 
         if (attachment.Source is { } imageSource && attachment.ImagePosition is int position)
         {
-            if (Window.GetWindow(this) is not { } owner) return;
-            var preview = new AcademicAttachmentPreview(owner, attachment.Title,
-                token => Task.Run(() => _source.ReadEvidenceImageAsync(imageSource, position, token), token));
-            if (preview.ShowDialog() == true && !_detached)
-                await RunAsync(() => _source.OpenEvidenceAsync(imageSource), "暂时无法打开原消息，请重试。");
+            SetActionError(null);
+            var notice = await OpenArchivedImageAsync(imageSource, position);
+            if (!_detached) SetActionError(notice);
             return;
         }
 
         if (attachment.Source is { } source)
             await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开原消息，请重试。");
+    }
+
+    internal async Task<string?> OpenArchivedImageAsync(AcademicSource source, int position,
+        CancellationToken cancellationToken = default)
+    {
+        if (_detached || cancellationToken.IsCancellationRequested) return null;
+        try
+        {
+            return await Task.Run(() => _source.OpenEvidenceImageAsync(source, position, cancellationToken), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return null; }
+        catch (Exception) { return AcademicOriginalImage.Unavailable; }
     }
 
     internal static string FormatCompactCardDay(DateOnly date)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -20,6 +21,7 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class FileLibraryWorkspaceIntegrationTests
 {
     private const string Text = "SYNTHETIC_FILE_LIBRARY_ONLY_6e6caa\n中文资料😀";
+    private const string TinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 
     [Fact]
     public async Task RevokingTheScopeDuringLegacyQqAttachmentReparseLeavesTheCacheEmpty()
@@ -122,6 +124,48 @@ public sealed class FileLibraryWorkspaceIntegrationTests
             }, default));
 
         Assert.Empty(Directory.EnumerateFiles(openedRoot, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task AcademicOriginalImageUsesDefaultViewerWithAnUnmodifiedManagedCopy()
+    {
+        using var fixture = new Fixture();
+        var bytes = Convert.FromBase64String(TinyPng);
+        using var original = new MemoryStream(bytes, writable: false);
+        var starts = new List<ProcessStartInfo>();
+        var opener = new AcademicOriginalImage(new OpenedAttachmentStore(fixture.Runtime), starts.Add);
+
+        await opener.OpenAsync("synthetic-image-3", original, () => { }, default);
+
+        var start = Assert.Single(starts);
+        Assert.True(start.UseShellExecute);
+        Assert.Equal("open", start.Verb);
+        Assert.Empty(start.Arguments);
+        Assert.StartsWith(Path.Combine(fixture.Runtime.Temp, "OpenedAttachments") + Path.DirectorySeparatorChar,
+            start.FileName, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(".png", Path.GetExtension(start.FileName));
+        Assert.Equal(bytes, File.ReadAllBytes(start.FileName));
+    }
+
+    [Fact]
+    public async Task AcademicOriginalImageRejectsNonImageBytesAndRechecksAuthorizationBeforeOpening()
+    {
+        using var fixture = new Fixture();
+        var starts = new List<ProcessStartInfo>();
+        var opener = new AcademicOriginalImage(new OpenedAttachmentStore(fixture.Runtime), starts.Add);
+        var openedRoot = Path.Combine(fixture.Runtime.Temp, "OpenedAttachments");
+        using var fakeImage = new MemoryStream("<html>图片不可用</html>"u8.ToArray());
+
+        await Assert.ThrowsAnyAsync<Exception>(() => opener.OpenAsync("synthetic-not-an-image", fakeImage, () => { }, default));
+        Assert.False(Directory.Exists(openedRoot));
+
+        using var original = new MemoryStream(Convert.FromBase64String(TinyPng), writable: false);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => opener.OpenAsync("synthetic-image-3", original, () =>
+        {
+            if (Directory.Exists(openedRoot) && Directory.EnumerateFiles(openedRoot, "*.png", SearchOption.AllDirectories).Any())
+                throw new UnauthorizedAccessException();
+        }, default));
+        Assert.Empty(starts);
     }
 
     [Fact]

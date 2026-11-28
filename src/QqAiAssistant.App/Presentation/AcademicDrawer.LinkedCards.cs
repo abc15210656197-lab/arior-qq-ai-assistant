@@ -11,7 +11,6 @@ internal partial class AcademicDrawer
     internal sealed record RelatedMessage(string Heading, string? Quote, AcademicDrawerEvidence Original)
     {
         internal string? Summary { get; init; }
-        public int ReferenceNumber { get; init; }
         public bool IsSupplement => Heading == "补充通知";
         public string SourceLabel => Original.Source.GroupName;
         public string SentAtLabel => BeijingTime.DateTimeWithWeekday(Original.Source.SentAtUtc);
@@ -32,10 +31,8 @@ internal partial class AcademicDrawer
         public string Action => Value.Status == AcademicClarificationStatus.Pending ? "去回答" : "查看补充记录";
     }
 
-    internal sealed record RelatedThread(string RootItemId, IReadOnlyList<RelatedMessage> Messages,
-        IReadOnlyList<RelatedQuestion> Questions)
+    internal sealed record RelatedThread(IReadOnlyList<RelatedMessage> Messages, IReadOnlyList<RelatedQuestion> Questions)
     {
-        public RelatedMessage? OriginalNotice { get; } = Messages.FirstOrDefault(message => message.Heading == "原通知");
         public IReadOnlyList<RelatedMessage> Supplements { get; } = Messages.Where(message => message.IsSupplement).ToArray();
         public string? OriginalSignupId { get; init; }
         public bool CanOpenOriginalSignup => OriginalSignupId is not null;
@@ -43,14 +40,27 @@ internal partial class AcademicDrawer
 
     internal sealed class CardLinks : INotifyPropertyChanged
     {
+        private bool _isExpanded;
         public event PropertyChangedEventHandler? PropertyChanged;
         public RelatedThread? Thread { get; private set; }
         public bool HasThread => Thread is not null;
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set
+            {
+                if (_isExpanded == value) return;
+                _isExpanded = value;
+                PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
+            }
+        }
+
         internal void Update(RelatedThread? thread)
         {
             if (ReferenceEquals(thread, Thread)) return;
             var previouslyHadThread = HasThread;
             Thread = thread;
+            if (thread is null) IsExpanded = false;
             PropertyChanged?.Invoke(this, new(nameof(Thread)));
             if (previouslyHadThread != HasThread) PropertyChanged?.Invoke(this, new(nameof(HasThread)));
         }
@@ -163,10 +173,9 @@ internal partial class AcademicDrawer
                 }).OrderBy(message => message.Heading != "原通知").ThenBy(message => message.Original.Source.SentAtUtc)
                 .ThenBy(message => message.Original.Source.GroupId, StringComparer.Ordinal)
                 .ThenBy(message => message.Original.Source.MessageId, StringComparer.Ordinal)
-                .ThenBy(message => message.Original.Source.IsCommunity)
-                .Select((message, offset) => message with { ReferenceNumber = offset + 1 }).ToArray();
+                .ThenBy(message => message.Original.Source.IsCommunity).ToArray();
             if (messages.Length == 0 || (messages.Length == 1 && personal.Length == 0 && related.Length == 1)) continue;
-            var thread = new RelatedThread(rootId, messages, personal);
+            var thread = new RelatedThread(messages, personal);
             foreach (var item in related)
                 index.Items[item.Id] = item.RelatedDeclinedRegistrationId == rootId && item.Id != rootId &&
                     main.Sources.Any(Allowed)
@@ -264,13 +273,13 @@ internal partial class AcademicDrawer
         catch (Exception) { return null; }
     }
 
-    internal async Task<AcademicEvidenceImages> ReadRelatedPictureAsync(RelatedMessage message, int position,
-        CancellationToken cancellationToken)
+    internal Task<string?> OpenRelatedPictureAsync(RelatedMessage message, int position,
+        CancellationToken cancellationToken = default)
     {
         var source = message.Original.Source;
-        if (!CanReadRelatedSource(source)) return AcademicEvidenceImages.None;
-        var picture = await Task.Run(() => _source.ReadEvidenceImageAsync(source, position, cancellationToken), cancellationToken);
-        return CanReadRelatedSource(source) ? picture : AcademicEvidenceImages.None;
+        return CanReadRelatedSource(source)
+            ? OpenArchivedImageAsync(source, position, cancellationToken)
+            : Task.FromResult<string?>("当前无法查看这条消息的图片。");
     }
 
     internal void OpenRelatedQuestion(RelatedQuestion question)

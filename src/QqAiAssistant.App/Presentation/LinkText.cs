@@ -15,6 +15,7 @@ namespace QqAiAssistant.App.Presentation;
 /// </summary>
 public static class LinkText
 {
+    private const string ChineseSentencePunctuation = "。，、；：！？“”‘’（）《》【】「」『』";
     private static readonly Brush DefaultLinkBrush = FrozenBrush("#6A005E");
     private static readonly Brush CardSurface = FrozenBrush("#FBF8FB");
     private static readonly Brush CardHoverSurface = FrozenBrush("#F5ECF4");
@@ -48,6 +49,9 @@ public static class LinkText
         "LinkForeground", typeof(Brush), typeof(LinkText),
         new PropertyMetadata(DefaultLinkBrush, OnTextChanged));
 
+    public static readonly DependencyProperty CompactProseLinksProperty = DependencyProperty.RegisterAttached(
+        "CompactProseLinks", typeof(bool), typeof(LinkText), new PropertyMetadata(false, OnTextChanged));
+
     public static readonly DependencyProperty ExtractedLinksFromProperty = DependencyProperty.RegisterAttached(
         "ExtractedLinksFrom", typeof(string), typeof(LinkText),
         new PropertyMetadata(null, OnExtractedLinksChanged));
@@ -62,6 +66,9 @@ public static class LinkText
     public static Brush GetLinkForeground(DependencyObject element) => (Brush)element.GetValue(LinkForegroundProperty);
     public static void SetLinkForeground(DependencyObject element, Brush value) => element.SetValue(LinkForegroundProperty, value);
 
+    public static bool GetCompactProseLinks(DependencyObject element) => (bool)element.GetValue(CompactProseLinksProperty);
+    public static void SetCompactProseLinks(DependencyObject element, bool value) => element.SetValue(CompactProseLinksProperty, value);
+
     public static string? GetExtractedLinksFrom(DependencyObject element) => (string?)element.GetValue(ExtractedLinksFromProperty);
     public static void SetExtractedLinksFrom(DependencyObject element, string? value) => element.SetValue(ExtractedLinksFromProperty, value);
 
@@ -71,7 +78,7 @@ public static class LinkText
     private static void OnTextChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is not TextBlock block) return;
-        PopulateInlines(block, GetText(block), GetLinkForeground(block) ?? DefaultLinkBrush);
+        PopulateInlines(block, GetText(block), GetLinkForeground(block) ?? DefaultLinkBrush, GetCompactProseLinks(block));
     }
 
     private static void OnExtractedLinksChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -91,7 +98,7 @@ public static class LinkText
         panel.Visibility = Visibility.Visible;
     }
 
-    internal static void PopulateInlines(TextBlock block, string? text, Brush linkBrush)
+    internal static void PopulateInlines(TextBlock block, string? text, Brush linkBrush, bool compactProseLinks = false)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -106,7 +113,7 @@ public static class LinkText
         }
 
         var items = new List<Inline>();
-        var hasLink = false;
+        var formatted = false;
         var plain = new StringBuilder();
         void Flush()
         {
@@ -126,17 +133,24 @@ public static class LinkText
                     Flush();
                     var shortLabel = LinkDisplayFormatter.FormatInlineLinkLabel(label, uri);
                     items.Add(CreateInlineHyperlink(shortLabel, uri, linkBrush));
-                    hasLink = true;
+                    formatted = true;
+                    index = end;
+                    continue;
+                }
+                if (compactProseLinks && StartsWithWebUrl(trimmedUrl.AsSpan()))
+                {
+                    plain.Append(uri is null ? "链接" : "QQ 附件");
+                    formatted = true;
                     index = end;
                     continue;
                 }
             }
-            if (text.AsSpan(index).StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                text.AsSpan(index).StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            if (StartsWithWebUrl(text.AsSpan(index)))
             {
                 var urlEnd = index;
                 while (urlEnd < text.Length && !char.IsWhiteSpace(text[urlEnd]) &&
-                       text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}'))
+                       text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}') &&
+                       (!compactProseLinks || !ChineseSentencePunctuation.Contains(text[urlEnd])))
                     urlEnd++;
                 var raw = LinkDisplayFormatter.TrimUrlPunctuation(text[index..urlEnd]);
                 if (AnswerLinkPolicy.TryGetWebUri(raw, out var uri) && uri is not null &&
@@ -145,7 +159,14 @@ public static class LinkText
                     Flush();
                     var shortLabel = LinkDisplayFormatter.FormatInlineLinkLabel(null, uri);
                     items.Add(CreateInlineHyperlink(shortLabel, uri, linkBrush));
-                    hasLink = true;
+                    formatted = true;
+                    index += raw.Length;
+                    continue;
+                }
+                if (compactProseLinks)
+                {
+                    plain.Append(uri is null ? "链接" : "QQ 附件");
+                    formatted = true;
                     index += raw.Length;
                     continue;
                 }
@@ -153,7 +174,7 @@ public static class LinkText
             plain.Append(text[index++]);
         }
         Flush();
-        if (!hasLink)
+        if (!formatted)
         {
             block.Text = text;
             return;
@@ -162,6 +183,9 @@ public static class LinkText
         foreach (var item in items)
             block.Inlines.Add(item);
     }
+
+    private static bool StartsWithWebUrl(ReadOnlySpan<char> value) =>
+        value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
 
     private static Hyperlink CreateInlineHyperlink(string shortLabel, Uri uri, Brush foreground)
     {

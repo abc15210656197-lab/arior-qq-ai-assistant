@@ -168,6 +168,30 @@ public sealed class LinkPresentationTests
     });
 
     [Fact]
+    public void Compact_prose_links_keep_Chinese_text_and_hide_unopenable_addresses() => InSta(() =>
+    {
+        const string formUrl = "https://table.nju.edu.cn/forms/活动%EF%BC%8C报名";
+        const string noticeUrl = "https://jw.nju.edu.cn/news/活动，通知";
+        const string attachmentUrl = "https://multimedia.nt.qq.com.cn/download?id=attachment";
+        var block = new TextBlock();
+        LinkText.SetCompactProseLinks(block, true);
+        LinkText.SetText(block, $"填写 {formUrl}，随后查看[官方通知]({noticeUrl})。图片 {attachmentUrl}，详见群聊。");
+
+        Assert.Collection(block.Inlines.OfType<Hyperlink>(),
+            link => Assert.Equal(new Uri(formUrl), link.NavigateUri),
+            link => Assert.Equal(new Uri(noticeUrl), link.NavigateUri));
+        var rendered = string.Concat(block.Inlines.Select(inline =>
+            inline is Run run ? run.Text : new TextRange(inline.ContentStart, inline.ContentEnd).Text));
+        Assert.Equal("填写 南大表单 ↗，随后查看官方通知 ↗。图片 QQ 附件，详见群聊。", rendered);
+
+        LinkText.SetText(block, "地址 http://127.0.0.1/example，请在原消息中核对。");
+        Layout(block);
+        var plainText = Assert.IsType<Run>(Assert.Single(block.Inlines));
+        Assert.Equal("地址 链接，请在原消息中核对。", plainText.Text);
+        Assert.True(block.DesiredSize.Width > 0);
+    });
+
+    [Fact]
     public void Academic_drawer_rows_and_linked_materials_shorten_urls_without_losing_uri()
     {
         const string formUrl = "https://table.nju.edu.cn/dtable/forms/9876543210";

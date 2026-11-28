@@ -3,12 +3,12 @@ using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Tests.Presentation;
 
-public sealed class AcademicDrawerFootnoteDataTests
+public sealed class AcademicDrawerRelatedMessageDataTests
 {
     private static readonly DateTimeOffset OriginalTime = new(2026, 10, 20, 2, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void DuplicateFollowUpKeepsSummaryAndChronologicalReferenceNumber()
+    public void DuplicateFollowUpKeepsSummaryAndChronologicalMessageOrder()
     {
         var original = Source("original");
         var earlier = Source("a", 1);
@@ -25,11 +25,10 @@ public sealed class AcademicDrawerFootnoteDataTests
         var parents = new Dictionary<string, string> { [related.Id] = item.Id };
         var thread = AcademicDrawer.BuildRelatedIndex([related, item], [], [], Groups("g"), parents).Items[item.Id];
 
-        Assert.Equal(original, thread.OriginalNotice?.Original.Source);
         Assert.Collection(thread.Messages,
-            message => Assert.Equal((1, original), (message.ReferenceNumber, message.Original.Source)),
-            message => Assert.Equal((2, earlier), (message.ReferenceNumber, message.Original.Source)),
-            message => Assert.Equal((3, later), (message.ReferenceNumber, message.Original.Source)));
+            message => Assert.Equal(original, message.Original.Source),
+            message => Assert.Equal(earlier, message.Original.Source),
+            message => Assert.Equal(later, message.Original.Source));
         Assert.Collection(thread.Supplements,
             message => Assert.Equal("先在活动室集合。", message.Text),
             message =>
@@ -81,7 +80,6 @@ public sealed class AcademicDrawerFootnoteDataTests
         Assert.Equal(2, messages.Count);
         var supplement = Assert.Single(index.Items[item.Id].Supplements);
         Assert.Equal(photo, supplement.Original.Source);
-        Assert.Equal(2, supplement.ReferenceNumber);
         Assert.Null(supplement.Text);
     }
 
@@ -95,6 +93,24 @@ public sealed class AcademicDrawerFootnoteDataTests
         var index = AcademicDrawer.BuildRelatedIndex([main, child], [], [], Groups("g"), parents, Groups());
 
         Assert.Empty(index.Items);
+    }
+
+    [Fact]
+    public void RelatedMessagesStartClosedAndCollapseIfThreadIsRemoved()
+    {
+        var links = new AcademicDrawer.CardLinks();
+        var thread = new AcademicDrawer.RelatedThread([], []);
+
+        links.Update(thread);
+        Assert.True(links.HasThread);
+        Assert.False(links.IsExpanded);
+        links.IsExpanded = true;
+        links.Update(thread with { OriginalSignupId = "signup" });
+        Assert.True(links.IsExpanded);
+
+        links.Update(null);
+        Assert.False(links.HasThread);
+        Assert.False(links.IsExpanded);
     }
 
     private static AcademicSource Source(string id, int minutes = 0) => new(id, "g", "通知群", OriginalTime.AddMinutes(minutes));

@@ -1272,7 +1272,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                               </Grid.ColumnDefinitions>
-                              <TextBlock x:Name="LinkedCardTitle" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
+                              <TextBlock p:LinkText.Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
                                          LineHeight="20" Margin="0,0,8,0">
                                 <TextBlock.Style>
                                   <Style TargetType="TextBlock">
@@ -1317,11 +1317,6 @@
                                 </TextBlock>
                                 <WrapPanel HorizontalAlignment="Right" MaxWidth="220"
                                            Visibility="{Binding CanInteract, Converter={StaticResource BooleanVisibility}}">
-                                  <Button Content="{Binding Links.Thread.Messages.Count}" ContentStringFormat="查看引用 {0}"
-                                          AutomationProperties.Name="{Binding Links.Thread.Messages.Count, StringFormat=查看引用 {0}}"
-                                          Tag="{Binding ElementName=LinkedCardFootnotes}" Click="OpenLatestReference_OnClick"
-                                          Style="{StaticResource AcademicCardHeaderAction}"
-                                          Visibility="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
                                   <Button Content="已读" Tag="Read" Click="ItemDisposition_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
                                           Visibility="{Binding CanMarkRead, Converter={StaticResource BooleanVisibility}}"/>
                                   <Button Content="挂起" Tag="Held" Click="ItemDisposition_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
@@ -1436,10 +1431,6 @@
                                                Visibility="{Binding HasCardSourceShort, Converter={StaticResource BooleanVisibility}}"/>
                                   </StackPanel>
                                 </Grid>
-
-                                <p:AcademicMessageFootnotes x:Name="LinkedCardFootnotes" Thread="{Binding Links.Thread}" TitleText="{Binding Title}"
-                                                            TitleTarget="{Binding ElementName=LinkedCardTitle}"
-                                                            TitleLinkBrush="{Binding ElementName=LinkedCardTitle, Path=(p:LinkText.LinkForeground)}"/>
 
                                 <!-- Inline Review Reason / Unrelated Reason / Registration Decision or Multi-Session Picker -->
                                 <Border Background="#FBF3E2" BorderBrush="#E7CF9D" BorderThickness="1" CornerRadius="6"
@@ -1714,6 +1705,9 @@
                       </Grid>
                     </p:AcademicRoundedClipHost>
                   </Border>
+                  <p:AcademicRelatedMessages Thread="{Binding Links.Thread}" IsExpanded="{Binding Links.IsExpanded, Mode=TwoWay}"
+                                             Margin="23,-6,23,5" IsEnabled="{Binding CanInteract}"
+                                             Visibility="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
                 </StackPanel>
               </DataTemplate>
 
@@ -2062,8 +2056,9 @@
 
               <!-- Clarification Q&A Card (Warm Brown-Gold Palette, Zero Purple) -->
               <DataTemplate x:Key="ChecklistClarificationTemplate">
-                <Border Style="{StaticResource AcademicTwoZoneCardBorder}">
-                  <p:AcademicRoundedClipHost Radius="11">
+                <StackPanel>
+                  <Border Style="{StaticResource AcademicTwoZoneCardBorder}">
+                    <p:AcademicRoundedClipHost Radius="11">
                     <Grid>
                       <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -2099,11 +2094,6 @@
                               </TextBlock.Style>
                             </TextBlock>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                              <Button Content="{Binding Links.Thread.Messages.Count}" ContentStringFormat="查看引用 {0}"
-                                      AutomationProperties.Name="{Binding Links.Thread.Messages.Count, StringFormat=查看引用 {0}}"
-                                      Tag="{Binding ElementName=ClarificationFootnotes}" Click="OpenLatestReference_OnClick"
-                                      Style="{StaticResource AcademicCardHeaderAction}"
-                                      Visibility="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
                               <Button Content="暂不回答" Click="DismissClarification_OnClick"
                                       Style="{StaticResource AcademicCardHeaderAction}"
                                       Visibility="{Binding CanDismiss, Converter={StaticResource BooleanVisibility}}"/>
@@ -2229,10 +2219,13 @@
                           </StackPanel>
                         </Border>
                       </Expander>
-                      <p:AcademicMessageFootnotes x:Name="ClarificationFootnotes" Grid.Row="2" Thread="{Binding Links.Thread}" Margin="15,0"/>
                     </Grid>
-                  </p:AcademicRoundedClipHost>
-                </Border>
+                    </p:AcademicRoundedClipHost>
+                  </Border>
+                  <p:AcademicRelatedMessages Thread="{Binding Links.Thread}" IsExpanded="{Binding Links.IsExpanded, Mode=TwoWay}"
+                                             Margin="23,-6,23,5"
+                                             Visibility="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
+                </StackPanel>
               </DataTemplate>
             </ListBox.Resources>
           </ListBox>

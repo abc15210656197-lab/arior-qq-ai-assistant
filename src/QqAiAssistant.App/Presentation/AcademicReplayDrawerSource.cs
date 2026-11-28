@@ -57,7 +57,7 @@ internal sealed partial class AcademicReplayDrawerSource : IAcademicDrawerSource
     /// <summary>Synthetic evidence pictures for layout and demonstration fixtures; none by default.</summary>
     internal Func<AcademicSource, AcademicEvidenceImages>? EvidenceImages { get; set; }
     internal Func<AcademicSource, IReadOnlyList<AcademicEvidenceMediaItem>>? EvidenceAttachments { get; set; }
-    internal Func<AcademicSource, int, CancellationToken, Task<AcademicEvidenceImages>>? EvidenceImage { get; set; }
+    internal Func<AcademicSource, int, CancellationToken, Task<string?>>? EvidenceImageOpener { get; set; }
 
     public Task<AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
         Task.FromResult(EvidenceImages?.Invoke(source) ?? AcademicEvidenceImages.None);
@@ -65,8 +65,8 @@ internal sealed partial class AcademicReplayDrawerSource : IAcademicDrawerSource
     public Task<IReadOnlyList<AcademicEvidenceMediaItem>> ReadEvidenceAttachmentsAsync(AcademicSource source) =>
         Task.FromResult(EvidenceAttachments?.Invoke(source) ?? []);
 
-    public Task<AcademicEvidenceImages> ReadEvidenceImageAsync(AcademicSource source, int position, CancellationToken cancellationToken) =>
-        EvidenceImage?.Invoke(source, position, cancellationToken) ?? Task.FromResult(AcademicEvidenceImages.None);
+    public Task<string?> OpenEvidenceImageAsync(AcademicSource source, int position, CancellationToken cancellationToken) =>
+        EvidenceImageOpener?.Invoke(source, position, cancellationToken) ?? Task.FromResult<string?>(AcademicOriginalImage.Unavailable);
 
     public event Action? Changed;
 
