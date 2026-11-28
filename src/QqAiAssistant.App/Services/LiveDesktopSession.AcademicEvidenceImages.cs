@@ -24,7 +24,10 @@ internal sealed record AcademicEvidenceMediaItem(
     int Position,
     AcademicMediaKind Kind,
     string? FileName,
-    long? SizeBytes);
+    long? SizeBytes)
+{
+    internal bool ImageOnlyMessage { get; init; }
+}
 
 public sealed partial class LiveDesktopSession
 {
@@ -36,14 +39,15 @@ public sealed partial class LiveDesktopSession
     /// Nothing is uploaded or newly stored. The caller has checked that the group is authorized for the drawer.
     /// </summary>
     internal async Task<AcademicEvidenceImages> ReadAcademicEvidenceImagesAsync(string accountId, AcademicSource academicSource,
-        CancellationToken token)
+        CancellationToken token, int? position = null)
     {
         token.ThrowIfCancellationRequested();
         var source = ReadAcademicSource(accountId, academicSource);
         if (source is null || source.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) ||
             source.Conversation is { } conversation && (conversation.Kind != ConversationKind.Group || conversation.AccountId != accountId))
             return AcademicEvidenceImages.None;
-        var images = source.Elements.Where(element => element.Kind == MessageElementKind.Image).Take(MaximumAcademicEvidenceImages).ToArray();
+        var images = source.Elements.Where(element => element.Kind == MessageElementKind.Image &&
+            (position is null || element.Position == position)).Take(MaximumAcademicEvidenceImages).ToArray();
         if (images.Length == 0) return AcademicEvidenceImages.None;
         var imageOnly = source.Elements.All(element => element.Kind == MessageElementKind.Image || string.IsNullOrWhiteSpace(element.Text));
 
@@ -97,12 +101,15 @@ public sealed partial class LiveDesktopSession
         var media = AcademicNoticeContextSelector.MediaOf(source, academicSource);
         if (media.Count == 0) return [];
         var results = new List<AcademicEvidenceMediaItem>(media.Count);
+        var imageOnly = source.Elements.Any(element => element.Kind == MessageElementKind.Image) &&
+            source.Elements.All(element => element.Kind == MessageElementKind.Image || string.IsNullOrWhiteSpace(element.Text));
         foreach (var reference in media)
         {
             var fileName = reference.Kind == AcademicMediaKind.File
                 ? reference.FileName ?? FileDisplayName(source.Elements.FirstOrDefault(element => element.Position == reference.Position)!)
                 : null;
-            results.Add(new AcademicEvidenceMediaItem(academicSource, reference.Position, reference.Kind, fileName, reference.Size));
+            results.Add(new AcademicEvidenceMediaItem(academicSource, reference.Position, reference.Kind, fileName, reference.Size)
+                { ImageOnlyMessage = imageOnly });
         }
         return results;
     }

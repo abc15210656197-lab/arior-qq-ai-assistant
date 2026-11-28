@@ -22,10 +22,19 @@ internal sealed class AcademicEvidencePictures(AcademicSource source) : INotifyP
     public bool HasImages => Images.Count > 0;
     public bool HasNotice => !string.IsNullOrWhiteSpace(Notice);
     /// <summary>The message is only pictures and they are shown: the recognized text is folded away.</summary>
-    public bool HidesText => ImageOnly && HasImages;
+    public bool HidesText => ImageOnly && (HasImages || _hasImageAttachment);
     public bool ShowsText => !HidesText;
-    internal bool Requested { get; set; }
+    private bool _hasImageAttachment;
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void MarkImageOnlyAttachment()
+    {
+        if (_hasImageAttachment) return;
+        _hasImageAttachment = true;
+        ImageOnly = true;
+        PropertyChanged?.Invoke(this, new(nameof(HidesText)));
+        PropertyChanged?.Invoke(this, new(nameof(ShowsText)));
+    }
 
     internal void Apply(AcademicEvidenceImages value)
     {
@@ -61,28 +70,6 @@ internal sealed class AcademicEvidencePictures(AcademicSource source) : INotifyP
 internal partial class AcademicDrawer
 {
     private readonly Dictionary<(string Group, string Message), Task<AcademicEvidenceImages>> _evidencePictures = [];
-
-    private async void EvidenceExpander_OnExpanded(object sender, RoutedEventArgs args)
-    {
-        // Only the evidence fold itself, not a fold nested inside it.
-        if (!ReferenceEquals(sender, args.OriginalSource) || sender is not Expander { DataContext: var context }) return;
-        var pictures = context switch
-        {
-            AcademicDrawerRow row => row.Pictures,
-            ProposalRow proposal => proposal.Pictures,
-            _ => null
-        };
-        if (pictures is null || pictures.Requested || _detached) return;
-        pictures.Requested = true;
-        AcademicEvidenceImages images;
-        try { images = await ReadEvidencePicturesAsync(pictures.Source); }
-        catch (Exception)
-        {
-            pictures.Requested = false;
-            return;
-        }
-        if (!_detached) pictures.Apply(images);
-    }
 
     /// <summary>One read per evidence message, shared by the evidence folds and the week detail; a failed read is forgotten.</summary>
     private async Task<AcademicEvidenceImages> ReadEvidencePicturesAsync(AcademicSource source)

@@ -1,12 +1,12 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Automation.Peers;
-using System.Windows.Automation.Provider;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Interop;
+using System.Windows.Documents;
 using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Tests.Presentation;
@@ -48,7 +48,7 @@ public sealed partial class GroupMemoryManagementRenderTests
         var next = first with { MessageId = "qr", SentAtUtc = now.AddMinutes(1) };
         var item = new AcademicItem("main", new("工作坊报名", AcademicItemKind.Task, "报名通知"), AcademicItemStatus.Active,
             [first, next], PreviousValues: [new(new("工作坊报名", AcademicItemKind.Task, "报名通知"), first, now)
-                { FollowUp = new(new(first, "报名通知"), new(next, "查询二维码"), "公布结果", null) }])
+                { FollowUp = new(new(first, "报名二维码，录取结果请另行查询。"), new(next, "扫描该二维码可以查询"), "公布结果", null) }])
             { Disposition = AcademicItemDisposition.Pending };
         var question = new AcademicClarificationQuestion("answer", "报名", "工作坊", "工作坊", "你报名了吗？", "是否需要查看结果", next, "公布结果",
             AcademicClarificationStatus.Pending, null, now, now);
@@ -62,44 +62,100 @@ public sealed partial class GroupMemoryManagementRenderTests
                 return Task.CompletedTask;
             });
             var picture = Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==");
-            replay.EvidenceImages = source => source.MessageId == "qr"
-                ? new([picture], true, null) : QqAiAssistant.App.Services.AcademicEvidenceImages.None;
-            using var host = new HwndSource(new HwndSourceParameters("Related messages", 1100, 850)
-                { PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000) });
+            var imageReads = new List<(string Message, int Position)>();
+            replay.EvidenceAttachments = source => source.MessageId == "qr"
+                ? [new(source, 2, AcademicMediaKind.Image, null, null), new(source, 5, AcademicMediaKind.Image, null, null)]
+                : [new(source, 0, AcademicMediaKind.Image, null, null)];
+            replay.EvidenceImages = _ => throw new InvalidOperationException("Footnotes should open one image position at a time.");
+            replay.EvidenceImage = (source, position, _) =>
+            {
+                imageReads.Add((source.MessageId, position));
+                return Task.FromResult(new AcademicEvidenceImages([picture], true, null));
+            };
             AsInApplication(() =>
             {
                 var drawer = new AcademicDrawer(replay);
+                var host = new Window
+                {
+                    Content = drawer, Width = 1100, Height = 850, Left = -10000, Top = -10000,
+                    WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false
+                };
                 try
                 {
-                    host.RootVisual = drawer;
+                    host.Show();
                     Layout(drawer, 1100, 850);
                     var list = (ListBox)drawer.FindName("ItemList");
-                    var deadline = DateTime.UtcNow.AddSeconds(5);
-                    while (DateTime.UtcNow < deadline && Descendants(list).OfType<ToggleButton>()
-                               .Count(toggle => Equals(toggle.Content, "补充") && toggle.IsVisible) < 2)
-                        Dispatcher.CurrentDispatcher.Invoke(() => Thread.Sleep(5), DispatcherPriority.ContextIdle);
-                    var toggles = Descendants(list).OfType<ToggleButton>().Where(toggle => Equals(toggle.Content, "补充") && toggle.IsVisible).ToArray();
-                    Assert.Equal(2, toggles.Length);
-                    var toggle = Assert.Single(toggles, button => button.DataContext is AcademicDrawer.AcademicDrawerRow);
-                    ((IToggleProvider)new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)!).Toggle();
+                    var footnotes = Assert.Single(Descendants(list).OfType<AcademicMessageFootnotes>(),
+                        control => control.DataContext is AcademicDrawer.AcademicDrawerRow);
+                    WaitFor(() => footnotes.Thread?.Messages.Count == 2);
+                    var title = Assert.IsType<TextBlock>(footnotes.TitleTarget);
                     Layout(drawer, 1100, 850);
-                    deadline = DateTime.UtcNow.AddSeconds(5);
-                    bool PictureVisible() => Descendants(list).OfType<Image>().Any(image => image.IsVisible &&
-                        image.Source is not null && Equals(image.ToolTip, "QQ 原图（本机预览）"));
-                    while (DateTime.UtcNow < deadline && !PictureVisible())
-                        Dispatcher.CurrentDispatcher.Invoke(() => Thread.Sleep(5), DispatcherPriority.ContextIdle);
-                    Assert.True(PictureVisible());
-                    var qr = Assert.Single(Descendants(list).OfType<Button>(), b => b.IsVisible &&
-                        b.DataContext is AcademicDrawer.AcademicDrawerEvidence { Source.MessageId: "qr" });
-                    qr.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, qr));
+                    var marker = Assert.IsType<Button>(Assert.Single(title.Inlines.OfType<InlineUIContainer>()).Child);
+                    Assert.True(marker.IsVisible);
+                    Assert.True(marker.Focusable);
+                    Assert.StartsWith("查看引用 1", AutomationProperties.GetName(marker));
+                    Assert.Empty(imageReads);
+
+                    Click(marker);
+                    var popup = Assert.IsType<Popup>(footnotes.FindName("FootnotePopup"));
+                    var notePanel = Assert.IsType<Grid>(footnotes.FindName("NotePanel"));
+                    var quote = Assert.IsType<Border>(footnotes.FindName("QuoteBody"));
+                    var image = Assert.IsType<Image>(footnotes.FindName("CurrentPicture"));
+                    WaitFor(() => popup.IsOpen && notePanel.IsVisible);
+                    Assert.Equal(first, Assert.IsType<AcademicDrawer.RelatedMessage>(notePanel.DataContext).Original.Source);
+                    var viewPictures = Assert.IsType<Button>(footnotes.FindName("ViewPictures"));
+                    WaitFor(() => viewPictures.Visibility == Visibility.Visible);
+                    Assert.Equal("查看图片", viewPictures.Content);
+                    Assert.Equal(Visibility.Collapsed, quote.Visibility);
+                    Click(Assert.IsType<Button>(footnotes.FindName("ToggleQuote")));
+                    Assert.Equal(Visibility.Visible, quote.Visibility);
+                    Assert.Null(image.Source);
+
+                    Click(Assert.IsType<Button>(footnotes.FindName("NextNote")));
+                    Assert.Equal(next, Assert.IsType<AcademicDrawer.RelatedMessage>(notePanel.DataContext).Original.Source);
+                    Assert.Equal(Visibility.Collapsed, quote.Visibility);
+                    WaitFor(() => viewPictures.Visibility == Visibility.Visible);
+                    Assert.Equal("查看查询码", viewPictures.Content);
+                    Assert.Empty(imageReads);
+                    Click(viewPictures);
+                    WaitFor(() => image.Source is not null);
+                    Assert.Equal(("qr", 2), Assert.Single(imageReads));
+                    Click(Assert.IsType<Button>(footnotes.FindName("NextPicture")));
+                    WaitFor(() => imageReads.Count == 2 && image.Source is not null);
+                    Assert.Equal(("qr", 5), imageReads[1]);
+                    Click(Assert.IsType<Button>(footnotes.FindName("ClosePicture")));
+                    Assert.Null(image.Source);
+                    Assert.True(popup.IsOpen);
+                    Click(Assert.Single(Descendants(notePanel).OfType<Button>(), button => Equals(button.Content, "打开 QQ 原消息")));
                     Assert.Equal(next, opened);
+                    Assert.False(popup.IsOpen);
+
+                    var latest = Assert.Single(Descendants(list).OfType<Button>(), button => ReferenceEquals(button.Tag, footnotes));
+                    Click(latest);
+                    WaitFor(() => popup.IsOpen && notePanel.IsVisible);
+                    Assert.Equal(next, Assert.IsType<AcademicDrawer.RelatedMessage>(notePanel.DataContext).Original.Source);
+                    Click(Assert.IsType<Button>(footnotes.FindName("CloseNote")));
+                    Assert.False(popup.IsOpen);
+                    var questions = Assert.IsType<Expander>(footnotes.FindName("RelatedQuestions"));
+                    questions.IsExpanded = true;
+                    Layout(drawer, 1100, 850);
                     var answer = Assert.Single(Descendants(list).OfType<Button>(), b => b.IsVisible && Equals(b.Content, "去回答"));
-                    answer.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, answer));
+                    Click(answer);
                     Assert.Contains(list.Items.Cast<object>(), row => row is AcademicDrawer.ClarificationRow { Question: "你报名了吗？", CanDismiss: true });
                 }
-                finally { drawer.Detach(); host.RootVisual = null; }
+                finally { drawer.Detach(); host.Close(); }
             });
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+
+        static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+
+        static void WaitFor(Func<bool> ready)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!ready() && DateTime.UtcNow < deadline)
+                Dispatcher.CurrentDispatcher.Invoke(() => Thread.Sleep(5), DispatcherPriority.ContextIdle);
+            Assert.True(ready());
+        }
     }
 }

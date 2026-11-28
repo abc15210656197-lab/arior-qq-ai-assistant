@@ -1,7 +1,8 @@
 using System.ComponentModel;
-using System.Windows;
 using System.Windows.Controls;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Presentation;
 
@@ -9,9 +10,18 @@ internal partial class AcademicDrawer
 {
     internal sealed record RelatedMessage(string Heading, string? Quote, AcademicDrawerEvidence Original)
     {
-        public AcademicEvidencePictures Pictures { get; } = new(Original.Source);
         internal string? Summary { get; init; }
-        public string Caption => string.IsNullOrWhiteSpace(Summary) ? Heading : Heading + " · " + Summary;
+        public int ReferenceNumber { get; init; }
+        public bool IsSupplement => Heading == "补充通知";
+        public string SourceLabel => Original.Source.GroupName;
+        public string SentAtLabel => BeijingTime.DateTimeWithWeekday(Original.Source.SentAtUtc);
+        public string? Text => SupplementText(Summary) ?? SupplementText(Quote);
+
+        private static string? SupplementText(string? text)
+        {
+            var display = text?.Trim();
+            return display is null or "" or "[图片]" or "［图片］" or "【图片】" ? null : display;
+        }
     }
 
     internal sealed record RelatedQuestion(AcademicClarificationQuestion Value)
@@ -22,9 +32,11 @@ internal partial class AcademicDrawer
         public string Action => Value.Status == AcademicClarificationStatus.Pending ? "去回答" : "查看补充记录";
     }
 
-    internal sealed record RelatedThread(string Title, IReadOnlyList<RelatedMessage> Messages,
+    internal sealed record RelatedThread(string RootItemId, IReadOnlyList<RelatedMessage> Messages,
         IReadOnlyList<RelatedQuestion> Questions)
     {
+        public RelatedMessage? OriginalNotice { get; } = Messages.FirstOrDefault(message => message.Heading == "原通知");
+        public IReadOnlyList<RelatedMessage> Supplements { get; } = Messages.Where(message => message.IsSupplement).ToArray();
         public string? OriginalSignupId { get; init; }
         public bool CanOpenOriginalSignup => OriginalSignupId is not null;
     }
@@ -34,24 +46,13 @@ internal partial class AcademicDrawer
         public event PropertyChangedEventHandler? PropertyChanged;
         public RelatedThread? Thread { get; private set; }
         public bool HasThread => Thread is not null;
-        private bool _expanded;
-        public bool IsExpanded
-        {
-            get => _expanded;
-            set
-            {
-                if (_expanded == value) return;
-                _expanded = value;
-                PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
-            }
-        }
         internal void Update(RelatedThread? thread)
         {
             if (ReferenceEquals(thread, Thread)) return;
+            var previouslyHadThread = HasThread;
             Thread = thread;
-            if (thread is null) IsExpanded = false;
             PropertyChanged?.Invoke(this, new(nameof(Thread)));
-            PropertyChanged?.Invoke(this, new(nameof(HasThread)));
+            if (previouslyHadThread != HasThread) PropertyChanged?.Invoke(this, new(nameof(HasThread)));
         }
     }
 
@@ -61,6 +62,8 @@ internal partial class AcademicDrawer
     internal sealed record RelatedIndex(Dictionary<string, RelatedThread> Items, Dictionary<string, RelatedThread> Questions);
     private AcademicDrawerSnapshot? _linksSnapshot;
     private RelatedIndex? _linkIndex;
+    private HashSet<string> _relatedOfficialGroups = new(StringComparer.Ordinal);
+    private HashSet<string> _relatedCommunityGroups = new(StringComparer.Ordinal);
 
     private void RefreshLinkedCards(AcademicDrawerSnapshot snapshot)
     {
@@ -71,19 +74,28 @@ internal partial class AcademicDrawer
         }
         _linksSnapshot = snapshot;
         _linkIndex = null;
-        _ = LoadLinkedIndexAsync(snapshot);
+        var workflow = snapshot.Workflow;
+        var replayGroups = _source is AcademicReplayDrawerSource ? snapshot.AllVisibleGroups.Select(group => group.Id) : null;
+        var official = (replayGroups ?? snapshot.EligibleGroups.Select(group => group.Id)
+            .Intersect(workflow?.GroupIds ?? [], StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        var community = (replayGroups ?? snapshot.EligibleCommunityGroups.Select(group => group.Id)
+            .Intersect(workflow?.CommunityGroupIds ?? [], StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        if (!_relatedOfficialGroups.SetEquals(official) || !_relatedCommunityGroups.SetEquals(community))
+            ApplyLinkedIndex(new([], []));
+        _relatedOfficialGroups = official;
+        _relatedCommunityGroups = community;
+        _ = LoadLinkedIndexAsync(snapshot, official, community);
     }
 
-    private async Task LoadLinkedIndexAsync(AcademicDrawerSnapshot snapshot)
+    private async Task LoadLinkedIndexAsync(AcademicDrawerSnapshot snapshot, IReadOnlySet<string> official,
+        IReadOnlySet<string> community)
     {
         var index = await Task.Run(() =>
         {
             var items = snapshot.Workflow?.Items ?? [];
-            var groups = _source is AcademicReplayDrawerSource ? snapshot.AllVisibleGroups :
-                snapshot.EligibleGroups.Concat(snapshot.EligibleCommunityGroups);
-            return BuildRelatedIndex(items, VisibleClarifications(snapshot), snapshot.ProcessingLedger,
-                groups.Select(group => group.Id).ToHashSet(),
-                AcademicHistoricalItemLinks.Build(items, snapshot.ProcessingLedger));
+            var runs = snapshot.ProcessingLedger.Where(run => IsRelatedRunAllowed(run, official, community)).ToArray();
+            return BuildRelatedIndex(items, VisibleClarifications(snapshot), runs, official,
+                AcademicHistoricalItemLinks.Build(items, runs), community);
         }).ConfigureAwait(false);
         if (Dispatcher.HasShutdownStarted) return;
         await Dispatcher.InvokeAsync(() =>
@@ -105,23 +117,32 @@ internal partial class AcademicDrawer
 
     internal static RelatedIndex BuildRelatedIndex(IReadOnlyList<AcademicItem> items,
         IReadOnlyList<AcademicClarificationQuestion> questions, IReadOnlyList<AcademicProcessingRunRecord> runs,
-        IReadOnlySet<string> allowedGroups, IReadOnlyDictionary<string, string> parents)
+        IReadOnlySet<string> allowedGroups, IReadOnlyDictionary<string, string> parents,
+        IReadOnlySet<string>? allowedCommunityGroups = null)
     {
+        var community = allowedCommunityGroups ?? allowedGroups;
+        bool Allowed(AcademicSource source) => (source.IsCommunity ? community : allowedGroups).Contains(source.GroupId);
         var index = new RelatedIndex([], []);
-        var groups = items.GroupBy(item => RootOf(item.Id)).ToDictionary(group => group.Key, group => group.ToArray());
+        var visible = items.Where(item => item.Sources.Count == 0 || item.Sources.Any(Allowed)).ToArray();
+        var visibleIds = visible.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        var groups = visible.GroupBy(item => RootOf(item.Id)).ToDictionary(group => group.Key, group => group.ToArray());
         var sourcesByGroup = groups.ToDictionary(entry => entry.Key, entry => entry.Value
             .SelectMany(item => RelatedSources(item, item.Id == entry.Key))
-            .Where(message => allowedGroups.Contains(message.Original.Source.GroupId)).ToArray());
-        var owners = sourcesByGroup.SelectMany(entry => entry.Value.Select(message =>
-            (entry.Key, Source: message.Original.Source))).ToLookup(entry => (entry.Source.GroupId, entry.Source.MessageId), entry => entry.Key);
-        var questionsByRoot = questions.Select(question => (question, roots: owners[(question.Source.GroupId, question.Source.MessageId)]
-            .Distinct().Take(2).ToArray())).Where(match => match.roots.Length == 1)
+            .Where(message => Allowed(message.Original.Source)).ToArray());
+        var owners = sourcesByGroup.SelectMany(entry => entry.Value.Select(message => (entry.Key, message.Original.Source)))
+            .ToLookup(entry => RelatedMessageKey(entry.Source), entry => entry.Key);
+        var questionsByRoot = questions
+            .Select(question => (question, roots: owners[RelatedMessageKey(question.Source)].Distinct().Take(2).ToArray()))
+            .Where(match => match.roots.Length == 1)
             .ToLookup(match => match.roots[0], match => new RelatedQuestion(match.question));
-        var previews = runs.Where(run => allowedGroups.Contains(run.GroupId) &&
-                run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community)
-            .SelectMany(run => run.Entries.Select(entry => (run.GroupId, entry)))
-            .Where(pair => !string.IsNullOrWhiteSpace(pair.entry.TextPreview))
-            .ToLookup(pair => (pair.GroupId, pair.entry.MessageId, pair.entry.SentAtUtc), pair => pair.entry.TextPreview);
+        // A ledger excerpt can enrich an existing link, never introduce a message into the card.
+        var previews = runs.Where(run => IsRelatedRunAllowed(run, allowedGroups, community))
+            .OrderByDescending(run => run.FinishedAtUtc)
+            .SelectMany(run => run.Entries.Select(entry => (run.GroupId, run.Mode, entry)))
+            .Where(pair => pair.entry.Outcome is AcademicProcessingEntryOutcome.Created or AcademicProcessingEntryOutcome.Updated
+                or AcademicProcessingEntryOutcome.Cancelled or AcademicProcessingEntryOutcome.Notice)
+            .ToLookup(pair => (pair.GroupId, pair.entry.MessageId, pair.entry.SentAtUtc,
+                pair.Mode == AcademicProcessingRunMode.Community), pair => pair.entry.TextPreview);
 
         foreach (var (rootId, related) in groups)
         {
@@ -129,21 +150,26 @@ internal partial class AcademicDrawer
             if (main is null) continue;
             var sources = sourcesByGroup[rootId];
             var personal = questionsByRoot[rootId].ToArray();
-            var messages = sources.OrderBy(message => message.Heading != "原通知")
-                .GroupBy(message => (message.Original.Source.GroupId, message.Original.Source.MessageId))
+            var messages = sources.GroupBy(message => RelatedSourceKey(message.Original.Source))
                 .Select(group =>
                 {
-                    var first = group.First();
+                    var first = group.OrderBy(message => message.Heading != "原通知")
+                        .ThenBy(message => !message.IsSupplement).First();
                     var source = first.Original.Source;
-                    var quote = previews[(source.GroupId, source.MessageId, source.SentAtUtc)].LastOrDefault()
+                    var quote = previews[group.Key].FirstOrDefault(text => !string.IsNullOrWhiteSpace(text))
                         ?? group.Select(message => message.Quote).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text));
-                    return new RelatedMessage(first.Heading, quote, first.Original) { Summary = first.Summary };
-                }).OrderBy(message => message.Heading != "原通知").ThenBy(message => message.Original.Source.SentAtUtc).ToArray();
+                    var summary = group.Select(message => message.Summary).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text));
+                    return new RelatedMessage(first.Heading, quote, new(source, quote)) { Summary = summary };
+                }).OrderBy(message => message.Heading != "原通知").ThenBy(message => message.Original.Source.SentAtUtc)
+                .ThenBy(message => message.Original.Source.GroupId, StringComparer.Ordinal)
+                .ThenBy(message => message.Original.Source.MessageId, StringComparer.Ordinal)
+                .ThenBy(message => message.Original.Source.IsCommunity)
+                .Select((message, offset) => message with { ReferenceNumber = offset + 1 }).ToArray();
             if (messages.Length == 0 || (messages.Length == 1 && personal.Length == 0 && related.Length == 1)) continue;
-            var thread = new RelatedThread(main.Value.Title, messages, personal);
+            var thread = new RelatedThread(rootId, messages, personal);
             foreach (var item in related)
                 index.Items[item.Id] = item.RelatedDeclinedRegistrationId == rootId && item.Id != rootId &&
-                    main.Sources.Any(source => allowedGroups.Contains(source.GroupId))
+                    main.Sources.Any(Allowed)
                     ? thread with { OriginalSignupId = rootId } : thread;
             foreach (var question in personal) index.Questions[question.Value.Id] = thread;
         }
@@ -154,7 +180,7 @@ internal partial class AcademicDrawer
             var current = id;
             if (!parents.ContainsKey(current)) return current;
             var visited = new HashSet<string>();
-            while (parents.TryGetValue(current, out var parent))
+            while (parents.TryGetValue(current, out var parent) && visibleIds.Contains(parent))
             {
                 if (!visited.Add(current)) return id;
                 current = parent;
@@ -163,9 +189,23 @@ internal partial class AcademicDrawer
         }
     }
 
-    private void OpenRelatedSignup_OnClick(object sender, RoutedEventArgs args)
+    private static bool IsRelatedRunAllowed(AcademicProcessingRunRecord run, IReadOnlySet<string> official,
+        IReadOnlySet<string> community) => run.Status == AcademicProcessingRunStatus.Succeeded && (run.Mode switch
     {
-        if (sender is Button { DataContext: RelatedThread { OriginalSignupId: { } id } } &&
+        AcademicProcessingRunMode.Official => official.Contains(run.GroupId),
+        AcademicProcessingRunMode.Community => community.Contains(run.GroupId),
+        _ => false
+    });
+
+    private static (string GroupId, string MessageId, DateTimeOffset SentAtUtc, bool IsCommunity) RelatedSourceKey(AcademicSource source) =>
+        (source.GroupId, source.MessageId, source.SentAtUtc, source.IsCommunity);
+
+    private static (string GroupId, string MessageId, DateTimeOffset SentAtUtc) RelatedMessageKey(AcademicSource source) =>
+        (source.GroupId, source.MessageId, source.SentAtUtc);
+
+    internal void OpenRelatedSignup(RelatedThread thread)
+    {
+        if (!_detached && thread.OriginalSignupId is { } id &&
             _snapshot.Workflow?.Items.Any(item => item.Id == id && InboxFolder(_snapshot, item) is not null) == true)
             FocusItem(id);
     }
@@ -176,12 +216,12 @@ internal partial class AcademicDrawer
         var primary = item.Sources.FirstOrDefault();
         if (primary is not null)
         {
+            var key = RelatedSourceKey(primary);
             var prior = updates.Select(update => update.Previous).FirstOrDefault(evidence => evidence is not null &&
-                evidence.Source.GroupId == primary.GroupId && evidence.Source.MessageId == primary.MessageId);
-            var isOriginal = isMain && !updates.Any(update => update.Current.Source.GroupId == primary.GroupId &&
-                update.Current.Source.MessageId == primary.MessageId);
+                RelatedSourceKey(evidence.Source) == key && !string.IsNullOrWhiteSpace(evidence.Quote));
+            var isOriginal = isMain && !updates.Any(update => RelatedSourceKey(update.Current.Source) == key);
             var quote = prior?.Quote ?? (item.Sources.Count == 1 && !item.Value.EvidenceUnverified ? item.Value.Evidence : null);
-            yield return new(isOriginal ? "原通知" : "补充通知", quote, new(primary)) { Summary = isMain ? null : item.Value.Title };
+            yield return new(isOriginal ? "原通知" : "补充通知", quote, new(primary));
         }
         foreach (var update in updates)
         {
@@ -201,27 +241,41 @@ internal partial class AcademicDrawer
             yield return new("关联消息", evidence.Quote, new(evidence.Source));
     }
 
-    private void RelatedMessage_OnLoaded(object sender, RoutedEventArgs args) => LoadRelatedPictures(sender);
-    private void RelatedMessage_OnContextChanged(object sender, DependencyPropertyChangedEventArgs args) => LoadRelatedPictures(sender);
+    private bool CanReadRelatedSource(AcademicSource source) =>
+        !_detached && (source.IsCommunity ? _relatedCommunityGroups : _relatedOfficialGroups).Contains(source.GroupId);
 
-    private async void LoadRelatedPictures(object sender)
+    internal Task OpenRelatedEvidenceAsync(RelatedMessage message)
     {
-        if (sender is not FrameworkElement { IsVisible: true, DataContext: RelatedMessage message } ||
-            message.Pictures.Requested || _detached) return;
-        var pictures = message.Pictures;
-        pictures.Requested = true;
-        try
-        {
-            var images = await ReadEvidencePicturesAsync(pictures.Source);
-            if (!_detached) pictures.Apply(images);
-        }
-        catch (Exception) { pictures.Requested = false; }
+        var source = message.Original.Source;
+        return CanReadRelatedSource(source)
+            ? RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开收件会话，请重试。")
+            : Task.CompletedTask;
     }
 
-    private void OpenRelatedQuestion_OnClick(object sender, RoutedEventArgs args)
+    internal async Task<IReadOnlyList<AcademicEvidenceMediaItem>?> GetRelatedPictureAttachmentsAsync(RelatedMessage message)
     {
-        if (sender is not FrameworkElement { DataContext: RelatedQuestion question } ||
-            !_clarificationEditors.TryGetValue(question.Value.Id, out var row)) return;
+        var source = message.Original.Source;
+        if (!CanReadRelatedSource(source)) return [];
+        try
+        {
+            var attachments = await Task.Run(() => _source.ReadEvidenceAttachmentsAsync(source));
+            return CanReadRelatedSource(source) ? attachments.Where(item => item.Kind == AcademicMediaKind.Image).ToArray() : [];
+        }
+        catch (Exception) { return null; }
+    }
+
+    internal async Task<AcademicEvidenceImages> ReadRelatedPictureAsync(RelatedMessage message, int position,
+        CancellationToken cancellationToken)
+    {
+        var source = message.Original.Source;
+        if (!CanReadRelatedSource(source)) return AcademicEvidenceImages.None;
+        var picture = await Task.Run(() => _source.ReadEvidenceImageAsync(source, position, cancellationToken), cancellationToken);
+        return CanReadRelatedSource(source) ? picture : AcademicEvidenceImages.None;
+    }
+
+    internal void OpenRelatedQuestion(RelatedQuestion question)
+    {
+        if (_detached || !_clarificationEditors.TryGetValue(question.Value.Id, out var row)) return;
         SelectPage(DrawerPage.Agenda);
         if (row.IsProcessed) SelectClarificationFilter(processed: true);
         ItemList.ScrollIntoView(row);

@@ -177,6 +177,7 @@ public sealed class AcademicCardDesignTests
         Assert.Equal(3, officialUndated.CardAttachments.Items.Count);
         Assert.Equal(AcademicCardAttachmentKind.Pdf, officialUndated.CardAttachments.Items[1].Kind);
         Assert.Equal(AcademicCardAttachmentKind.Image, officialUndated.CardAttachments.Items[2].Kind);
+        Assert.Equal(2, Assert.Single(officialUndated.CardAttachments.ArchivedImages).ImagePosition);
     }
 
     [Fact]

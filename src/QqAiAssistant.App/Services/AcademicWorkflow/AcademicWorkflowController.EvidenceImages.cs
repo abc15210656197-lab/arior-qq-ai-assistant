@@ -6,8 +6,16 @@ internal sealed partial class AcademicWorkflowController
     /// Preview pictures of an evidence message shown in the drawer. Only a message of a group the drawer currently
     /// shows and the workflow is authorized to read; anything else returns no pictures.
     /// </summary>
-    public async Task<AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source)
+    public Task<AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
+        ReadAuthorizedEvidenceImagesAsync(source, null, CancellationToken.None);
+
+    public Task<AcademicEvidenceImages> ReadEvidenceImageAsync(AcademicSource source, int position, CancellationToken cancellationToken) =>
+        ReadAuthorizedEvidenceImagesAsync(source, position, cancellationToken);
+
+    private async Task<AcademicEvidenceImages> ReadAuthorizedEvidenceImagesAsync(
+        AcademicSource source, int? position, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string account;
         AcademicWorkflowStore store;
         lock (_gate)
@@ -17,7 +25,7 @@ internal sealed partial class AcademicWorkflowController
             (account, store) = (_account, _store);
         }
         if (!store.IsEvidenceSourceAuthorized(source)) return AcademicEvidenceImages.None;
-        return await _session.ReadAcademicEvidenceImagesAsync(account, source, CancellationToken.None).ConfigureAwait(false);
+        return await _session.ReadAcademicEvidenceImagesAsync(account, source, cancellationToken, position).ConfigureAwait(false);
     }
 
     /// <summary>

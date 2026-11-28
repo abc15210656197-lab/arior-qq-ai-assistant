@@ -31,13 +31,15 @@ internal sealed class AcademicCardAttachment
         string subtitle,
         Uri? webUri = null,
         AcademicSource? source = null,
-        string? toolTip = null)
+        string? toolTip = null,
+        int? imagePosition = null)
     {
         Kind = kind;
         Title = title;
         Subtitle = subtitle;
         WebUri = webUri;
         Source = source;
+        ImagePosition = imagePosition;
         ToolTip = toolTip ?? $"{title}\n{subtitle}";
     }
 
@@ -46,6 +48,7 @@ internal sealed class AcademicCardAttachment
     public string Subtitle { get; }
     public Uri? WebUri { get; }
     public AcademicSource? Source { get; }
+    internal int? ImagePosition { get; }
     public string ToolTip { get; }
     public bool OpensWeb => WebUri is not null;
     public bool IsImage => Kind == AcademicCardAttachmentKind.Image;
@@ -82,6 +85,8 @@ internal sealed class AcademicCardAttachmentsModel : INotifyPropertyChanged
     public ObservableCollection<AcademicCardAttachment> Items { get; }
     public bool HasItems => Items.Count > 0;
     public bool IsEmpty => Items.Count == 0;
+    public IEnumerable<AcademicCardAttachment> ArchivedImages => Items.Where(item => item.ImagePosition.HasValue);
+    public bool HasArchivedImages => ArchivedImages.Any();
     public event PropertyChangedEventHandler? PropertyChanged;
 
     internal void MergeArchiveMedia(IReadOnlyList<AcademicEvidenceMediaItem> media)
@@ -101,7 +106,8 @@ internal sealed class AcademicCardAttachmentsModel : INotifyPropertyChanged
                     title,
                     subtitle,
                     source: item.Source,
-                    toolTip: $"{title}（展开卡片查看本机原图预览）"),
+                    toolTip: $"查看{title}",
+                    imagePosition: item.Position),
                     dedupeKey: $"img:{item.Source.GroupId}:{item.Source.MessageId}:{item.Position}");
             }
             else
@@ -140,6 +146,8 @@ internal sealed class AcademicCardAttachmentsModel : INotifyPropertyChanged
     {
         PropertyChanged?.Invoke(this, new(nameof(HasItems)));
         PropertyChanged?.Invoke(this, new(nameof(IsEmpty)));
+        PropertyChanged?.Invoke(this, new(nameof(ArchivedImages)));
+        PropertyChanged?.Invoke(this, new(nameof(HasArchivedImages)));
     }
 
     private static AcademicCardAttachmentKind ClassifyFile(string fileName) =>
@@ -188,8 +196,13 @@ internal partial class AcademicDrawer
             model.MediaRequested = false;
             return;
         }
-        if (!_detached && media.Count > 0)
-            model.MergeArchiveMedia(media);
+        if (_detached || media.Count == 0) return;
+        model.MergeArchiveMedia(media);
+        if (media.Any(item => item.Kind == AcademicMediaKind.Image && item.ImageOnlyMessage))
+        {
+            var pictures = context is AcademicDrawerRow row ? row.Pictures : (context as ProposalRow)?.Pictures;
+            pictures?.MarkImageOnlyAttachment();
+        }
     }
 
     private void CardSurface_OnLoaded(object sender, RoutedEventArgs args) => CardSurface_OnLoadedOrContextChanged(sender, args);
@@ -223,19 +236,14 @@ internal partial class AcademicDrawer
             return;
         }
 
-        // For QQ original image chips: expand the owning card's evidence drawer so the inline high-res preview appears right away.
-        if (attachment.IsImage && sender is FrameworkElement { DataContext: var owner })
+        if (attachment.Source is { } imageSource && attachment.ImagePosition is int position)
         {
-            if (owner is AcademicDrawerRow drawerRow && !drawerRow.IsDetailsExpanded)
-            {
-                drawerRow.IsDetailsExpanded = true;
-                return;
-            }
-            if (owner is ProposalRow proposalRow && !proposalRow.IsDetailsExpanded)
-            {
-                proposalRow.IsDetailsExpanded = true;
-                return;
-            }
+            if (Window.GetWindow(this) is not { } owner) return;
+            var preview = new AcademicAttachmentPreview(owner, attachment.Title,
+                token => Task.Run(() => _source.ReadEvidenceImageAsync(imageSource, position, token), token));
+            if (preview.ShowDialog() == true && !_detached)
+                await RunAsync(() => _source.OpenEvidenceAsync(imageSource), "暂时无法打开原消息，请重试。");
+            return;
         }
 
         if (attachment.Source is { } source)

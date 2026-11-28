@@ -1180,66 +1180,6 @@
               </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.Resources>
-              <Style x:Key="RelatedMessagesToggle" TargetType="ToggleButton" BasedOn="{StaticResource AcademicCardExpandPill}">
-                <Setter Property="Content" Value="补充"/>
-                <Setter Property="Margin" Value="0,1,6,1"/>
-                <Setter Property="VerticalAlignment" Value="Center"/>
-                <Setter Property="ToolTip" Value="展开原通知、补充消息和关联提问"/>
-                <Setter Property="AutomationProperties.Name" Value="补充，展开关联消息"/>
-                <Setter Property="Visibility" Value="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
-                <Setter Property="IsChecked" Value="{Binding Links.IsExpanded, Mode=TwoWay}"/>
-              </Style>
-              <DataTemplate x:Key="RelatedMessagesTemplate">
-                <Border Background="#FAF5EB" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0" Padding="15,10">
-                  <StackPanel>
-                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                    <Button Content="查看原报名卡" Click="OpenRelatedSignup_OnClick" HorizontalAlignment="Left"
-                            Style="{StaticResource AcademicEvidenceAction}"
-                            Visibility="{Binding CanOpenOriginalSignup, Converter={StaticResource BooleanVisibility}}"/>
-                    <ItemsControl ItemsSource="{Binding Messages}">
-                      <ItemsControl.ItemTemplate><DataTemplate>
-                        <StackPanel Loaded="RelatedMessage_OnLoaded" IsVisibleChanged="RelatedMessage_OnContextChanged"
-                                    DataContextChanged="RelatedMessage_OnContextChanged" Margin="0,4">
-                          <TextBlock Text="{Binding Caption}" TextWrapping="Wrap" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
-                          <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" Margin="0,2"/>
-                          <ItemsControl ItemsSource="{Binding Pictures.Images}">
-                            <ItemsControl.ItemTemplate><DataTemplate>
-                              <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
-                                     Margin="0,3" ToolTip="QQ 原图（本机预览）"/>
-                            </DataTemplate></ItemsControl.ItemTemplate>
-                          </ItemsControl>
-                          <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource MutedInkBrush}"
-                                     Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}}"/>
-                          <Button DataContext="{Binding Original}" Content="{Binding Label}" Click="OpenEvidence_OnClick"
-                                  HorizontalAlignment="Left" Style="{StaticResource AcademicEvidenceAction}" ToolTip="打开 QQ 原消息"/>
-                        </StackPanel>
-                      </DataTemplate></ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <ItemsControl ItemsSource="{Binding Questions}">
-                      <ItemsControl.ItemTemplate><DataTemplate>
-                        <StackPanel Margin="0,6,0,2">
-                          <TextBlock Text="向你确认" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AcademicGoldInk}"/>
-                          <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Margin="0,2"/>
-                          <TextBlock Text="{Binding Answer, StringFormat=我的回答 · {0}}" TextWrapping="Wrap"
-                                     Visibility="{Binding HasAnswer, Converter={StaticResource BooleanVisibility}}"/>
-                          <Button Content="{Binding Action}" Click="OpenRelatedQuestion_OnClick" HorizontalAlignment="Left"
-                                  Style="{StaticResource AcademicEvidenceAction}"/>
-                        </StackPanel>
-                      </DataTemplate></ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
-              <Style x:Key="RelatedMessagesPanel" TargetType="ContentControl">
-                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                <Setter Property="Visibility" Value="{Binding Links.IsExpanded, Converter={StaticResource BooleanVisibility}}"/>
-                <Style.Triggers>
-                  <DataTrigger Binding="{Binding Links.IsExpanded}" Value="True">
-                    <Setter Property="Content" Value="{Binding Links.Thread}"/>
-                    <Setter Property="ContentTemplate" Value="{StaticResource RelatedMessagesTemplate}"/>
-                  </DataTrigger>
-                </Style.Triggers>
-              </Style>
               <DataTemplate x:Key="ScheduleNoticeTemplate">
                 <Border Background="{StaticResource AcademicPaperCardFill}" BorderBrush="{StaticResource AcademicGoldLine}"
                         BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="10,4">
@@ -1332,7 +1272,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                               </Grid.ColumnDefinitions>
-                              <TextBlock p:LinkText.Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
+                              <TextBlock x:Name="LinkedCardTitle" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
                                          LineHeight="20" Margin="0,0,8,0">
                                 <TextBlock.Style>
                                   <Style TargetType="TextBlock">
@@ -1377,7 +1317,11 @@
                                 </TextBlock>
                                 <WrapPanel HorizontalAlignment="Right" MaxWidth="220"
                                            Visibility="{Binding CanInteract, Converter={StaticResource BooleanVisibility}}">
-                                  <ToggleButton Style="{StaticResource RelatedMessagesToggle}"/>
+                                  <Button Content="{Binding Links.Thread.Messages.Count}" ContentStringFormat="查看引用 {0}"
+                                          AutomationProperties.Name="{Binding Links.Thread.Messages.Count, StringFormat=查看引用 {0}}"
+                                          Tag="{Binding ElementName=LinkedCardFootnotes}" Click="OpenLatestReference_OnClick"
+                                          Style="{StaticResource AcademicCardHeaderAction}"
+                                          Visibility="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
                                   <Button Content="已读" Tag="Read" Click="ItemDisposition_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
                                           Visibility="{Binding CanMarkRead, Converter={StaticResource BooleanVisibility}}"/>
                                   <Button Content="挂起" Tag="Held" Click="ItemDisposition_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
@@ -1493,6 +1437,10 @@
                                   </StackPanel>
                                 </Grid>
 
+                                <p:AcademicMessageFootnotes x:Name="LinkedCardFootnotes" Thread="{Binding Links.Thread}" TitleText="{Binding Title}"
+                                                            TitleTarget="{Binding ElementName=LinkedCardTitle}"
+                                                            TitleLinkBrush="{Binding ElementName=LinkedCardTitle, Path=(p:LinkText.LinkForeground)}"/>
+
                                 <!-- Inline Review Reason / Unrelated Reason / Registration Decision or Multi-Session Picker -->
                                 <Border Background="#FBF3E2" BorderBrush="#E7CF9D" BorderThickness="1" CornerRadius="6"
                                         Padding="8,5" Margin="-14,7,0,0"
@@ -1541,7 +1489,7 @@
                                                         HorizontalAlignment="Left" Margin="0,5,0,0"
                                                         IsChecked="{Binding IsExpanded, ElementName=QuotedProposalExpander, Mode=TwoWay}"/>
                                           <Expander x:Name="QuotedProposalExpander" Header="对照原文"
-                                                    IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}" Expanded="EvidenceExpander_OnExpanded"
+                                                    IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}"
                                                     Template="{StaticResource AcademicCardHiddenHeaderExpanderTemplate}">
                                             <Border Background="#F7EFE0" BorderBrush="#E3D4B9" BorderThickness="1" CornerRadius="6" Padding="9,7" Margin="0,6,0,0">
                                               <StackPanel>
@@ -1608,7 +1556,7 @@
 
                         <!-- Expandable Evidence & Details Drawer (controlled by bottom-left pill) -->
                         <Expander x:Name="EvidenceExpander" Grid.Row="1" Header="详情与来源"
-                                  IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}" Expanded="EvidenceExpander_OnExpanded"
+                                  IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}"
                                   Template="{StaticResource AcademicCardHiddenHeaderExpanderTemplate}"
                                   Visibility="{Binding HasMore, Converter={StaticResource BooleanVisibility}}">
                           <Border Background="#FAF5EB" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0"
@@ -1645,17 +1593,9 @@
 
                               <StackPanel Visibility="{Binding HasEvidence, Converter={StaticResource BooleanVisibility}}">
                                 <TextBlock Text="{Binding EvidenceHeading, StringFormat={}{0}依据}" Foreground="#8A602B" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
-                                <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,0,0,4"
-                                              Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
-                                  <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                      <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
-                                             Margin="0,0,0,4" ToolTip="QQ 原图（本机预览）"/>
-                                    </DataTemplate>
-                                  </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
-                                           Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
+                                <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.ArchivedImages}" Margin="0,0,0,4"
+                                                           AttachmentClick="CardAttachment_OnClick"
+                                                           Visibility="{Binding CardAttachments.HasArchivedImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                                 <TextBox Text="{Binding EvidenceDisplay, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                          FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"
                                          Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
@@ -1682,7 +1622,7 @@
                                          FontSize="12" MaxHeight="170" VerticalScrollBarVisibility="Auto"
                                          Visibility="{Binding ScheduleTextVisible, Converter={StaticResource BooleanVisibility}}"/>
                                 <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding ScheduleEvidence.RawQuote}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
-                                <TextBlock Text="见上方原图。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
+                                <TextBlock Text="可点上方的原图查看。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
                                            Visibility="{Binding ScheduleShownByPicture, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                                 <Button DataContext="{Binding ScheduleEvidence}" Content="{Binding Label}" Click="OpenEvidence_OnClick"
                                         Style="{StaticResource AcademicEvidenceAction}" HorizontalContentAlignment="Left" HorizontalAlignment="Left"
@@ -1771,7 +1711,6 @@
                             </StackPanel>
                           </Border>
                         </Expander>
-                        <ContentControl Grid.Row="2" Style="{StaticResource RelatedMessagesPanel}"/>
                       </Grid>
                     </p:AcademicRoundedClipHost>
                   </Border>
@@ -1902,24 +1841,16 @@
                       </p:AcademicCardHaloSurface>
 
                       <Expander x:Name="ProposalExpander" Grid.Row="1" Header="对照原文"
-                                IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}" Expanded="EvidenceExpander_OnExpanded"
+                                IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}"
                                 Template="{StaticResource AcademicCardHiddenHeaderExpanderTemplate}">
                         <Border Background="#FAF5EB" BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,1,0,0"
                                 Padding="15,11,15,12">
                           <StackPanel>
                             <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"
                                        FontWeight="SemiBold" Margin="0,0,0,5" TextWrapping="Wrap"/>
-                            <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,2,0,4"
-                                          Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
-                              <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                  <Image Source="{Binding}" MaxWidth="460" MaxHeight="360" Stretch="Uniform" HorizontalAlignment="Left"
-                                         Margin="0,0,0,4" ToolTip="QQ 原图（本机预览）"/>
-                                </DataTemplate>
-                              </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
-                                       Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
+                            <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.ArchivedImages}" Margin="0,2,0,4"
+                                                       AttachmentClick="CardAttachment_OnClick"
+                                                       Visibility="{Binding CardAttachments.HasArchivedImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                             <TextBox Text="{Binding EvidenceDisplayText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                      MaxHeight="165" VerticalScrollBarVisibility="Auto"
                                      Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
@@ -2044,22 +1975,14 @@
 
                     <!-- Inline Evidence Expander inside the right light pane (keeps left continuous S-stroke 100% unbroken!) -->
                     <Expander x:Name="GroupSubExpander" Header="对照原文"
-                              IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}" Expanded="EvidenceExpander_OnExpanded"
+                              IsExpanded="{Binding IsDetailsExpanded, Mode=TwoWay}"
                               Template="{StaticResource AcademicCardHiddenHeaderExpanderTemplate}">
                       <Border Background="#FAF4E8" BorderBrush="#E3D4B9" BorderThickness="1" CornerRadius="8" Padding="10,9" Margin="0,8,0,0">
                         <StackPanel>
                           <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="#8A602B" FontWeight="Bold" Margin="0,0,0,4" TextWrapping="Wrap"/>
-                          <ItemsControl ItemsSource="{Binding Pictures.Images}" Margin="0,2,0,4"
-                                        Visibility="{Binding Pictures.HasImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
-                            <ItemsControl.ItemTemplate>
-                              <DataTemplate>
-                                <Image Source="{Binding}" MaxWidth="420" MaxHeight="320" Stretch="Uniform" HorizontalAlignment="Left"
-                                       Margin="0,0,0,4" ToolTip="QQ 原图（本机预览）"/>
-                              </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                          </ItemsControl>
-                          <TextBlock Text="{Binding Pictures.Notice}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" TextWrapping="Wrap"
-                                     Margin="0,0,0,4" Visibility="{Binding Pictures.HasNotice, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
+                          <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.ArchivedImages}" Margin="0,2,0,4"
+                                                     AttachmentClick="CardAttachment_OnClick"
+                                                     Visibility="{Binding CardAttachments.HasArchivedImages, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}"/>
                           <TextBox Text="{Binding EvidenceDisplayText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
                                    MaxHeight="165" VerticalScrollBarVisibility="Auto"
                                    Visibility="{Binding Pictures.ShowsText, Converter={StaticResource BooleanVisibility}, FallbackValue=Visible}"/>
@@ -2176,7 +2099,11 @@
                               </TextBlock.Style>
                             </TextBlock>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                              <ToggleButton Style="{StaticResource RelatedMessagesToggle}"/>
+                              <Button Content="{Binding Links.Thread.Messages.Count}" ContentStringFormat="查看引用 {0}"
+                                      AutomationProperties.Name="{Binding Links.Thread.Messages.Count, StringFormat=查看引用 {0}}"
+                                      Tag="{Binding ElementName=ClarificationFootnotes}" Click="OpenLatestReference_OnClick"
+                                      Style="{StaticResource AcademicCardHeaderAction}"
+                                      Visibility="{Binding Links.HasThread, Converter={StaticResource BooleanVisibility}}"/>
                               <Button Content="暂不回答" Click="DismissClarification_OnClick"
                                       Style="{StaticResource AcademicCardHeaderAction}"
                                       Visibility="{Binding CanDismiss, Converter={StaticResource BooleanVisibility}}"/>
@@ -2302,7 +2229,7 @@
                           </StackPanel>
                         </Border>
                       </Expander>
-                      <ContentControl Grid.Row="2" Style="{StaticResource RelatedMessagesPanel}"/>
+                      <p:AcademicMessageFootnotes x:Name="ClarificationFootnotes" Grid.Row="2" Thread="{Binding Links.Thread}" Margin="15,0"/>
                     </Grid>
                   </p:AcademicRoundedClipHost>
                 </Border>

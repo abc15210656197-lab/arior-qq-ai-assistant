@@ -1,3 +1,4 @@
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.Platform.Windows.Storage;
 
@@ -54,10 +55,18 @@ internal sealed partial class AcademicReplayDrawerSource : IAcademicDrawerSource
     }
 
     /// <summary>Synthetic evidence pictures for layout and demonstration fixtures; none by default.</summary>
-    internal Func<AcademicSource, QqAiAssistant.App.Services.AcademicEvidenceImages>? EvidenceImages { get; set; }
+    internal Func<AcademicSource, AcademicEvidenceImages>? EvidenceImages { get; set; }
+    internal Func<AcademicSource, IReadOnlyList<AcademicEvidenceMediaItem>>? EvidenceAttachments { get; set; }
+    internal Func<AcademicSource, int, CancellationToken, Task<AcademicEvidenceImages>>? EvidenceImage { get; set; }
 
-    public Task<QqAiAssistant.App.Services.AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
-        Task.FromResult(EvidenceImages?.Invoke(source) ?? QqAiAssistant.App.Services.AcademicEvidenceImages.None);
+    public Task<AcademicEvidenceImages> ReadEvidenceImagesAsync(AcademicSource source) =>
+        Task.FromResult(EvidenceImages?.Invoke(source) ?? AcademicEvidenceImages.None);
+
+    public Task<IReadOnlyList<AcademicEvidenceMediaItem>> ReadEvidenceAttachmentsAsync(AcademicSource source) =>
+        Task.FromResult(EvidenceAttachments?.Invoke(source) ?? []);
+
+    public Task<AcademicEvidenceImages> ReadEvidenceImageAsync(AcademicSource source, int position, CancellationToken cancellationToken) =>
+        EvidenceImage?.Invoke(source, position, cancellationToken) ?? Task.FromResult(AcademicEvidenceImages.None);
 
     public event Action? Changed;
 
