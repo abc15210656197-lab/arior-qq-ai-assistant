@@ -17,6 +17,7 @@ namespace QqAiAssistant.App.Presentation;
 
 internal partial class AcademicDrawer : UserControl
 {
+    private static readonly AcademicDrawerSnapshot LoadingSnapshot = new(null, [], "正在读取学业事项…", false);
     private readonly IAcademicDrawerSource _source;
     private readonly ClientPreferences? _preferences;
     private bool _showTimetable;
@@ -53,12 +54,13 @@ internal partial class AcademicDrawer : UserControl
         "调课|停课|取消|补课|改期|更改|改到|改在|改为|换教室|变更|调整|顺延|提前|线上|腾讯会议|考试|测验|考核|截止|交作业|提交|答疑|辅导|讲座|额外|加课|临时|彩排|必须|必带",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
-    internal AcademicDrawer(IAcademicDrawerSource source, ClientPreferences? preferences = null, bool chatWindowOnly = false)
+    internal AcademicDrawer(IAcademicDrawerSource source, ClientPreferences? preferences = null, bool chatWindowOnly = false,
+        bool readInitialSnapshotInBackground = false)
     {
         _source = source;
         _preferences = chatWindowOnly ? null : preferences;
         _showTimetable = preferences?.ShowTimetable ?? true;
-        _snapshot = source.GetScheduleSnapshot();
+        _snapshot = readInitialSnapshotInBackground ? LoadingSnapshot : source.GetScheduleSnapshot();
         InitializeComponent();
         if (chatWindowOnly) AcademicSettingsButton.Visibility = Visibility.Collapsed;
         WeekCalendar.SizeChanged += WeekCalendar_OnSizeChanged;
@@ -105,6 +107,7 @@ internal partial class AcademicDrawer : UserControl
         };
         _source.Changed += OnSourceChanged;
         ApplySnapshot(_snapshot);
+        if (readInitialSnapshotInBackground) QueueSnapshotRefresh();
     }
 
     internal event Action? CloseRequested;
@@ -283,7 +286,7 @@ internal partial class AcademicDrawer : UserControl
         var workflow = _snapshot.Workflow;
         var previewVisible = workflow is { EnabledAtUtc: not null, PreviewConfirmed: false } &&
             _snapshot.EligibleGroups.Any(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal));
-        if (!_viewInitialized && IsVisible)
+        if (!_viewInitialized && IsVisible && !ReferenceEquals(snapshot, LoadingSnapshot))
         {
             _viewInitialized = true;
             _page = previewVisible ? DrawerPage.Preview : DrawerPage.Agenda;

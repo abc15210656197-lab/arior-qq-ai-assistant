@@ -69,7 +69,7 @@ public partial class MainWindow
         if (!chatWindowOnly) GroupMemoryManagement.Configure(source, preferences);
         source.Changed += QueueAcademicSchedulePeekRefresh;
         QueueAcademicSettingsRefresh();
-        _academicDrawer = new AcademicDrawer(source, preferences, chatWindowOnly);
+        _academicDrawer = new AcademicDrawer(source, preferences, chatWindowOnly, readInitialSnapshotInBackground: true);
         _academicDrawer.TimetableVisibilityChanged += QueueAcademicSchedulePeekRefresh;
         _academicDrawer.CloseRequested += () => CloseAcademicDrawer();
         _academicDrawer.AcademicSettingsRequested += () =>

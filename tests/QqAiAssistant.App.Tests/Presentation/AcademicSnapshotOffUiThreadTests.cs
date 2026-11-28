@@ -188,27 +188,97 @@ public sealed class AcademicSnapshotOffUiThreadTests
         var uiThread = Environment.CurrentManagedThreadId;
         var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 0, 0, true, true, null, 1);
         var source = new GatedSource(new AcademicDrawerSnapshot(workflow, [new("g1", "合成课程群")], "合成", false));
-        // The drawer's one-time constructor read stays synchronous; every refresh after it must not.
-        var drawer = new AcademicDrawer(source);
+        var drawer = new AcademicDrawer(source, readInitialSnapshotInBackground: true);
         try
         {
+            Drain(drawer.SnapshotRefreshTask);
             var heading = Assert.IsType<TextBlock>(drawer.FindName("ChecklistHeading"));
-            var constructorReads = source.Reads;
+            var initialReads = source.Reads;
             source.Snapshot = source.Snapshot with { Workflow = workflow with { PreviewConfirmed = false } };
             source.Close();
             drawer.SelectPendingImportPreview();
-            PumpUntil(() => source.Reads == constructorReads + 1);
+            PumpUntil(() => source.Reads == initialReads + 1);
             AssertDispatcherResponds();
             Assert.NotEqual("首次导入预览", heading.Text);
             source.Open();
             Drain(drawer.SnapshotRefreshTask);
             Assert.Equal("首次导入预览", heading.Text);
-            Assert.DoesNotContain(source.ReadThreads.Skip(constructorReads), id => id == uiThread);
+            Assert.DoesNotContain(source.ReadThreads, id => id == uiThread);
         }
         finally
         {
             source.Open();
             drawer.Detach();
+        }
+    });
+
+    internal static void AssertDrawerStartupReadsOffTheUiThread() => AsInApplication(() =>
+    {
+        var uiThread = Environment.CurrentManagedThreadId;
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 0, 0, true, true, null, 1);
+        var source = new GatedSource(new AcademicDrawerSnapshot(workflow, [new("g1", "合成课程群")], "迟到的初读", false))
+            { CaptureBeforeGate = true };
+        source.Close();
+        var drawer = new AcademicDrawer(source, readInitialSnapshotInBackground: true);
+        var window = new Window
+        {
+            Content = drawer, Width = 900, Height = 600,
+            WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false, Left = -10000, Top = -10000
+        };
+        var status = Assert.IsType<TextBlock>(drawer.FindName("WorkflowStatus"));
+        var statusChanges = new List<string>();
+        var closed = false;
+        var property = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+        EventHandler recordStatus = (_, _) => statusChanges.Add(status.Text);
+        property.AddValueChanged(status, recordStatus);
+        try
+        {
+            PumpUntil(() => source.Reads == 1);
+            window.Show();
+            var heading = Assert.IsType<TextBlock>(drawer.FindName("ChecklistHeading"));
+            var held = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(drawer.FindName("HeldTab"));
+            held.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, held));
+            Assert.True(drawer.IsVisible);
+            Assert.StartsWith("挂起", heading.Text, StringComparison.Ordinal);
+            AssertDispatcherResponds();
+            Assert.False(drawer.SnapshotRefreshTask.IsCompleted);
+
+            source.Snapshot = source.Snapshot with
+            {
+                Workflow = workflow with { PreviewConfirmed = false },
+                StatusText = "新快照"
+            };
+            // The read started while hidden is still holding the old snapshot. Opening the drawer requests a current one.
+            drawer.ShowPreparedSnapshot();
+            source.Open();
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Equal("新快照", status.Text);
+            Assert.DoesNotContain("迟到的初读", statusChanges);
+            Assert.StartsWith("挂起", heading.Text, StringComparison.Ordinal);
+
+            var reads = source.Reads;
+            source.Snapshot = source.Snapshot with { StatusText = "关闭后的快照" };
+            source.Close();
+            drawer.ShowPreparedSnapshot();
+            PumpUntil(() => source.Reads > reads);
+            drawer.Detach();
+            window.Close();
+            closed = true;
+            source.Open();
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Equal("新快照", status.Text);
+            Assert.DoesNotContain("关闭后的快照", statusChanges);
+            Assert.DoesNotContain(source.ReadThreads, id => id == uiThread);
+        }
+        finally
+        {
+            property.RemoveValueChanged(status, recordStatus);
+            source.Open();
+            if (!closed)
+            {
+                drawer.Detach();
+                window.Close();
+            }
         }
     });
 
@@ -395,6 +465,7 @@ public sealed class AcademicSnapshotOffUiThreadTests
 
         public event Action? Changed;
         internal AcademicDrawerSnapshot Snapshot { get => _snapshot; set => _snapshot = value; }
+        internal bool CaptureBeforeGate { get; init; }
         internal bool Fail { get => _fail; set => _fail = value; }
         internal int Reads => Volatile.Read(ref _reads);
         internal IReadOnlyCollection<int> ReadThreads => _readThreads;
@@ -405,12 +476,13 @@ public sealed class AcademicSnapshotOffUiThreadTests
 
         public AcademicDrawerSnapshot GetSnapshot()
         {
+            var captured = _snapshot;
             _readThreads.Enqueue(Environment.CurrentManagedThreadId);
             Interlocked.Increment(ref _reads);
             // Stands in for the workflow controller's lock while a background reader holds it.
             if (!_gate.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("The synthetic workflow lock was never released.");
             if (_fail) throw new InvalidOperationException("Synthetic store failure.");
-            return _snapshot;
+            return CaptureBeforeGate ? captured : _snapshot;
         }
 
         public Task PauseGroupBackgroundsAsync()
@@ -434,4 +506,11 @@ public sealed class AcademicSnapshotOffUiThreadTests
         public Task SaveProfileAsync(AcademicProfile profile) => throw new NotSupportedException();
         public Task KeepItemAsync(string itemId) => throw new NotSupportedException();
     }
+}
+
+public sealed partial class GroupMemoryManagementRenderTests
+{
+    [Fact]
+    public void AcademicDrawer_first_snapshot_does_not_block_or_restore_stale_state() =>
+        host.Run(AcademicSnapshotOffUiThreadTests.AssertDrawerStartupReadsOffTheUiThread);
 }
