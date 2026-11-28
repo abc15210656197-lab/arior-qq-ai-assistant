@@ -15,10 +15,16 @@ public sealed partial class GroupMemoryManagementRenderTests
     public void Academic_update_history_focus_and_expansion_keep_the_footer_borderless() => host.Run(() =>
     {
         var drawer = new AcademicDrawer(new SyntheticSource());
+        // The history binds to its card: a header label and at least one timeline entry make it visible.
         var history = new AcademicCardUpdateHistory
         {
-            ItemsSource = new[] { new { TimeLabel = "11 月 27 日", SourceLabel = "通知群", Summary = "活动增加了一个场次。",
-                ReviewReason = (string?)null, SnapshotUnavailableMessage = (string?)null, HasSnapshot = false } }
+            DataContext = new
+            {
+                HasUpdateTimeline = true, UpdateCountLabel = "更新记录 · 1 次", HasUnseenUpdates = false,
+                UpdateTimeline = new[] { new { NumberLabel = "②", TimeLabel = "11 月 27 日", KindLabel = "补充", KindVariant = "Plain",
+                    ChangeLines = new[] { "活动增加了一个场次。" }, HasChangeLines = true, IsCurrent = true, IsUnseen = false,
+                    ShowsSeenDivider = false, ShowsSnapshot = false } }
+            }
         };
         var panel = new StackPanel();
         panel.Resources.MergedDictionaries.Add(drawer.Resources);

@@ -15,7 +15,8 @@ internal partial class AcademicDrawer
         public bool IsHistoricalActivity { get; init; }
         public bool CanChangeActivity => !IsActivityThreadCard && !IsHistoricalActivity;
         public bool ShowsActivityThreadEntry => !IsActivityThreadCard && HasUpdateHistory;
-        public AcademicCardTone ActivityHaloTone => IsHistoricalActivity ? AcademicCardTone.HistoryGray : CardTone;
+        // Earlier versions keep the same gold as the current card; the frame around them marks them as history.
+        public AcademicCardTone ActivityHaloTone => CardTone;
         public string VisibleMessageTimeLabel => IsActivityThreadCard ? CardMessageTimeLabel : LatestVersionSentAtLabel ?? CardMessageTimeLabel;
         public bool ShowsCardDetails => HasDetails || IsActivityThreadCard && !string.IsNullOrWhiteSpace(Details);
         public bool ShowsCardEvidence => HasMore || ShowsCardDetails;

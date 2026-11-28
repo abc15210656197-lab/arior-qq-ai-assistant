@@ -5,9 +5,10 @@
              x:ClassModifier="internal" x:Name="HistoryControl" Focusable="False">
   <UserControl.Style>
     <Style TargetType="UserControl">
+      <Setter Property="Visibility" Value="Collapsed"/>
       <Style.Triggers>
-        <DataTrigger Binding="{Binding HasItems, ElementName=HistoryItems}" Value="False">
-          <Setter Property="Visibility" Value="Collapsed"/>
+        <DataTrigger Binding="{Binding HasUpdateTimeline}" Value="True">
+          <Setter Property="Visibility" Value="Visible"/>
         </DataTrigger>
       </Style.Triggers>
     </Style>
@@ -16,55 +17,158 @@
     <BooleanToVisibilityConverter x:Key="HistoryVisibility"/>
     <Style x:Key="HistoryText" TargetType="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="#4E3E2B"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="Foreground" Value="#3F3121"/>
       <Setter Property="p:LinkText.LinkForeground" Value="#805B24"/>
       <Setter Property="p:LinkText.CompactProseLinks" Value="True"/>
-      <Style.Triggers>
-        <Trigger Property="p:LinkText.Text" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-        <Trigger Property="p:LinkText.Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-      </Style.Triggers>
     </Style>
-    <Style x:Key="HistoryMeta" TargetType="TextBlock" BasedOn="{StaticResource HistoryText}">
+    <Style x:Key="HistoryMeta" TargetType="TextBlock">
       <Setter Property="Foreground" Value="#74644E"/>
       <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="Margin" Value="0,2,10,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
+    <Style x:Key="KindTag" TargetType="Border">
+      <Setter Property="CornerRadius" Value="5"/>
+      <Setter Property="Padding" Value="6,0,6,1"/>
+      <Setter Property="Margin" Value="6,0,0,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Background" Value="#F3E9D6"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding KindVariant}" Value="New"><Setter Property="Background" Value="#E3EED3"/></DataTrigger>
+        <DataTrigger Binding="{Binding KindVariant}" Value="Change"><Setter Property="Background" Value="#FBE5C2"/></DataTrigger>
+        <DataTrigger Binding="{Binding KindVariant}" Value="Cancel"><Setter Property="Background" Value="#F3E1DB"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="KindText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#5A4426"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding KindVariant}" Value="New"><Setter Property="Foreground" Value="#3B6420"/></DataTrigger>
+        <DataTrigger Binding="{Binding KindVariant}" Value="Change"><Setter Property="Foreground" Value="#8A480B"/></DataTrigger>
+        <DataTrigger Binding="{Binding KindVariant}" Value="Cancel"><Setter Property="Foreground" Value="#8B3A2B"/></DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="OriginalButton" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" Background="#FBF6EC" BorderBrush="#E5D4B4" BorderThickness="1" CornerRadius="9" Padding="9,0,9,1">
+              <ContentPresenter TextElement.FontSize="11.5" TextElement.Foreground="#5A4426"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#F3DCAA"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- The original message opens beside its button instead of unfolding inside the history. -->
+    <DataTemplate x:Key="OriginalPopupContent">
+      <Border Background="#FFFDF8" BorderBrush="#D6BA86" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="0,4,8,8">
+        <Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.18" Color="#46321A"/></Border.Effect>
+        <StackPanel MaxWidth="380">
+          <TextBlock Text="{Binding OriginalHeading}" FontSize="11.5" FontWeight="SemiBold" Foreground="#3F3121" TextWrapping="Wrap"/>
+          <Border Background="#F7F0E3" CornerRadius="7" Padding="8,6" Margin="0,6,0,0">
+            <TextBlock p:LinkText.Text="{Binding OriginalQuote}" p:LinkText.CompactProseLinks="True" p:LinkText.LinkForeground="#805B24"
+                       TextWrapping="Wrap" FontSize="12.5" Foreground="#3F3121" LineHeight="20"/>
+          </Border>
+          <Button Content="打开 QQ 原消息" Click="OpenOriginal_OnClick" HorizontalAlignment="Left" Margin="0,7,0,0"
+                  Style="{StaticResource OriginalButton}"/>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
   </UserControl.Resources>
-  <Expander x:Name="HistoryExpander" Style="{DynamicResource AcademicBottomCardExpander}" Header="更新记录"
-            BorderThickness="0" BorderBrush="Transparent" Padding="0"
-            Tag="{Binding Items.Count, ElementName=HistoryItems}">
+  <Expander x:Name="HistoryExpander" Style="{DynamicResource AcademicBottomCardExpander}"
+            Header="{Binding UpdateCountLabel}" BorderThickness="0" BorderBrush="Transparent" Padding="0"
+            Expanded="History_OnExpanded" Collapsed="History_OnCollapsed">
     <Expander.HeaderTemplate>
       <DataTemplate>
-        <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Expander},
-                                  StringFormat={}更新记录 · {0} 次}"/>
+        <DockPanel>
+          <TextBlock Text="{Binding}" DockPanel.Dock="Left"/>
+          <Border DockPanel.Dock="Left" Margin="8,0,6,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1" VerticalAlignment="Center"
+                  Visibility="{Binding DataContext.HasUnseenUpdates, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource HistoryVisibility}}">
+            <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
+          </Border>
+          <TextBlock Text="{Binding DataContext.LatestUnseenChange, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                     FontWeight="Normal" Foreground="#5A4426" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                     Visibility="{Binding DataContext.HasUnseenUpdates, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource HistoryVisibility}}"/>
+        </DockPanel>
       </DataTemplate>
     </Expander.HeaderTemplate>
-    <ItemsControl x:Name="HistoryItems" ItemsSource="{Binding ItemsSource, ElementName=HistoryControl}"
-                  HorizontalContentAlignment="Stretch">
-      <ItemsControl.ItemTemplate>
-        <DataTemplate>
-          <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource AcademicGoldLine}"
-                  Background="{DynamicResource AcademicPaperLight}" Padding="14,7">
+    <StackPanel Background="{DynamicResource AcademicPaperLight}">
+      <ItemsControl x:Name="HistoryItems" ItemsSource="{Binding UpdateTimeline}" HorizontalContentAlignment="Stretch" Focusable="False">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
             <StackPanel>
-              <WrapPanel>
-                <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding TimeLabel}"/>
-                <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding SourceLabel}"/>
-              </WrapPanel>
-              <TextBlock Style="{StaticResource HistoryText}" p:LinkText.Text="{Binding Summary}" Margin="0,3,0,0"/>
-              <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding ReviewReason}"/>
-              <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding SnapshotUnavailableMessage}"/>
-              <Expander x:Name="SnapshotExpander" Expanded="Snapshot_OnExpanded" Collapsed="Snapshot_OnCollapsed" Header="查看当时的卡片" FontSize="11.5" Foreground="#805B24"
-                        Margin="0,4,0,0" HorizontalContentAlignment="Stretch"
-                        Visibility="{Binding HasSnapshot, Converter={StaticResource HistoryVisibility}}">
-                <Border x:Name="SnapshotCard" Margin="0,4,0,2">
-                  <ContentControl HorizontalContentAlignment="Stretch" Focusable="False"/>
+              <DockPanel Margin="38,8,14,0" Visibility="{Binding ShowsSeenDivider, Converter={StaticResource HistoryVisibility}}">
+                <TextBlock DockPanel.Dock="Right" Text="你上次看到这里" FontSize="11" Foreground="#9A7442" Margin="8,0,0,0"/>
+                <Border Height="1" BorderBrush="#D6BA86" BorderThickness="0,1,0,0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <Grid Margin="14,9,14,4">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="16"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Width="2" Background="#E4D3B3" HorizontalAlignment="Center" Margin="0,16,0,-10"/>
+                <Ellipse Width="11" Height="11" VerticalAlignment="Top" Margin="0,4,0,0" Stroke="#D6BA86" StrokeThickness="2" Fill="#FFFDF8"/>
+                <!-- What this message changed and the card as it then stood share one frame. -->
+                <Border Grid.Column="1" Margin="8,0,0,0" CornerRadius="10" BorderBrush="#E4D3B3" BorderThickness="1" Background="#FBF4E6">
+                <StackPanel>
+                <StackPanel Margin="10,6,10,6">
+                  <WrapPanel>
+                    <TextBlock Text="{Binding NumberLabel}" FontSize="12" FontWeight="SemiBold" Foreground="#8A602B" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource HistoryMeta}" Margin="6,0,0,0"/>
+                    <Border Style="{StaticResource KindTag}"><TextBlock Text="{Binding KindLabel}" Style="{StaticResource KindText}"/></Border>
+                    <Border Margin="6,0,0,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1" VerticalAlignment="Center"
+                            Visibility="{Binding IsUnseen, Converter={StaticResource HistoryVisibility}}">
+                      <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
+                    </Border>
+                    <Button Content="原文" Click="Original_OnClick" Style="{StaticResource OriginalButton}" ToolTip="查看这条消息的原话"/>
+                  </WrapPanel>
+                  <ItemsControl ItemsSource="{Binding ChangeLines}" Focusable="False" Margin="0,3,0,0"
+                                Visibility="{Binding HasChangeLines, Converter={StaticResource HistoryVisibility}}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate><TextBlock p:LinkText.Text="{Binding}" Style="{StaticResource HistoryText}"/></DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <TextBlock Text="这一版就是上面的当前卡片。" Style="{StaticResource HistoryMeta}" Margin="0,3,0,0"
+                             Visibility="{Binding IsCurrent, Converter={StaticResource HistoryVisibility}}"/>
+                </StackPanel>
+                  <ContentControl x:Name="SnapshotHost" Margin="4,0,4,4" Focusable="False" HorizontalContentAlignment="Stretch"
+                                  Loaded="Snapshot_OnLoaded"
+                                  Visibility="{Binding ShowsSnapshot, Converter={StaticResource HistoryVisibility}}"/>
+                </StackPanel>
                 </Border>
-              </Expander>
+              </Grid>
             </StackPanel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <StackPanel Margin="38,4,14,12" Visibility="{Binding HasRepeatedUpdates, Converter={StaticResource HistoryVisibility}}">
+        <WrapPanel>
+          <Border CornerRadius="5" BorderBrush="#E4D3B3" BorderThickness="1" Padding="6,0,6,1" VerticalAlignment="Center">
+            <TextBlock Text="重复通知" FontSize="11" FontWeight="SemiBold" Foreground="#8B7A5F"/>
           </Border>
-        </DataTemplate>
-      </ItemsControl.ItemTemplate>
-    </ItemsControl>
+          <TextBlock Text="{Binding RepeatedUpdatesLabel}" Style="{StaticResource HistoryMeta}" Margin="8,0,0,0"/>
+        </WrapPanel>
+        <ItemsControl ItemsSource="{Binding RepeatedUpdates}" Focusable="False" Margin="0,4,0,0">
+          <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Orientation="Horizontal" Margin="0,2,14,0" ToolTip="{Binding RepeatOf}">
+                <TextBlock Text="{Binding NumberLabel}" FontSize="12" FontWeight="SemiBold" Foreground="#8A602B" VerticalAlignment="Center"/>
+                <TextBlock Text="{Binding ShortTimeLabel}" Style="{StaticResource HistoryMeta}" Margin="5,0,0,0"/>
+                <Button Content="原文" Click="Original_OnClick" Style="{StaticResource OriginalButton}" ToolTip="查看这条消息的原话"/>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </StackPanel>
   </Expander>
 </UserControl>

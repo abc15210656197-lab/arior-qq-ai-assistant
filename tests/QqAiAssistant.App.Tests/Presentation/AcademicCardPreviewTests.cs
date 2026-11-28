@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
@@ -12,8 +13,9 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed partial class GroupMemoryManagementRenderTests
 {
     /// <summary>
-    /// Opt-in visual check (QQAI_CARD_PREVIEW=1): renders a synthetic multi-update registration card, folded and
-    /// with its sessions listed, to PNG files under D:\Temp\qqdiag\captures. No archive or user data is read.
+    /// Opt-in visual check (QQAI_CARD_PREVIEW=1): renders a synthetic multi-update registration card folded, with its
+    /// sessions listed, narrow, and with its update history open, to PNG files under D:\Temp\qqdiag\captures.
+    /// No archive or user data is read.
     /// </summary>
     [Fact]
     public void MultiUpdateRegistrationCardPreview() => host.Run(() =>
@@ -21,30 +23,47 @@ public sealed partial class GroupMemoryManagementRenderTests
         if (Environment.GetEnvironmentVariable("QQAI_CARD_PREVIEW") != "1") return;
         var now = DateTimeOffset.UtcNow;
         var today = AcademicScheduleClock.BeijingNow(now).Today;
-        var first = new AcademicSource("m-first", "workshop", "AI 技能提升工作坊【2026-2027学年】", now.AddDays(-6));
+        var group = "AI 技能提升工作坊【2026-2027学年】";
+        var first = new AcademicSource("m-first", "workshop", group, now.AddDays(-6));
+        var moved = first with { MessageId = "m-moved", SentAtUtc = now.AddDays(-4) };
         var latest = first with { MessageId = "m-latest", SentAtUtc = now.AddHours(-2) };
         var evidence = new AcademicScheduleEvidence(first, "11:00–12:00");
-        string[] rooms = ["新教-202", "新教-203", "新教-204", "新教-301", "新教-304", "新教-302"];
-        string[] topics = ["怎么用AI做PPT？", "Agent到底是什么：以Deepseek Harness为例", "给收藏夹装上一个大脑：零安装把小红书收藏变成AI知识库",
-            "AI加速发展的今天，我们如何学习？", "AI如何帮我们搭起空中楼阁：0基础进入全新领域", "Where Are They Now? 搭建自己的交互式校友圈网站"];
-        var sessions = rooms.Select((room, index) => new AcademicRegistrationSession(today.AddDays(1), new(11, 0), new(12, 0), room, null, evidence)
-            { Title = topics[index] })
-            .Append(new AcademicRegistrationSession(today.AddDays(1), new(14, 0), new(15, 0), "新教-202", null, evidence)
-                { Title = "Personal Info Processor：夺回你的注意力" }).ToArray();
-        var value = new AcademicCandidate("第三期“AI技能提升工作坊”报名", AcademicItemKind.Task, "报名截止原文",
-            Date: today.AddDays(-2), Time: new(17, 0), DateRole: AcademicDateRole.Deadline,
-            Details: "自愿报名，采用报名加互选模式。报名者须先完成所选讲题的课前任务并提交材料；讲师团队筛选参与者，入选结果于11月27日公布。报名及查询：南大表格")
+        AcademicRegistrationSession Session(int hour, string room, string title) =>
+            new(today.AddDays(1), new(hour, 0), new(hour + 1, 0), room, null, evidence) { Title = title };
+        var early = new[]
         {
-            Registration = new("AI技能提升工作坊") { Sessions = [.. sessions] }
+            Session(11, "新教-202", "怎么用AI做PPT？"), Session(11, "新教-203", "Agent到底是什么：以Deepseek Harness为例"),
+            Session(11, "新教-201", "给收藏夹装上一个大脑：零安装把小红书收藏变成AI知识库")
         };
-        var revision = new AcademicRevision(value with { Details = "自愿报名，采用报名加互选模式。" }, first, now.AddHours(-2))
+        var all = new[]
         {
-            FollowUp = new AcademicSourceFollowUp(new(first, "报名原文"), new(latest, "下午场需在阿里云完成学生认证"),
-                "在阿里云完成学生认证，并带电脑、准备项目产品。要求面向当天在新教202参加下午活动的同学。", null)
+            early[0], early[1], Session(11, "新教-204", "给收藏夹装上一个大脑：零安装把小红书收藏变成AI知识库"),
+            Session(11, "新教-301", "AI加速发展的今天，我们如何学习？"), Session(11, "新教-304", "AI如何帮我们搭起空中楼阁：0基础进入全新领域"),
+            Session(11, "新教-302", "Where Are They Now? 搭建自己的交互式校友圈网站"), Session(14, "新教-202", "Personal Info Processor：夺回你的注意力")
         };
-        var item = new AcademicItem("workshop", value, AcademicItemStatus.Active, [first, latest], PreviousValues: [revision])
+        const string details = "自愿报名，采用报名加互选模式。报名者须先完成所选讲题的课前任务并提交材料；讲师团队筛选参与者，入选结果于11月27日公布。报名及查询：南大表格";
+        var v0 = new AcademicCandidate("第三期“AI技能提升工作坊”报名", AcademicItemKind.Task, "报名截止原文",
+            Date: today.AddDays(-3), Time: AcademicClockTime.EndOfDay, DateRole: AcademicDateRole.Deadline, Details: details)
         {
-            Disposition = AcademicItemDisposition.Pending
+            Registration = new("AI技能提升工作坊") { Sessions = [.. early] }
+        };
+        var v1 = v0 with { Date = today.AddDays(-2), Time = new(17, 0), Registration = new("AI技能提升工作坊") { Sessions = [.. all] } };
+        var v2 = v1 with { Details = details + "下午场需在阿里云完成学生认证，带电脑。" };
+        var item = new AcademicItem("workshop", v2, AcademicItemStatus.Active, [first, moved, latest], PreviousValues:
+        [
+            new AcademicRevision(v1, moved, latest.SentAtUtc)
+            {
+                FollowUp = new(new(moved, "截止与讲题"), new(latest, "下午场需在阿里云完成学生认证"),
+                    "下午场需在阿里云完成学生认证，并带电脑、准备项目产品。", null)
+            },
+            new AcademicRevision(v0, first, moved.SentAtUtc)
+            {
+                FollowUp = new(new(first, "报名原文"), new(moved, "截止延长、新增讲题"), "截止延长到17:00，新增4个讲题。", null)
+            }
+        ])
+        {
+            Disposition = AcademicItemDisposition.Pending,
+            UpdatesSeenAtUtc = now.AddDays(-3)
         };
         var snapshot = new AcademicWorkflowSnapshot(true, now, [first.GroupId], [item], 0, 0, true, true, null, 1);
         var drawer = new AcademicDrawer(new SyntheticSource(snapshot, []));
@@ -57,13 +76,21 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Layout(drawer, 820, 900);
                 Capture(drawer, "card-folded.png");
                 var list = Assert.IsType<ListBox>(drawer.FindName("ItemList"));
-                Assert.False(Assert.Single(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>()).CardDetailsCanExpand);
+                var row = Assert.IsType<AcademicDrawer.AcademicDrawerRow>(Assert.Single(list.Items));
+                Assert.True(row.HasUnseenUpdates);
                 Layout(drawer, 560, 900);
                 Capture(drawer, "card-narrow.png");
-                Assert.True(Assert.Single(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>()).CardDetailsCanExpand);
-                Assert.Single(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>()).IsSessionListExpanded = true;
+                row.IsSessionListExpanded = true;
                 Layout(drawer, 820, 900);
                 Capture(drawer, "card-sessions.png");
+                row.IsSessionListExpanded = false;
+                var history = Descendants(list).OfType<Expander>().First(expander => expander.Name == "HistoryExpander");
+                history.IsExpanded = true;
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                Layout(drawer, 820, 2600);
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                Layout(drawer, 820, 2600);
+                Capture(drawer, "card-history.png");
             });
         }
         finally { drawer.Detach(); }

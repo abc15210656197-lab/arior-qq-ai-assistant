@@ -128,15 +128,16 @@ public sealed partial class GroupMemoryManagementRenderTests
                     Assert.DoesNotContain(Descendants(standalone).OfType<Expander>(),
                         element => element.Name == "RelatedCardsExpander" && element.IsVisible);
                     var history = Find<Expander>(standalone, "HistoryExpander");
-                    Assert.Equal("更新记录", history.Header);
+                    Assert.Equal("更新记录 · 1 次", history.Header);
                     Assert.True(history.IsVisible);
                     Assert.False(history.IsExpanded);
                     Toggle(history, expanded: true);
                     Layout(drawer, 1100, 850);
                     Assert.Contains(Descendants(history).OfType<TextBlock>(),
                         entry => entry.IsVisible && entry.Text == "实验课新增场次");
-                    Assert.Contains(Descendants(history).OfType<Expander>(),
-                        entry => entry.IsVisible && Equals(entry.Header, "查看当时的卡片"));
+                    // The earlier version is drawn in the timeline, not behind a “查看当时的卡片” expander.
+                    Assert.Contains(Descendants(history).OfType<ContentControl>(),
+                        entry => entry.IsVisible && entry.Name == "SnapshotHost");
                     Toggle(history, expanded: false);
                     var card = Realize(mainRow);
                     var disclosure = Find<Expander>(card, "RelatedCardsExpander");

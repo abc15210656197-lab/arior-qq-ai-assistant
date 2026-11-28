@@ -136,7 +136,10 @@ internal partial class AcademicDrawer
     {
         if (sender is Button { DataContext: AcademicDrawerRow row, Tag: string tag } &&
             Enum.TryParse<AcademicItemDisposition>(tag, out var target))
+        {
+            MarkUpdatesSeen(row);
             await SaveFolderRowAsync(row, () => _source.SetItemDispositionAsync(row.PersistedItemId, target), "事项未能移动，请重试。");
+        }
     }
 
     private async Task<bool> SaveFolderRowAsync(AcademicDrawerRow row, Func<Task> save, string failureMessage)
@@ -175,7 +178,10 @@ internal partial class AcademicDrawer
     {
         if (sender is Button { DataContext: AcademicDrawerRow { AsksParticipation: true } row, Tag: string tag } &&
             bool.TryParse(tag, out var participate))
+        {
+            MarkUpdatesSeen(row);
             await RecordParticipationAsync(row, participate);
+        }
     }
 
     private async void RestoreReadItem_OnClick(object sender, RoutedEventArgs args)

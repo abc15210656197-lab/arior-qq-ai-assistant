@@ -48,28 +48,17 @@ internal partial class AcademicDrawer
         public bool HasLatestVersionSummary => !string.IsNullOrWhiteSpace(LatestVersionSummary);
     }
 
-    internal static object[] InsertCardVersionRows(object[] rows)
-    {
-        var timeline = new List<object>(rows.Length);
-        foreach (var entry in rows)
-        {
-            timeline.Add(entry);
-            if (entry is not AcademicDrawerRow row) continue;
-            var currentKey = row.LatestVersion?.Key;
-            var historical = row.CardVersions.Where(version => !version.IsLatest && version.Key != currentKey &&
-                    version.PublishedAt is { } published && published != default)
-                .DistinctBy(version => version.Key, StringComparer.Ordinal);
-            foreach (var version in historical)
-                timeline.Add(new AcademicCardVersionRow(row.VersionOwner, version));
-        }
+    /// <summary>
+    /// An updated card sits at the time of its latest update, so a fresh change surfaces near the top. Earlier
+    /// versions are not separate list cards; they appear in the card's update history.
+    /// </summary>
+    internal static object[] OrderByLatestUpdate(object[] rows) =>
+        rows.Any(row => row is AcademicDrawerRow { CardVersions.Count: > 1 })
+            ? rows.OrderByDescending(RowSentAt).ToArray() // Stable: ties keep the timeline's own order.
+            : rows;
 
-        // Retain the existing ordering for ties, including proposals and questions already placed by the timeline.
-        return timeline.Count == rows.Length ? rows : timeline.OrderByDescending(VersionRowSentAt).ToArray();
-    }
-
-    private static DateTimeOffset VersionRowSentAt(object row) => row switch
+    private static DateTimeOffset RowSentAt(object row) => row switch
     {
-        AcademicCardVersionRow history => history.Version.PublishedAt ?? DateTimeOffset.MinValue,
         AcademicDrawerRow { CardVersions.Count: > 1 } item when item.LatestVersion?.PublishedAt is { } published && published != default => published,
         AcademicDrawerRow item => DisplaySentTime(item.Item),
         ClarificationRow question => question.Source.SentAtUtc,

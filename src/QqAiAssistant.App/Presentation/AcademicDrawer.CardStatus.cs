@@ -88,8 +88,9 @@ internal partial class AcademicDrawer
         /// <summary>Computed once per snapshot row; the drawer rebuilds rows whenever the workflow changes.</summary>
         public AcademicCardStatus Status => _status ??= ShowsStatus ? AcademicCardStatus.For(Item.Value, DateTimeOffset.UtcNow) : AcademicCardStatus.None;
 
+        // An earlier version drawn in the update history shows how the card then read, not where it stands now.
         private bool ShowsStatus => Item.Timetable is null && !Item.IsCompleted && Item.Status != AcademicItemStatus.Cancelled &&
-            Item.Value.Change != AcademicChange.Cancel;
+            Item.Value.Change != AcademicChange.Cancel && !IsHistoricalActivity;
 
         public IReadOnlyList<AcademicStatusChip> StatusChips => Status.Chips;
         public bool HasStatusChips => Status.Chips.Count > 0;

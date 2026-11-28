@@ -69,20 +69,8 @@ public sealed partial class GroupMemoryManagementRenderTests
                     Assert.Equal(unrelated.CardTone, Assert.Single(Descendants(unrelatedCard).OfType<AcademicCardHaloSurface>()).Tone);
                     Assert.DoesNotContain(Descendants(unrelatedCard).OfType<Button>(), action =>
                         action.IsVisible && action.Name == "OpenActivityThreadButton");
-                    var historicalRows = list.Items.OfType<AcademicDrawer.AcademicCardVersionRow>().ToArray();
-                    Assert.Equal(2, historicalRows.Length);
-                    var oldTitles = new List<string>();
-                    foreach (var row in historicalRows)
-                    {
-                        var old = RealizeCard(row);
-                        Assert.Equal(AcademicCardTone.HistoryGray, Assert.Single(Descendants(old).OfType<AcademicCardHaloSurface>()).Tone);
-                        oldTitles.Add(Assert.Single(VisibleTexts(old), text => text == initial.Title || text == historical.Title));
-                        Assert.Single(Descendants(old).OfType<Button>(), action =>
-                            action.IsVisible && action.Name == "OpenActivityThreadButton");
-                        Assert.DoesNotContain(Descendants(old).OfType<Button>(), action =>
-                            action.IsVisible && action.Content is string label && label is "编辑" or "完成" or "删除事项" or "移到已读");
-                    }
-                    Assert.Equal(new[] { initial.Title, historical.Title }.Order().ToArray(), oldTitles.Order().ToArray());
+                    // Earlier versions live in the card's update history, not as separate cards in the list.
+                    Assert.Empty(list.Items.OfType<AcademicDrawer.AcademicCardVersionRow>());
                     var normalCard = RealizeCard(normalRow);
                     Assert.NotEqual(AcademicCardTone.HistoryGray, normalRow.CardTone);
                     Assert.Equal(normalRow.CardTone, Assert.Single(Descendants(normalCard).OfType<AcademicCardHaloSurface>()).Tone);
@@ -118,7 +106,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                         Assert.Equal(2, oldVersions.Items.Count);
                         var oldHalos = Descendants(oldVersions).OfType<AcademicCardHaloSurface>().Where(surface => surface.IsVisible).ToArray();
                         Assert.Equal(2, oldHalos.Length);
-                        Assert.All(oldHalos, surface => Assert.Equal(AcademicCardTone.HistoryGray, surface.Tone));
+                        Assert.All(oldHalos, surface => Assert.Equal(normalRow.CardTone, surface.Tone));
                         var oldEvidence = Descendants(oldVersions).OfType<Expander>()
                             .Where(expander => expander.IsVisible && expander.Name == "EvidenceExpander").ToArray();
                         Assert.Equal(2, oldEvidence.Length);

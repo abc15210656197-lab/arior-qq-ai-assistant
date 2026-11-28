@@ -1654,12 +1654,10 @@
                                   </ToggleButton>
                                 </StackPanel>
 
-                                <TextBlock p:LinkText.Text="{Binding LatestVersionSummary}" p:LinkText.CompactProseLinks="True"
-                                           p:LinkText.LinkForeground="#775123" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding LatestVersionSummary}" FontSize="11.5"
-                                           Foreground="#6E5738" Margin="-12,6,0,0">
-                                  <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
+                                <!-- The latest update in one line; marked 新 until the user has looked at the update history -->
+                                <DockPanel Margin="-12,6,0,0">
+                                  <DockPanel.Style>
+                                    <Style TargetType="DockPanel">
                                       <Setter Property="Visibility" Value="Collapsed"/>
                                       <Style.Triggers>
                                         <MultiDataTrigger>
@@ -1671,8 +1669,17 @@
                                         </MultiDataTrigger>
                                       </Style.Triggers>
                                     </Style>
-                                  </TextBlock.Style>
-                                </TextBlock>
+                                  </DockPanel.Style>
+                                  <Border DockPanel.Dock="Left" Margin="0,0,6,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1"
+                                          VerticalAlignment="Center" Visibility="{Binding HasUnseenUpdates, Converter={StaticResource BooleanVisibility}}">
+                                    <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
+                                  </Border>
+                                  <TextBlock DockPanel.Dock="Left" Text="{Binding LatestVersionShortTime, StringFormat={}{0} 更新：}" FontSize="11.5"
+                                             Foreground="#8B7A5F" VerticalAlignment="Center"/>
+                                  <TextBlock p:LinkText.Text="{Binding LatestVersionSummary}" p:LinkText.CompactProseLinks="True"
+                                             p:LinkText.LinkForeground="#775123" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                             ToolTip="{Binding LatestVersionSummary}" FontSize="11.5" Foreground="#6E5738" VerticalAlignment="Center"/>
+                                </DockPanel>
 
                                 <!-- Inline Review Reason / Unrelated Reason / Registration Decision or Multi-Session Picker -->
                                 <Border Background="#FBF3E2" BorderBrush="#E7CF9D" BorderThickness="1" CornerRadius="6"

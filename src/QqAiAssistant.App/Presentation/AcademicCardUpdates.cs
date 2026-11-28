@@ -36,7 +36,8 @@ internal static class AcademicCardUpdates
             var current = followUp.Current.Source;
             var summary = item.IsUpdateHistoryRestricted ? null : followUp.Summary;
             versions.Add(new(Key(item, current), result, current, summary, index == 0 && !item.IsUpdateHistoryRestricted,
-                false, followUp.Current, IsSupplement: true, ReviewReason: item.IsUpdateHistoryRestricted ? null : followUp.ReviewReason));
+                false, followUp.Current, IsSupplement: true, ReviewReason: item.IsUpdateHistoryRestricted ? null : followUp.ReviewReason)
+                { AppliedAtUtc = revision.ChangedAtUtc });
         }
 
         if (!item.IsUpdateHistoryRestricted && source is not null && history.Count < AcademicWorkflowStore.MaximumRevisionsPerItem &&
@@ -130,6 +131,8 @@ internal sealed record AcademicCardVersion(string Key, AcademicCandidate? Value,
     string? ReviewReason = null)
 {
     public DateTimeOffset? PublishedAt => Source?.SentAtUtc;
+    /// <summary>When the program applied this update; compared with when the user last looked at the item.</summary>
+    public DateTimeOffset? AppliedAtUtc { get; init; }
     public AcademicCardUpdateSnapshot? Snapshot => Value is null ? null : AcademicCardUpdateSnapshot.From(Value);
 }
 

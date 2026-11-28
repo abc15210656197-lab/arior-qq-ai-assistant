@@ -412,7 +412,7 @@ internal partial class AcademicDrawer : UserControl
                 ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals, _clarificationRows,
                     scheduleNotices ?? PendingScheduleNotices(items)).ToArray()
                 : BuildFolderRows(items, today, time);
-        if (_page != DrawerPage.Preview) rows = InsertCardVersionRows(rows);
+        if (_page != DrawerPage.Preview) rows = OrderByLatestUpdate(rows);
         ReconcileRows(_rows, rows,
             row => row switch
             {
@@ -1345,7 +1345,9 @@ internal partial class AcademicDrawer : UserControl
             AttachedProposals.Count == other.AttachedProposals.Count &&
             AttachedProposals.Zip(other.AttachedProposals, (left, right) => left.SameContent(right)).All(same => same) &&
             Item.Sources.SequenceEqual(other.Item.Sources) &&
-            (Item.PreviousValues ?? []).SequenceEqual(other.Item.PreviousValues ?? []);
+            (Item.PreviousValues ?? []).SequenceEqual(other.Item.PreviousValues ?? []) &&
+            StoredUpdateCard.UpdatesSeenAtUtc == other.StoredUpdateCard.UpdatesSeenAtUtc &&
+            StatusChips.SequenceEqual(other.StatusChips);
 
         private static string TimetableDetails(AcademicCourseOrigin origin)
         {

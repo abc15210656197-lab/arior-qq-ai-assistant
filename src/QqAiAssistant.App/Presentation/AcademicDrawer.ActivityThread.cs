@@ -203,13 +203,14 @@ internal partial class AcademicDrawer
         return id;
     }
 
-    internal static AcademicDrawerRow? CreateActivityThreadVersionRow(AcademicDrawerRow current, AcademicCardVersion version)
+    internal static AcademicDrawerRow? CreateActivityThreadVersionRow(AcademicDrawerRow current, AcademicCardVersion version,
+        bool openDetails = true)
     {
         if (version.Value is not { } value || current.VersionOwner.IsUpdateHistoryRestricted) return null;
         var original = new AcademicItem(current.PersistedItemId, value with { ScheduleProposals = null },
             value.NeedsReview ? AcademicItemStatus.Review : AcademicItemStatus.Active,
             version.Source is { } source ? [source] : [], IsManual: version.Source is null && current.Item.IsManual);
-        return new(original, null, openDetails: true, folder: current.Folder)
+        return new(original, null, openDetails: openDetails, folder: current.Folder)
             { IsActivityThreadCard = true, IsHistoricalActivity = !version.IsLatest };
     }
 }
