@@ -19,7 +19,8 @@ internal enum AcademicCardTone
     LedgerSuccess,
     LedgerAssisted,
     LedgerFailed,
-    LedgerProcessing
+    LedgerProcessing,
+    HistoryGray
 }
 
 internal sealed class AcademicAttachmentClickEventArgs(RoutedEvent routedEvent, object source, AcademicCardAttachment attachment)
@@ -96,6 +97,12 @@ internal sealed class AcademicCardHaloSurface : Border
         Color.FromRgb(0xE8, 0xE3, 0xD9),
         Color.FromRgb(0xF0, 0xEC, 0xE4),
         Color.FromRgb(0xF5, 0xF2, 0xEB));
+
+    private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) HistoryGrayPalette = (
+        Color.FromRgb(0xAB, 0xAB, 0xAA),
+        Color.FromRgb(0xC6, 0xC6, 0xC4),
+        Color.FromRgb(0xE0, 0xE0, 0xDC),
+        Color.FromRgb(0xF6, 0xEC, 0xDC));
 
     private static readonly (Color Core, Color Mid1, Color Mid2, Color Outer) LedgerSuccessPalette = (
         Color.FromRgb(0x7B, 0xC0, 0x90),
@@ -177,6 +184,7 @@ internal sealed class AcademicCardHaloSurface : Border
             AcademicCardTone.Official => OfficialPalette,
             AcademicCardTone.Neutral => NeutralPalette,
             AcademicCardTone.Archive => ArchivePalette,
+            AcademicCardTone.HistoryGray => HistoryGrayPalette,
             AcademicCardTone.LedgerSuccess => LedgerSuccessPalette,
             AcademicCardTone.LedgerAssisted => LedgerAssistedPalette,
             AcademicCardTone.LedgerFailed => LedgerFailedPalette,

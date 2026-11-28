@@ -105,8 +105,8 @@ public sealed partial class AcademicWorkflowStore
                     Value = value, Status = status,
                     PreviousValues = (value with { LearnedRelevance = items[index].Value.LearnedRelevance }) == items[index].Value
                         ? items[index].PreviousValues
-                        : [.. (items[index].PreviousValues ?? []).Append(new(items[index].Value, batch.Source, now))
-                            .TakeLast(MaximumRevisionsPerItem)]
+                        : [.. (items[index].PreviousValues ?? []).Prepend(new(items[index].Value, batch.Source, now))
+                            .Take(MaximumRevisionsPerItem)]
                 };
                 updated++;
             }
@@ -171,7 +171,11 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicCandidate SupplementRecheckedItem(AcademicItem item, AcademicCandidate candidate)
     {
         var original = item.Value;
-        var location = original.Location ?? candidate.Location;
+        // A recheck can complete a short venue from an older card without a separate venue citation.
+        var location = candidate.Location is { } namedVenue && !string.IsNullOrWhiteSpace(namedVenue) &&
+            (string.IsNullOrWhiteSpace(original.Location) ||
+                original.LocationEvidence is null && namedVenue.StartsWith(original.Location, StringComparison.Ordinal))
+            ? namedVenue : original.Location;
         var date = original.Date ?? candidate.Date;
         var options = date is null ? original.DateOptions ?? candidate.DateOptions : null;
         var range = original.UnrepresentableRange ?? candidate.UnrepresentableRange;

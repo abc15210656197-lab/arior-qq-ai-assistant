@@ -449,6 +449,7 @@ internal partial class AcademicDrawer
         _shownView = view;
         FrameworkElement? content = _page switch
         {
+            DrawerPage.ActivityThread => ActivityThreadPage,
             DrawerPage.Profile => ProfilePage,
             DrawerPage.GroupBackgrounds => GroupBackgroundPage,
             DrawerPage.Ledger => LedgerPage,

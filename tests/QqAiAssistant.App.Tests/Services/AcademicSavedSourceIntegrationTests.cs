@@ -80,6 +80,31 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         Assert.Equal("图片补充了入场说明。", reference.Annotation);
     }
 
+    [Theory]
+    [InlineData("入场材料", "领取入场证", "请现场展示电子入场证。", "请现场展示电子入场证。")]
+    [InlineData("入场材料", "领取入场证", null, "领取入场证")]
+    [InlineData("领取入场证", null, " ", "领取入场证")]
+    [InlineData("补充通知完整正文。", null, null, null)]
+    [InlineData("低碳建筑讲座", null, null, null)]
+    public void AMatchedFollowUpStoresModelSummaryOrNewTitle(string title, string? displayTitle, string? details, string? expected)
+    {
+        using var fixture = new Fixture();
+        var original = fixture.AddFirst();
+        var notice = fixture.Notice("补充通知完整正文。");
+        fixture.Receive(notice, new(title, AcademicItemKind.Event, notice.Text, Details: details, DisplayTitle: displayTitle)
+        {
+            SameSavedItemId = original.Id
+        });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        var revision = Assert.Single(saved.PreviousValues!);
+        var followUp = Assert.IsType<AcademicSourceFollowUp>(revision.FollowUp);
+        Assert.Equal(expected, followUp.Summary);
+        Assert.Equal(notice.Text, followUp.Current.Quote);
+        Assert.Equal(saved.Value.Title, revision.ResultValue?.Title);
+        Assert.Equal(saved.Value.Date, revision.ResultValue?.Date);
+    }
+
     [Fact]
     public void ModelMatchedSignupDeadlineUpdatesTheReadItemAndPreservesTheActivitySession()
     {

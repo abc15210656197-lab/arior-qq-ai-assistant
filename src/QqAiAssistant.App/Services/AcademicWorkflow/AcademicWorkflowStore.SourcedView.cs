@@ -7,18 +7,21 @@ public sealed partial class AcademicWorkflowStore
     private static AcademicItem? ProjectAuthorizedItem(AcademicItem item, IReadOnlySet<string> groups)
     {
         bool Allowed(AcademicSource source) => groups.Contains(source.GroupId);
+        bool CandidateAllowed(AcademicCandidate value) => CandidateScheduleEvidence(value).All(evidence => Allowed(evidence.Source));
         var sources = item.Sources.Where(Allowed).ToArray();
         if (sources.Length == 0 && !item.IsManual) return null;
         var history = item.PreviousValues ?? [];
         var scoped = ScopeRegistrationEvidence(item, groups);
         if (sources.Length == item.Sources.Count && !history.Any(r => r.Source is { } old && !Allowed(old) ||
                 r.FollowUp is { } update && (!Allowed(update.Current.Source) ||
-                    update.Previous is { } prior && !Allowed(prior.Source))) &&
-            (item.Value.SubjectEvidence is not { } subject || Allowed(subject.Source)))
+                    update.Previous is { } prior && !Allowed(prior.Source)) ||
+                !r.ValueGroupIds.IsDefaultOrEmpty && !r.ValueGroupIds.All(groups.Contains) || !CandidateAllowed(r.Value) ||
+                r.ResultValue is { } result && !CandidateAllowed(result)) &&
+            CandidateAllowed(item.Value))
             return scoped;
 
         var original = history.FirstOrDefault(r => r.ValueGroupIds is { IsDefault: false } inputs &&
-            inputs.All(groups.Contains) && (inputs.Length != 0 || item.IsManual));
+            inputs.All(groups.Contains) && (inputs.Length != 0 || item.IsManual) && CandidateAllowed(r.Value));
         var value = scoped.Value;
         var evidence = new List<AcademicScheduleEvidence>();
         if (value.SubjectEvidence is { } named && Allowed(named.Source)) evidence.Add(named);
@@ -59,6 +62,7 @@ public sealed partial class AcademicWorkflowStore
         return new(item.Id, safe, item.Status, sources, item.IsCompleted, item.IsManual,
             PreviousValues: visibleUpdates, IsAdopted: item.IsAdopted)
         {
+            IsUpdateHistoryRestricted = true,
             Disposition = item.Disposition, Participation = item.Participation, MarkedUnrelated = item.MarkedUnrelated,
             ConfirmedRegistrationSessionIds = original is null ? null : item.ConfirmedRegistrationSessionIds,
             RemovedFromUnrelated = item.RemovedFromUnrelated, ReadReturnDisposition = item.ReadReturnDisposition,

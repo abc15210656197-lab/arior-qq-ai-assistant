@@ -328,6 +328,9 @@ public sealed record AcademicRevision(AcademicCandidate Value, AcademicSource? S
 {
     public AcademicSourceFollowUp? FollowUp { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicCandidate? ResultValue { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<string> ValueGroupIds { get; init; }
 }
@@ -356,6 +359,9 @@ public sealed partial record AcademicItem(string Id, AcademicCandidate Value, Ac
     string? TargetItemId = null, IReadOnlyList<AcademicRevision>? PreviousValues = null,
     AcademicCourseOrigin? Timetable = null, bool IsAdopted = false)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool IsUpdateHistoryRestricted { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool MarkedUnrelated { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]

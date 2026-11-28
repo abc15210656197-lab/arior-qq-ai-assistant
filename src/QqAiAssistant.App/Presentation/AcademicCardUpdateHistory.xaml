@@ -1,0 +1,69 @@
+<UserControl x:Class="QqAiAssistant.App.Presentation.AcademicCardUpdateHistory"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
+             x:ClassModifier="internal" x:Name="HistoryControl" Focusable="False">
+  <UserControl.Style>
+    <Style TargetType="UserControl">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding HasItems, ElementName=HistoryItems}" Value="False">
+          <Setter Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Style>
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="HistoryVisibility"/>
+    <Style x:Key="HistoryText" TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="#4E3E2B"/>
+      <Setter Property="p:LinkText.LinkForeground" Value="#805B24"/>
+      <Setter Property="p:LinkText.CompactProseLinks" Value="True"/>
+      <Style.Triggers>
+        <Trigger Property="p:LinkText.Text" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+        <Trigger Property="p:LinkText.Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="HistoryMeta" TargetType="TextBlock" BasedOn="{StaticResource HistoryText}">
+      <Setter Property="Foreground" Value="#74644E"/>
+      <Setter Property="FontSize" Value="11.5"/>
+      <Setter Property="Margin" Value="0,2,10,0"/>
+    </Style>
+  </UserControl.Resources>
+  <Expander x:Name="HistoryExpander" Style="{DynamicResource AcademicBottomCardExpander}" Header="更新记录"
+            Tag="{Binding Items.Count, ElementName=HistoryItems}">
+    <Expander.HeaderTemplate>
+      <DataTemplate>
+        <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource AncestorType=Expander},
+                                  StringFormat={}更新记录 · {0} 次}"/>
+      </DataTemplate>
+    </Expander.HeaderTemplate>
+    <ItemsControl x:Name="HistoryItems" ItemsSource="{Binding ItemsSource, ElementName=HistoryControl}"
+                  HorizontalContentAlignment="Stretch">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate>
+          <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource AcademicGoldLine}"
+                  Background="{DynamicResource AcademicPaperLight}" Padding="14,7">
+            <StackPanel>
+              <WrapPanel>
+                <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding TimeLabel}"/>
+                <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding SourceLabel}"/>
+              </WrapPanel>
+              <TextBlock Style="{StaticResource HistoryText}" p:LinkText.Text="{Binding Summary}" Margin="0,3,0,0"/>
+              <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding ReviewReason}"/>
+              <TextBlock Style="{StaticResource HistoryMeta}" p:LinkText.Text="{Binding SnapshotUnavailableMessage}"/>
+              <Expander x:Name="SnapshotExpander" Expanded="Snapshot_OnExpanded" Collapsed="Snapshot_OnCollapsed" Header="查看当时的卡片" FontSize="11.5" Foreground="#805B24"
+                        Margin="0,4,0,0" HorizontalContentAlignment="Stretch"
+                        Visibility="{Binding HasSnapshot, Converter={StaticResource HistoryVisibility}}">
+                <Border x:Name="SnapshotCard" Margin="0,4,0,2">
+                  <ContentControl HorizontalContentAlignment="Stretch" Focusable="False"/>
+                </Border>
+              </Expander>
+            </StackPanel>
+          </Border>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+  </Expander>
+</UserControl>

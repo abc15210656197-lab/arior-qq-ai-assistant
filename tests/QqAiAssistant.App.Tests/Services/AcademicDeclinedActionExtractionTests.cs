@@ -65,8 +65,8 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         var links = AcademicHistoricalItemLinks.Build(items, []);
         Assert.Equal(parentId, links[child.Id]);
         var related = AcademicDrawer.BuildRelatedIndex(items, [], [], Visible, links).Items;
-        Assert.Equal(parentId, related[child.Id].OriginalSignupId);
-        Assert.Null(related[parentId].OriginalSignupId);
+        Assert.Equal(parentId, Assert.Single(related[child.Id].RelatedCards).Id);
+        Assert.Equal(child.Id, Assert.Single(related[parentId].RelatedCards).Id);
         Assert.Empty(AcademicHistoricalItemLinks.Build([child], []));
     }
 }

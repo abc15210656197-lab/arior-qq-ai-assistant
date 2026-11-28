@@ -16,35 +16,43 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class AcademicDrawerLinkedCardsTests
 {
     [Fact]
-    public void FourRelatedCardsShareSourcesButSimilarRoundAndPrivateReplyStaySeparate()
+    public void RegistrationAndRelatedCardsLinkBothWaysWithoutMixingEvidence()
     {
         var now = DateTimeOffset.UnixEpoch;
-        AcademicItem Item(string id) => new(id, new("同名工作坊", AcademicItemKind.Notice, "原文" + id),
+        AcademicItem Item(string id, string title = "同名工作坊") => new(id, new(title, AcademicItemKind.Notice, "原文" + id),
             AcademicItemStatus.Active, [new(id, "g", "群", now)]);
-        var question = new AcademicClarificationQuestion("q", "", "", "", "是否报名？", "", Item("result").Sources[0],
-            "名单公布", AcademicClarificationStatus.Answered, "我已报名", now, now);
-        var index = AcademicDrawer.BuildRelatedIndex([Item("main"), Item("result"), Item("qr"), Item("sibling")],
-            [question], [], new HashSet<string> { "g" }, new Dictionary<string, string> { ["result"] = "main", ["qr"] = "main" });
+        var main = Item("main");
+        main = main with { Value = main.Value with { Registration = new("同名工作坊") } };
+        var result = Item("result", "录取名单") with { RelatedDeclinedRegistrationId = "main" };
+        var qr = Item("qr", "查询二维码");
+        var sibling = Item("sibling");
+        var question = new AcademicClarificationQuestion("q", "", "", "", "是否报名？", "", result.Sources[0],
+            "名单公布", AcademicClarificationStatus.Answered, "我已报名", now, now)
+            { ActivityItemId = main.Id };
+        var index = AcademicDrawer.BuildRelatedIndex([main, result, qr, sibling],
+            [question], [], new HashSet<string> { "g" }, new Dictionary<string, string> { ["qr"] = main.Id });
         var thread = index.Items["main"];
-        Assert.Same(thread, index.Items["result"]);
-        Assert.Same(thread, index.Items["qr"]);
-        Assert.Same(thread, index.Questions["q"]);
-        Assert.DoesNotContain("sibling", index.Items.Keys);
-        Assert.Equal(3, thread.Messages.Count);
-        Assert.Equal("main", thread.Messages[0].Original.Source.MessageId);
-        Assert.Equal("我已报名", Assert.Single(thread.Questions).Answer);
-        Assert.DoesNotContain(thread.Messages, message => message.Quote == "我已报名");
+        Assert.Equal(new[] { "q", "qr", "result" }, thread.RelatedCards.Select(card => card.Id).Order().ToArray());
+        Assert.Contains(thread.RelatedCards, card => card.Id == "q" && card.IsClarification && card.Title == "是否报名？");
+        Assert.Contains(thread.RelatedCards, card => card.Id == "result" && !card.IsClarification && card.Title == "录取名单");
+        Assert.Contains(index.Items[result.Id].RelatedCards, card => card.Id == main.Id && card.Title == main.Value.Title);
+        Assert.Contains(index.Items[qr.Id].RelatedCards, card => card.Id == main.Id);
+        Assert.Contains(index.Questions[question.Id].RelatedCards, card => card.Id == main.Id);
+        Assert.Empty(index.Items.GetValueOrDefault(sibling.Id)?.RelatedCards ?? []);
+        Assert.DoesNotContain(thread.EvidenceMessages,
+            message => message.Quote == "我已报名" || message.Original.Source != main.Sources[0]);
 
-        var ambiguous = AcademicDrawer.BuildRelatedIndex([Item("main"), Item("result"), Item("another") with { Sources = Item("result").Sources }],
-            [question], [], new HashSet<string> { "g" }, new Dictionary<string, string> { ["result"] = "main" });
-        Assert.Empty(ambiguous.Questions);
+        var another = Item("another") with { Sources = result.Sources };
+        var ambiguous = AcademicDrawer.BuildRelatedIndex([main, result, another],
+            [question with { ActivityItemId = null }], [], new HashSet<string> { "g" }, new Dictionary<string, string>());
+        Assert.Empty(ambiguous.Questions.GetValueOrDefault(question.Id)?.RelatedCards ?? []);
     }
 }
 
 public sealed partial class GroupMemoryManagementRenderTests
 {
     [Fact]
-    public void Academic_related_messages_open_at_the_card_bottom_and_launch_only_the_selected_original() => host.Run(() =>
+    public void Academic_related_cards_navigate_between_cards_while_evidence_opens_qq_sources_and_selected_pictures() => host.Run(() =>
     {
         const string resultLink = "https://example.com/results/workshop?session=sample";
         const string originalQuote = "报名以群通知为准，录取结果请另行查询。";
@@ -55,20 +63,28 @@ public sealed partial class GroupMemoryManagementRenderTests
         var otherOriginal = original with { MessageId = "other-original", SentAtUtc = now.AddMinutes(2) };
         var otherSupplement = otherOriginal with { MessageId = "other-update", SentAtUtc = now.AddMinutes(3) };
         var item = PendingItem("main", "工作坊报名", original, supplement, originalQuote,
-            $"扫描二维码即可查询录取结果，或打开 {resultLink} 查看。", followUpSummary);
+            $"扫描二维码即可查询录取结果，或打开 {resultLink} 查看。", followUpSummary, new("工作坊"));
         var other = PendingItem("other", "实验课报名", otherOriginal, otherSupplement,
             "实验课开始报名。", "实验课增加一个场次。", "实验课新增场次");
+        var result = new AcademicItem("result", new("工作坊录取名单", AcademicItemKind.Notice, "公布录取名单。")
+            { Details = "已公布录取名单，可核对姓名。" }, AcademicItemStatus.Active, [supplement])
+            { RelatedDeclinedRegistrationId = item.Id, Disposition = AcademicItemDisposition.Read };
         var question = new AcademicClarificationQuestion("answer", "报名", "工作坊", "工作坊", "你报名了吗？", "是否需要查看结果", supplement, "公布结果",
-            AcademicClarificationStatus.Pending, null, now, now);
+            AcademicClarificationStatus.Pending, null, now, now) { ActivityItemId = item.Id };
+        var processedQuestion = new AcademicClarificationQuestion("answered", "出席", "工作坊", "工作坊", "你会到场吗？", "核对出席计划",
+            supplement with { MessageId = "attendance", SentAtUtc = now.AddMinutes(4) }, "请确认是否到场",
+            AcademicClarificationStatus.Answered, "会到场", now, now) { ActivityItemId = item.Id };
         var dir = Path.Combine(QqAiAssistant.Core.Storage.FixedRuntimeLayout.ProductionRoot, "Temp", "AcademicReplay", Guid.NewGuid().ToString("N"));
         try
         {
-            AcademicSource? opened = null;
-            using var replay = AcademicReplayDrawerSource.Open(dir, [item, other], [question], openEvidence: source =>
+            var opened = new List<AcademicSource>();
+            using var replay = AcademicReplayDrawerSource.Open(dir, [item, other, result], [question, processedQuestion], openEvidence: source =>
             {
-                opened = source;
+                opened.Add(source);
                 return Task.CompletedTask;
             });
+            var pendingId = Assert.Single(replay.GetSnapshot().Clarifications, entry => entry.Question == question.Question).Id;
+            var processedId = Assert.Single(replay.GetSnapshot().Clarifications, entry => entry.Question == processedQuestion.Question).Id;
             var metadataReads = new ConcurrentQueue<AcademicSource>();
             var pictureOpens = new ConcurrentQueue<(AcademicSource Source, int Position)>();
             var bulkReads = new ConcurrentQueue<AcademicSource>();
@@ -105,111 +121,170 @@ public sealed partial class GroupMemoryManagementRenderTests
                     var list = (ListBox)drawer.FindName("ItemList");
                     var mainRow = FindItem(item.Id);
                     var otherRow = FindItem(other.Id);
-                    WaitFor(() => mainRow.Links.Thread?.Messages.Count == 2 && otherRow.Links.Thread?.Messages.Count == 2);
+                    var clarificationRow = Assert.Single(list.Items.OfType<AcademicDrawer.ClarificationRow>(), row => row.Id == pendingId);
+                    WaitFor(() => mainRow.Links.HasRelatedCards && clarificationRow.Links.HasRelatedCards &&
+                        otherRow.Links.HasEvidenceMessages, "The linked cards and evidence did not resolve.");
+                    var standalone = Realize(otherRow);
+                    Assert.DoesNotContain(Descendants(standalone).OfType<Expander>(),
+                        element => element.Name == "RelatedCardsExpander" && element.IsVisible);
+                    var history = Find<Expander>(standalone, "HistoryExpander");
+                    Assert.Equal("更新记录", history.Header);
+                    Assert.True(history.IsVisible);
+                    Assert.False(history.IsExpanded);
+                    Toggle(history, expanded: true);
                     Layout(drawer, 1100, 850);
-                    var card = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(mainRow));
-                    var panel = Assert.Single(Descendants(card).OfType<AcademicRelatedMessages>());
-                    var disclosure = Find<Expander>(panel, "MessagesExpander");
-                    var messages = Assert.IsType<ItemsControl>(panel.FindName("MessageItems"));
-                    var preview = Find<TextBlock>(panel, "CollapsedPreview");
+                    Assert.Contains(Descendants(history).OfType<TextBlock>(),
+                        entry => entry.IsVisible && entry.Text == "实验课新增场次");
+                    Assert.Contains(Descendants(history).OfType<Expander>(),
+                        entry => entry.IsVisible && Equals(entry.Header, "查看当时的卡片"));
+                    Toggle(history, expanded: false);
+                    var card = Realize(mainRow);
+                    var disclosure = Find<Expander>(card, "RelatedCardsExpander");
                     var title = Assert.Single(Descendants(card).OfType<TextBlock>(), text => text.IsVisible && text.Text == item.Value.Title);
                     var paper = Find<Border>(card, "ChecklistRowSurface");
                     var header = ToggleHeader(disclosure);
                     var headerTop = header.TranslatePoint(new(0, 0), card).Y;
-                    Assert.Equal("相关消息", disclosure.Header);
+                    Assert.Equal("关联卡片", disclosure.Header);
                     Assert.True(header.IsVisible && header.Focusable);
                     Assert.True(headerTop > title.TranslatePoint(new(0, title.ActualHeight), card).Y);
-                    Assert.InRange(headerTop - paper.TranslatePoint(new(0, paper.ActualHeight), card).Y, -8, 5);
-                    Assert.InRange(card.ActualHeight - header.TranslatePoint(new(0, header.ActualHeight), card).Y, 0, 24);
+                    Assert.InRange(headerTop - paper.TranslatePoint(new(0, paper.ActualHeight), card).Y, -8, 44);
                     Assert.False(disclosure.IsExpanded);
                     Assert.False(mainRow.Links.IsExpanded);
-                    Assert.False(otherRow.Links.IsExpanded);
-                    Assert.False(messages.IsVisible);
-                    Assert.True(preview.IsVisible);
-                    Assert.Contains(followUpSummary, preview.Text);
+                    Assert.False(clarificationRow.Links.IsExpanded);
+                    Assert.Empty(LinkedActions(disclosure));
                     Assert.DoesNotContain(Descendants(card).OfType<TextBlock>(),
                         text => text.Inlines.OfType<InlineUIContainer>().Any(inline => inline.Child is Button { Content: int }));
                     Assert.DoesNotContain(Descendants(card).OfType<Button>(),
                         button => AutomationProperties.GetName(button).StartsWith("查看引用", StringComparison.Ordinal));
-                    // Existing attachment chips may read metadata for the visible cards' primary sources.
+                    // The attachment strip may already read a visible card's primary-source metadata.
                     Assert.DoesNotContain(supplement, metadataReads);
                     Assert.DoesNotContain(otherSupplement, metadataReads);
                     Assert.Empty(pictureOpens);
                     Assert.Empty(bulkReads);
-                    CaptureWhenRequested(drawer, "academic-related-messages-collapsed.png");
+                    CaptureWhenRequested(drawer, "academic-related-cards-collapsed.png");
 
                     Toggle(disclosure, expanded: true);
                     Assert.True(mainRow.Links.IsExpanded);
-                    Assert.False(otherRow.Links.IsExpanded);
+                    Assert.False(clarificationRow.Links.IsExpanded);
                     Layout(drawer, 1100, 850);
-                    Assert.True(messages.IsVisible);
-                    Assert.False(preview.IsVisible);
-                    Assert.Equal(2, messages.Items.Count);
-                    var originalRow = Assert.IsAssignableFrom<DependencyObject>(messages.ItemContainerGenerator.ContainerFromIndex(0));
-                    var supplementRow = Assert.IsAssignableFrom<DependencyObject>(messages.ItemContainerGenerator.ContainerFromIndex(1));
-                    Assert.Contains(Descendants(originalRow).OfType<TextBlock>(), text => text.IsVisible && text.Text == "原通知");
-                    Assert.Contains(Descendants(originalRow).OfType<TextBlock>(), text => text.IsVisible && text.Text == originalQuote);
-                    Assert.Contains(Descendants(supplementRow).OfType<TextBlock>(), text => text.IsVisible && text.Text == "补充通知");
-                    Assert.Contains(Descendants(supplementRow).OfType<TextBlock>(), text => text.IsVisible && text.Text.Contains(followUpSummary));
-                    var originalPictures = Find<ItemsControl>(originalRow, "PictureItems");
+                    Assert.Equal(new[] { question.Question, processedQuestion.Question, result.Value.Title }.Order().ToArray(),
+                        LinkedActions(disclosure).Select(button => Assert.IsType<AcademicDrawer.RelatedCard>(button.DataContext).Title).Order().ToArray());
+                    Assert.DoesNotContain(Descendants(disclosure).OfType<FrameworkElement>(),
+                        element => element.IsVisible && element.Name is "OpenOriginalButton" or "PictureItems");
+                    Assert.DoesNotContain(supplement, metadataReads);
+                    Assert.Empty(opened);
+                    Assert.Empty(pictureOpens);
+                    CaptureWhenRequested(drawer, "academic-related-cards-expanded.png");
+                    Toggle(disclosure, expanded: false);
+                    Layout(drawer, 1100, 850);
+                    Assert.False(mainRow.Links.IsExpanded);
+                    Assert.Empty(LinkedActions(disclosure));
+
+                    var questionCard = Realize(clarificationRow);
+                    var questionDisclosure = Find<Expander>(questionCard, "RelatedCardsExpander");
+                    Toggle(questionDisclosure, expanded: true);
+                    Layout(drawer, 1100, 850);
+                    Assert.True(clarificationRow.Links.IsExpanded);
+                    Assert.False(mainRow.Links.IsExpanded);
+                    Assert.Contains(LinkedActions(questionDisclosure),
+                        button => button.DataContext is AcademicDrawer.RelatedCard { Id: "main" });
+                    Toggle(questionDisclosure, expanded: false);
+
+                    card = Realize(mainRow);
+                    var evidence = Find<Expander>(card, "EvidenceExpander");
+                    Assert.False(evidence.IsExpanded);
+                    var evidencePill = Assert.Single(Descendants(card).OfType<ToggleButton>(),
+                        button => button.IsVisible && Equals(button.Content, "依据"));
+                    Toggle(evidencePill);
+                    WaitFor(() => evidence.IsExpanded, "The evidence pill did not open the card evidence.");
+                    Layout(drawer, 1100, 850);
+                    Assert.False(mainRow.Links.IsExpanded);
+                    var evidencePanel = Assert.Single(Descendants(evidence).OfType<AcademicRelatedEvidence>());
+                    var messages = Assert.IsType<ItemsControl>(evidencePanel.FindName("MessageItems"));
+                    WaitFor(() => messages.Items.OfType<AcademicRelatedEvidence.MessageRow>()
+                        .Any(row => row.Message.Original.Source == supplement),
+                        "The loaded evidence panel did not materialize the supplement.");
+                    Layout(drawer, 1100, 850);
+                    var supplementMessage = Assert.Single(messages.Items.OfType<AcademicRelatedEvidence.MessageRow>(),
+                        row => row.Message.Original.Source == supplement);
+                    var supplementRow = Assert.IsAssignableFrom<DependencyObject>(messages.ItemContainerGenerator.ContainerFromItem(supplementMessage));
                     var supplementPictures = Find<ItemsControl>(supplementRow, "PictureItems");
-                    WaitFor(() => originalPictures.Items.Count == 1 && supplementPictures.Items.Count == 2,
-                        "The expanded messages did not show their image entries.");
+                    WaitFor(() => supplementPictures.Items.Count == 2, "The supplement did not show both image entries.");
                     Layout(drawer, 1100, 850);
                     Assert.Contains(supplement, metadataReads);
                     Assert.DoesNotContain(otherSupplement, metadataReads);
                     Assert.Empty(pictureOpens);
                     Assert.Empty(bulkReads);
 
-                    var quote = Find<Expander>(supplementRow, "QuoteExpander");
-                    Assert.False(quote.IsExpanded);
-                    Toggle(quote, expanded: true);
-                    Layout(drawer, 1100, 850);
-                    var compactLink = Assert.Single(Descendants(quote).OfType<TextBlock>()
-                        .Where(text => text.IsVisible).SelectMany(text => text.Inlines.OfType<Hyperlink>()));
+                    var compactLink = Assert.Single(Descendants(evidence).OfType<TextBlock>()
+                        .Where(text => text.IsVisible).SelectMany(text => text.Inlines.OfType<Hyperlink>()),
+                        link => link.NavigateUri == new Uri(resultLink));
                     Assert.Equal(new Uri(resultLink), compactLink.NavigateUri);
                     Assert.DoesNotContain(resultLink, new TextRange(compactLink.ContentStart, compactLink.ContentEnd).Text);
-                    CaptureWhenRequested(drawer, "academic-related-messages-expanded.png");
+                    CaptureWhenRequested(drawer, "academic-card-evidence-expanded.png");
 
-                    var originalPicture = Assert.Single(Descendants(originalPictures).OfType<Button>(), button => button.IsVisible);
                     var secondPicture = Assert.IsAssignableFrom<DependencyObject>(supplementPictures.ItemContainerGenerator.ContainerFromIndex(1));
                     var supplementPicture = Assert.Single(Descendants(secondPicture)
                         .OfType<Button>(), button => button.IsVisible);
-                    Assert.Equal("查看原图", originalPicture.Content);
                     Assert.Equal("查看查询码 2", supplementPicture.Content);
-                    Click(originalPicture);
-                    WaitFor(() => pictureOpens.Count == 1, "A click on the original notice did not launch its single picture.");
-                    Assert.Equal((original, 0), Assert.Single(pictureOpens));
                     Click(supplementPicture);
-                    WaitFor(() => pictureOpens.Count == 2, "A click on the second supplement picture did not launch it.");
-                    Assert.Equal(new[] { (original, 0), (supplement, 5) }, pictureOpens.ToArray());
+                    WaitFor(() => pictureOpens.Count == 1, "Clicking the second supplement picture did not launch it.");
+                    Assert.Equal((supplement, 5), Assert.Single(pictureOpens));
                     Assert.Empty(bulkReads);
-                    Click(Find<Button>(supplementRow, "OpenOriginalButton"));
-                    WaitFor(() => opened == supplement, "The supplement did not open its QQ source message.");
+                    Click(SourceButton(supplement));
+                    WaitFor(() => opened.Count == 1 && list.IsEnabled, "The supplement did not open its QQ source message.");
+                    Assert.Equal(supplement, opened[0]);
 
-                    Toggle(disclosure, expanded: false);
-                    Layout(drawer, 1100, 850);
-                    Assert.False(messages.IsVisible);
-                    Assert.True(preview.IsVisible);
-                    Assert.False(mainRow.Links.IsExpanded);
-                    Assert.False(otherRow.Links.IsExpanded);
-                    var otherCard = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(otherRow));
-                    var otherPanel = Assert.Single(Descendants(otherCard).OfType<AcademicRelatedMessages>());
-                    var otherDisclosure = Find<Expander>(otherPanel, "MessagesExpander");
-                    Toggle(otherDisclosure, expanded: true);
-                    Assert.True(otherRow.Links.IsExpanded);
-                    Assert.False(mainRow.Links.IsExpanded);
-                    Toggle(otherDisclosure, expanded: false);
+                    // The original notice is also independently openable from the same evidence section.
+                    Click(SourceButton(original));
+                    WaitFor(() => opened.Count == 2 && list.IsEnabled, "The original notice did not open its QQ source message.");
+                    Assert.Equal(original, opened[1]);
+                    Assert.Equal((supplement, 5), Assert.Single(pictureOpens));
+                    Assert.Empty(bulkReads);
+
+                    Toggle(evidencePill);
+                    WaitFor(() => !evidence.IsExpanded);
+                    disclosure = Find<Expander>(Realize(mainRow), "RelatedCardsExpander");
                     Toggle(disclosure, expanded: true);
                     Layout(drawer, 1100, 850);
-                    Assert.Equal(new[] { (original, 0), (supplement, 5) }, pictureOpens.ToArray());
-                    Assert.Empty(bulkReads);
-                    var questions = Find<ItemsControl>(panel, "QuestionItems");
-                    Click(Assert.Single(Descendants(questions).OfType<Button>(), button => button.IsVisible && Equals(button.Content, "去回答")));
-                    Assert.Contains(list.Items.Cast<object>(), row => row is AcademicDrawer.ClarificationRow { Question: "你报名了吗？", CanDismiss: true });
+                    Click(Assert.Single(LinkedActions(disclosure), button =>
+                        button.DataContext is AcademicDrawer.RelatedCard { Id: "result" }));
+                    WaitFor(() => list.Items.OfType<AcademicDrawer.AcademicDrawerRow>().Any(row => row.Item.Id == result.Id));
+                    Assert.DoesNotContain(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>(), row => row.Item.Id == item.Id);
+                    var resultRow = FindItem(result.Id);
+                    Assert.True(resultRow.IsDetailsExpanded);
+                    Assert.False(resultRow.Links.IsExpanded);
+                    var resultDisclosure = Find<Expander>(Realize(resultRow), "RelatedCardsExpander");
+                    Toggle(resultDisclosure, expanded: true);
+                    Layout(drawer, 1100, 850);
+                    Click(Assert.Single(LinkedActions(resultDisclosure), button =>
+                        button.DataContext is AcademicDrawer.RelatedCard { Id: "main" }));
+                    WaitFor(() => list.Items.OfType<AcademicDrawer.AcademicDrawerRow>().Any(row => row.Item.Id == item.Id));
+                    var returned = FindItem(item.Id);
+                    Assert.True(returned.IsDetailsExpanded);
+                    var returnedDisclosure = Find<Expander>(Realize(returned), "RelatedCardsExpander");
+                    if (!returnedDisclosure.IsExpanded) Toggle(returnedDisclosure, expanded: true);
+                    Layout(drawer, 1100, 850);
+                    Click(Assert.Single(LinkedActions(returnedDisclosure), button =>
+                        button.DataContext is AcademicDrawer.RelatedCard { IsClarification: true } cardLink && cardLink.Id == processedId));
+                    Assert.Contains(list.Items.OfType<AcademicDrawer.ClarificationRow>(),
+                        row => row.Id == processedId && row.IsProcessed);
+                    Assert.DoesNotContain(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>(), row => row.Item.Id == item.Id);
+                    Assert.Equal(new[] { supplement, original }, opened);
+                    Assert.Equal((supplement, 5), Assert.Single(pictureOpens));
 
                     AcademicDrawer.AcademicDrawerRow FindItem(string id) => Assert.Single(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>(),
                         row => row.Item.Id == id);
+
+                    ListBoxItem Realize(object row)
+                    {
+                        list.ScrollIntoView(row);
+                        Layout(drawer, 1100, 850);
+                        return Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(row));
+                    }
+
+                    Button SourceButton(AcademicSource source) => Assert.Single(Descendants(evidence).OfType<Button>(),
+                        button => button.IsVisible && button.DataContext is AcademicDrawer.AcademicDrawerEvidence link && link.Source == source);
                 }
                 finally { drawer.Detach(); host.Close(); }
             });
@@ -218,9 +293,9 @@ public sealed partial class GroupMemoryManagementRenderTests
     });
 
     private static AcademicItem PendingItem(string id, string title, AcademicSource original, AcademicSource supplement,
-        string originalQuote, string supplementQuote, string summary)
+        string originalQuote, string supplementQuote, string summary, AcademicRegistration? registration = null)
     {
-        var value = new AcademicCandidate(title, AcademicItemKind.Task, "报名通知");
+        var value = new AcademicCandidate(title, AcademicItemKind.Task, originalQuote) { Registration = registration };
         return new(id, value, AcademicItemStatus.Active, [original, supplement], PreviousValues:
             [new(value, original, original.SentAtUtc) { FollowUp = new(new(original, originalQuote), new(supplement, supplementQuote), summary, null) }])
             { Disposition = AcademicItemDisposition.Pending };
@@ -231,16 +306,23 @@ public sealed partial class GroupMemoryManagementRenderTests
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
 
+    private static IEnumerable<Button> LinkedActions(Expander expander) =>
+        Descendants(expander).OfType<Button>().Where(button => button.IsVisible &&
+            AutomationProperties.GetName(button).StartsWith("打开关联卡片", StringComparison.Ordinal));
+
     private static ToggleButton ToggleHeader(Expander expander) =>
         Assert.Single(Descendants(expander).OfType<ToggleButton>(), button => ReferenceEquals(button.TemplatedParent, expander));
 
     private static void Toggle(Expander expander, bool expanded)
     {
         Assert.NotEqual(expanded, expander.IsExpanded);
-        ((IToggleProvider)new ToggleButtonAutomationPeer(ToggleHeader(expander))).Toggle();
+        Toggle(ToggleHeader(expander));
         WaitFor(() => expander.IsExpanded == expanded, "The disclosure header did not change its expanded state.");
         expander.Dispatcher.Invoke(() => { }, DispatcherPriority.DataBind);
     }
+
+    private static void Toggle(ToggleButton button) =>
+        ((IToggleProvider)new ToggleButtonAutomationPeer(button)).Toggle();
 
     private static void WaitFor(Func<bool> ready, string? description = null)
     {

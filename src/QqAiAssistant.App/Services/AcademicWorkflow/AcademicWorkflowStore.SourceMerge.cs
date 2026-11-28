@@ -230,13 +230,22 @@ public sealed partial class AcademicWorkflowStore
         // An image with imperfect OCR can still be opened as an original source.
         // Never display the model's unverified transcription as a direct quotation.
         var current = new AcademicScheduleEvidence(source, next.EvidenceUnverified ? string.Empty : next.Evidence);
+        var summary = string.IsNullOrWhiteSpace(next.Details) ? SupplementTitle(next.DisplayTitle) ?? SupplementTitle(next.Title) : next.Details;
         var revision = new AcademicRevision(stored.Value, earlier?.Source ?? source, now)
         {
             ValueGroupIds = stored.Sources.Select(s => s.GroupId)
                 .Concat(CandidateScheduleEvidence(stored.Value).Select(e => e.Source.GroupId)).Distinct(StringComparer.Ordinal).ToImmutableArray(),
-            FollowUp = new(earlier, current, next.Details, reviewReason ?? next.ModelReason ?? next.SourceMatchReason ?? next.ReviewReason, sessionId)
+            ResultValue = updated.Value,
+            FollowUp = new(earlier, current, summary, reviewReason ?? next.ModelReason ?? next.SourceMatchReason ?? next.ReviewReason, sessionId)
         };
         return updated with { PreviousValues = new[] { revision }.Concat(stored.PreviousValues ?? [])
             .Take(MaximumRevisionsPerItem).ToArray() };
+
+        string? SupplementTitle(string? value)
+        {
+            var title = value?.Trim();
+            return string.IsNullOrEmpty(title) || title == next.Evidence.Trim() || title == stored.Value.Title.Trim() ||
+                title == stored.Value.DisplayTitle?.Trim() ? null : title;
+        }
     }
 }

@@ -2,37 +2,34 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.ViewModels;
 using static QqAiAssistant.App.Presentation.AcademicDrawer;
 
 namespace QqAiAssistant.App.Presentation;
 
-internal partial class AcademicRelatedMessages : UserControl
+internal partial class AcademicRelatedEvidence : UserControl
 {
-    public static readonly DependencyProperty ThreadProperty = DependencyProperty.Register(
-        nameof(Thread), typeof(RelatedThread), typeof(AcademicRelatedMessages),
-        new PropertyMetadata(null, OnThreadChanged));
+    public static readonly DependencyProperty MessagesProperty = DependencyProperty.Register(
+        nameof(Messages), typeof(IReadOnlyList<RelatedMessage>), typeof(AcademicRelatedEvidence),
+        new PropertyMetadata(null, OnPresentationChanged));
     public static readonly DependencyProperty IsExpandedProperty = DependencyProperty.Register(
-        nameof(IsExpanded), typeof(bool), typeof(AcademicRelatedMessages),
-        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.BindsTwoWayByDefault));
-    private static readonly DependencyPropertyKey PreviewPropertyKey = DependencyProperty.RegisterReadOnly(
-        nameof(Preview), typeof(string), typeof(AcademicRelatedMessages), new PropertyMetadata(string.Empty));
-    public static readonly DependencyProperty PreviewProperty = PreviewPropertyKey.DependencyProperty;
+        nameof(IsExpanded), typeof(bool), typeof(AcademicRelatedEvidence), new PropertyMetadata(false, OnPresentationChanged));
 
-    private RelatedThread? _displayedThread;
+    private IReadOnlyList<RelatedMessage>? _displayedMessages;
     private CancellationTokenSource? _panelLifetime;
 
-    public AcademicRelatedMessages()
+    public AcademicRelatedEvidence()
     {
         InitializeComponent();
         Loaded += (_, _) => RefreshMessages();
         Unloaded += (_, _) => DismissMessages();
     }
 
-    public RelatedThread? Thread
+    public IReadOnlyList<RelatedMessage>? Messages
     {
-        get => (RelatedThread?)GetValue(ThreadProperty);
-        set => SetValue(ThreadProperty, value);
+        get => (IReadOnlyList<RelatedMessage>?)GetValue(MessagesProperty);
+        set => SetValue(MessagesProperty, value);
     }
 
     public bool IsExpanded
@@ -41,52 +38,38 @@ internal partial class AcademicRelatedMessages : UserControl
         set => SetValue(IsExpandedProperty, value);
     }
 
-    public string Preview => (string)GetValue(PreviewProperty);
-
-    private static void OnThreadChanged(DependencyObject control, DependencyPropertyChangedEventArgs args)
-    {
-        var view = (AcademicRelatedMessages)control;
-        var preview = view.Thread?.Supplements.LastOrDefault()?.Text;
-        view.SetValue(PreviewPropertyKey, string.IsNullOrWhiteSpace(preview)
-            ? string.Empty : $"最新补充　{preview}");
-        view.RefreshMessages();
-    }
-
-    private void Messages_OnExpanded(object sender, RoutedEventArgs args)
-    {
-        if (ReferenceEquals(sender, args.OriginalSource)) RefreshMessages();
-    }
-
-    private void Messages_OnCollapsed(object sender, RoutedEventArgs args)
-    {
-        if (ReferenceEquals(sender, args.OriginalSource)) DismissMessages();
-    }
+    private static void OnPresentationChanged(DependencyObject control, DependencyPropertyChangedEventArgs args) =>
+        ((AcademicRelatedEvidence)control).RefreshMessages();
 
     private void RefreshMessages()
     {
-        if (!IsLoaded || !MessagesExpander.IsExpanded || Thread is not { } thread || FindDrawer() is not { } drawer)
+        if (!IsLoaded || !IsExpanded || Messages is not { Count: > 0 } messages || FindDrawer() is not { } drawer)
         {
             DismissMessages();
             return;
         }
-        if (ReferenceEquals(thread, _displayedThread)) return;
+        if (ReferenceEquals(messages, _displayedMessages)) return;
         DismissMessages();
-        _displayedThread = thread;
+        _displayedMessages = messages;
         _panelLifetime = new CancellationTokenSource();
-        var rows = thread.Messages.Select(message => new MessageRow(message)).ToArray();
+        var documentedSources = (DataContext as AcademicDrawerRow)?.LinkedScheduleEvidence
+            .Where(evidence => evidence.HasOriginal).Select(evidence => SourceKey(evidence.Source)).ToHashSet();
+        var rows = messages.Select(message => new MessageRow(message,
+            documentedSources?.Contains(SourceKey(message.Original.Source)) != true)).ToArray();
         MessageItems.ItemsSource = rows;
-        QuestionItems.ItemsSource = thread.Questions;
         foreach (var row in rows) _ = PopulatePicturesAsync(drawer, row, _panelLifetime.Token);
     }
+
+    private static (string Group, string Message, DateTimeOffset SentAt, bool IsCommunity) SourceKey(AcademicSource source) =>
+        (source.GroupId, source.MessageId, source.SentAtUtc, source.IsCommunity);
 
     private void DismissMessages()
     {
         _panelLifetime?.Cancel();
         _panelLifetime?.Dispose();
         _panelLifetime = null;
-        _displayedThread = null;
+        _displayedMessages = null;
         MessageItems.ItemsSource = null;
-        QuestionItems.ItemsSource = null;
     }
 
     private AcademicDrawer? FindDrawer()
@@ -135,35 +118,29 @@ internal partial class AcademicRelatedMessages : UserControl
         finally { row.CanOpenPicture = true; }
     }
 
-    private void Signup_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (Thread is { } thread) FindDrawer()?.OpenRelatedSignup(thread);
-    }
-
-    private void Question_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (sender is Button { DataContext: RelatedQuestion question }) FindDrawer()?.OpenRelatedQuestion(question);
-    }
-
     internal sealed record MessagePicture(MessageRow Row, int Position, string Caption);
 
-    internal sealed class MessageRow(RelatedMessage message) : ObservableObject
+    internal sealed class MessageRow(RelatedMessage message, bool showsText) : ObservableObject
     {
         private IReadOnlyList<MessagePicture> _pictures = [];
         private bool _canOpenPicture = true;
         private string? _imageNotice;
 
         public RelatedMessage Message => message;
+        public string Heading => showsText ? Message.Heading : "补充原图";
         public string Source => $"{Message.SourceLabel} · {Message.SentAtLabel}";
-        public bool HasText => !string.IsNullOrWhiteSpace(Message.Text);
-        public bool HasDistinctQuote => !string.IsNullOrWhiteSpace(Message.Quote) &&
-            !string.Equals(Message.Text, Message.Quote.Trim(), StringComparison.Ordinal);
+        public bool ShowsSourceAction => showsText;
+        public bool IsVisible => showsText || Pictures.Count > 0;
+        public bool HasText => showsText && !string.IsNullOrWhiteSpace(Message.Quote);
         public bool HasImageNotice => !string.IsNullOrWhiteSpace(ImageNotice);
 
         public IReadOnlyList<MessagePicture> Pictures
         {
             get => _pictures;
-            set => SetProperty(ref _pictures, value);
+            set
+            {
+                if (SetProperty(ref _pictures, value)) OnPropertyChanged(nameof(IsVisible));
+            }
         }
 
         public bool CanOpenPicture
@@ -180,5 +157,13 @@ internal partial class AcademicRelatedMessages : UserControl
                 if (SetProperty(ref _imageNotice, value)) OnPropertyChanged(nameof(HasImageNotice));
             }
         }
+    }
+}
+
+internal partial class AcademicDrawer
+{
+    private void OpenRelatedCard_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: RelatedCard card }) OpenRelatedCard(card);
     }
 }

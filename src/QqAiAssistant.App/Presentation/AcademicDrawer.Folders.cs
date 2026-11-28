@@ -108,7 +108,10 @@ internal partial class AcademicDrawer
             var needsDecision = item.Value.Registration is not null && item.Participation is null;
             var displayed = folder == AcademicItemDisposition.Held && !needsDecision ? item.GetCalendarItem() ?? item : item;
             var row = new AcademicDrawerRow(displayed, null, item.Id == _calendarItemToExpand,
-                unrelatedReason: unrelatedReason, folder: folder);
+                unrelatedReason: unrelatedReason, folder: folder)
+            {
+                UpdateHistorySource = item
+            };
             row.SetSavingDisposition(_savingDispositions.Contains(item.Id));
             return row;
         }).ToArray();

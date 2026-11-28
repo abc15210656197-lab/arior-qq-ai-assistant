@@ -19,7 +19,7 @@ public sealed partial class AcademicWorkflowStore
     private const int MaximumProcessedJobs = 30000;
     private const int MaximumItems = 10000;
     private const int MaximumSourcesPerItem = 20;
-    private const int MaximumRevisionsPerItem = 20;
+    internal const int MaximumRevisionsPerItem = 20;
     private const int MaximumAuthorizedGroups = 256;
     internal const int MaximumResultsPerMessage = 128;
     private const int MaximumAttempts = 3;

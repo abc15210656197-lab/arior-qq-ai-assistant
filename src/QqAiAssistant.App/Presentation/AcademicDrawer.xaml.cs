@@ -69,7 +69,8 @@ internal partial class AcademicDrawer : UserControl
             (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistProposalGroupTemplate"],
-            (DataTemplate)ItemList.Resources["ScheduleNoticeTemplate"]);
+            (DataTemplate)ItemList.Resources["ScheduleNoticeTemplate"],
+            (DataTemplate)ItemList.Resources["ChecklistHistoricalActivityTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
         LedgerFragmentsList.ItemsSource = _ledgerFragments;
@@ -145,13 +146,14 @@ internal partial class AcademicDrawer : UserControl
         if (IsDrawerDialogOpen) HideDialog();
         _showWeek = false;
         SelectPage(page, expandItemId: item.Id);
-        if (_rows.OfType<AcademicDrawerRow>().FirstOrDefault(candidate => candidate.Item.Id == item.Id) is { } row)
+        if (_rows.OfType<AcademicDrawerRow>().FirstOrDefault(candidate => candidate.PersistedItemId == item.Id) is { } row)
             ItemList.ScrollIntoView(row);
     }
 
     internal void Detach()
     {
         _detached = true;
+        ClearActivityThread();
         _pendingFocusItemId = null;
         _folderSaveSnapshot?.TrySetResult(false);
         _folderSaveSnapshot = null;
@@ -331,9 +333,11 @@ internal partial class AcademicDrawer : UserControl
         var profile = _page == DrawerPage.Profile;
         var groupBackgrounds = _page == DrawerPage.GroupBackgrounds;
         var ledger = _page == DrawerPage.Ledger;
-        TimelineDateHeading.Visibility = Visible(!calendar && !profile && !groupBackgrounds && !ledger);
+        var activity = _page == DrawerPage.ActivityThread;
+        TimelineDateHeading.Visibility = Visible(!calendar && !profile && !groupBackgrounds && !ledger && !activity);
         ChecklistHeading.Text = _page switch
         {
+            DrawerPage.ActivityThread => "整件事",
             DrawerPage.Profile => "学业档案",
             DrawerPage.GroupBackgrounds => "群聊背景",
             DrawerPage.Ledger => $"整理流水 · {ledgerTotal} 批",
@@ -354,6 +358,11 @@ internal partial class AcademicDrawer : UserControl
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals, scheduleNotices);
+        if (activity)
+        {
+            RefreshLinkedCards(snapshot);
+            RefreshActivityThread();
+        }
         SetWeekSidebarOpen(calendar, animate: _viewInitialized && IsVisible);
         QueueDialogBackdropRefresh();
         if (_pendingFocusItemId is { } pendingFocusId &&
@@ -382,7 +391,7 @@ internal partial class AcademicDrawer : UserControl
     private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time,
         ProposalRow[]? proposals = null, ScheduleNoticeRow[]? scheduleNotices = null)
     {
-        if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger)
+        if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger or DrawerPage.ActivityThread)
         {
             ItemList.Visibility = EmptyItems.Visibility = Visibility.Collapsed;
             return;
@@ -400,10 +409,12 @@ internal partial class AcademicDrawer : UserControl
                 ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals, _clarificationRows,
                     scheduleNotices ?? PendingScheduleNotices(items)).ToArray()
                 : BuildFolderRows(items, today, time);
+        if (_page != DrawerPage.Preview) rows = InsertCardVersionRows(rows);
         ReconcileRows(_rows, rows,
             row => row switch
             {
                 AcademicDrawerRow item => item.Item.Id,
+                AcademicCardVersionRow version => version.Key,
                 ProposalRow proposal => proposal.Key,
                 ProposalGroupRow group => group.Key,
                 ScheduleNoticeRow notice => (notice.ItemId, notice.Key, notice.IsCancellation, notice.IsUserSchedule),
@@ -414,6 +425,7 @@ internal partial class AcademicDrawer : UserControl
                 (ProposalRow p, ProposalRow q) => p.SameContent(q),
                 (ProposalGroupRow p, ProposalGroupRow q) => p.SameContent(q),
                 (AcademicDrawerRow a, AcademicDrawerRow b) => a.SameContent(b),
+                (AcademicCardVersionRow a, AcademicCardVersionRow b) => a.SameContent(b),
                 (ScheduleNoticeRow a, ScheduleNoticeRow b) => a == b,
                 _ => ReferenceEquals(left, right)
             });
@@ -497,6 +509,7 @@ internal partial class AcademicDrawer : UserControl
         // External navigation can select a page before the drawer first becomes visible.
         // Preserve that explicit destination instead of applying the default agenda on show.
         _navigationRevision++;
+        if (page != DrawerPage.ActivityThread) ClearActivityThread();
         _viewInitialized = true;
         _page = page;
         _showWeek = showWeek;
@@ -840,7 +853,11 @@ internal partial class AcademicDrawer : UserControl
     {
         if (args.Key != Key.Escape) return;
         args.Handled = true;
-        if (!IsDrawerDialogOpen) CloseRequested?.Invoke();
+        if (!IsDrawerDialogOpen)
+        {
+            if (_page == DrawerPage.ActivityThread) CloseActivityThread();
+            else CloseRequested?.Invoke();
+        }
         else if (!_busy)
         {
             if (_weekDetailsOpen) CloseWeekDetails();
@@ -1043,15 +1060,15 @@ internal partial class AcademicDrawer : UserControl
         return label + " · " + item.Value.ReviewReason;
     }
 
-    private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger }
+    private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger, ActivityThread }
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
     private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
-        DataTemplate proposalGroup, DataTemplate scheduleNotice) : DataTemplateSelector
+        DataTemplate proposalGroup, DataTemplate scheduleNotice, DataTemplate historicalActivity) : DataTemplateSelector
     {
         public override DataTemplate SelectTemplate(object entry, DependencyObject container) =>
             entry switch { ProposalRow => proposal, ProposalGroupRow => proposalGroup, ClarificationRow => clarification,
-                ScheduleNoticeRow => scheduleNotice, _ => item };
+                ScheduleNoticeRow => scheduleNotice, AcademicCardVersionRow => historicalActivity, _ => item };
     }
 
     internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
@@ -1070,16 +1087,16 @@ internal partial class AcademicDrawer : UserControl
         public string? UnrelatedReason { get; } = unrelatedReason;
         public bool IsUnrelated => UnrelatedReason is not null;
         public AcademicItemDisposition Folder { get; } = folder ?? item.GetDisposition(unrelatedReason is not null);
-        private bool CanMove => Item.Timetable is null && Item.RegistrationItemId is null &&
+        private bool CanMove => CanChangeActivity && Item.Timetable is null && Item.RegistrationItemId is null &&
             Item.Status is not (AcademicItemStatus.Preview or AcademicItemStatus.Cancelled);
         public bool CanMarkRead => CanMove && Folder != AcademicItemDisposition.Read;
         public bool CanHold => CanMove && !HasRegistration && Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Unrelated;
         public bool CanIgnore => CanMove && Folder == AcademicItemDisposition.Pending;
         public bool CanReturnPending => CanMove && !Item.IsManual && Folder is AcademicItemDisposition.Unrelated or AcademicItemDisposition.Held;
         public bool CanRestoreRead => CanMove && Folder == AcademicItemDisposition.Read;
-        public bool CanDeleteUnrelated => Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
+        public bool CanDeleteUnrelated => CanChangeActivity && Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
-        public bool CanPlaceInWeek => Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;
+        public bool CanPlaceInWeek => CanChangeActivity && Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;
         public bool CanDragInWeek => Item.Timetable is null && Item.RegistrationItemId is null &&
             Item.Status is not (AcademicItemStatus.Preview or AcademicItemStatus.Cancelled);
         public string HeldTraySubtitle
@@ -1176,7 +1193,7 @@ internal partial class AcademicDrawer : UserControl
         public IReadOnlyList<AcademicDrawerHistory> History => Item.PreviousValues?.Reverse().Where(revision => revision.FollowUp is null)
             .Select(revision => new AcademicDrawerHistory(revision)).ToArray() ?? [];
         public bool HasRegistration => Item.Value.Registration is not null;
-        public bool AsksParticipation => HasRegistration && !Item.IsCompleted && Item.Participation is null &&
+        public bool AsksParticipation => CanChangeActivity && HasRegistration && !Item.IsCompleted && Item.Participation is null &&
             Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Held;
         public string ParticipationQuestion => IsTask ? "你要报名参加吗？" : "你要参加吗？";
         public string ParticipationAction => IsTask ? "我要报名" : "我要参加";
@@ -1220,7 +1237,7 @@ internal partial class AcademicDrawer : UserControl
                     .Where(part => !string.IsNullOrWhiteSpace(part)).Distinct(StringComparer.Ordinal));
                 if (inComparison && comparison!.CurrentEvidence == update.Current && annotation.Length == 0) continue;
                 yield return new(inComparison ? "更新说明" : "本次更新", update.Current.Quote, update.Current.LinkedMaterial, update.Current.Source)
-                    { Annotation = annotation };
+                    { Annotation = annotation, EvidenceAnnotation = update.ReviewReason };
             }
             var value = item.Value;
             if (value.ScheduleEvidence is { LinkedMaterial: { } linked } schedule)
@@ -1251,7 +1268,7 @@ internal partial class AcademicDrawer : UserControl
         }
         public bool HasMore => HasDetails || HasEvidence || HasScheduleEvidence || HasLinkedScheduleEvidence || HasHistory ||
             HasScheduleNotices || CanDeleteUnrelated;
-        public bool CanEdit => Folder == AcademicItemDisposition.Held && Item.Status == AcademicItemStatus.Active &&
+        public bool CanEdit => CanChangeActivity && Folder == AcademicItemDisposition.Held && Item.Status == AcademicItemStatus.Active &&
             Item.Timetable is null && Item.RegistrationItemId is null;
         public bool CanComplete => CanEdit && Item.Value.Kind == AcademicItemKind.Task;
         public bool CanRecheck => Folder is (AcademicItemDisposition.Pending or AcademicItemDisposition.Held) &&
@@ -1311,7 +1328,8 @@ internal partial class AcademicDrawer : UserControl
 
         public bool SameContent(AcademicDrawerRow other) => SectionHeading == other.SectionHeading && OpenDetails == other.OpenDetails &&
             UnrelatedReason == other.UnrelatedReason && IsPast == other.IsPast && Folder == other.Folder &&
-            Item.Id == other.Item.Id && Item.Value == other.Item.Value && Item.Status == other.Item.Status &&
+            Item.Id == other.Item.Id && Item.Value == other.Item.Value &&
+            StoredUpdateCard.Value == other.StoredUpdateCard.Value && Item.Status == other.Item.Status &&
             Item.ReadScheduleUpdate == other.Item.ReadScheduleUpdate &&
             (Item.CalendarCancellations ?? []).SequenceEqual(other.Item.CalendarCancellations ?? []) &&
             (Item.UserScheduleUpdates ?? []).SequenceEqual(other.Item.UserScheduleUpdates ?? []) &&
@@ -1337,6 +1355,8 @@ internal partial class AcademicDrawer : UserControl
     {
         public string? Annotation { get; init; }
         public bool HasAnnotation => !string.IsNullOrEmpty(Annotation);
+        public string? EvidenceAnnotation { get; init; }
+        public bool HasEvidenceAnnotation => !string.IsNullOrWhiteSpace(EvidenceAnnotation);
         public Uri? Uri => Material is { } material && AnswerLinkPolicy.TryGetWebUri(material.Url, out var uri) ? uri : null;
         public string? ShortTitle => Material is { } material ? LinkDisplayFormatter.FormatCardTitle(material.Title, Uri, maxLength: 24) : null;
         public string? HostLabel => Uri is not null ? LinkDisplayFormatter.ShortHost(Uri) : null;
