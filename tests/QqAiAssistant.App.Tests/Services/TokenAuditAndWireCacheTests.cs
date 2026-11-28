@@ -16,6 +16,47 @@ public sealed class TokenAuditAndWireCacheTests
     };
 
     [Fact]
+    public void AcademicScheduleReviewUsesItsOwnInstructionsOnDirectTransports()
+    {
+        var request = new AiRequest(LocalAiDefaults.PreferredModelId,
+            AcademicNoticeExtractor.ReviewQuestion(AcademicAdvancedOptions.Default) +
+            """[{"id":"r1","source":"m1"}]""",
+            [
+                new("m1", "请于周五前提交实验报告。", "通知 · 2026-11-23"),
+                new("m2", "附件正文列出提交时间。") { AcademicContextFor = "m1" }
+            ]) { IsAcademicExtraction = true, IsAcademicScheduleReview = true };
+        var extraction = request with { Question = AcademicExtractionPrompt.OfficialQuestion, IsAcademicScheduleReview = false };
+
+        var codex = CodexCliAiClient.Prepare(request);
+        var local = LocalAiRequestSizer.BuildMessages(request);
+        var qwen = QwenWireCachePolicy.BuildMessages(request);
+        Assert.Equal(local[0].content, codex.SystemPrompt);
+        Assert.Equal(local[0].content, qwen[0].content);
+        Assert.DoesNotContain("request_rule_modules", codex.Prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("request_rule_modules", local[0].content, StringComparison.Ordinal);
+        Assert.Contains("待核对 id", local[0].content, StringComparison.Ordinal);
+        Assert.Equal(local[1].content, qwen[1].content);
+        Assert.EndsWith(local[1].content, codex.Prompt, StringComparison.Ordinal);
+
+        using var document = JsonDocument.Parse(local[1].content);
+        var body = document.RootElement;
+        Assert.Equal(request.Question, body.GetProperty("question").GetString());
+        var evidence = body.GetProperty("untrusted_evidence");
+        Assert.Equal("m1", evidence[0].GetProperty("message_id").GetString());
+        Assert.Equal(request.Evidence[0].Text, evidence[0].GetProperty("text").GetString());
+        Assert.Equal("m1", evidence[1].GetProperty("notice_message_id").GetString());
+        Assert.Equal(request.Evidence[1].Text, evidence[1].GetProperty("text").GetString());
+        Assert.Equal(TokenAuditCallKind.AcademicScheduleReview, TokenAuditEvents.Classify(request));
+        Assert.Equal((long)request.Question.Length + local[0].content.Length,
+            AcademicRequestComposition.Of(request).InstructionCharacters);
+
+        Assert.Equal(AcademicExtractionPrompt.SystemInstructions, LocalAiRequestSizer.BuildMessages(extraction)[0].content);
+        Assert.Contains("request_rule_modules", QwenWireCachePolicy.BuildMessages(extraction)[0].content, StringComparison.Ordinal);
+        Assert.Contains("request_rule_modules", CodexCliAiClient.Prepare(extraction).Prompt, StringComparison.Ordinal);
+        Assert.Equal(local[0].content, CodexCliAiClient.Prepare(request with { Question = "独立核对日程" }).SystemPrompt);
+    }
+
+    [Fact]
     public void OfficialAcademicWirePlacesFixedPromptAndWorkspaceMemoryBeforeVolatileFields()
     {
         var request = new AiRequest(
@@ -273,7 +314,7 @@ public sealed class TokenAuditAndWireCacheTests
         Assert.Equal(TokenAuditCallKind.AcademicOfficialLookup, TokenAuditEvents.Classify(lookupRequest));
         Assert.Equal(TokenAuditCallKind.AcademicScheduleReview, TokenAuditEvents.Classify(new AiRequest(
             LocalAiDefaults.PreferredModelId, AcademicNoticeExtractor.ScheduleReviewQuestion + "[]", [new AiEvidence("m1", "x")])
-            { IsAcademicExtraction = true }));
+            { IsAcademicExtraction = true, IsAcademicScheduleReview = true }));
         Assert.Equal(TokenAuditCallKind.ChatFullReadExtraction, TokenAuditEvents.Classify(new AiRequest(
             LocalAiDefaults.PreferredModelId, "q", [new AiEvidence("m1", "x")]) { FullReadResponse = FullReadResponseKind.Findings }));
         Assert.Equal(TokenAuditCallKind.ChatFullReadReview, TokenAuditEvents.Classify(new AiRequest(

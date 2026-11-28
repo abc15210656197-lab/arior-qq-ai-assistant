@@ -178,9 +178,8 @@ internal static class AcademicProcessingLedgerBuilder
             AcademicProcessingEntryOutcome outcome;
             if (AcademicExtractionResult.FailedNotices(extracted).TryGetValue(id, out var failure))
             {
-                // Held back: its answer failed verification even after the repair re-read, so it was requeued.
                 outcome = AcademicProcessingEntryOutcome.Failed;
-                reason = $"这条未通过本地核验（{DescribeNoticeFailure(failure)}），修复后仍不合规，已放回待处理队列重试。";
+                reason = $"这条通知仍待处理。原因是{DescribeNoticeFailure(failure)}。";
                 titles = [];
             }
             else if (candidates.Count == 0)
@@ -282,6 +281,7 @@ internal static class AcademicProcessingLedgerBuilder
         DiagnosticFailure.ExtractionTargetItem => "引用的已保存事项不存在",
         DiagnosticFailure.ExtractionItemCount => "事项数缺失或超限",
         DiagnosticFailure.ExtractionDisposition => "分类与事项不一致",
+        DiagnosticFailure.ScheduleReviewUnavailable => "独立复核未取得可用结论",
         _ => rule.ToString()
     };
 

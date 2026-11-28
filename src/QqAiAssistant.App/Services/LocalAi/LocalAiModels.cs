@@ -167,6 +167,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal bool IsEvidenceReview => FullReadResponse == FullReadResponseKind.EvidenceReview;
     internal bool IsTextOnlyVerification => IsQuoteRepair || IsEvidenceReview;
     internal bool IsAcademicExtraction { get; init; }
+    internal bool IsAcademicScheduleReview { get; init; }
     internal bool IsAcademicCommunityExtraction { get; init; }
     internal bool IsAcademicChronologicalRead { get; init; }
     internal bool IsAcademicMemoryLearning { get; init; }

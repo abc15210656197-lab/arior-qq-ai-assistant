@@ -552,6 +552,133 @@ public sealed class AcademicScheduleReviewTests
         Assert.All(batches, batch => Assert.InRange(batch.Count, 1, AcademicNoticeExtractor.MaximumReviewItemsPerCall));
     }
 
+    private const string GardenActivity = "花箱种植与花园布置";
+    private const string GardenNotice = GardenActivity + "开始报名，活动详情见文章。";
+    private const string Planting = "第一场｜花箱种植日：[12.3 周四 上午9:30-11:30]";
+    private const string Arranging = "第二场｜花园布置日：[12.4 周五 下午15:00-16:00]";
+    private const string GardenAudience = "活动对象：全体在校学生";
+    private const string GardenArticle = GardenActivity + "\n" + Planting + "\n" + Arranging + "\n" + GardenAudience;
+    private const string GardenUrl = "https://example.org/garden";
+    private const string GardenRuleRequest = """{"source":"m1","request_rule_modules":["linked_material"]}""";
+
+    [Theory]
+    [InlineData("verdicts")]
+    [InlineData("module_request")]
+    [InlineData("session_fields")]
+    public async Task Garden_registration_review_keeps_both_article_sessions_and_leaves_deadline_unknown(string replyShape)
+    {
+        var review = replyShape switch
+        {
+            "module_request" => """[{"id":"r1","consistent":true},{"id":"r2","consistent":true},""" + GardenRuleRequest + "]",
+            "session_fields" => """
+                [{"id":"r1","consistent":true,"fields":{"audience":"全体在校学生","source":"m2","quote":"活动对象：全体在校学生"}},
+                 {"id":"r2","consistent":true,"fields":{"audience":"全体在校学生","source":"m2","quote":"活动对象：全体在校学生"}}]
+                """,
+            _ => """[{"id":"r1","consistent":true},{"id":"r2","consistent":true}]"""
+        };
+        var client = new ScriptedClient(Reply(GardenExtraction()), Reply(review));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([GardenSignup()]))[Source.MessageId]);
+
+        Assert.Equal(2, client.Requests.Count);
+        var reviewRequest = client.Requests[1];
+        Assert.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, reviewRequest.Question, StringComparison.Ordinal);
+        Assert.Contains("\"id\":\"r1\"", reviewRequest.Question, StringComparison.Ordinal);
+        Assert.Contains("\"id\":\"r2\"", reviewRequest.Question, StringComparison.Ordinal);
+        Assert.Equal(GardenArticle, Assert.Single(reviewRequest.Evidence, row => row.MessageId == "m2").Text);
+        Assert.Null(candidate.Date);
+        Assert.Null(candidate.Time);
+        Assert.Null(candidate.EndTime);
+        Assert.Null(candidate.Audience);
+        Assert.False(candidate.NeedsReview);
+        Assert.Empty(candidate.ScheduleProposals ?? []);
+        var registration = Assert.IsType<AcademicRegistration>(candidate.Registration);
+        Assert.Equal(GardenActivity, registration.ActivityTitle);
+        Assert.Collection(registration.GetSessions().OrderBy(session => session.Date),
+            session => AssertGardenSession(session, "花箱种植日", new(2026, 12, 3), new(9, 30), new(11, 30), Planting),
+            session => AssertGardenSession(session, "花园布置日", new(2026, 12, 4), new(15, 0), new(16, 0), Arranging));
+    }
+
+    [Theory]
+    [InlineData("[" + GardenRuleRequest + "]")]
+    [InlineData("""[{"id":"r1","consistent":true},""" + GardenRuleRequest + "]")]
+    [InlineData("""[{"id":"r1","consistent":true},{"id":"r1","consistent":true},""" + GardenRuleRequest + "]")]
+    [InlineData("""[{"id":"r1","consistent":true},{"id":"r3","consistent":true},""" + GardenRuleRequest + "]")]
+    [InlineData("""[{"id":"r1","consistent":true},{"id":"r2","consistent":true},{"id":"r3","consistent":true}]""")]
+    [InlineData("""[{"id":"r1","consistent":true},{"id":"r2","consistent":true},{"source":"m1"}]""")]
+    public async Task Garden_registration_rejects_incomplete_or_invalid_review_mappings(string review)
+    {
+        var client = new ScriptedClient(Reply(GardenExtraction()), Reply(review));
+
+        var result = await Extractor(client).ExtractAsync([GardenSignup()], acceptPartialResults: true);
+
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Empty(result[Source.MessageId]);
+        Assert.Equal(DiagnosticFailure.ScheduleReviewUnavailable, AcademicExtractionResult.FailedNotices(result)[Source.MessageId]);
+    }
+
+    [Fact]
+    public async Task Garden_registration_does_not_promote_a_session_with_an_unverifiable_schedule_correction()
+    {
+        const string review = """
+            [{"id":"r1","consistent":true},
+             {"id":"r2","consistent":true,"schedule":{"date":"2026-12-09","time":"15:00","date_role":"start",
+               "source":"m2","quote":"12.9 周三 下午15:00"}}]
+            """;
+        var client = new ScriptedClient(Reply(GardenExtraction()), Reply(review));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([GardenSignup()]))[Source.MessageId]);
+
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Null(candidate.Date);
+        var registration = Assert.IsType<AcademicRegistration>(candidate.Registration);
+        AssertGardenSession(Assert.Single(registration.GetSessions()), "花箱种植日", new(2026, 12, 3), new(9, 30), new(11, 30), Planting);
+        var pending = Assert.Single(candidate.ScheduleProposals ?? []);
+        Assert.True(pending.IsRegistrationSession);
+        Assert.Equal("花园布置日", pending.Title);
+        Assert.Equal(new DateOnly(2026, 12, 4), pending.Date);
+        Assert.Equal(Arranging, pending.Evidence.Quote);
+        Assert.False(string.IsNullOrWhiteSpace(pending.Reason));
+    }
+
+    private static AcademicNotice GardenSignup()
+    {
+        var article = new AcademicNotice(Source, GardenArticle)
+        {
+            LinkedMaterial = new(GardenUrl, GardenActivity, false),
+            LinkedMaterialAnchorId = Source.MessageId
+        };
+        return new AcademicNotice(Source, GardenNotice) { AttachedMaterials = [article] };
+    }
+
+    private static string GardenExtraction() => JsonSerializer.Serialize(new[]
+    {
+        new { source = "m1", items = new[] { new { title = GardenActivity, kind = "task", change = "create",
+            evidence = GardenNotice, date_role = "deadline", date = (string?)null, registration = new
+            {
+                activity_title = GardenActivity,
+                // Clocks with no separate verbatim clock quotes stay in proposals until the review confirms them.
+                sessions = new[]
+                {
+                    new { title = "花箱种植日", date = "2026-12-03", date_quote = "12.3", time = "09:30",
+                        end_time = "11:30", schedule_source = "m2", schedule_evidence = Planting },
+                    new { title = "花园布置日", date = "2026-12-04", date_quote = "12.4", time = "15:00",
+                        end_time = "16:00", schedule_source = "m2", schedule_evidence = Arranging }
+                }
+            } } } }
+    });
+
+    private static void AssertGardenSession(AcademicRegistrationSession session, string title, DateOnly date, TimeOnly start,
+        TimeOnly end, string quote)
+    {
+        Assert.Equal(title, session.Title);
+        Assert.Equal(date, session.Date);
+        Assert.Equal(start, session.Time);
+        Assert.Equal(end, session.EndTime);
+        Assert.Equal(quote, session.Evidence.Quote);
+        Assert.Equal(GardenUrl, session.Evidence.LinkedMaterial?.Url);
+    }
+
     [Theory]
     [InlineData(true, false, "通知未说明哪个班需要参加。")]
     [InlineData(true, true, null)]

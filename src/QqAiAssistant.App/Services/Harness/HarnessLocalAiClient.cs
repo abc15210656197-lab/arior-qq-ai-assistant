@@ -87,7 +87,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         CancellationToken cancellationToken = default) => CompleteAsync(request, cancellationToken);
     public long GetInputUtf8ByteUpperBound(AiRequest request)
     {
-        var wire = request.IsMemoryEditing || request.EnablePublicWeb ? request : CitationAliasTransport.Create(request).WireRequest;
+        var wire = request.IsMemoryEditing || request.EnablePublicWeb || request.IsAcademicScheduleReview
+            ? request : CitationAliasTransport.Create(request).WireRequest;
         // Outside a question nothing is offered yet; size with the longest (all offered) instructions.
         return TextInputBound(wire, null, request.IsMemoryEditing || request.IsTextOnlyVerification ? default : new(true, true, true));
     }
@@ -191,7 +192,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         public long GetInputUtf8ByteUpperBound(AiRequest request)
         {
             if (request.IsMemoryEditing || request.EnablePublicWeb) return TextInputBound(request, null, default);
-            var wire = _citations.CreateCitations(request, request.IsTextOnlyVerification ? null : MediaSourceIds).WireRequest;
+            var wire = request.IsAcademicScheduleReview ? request :
+                _citations.CreateCitations(request, request.IsTextOnlyVerification ? null : MediaSourceIds).WireRequest;
             return checked(TextInputBound(wire, _memory, request.IsTextOnlyVerification ? default : MediaOffer) + Images(request).Sum(asset =>
                 asset.InputTokenUpperBound + ((long)asset.EncodedBytes.Length + 2) / 3 * 4 + 512));
         }
@@ -223,11 +225,13 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 if (ReasoningEffortPolicy.Resolve(owner._provider == "qwen", captured.ModelId, captured.ReasoningEffort) != options.ReasoningEffort)
                     throw Failure("harness_question_changed");
                 IReadOnlyList<HarnessImageAsset> selectedImages = captured.IsMemoryEditing || captured.IsKnowledgeReading ? [] : Images(captured);
-                var citations = captured.IsMemoryEditing || captured.IsKnowledgeReading || captured.EnablePublicWeb
+                // The review claims already refer to the academic wire's m1/m2 IDs and validate those same IDs in the reply.
+                var citations = captured.IsMemoryEditing || captured.IsKnowledgeReading || captured.EnablePublicWeb || captured.IsAcademicScheduleReview
                     ? null : _citations.CreateCitations(captured, captured.IsTextOnlyVerification ? null : MediaSourceIds);
                 var wire = citations?.WireRequest ?? captured;
                 var textOnly = captured.IsChatRouting || captured.IsMemoryEditing || captured.IsKnowledgeReading ||
-                    captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyVerification;
+                    captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyVerification ||
+                    captured.IsAcademicScheduleReview;
                 var imageView = !textOnly && _imageMaterials is not null ? new HarnessImageMaterialView(_imageMaterials, citations!.WireSourceId) : null;
                 // Without an offered page tool the file list must not advertise page images either.
                 var fileView = !textOnly && options.FileMaterials is { Items.Count: > 0 } selectedFiles
@@ -236,7 +240,10 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 foreach (var asset in selectedImages)
                 {
                     var index = captured.Evidence.ToList().FindIndex(item => item.MessageId == asset.SourceEvidenceId);
-                    parts.Add(new { type = "text", text = "以下原生图片对应授权原文引用 [message_id:" + wire.Evidence[index].MessageId + "]。" });
+                    var sourceId = wire.Evidence[index].MessageId;
+                    var label = captured.IsAcademicScheduleReview ? "以下原生图片对应本轮原文编号 " + sourceId + "。" :
+                        "以下原生图片对应授权原文引用 [message_id:" + sourceId + "]。";
+                    parts.Add(new { type = "text", text = label });
                     parts.Add(new { type = "file", mime = asset.MimeType, filename = asset.Id + (asset.MimeType == "image/png" ? ".png" : ".jpg"),
                         url = "data:" + asset.MimeType + ";base64," + Convert.ToBase64String(asset.EncodedBytes.Span) });
                 }
@@ -467,7 +474,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         ? PublicWebInstructions : request.IsChatRouting
         ? ChatQuestionRouting.Instructions : request.IsMemoryEditing
         ? MemoryEditService.Instructions : request.IsKnowledgeReading
-        ? LocalAiRequestSizer.KnowledgeReadingInstructions :
+        ? LocalAiRequestSizer.KnowledgeReadingInstructions : request.IsAcademicScheduleReview
+        ? AcademicExtractionWire.InstructionsFor(request) :
         (request.FullReadResponse == FullReadResponseKind.Arrangement || request.IsTextOnlyVerification ? FullReadPrompt.SystemInstructions(request) :
             Instructions(request.EvidenceKind, offer, request.FullReadResponse != FullReadResponseKind.None) +
             (request.FullReadResponse == FullReadResponseKind.Findings ? FullReadPrompt.SystemInstructions(request) : string.Empty)) +

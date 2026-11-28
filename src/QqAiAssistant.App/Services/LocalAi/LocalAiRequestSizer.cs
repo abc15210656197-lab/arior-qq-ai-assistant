@@ -134,7 +134,7 @@ public static class LocalAiRequestSizer
                 WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +
                 (request.DynamicContextMemory is null ? "" : WorkspaceMemoryPrompt.DynamicInstructions);
         if (request.IsAcademicExtraction)
-            return AcademicExtractionPrompt.SystemInstructions;
+            return AcademicExtractionWire.InstructionsFor(request);
         if (request.IsQuoteRepair) return FullReadPrompt.SystemInstructions(request);
         if (request.FullReadResponse != FullReadResponseKind.None)
             return FullReadPrompt.SystemInstructions(request) + ReplyEvidenceTransport.Instructions + WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +

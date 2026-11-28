@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 
@@ -17,6 +18,35 @@ public sealed partial class HarnessLocalAiClientTests
     private const string Model = QwenAiDefaults.ModelId;
     private const string Dummy = "synthetic-harness-question-token";
     private static AiRequest Request(string question = "问题") => new(Model, question, [new("original-source-with-long-identity-001", "中文原文\\path\n完整原文😀")]);
+
+    [Fact]
+    public async Task AcademicScheduleReviewKeepsTheSameEvidenceIdsAsTheClaims()
+    {
+        await using var fixture = new Fixture();
+        await using var question = await fixture.Begin();
+        var request = new AiRequest(Model, AcademicNoticeExtractor.ReviewQuestion(AcademicAdvancedOptions.Default) +
+            """[{"id":"r1","source":"m1"}]""",
+            [
+                new("m1", "请于周五前提交实验报告。", "通知 · 2026-11-23"),
+                new("m2", "附件正文列出提交时间。") { AcademicContextFor = "m1" }
+            ]) { IsAcademicExtraction = true, IsAcademicScheduleReview = true };
+
+        var completion = await question.CompleteAsync(request);
+
+        Assert.Equal(AiCompletionStatus.Completed, completion.Status);
+        var instructions = Assert.Single(fixture.Host.Instructions);
+        Assert.Equal(LocalAiRequestSizer.BuildMessages(request)[0].content, instructions);
+        Assert.DoesNotContain("request_rule_modules", instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("[message_id:", instructions, StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(Assert.Single(fixture.Host.Texts));
+        var body = document.RootElement;
+        Assert.Equal(request.Question, body.GetProperty("question").GetString());
+        var evidence = body.GetProperty("current_authorized_material").GetProperty("untrusted_evidence");
+        Assert.Equal("m1", evidence[0].GetProperty("message_id").GetString());
+        Assert.Equal(request.Evidence[0].Text, evidence[0].GetProperty("text").GetString());
+        Assert.Equal("m1", evidence[1].GetProperty("notice_message_id").GetString());
+        Assert.Equal(request.Evidence[1].Text, evidence[1].GetProperty("text").GetString());
+    }
 
     [Fact]
     public async Task CatalogFacadeNeverFallsBackToLegacyCompletionAndModelsMustFirstBeListed()

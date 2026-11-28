@@ -143,6 +143,9 @@ internal static class AiRequestPolicy
         }
         if (request.AcademicGroupCode is not null && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning))
             throw error("invalid_input");
+        if (request.IsAcademicScheduleReview && (!request.IsAcademicExtraction || request.IsAcademicCommunityExtraction ||
+            request.IsAcademicMemoryLearning || request.AcademicBatchExtraRules is not null || request.AppendSession is not null))
+            throw error("invalid_input");
         if (request.IsAcademicGroupBackground && !request.IsAcademicMemoryLearning ||
             request.IsAcademicChronologicalRead && (!request.IsAcademicExtraction || !request.IsAcademicCommunityExtraction) ||
             !request.IsAcademicChronologicalRead && evidence.Any(item => item.AcademicTranscriptOnly) ||
@@ -168,6 +171,7 @@ internal static class AiRequestPolicy
             QuoteRepairTargets = Array.AsReadOnly(repairs),
             ReviewFindings = Array.AsReadOnly(reviewFindings),
             IsAcademicExtraction = request.IsAcademicExtraction,
+            IsAcademicScheduleReview = request.IsAcademicScheduleReview,
             IsAcademicCommunityExtraction = request.IsAcademicCommunityExtraction,
             IsAcademicChronologicalRead = request.IsAcademicChronologicalRead,
             IsAcademicMemoryLearning = request.IsAcademicMemoryLearning,

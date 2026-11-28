@@ -295,7 +295,7 @@ public static class TokenAuditEvents
         }
         if (request.IsAcademicExtraction)
         {
-            if (request.Question.StartsWith(AcademicNoticeExtractor.ScheduleReviewQuestion, StringComparison.Ordinal))
+            if (request.IsAcademicScheduleReview)
                 return TokenAuditCallKind.AcademicScheduleReview;
             var hasRepair = request.Evidence.Any(e => e?.AcademicRepairFeedback is not null);
             var hasLookup = request.Evidence.Any(e => e?.AcademicLookupStatus is not null) ||

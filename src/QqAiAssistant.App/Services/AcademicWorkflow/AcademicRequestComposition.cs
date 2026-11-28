@@ -35,7 +35,7 @@ public sealed record AcademicRequestComposition(int Calls, long InstructionChara
         var messages = request.Evidence.Sum(evidence => (long)evidence.Text.Length + (evidence.SourceLabel?.Length ?? 0) +
             (evidence.AcademicLearningContext?.Length ?? 0));
         var instructions = (long)request.Question.Length + (request.AcademicBatchExtraRules?.Length ?? 0) +
-            (request.IsAcademicExtraction ? AcademicExtractionPrompt.SystemInstructions.Length : 0);
+            (request.IsAcademicExtraction ? AcademicExtractionWire.InstructionsFor(request).Length : 0);
         return new(1, instructions, background, comparison, messages, request.AcademicImages.Count);
     }
 

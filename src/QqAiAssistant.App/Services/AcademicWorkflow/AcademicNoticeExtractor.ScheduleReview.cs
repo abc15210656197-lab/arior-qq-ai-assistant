@@ -64,6 +64,7 @@ public sealed partial class AcademicNoticeExtractor
     internal const string UngroundedTitleReviewReason = "引用的原文不足以核实事项名称。";
     internal const string UnverifiedScheduleReferenceReviewReason = "模型引用的时间上下文无法与这条通知核对。";
     internal const string TentativeScheduleReviewReason = "原文中的安排仍带有暂定或不确定的表述。";
+    private const string UnverifiedScheduleCorrectionReason = "复核给出的日程订正未能通过原文核验，请对照来源。";
     // Words that may make a date tentative, beyond the shared doubt list. A hit only holds a new item for the review.
     private static readonly System.Text.RegularExpressions.Regex TentativeWording = Pattern(
         "初定|拟定|拟于|拟在|预计|估计|大约|左右|暂时|有可能|看情况|视情况|待确认|待公布|待安排|另行安排|以通知为准|时间未定|具体时间另");
@@ -72,7 +73,7 @@ public sealed partial class AcademicNoticeExtractor
         @"[0-9０-９零〇一二两三四五六七八九十]{1,3}\s*(?:[点时:：]|[aApP]\.?[mM])");
     internal const int MaximumReviewItemsPerCall = 60;
     private const int MaximumReviewReasonLength = AcademicCandidate.MaximumReviewReasonLength;
-    private static readonly JsonSerializerOptions ReviewReadOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, MaxDepth = 4 };
+    private static readonly JsonSerializerOptions ReviewReadOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, MaxDepth = 16 };
     private static readonly JsonSerializerOptions ReviewWireOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -156,9 +157,8 @@ public sealed partial class AcademicNoticeExtractor
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var pending = chunk.Where(target => !result.Failures.ContainsKey(target.MessageId)).ToList();
-                if (pending.Count > 0)
-                    await ReviewChunkAsync(result, byId, pending, modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+                await ReviewChunkAsync(result, byId, chunk, modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial,
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception error) when (error is InvalidDataException or LocalAiException)
@@ -171,8 +171,7 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 foreach (var messageId in chunk.Select(target => target.MessageId).Distinct(StringComparer.Ordinal))
                 {
-                    result.Forget(messageId);
-                    result.Failures[messageId] = DiagnosticFailure.ScheduleReviewUnavailable;
+                    MarkScheduleReviewUnavailable(result, messageId);
                 }
             }
         }
@@ -234,8 +233,10 @@ public sealed partial class AcademicNoticeExtractor
     private async Task ReviewChunkAsync(AcademicExtractionResult result, IReadOnlyDictionary<string, AcademicNotice> byId,
         List<ReviewTarget> chunk, string? modelId, string? reasoningEffort,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials, AcademicAdvancedOptions advanced,
-        CancellationToken cancellationToken)
+        bool acceptPartial, CancellationToken cancellationToken)
     {
+        chunk = chunk.Where(target => !result.Failures.ContainsKey(target.MessageId)).ToList();
+        if (chunk.Count == 0) return;
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var anchors = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
         var evidence = new List<AiEvidence>();
@@ -307,8 +308,8 @@ public sealed partial class AcademicNoticeExtractor
         if (question.Length > LocalAiClient.MaximumQuestionCharacters && chunk.Count > 1)
         {
             var half = chunk.Count / 2;
-            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
-            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
             return;
         }
         var totalReviewImageBytes = anchors.Values.SelectMany(notice => ReviewPictures(notice, linkedMaterials))
@@ -316,8 +317,8 @@ public sealed partial class AcademicNoticeExtractor
         if (totalReviewImageBytes > CodexCliAiClient.MaximumRequestImageBytes && anchors.Count > 1 && chunk.Count > 1)
         {
             var half = chunk.Count / 2;
-            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
-            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
             return;
         }
         var reviewImages = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
@@ -333,6 +334,7 @@ public sealed partial class AcademicNoticeExtractor
         var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, evidence)
         {
             IsAcademicExtraction = true,
+            IsAcademicScheduleReview = true,
             AcademicGroupName = AcademicExtractionWire.CleanName(anchors.Values.First().Source.GroupName, 256),
             AcademicImages = reviewImages,
             ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort,
@@ -346,36 +348,91 @@ public sealed partial class AcademicNoticeExtractor
         InvalidDataException Unusable() => WithUsage(Rejected(DiagnosticFailure.ScheduleReviewUnavailable), usage);
         if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length") throw Unusable();
 
-        ReviewVerdict[]? verdicts;
-        try { verdicts = JsonSerializer.Deserialize<ReviewVerdict[]>(AcademicJsonReply.Payload(completion.Answer), ReviewReadOptions); }
+        JsonElement reply;
+        try { reply = JsonSerializer.Deserialize<JsonElement>(AcademicJsonReply.Payload(completion.Answer), ReviewReadOptions); }
         catch (JsonException) { throw Unusable(); }
-        if (verdicts is null || verdicts.Length != rows.Length) throw Unusable();
-        var byRow = new Dictionary<string, ReviewVerdict>(StringComparer.Ordinal);
-        foreach (var verdict in verdicts)
-            if (verdict?.Id is null || verdict.Consistent is null || !byRow.TryAdd(verdict.Id, verdict)) throw Unusable();
-        if (rows.Any(row => !byRow.ContainsKey(row.Id))) throw Unusable();
-
-        foreach (var row in rows)
+        if (reply.ValueKind != JsonValueKind.Array) throw Unusable();
+        var requested = rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        var byRow = new Dictionary<string, ReviewVerdict?>(StringComparer.Ordinal);
+        foreach (var entry in reply.EnumerateArray())
         {
-            var verdict = byRow[row.Id];
-            var sources = sourcesByAnchor[aliases[row.MessageId]];
-            if (verdict.Schedule is { } schedule && (verdict.Consistent != true ||
-                !schedule.TryRead(sources, row.SessionProposalId is null ? row.Candidate.Kind : AcademicItemKind.Event)) ||
-                verdict.Fields is { } fields && (verdict.Consistent != true || row.SessionProposalId is not null || !fields.TryRead(sources)))
+            if (entry.ValueKind != JsonValueKind.Object) throw Unusable();
+            if (IsReviewModuleRequest(entry, anchors)) continue;
+            if (ReviewText(entry, "id") is not { } id || !requested.TryGetValue(id, out var row) ||
+                entry.EnumerateObject().Count(property => property.NameEquals("id")) != 1)
                 throw Unusable();
+            // A second verdict makes this ID ambiguous even when one of the rows is unparseable.
+            if (!byRow.TryAdd(id, null))
+            {
+                byRow[id] = null;
+                continue;
+            }
+            var sources = sourcesByAnchor[aliases[row.MessageId]];
+            byRow[id] = ReadReviewVerdict(entry, sources, row.Candidate, row.SessionProposalId is not null);
         }
+        if (!acceptPartial && rows.Any(row => byRow.GetValueOrDefault(row.Id) is null)) throw Unusable();
 
         result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, usage);
         foreach (var group in rows.GroupBy(row => row.MessageId, StringComparer.Ordinal))
         {
+            if (group.Any(row => byRow.GetValueOrDefault(row.Id) is null))
+            {
+                MarkScheduleReviewUnavailable(result, group.Key);
+                continue;
+            }
             var notice = byId[group.Key];
             var updated = result[group.Key].ToArray();
             foreach (var row in group)
                 updated[row.CandidateIndex] = row.SessionProposalId is { } sessionId
-                    ? ApplyRegistrationSessionVerdict(updated[row.CandidateIndex], sessionId, byRow[row.Id], advanced)
-                    : ApplyScheduleVerdict(updated[row.CandidateIndex], notice, byRow[row.Id], linkedMaterials, advanced);
+                    ? ApplyRegistrationSessionVerdict(updated[row.CandidateIndex], sessionId, byRow[row.Id]!, advanced)
+                    : ApplyScheduleVerdict(updated[row.CandidateIndex], notice, byRow[row.Id]!, linkedMaterials, advanced);
             result[group.Key] = updated;
         }
+    }
+
+    private static void MarkScheduleReviewUnavailable(AcademicExtractionResult result, string messageId)
+    {
+        result.Forget(messageId);
+        result.Failures[messageId] = DiagnosticFailure.ScheduleReviewUnavailable;
+    }
+
+    private static bool IsReviewModuleRequest(JsonElement entry, IReadOnlyDictionary<string, AcademicNotice> anchors) =>
+        entry.EnumerateObject().Count() == 2 && ReviewText(entry, "source") is { } source && anchors.ContainsKey(source) &&
+        entry.TryGetProperty("request_rule_modules", out var modules) && modules.ValueKind == JsonValueKind.Array &&
+        modules.GetArrayLength() > 0 && modules.EnumerateArray().All(module =>
+            module.ValueKind == JsonValueKind.String && module.GetString() is { Length: > 0 and <= 32 });
+
+    private static string? ReviewText(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+
+    private static ReviewVerdict? ReadReviewVerdict(JsonElement entry, IReadOnlyDictionary<string, AcademicNotice> sources,
+        AcademicCandidate candidate, bool isSession)
+    {
+        ReviewVerdict? verdict;
+        try { verdict = entry.Deserialize<ReviewVerdict>(ReviewReadOptions); }
+        catch (JsonException) { return null; }
+        if (verdict?.Consistent is null || entry.EnumerateObject().Count(property => property.NameEquals("consistent")) != 1)
+            return null;
+        if (!verdict.Consistent.Value) return verdict;
+
+        var fields = isSession ? null : ReadReviewedFields(entry, sources);
+        var scheduleCount = entry.EnumerateObject().Count(property => property.NameEquals("schedule"));
+        if (scheduleCount == 0 || scheduleCount == 1 && entry.GetProperty("schedule").ValueKind == JsonValueKind.Null)
+            return verdict with { Fields = fields };
+
+        ReviewedSchedule? schedule = null;
+        if (scheduleCount == 1)
+        {
+            try { schedule = entry.GetProperty("schedule").Deserialize<ReviewedSchedule>(ReviewReadOptions); }
+            catch (JsonException) { }
+        }
+        if (schedule is not null && schedule.TryRead(sources, isSession ? AcademicItemKind.Event : candidate.Kind) &&
+            (!isSession || schedule.Role == AcademicDateRole.Start) &&
+            (isSession || candidate.Kind != AcademicItemKind.Task || candidate.Registration is null || schedule.Role == AcademicDateRole.Deadline))
+            return verdict with { Schedule = schedule, Fields = fields };
+
+        // The affirmative answer may rely on its correction. Dropping it must not approve the original timing.
+        return verdict with { Consistent = false, ModelConcernResolved = null, ScheduleCorrectionRejected = true, Fields = fields };
     }
 
     private static InvalidDataException WithUsage(InvalidDataException error, AcademicRunTokenUsage? usage)
@@ -466,20 +523,15 @@ public sealed partial class AcademicNoticeExtractor
                         ? ReadCitedDayPeriod(day, schedule.CitedEvidence) : null };
             }
             if (resolvable && proposal is not null && verdict.Schedule is null) candidate = AdoptReviewedProposal(candidate, proposal);
-            if (verdict.Fields is { CitedEvidence: not null } fields)
-                candidate = candidate with { DisplayTitle = fields.Title ?? candidate.DisplayTitle,
-                    Details = fields.Summary ?? candidate.Details, Course = fields.Course ?? candidate.Course,
-                    Audience = fields.Audience ?? candidate.Audience, Location = fields.Location ?? candidate.Location,
-                    LocationEvidence = fields.Location is null ? candidate.LocationEvidence : fields.CitedEvidence };
+            if (verdict.Fields is { } fields) candidate = ApplyReviewedFields(candidate, fields);
             if (resolvable || verdict.ModelConcernResolved == true && candidate.ModelReason is not null)
                 return modelReason is null ? candidate.ClearReview() : candidate.RequireModelReview(modelReason);
             return waiting && candidate.ReviewReason is PendingScheduleReviewReason or PendingCancellationReviewReason
                 ? candidate.ClearReview() : candidate;
         }
 
-        var said = verdict.Reason?.Trim();
-        var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
-            ? said : "复核模型未给出具体疑点，请对照来源。");
+        if (verdict.Fields is { } groundedFields) candidate = ApplyReviewedFields(candidate, groundedFields);
+        var reason = ScheduleReviewDisagreement(verdict, "复核模型未给出具体疑点，请对照来源。");
         if (AdoptableProposal(candidate) is { } disagreed)
             candidate = candidate with { ScheduleProposals = candidate.ScheduleProposals!.Value.Replace(disagreed,
                 disagreed with { Reason = reason }) };
@@ -501,6 +553,23 @@ public sealed partial class AcademicNoticeExtractor
             Date = null, Time = null, EndTime = null, DateRole = null, ScheduleEvidence = null,
             ScheduleProposals = (candidate.ScheduleProposals ?? System.Collections.Immutable.ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion)
         }).RequireModelReview(reason);
+    }
+
+    private static AcademicCandidate ApplyReviewedFields(AcademicCandidate candidate, ReviewedFields fields) => candidate with
+    {
+        DisplayTitle = fields.Title ?? candidate.DisplayTitle,
+        Details = fields.Summary ?? candidate.Details,
+        Course = fields.Course ?? candidate.Course,
+        Audience = fields.Audience ?? candidate.Audience,
+        Location = fields.Location ?? candidate.Location,
+        LocationEvidence = fields.Location is null ? candidate.LocationEvidence : fields.CitedEvidence
+    };
+
+    private static string ScheduleReviewDisagreement(ReviewVerdict verdict, string fallback)
+    {
+        if (verdict.ScheduleCorrectionRejected) return UnverifiedScheduleCorrectionReason;
+        var said = verdict.Reason?.Trim();
+        return ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said) ? said : fallback);
     }
 
     // The review saw the same message and pictures and agrees with the model's reading: the reading the hold had set
@@ -569,9 +638,7 @@ public sealed partial class AcademicNoticeExtractor
             };
         }
 
-        var said = verdict.Reason?.Trim();
-        var reason = ScheduleReviewDisagreementPrefix + (IsText(said, MaximumReviewReasonLength) && !ContainsCitation(said)
-            ? said : "活动场次的日期或时刻与原文说法不一致，请核对。");
+        var reason = ScheduleReviewDisagreement(verdict, "活动场次的日期或时刻与原文说法不一致，请核对。");
         return candidate with
         {
             ScheduleProposals = proposals.SetItem(index, proposal with { Reason = reason })
@@ -670,15 +737,18 @@ public sealed partial class AcademicNoticeExtractor
 
     internal sealed record ReviewVerdict
     {
-        public string? Id { get; init; }
         public bool? Consistent { get; init; }
         public bool? ModelConcernResolved { get; init; }
         public bool? Supplement { get; init; }
         public bool? ScheduleChangeAffectsPlans { get; init; }
         public string? RescheduledSession { get; init; }
         public string? Reason { get; init; }
+        [JsonIgnore]
         public ReviewedSchedule? Schedule { get; init; }
+        [JsonIgnore]
         public ReviewedFields? Fields { get; init; }
+        [JsonIgnore]
+        public bool ScheduleCorrectionRejected { get; init; }
         public string? CancellationScope { get; init; }
         public string? CalendarChange { get; init; }
         public string? CalendarChangeQuote { get; init; }
@@ -693,19 +763,23 @@ public sealed partial class AcademicNoticeExtractor
         return new(original.Source, cited) { LinkedMaterial = original.LinkedMaterial };
     }
 
-    internal sealed record ReviewedFields(string? Source, string? Quote, string? Title, string? Location, string? Course,
-        string? Audience, string? Summary)
+    private static ReviewedFields? ReadReviewedFields(JsonElement entry, IReadOnlyDictionary<string, AcademicNotice> sources)
     {
-        internal AcademicScheduleEvidence? CitedEvidence { get; private set; }
-        internal bool TryRead(IReadOnlyDictionary<string, AcademicNotice> sources)
-        {
-            CitedEvidence = ReviewCitation(sources, Source, Quote);
-            return CitedEvidence is not null && (Title is null || IsText(Title, 180)) &&
-                (Location is null || IsText(Location, 200) && CitedEvidence.Quote.Contains(Location, StringComparison.Ordinal)) &&
-                (Course is null || IsText(Course, 150)) && (Audience is null || IsText(Audience, 300)) &&
-                (Summary is null || IsText(Summary, 1600, multiline: true));
-        }
+        if (!entry.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Object ||
+            ReviewCitation(sources, ReviewText(fields, "source"), ReviewText(fields, "quote")) is not { } evidence)
+            return null;
+
+        string? Field(string name, int maxLength, bool multiline = false) =>
+            ReviewText(fields, name) is { } value && IsText(value, maxLength, multiline) ? value : null;
+
+        var location = Field("location", 200);
+        if (location is not null && !evidence.Quote.Contains(location, StringComparison.Ordinal)) location = null;
+        return new(evidence, Field("title", 180), location, Field("course", 150), Field("audience", 300),
+            Field("summary", 1600, multiline: true));
     }
+
+    internal sealed record ReviewedFields(AcademicScheduleEvidence CitedEvidence, string? Title, string? Location, string? Course,
+        string? Audience, string? Summary);
 
     internal sealed record ReviewedSchedule(string? Date, string? Time, string? EndTime, string? DateRole, string? Source, string? Quote)
     {
