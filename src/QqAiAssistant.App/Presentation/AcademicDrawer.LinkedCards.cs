@@ -23,8 +23,7 @@ internal partial class AcademicDrawer
         }
     }
 
-    internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary, bool IsClarification = false,
-        bool IsExplicitRelation = true);
+    internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary, bool IsClarification = false);
 
     internal sealed record RelatedThread(IReadOnlyList<RelatedCard> RelatedCards, IReadOnlyList<RelatedMessage> EvidenceMessages);
 
@@ -35,7 +34,6 @@ internal partial class AcademicDrawer
         private RelatedThread? _thread;
         public IReadOnlyList<RelatedCard> RelatedCards => _thread?.RelatedCards ?? [];
         public bool HasRelatedCards => RelatedCards.Count > 0;
-        public bool HasExplicitRelatedCards => RelatedCards.Any(card => card.IsExplicitRelation);
         public IReadOnlyList<RelatedMessage> EvidenceMessages => _thread?.EvidenceMessages ?? [];
         public bool HasEvidenceMessages => EvidenceMessages.Count > 0;
         public bool IsExpanded
@@ -60,8 +58,6 @@ internal partial class AcademicDrawer
                 PropertyChanged?.Invoke(this, new(nameof(RelatedCards)));
             if ((previousCards.Count > 0) != HasRelatedCards)
                 PropertyChanged?.Invoke(this, new(nameof(HasRelatedCards)));
-            if (previousCards.Any(card => card.IsExplicitRelation) != HasExplicitRelatedCards)
-                PropertyChanged?.Invoke(this, new(nameof(HasExplicitRelatedCards)));
             if (!previousEvidence.SequenceEqual(EvidenceMessages))
                 PropertyChanged?.Invoke(this, new(nameof(EvidenceMessages)));
             if ((previousEvidence.Count > 0) != HasEvidenceMessages)
@@ -72,10 +68,7 @@ internal partial class AcademicDrawer
     internal sealed partial class AcademicDrawerRow { public CardLinks Links { get; } = new(); }
     internal sealed partial class ClarificationRow { public CardLinks Links { get; } = new(); }
 
-    internal sealed record RelatedIndex(Dictionary<string, RelatedThread> Items, Dictionary<string, RelatedThread> Questions)
-    {
-        internal Dictionary<string, string> ParentIds { get; } = new(StringComparer.Ordinal);
-    }
+    internal sealed record RelatedIndex(Dictionary<string, RelatedThread> Items, Dictionary<string, RelatedThread> Questions);
     private AcademicDrawerSnapshot? _linksSnapshot;
     private RelatedIndex? _linkIndex;
     private HashSet<string> _relatedOfficialGroups = new(StringComparer.Ordinal);
@@ -119,7 +112,6 @@ internal partial class AcademicDrawer
             if (_detached || !ReferenceEquals(snapshot, _snapshot)) return;
             _linkIndex = index;
             ApplyLinkedIndex(index);
-            RefreshActivityThread();
         });
     }
 
@@ -158,7 +150,6 @@ internal partial class AcademicDrawer
         {
             var parentId = item.RelatedDeclinedRegistrationId ?? item.TargetItemId ?? parents.GetValueOrDefault(item.Id);
             if (parentId is null || parentId == item.Id || !cards.TryGetValue(parentId, out var parent)) continue;
-            index.ParentIds.Add(item.Id, parentId);
             links[item.Id].Add(parent);
             links[parentId].Add(cards[item.Id]);
         }
@@ -170,11 +161,9 @@ internal partial class AcademicDrawer
             if (ownerId is null && owners[RelatedMessageKey(question.Source)].Distinct().Take(2).ToArray() is [var unique])
                 ownerId = unique;
             if (ownerId is null || !cards.TryGetValue(ownerId, out var owner)) continue;
-            var isExplicit = question.ActivityItemId is not null;
             links[ownerId].Add(new(question.Id, MemoryDisplayText.Clean(question.Question), "待你确认",
-                question.Status == AcademicClarificationStatus.Pending ? null : "已处理", IsClarification: true,
-                IsExplicitRelation: isExplicit));
-            index.Questions[question.Id] = new([owner with { IsExplicitRelation = isExplicit }], []);
+                question.Status == AcademicClarificationStatus.Pending ? null : "已处理", IsClarification: true));
+            index.Questions[question.Id] = new([owner], []);
         }
 
         // Ledger text can enrich evidence already attributed to this card.

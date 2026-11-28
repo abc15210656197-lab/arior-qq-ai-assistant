@@ -81,8 +81,6 @@ internal partial class AcademicDrawer
             Item.Value.DateRole is AcademicDateRole.Deadline or AcademicDateRole.ExamStartCutoff or AcademicDateRole.PublishedDeadlinePending ||
             (Item.Value.DateRole is null && Item.Value.Kind == AcademicItemKind.Task) ? "截止时间" : "时间",
             ScheduleValue, value => value.ScheduleEvidence);
-        public AcademicEvidenceBadgeEntry? LeadScheduleEvidenceBadge => Status.LeadSession is { } session
-            ? SessionEvidenceBadge(session) : ScheduleEvidenceBadge;
 
         private AcademicEvidenceBadgeEntry? KeyPointEvidenceBadge(string point) => FieldBadge("参加要点",
             value => value.LayeredText is { KeyPoints.IsDefaultOrEmpty: false } layer

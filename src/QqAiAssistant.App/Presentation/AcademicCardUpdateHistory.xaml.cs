@@ -12,10 +12,6 @@ internal partial class AcademicCardUpdateHistory : UserControl
     public static readonly DependencyProperty ItemsSourceProperty = DependencyProperty.Register(
         nameof(ItemsSource), typeof(IEnumerable), typeof(AcademicCardUpdateHistory));
 
-    public static readonly DependencyProperty IsInitiallyExpandedProperty = DependencyProperty.Register(
-        nameof(IsInitiallyExpanded), typeof(bool), typeof(AcademicCardUpdateHistory),
-        new PropertyMetadata(false, (element, _) => ((AcademicCardUpdateHistory)element).ResetExpansion()));
-
     private Popup? _original;
     private bool _resettingExpansion;
 
@@ -23,12 +19,6 @@ internal partial class AcademicCardUpdateHistory : UserControl
     {
         get => (IEnumerable?)GetValue(ItemsSourceProperty);
         set => SetValue(ItemsSourceProperty, value);
-    }
-
-    public bool IsInitiallyExpanded
-    {
-        get => (bool)GetValue(IsInitiallyExpandedProperty);
-        set => SetValue(IsInitiallyExpandedProperty, value);
     }
 
     public AcademicCardUpdateHistory()
@@ -45,16 +35,8 @@ internal partial class AcademicCardUpdateHistory : UserControl
     private void ResetExpansion()
     {
         _resettingExpansion = true;
-        try { HistoryExpander.IsExpanded = IsInitiallyExpanded; }
+        try { HistoryExpander.IsExpanded = false; }
         finally { _resettingExpansion = false; }
-    }
-
-    internal FrameworkElement? FindVersion(string key)
-    {
-        HistoryItems.UpdateLayout();
-        return HistoryItems.Items.OfType<AcademicTimelineEntry>().FirstOrDefault(entry => entry.Version.Key == key) is { } match
-            ? HistoryItems.ItemContainerGenerator.ContainerFromItem(match) as FrameworkElement
-            : null;
     }
 
     private void History_OnExpanded(object sender, RoutedEventArgs e)
@@ -90,9 +72,9 @@ internal partial class AcademicCardUpdateHistory : UserControl
         if (host.DataContext is not AcademicTimelineEntry { ShowsSnapshot: true } entry || host.Content is not null ||
             DataContext is not AcademicDrawer.AcademicDrawerRow owner || FindDrawer() is not { } drawer) return;
         // Snapshots start folded: the change line above already says what is different.
-        if (AcademicDrawer.CreateActivityThreadVersionRow(owner, entry.Version, openDetails: false) is { } snapshot)
+        if (AcademicDrawer.CreateHistoricalVersionRow(owner, entry.Version) is { } snapshot)
         {
-            host.ContentTemplate = drawer.ActivityThreadCardTemplate;
+            host.ContentTemplate = drawer.HistoricalVersionCardTemplate;
             host.Content = snapshot;
         }
         else

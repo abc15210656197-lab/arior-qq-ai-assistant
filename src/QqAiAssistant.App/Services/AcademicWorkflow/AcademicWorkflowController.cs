@@ -104,7 +104,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (account == _account && _readingCandidates.SequenceEqual(readingCandidates) &&
                 _backgroundGroups.SequenceEqual(backgroundGroups) && !ignoredChanged &&
                 (account is null || _store is not null)) return;
-            _cardMigrationOperation?.Cancel();
             if (account != _account || !_backgroundGroups.SequenceEqual(backgroundGroups))
             {
                 _groupBackgroundRun?.Cancel();
@@ -242,7 +241,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 IsBuildingGroupBackgrounds = _groupBackgroundRun is not null,
                 GroupBackgroundStatus = _groupBackgroundStatus,
                 KnowledgeStatus = _knowledgeStatus,
-                CardMigration = ReadCardMigrationProgress(),
                 GroupBackgroundActivity = _groupBackgroundActivity,
                 Clarifications = _store?.ReadClarifications(visibleBackgroundGroups) ?? [],
                 ProcessingLedger = _store?.ReadProcessingLedger(availableGroups) ?? [],
@@ -1606,7 +1604,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         if (_groupBackgroundTask is { } backgroundTask) await backgroundTask;
         if (_groupBackgroundClearTask is { } clearTask)
             try { await clearTask; } catch (ObjectDisposedException) { }
-        if (_cardMigrationTask is { } cardMigrationTask) await cardMigrationTask;
         _lifetime.Dispose();
         _wake.Dispose();
         _communityWake.Dispose();

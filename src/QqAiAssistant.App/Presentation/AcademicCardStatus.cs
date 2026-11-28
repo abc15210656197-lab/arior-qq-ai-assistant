@@ -24,8 +24,6 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
     bool ActivityOver, string? LeadDate, string? LeadTime)
 {
     internal static readonly AcademicCardStatus None = new([], false, false, null, null);
-    internal AcademicRegistrationSession? LeadSession { get; init; }
-
     internal static AcademicCardStatus For(AcademicCandidate value, DateTimeOffset instant, bool includeKeyDates = true)
     {
         var (today, now) = AcademicScheduleClock.BeijingNow(instant);
@@ -128,8 +126,7 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
                 chips.Add(new($"{keyDate.Label} {dateLabel}", tone) { KeyDate = keyDate });
             }
         }
-        return new(chips, closed && registration is not null, over, leadDate, leadTime)
-            { LeadSession = leadDate is null ? null : next?.Session };
+        return new(chips, closed && registration is not null, over, leadDate, leadTime);
     }
 
     internal static string Range(TimeOnly? start, TimeOnly? end) =>

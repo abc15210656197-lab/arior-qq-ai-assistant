@@ -60,7 +60,7 @@ internal partial class AcademicDrawer
         public bool HasRepeatedUpdates => RepeatedUpdates.Count > 0;
         public string RepeatedUpdatesLabel => $"另有 {RepeatedUpdates.Count} 次重复通知，内容无变化";
         public string UpdateCountLabel => $"更新记录 · {UpdateHistory.Count} 次";
-        public bool HasUnseenUpdates => !IsActivityThreadCard && UpdateTimeline.Any(entry => entry.IsUnseen);
+        public bool HasUnseenUpdates => !IsHistoricalActivity && UpdateTimeline.Any(entry => entry.IsUnseen);
 
         internal DateTimeOffset? LatestVisibleUnseenUpdateUtc => UpdateTimeline.Where(entry => entry.IsUnseen)
             .Max(entry => entry.Version.AppliedAtUtc);
@@ -130,7 +130,7 @@ internal partial class AcademicDrawer
     /// <summary>Called when the user closes a card's update history or acts on the card.</summary>
     internal void MarkUpdatesSeen(AcademicDrawerRow row)
     {
-        if (_detached || row.IsActivityThreadSnapshot || row.IsHistoricalActivity || row.LatestVisibleUnseenUpdateUtc is not { } seenAt) return;
+        if (_detached || row.IsHistoricalActivity || row.LatestVisibleUnseenUpdateUtc is not { } seenAt) return;
         var itemId = row.PersistedItemId;
         _ = Task.Run(async () =>
         {

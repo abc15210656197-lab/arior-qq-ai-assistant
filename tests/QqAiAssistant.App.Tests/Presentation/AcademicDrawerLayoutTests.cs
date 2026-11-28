@@ -427,6 +427,10 @@ public sealed class AcademicDrawerLayoutTests
             (string?)element.Attribute("ItemsSource") == "{Binding CardContextPills}");
         Assert.Contains(context.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding Text}");
         Assert.Contains(card.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding CardSourceShort}");
+        Assert.Single(card.Descendants(Presentation + "AcademicCardUpdateHistory"));
+        Assert.Contains(card.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "关联卡片");
+        Assert.DoesNotContain(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "查看整件事");
+        Assert.DoesNotContain(layout.Descendants(), element => (string?)element.Attribute(Xaml + "Name") == "ActivityThreadPage");
         Assert.Contains(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "AcademicSettings_OnClick");
     }
 
@@ -452,13 +456,9 @@ public sealed class AcademicDrawerLayoutTests
         Assert.All(navigation.Descendants(Ui + "ToggleButton"), tab =>
             Assert.False(string.IsNullOrWhiteSpace((string?)tab.Attribute("Tag"))));
         Assert.DoesNotContain(navigation.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "时间范围");
-        var migration = Assert.Single(navigation.Descendants(Ui + "StackPanel"), element =>
+        Assert.DoesNotContain(navigation.Descendants(Ui + "StackPanel"), element =>
             (string?)element.Attribute(Xaml + "Name") == "CardMigrationPanel");
-        Assert.Equal("Collapsed", (string?)migration.Attribute("Visibility"));
-        var sidebarButtons = navigation.Descendants(Ui + "Button").ToArray();
-        Assert.All(sidebarButtons, button => Assert.Contains(migration, button.Ancestors()));
-        Assert.Equal(new[] { "StartCardMigration_OnClick", "PauseCardMigration_OnClick" },
-            sidebarButtons.Select(button => (string?)button.Attribute("Click")));
+        Assert.Empty(navigation.Descendants(Ui + "Button"));
         var sidebar = Assert.Single(navigation.Elements(Ui + "StackPanel"));
         var glance = Assert.Single(sidebar.Elements(Ui + "StackPanel"), panel =>
             panel.Elements(Presentation + "AcademicFlipClock").Any(clock =>
@@ -533,8 +533,12 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Contains(settings.Descendants(), element => element.Name.LocalName == "AcademicReadingRulesView");
         var card = Assert.Single(layout.Descendants(Ui + "DataTemplate"), element =>
             (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
-        Assert.Contains(card.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
+        Assert.DoesNotContain(card.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
             (string?)badge.Attribute("Entry") == "{Binding LeadScheduleEvidenceBadge}");
+        var statusChips = Assert.Single(card.Descendants(Ui + "ItemsControl"), element =>
+            (string?)element.Attribute("ItemsSource") == "{Binding StatusChips}");
+        Assert.Contains(statusChips.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
+            (string?)badge.Attribute("Entry") == "{Binding EvidenceBadge}");
         var weekDetails = Assert.Single(layout.Descendants(Ui + "StackPanel"), element =>
             (string?)element.Attribute(Xaml + "Name") == "WeekDetailsForm");
         var schedule = Assert.Single(weekDetails.Descendants(Ui + "Border"), element =>

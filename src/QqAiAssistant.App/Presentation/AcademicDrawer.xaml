@@ -590,7 +590,7 @@
         <DataTrigger Binding="{Binding HasUpdateHistory}" Value="True">
           <Setter Property="Visibility" Value="Visible"/>
         </DataTrigger>
-        <DataTrigger Binding="{Binding IsActivityThreadSnapshot}" Value="True">
+        <DataTrigger Binding="{Binding IsHistoricalActivity}" Value="True">
           <Setter Property="Visibility" Value="Collapsed"/>
         </DataTrigger>
       </Style.Triggers>
@@ -1008,15 +1008,6 @@
                    AutomationProperties.LiveSetting="Polite"/>
         <TextBlock x:Name="ActionError" TextWrapping="Wrap" FontSize="11" Foreground="#FFCDAC"
                    Margin="0,5,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-        <StackPanel x:Name="CardMigrationPanel" Margin="0,9,5,0" Visibility="Collapsed">
-          <TextBlock x:Name="CardMigrationStatus" Foreground="#F0DBEC" TextWrapping="Wrap" FontSize="11"/>
-          <WrapPanel Margin="0,5,0,0">
-            <Button x:Name="StartCardMigrationButton" Content="整理旧卡片" Click="StartCardMigration_OnClick"
-                    Style="{StaticResource AcademicChoiceChip}"/>
-            <Button x:Name="PauseCardMigrationButton" Content="暂停" Click="PauseCardMigration_OnClick"
-                    Style="{StaticResource AcademicChoiceChip}"/>
-          </WrapPanel>
-        </StackPanel>
         <Border Height="1" Background="#29FFFFFF" Margin="0,12,6,7"/>
 
         <ToggleButton x:Name="AllAgendaTab" Style="{StaticResource AcademicNav}" Click="AllAgendaTab_OnClick"
@@ -1404,22 +1395,6 @@
                                       </Style.Triggers>
                                     </Style>
                                   </WrapPanel.Style>
-                                  <Button x:Name="OpenActivityThreadButton" Content="查看整件事" Click="OpenActivityThread_OnClick"
-                                          ToolTip="查看这件事的卡片和更新记录">
-                                    <Button.Style>
-                                      <Style TargetType="Button" BasedOn="{StaticResource AcademicCardHeaderAction}">
-                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                        <Style.Triggers>
-                                          <DataTrigger Binding="{Binding ShowsActivityThreadEntry}" Value="True">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                          </DataTrigger>
-                                          <DataTrigger Binding="{Binding Links.HasExplicitRelatedCards}" Value="True">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                          </DataTrigger>
-                                        </Style.Triggers>
-                                      </Style>
-                                    </Button.Style>
-                                  </Button>
                                   <Button Content="关联卡片" Click="OpenCardPopup_OnClick" Tag="{StaticResource AcademicRelatedCardsContent}"
                                           Style="{StaticResource AcademicCardHeaderAction}"
                                           Visibility="{Binding Links.HasRelatedCards, Converter={StaticResource BooleanVisibility}}"/>
@@ -1501,7 +1476,6 @@
                                     </TextBlock.Style>
                                   </TextBlock>
                                 </StackPanel>
-                                <p:AcademicEvidenceBadge Entry="{Binding LeadScheduleEvidenceBadge}" HorizontalAlignment="Left" Margin="0,4,0,0"/>
                               </DockPanel>
 
                               <!-- Right Light Body -->
@@ -1661,7 +1635,7 @@
                                         <MultiDataTrigger>
                                           <MultiDataTrigger.Conditions>
                                             <Condition Binding="{Binding HasLatestVersionSummary}" Value="True"/>
-                                            <Condition Binding="{Binding IsActivityThreadCard}" Value="False"/>
+                                            <Condition Binding="{Binding IsHistoricalActivity}" Value="False"/>
                                           </MultiDataTrigger.Conditions>
                                           <Setter Property="Visibility" Value="Visible"/>
                                         </MultiDataTrigger>
@@ -1852,7 +1826,7 @@
                     </p:AcademicRoundedClipHost>
                   </Border>
                   <StackPanel IsEnabled="{Binding CanInteract}" Style="{StaticResource AcademicCardBottomBars}">
-                    <p:AcademicCardUpdateHistory ItemsSource="{Binding UpdateHistory}" IsInitiallyExpanded="{Binding OpensActivityThreadHistory}"/>
+                    <p:AcademicCardUpdateHistory ItemsSource="{Binding UpdateHistory}"/>
                   </StackPanel>
                 </StackPanel>
               </DataTemplate>
@@ -1867,13 +1841,8 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                           </Grid.RowDefinitions>
-                          <DockPanel Margin="13,9,11,8">
-                            <Button x:Name="OpenActivityThreadButton" DockPanel.Dock="Right" Content="查看整件事"
-                                    Click="OpenActivityThread_OnClick" VerticalAlignment="Top"
-                                    Style="{StaticResource AcademicCardHeaderAction}" ToolTip="查看本卡及这件事的其他版本"/>
-                            <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
-                                       Foreground="{StaticResource InkBrush}" Margin="0,0,8,0"/>
-                          </DockPanel>
+                          <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
+                                     Foreground="{StaticResource InkBrush}" Margin="13,9,11,8"/>
                           <Grid Grid.Row="1" MinHeight="59">
                             <Grid.ColumnDefinitions>
                               <ColumnDefinition Width="116"/>
@@ -2357,8 +2326,6 @@
               </DataTemplate>
             </ListBox.Resources>
           </ListBox>
-          <p:AcademicEventThreadPage x:Name="ActivityThreadPage" Grid.Row="2" Panel.ZIndex="1" Visibility="Collapsed"
-                                     CloseRequested="CloseActivityThread_OnClick"/>
           <ScrollViewer x:Name="GroupBackgroundPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Visible"
                         HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="未隐藏群聊的背景">
             <StackPanel Margin="18,15,18,20" MaxWidth="920" HorizontalAlignment="Stretch">

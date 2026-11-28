@@ -23,8 +23,6 @@ internal interface IAcademicDrawerSource
     Task SetPausedAsync(bool paused);
     Task ImportPreviewAsync();
     Task RetryAsync();
-    Task StartCardMigrationAsync() => Task.CompletedTask;
-    Task PauseCardMigrationAsync() => Task.CompletedTask;
     Task RefreshAsync();
     /// <summary>Flushes only the official groups currently waiting in the quiet-window buffer without triggering a full archive/resummary refresh.</summary>
     Task FlushQuietWindowAsync() => RefreshAsync();
@@ -184,7 +182,6 @@ internal sealed record AcademicDrawerSnapshot(
     internal IReadOnlySet<string> KnowledgeMigratedGroups { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     /// <summary>What taking old memory into cards is doing, or why it is waiting; null when there is nothing to tell.</summary>
     internal string? KnowledgeStatus { get; init; }
-    internal AcademicCardMigrationProgress? CardMigration { get; init; }
     private readonly IReadOnlyList<AcademicProcessingRunRecord> _visibleLedger = [];
     internal IReadOnlyList<AcademicProcessingRunRecord> RecordedProcessingLedger { get; private init; } = [];
     internal IReadOnlyList<AcademicProcessingRunRecord> ProcessingLedger

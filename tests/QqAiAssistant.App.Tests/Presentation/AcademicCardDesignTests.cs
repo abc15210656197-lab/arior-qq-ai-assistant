@@ -143,7 +143,7 @@ public sealed class AcademicCardDesignTests
             Details: "先完成课前任务", ScheduleEvidence: Cite("11月26日17点截止"))
         { Registration = new("工作坊") { Sessions = [session, next] } };
         var item = new AcademicItem("item", value, AcademicItemStatus.Active, [source, source]);
-        var row = new AcademicDrawer.AcademicDrawerRow(item, null) { IsActivityThreadCard = true };
+        var row = new AcademicDrawer.AcademicDrawerRow(item, null);
 
         Assert.Contains("先完成课前任务", row.Title);
         Assert.Null(row.OrganizedEvidenceDetails);

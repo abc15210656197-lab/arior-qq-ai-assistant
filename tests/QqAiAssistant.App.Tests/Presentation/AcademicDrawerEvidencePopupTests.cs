@@ -98,7 +98,7 @@ public sealed class AcademicDrawerEvidencePopupTests
         ]);
         var currentRow = new AcademicDrawer.AcademicDrawerRow(owner, null);
         var version = Assert.Single(currentRow.CardVersions, entry => entry.Source == second);
-        var oldRow = AcademicDrawer.CreateActivityThreadVersionRow(currentRow, version)!;
+        var oldRow = AcademicDrawer.CreateHistoricalVersionRow(currentRow, version)!;
 
         Assert.Equal("②", oldRow.LocationEvidenceBadge?.Label);
         Assert.Equal(new[] { "西厅", "东厅" }, oldRow.LocationEvidenceBadge!.Excerpts.Select(excerpt => excerpt.Value));

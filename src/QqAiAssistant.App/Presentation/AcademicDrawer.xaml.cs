@@ -158,7 +158,6 @@ internal partial class AcademicDrawer : UserControl
     {
         _detached = true;
         CloseCardPopup();
-        ClearActivityThread();
         _pendingFocusItemId = null;
         _folderSaveSnapshot?.TrySetResult(false);
         _folderSaveSnapshot = null;
@@ -285,7 +284,6 @@ internal partial class AcademicDrawer : UserControl
     private void ApplySnapshot(AcademicDrawerSnapshot snapshot)
     {
         _snapshot = snapshot;
-        ApplyCardMigrationProgress(snapshot);
         var workflow = _snapshot.Workflow;
         var previewVisible = workflow is { EnabledAtUtc: not null, PreviewConfirmed: false } &&
             _snapshot.EligibleGroups.Any(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal));
@@ -339,11 +337,9 @@ internal partial class AcademicDrawer : UserControl
         var profile = _page == DrawerPage.Profile;
         var groupBackgrounds = _page == DrawerPage.GroupBackgrounds;
         var ledger = _page == DrawerPage.Ledger;
-        var activity = _page == DrawerPage.ActivityThread;
-        TimelineDateHeading.Visibility = Visible(!calendar && !profile && !groupBackgrounds && !ledger && !activity);
+        TimelineDateHeading.Visibility = Visible(!calendar && !profile && !groupBackgrounds && !ledger);
         ChecklistHeading.Text = _page switch
         {
-            DrawerPage.ActivityThread => "整件事",
             DrawerPage.Profile => "学业档案",
             DrawerPage.GroupBackgrounds => "群聊背景",
             DrawerPage.Ledger => $"整理流水 · {ledgerTotal} 批",
@@ -364,11 +360,6 @@ internal partial class AcademicDrawer : UserControl
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals, scheduleNotices);
-        if (activity)
-        {
-            RefreshLinkedCards(snapshot);
-            RefreshActivityThread();
-        }
         SetWeekSidebarOpen(calendar, animate: _viewInitialized && IsVisible);
         QueueDialogBackdropRefresh();
         if (_pendingFocusItemId is { } pendingFocusId &&
@@ -397,12 +388,6 @@ internal partial class AcademicDrawer : UserControl
     private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time,
         ProposalRow[]? proposals = null, ScheduleNoticeRow[]? scheduleNotices = null)
     {
-        if (_page == DrawerPage.ActivityThread)
-        {
-            ItemList.Visibility = Visibility.Hidden;
-            EmptyItems.Visibility = Visibility.Collapsed;
-            return;
-        }
         if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger)
         {
             ItemList.Visibility = EmptyItems.Visibility = Visibility.Collapsed;
@@ -521,7 +506,6 @@ internal partial class AcademicDrawer : UserControl
         // External navigation can select a page before the drawer first becomes visible.
         // Preserve that explicit destination instead of applying the default agenda on show.
         _navigationRevision++;
-        if (page != DrawerPage.ActivityThread) ClearActivityThread();
         _viewInitialized = true;
         _page = page;
         _showWeek = showWeek;
@@ -948,11 +932,7 @@ internal partial class AcademicDrawer : UserControl
     {
         if (args.Key != Key.Escape) return;
         args.Handled = true;
-        if (!IsDrawerDialogOpen)
-        {
-            if (_page == DrawerPage.ActivityThread) CloseActivityThread();
-            else CloseRequested?.Invoke();
-        }
+        if (!IsDrawerDialogOpen) CloseRequested?.Invoke();
         else if (!_busy)
         {
             if (_weekDetailsOpen) CloseWeekDetails();
@@ -1155,7 +1135,7 @@ internal partial class AcademicDrawer : UserControl
         return label + " · " + item.Value.ReviewReason;
     }
 
-    private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger, ActivityThread }
+    private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger }
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
     private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
