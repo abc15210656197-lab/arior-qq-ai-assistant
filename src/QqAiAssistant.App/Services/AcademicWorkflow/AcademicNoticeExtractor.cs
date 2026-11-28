@@ -433,6 +433,8 @@ public sealed partial class AcademicNoticeExtractor
                 throw failure;
             }
         }
+        // The repair round's card text is rewritten together with the rest once its answers are taken in.
+        if (!repairRound) await RewriteLayeredTextAsync(result, modelId, reasoningEffort, cancellationToken).ConfigureAwait(false);
         if (!repairRound && (verifyWithAi || _reviewSchedules))
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial, cancellationToken,
                 verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);

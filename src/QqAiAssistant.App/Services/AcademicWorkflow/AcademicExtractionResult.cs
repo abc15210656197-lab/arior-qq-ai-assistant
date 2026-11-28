@@ -16,6 +16,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal Dictionary<string, string> BackgroundQuotes { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> DecisionReasons { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> RejectedRuleIds { get; } = new(StringComparer.Ordinal);
+    /// <summary>How the card text of a message's items was settled when its first version failed the check.</summary>
+    internal Dictionary<string, string> CardTextNotes { get; } = new(StringComparer.Ordinal);
     internal string? RawModelOutput { get; set; }
     internal int LookupRounds { get; set; }
     internal int ReviewRequestCount { get; set; }
@@ -72,6 +74,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         Lookups.Remove(messageId);
         DecisionReasons.Remove(messageId);
         RejectedRuleIds.Remove(messageId);
+        CardTextNotes.Remove(messageId);
         NewFragments.Remove(messageId);
         ResolvedFragments.Remove(messageId);
         Clarifications.RemoveAll(question => question.Source.MessageId == messageId);
@@ -138,6 +141,9 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal static string? RejectedRuleId(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction ? extraction.RejectedRuleIds.GetValueOrDefault(id) : null;
 
+    internal static string? CardTextNote(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
+        result is AcademicExtractionResult extraction ? extraction.CardTextNotes.GetValueOrDefault(id) : null;
+
     internal static string? RawOutput(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.RawModelOutput : null;
 
@@ -201,6 +207,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
                 else merged.DecisionReasons.Remove(messageId);
                 if (RejectedRuleId(source, messageId) is { } ruleId) merged.RejectedRuleIds[messageId] = ruleId;
                 else merged.RejectedRuleIds.Remove(messageId);
+                if (CardTextNote(source, messageId) is { } note) merged.CardTextNotes[messageId] = note;
+                else merged.CardTextNotes.Remove(messageId);
                 if (FailedNotices(source).TryGetValue(messageId, out var failure)) merged.Failures[messageId] = failure;
                 else merged.Failures.Remove(messageId);
                 if (LeftFragments(source).TryGetValue(messageId, out var fragment)) merged.NewFragments[messageId] = fragment;

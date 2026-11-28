@@ -228,8 +228,12 @@ public sealed partial class AcademicWorkflowStore
             saved.MessageId == source.MessageId && saved.SentAtUtc == source.SentAtUtc);
         if (next.HasLayeredModelOutput)
         {
+            // Only verified card text replaces the card's own. When the update's text failed the check even after its
+            // rewrite, next carries just an excerpt of this one message, so the card keeps what it said; the update's
+            // wording is still shown in its history entry (FollowUp summary below).
             var authoritative = rebuildCardText && !stored.IsManual && !repeatedSource && !next.NeedsReview &&
-                reviewReason is null && stored.ContentSources().All(saved => saved.SentAtUtc <= source.SentAtUtc);
+                reviewReason is null && next.LayeredText is not null &&
+                stored.ContentSources().All(saved => saved.SentAtUtc <= source.SentAtUtc);
             var cardText = authoritative ? next : stored.Value;
             value = value with { LayeredText = cardText.LayeredText, OriginalDetails = cardText.OriginalDetails,
                 LayeredTextEvidence = cardText.LayeredTextEvidence, ChangeDescription = null };

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
 
@@ -45,9 +46,114 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         Assert.Equal(new AcademicScheduleEvidence(source, quote), saved.Value.LayeredTextEvidence);
     }
 
+    [Fact]
+    public async Task LengthAndNumberOfLinesAreLeftToThePrompt()
+    {
+        const string quote = "课程助教报名请在课程平台登记。11/20公布名单。登记窗口19:00开放。";
+        var notice = new AcademicNotice(new("layered", FirstGroup, "课程", Start), quote);
+        var requests = 0;
+        var extractor = new AcademicNoticeExtractor(new Model(_ =>
+        {
+            requests++;
+            return LayeredReply(quote, """
+                {"headline":"这是一句超过十六个汉字长度限制的课程助教报名标题","key_points":["一","二","三","请在课程平台登记，名单在11/20公布，登记窗口19:00开放"]}
+                """);
+        }));
+
+        var candidate = Assert.Single((await extractor.ExtractAsync([notice]))[notice.Source.MessageId]);
+
+        var text = Assert.IsType<AcademicCardLayeredText>(candidate.LayeredText);
+        Assert.Equal("这是一句超过十六个汉字长度限制的课程助教报名标题", text.Headline);
+        Assert.Equal(4, text.KeyPoints.Length);
+        Assert.Null(candidate.OriginalDetails);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public async Task RejectedTextIsSentBackOnceWithItsReasonsAndAPassingRewriteIsKept()
+    {
+        const string quote = "课程助教报名请在课程平台登记。11/20公布名单。";
+        var notice = new AcademicNotice(new("layered", FirstGroup, "课程", Start), quote);
+        var rewrites = new List<AiRequest>();
+        var extractor = new AcademicNoticeExtractor(new Model(request =>
+        {
+            if (!request.IsKnowledgeReading)
+                return LayeredReply(quote, """{"headline":"助教报名","key_points":["11月20日公布名单"]}""");
+            rewrites.Add(request);
+            return """{"card_text":{"headline":"助教报名","key_points":["课程平台登记","11/20公布名单"]}}""";
+        }));
+
+        var result = await extractor.ExtractAsync([notice]);
+
+        var candidate = Assert.Single(result[notice.Source.MessageId]);
+        var rewrite = Assert.Single(rewrites);
+        Assert.Contains("「11月20日」在原文里找不到", rewrite.Question);
+        Assert.Contains("rejected_card_text", rewrite.Question);
+        Assert.Contains(quote, rewrite.Question);
+        var text = Assert.IsType<AcademicCardLayeredText>(candidate.LayeredText);
+        Assert.Equal(["课程平台登记", "11/20公布名单"], text.KeyPoints.ToArray());
+        Assert.Null(candidate.OriginalDetails);
+        Assert.Null(candidate.PendingLayeredRewrite);
+        Assert.Contains("重写后通过", AcademicExtractionResult.CardTextNote(result, notice.Source.MessageId));
+    }
+
+    [Fact]
+    public async Task ARewriteThatStillFailsLeavesTheExcerptAndIsNotRetriedAgain()
+    {
+        const string quote = "课程助教报名请在课程平台登记。11/20公布名单。";
+        var notice = new AcademicNotice(new("layered", FirstGroup, "课程", Start), quote);
+        var rewrites = 0;
+        var extractor = new AcademicNoticeExtractor(new Model(request =>
+        {
+            if (!request.IsKnowledgeReading)
+                return LayeredReply(quote, """{"headline":"助教报名","key_points":["11月20日公布名单"]}""");
+            rewrites++;
+            return """{"card_text":{"headline":"助教报名","key_points":["12月1日公布名单"]}}""";
+        }));
+
+        var result = await extractor.ExtractAsync([notice]);
+
+        var candidate = Assert.Single(result[notice.Source.MessageId]);
+        Assert.Equal(1, rewrites);
+        Assert.Null(candidate.LayeredText);
+        Assert.Equal(quote, candidate.OriginalDetails);
+        Assert.Null(candidate.PendingLayeredRewrite);
+        var note = AcademicExtractionResult.CardTextNote(result, notice.Source.MessageId);
+        Assert.Contains("重写后仍未通过核对", note);
+        Assert.Contains("12月1日", note);
+        Assert.Contains("卡片显示原文摘录", note);
+    }
+
+    [Fact]
+    public void AnUpdateWhoseTextFailedTheCheckKeepsTheCardsOwnText()
+    {
+        using var fixture = new Fixture();
+        var first = new AcademicSource("layered-first", FirstGroup, "课程", Start.AddMinutes(1));
+        var before = new AcademicCardLayeredText("课程助教报名", ["填写纸质表", "附上课表"], []);
+        const string original = "课程助教报名请填写纸质表，并附上课表。";
+        fixture.Receive(new(first, original), new("课程助教报名", AcademicItemKind.Task, original, Details: original)
+        {
+            LayeredText = before, LayeredTextEvidence = new(first, original)
+        });
+        var card = Assert.Single(fixture.Store.Snapshot().Items);
+        var later = first with { MessageId = "layered-later", SentAtUtc = first.SentAtUtc.AddMinutes(10) };
+        const string update = "课程助教报名地点改到仙Ⅱ-201。";
+        fixture.Receive(new(later, update), new("课程助教报名", AcademicItemKind.Task, update, Details: update)
+        {
+            SameSavedItemId = card.Id, OriginalDetails = update, LayeredTextEvidence = new(later, update)
+        });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+
+        Assert.Equal(card.Id, saved.Id);
+        Assert.Equal(before, saved.Value.LayeredText);
+        Assert.Null(saved.Value.OriginalDetails);
+        Assert.Equal(new AcademicScheduleEvidence(first, original), saved.Value.LayeredTextEvidence);
+        var revision = Assert.Single(saved.PreviousValues!);
+        Assert.Equal(update, revision.FollowUp!.Summary);
+    }
+
     [Theory]
-    [InlineData("""{"headline":"这是一句超过十六个汉字长度限制的标题"}""")]
-    [InlineData("""{"headline":"助教报名","key_points":["一","二","三","四"]}""")]
     [InlineData("""{"headline":"助教报名","key_points":["11/2公布名单"]}""")]
     [InlineData("""{"headline":"助教报名","key_points":["9:00公布名单"]}""")]
     [InlineData("""{"headline":"助教报名","key_dates":[{"label":"入选公布","date":"2026-11-02","quote":"11/2"}]}""")]

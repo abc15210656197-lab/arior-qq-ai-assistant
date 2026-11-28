@@ -7,9 +7,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicNoticeExtractor
 {
-    private const int MaximumLayeredHeadline = 16;
-    private const int MaximumLayeredPoints = 3;
-    private const int MaximumLayeredLine = 24;
+    // Length and number of lines are asked for in the prompt only; the program checks dates and quotes, not wording.
     private const int MaximumKeyDateQuote = 600;
 
     // Phrases not specific enough for a DateOnly still need a verbatim match when used in card prose.
@@ -24,62 +22,100 @@ public sealed partial class AcademicNoticeExtractor
         id => id is null ? allowedSources : allowedSources.Where(source => source.Source.MessageId == id));
 
     internal static AcademicCardLayeredText? ValidateLayeredText(AcademicLayeredReply reply,
-        IReadOnlyList<AcademicNotice> allowedSources, Func<string?, IEnumerable<AcademicNotice>> resolveDateSources)
+        IReadOnlyList<AcademicNotice> allowedSources, Func<string?, IEnumerable<AcademicNotice>> resolveDateSources) =>
+        ValidateLayeredText(reply, allowedSources, resolveDateSources, problems: null);
+
+    /// <summary>
+    /// Checks the facts of the card text: every date and time it writes must appear in the allowed sources as written, and
+    /// every key date must quote a message that names that date. The text is taken whole or not at all; when it is not,
+    /// <paramref name="problems"/> receives one plain reason per failed check, to be sent back to the model.
+    /// </summary>
+    internal static AcademicCardLayeredText? ValidateLayeredText(AcademicLayeredReply reply,
+        IReadOnlyList<AcademicNotice> allowedSources, Func<string?, IEnumerable<AcademicNotice>> resolveDateSources,
+        List<string>? problems)
     {
-        if (reply.KeyPoints is { Length: > MaximumLayeredPoints } || reply.KeyDates is { Length: > MaximumDateOptions }) return null;
-        var headline = CleanLayeredLine(reply.Headline, MaximumLayeredHeadline);
-        if (reply.Headline is not null && headline is null) return null;
+        problems ??= [];
+        var before = problems.Count;
+        if (reply.KeyDates is { Length: > MaximumDateOptions })
+            problems.Add($"key_dates \u8d85\u8fc7 {MaximumDateOptions} \u9879\u3002");
+        var headline = CleanLayeredLine(reply.Headline);
+        if (reply.Headline is not null && headline is null) problems.Add("headline \u4e3a\u7a7a\uff0c\u6216\u542b\u5f15\u7528\u7f16\u53f7\u3001\u6362\u884c\u7b49\u63a7\u5236\u5b57\u7b26\u3002");
         var points = ImmutableArray.CreateBuilder<string>();
-        foreach (var raw in reply.KeyPoints ?? [])
+        foreach (var (raw, index) in (reply.KeyPoints ?? []).Select((raw, index) => (raw, index)))
         {
-            if (CleanLayeredLine(raw, MaximumLayeredLine) is not { } point) return null;
-            points.Add(point);
+            if (CleanLayeredLine(raw) is { } point) points.Add(point);
+            else problems.Add($"key_points \u7b2c {index + 1} \u6761\u4e3a\u7a7a\uff0c\u6216\u542b\u5f15\u7528\u7f16\u53f7\u3001\u6362\u884c\u7b49\u63a7\u5236\u5b57\u7b26\u3002");
         }
 
         var dates = ImmutableArray.CreateBuilder<AcademicCardKeyDate>();
-        foreach (var raw in reply.KeyDates ?? [])
+        foreach (var (raw, index) in (reply.KeyDates ?? []).Select((raw, index) => (raw, index)))
         {
-            if (raw is null || CleanLayeredLine(raw.Label, MaximumLayeredHeadline) is not { } label ||
-                !DateOnly.TryParseExact(raw.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) || date == default ||
-                !IsText(raw.Quote, MaximumKeyDateQuote, multiline: true) || ContainsCitation(raw.Quote)) return null;
+            var name = raw?.Label is { Length: > 0 } written ? $"key_dates \u7b2c {index + 1} \u9879\u300c{written.Trim()}\u300d" : $"key_dates \u7b2c {index + 1} \u9879";
+            if (raw is null || CleanLayeredLine(raw.Label) is not { } label)
+            {
+                problems.Add($"{name} \u7f3a\u5c11 label\uff0c\u6216 label \u542b\u5f15\u7528\u7f16\u53f7\u3001\u63a7\u5236\u5b57\u7b26\u3002");
+                continue;
+            }
+            if (!DateOnly.TryParseExact(raw.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) || date == default)
+            {
+                problems.Add($"{name} \u7684 date \u4e0d\u662f yyyy-MM-dd \u683c\u5f0f\u7684\u6709\u6548\u65e5\u671f\u3002");
+                continue;
+            }
+            if (!IsText(raw.Quote, MaximumKeyDateQuote, multiline: true) || ContainsCitation(raw.Quote))
+            {
+                problems.Add($"{name} \u7684 quote \u4e3a\u7a7a\u3001\u8d85\u8fc7 {MaximumKeyDateQuote} \u5b57\u6216\u542b\u5f15\u7528\u7f16\u53f7\u3002");
+                continue;
+            }
             var evidence = resolveDateSources(raw.SourceMessageId)
                 .Where(source => CanGroundLayeredText(source) && HasVerbatimCardDate(raw.Quote, date, source))
                 .Select(source => new AcademicScheduleEvidence(source.Source, raw.Quote) { LinkedMaterial = source.LinkedMaterial })
                 .Distinct().Take(2).ToArray();
-            if (evidence is not [var citation]) return null;
+            if (evidence is not [var citation])
+            {
+                problems.Add(evidence.Length == 0
+                    ? $"{name} \u7684 quote \u5728 source_message_id \u6240\u6307\u539f\u6587\u4e2d\u627e\u4e0d\u5230\u9010\u5b57\u539f\u8bdd\uff0c\u6216\u8fd9\u6bb5\u539f\u8bdd\u8bfb\u4e0d\u51fa {raw.Date}\u3002"
+                    : $"{name} \u7684 quote \u540c\u65f6\u51fa\u73b0\u5728\u51e0\u6761\u539f\u6587\u91cc\uff0c\u8bf7\u7528 source_message_id \u6307\u660e\u51fa\u5904\u3002");
+                continue;
+            }
             dates.Add(new(label, date, citation));
         }
 
-        if (headline is null && points.Count == 0 && dates.Count == 0) return null;
+        if (problems.Count == before && headline is null && points.Count == 0 && dates.Count == 0)
+            problems.Add("headline\u3001key_points\u3001key_dates \u90fd\u4e3a\u7a7a\u3002");
         var prose = points.Append(headline ?? "").Concat(dates.Select(date => date.Label));
-        if (!LayeredProseDatesAreVerbatim(prose, allowedSources)) return null;
-        return new(headline, points.ToImmutable(), dates.ToImmutable());
+        foreach (var mention in UnmatchedProseDates(prose, allowedSources))
+            problems.Add($"\u6587\u5b57\u4e2d\u7684\u300c{mention}\u300d\u5728\u539f\u6587\u91cc\u627e\u4e0d\u5230\u3002\u65e5\u671f\u3001\u65f6\u523b\u6309\u539f\u6587\u5199\u6cd5\u7167\u6284\uff0c\u539f\u6587\u6ca1\u6709\u7684\u4e0d\u5199\u3002");
+        return problems.Count == before ? new(headline, points.ToImmutable(), dates.ToImmutable()) : null;
     }
 
     internal static string? ValidateLayeredChange(string? change, IReadOnlyList<AcademicNotice> allowedSources) =>
-        CleanLayeredLine(change, MaximumLayeredLine) is { } description && LayeredProseDatesAreVerbatim([description], allowedSources)
+        CleanLayeredLine(change) is { } description && !UnmatchedProseDates([description], allowedSources).Any()
             ? description : null;
 
-    private static string? CleanLayeredLine(string? raw, int maximum)
+    private static string? CleanLayeredLine(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw) || raw.Any(ch => char.IsControl(ch) || ch is '\u2028' or '\u2029') || ContainsCitation(raw))
             return null;
-        var text = raw.Trim();
-        return new StringInfo(text).LengthInTextElements <= maximum ? text : null;
+        return raw.Trim();
     }
 
     private static bool CanGroundLayeredText(AcademicNotice source) => !source.IsBackgroundOnlyContext && !source.LinkedMaterialUnread;
 
-    private static bool LayeredProseDatesAreVerbatim(IEnumerable<string> prose, IReadOnlyList<AcademicNotice> allowedSources)
+    /// <summary>The dates and times written in the card text that none of the allowed sources writes the same way.</summary>
+    private static IEnumerable<string> UnmatchedProseDates(IEnumerable<string> prose, IReadOnlyList<AcademicNotice> allowedSources)
     {
-        var mentions = prose.SelectMany(CardTimeMentions).ToHashSet(StringComparer.Ordinal);
-        if (mentions.Count == 0) return true;
+        var mentions = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var mention in prose.SelectMany(CardTimeMentions))
+            if (seen.Add(mention)) mentions.Add(mention);
+        if (mentions.Count == 0) return [];
         foreach (var source in allowedSources.Where(CanGroundLayeredText))
         {
-            mentions.ExceptWith(CardTimeMentions(source.Text));
-            if (mentions.Count == 0) return true;
+            var found = CardTimeMentions(source.Text).ToHashSet(StringComparer.Ordinal);
+            mentions.RemoveAll(found.Contains);
+            if (mentions.Count == 0) break;
         }
-        return false;
+        return mentions;
     }
 
     private static IEnumerable<string> CardTimeMentions(string text)
@@ -123,7 +159,9 @@ public sealed partial class AcademicNoticeExtractor
         foreach (var source in context?.Values ?? [])
             if (CanUseContext(source)) sources.Add(source);
 
-        var layered = reply is null ? null : ValidateLayeredText(reply, sources, Resolve);
+        var problems = new List<string>();
+        var layered = reply is null ? null : ValidateLayeredText(reply, sources, Resolve, problems);
+        if (reply is null) problems.Add("card_text 不是可读取的 JSON 对象。");
         // Evidence can be an unverified/model-only transcription on the relaxed route.
         string?[] excerpts = [item.Details, item.Evidence, candidate.Evidence, notice.Text];
         var original = excerpts.FirstOrDefault(excerpt => IsText(excerpt, 2400, multiline: true) &&
@@ -133,7 +171,9 @@ public sealed partial class AcademicNoticeExtractor
             LayeredText = layered,
             OriginalDetails = layered is null ? original : null,
             LayeredTextEvidence = original is null ? null : new(notice.Source, original),
-            ChangeDescription = isFollowUp && reply is not null ? ValidateLayeredChange(reply.Change, [notice]) : null
+            ChangeDescription = isFollowUp && reply is not null ? ValidateLayeredChange(reply.Change, [notice]) : null,
+            // The excerpt stands in until the text is sent back once with these reasons (RewriteLayeredTextAsync).
+            PendingLayeredRewrite = layered is null ? new(notice, sources, element.GetRawText(), problems, isFollowUp) : null
         };
 
         bool CanUseContext(AcademicNotice source) => source.Source.GroupId == notice.Source.GroupId &&

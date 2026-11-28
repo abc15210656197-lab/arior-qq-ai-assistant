@@ -151,6 +151,7 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
+            await RewriteLayeredTextAsync(result, modelId, reasoningEffort, token).ConfigureAwait(false);
             if (verifyWithAi == true || _reviewSchedules)
                 await ReviewSchedulesAsync(result, reviewNotices.Values, modelId, reasoningEffort, acceptPartial: false, token,
                     verifyWithProgram, materials, reviewRoutineItems: verifyWithAi ?? _reviewSchedules).ConfigureAwait(false);
@@ -330,6 +331,7 @@ public sealed partial class AcademicNoticeExtractor
             }
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
+        await RewriteLayeredTextAsync(result, modelId, reasoningEffort, token).ConfigureAwait(false);
         if (verifyWithAi || _reviewSchedules)
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
                 verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);

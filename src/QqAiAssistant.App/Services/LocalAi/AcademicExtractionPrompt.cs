@@ -71,7 +71,7 @@ internal static class AcademicExtractionPrompt
         - 考试：标题写课程·考试类型；要点写范围、可带物品与注意事项。时间地点由程序列出。
         - 普通通知：标题直接写主题，要点只留有用信息。
         - 后续更新：结合本条和已核实的旧资料，重写当前版本的标题、要点、关键日期；别在旧文字后追加。必要时先展开旧卡。只有这次增加的是纯文字要求时，change 一句话写清变化；改期、地点、取消与场次对比由程序处理。
-        - headline 最多16字，key_points 最多3条、每条24字，change 最多24字。key_dates 只列另需提醒的已明确日期（例如“入选公布”），不重复截止、活动时间和场次。日期字段用 yyyy-MM-dd，quote 逐字摘录日期及语境，相对日期按该出处北京时间换算。标题、要点、标签、change 里的日期和时刻也按原话写，不改写格式或猜日期。没有依据的内容省略，summary/details 仍保留完整信息。
+        - 篇幅：headline 尽量16字以内，key_points 尽量不超过3条、每条尽量24字以内，change 尽量24字以内；内容确实需要时可以稍长，但不要堆砌。程序只核对日期和原话，不按字数退回。key_dates 只列另需提醒的已明确日期（例如“入选公布”），不重复截止、活动时间和场次。日期字段用 yyyy-MM-dd，quote 逐字摘录日期及语境，相对日期按该出处北京时间换算。标题、要点、标签、change 里的日期和时刻也按原话写，不改写格式或猜日期。没有依据的内容省略，summary/details 仍保留完整信息。
 
         """;
 
@@ -131,7 +131,7 @@ internal static class AcademicExtractionPrompt
         JSON 契约（仅返回 JSON 数组；省 null/false 字段，但 date/time/end_time 无值必写 null）
         - 行：source | disposition("actionable"/"background") | decision_reason(≤160) | rejected_rule_id | items(≤128) | questions(≤3) | lookup | knowledge | fragment(官方 background)
         - item：title(≤200,在evidence) | display_title(≤180) | display_title_sources([{"source","quote"(≤240)}],≤4,含当前source) | kind("task"/"event"/"notice") | change("create"/"update"/"cancel"/"postpone") | target_item | same_saved_item | schedule_change_affects_plans | source_only | evidence(≤2400) | summary(≤1600) | course(≤150) | group_course(≤150) | audience(≤300) | details(≤1600) | relevance("relevant"/"uncertain") | audience_quote(≤96) | memory_quote(≤120) | relevance_reason(≤160) | needs_review | review_reason(≤160)
-        - item.card_text：{"headline":"事项名","key_points":["怎么做"],"key_dates":[{"label":"日期用途","date":"yyyy-MM-dd","quote":"连续逐字原话","source_message_id":"绑定来源编号"}],"change":"本次纯文字补充"}。key_dates 最多12项，label≤16字，quote≤600字；引用当前原文可省略 source_message_id。卡片 change 与 item.change 的操作类型分别填写。
+        - item.card_text：{"headline":"事项名","key_points":["怎么做"],"key_dates":[{"label":"日期用途","date":"yyyy-MM-dd","quote":"连续逐字原话","source_message_id":"绑定来源编号"}],"change":"本次纯文字补充"}。key_dates 最多12项，quote≤600字；引用当前原文可省略 source_message_id。卡片 change 与 item.change 的操作类型分别填写。
         - 时间地点：date_role("deadline"/"start"/"unspecified") | date("yyyy-MM-dd"|null) | date_quote | time("HH:mm"/"24:00"|null) | time_quote | end_time("HH:mm"|null) | end_time_quote | date_options([{"date":"yyyy-MM-dd","date_quote":"原日"}],≤12) | schedule_source | schedule_evidence(≤2400) | location(≤200) | location_quote(≤600) | location_source | conflicting_saved_location(≤200，可省略)
         - registration：{"activity_title":"逐字活动名(≤160)","sessions":[{"title":"题名","title_quote":"原话","notice_topic":"共有名","date":"yyyy-MM-dd","date_quote":"原日","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"location_quote":null,"location_source":null,"conflicting_saved_location":null,"schedule_source":null,"schedule_evidence":"连续原话"}]}
         - questions：[{"topic":"member_role/my_relation/participation/preference","subject":"sender/self/主题","question":"问题","reason":"原因","evidence":"原话","options":["独立陈述句"]}]

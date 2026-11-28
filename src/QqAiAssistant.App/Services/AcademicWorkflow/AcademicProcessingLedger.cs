@@ -244,6 +244,8 @@ internal static class AcademicProcessingLedgerBuilder
                 created += candidates.Count(c => c.Kind != AcademicItemKind.Notice);
                 noticeCount += candidates.Count(c => c.Kind == AcademicItemKind.Notice);
             }
+            if (candidates.Count > 0 && AcademicExtractionResult.CardTextNote(extracted, id) is { } cardTextNote)
+                reason = string.IsNullOrWhiteSpace(reason) ? cardTextNote : $"{reason} {cardTextNote}";
 
             entries.Add(new AcademicProcessingRunEntry(
                 id,
