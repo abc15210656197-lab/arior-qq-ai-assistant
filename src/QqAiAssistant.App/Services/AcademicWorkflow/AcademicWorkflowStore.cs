@@ -268,16 +268,14 @@ public sealed partial class AcademicWorkflowStore
 
     internal IReadOnlyList<AcademicJob> GetDueJobsWithQuietWindow(DateTimeOffset now, int maximum,
         IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow, bool bypassQuietWindow,
-        out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups,
-        Func<AcademicJob, bool>? isShortLowUrgencyJob = null) =>
+        out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups) =>
         GetDueJobsWithQuietWindow(now, maximum, availableGroupIds, quietWindow, maxAgeWindow, bypassQuietWindow,
-            out nextWakeUtc, out waitingCount, out waitingGroups, out _, isShortLowUrgencyJob);
+            out nextWakeUtc, out waitingCount, out waitingGroups, out _);
 
     internal IReadOnlyList<AcademicJob> GetDueJobsWithQuietWindow(DateTimeOffset now, int maximum,
         IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow, bool bypassQuietWindow,
         out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups,
-        out IReadOnlyList<AcademicJob> waitingJobs,
-        Func<AcademicJob, bool>? isShortLowUrgencyJob = null)
+        out IReadOnlyList<AcademicJob> waitingJobs)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximum, 1);
         nextWakeUtc = null;
@@ -321,24 +319,8 @@ public sealed partial class AcademicWorkflowStore
             }
             var latestAnchor = list.Max(AnchorOf);
             var oldestAnchor = list.Min(AnchorOf);
-            var groupQuietWindow = quietWindow;
-            var groupMaxAge = effectiveMaxAge;
-            // Avoid spending a full solo model call on a single short, low-urgency message after one quiet window;
-            // wait up to 2x (capped at the maximum quiet window) so follow-up messages can batch together.
-            // As soon as a 2nd message arrives, list.Length > 1 restores the normal quiet window immediately.
-            if (list.Length == 1 && isShortLowUrgencyJob is not null && isShortLowUrgencyJob(list[0]))
-            {
-                var extendedQuietMinutes = Math.Min(
-                    AcademicLearningSettings.MaximumOfficialGroupQuietWindowMinutes,
-                    quietWindow.TotalMinutes * 2.0);
-                var extendedMaxAgeMinutes = Math.Min(
-                    AcademicLearningSettings.MaximumOfficialGroupMaxAgeMinutes,
-                    Math.Max(effectiveMaxAge.TotalMinutes * 2.0, extendedQuietMinutes));
-                groupQuietWindow = TimeSpan.FromMinutes(extendedQuietMinutes);
-                groupMaxAge = TimeSpan.FromMinutes(extendedMaxAgeMinutes);
-            }
-            var quietReadyAt = latestAnchor + groupQuietWindow;
-            var maxAgeReadyAt = oldestAnchor + groupMaxAge;
+            var quietReadyAt = latestAnchor + quietWindow;
+            var maxAgeReadyAt = oldestAnchor + effectiveMaxAge;
             var readyAt = quietReadyAt <= maxAgeReadyAt ? quietReadyAt : maxAgeReadyAt;
             if (list.Length >= maximum || now >= readyAt)
                 ready.AddRange(list);

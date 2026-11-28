@@ -315,7 +315,7 @@ public sealed class LearningSettingsViewModelTests
             {
                 vm.ConfigureAcademicFeedback(workflow);
                 vm.ApplyLearningSnapshot(Assert.IsType<AcademicLearningSnapshot>(workflow.ReadLearningSnapshot()));
-                Assert.Equal(15, vm.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(10, vm.OfficialGroupQuietWindowMinutes);
                 Assert.Equal(20, vm.OfficialGroupMaxAgeMinutes);
                 Assert.True(vm.IsOfficialQuietWindowEnabled);
 

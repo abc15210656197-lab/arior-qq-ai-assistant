@@ -51,10 +51,11 @@ public sealed class AcademicTokenSavingTests
     }
 
     [Theory]
-    [InlineData(3, 10, 15, 20)]
+    [InlineData(3, 10, 10, 20)]
     [InlineData(5, 30, 5, 30)]
-    [InlineData(3, 30, 15, 30)]
-    public void The_earlier_default_waits_move_to_the_longer_ones_and_other_choices_stay(int quiet, int maxAge, int expectedQuiet, int expectedMaxAge)
+    [InlineData(3, 30, 10, 30)]
+    [InlineData(15, 30, 15, 30)]
+    public void Known_earlier_defaults_move_to_current_defaults_and_other_choices_stay(int quiet, int maxAge, int expectedQuiet, int expectedMaxAge)
     {
         var upgraded = new AcademicLearningSettings { OfficialGroupQuietWindowMinutes = quiet, OfficialGroupMaxAgeMinutes = maxAge }
             .WithCurrentDefaultWaits();
@@ -74,7 +75,7 @@ public sealed class AcademicTokenSavingTests
             {
                 archive.BindAccount("10001");
                 var store = new AcademicWorkflowStore(archive, "10001");
-                Assert.Equal(15, store.ReadLearningSnapshot().Settings.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(10, store.ReadLearningSnapshot().Settings.OfficialGroupQuietWindowMinutes);
                 store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 3);
             }
             using var reopened = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.OpenForTests(path, key);
