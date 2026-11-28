@@ -32,6 +32,59 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
     private static readonly string Summary = "## 群聊用途\n\n" + string.Join("\n\n", Enumerable.Range(1, 10).Select(index =>
         $"合成事项 {index}：本群发布**课程安排**与学习交流。近期正在准备课程展示，已选课同学按任课教师通知准备材料，公开交流活动由本人选择参加。这里全部是测试资料。"));
 
+    [Theory]
+    [InlineData(420)]
+    [InlineData(950)]
+    public void ModelUsage_range_changes_keep_the_cards_and_filter_positions(double width) => host.Run(() =>
+    {
+        using var viewModel = new MainWindowViewModel(new LocalMessageQueryService(new InMemoryMessageCatalog()), [],
+            new(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(7), TimeZoneInfo.Utc));
+        var window = new MainWindow();
+        try
+        {
+            var page = Assert.IsType<ScrollViewer>(window.FindName("ModelUsagePage"));
+            var dashboard = Assert.IsType<StackPanel>(page.Content);
+            page.Content = null;
+            dashboard.DataContext = viewModel;
+            Layout(dashboard, width, 1100);
+
+            var pills = Descendants(dashboard).OfType<RadioButton>()
+                .Where(button => button.GroupName == "ModelUsageRange").ToArray();
+            Assert.Equal(5, pills.Length);
+            var refresh = Assert.Single(Descendants(dashboard).OfType<Button>(), button => Equals(button.Content, "刷新"));
+            var cards = Assert.Single(Descendants(dashboard).OfType<UniformGrid>());
+            var trend = Assert.Single(Descendants(dashboard).OfType<ModelUsageTrendChart>());
+            var status = Assert.Single(Descendants(dashboard).OfType<TextBlock>(),
+                block => AutomationProperties.GetLiveSetting(block) == AutomationLiveSetting.Polite);
+            var coverage = Assert.Single(Descendants(dashboard).OfType<TextBlock>(),
+                block => block.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path == nameof(viewModel.ModelUsageCoverageCaption));
+
+            var cardsTop = cards.TranslatePoint(new Point(), dashboard).Y;
+            var trendTop = trend.TranslatePoint(new Point(), dashboard).Y;
+            var refreshPosition = refresh.TranslatePoint(new Point(), dashboard);
+            var pillWidths = pills.Select(button => button.ActualWidth).ToArray();
+
+            foreach (var pill in pills)
+            {
+                pill.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+                Assert.True(pill.IsChecked);
+                foreach (var message in new[] { "正在读取本机用量账本…", "", "读取模型用量账本失败，请稍后重试。" })
+                {
+                    status.SetCurrentValue(TextBlock.TextProperty, message);
+                    coverage.SetCurrentValue(TextBlock.TextProperty, message.Length == 0
+                        ? "持久账本 · 11-23 18:11 至 11-28 17:34 · 共 358 次调用（独立留存，不受 7 天诊断日志滚动限制）"
+                        : "近 5 小时暂无模型调用记录（独立 SQLite 持久账本，不随诊断日志滚动清除）。");
+                    Layout(dashboard, width, 1100);
+                    Assert.Equal(cardsTop, cards.TranslatePoint(new Point(), dashboard).Y);
+                    Assert.Equal(trendTop, trend.TranslatePoint(new Point(), dashboard).Y);
+                    Assert.Equal(refreshPosition, refresh.TranslatePoint(new Point(), dashboard));
+                    Assert.Equal(pillWidths, pills.Select(button => button.ActualWidth));
+                }
+            }
+        }
+        finally { window.Close(); }
+    });
+
     private static void AssertMemoryEditPreviewBlursOnlyDuringGeneration()
     {
         MemoryAiEditWindow? dialog = null;

@@ -3016,7 +3016,6 @@
                           <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="PillChrome" Property="Background" Value="White"/>
                             <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
-                            <Setter Property="FontWeight" Value="SemiBold"/>
                           </Trigger>
                         </ControlTemplate.Triggers>
                       </ControlTemplate>
@@ -3043,8 +3042,19 @@
 
               <!-- Top Header & Responsive Controls (wraps cleanly on narrow windows without clipping) -->
               <StackPanel Margin="0,2,0,10">
-                <TextBlock Text="模型用量分析" FontSize="22" FontWeight="SemiBold"/>
-                <TextBlock Text="{Binding ModelUsageCoverageCaption}" Style="{StaticResource Caption}" Margin="0,3,0,10" TextWrapping="Wrap"/>
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Text="模型用量分析" FontSize="22" FontWeight="SemiBold"/>
+                  <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Right"
+                             Text="{Binding ModelUsageStatus}" Style="{StaticResource Caption}"
+                             TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                             ToolTip="{Binding ModelUsageStatus}" AutomationProperties.LiveSetting="Polite"/>
+                </Grid>
+                <TextBlock Text="{Binding ModelUsageCoverageCaption}" Style="{StaticResource Caption}" Margin="0,3,0,10"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding ModelUsageCoverageCaption}"/>
                 <WrapPanel VerticalAlignment="Center">
                   <Border Background="#EFEBF1" CornerRadius="8" Padding="2" Margin="0,0,8,6">
                     <StackPanel Orientation="Horizontal">
@@ -3063,17 +3073,6 @@
               </StackPanel>
 
               <Border Height="1" Background="#EEE9F1" Margin="0,0,0,14"/>
-
-              <!-- Inline Status Notice (only visible while busy or reporting status) -->
-              <TextBlock Text="{Binding ModelUsageStatus}" Margin="0,0,0,10" AutomationProperties.LiveSetting="Polite">
-                <TextBlock.Style>
-                  <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                    <Style.Triggers>
-                      <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-                    </Style.Triggers>
-                  </Style>
-                </TextBlock.Style>
-              </TextBlock>
 
               <!-- Row 1: 4 Equal KPI Cards -->
               <UniformGrid Columns="4" Margin="-6,0,-6,14">
