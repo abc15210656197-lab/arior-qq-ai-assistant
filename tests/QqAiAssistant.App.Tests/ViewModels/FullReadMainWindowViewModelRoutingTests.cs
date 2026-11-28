@@ -51,13 +51,14 @@ public sealed partial class FullReadMainWindowViewModelTests
         var archiveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var archiveResult = new TaskCompletionSource<ArchiveRangeReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
         var decisionOffered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var usage = new AiTokenUsage(80, 12, 92);
         test.Session.ReadinessHandler = token =>
         {
             archiveStarted.TrySetResult();
             return archiveResult.Task.WaitAsync(token);
         };
         test.Client.CompletionHandler = (request, token) =>
-            request.IsChatRouting ? routeResult.Task.WaitAsync(token) : Task.FromResult(CompletionFor(request));
+            request.IsChatRouting ? routeResult.Task.WaitAsync(token) : Task.FromResult(CompletionFor(request) with { Usage = usage });
         model.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(model.CanContinueWithArchived) && model.CanContinueWithArchived)
@@ -73,7 +74,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         archiveResult.SetResult(new(false, [new(key, HistoryFailureCode.Incomplete)]));
         Assert.False(model.CanContinueWithArchived);
         Assert.Equal(0, test.Store.FullReads);
-        routeResult.SetResult(new("""{"route":"full"}""", AiCompletionStatus.Completed, "stop"));
+        routeResult.SetResult(new("""{"route":"full"}""", AiCompletionStatus.Completed, "stop") { Usage = usage });
         await decisionOffered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, test.Session.ReadinessCalls);
         Assert.Equal(0, test.Store.FullReads);
@@ -126,7 +127,10 @@ public sealed partial class FullReadMainWindowViewModelTests
         var ask = RunAsync(model, model.AskAiCommand);
         await routingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (syncBeforeAsk) await archiveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        routeResult.SetResult(new("""{"route":"direct","answer":"合成直接回答"}""", AiCompletionStatus.Completed, "stop"));
+        routeResult.SetResult(new("""{"route":"direct","answer":"合成直接回答"}""", AiCompletionStatus.Completed, "stop")
+        {
+            Usage = new AiTokenUsage(80, 12, 92)
+        });
         await ask;
 
         Assert.Equal(syncBeforeAsk ? 1 : 0, test.Session.ReadinessCalls);

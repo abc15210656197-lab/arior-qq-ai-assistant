@@ -34,7 +34,11 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Equal(announcement, Assert.Single(row.Sources, source => source.IsSubjectEvidence).Source);
         Assert.Equal("通知群", row.CardSourceShort);
         var course = new AcademicDrawer.AcademicDrawerRow(reopened with { Value = reopened.Value with { Course = "流体力学" } }, null);
-        Assert.Contains(course.CardContextPills, pill => pill.Text == "科目 · 流体力学");
+        Assert.Empty(course.CardContextPills);
+        Assert.True(course.HasCardMenuActions && course.HasRelatedEvidence);
+        var originals = Assert.IsType<AcademicEvidenceBadgeEntry>(course.RelatedEvidenceBadge);
+        Assert.Contains(originals.Excerpts, excerpt =>
+            excerpt.Source == announcement && excerpt.Quote == value.SubjectEvidence.Quote);
         var same = new AcademicDrawer.AcademicDrawerRow(item with { Value = value with
             { ScheduleEvidence = value.SubjectEvidence } }, null);
         Assert.True(same.HasScheduleEvidence);
