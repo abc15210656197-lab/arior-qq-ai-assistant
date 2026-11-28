@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学业卡片 · 多次更新的呈现（示意）</title>
+<style>
+:root{--paper:#F6F1E8;--card:#FFFDF8;--band1:#F3E6CF;--band2:#F9F2E5;--line:#E4D3B3;--line2:#D6BA86;--ink:#2E2416;--ink2:#5A4426;--muted:#8B7A5F;--gold:#8A602B;--chip:#F8F0E2;--chipline:#E5D4B4;--hot-bg:#F3DCAA;--hot-ink:#6A410A;--new-bg:#E3EED3;--new-ink:#3B6420;--chg-bg:#FBE5C2;--chg-ink:#8A480B;--del-bg:#F3E1DB;--del-ink:#8B3A2B;--note:#2F6FB0;--prog:#E3ECF5;--prog-ink:#2F5878;--model:#EDE5F6;--model-ink:#5B3F82;--orig:#EFEBE3;--orig-ink:#5E5444;--serif:"Noto Serif SC","Source Han Serif SC","SimSun",Georgia,serif;--sans:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--serif)}
+a{color:var(--gold);text-decoration:none;cursor:pointer}
+s{color:var(--muted)}
+.tb{position:sticky;top:0;z-index:5;background:#FBF8F2;border-bottom:1px solid var(--line);padding:10px 20px;font-family:var(--sans)}
+.tbtitle{font-size:14px;font-weight:600;color:var(--ink2);margin-bottom:6px}
+.tbrow{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:12.5px}
+.tbrow>label{color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--chipline);border-radius:8px;overflow:hidden;background:#fff}
+.seg button{border:0;background:transparent;padding:4px 10px;font:inherit;color:var(--ink2);cursor:pointer}
+.seg button+button{border-left:1px solid var(--chipline)}
+.seg button.on{background:var(--hot-bg);color:var(--hot-ink)}
+.ck{display:inline-flex;align-items:center;gap:4px;color:var(--ink2)!important;cursor:pointer}
+main{max-width:900px;margin:0 auto;padding:18px 20px 80px}
+.legend{background:#FFFCF5;border:1px dashed var(--line2);border-radius:12px;padding:10px 16px 12px;margin-bottom:16px;font-family:var(--sans);font-size:12.5px;color:var(--ink2);line-height:1.65}
+.legend ol{margin:0;padding-left:20px;display:grid;grid-template-columns:1fr 1fr;gap:2px 18px}
+.legend li::marker{color:var(--note);font-weight:700}
+.legend b{color:var(--ink)}
+.lrow{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.lrow.muted{color:var(--muted)}
+.nb{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:var(--note);color:#fff;font:600 10.5px/1 var(--sans);vertical-align:2px;margin-left:4px;flex:none}
+.src{font:600 10px/1.7 var(--sans);padding:0 5px;border-radius:4px;margin-left:6px;vertical-align:2px;white-space:nowrap;flex:none}
+.src.p{background:var(--prog);color:var(--prog-ink)}
+.src.m{background:var(--model);color:var(--model-ink)}
+.src.o{background:var(--orig);color:var(--orig-ink)}
+.mk{border:0;background:transparent;padding:0 1px;margin-left:2px;font:11px/1 var(--sans);color:#C9B68F;cursor:pointer;vertical-align:4px;letter-spacing:-1px}
+.mk:hover,.mk.on{color:var(--gold)}
+.card{background:var(--card);border:1.5px solid var(--line2);border-radius:16px;overflow:hidden;box-shadow:0 1px 3px rgba(90,60,20,.08)}
+.band{display:flex;gap:12px;align-items:flex-start;padding:12px 14px 10px 16px;background:linear-gradient(180deg,var(--band1),var(--band2));border-bottom:1px solid var(--line)}
+.title{flex:1;margin:0;font-size:17px;line-height:1.5;font-weight:700;color:var(--ink)}
+.title.oldt{font-size:16px;line-height:1.6}
+.acts{display:flex;gap:2px;flex:none;align-items:center}
+.act{border:0;background:transparent;font:14px var(--serif);color:var(--ink2);padding:2px 8px;cursor:pointer}
+.act.more{font-family:var(--sans);letter-spacing:1px}
+.body{display:grid;grid-template-columns:116px 60px minmax(0,1fr);min-height:96px}
+.lobe{grid-column:1/3;grid-row:1;background:linear-gradient(90deg,#DDB878 0%,#EBD3A6 30%,#F5E8D1 70%,#F8EEDD 100%);padding:12px 8px 12px 16px;display:flex;flex-direction:column;align-items:flex-start}
+.curve{grid-column:2;grid-row:1;position:relative}
+.curve svg{position:absolute;inset:0;width:100%;height:100%}
+.main{grid-column:3;grid-row:1;padding:12px 16px 14px 0;background:var(--card)}
+.d1{font-size:16px;font-weight:700;color:#4E391B}
+.d2{font-size:13px;color:#6D5635;margin-top:2px}
+.lobe .pill{margin-top:auto}
+.metarow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.links{display:flex;gap:8px;flex-wrap:wrap;flex:1;min-width:0;align-items:center}
+.lk{display:inline-flex;gap:8px;align-items:center;border:1px solid var(--chipline);background:#FFFCF6;border-radius:9px;padding:6px 10px;max-width:250px}
+.lk .ico{width:26px;height:26px;border:1px solid var(--chipline);border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--gold);background:var(--chip);flex:none;font-family:var(--sans)}
+.lk b{display:block;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:176px}
+.lk i{display:block;font-style:normal;font-size:11.5px;color:var(--muted)}
+.sep{width:1px;align-self:stretch;background:var(--line2)}
+.kind{text-align:right;font-size:12px;color:var(--muted)}
+.badge{display:inline-block;background:var(--hot-bg);border:1px solid #DDB874;color:#7A4A10;border-radius:999px;padding:1px 10px;font-weight:700;font-size:12.5px;margin-right:6px}
+.time{font-size:13px;color:var(--muted)}
+.from{margin-top:3px;font-size:12px;color:#7D6A4E}
+.status{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12px}
+.chip{font-size:13px;padding:3px 10px;border-radius:999px;background:var(--chip);border:1px solid var(--chipline);color:var(--ink2);white-space:nowrap}
+.chip.hot{background:var(--hot-bg);border-color:#DDB874;color:var(--hot-ink);font-weight:700}
+.chip.past{color:var(--muted);text-decoration:line-through;background:transparent}
+.chip.plain{color:var(--muted);background:transparent}
+.chip.small{font-size:11.5px;padding:0 8px}
+.block{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+.label{font-size:12.5px;color:var(--muted);margin-bottom:4px;display:flex;align-items:center}
+.steps{margin:0;padding-left:20px;font-size:14.5px;line-height:1.8}
+.steps li::marker{color:var(--muted)}
+.supp{display:flex;gap:8px;align-items:baseline;font-size:14px;color:var(--ink2)}
+.when{font-size:12px;color:var(--muted);white-space:nowrap}
+.clip1{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.details{margin:8px 0 0;font-size:14px;line-height:1.75;color:var(--ink2)}
+.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.link{border:0;background:transparent;color:var(--gold);font:13px var(--serif);padding:0;cursor:pointer}
+.tag{font:600 11.5px/1.6 var(--sans);padding:0 7px;border-radius:6px;white-space:nowrap;background:var(--chip);color:var(--ink2);flex:none}
+.tag.new{background:var(--new-bg);color:var(--new-ink)}
+.tag.chg{background:var(--chg-bg);color:var(--chg-ink)}
+.tag.del{background:var(--del-bg);color:var(--del-ink)}
+.tag.muted{background:transparent;color:var(--muted);border:1px solid var(--line)}
+.exm{font:italic 11px var(--sans);color:var(--muted)}
+.sess-sum{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink2);cursor:pointer}
+.sess-sum .grow{flex:1;min-width:0}
+.chev{color:var(--gold);font-size:13px;white-space:nowrap}
+.slabel{font-size:12.5px;color:var(--muted);margin:10px 0 2px}
+.srow{display:flex;gap:10px;align-items:center;font-size:14px;line-height:1.9}
+.room{width:64px;color:var(--muted);font-size:13px;flex:none}
+.stitle{flex:1;min-width:0}
+.mini{border:1px solid var(--chipline);background:#FBF6EC;border-radius:999px;font:12px var(--serif);color:var(--ink2);padding:1px 10px;cursor:pointer;flex:none}
+.mini.on{background:var(--new-bg);color:var(--new-ink);border-color:#BFD5A5}
+.ask{display:flex;align-items:center;gap:10px;margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.ask .q{flex:1;font-size:15px;font-weight:700;color:#4A361A}
+.ask.muted .q{font-weight:400;color:var(--muted);font-size:13.5px}
+.btns{display:flex;gap:8px}
+.pill{border:1px solid #DCC9A6;background:#FBF6EC;border-radius:999px;padding:6px 18px;font:14px var(--serif);color:#4A361A;cursor:pointer}
+.pill.sm{padding:3px 12px;font-size:13px}
+.hbar{display:flex;gap:10px;align-items:center;margin:0 12px;padding:8px 14px;background:#F4ECDF;border:1px solid var(--line);border-top:0;border-radius:0 0 12px 12px;font-size:13.5px;color:var(--ink2);cursor:pointer}
+.hbar.open{border-radius:0}
+.hbar .first{white-space:nowrap}
+.hlatest{flex:1;min-width:0;display:flex;gap:6px;align-items:center;overflow:hidden;white-space:nowrap}
+.hlatest .txt{overflow:hidden;text-overflow:ellipsis}
+.tl{margin:0 12px;background:#FFFCF6;border:1px solid var(--line);border-top:0;border-radius:0 0 12px 12px;padding:10px 16px 12px}
+.hnote{font:12px var(--sans);color:var(--note);margin-bottom:8px}
+.node{position:relative;padding-left:24px;padding-bottom:14px}
+.node::before{content:"";position:absolute;left:6px;top:16px;bottom:0;border-left:2px solid var(--line)}
+.ndot{position:absolute;left:0;top:5px;width:14px;height:14px;border-radius:50%;background:var(--card);border:2px solid var(--line2)}
+.ndot.new{border-color:#8FB36A;background:var(--new-bg)}
+.ndot.chg{border-color:#D29A4E;background:var(--chg-bg)}
+.ndot.muted{border-color:var(--line)}
+.nhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13.5px}
+.mn{font:600 12px var(--sans);color:var(--gold)}
+.nchg{margin-top:3px;font-size:14px;color:var(--ink)}
+.chipbtn{border:1px solid var(--chipline);background:#FBF6EC;border-radius:999px;font:12px var(--serif);color:var(--ink2);padding:0 10px;cursor:pointer;line-height:1.7}
+.chipbtn.on{background:var(--hot-bg)}
+.snap{margin-top:6px}
+.mcard{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card);font-size:12.5px;color:var(--ink2)}
+.mband{padding:5px 10px;background:linear-gradient(180deg,var(--band1),var(--band2));border-bottom:1px solid var(--line);font-weight:700;color:var(--ink);font-size:13px}
+.mbody{padding:6px 10px 8px;line-height:1.75}
+.msteps{margin:2px 0;padding-left:18px}
+.mline{display:block}
+.same{font-size:12.5px;color:var(--muted);padding:2px 0}
+.reprow{position:relative;padding-left:24px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.seenline{display:flex;align-items:center;gap:8px;margin:0 0 12px 24px;font:12px var(--sans);color:var(--note)}
+.seenline::before,.seenline::after{content:"";flex:1;border-top:1px dashed #9DB7D3}
+#pop{position:absolute;z-index:20;width:330px;max-width:calc(100vw - 24px);background:#FFFDF8;border:1px solid var(--line2);border-radius:12px;box-shadow:0 8px 24px rgba(70,50,20,.18);padding:10px 12px;font-size:13px;color:var(--ink2)}
+#pop[hidden]{display:none}
+#pop .pt{font:600 12.5px var(--sans);color:var(--ink);margin-bottom:6px}
+#pop .ph{display:flex;gap:6px;align-items:center;font:12px var(--sans);color:var(--ink2);margin-top:6px}
+#pop .pq{margin:4px 0 2px;padding:6px 8px;background:#F7F0E3;border-radius:8px;line-height:1.7}
+#pop .pw{margin-top:6px;font-size:12.5px;color:var(--muted)}
+#pop .pa{display:flex;gap:14px;margin-top:8px}
+#pop .pf{margin-top:6px;font:11px var(--sans);color:var(--muted)}
+#pop .menu button{display:block;width:100%;text-align:left;border:0;background:transparent;font:14px var(--serif);color:var(--ink2);padding:5px 4px;cursor:pointer}
+#pop .menu button:hover{background:var(--chip)}
+.thead{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+.thead .ttl{font:600 14px var(--sans);color:var(--ink2)}
+.progress{display:flex;align-items:flex-start;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px 26px;margin-bottom:14px}
+.pline{flex:1;display:flex;position:relative}
+.pline::before{content:"";position:absolute;left:12%;right:12%;top:8px;border-top:2px solid var(--line)}
+.pt{flex:1;position:relative;text-align:center;font-size:13px;color:var(--ink2)}
+.pdot{width:14px;height:14px;border-radius:50%;background:var(--card);border:2px solid var(--line2);margin:1px auto 4px;position:relative;z-index:1}
+.pt.past{color:var(--muted)}
+.pt.past .pdot{background:var(--line2)}
+.pt.next .pdot{background:var(--hot-bg);border-color:#C9963F}
+.pt.next .pl{font-weight:700;color:var(--ink)}
+.pd{font-size:12px;color:var(--muted)}
+.now{position:relative;width:0;flex:none;z-index:2}
+.now::before{content:"";position:absolute;left:-1px;top:-4px;height:26px;border-left:2px solid var(--note)}
+.now span{position:absolute;top:24px;left:-14px;font:600 11px var(--sans);color:var(--note);white-space:nowrap}
+.rel{display:flex;gap:8px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13.5px;margin-top:6px}
+.tsec{margin-top:16px}
+.th{font:600 13px var(--sans);color:var(--ink2)}
+.oldsum{margin:10px 0 0;font-size:13px;color:#6E5738;line-height:1.7}
+.oldsess{border-top:1px solid var(--line);margin-top:10px;padding-top:8px;font-size:13px;color:#6E5738;line-height:1.85}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="pop" hidden></div>
+<script>
+const S={view:'new',plan:'B',phase:'today',seen:false,notes:true,sessions:false,history:false,details:false,join:null,added:{},thread:false};
+const CIRC=['','①','②','③','④','⑤','⑥','⑦','⑧'];
+const GROUP='AI 技能提升工作坊【2026-2027学年】';
+const MSG={1:{when:'11-20 周五 18:30',type:'首次通知',cls:'muted'},2:{when:'11-21 周六 09:12',type:'重复通知',cls:'muted'},3:{when:'11-22 周日 20:05',type:'新增场次',cls:'new'},4:{when:'11-23 周一 12:40',type:'补充要求',cls:''},5:{when:'11-24 周二 21:18',type:'改期',cls:'chg'},6:{when:'11-25 周三 16:02',type:'改地点',cls:'chg'},7:{when:'11-26 周四 10:30',type:'重复通知',cls:'muted'},8:{when:'11-28 周六 11:02',type:'补充要求',cls:'',real:true}};
+const FACT={
+  title:{label:'活动名称',src:[[1,'第三期“AI技能提升工作坊”报名']]},
+  deadline:{label:'报名截止 11-26 周四 17:00',src:[[5,'报名截止时间延长至11月26日17:00']],was:['11-25 24:00',1,'报名截止时间为11月25日24:00']},
+  publish:{label:'入选公布 11-27',src:[[1,'讲师团队筛选参与者，入选结果于11月27日公布']]},
+  event:{label:'活动 11-28 周六',src:[[1,'活动于11月28日（周六）在新教举行']]},
+  step1:{label:'选讲题，完成课前任务并提交材料 · 南大表格',src:[[1,'报名者须先完成所选讲题的课前任务并提交材料'],[4,'课前任务请通过南大表格提交']]},
+  step2:{label:'讲师团队筛选，11-27 公布入选',src:[[1,'讲师团队筛选参与者，入选结果于11月27日公布']]},
+  step3:{label:'下午场：阿里云学生认证，带电脑、准备项目产品',src:[[8,'参加下午活动的同学请先在阿里云完成学生认证，并带电脑、准备项目产品']]},
+  details:{label:'详情',src:[[1,'自愿报名，采用报名加互选模式……'],[4,'课前任务请通过南大表格提交']]},
+  supp:{label:'补充要求',src:[[8,'参加下午活动的同学请先在阿里云完成学生认证，并带电脑、准备项目产品']]},
+  links:{label:'资料链接',src:[[1,'（通知所附的公众号文章与图片）']]},
+  s202:{label:'新教-202 怎么用AI做PPT？',src:[[1,'怎么用AI做PPT？ 11:00–12:00 新教-202']]},
+  s203:{label:'新教-203 Agent到底是什么',src:[[1,'Agent到底是什么：以Deepseek Harness为例 11:00–12:00 新教-203']]},
+  s204:{label:'新教-204 给收藏夹装上一个大脑',src:[[1,'给收藏夹装上一个大脑：零安装把小红书收藏变成AI知识库 11:00–12:00'],[6,'“给收藏夹装上一个大脑”改到新教-204']],was:['新教-201',1,'……11:00–12:00 新教-201']},
+  s301:{label:'新教-301 AI加速发展的今天',src:[[3,'AI加速发展的今天，我们如何学习？ 11:00–12:00 新教-301']]},
+  s302:{label:'新教-302 Where Are They Now?',src:[[3,'Where Are They Now? 搭建自己的交互式校友圈网站 11:00–12:00 新教-302']]},
+  s304:{label:'新教-304 AI如何帮我们搭起空中楼阁',src:[[3,'AI如何帮我们搭起空中楼阁：0基础进入全新领域 11:00–12:00 新教-304']]},
+  spm:{label:'下午 14:00–15:00 新教-202',src:[[3,'Personal Info Processor：夺回你的注意力 14:00–15:00 新教-202']]},
+  rpm:{label:'下午场需阿里云认证',src:[[8,'参加下午活动的同学请先在阿里云完成学生认证']]}
+};
+const AMS=[['新教-202','怎么用AI做PPT？','s202'],['新教-203','Agent到底是什么：以Deepseek Harness为例','s203'],['新教-204','给收藏夹装上一个大脑：零安装把小红书收藏变成AI知识库','s204'],['新教-301','AI加速发展的今天，我们如何学习？','s301'],['新教-302','Where Are They Now? 搭建自己的交互式校友圈网站','s302'],['新教-304','AI如何帮我们搭起空中楼阁：0基础进入全新领域','s304']];
+const OLD=[['怎么用AI做PPT？','11:00–12:00','新教-202'],['Agent到底是什么：以Deepseek Harness为例','11:00–12:00','新教-203'],['给收藏夹装上一个大脑：零安装把小红书收藏变成AI知识库','11:00–12:00','新教-204'],['AI加速发展的今天，我们如何学习？','11:00–12:00','新教-301'],['AI如何帮我们搭起空中楼阁：0基础进入全新领域','11:00–12:00','新教-304'],['Where Are They Now? 搭建自己的交互式校友圈网站','11:00–12:00','新教-302'],['Personal Info Processor：夺回你的注意力','14:00–15:00','新教-202']];
+const SUPP='在 <a>university.aliyun.c… ↗</a> 完成阿里云学生认证，并带电脑、准备项目产品。要求面向当天在新教202参加下午活动的同学。';
+const DETAILS='自愿报名，采用报名加互选模式。报名者须先完成所选讲题的课前任务并提交材料；讲师团队筛选参与者，入选结果于11月27日公布。报名及查询：<a>南大表格 ↗</a>';
+const S1='选讲题，完成课前任务并提交材料', S2='讲师团队筛选，11-27 公布入选';
+const VERS={
+  6:{dl:'11-26 17:00',steps:[[S1+' · 南大表格 ↗'],[S2]],sess:'7 个讲题 · 上午 11:00–12:00 六场 · 下午 14:00–15:00 一场',note:'新教-204 给收藏夹装上一个大脑（<s>新教-201</s>）',noteTag:'chg'},
+  5:{dl:'11-26 17:00',dlChg:true,steps:[[S1+' · 南大表格 ↗'],[S2]],sess:'7 个讲题 · 上午六场 · 下午一场'},
+  4:{dl:'11-25 24:00',steps:[[S1+' · 南大表格 ↗',true],[S2]],sess:'7 个讲题 · 上午六场 · 下午一场'},
+  3:{dl:'11-25 24:00',steps:[[S1],[S2]],sess:'7 个讲题 · 上午六场 · 下午一场',note:'新增上午 新教-301 / 302 / 304，下午 14:00 新教-202',noteTag:'new'},
+  1:{dl:'11-25 24:00',steps:[[S1],[S2]],sess:'3 个讲题 · 11-28 周六上午 11:00–12:00 · 新教 201 / 202 / 203'}
+};
+const PH={open:{lobe:['11-26 周四','截止 17:00']},closed:{lobeA:['11-28 周六','活动 · 明天'],lobe:['11-27 周五','今天公布入选']},today:{lobe:['今天 11-28','11:00 开讲']},ended:{lobe:['11-28 周六','已结束']}};
+
+const isB=()=>S.plan==='B';
+const fresh=()=>!S.seen;
+const nb=n=>S.notes?`<span class="nb">${n}</span>`:'';
+const by=k=>S.notes?`<span class="src ${k}">${{p:'程序',m:'模型',o:'原文'}[k]}</span>`:'';
+const tag=(c,t)=>`<span class="tag ${c}">${t}</span>`;
+const mk=key=>`<button class="mk" data-pop="${key}" title="出处">${FACT[key].src.map(([n])=>CIRC[n]).join('')}</button>`;
+
+function seg(name,opts){
+  return `<div class="seg">${opts.map(([v,t])=>`<button class="${String(S[name])===v?'on':''}" data-set="${name}" data-v="${v}">${t}</button>`).join('')}</div>`;
+}
+function toolbar(){
+  const more=S.view==='new'?`<label>方案</label>${seg('plan',[['A','A 只改界面'],['B','B 模型按模板分层写']])}
+    <label>模拟时间</label>${seg('phase',[['open','11-25 报名中'],['closed','11-27 已截止'],['today','11-28 当天'],['ended','11-29 已结束']])}
+    <label>最新更新</label>${seg('seen',[['false','没看过'],['true','已看过']])}
+    <label class="ck"><input type="checkbox" data-act="notes" ${S.notes?'checked':''}> 注释</label>`:'';
+  return `<div class="tb"><div class="tbtitle">学业卡片 · 多次更新的呈现（示意，数据取自“第三期 AI 技能提升工作坊”这张卡）</div>
+    <div class="tbrow"><label>看</label>${seg('view',[['new','方案'],['old','现在的卡片']])}${more}</div></div>`;
+}
+function legend(){
+  if(!S.notes||S.view==='old') return '';
+  return `<section class="legend"><ol>
+    <li><b>一张卡只显示当前版本</b>：多次通知合成一份，标题只留事项名。</li>
+    <li><b>变化写在发生处</b>：新增标“新”，改动写旧 → 新，取消划掉。</li>
+    <li><b>以你上次看过为界</b>：只标没看过的变化，看过就撤掉。</li>
+    <li><b>下拉只给更新记录</b>：最新在上；每个节点先写当时改了什么，再放当时的整张卡片。</li>
+    <li><b>固定阅读顺序</b>：是什么 → 到哪一步 → 要做什么 → 时间地点 → 来龙去脉。</li>
+    <li><b>跟着时间走</b>：过去的划掉，最近的一项突出，做不了的事不再问。</li>
+    <li><b>先总览</b>（查看整件事）：顶部进度线标出“现在”在哪一步。</li>
+    <li><b>依据跟着信息走</b>：每条信息后的淡色编号就是出处，点开弹出原话；改过的同时写原值出处。</li>
+    <li><b>重复通知</b>：和之前某条消息一字不差时，程序直接合并，不调用模型。</li></ol>
+    <div class="lrow"><span>来源标签：</span><span class="src p" style="margin:0">程序</span>本机算出　<span class="src m" style="margin:0">模型</span>整理时由模型写　<span class="src o" style="margin:0">原文</span>通知里的原话</div>
+    <div class="lrow muted">除 ⑧（11-28 11:02）外，各条消息的时间、内容和原话都是示例。模拟时间只演示状态行和提问，消息按 8 条都已收到显示。</div>
+  </section>`;
+}
+function linkChips(){
+  return `<span class="lk"><span class="ico">↗</span><span><b>AI赋能 智启新程 | 新生学…</b><i>mp.weixin.qq.com ↗</i></span></span><span class="lk"><span class="ico">▣</span><span><b>QQ 原图</b><i>用默认图片查看器打开</i></span></span>${mk('links')}`;
+}
+function metaRow(){
+  return `<div class="metarow"><div class="links">${linkChips()}</div><div class="sep"></div><div class="kind"><div><span class="badge">待办 · 报名</span><span class="time">2026-11-28 11:02:23 周六</span></div><div class="from">${GROUP}</div></div></div>`;
+}
+function curve(){
+  return `<div class="curve"><svg viewBox="0 0 60 100" preserveAspectRatio="none"><path d="M60,0 C24,0 36,100 0,100 L60,100 Z" style="fill:var(--card)"/></svg></div>`;
+}
+function lobe(){const p=PH[S.phase]; return (!isB()&&p.lobeA)||p.lobe;}
+function chips(){
+  const out=[], p=S.phase, b=isB();
+  const chip=(k,t,key)=>`<span class="chip ${k}">${t}</span>${key?mk(key):''}`;
+  if(p==='open'){out.push(chip('hot','报名中 · 截止还剩 1 天','deadline')); if(b) out.push(chip('','入选公布 11-27 周五','publish')); out.push(chip('','活动 11-28 周六','event'));}
+  if(p==='closed'){out.push(chip('past','报名截止 11-26 17:00','deadline')); if(b) out.push(chip('hot','今天公布入选','publish')); out.push(chip('','活动 11-28 周六 · 明天','event'));}
+  if(p==='today'){out.push(chip('hot','今天 11:00 开讲','event')); out.push(chip('past','报名截止 11-26 17:00','deadline')); if(b) out.push(chip('past','入选公布 11-27','publish'));}
+  if(p==='ended'){out.push(chip('plain','活动已于 11-28 结束','event'));}
+  return out.join('');
+}
+function steps(){
+  return `<div class="block"><div class="label">怎么参加${by('m')}${nb(2)}</div><ol class="steps">
+    <li>选讲题，完成课前任务并提交材料 · <a>南大表格 ↗</a>${mk('step1')}</li>
+    <li>讲师团队筛选，11-27 公布入选${mk('step2')}</li>
+    <li>下午场：在阿里云完成学生认证，带电脑、准备项目产品${mk('step3')} ${fresh()?tag('new','新'):''}</li></ol></div>`;
+}
+function detailsA(){
+  return `<div class="block">
+    <div class="supp">${fresh()?tag('new','新')+'<span class="when">11-28 11:02</span>':'<span class="when">补充</span>'}<span class="clip1">${SUPP}</span>${mk('supp')}${by('m')}${nb(2)}</div>
+    <p class="details ${S.details?'':'clamp2'}">${DETAILS}${mk('details')}${by('o')}</p>
+    <button class="link" data-act="details">${S.details?'收起':'展开全文'}</button></div>`;
+}
+function sessions(){
+  const changed=fresh();
+  const sum=`<div class="sess-sum" data-act="sessions"><span class="grow">7 个讲题 · 11-28 周六 · 上午 11:00–12:00 六场 · 下午 14:00–15:00 一场${by('p')}</span>${changed?tag('new','下午场有新要求'):''}<span class="chev">${S.sessions?'收起 ▴':'展开 ▾'}</span></div>`;
+  if(!S.sessions) return `<div class="block">${sum}</div>`;
+  const add=k=>S.join==='yes'?`<button class="mini ${S.added[k]?'on':''}" data-act="add" data-k="${k}">${S.added[k]?'已加入 ✓':'加入周历'}</button>`:'';
+  return `<div class="block">${sum}
+    <div class="slabel">上午 11:00–12:00 · 6 场</div>
+    ${AMS.map(([room,title,key])=>`<div class="srow"><span class="room">${room}</span><span class="stitle">${title}${mk(key)}</span>${add(key)}</div>`).join('')}
+    <div class="slabel">下午 14:00–15:00 · 1 场</div>
+    <div class="srow"><span class="room">新教-202</span><span class="stitle">Personal Info Processor：夺回你的注意力${mk('spm')}</span><span class="chip small">需阿里云认证</span>${mk('rpm')}${changed?tag('new','新'):''}${add('spm')}</div></div>`;
+}
+function ask(){
+  const p=S.phase;
+  if(p==='ended') return `<div class="ask muted"><span class="q">活动已结束，可以点“已读”收起这张卡。</span>${by('p')}</div>`;
+  if(S.join==='no') return `<div class="ask muted"><span class="q">已选择不参加，可以点“已读”收起。</span><button class="link" data-act="undo">改主意</button></div>`;
+  if(S.join==='yes') return `<div class="ask"><span class="q">${p==='open'?'已决定报名，报名表请通过原通知提交。':'已报名。'}在上方场次里选要去的加入周历。</span><button class="link" data-act="undo">撤销</button></div>`;
+  const open=p==='open';
+  return `<div class="ask"><span class="q">${open?'你要报名参加吗？':'报名已截止，你报上了吗？'}${by('p')}${nb(6)}</span><span class="btns"><button class="pill" data-act="yes">${open?'我要报名':'报上了'}</button><button class="pill" data-act="no">${open?'不参加':'没报'}</button></span></div>`;
+}
+function snap(v){
+  const body=isB()?`<ol class="msteps">${v.steps.map(([t,nw])=>`<li>${t}${nw?' '+tag('new','新'):''}</li>`).join('')}</ol>`:`<span class="mline clip1" style="display:block">${DETAILS}</span>`;
+  return `<div class="mcard"><div class="mband">第三期“AI技能提升工作坊”报名</div><div class="mbody">
+    <span class="mline">报名截止 ${v.dlChg?`<s>11-25 24:00</s> ${v.dl} ${tag('chg','改')}`:v.dl} · 入选公布 11-27 · 活动 11-28 周六</span>
+    ${body}<span class="mline">${v.sess}</span>${v.note?`<span class="mline">${v.note} ${tag(v.noteTag,v.noteTag==='new'?'新':'改')}</span>`:''}</div></div>`;
+}
+function history(){
+  const latest=isB()?'下午场新增阿里云认证要求':SUPP;
+  const bar=`<div class="hbar ${S.history?'open':''}" data-act="history"><span class="first">更新记录 · 7 次</span><span class="hlatest">${fresh()?`${tag('new','新')}<span class="txt">最近 11-28 11:02：${latest}</span>`:'<span class="txt" style="color:var(--muted)">最近 11-28 11:02</span>'}</span>${nb(4)}<span class="chev">${S.history?'收起 ▴':'展开 ▾'}</span></div>`;
+  if(!S.history) return bar;
+  const chg={
+    8:isB()?'下午场需完成阿里云学生认证，带电脑、准备项目产品'+by('m'):`<span class="clip1" style="display:block">${SUPP}</span>`,
+    6:'“给收藏夹装上一个大脑” <s>新教-201</s> → 新教-204'+by('p'),
+    5:'报名截止 <s>11-25 24:00</s> → 11-26 17:00'+by('p'),
+    4:'课前任务改为通过南大表格提交'+by('m'),
+    3:'新增 4 个讲题：上午 301 / 302 / 304，下午 14:00 新教-202'+by('p'),
+    1:'报名开放'};
+  let h='';
+  [8,6,5,4,3,1].forEach(n=>{
+    h+=`<div class="node"><span class="ndot ${MSG[n].cls}"></span>
+      <div class="nhead"><span class="mn">${CIRC[n]}</span><span class="when">${MSG[n].when}</span>${tag(MSG[n].cls,MSG[n].type)}<button class="chipbtn" data-pop="orig-${n}">原文</button>${MSG[n].real?'':'<span class="exm">示例</span>'}</div>
+      <div class="nchg">${chg[n]}</div>
+      <div class="snap">${n===8?'<div class="same">这一版就是上面的当前卡片。</div>':snap(VERS[n])}</div></div>`;
+    if(n===8&&fresh()) h+=`<div class="seenline"><span>你上次看到这里${nb(3)}</span></div>`;
+  });
+  h+=`<div class="reprow"><span class="ndot muted"></span>${tag('muted','重复通知')}<span>另有 2 次，和之前的消息一字不差：② 重复 ① <button class="chipbtn" data-pop="orig-2">原文</button>　⑦ 重复 ⑤ <button class="chipbtn" data-pop="orig-7">原文</button></span><span class="exm">示例</span>${by('p')}${nb(9)}</div>`;
+  return bar+`<div class="tl">${S.notes?'<div class="hnote">最新在上。每个节点先写当时改了什么，再放当时的整张卡片；“原文”点开是弹出。</div>':''}${h}</div>`;
+}
+function newCard(){
+  const [d1,d2]=lobe();
+  const thread=S.thread?'':`<button class="act" data-act="thread">查看整件事</button>`;
+  return `<article class="card">
+    <div class="band"><h1 class="title">第三期“AI技能提升工作坊”报名${mk('title')}${nb(1)}</h1><div class="acts">${thread}<button class="act">已读</button><button class="act">忽略</button><button class="act more" data-pop="more" title="更多">⋯</button></div></div>
+    <div class="body"><div class="lobe"><div class="d1">${d1}</div><div class="d2">${d2}</div></div>${curve()}
+      <div class="main">${metaRow()}<div class="status">${chips()}${by('p')}${nb(6)}${nb(8)}</div>${isB()?steps():detailsA()}${sessions()}${ask()}</div></div>
+  </article>${history()}`;
+}
+function progress(){
+  const pts=[['报名开放','11-20','title'],['报名截止','11-26 17:00','deadline'],['入选公布','11-27','publish'],['活动开讲','11-28 11:00','event']];
+  const k={open:1,closed:2,today:3,ended:4}[S.phase];
+  let h='';
+  pts.forEach((p,i)=>{
+    if(i===k) h+='<div class="now"><span>现在</span></div>';
+    h+=`<div class="pt ${i<k?'past':i===k?'next':''}"><div class="pdot"></div><div class="pl">${p[0]}</div><div class="pd">${p[1]}${mk(p[2])}</div></div>`;
+  });
+  if(k===pts.length) h+='<div class="now"><span>现在</span></div>';
+  return `<div class="progress">${nb(7)}<div class="pline">${h}</div></div>`;
+}
+function threadView(){
+  return `<div class="thead"><button class="link" data-act="thread">‹ 返回卡片列表</button><span class="ttl">查看整件事</span></div>
+    ${progress()}${newCard()}
+    <div class="tsec"><div class="th">关联卡片</div><div class="rel"><span class="exm">示例</span><span style="flex:1">待办 · 课前任务提交（这件事若拆成几张卡，其余的在这里一行一张）</span><a>打开 ›</a></div></div>`;
+}
+function oldCard(){
+  return `<article class="card">
+    <div class="band"><h1 class="title oldt">第三期“AI技能提升工作坊”报名：${DETAILS}</h1><div class="acts"><button class="act">查看整件事</button><button class="act">已读</button><button class="act">忽略</button></div></div>
+    <div class="body"><div class="lobe"><div class="d1">11-26 周四</div><div class="d2">截止 17:00</div><button class="pill sm">⌄ 依据</button></div>${curve()}
+      <div class="main"><div class="metarow"><div class="links"><span class="lk"><span class="ico">↗</span><span><b>AI赋能 智启新程 | 新生学…</b><i>mp.weixin.qq.com ↗</i></span></span><span class="lk"><span class="ico">▣</span><span><b>QQ 原图</b><i>用默认图片查看器打开</i></span></span></div><div class="sep"></div><div class="kind"><div><span class="badge">待办 · 报名</span><span class="time">2026-11-28 11:02:23 周六</span></div><div class="from">${GROUP}</div></div></div>
+        <p class="oldsum">${SUPP}</p>
+        <div class="oldsess">${OLD.map(([t,tm,r])=>`<div>${t} · 2026-11-28 周六 · ${tm} · ${r}</div>`).join('')}</div>
+        <div class="ask"><span class="q">你要报名参加吗？</span><span class="btns"><button class="pill">我要报名</button><button class="pill">不参加</button></span></div></div></div>
+    </article><div class="hbar"><span class="first">更新记录 · 7 次</span><span class="hlatest"></span><span class="chev">⌄</span></div>`;
+}
+function factPop(key){
+  const f=FACT[key];
+  const rows=f.src.map(([n,q])=>`<div class="ph"><span class="mn">${CIRC[n]}</span>${MSG[n].when} · ${MSG[n].type}${MSG[n].real?'':' <span class="exm">示例</span>'}</div><div class="pq">「${q}」</div>`).join('');
+  const was=f.was?`<div class="pw">原为 ${f.was[0]}，来自 ${CIRC[f.was[1]]} ${MSG[f.was[1]].type}：「${f.was[2]}」</div>`:'';
+  return `<div class="pt">“${f.label}”的出处</div>${rows}${was}<div class="pa"><button class="link">打开 QQ 原消息</button><button class="link" data-act="openhist">在更新记录里看</button></div><div class="pf">原话为示意</div>`;
+}
+function origPop(n){
+  const m=MSG[n];
+  const body=n===2?'（与 ① 首次通知一字不差，程序直接判定为重复，没有调用模型）':n===7?'（与 ⑤ 改期通知一字不差，程序直接判定为重复，没有调用模型）':'（这里显示这条 QQ 消息的全文）';
+  return `<div class="pt">${CIRC[n]} ${m.type}</div><div class="ph">${m.when} · ${GROUP}</div><div class="pq">${body}</div><div class="pa"><button class="link">打开 QQ 原消息</button></div>${m.real?'':'<div class="pf">示例</div>'}`;
+}
+function morePop(){
+  return `<div class="menu"><button>编辑</button><button>重新核对</button><button style="color:#8C2B21">删除事项</button></div>`;
+}
+let popKey=null;
+function hidePop(){
+  const p=document.getElementById('pop'); p.hidden=true; popKey=null;
+  document.querySelectorAll('.mk.on,.chipbtn.on').forEach(x=>x.classList.remove('on'));
+}
+function togglePop(el){
+  const key=el.dataset.pop;
+  if(popKey===key){hidePop(); return;}
+  hidePop();
+  const p=document.getElementById('pop');
+  p.innerHTML=key.startsWith('orig-')?origPop(+key.slice(5)):key==='more'?morePop():factPop(key);
+  p.hidden=false; popKey=key; el.classList.add('on');
+  const r=el.getBoundingClientRect(), w=p.offsetWidth;
+  let left=r.left+window.scrollX;
+  left=Math.min(left, window.scrollX+document.documentElement.clientWidth-w-12);
+  p.style.left=Math.max(12,left)+'px';
+  p.style.top=(r.bottom+window.scrollY+6)+'px';
+}
+function render(){
+  hidePop();
+  document.getElementById('app').innerHTML=toolbar()+`<main>${legend()}${S.view==='old'?oldCard():S.thread?threadView():newCard()}</main>`;
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape') hidePop();});
+document.addEventListener('click',e=>{
+  const pm=e.target.closest('[data-pop]');
+  if(pm){e.stopPropagation(); togglePop(pm); return;}
+  const inPop=e.target.closest('#pop');
+  const s=e.target.closest('[data-set]');
+  if(s){const n=s.dataset.set, v=s.dataset.v; S[n]=n==='seen'?v==='true':v; if(n==='phase'){S.join=null;S.added={};} render(); return;}
+  const a=e.target.closest('[data-act]');
+  if(!a){ if(!inPop) hidePop(); return; }
+  const k=a.dataset.act;
+  if(k==='notes'){S.notes=a.checked; render(); return;}
+  if(k==='yes'){S.join='yes'; S.sessions=true;}
+  else if(k==='no'){S.join='no';}
+  else if(k==='undo'){S.join=null; S.added={};}
+  else if(k==='add'){const key=a.dataset.k; S.added[key]=!S.added[key];}
+  else if(k==='openhist'){S.history=true;}
+  else if(k==='thread'){S.thread=!S.thread; if(S.thread) S.history=true; window.scrollTo(0,0);}
+  else if(typeof S[k]==='boolean'){S[k]=!S[k];}
+  render();
+});
+render();
+</script>
+</body>
+</html>
