@@ -2479,13 +2479,21 @@
                               ToolTip="清空当前待处理队列并取消未完成的全面刷新/重摘要（不影响已保存的事项和流水记录）"/>
                     </StackPanel>
                     <StackPanel>
+                      <StackPanel.Resources>
+                        <Style x:Key="LedgerStatusDetail" TargetType="TextBlock">
+                          <Style.Triggers>
+                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                          </Style.Triggers>
+                        </Style>
+                      </StackPanel.Resources>
                       <WrapPanel VerticalAlignment="Center">
                         <Ellipse x:Name="LedgerHeroDot" Width="8" Height="8" Fill="#9E9E9E" VerticalAlignment="Center" Margin="0,0,7,0"/>
                         <TextBlock x:Name="LedgerHeroTitle" Text="空闲" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="LedgerHeroMeta" Text="" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="10,1,0,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="LedgerHeroMeta" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                   Margin="10,1,0,0" VerticalAlignment="Center" Style="{StaticResource LedgerStatusDetail}"/>
                       </WrapPanel>
-                      <TextBlock x:Name="LedgerHeroSubtitle" Text="等待第一批学业消息。" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
-                                 TextWrapping="Wrap" Margin="0,5,0,0"/>
+                      <TextBlock x:Name="LedgerHeroSubtitle" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
+                                 TextWrapping="Wrap" Margin="0,5,0,0" Style="{StaticResource LedgerStatusDetail}"/>
                     </StackPanel>
                   </DockPanel>
                   <StackPanel x:Name="LedgerHeroMessagesPanel" Visibility="Collapsed" Margin="0,9,0,0">

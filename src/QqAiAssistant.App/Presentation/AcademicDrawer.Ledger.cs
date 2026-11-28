@@ -16,7 +16,6 @@ internal partial class AcademicDrawer
     private static readonly SolidColorBrush LedgerHeroProcessingBrush = CreateFrozenBrush(0x25, 0x63, 0xEB);
     private static readonly SolidColorBrush LedgerHeroIdleBrush = CreateFrozenBrush(0x9E, 0x9E, 0x9E);
     private static readonly SolidColorBrush LedgerHeroErrorDotBrush = CreateFrozenBrush(0xB7, 0x1C, 0x1C);
-    private static readonly SolidColorBrush LedgerHeroErrorTextBrush = CreateFrozenBrush(0x9A, 0x1B, 0x1B);
     private static readonly SolidColorBrush LedgerHeroSuccessBrush = CreateFrozenBrush(0x2E, 0x7D, 0x32);
 
     private LedgerFilter _ledgerFilter = LedgerFilter.All;
@@ -227,56 +226,14 @@ internal partial class AcademicDrawer
             return;
         }
 
-        if (latest is null)
-        {
-            LedgerHeroDot.Fill = LedgerHeroIdleBrush;
-            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.Neutral;
-            SetHeroDotBreathing(false);
-            LedgerHeroTitle.Text = "空闲";
-            LedgerHeroMeta.Text = "";
-            LedgerHeroSubtitle.Text = "等待第一批学业消息（开启自动整理，或在对话框点「整理为事项」后即可留痕）。";
-            LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
-            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
-            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
-            LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
-            LedgerHeroClearPendingButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        var latestTime = latest.FinishedAtUtc.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm");
-        if (latest.Status != AcademicProcessingRunStatus.Succeeded)
-        {
-            LedgerHeroDot.Fill = LedgerHeroErrorDotBrush;
-            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerFailed;
-            SetHeroDotBreathing(false);
-            LedgerHeroTitle.Text = "空闲 · 最近一批未处理";
-            LedgerHeroMeta.Text = $"{latest.GroupName} · {latestTime}";
-            LedgerHeroSubtitle.Text = string.IsNullOrWhiteSpace(latest.ErrorSummary)
-                ? "最近一批处理失败，原文已保留，可点右侧重新整理。"
-                : latest.ErrorSummary;
-            LedgerHeroSubtitle.Foreground = LedgerHeroErrorTextBrush;
-            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
-            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
-            var canRetry = latest.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && latest.Entries.Length > 0;
-            _heroRetryRunId = canRetry ? latest.Id : null;
-            LedgerHeroRetryButton.Visibility = Visible(canRetry);
-            LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
-            LedgerHeroClearPendingButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        LedgerHeroDot.Fill = LedgerHeroSuccessBrush;
-        if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerSuccess;
+        var lastSucceeded = latest?.Status == AcademicProcessingRunStatus.Succeeded;
+        LedgerHeroDot.Fill = lastSucceeded ? LedgerHeroSuccessBrush : LedgerHeroIdleBrush;
+        if (LedgerHeroHalo is not null)
+            LedgerHeroHalo.Tone = lastSucceeded ? AcademicCardTone.LedgerSuccess : AcademicCardTone.Neutral;
         SetHeroDotBreathing(false);
         LedgerHeroTitle.Text = "空闲";
-        LedgerHeroMeta.Text = string.Join(" · ", new[]
-        {
-            latest.GroupName,
-            latest.TriggerReason,
-            FormatTimeRange(latest.StartedAtUtc, latest.FinishedAtUtc)
-        }.Where(part => !string.IsNullOrWhiteSpace(part)));
-        LedgerHeroSubtitle.Text = $"上一批已完成 · {BuildRunSummary(latest)}";
-        LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
+        LedgerHeroMeta.Text = "";
+        LedgerHeroSubtitle.Text = "";
         LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
         LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
         LedgerHeroRetryButton.Visibility = Visibility.Collapsed;

@@ -154,6 +154,15 @@ public sealed class LedgerOptimizationTests
             Assert.Equal(Visibility.Collapsed, heroPanel.Visibility);
             Assert.False(heroExpander.IsExpanded);
             Assert.Empty(heroList.Items);
+            var heroTitle = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroTitle"));
+            var heroMeta = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroMeta"));
+            var heroSubtitle = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroSubtitle"));
+            Assert.Equal("空闲", heroTitle.Text);
+            Assert.Empty(heroMeta.Text);
+            Assert.Empty(heroSubtitle.Text);
+            Assert.Equal(Visibility.Collapsed, heroMeta.Visibility);
+            Assert.Equal(Visibility.Collapsed, heroSubtitle.Visibility);
+            Assert.Equal(2, ledgerList.Items.Count);
         }
         finally
         {
