@@ -166,12 +166,16 @@ public sealed partial class GroupMemoryManagementRenderTests
 
                     card = Realize(mainRow);
                     Assert.DoesNotContain(Descendants(card).OfType<Expander>(), expander => expander.Name == "EvidenceExpander");
-                    var evidenceBadge = Assert.Single(Descendants(card).OfType<AcademicEvidenceBadge>(), badge =>
-                        badge.IsVisible && badge.Entry?.Label == "原文与资料");
-                    var marker = Assert.IsType<Button>(evidenceBadge.FindName("BadgeButton"));
-                    Click(marker);
-                    WaitFor(() => evidenceBadge.OpenPopup is not null);
-                    var evidence = Assert.IsAssignableFrom<FrameworkElement>(evidenceBadge.OpenPopup!.Child);
+                    Assert.DoesNotContain(Descendants(card).OfType<AcademicEvidenceBadge>(), badge => badge.IsVisible);
+                    var more = Find<Button>(card, "CardMoreActionsButton");
+                    Click(more);
+                    var menu = Assert.IsType<ContextMenu>(more.ContextMenu);
+                    Assert.True(menu.IsOpen);
+                    var originals = Assert.Single(menu.Items.OfType<MenuItem>(), entry => Equals(entry.Header, "原文与资料"));
+                    Assert.Equal(Visibility.Visible, originals.Visibility);
+                    originals.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, originals));
+                    WaitFor(() => drawer.RelatedEvidencePopup is not null, "The more menu did not open the evidence popup.");
+                    var evidence = Assert.IsAssignableFrom<FrameworkElement>(drawer.RelatedEvidencePopup!.Child);
                     WaitFor(() => Descendants(evidence).OfType<AcademicAttachmentStrip>().Any(ShowsSupplementPicture),
                         "The supplement did not show both image entries.");
                     var pictures = Assert.Single(Descendants(evidence).OfType<AcademicAttachmentStrip>(), ShowsSupplementPicture);

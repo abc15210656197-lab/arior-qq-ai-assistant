@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Xml.Linq;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
@@ -81,6 +82,23 @@ public sealed class AcademicCardDesignTests
         Assert.Equal(4, top.Y, precision: 6);
         Assert.Equal(176, bottom.Y, precision: 6);
         Assert.True(top.X > bottom.X);
+
+        var fading = new AcademicSlantedDivider { Width = 17, TopInset = 0, BottomInset = 0,
+            TopXRatio = 0.66, BottomXRatio = 0.34, FadeEnds = true };
+        var shortLine = fading.ComputeEndpoints(17, 66);
+        var tallLine = fading.ComputeEndpoints(17, 180);
+        Assert.Equal(shortLine.Top.X, tallLine.Top.X, precision: 6);
+        Assert.Equal(shortLine.Bottom.X, tallLine.Bottom.X, precision: 6);
+        Assert.Equal(0, tallLine.Top.Y, precision: 6);
+        Assert.Equal(180, tallLine.Bottom.Y, precision: 6);
+
+        fading.Measure(new Size(17, 180));
+        fading.Arrange(new Rect(0, 0, 17, 180));
+        fading.UpdateLayout();
+        var line = Assert.IsType<GeometryDrawing>(Assert.Single(VisualTreeHelper.GetDrawing(fading)!.Children));
+        var gradient = Assert.IsType<LinearGradientBrush>(line.Pen.Brush);
+        Assert.Equal(new byte[] { 0, 255, 255, 0 }, gradient.GradientStops.Select(stop => stop.Color.A));
+        Assert.Single(gradient.GradientStops.Select(stop => (stop.Color.R, stop.Color.G, stop.Color.B)).Distinct());
     });
 
     [Fact]
@@ -152,6 +170,12 @@ public sealed class AcademicCardDesignTests
         Assert.Single(row.CardAttachments.Items, attachment => attachment.WebUri?.AbsoluteUri == article.Url);
         Assert.Empty(row.DistinctEvidenceMaterials);
         Assert.Equal(source, Assert.Single(row.DistinctEvidenceOriginals).Source);
+
+        var compactRow = new AcademicDrawer.AcademicDrawerRow(item with
+        {
+            Value = value with { Course = "材料力学", Audience = "本科新生" }
+        }, null);
+        Assert.Empty(compactRow.CardContextPills);
     }
 
     [Fact]

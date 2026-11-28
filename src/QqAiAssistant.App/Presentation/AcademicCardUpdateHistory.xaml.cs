@@ -1,7 +1,6 @@
 using System.Collections;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -12,7 +11,6 @@ internal partial class AcademicCardUpdateHistory : UserControl
     public static readonly DependencyProperty ItemsSourceProperty = DependencyProperty.Register(
         nameof(ItemsSource), typeof(IEnumerable), typeof(AcademicCardUpdateHistory));
 
-    private Popup? _original;
     private bool _resettingExpansion;
 
     public IEnumerable? ItemsSource
@@ -25,11 +23,7 @@ internal partial class AcademicCardUpdateHistory : UserControl
     {
         InitializeComponent();
         // A recycled row must not inherit another card's open history.
-        DataContextChanged += (_, _) =>
-        {
-            ResetExpansion();
-            if (_original is not null) _original.IsOpen = false;
-        };
+        DataContextChanged += (_, _) => ResetExpansion();
     }
 
     private void ResetExpansion()
@@ -58,7 +52,6 @@ internal partial class AcademicCardUpdateHistory : UserControl
             host.ContentTemplate = null;
             host.Tag = null;
         }
-        if (_original is not null) _original.IsOpen = false;
         // Having opened and closed the history, the user has seen these updates.
         if (!_resettingExpansion && DataContext is AcademicDrawer.AcademicDrawerRow row) FindDrawer()?.MarkUpdatesSeen(row);
     }
@@ -85,34 +78,6 @@ internal partial class AcademicCardUpdateHistory : UserControl
             host.ContentTemplate = null;
             host.Content = new TextBlock { Text = "当时的卡片版本当前无法核对。", FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromRgb(0x74, 0x64, 0x4E)) };
         }
-    }
-
-    private void Original_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: AcademicTimelineEntry entry } button) return;
-        e.Handled = true;
-        _original ??= new Popup
-        {
-            StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Bottom, PopupAnimation = PopupAnimation.Fade,
-            Child = new ContentControl { ContentTemplate = (DataTemplate)Resources["OriginalPopupContent"], Focusable = false }
-        };
-        var content = (ContentControl)_original.Child;
-        if (_original.IsOpen && ReferenceEquals(content.Content, entry))
-        {
-            _original.IsOpen = false;
-            return;
-        }
-        content.Content = entry;
-        _original.PlacementTarget = button;
-        _original.IsOpen = true;
-    }
-
-    private async void OpenOriginal_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { DataContext: AcademicTimelineEntry { OriginalSource: { } source } }) return;
-        e.Handled = true;
-        if (_original is not null) _original.IsOpen = false;
-        if (FindDrawer() is { } drawer) await drawer.OpenTimelineOriginalAsync(source);
     }
 
     private AcademicDrawer? FindDrawer()

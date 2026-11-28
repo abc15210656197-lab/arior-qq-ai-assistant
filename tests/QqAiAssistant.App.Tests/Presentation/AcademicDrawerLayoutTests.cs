@@ -427,6 +427,14 @@ public sealed class AcademicDrawerLayoutTests
             (string?)element.Attribute("ItemsSource") == "{Binding CardContextPills}");
         Assert.Contains(context.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding Text}");
         Assert.Contains(card.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding CardSourceShort}");
+        var divider = Assert.Single(card.Descendants(Presentation + "AcademicSlantedDivider"));
+        Assert.Equal("Stretch", (string?)divider.Attribute("VerticalAlignment"));
+        Assert.Equal("True", (string?)divider.Attribute("FadeEnds"));
+        var dividerColumn = Assert.Single(divider.Parent!.Elements(Ui + "Grid.ColumnDefinitions")).Elements().ElementAt(3);
+        Assert.Equal("17", (string?)dividerColumn.Attribute("Width"));
+        Assert.Equal("3", (string?)divider.Attribute("Grid.Column"));
+        Assert.DoesNotContain(card.Descendants().Attributes(), attribute =>
+            attribute.Value is "{Binding CardDetails}" or "{Binding LayeredCardKeyPoints}" or "{Binding LatestVersionSummary}");
         var history = Assert.Single(card.Descendants(Presentation + "AcademicCardUpdateHistory"));
         var clip = Assert.Single(history.Ancestors(Presentation + "AcademicRoundedClipHost"));
         var historyRow = Assert.IsType<XElement>(history.Parent);
@@ -491,13 +499,13 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Contains(timeline.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "OpenHeldWeek_OnClick");
         var card = Assert.Single(timeline.Descendants(Ui + "DataTemplate"), element =>
             (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
-        Assert.Contains(card.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
-            (string?)badge.Attribute("Entry") == "{Binding RelatedEvidenceBadge}");
+        Assert.Empty(card.Descendants(Presentation + "AcademicEvidenceBadge"));
         var more = Assert.Single(card.Descendants(Ui + "Button"), button =>
             (string?)button.Attribute(Xaml + "Name") == "CardMoreActionsButton");
         Assert.Equal("OpenCardActions_OnClick", (string?)more.Attribute("Click"));
         Assert.Equal(new (string?, string?, string?)[]
         {
+            ("原文与资料", "OpenRelatedEvidence_OnClick", "{Binding HasRelatedEvidence, Converter={StaticResource BooleanVisibility}}"),
             ("编辑", "EditItem_OnClick", "{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"),
             ("重新核对", "RecheckItem_OnClick", "{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}"),
             ("删除事项", "DeleteUnrelatedItem_OnClick", "{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}")
@@ -538,12 +546,9 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Contains(settings.Descendants(), element => element.Name.LocalName == "AcademicReadingRulesView");
         var card = Assert.Single(layout.Descendants(Ui + "DataTemplate"), element =>
             (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
-        Assert.DoesNotContain(card.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
-            (string?)badge.Attribute("Entry") == "{Binding LeadScheduleEvidenceBadge}");
         var statusChips = Assert.Single(card.Descendants(Ui + "ItemsControl"), element =>
             (string?)element.Attribute("ItemsSource") == "{Binding StatusChips}");
-        Assert.Contains(statusChips.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
-            (string?)badge.Attribute("Entry") == "{Binding EvidenceBadge}");
+        Assert.Empty(statusChips.Descendants(Presentation + "AcademicEvidenceBadge"));
         var weekDetails = Assert.Single(layout.Descendants(Ui + "StackPanel"), element =>
             (string?)element.Attribute(Xaml + "Name") == "WeekDetailsForm");
         var schedule = Assert.Single(weekDetails.Descendants(Ui + "Border"), element =>

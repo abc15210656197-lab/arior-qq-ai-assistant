@@ -393,7 +393,12 @@ internal sealed class AcademicCardLightBackdrop : FrameworkElement
 /// </summary>
 internal sealed class AcademicSlantedDivider : FrameworkElement
 {
-    private static readonly Pen DividerPen = CreatePen();
+    private static readonly Pen DividerPen = CreatePen(fadeEnds: false);
+    private static readonly Pen FadingDividerPen = CreatePen(fadeEnds: true);
+
+    public static readonly DependencyProperty FadeEndsProperty = DependencyProperty.Register(
+        nameof(FadeEnds), typeof(bool), typeof(AcademicSlantedDivider),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public static readonly DependencyProperty TopInsetProperty = DependencyProperty.Register(
         nameof(TopInset), typeof(double), typeof(AcademicSlantedDivider),
@@ -423,6 +428,12 @@ internal sealed class AcademicSlantedDivider : FrameworkElement
     {
         get => (double)GetValue(TopInsetProperty);
         set => SetValue(TopInsetProperty, value);
+    }
+
+    public bool FadeEnds
+    {
+        get => (bool)GetValue(FadeEndsProperty);
+        set => SetValue(FadeEndsProperty, value);
     }
 
     public double BottomInset
@@ -457,12 +468,19 @@ internal sealed class AcademicSlantedDivider : FrameworkElement
         var w = RenderSize.Width > 2 ? RenderSize.Width : Width;
         var h = RenderSize.Height > 8 ? RenderSize.Height : MinHeight;
         var (top, bottom) = ComputeEndpoints(w, h);
-        dc.DrawLine(DividerPen, top, bottom);
+        dc.DrawLine(FadeEnds ? FadingDividerPen : DividerPen, top, bottom);
     }
 
-    private static Pen CreatePen()
+    private static Pen CreatePen(bool fadeEnds)
     {
-        var brush = new SolidColorBrush(Color.FromRgb(0xDF, 0xD0, 0xB6));
+        var color = Color.FromRgb(0xDF, 0xD0, 0xB6);
+        var transparent = Color.FromArgb(0, color.R, color.G, color.B);
+        Brush brush = fadeEnds
+            ? new LinearGradientBrush(new GradientStopCollection
+            {
+                new(transparent, 0), new(color, 0.18), new(color, 0.82), new(transparent, 1)
+            }, new Point(0.5, 0), new Point(0.5, 1))
+            : new SolidColorBrush(color);
         brush.Freeze();
         var pen = new Pen(brush, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
         pen.Freeze();

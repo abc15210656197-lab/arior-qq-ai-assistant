@@ -135,7 +135,7 @@ public sealed class AcademicDrawerUpdateHistoryTests
             .Select(entry => AcademicDrawer.CreateHistoricalVersionRow(current, entry.Version, entry.Changes)!).ToArray();
         Assert.Equal(new[] { secondChange, firstChange, eventTitle }, snapshots.Select(row => row.CardTitle));
         Assert.All(snapshots, snapshot => Assert.Equal(eventTitle, snapshot.Item.Value.Title));
-        Assert.Equal(new[] { "③", "②", "①" }, snapshots.Select(row => row.TitleEvidenceBadge?.Label));
+        Assert.Equal(new[] { Source(2), Source(1), Original }, snapshots.Select(row => Assert.Single(row.TitleEvidenceBadge!.Excerpts).Source));
         Assert.Equal(Source(1), Assert.Single(snapshots[1].TitleEvidenceBadge!.Excerpts).Source);
     }
 
@@ -177,17 +177,31 @@ public sealed class AcademicDrawerUpdateHistoryTests
         Assert.Equal("整理后的补充 3", Assert.Single(current.ChangeLines));
         Assert.Equal("地点 教学楼 → 活动室", Assert.Single(updates[1].ChangeLines));
         Assert.All(updates, update => Assert.False(update.IsUnseen));
-        Assert.Equal(new[] { "⑤", "③" }, repeats.Select(entry => entry.NumberLabel));
         Assert.Equal(new[] { Source(4), Source(2) }, repeats.Select(entry => entry.OriginalSource));
+        var earlierMessage = Assert.Single(updates[^1].OriginalEvidenceBadge.Excerpts);
         Assert.All(repeats, repeat =>
         {
-            Assert.Equal("与 ① 一字不差", repeat.RepeatOf);
+            Assert.Equal($"与 {earlierMessage.Heading} 的消息一字不差", repeat.RepeatOf);
             Assert.Equal(Original, repeat.Version.ExactDuplicateOf);
-            Assert.Equal(initial.Evidence, repeat.OriginalQuote);
+            Assert.Equal(initial.Evidence, Assert.Single(repeat.OriginalEvidenceBadge.Excerpts).Quote);
             Assert.Null(repeat.Version.Snapshot);
             Assert.False(repeat.IsCurrent);
             Assert.False(repeat.IsUnseen);
         });
+    }
+
+    [Fact]
+    public void A_picture_only_update_keeps_its_own_source_available_in_the_original_popup()
+    {
+        var newSource = Source(1);
+        var version = new AcademicCardVersion("picture", null, newSource, null, false, false, new(newSource, ""));
+        var entry = new AcademicTimelineEntry(version, [new(AcademicChangeKind.Supplement, "群里新增二维码")]);
+
+        var excerpt = Assert.Single(entry.OriginalEvidenceBadge.Excerpts);
+
+        Assert.Equal(newSource, excerpt.Source);
+        Assert.True(excerpt.CanOpenOriginal);
+        Assert.Equal("没有可显示的文字摘录。", excerpt.DisplayQuote);
     }
 
     [Fact]
@@ -227,7 +241,6 @@ public sealed class AcademicDrawerUpdateHistoryTests
         Assert.Empty(row.UpdateTimeline);
         Assert.Null(row.LatestVersion);
         var repeat = Assert.Single(row.RepeatedUpdates);
-        Assert.Equal("①", repeat.NumberLabel);
         Assert.Equal("与较早的通知一字不差", repeat.RepeatOf);
         Assert.Equal(Source(1), repeat.OriginalSource);
         Assert.Null(repeat.Version.ExactDuplicateOf);

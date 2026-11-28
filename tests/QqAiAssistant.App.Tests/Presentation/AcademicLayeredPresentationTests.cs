@@ -22,12 +22,12 @@ public sealed class AcademicLayeredPresentationTests
         var row = new AcademicDrawer.AcademicDrawerRow(new("item", current, AcademicItemStatus.Active, [First, Later]), null);
 
         Assert.Equal("科研讲座报名", row.CardTitle);
-        Assert.Equal("②", row.TitleEvidenceBadge?.Label);
+        Assert.Equal(Later, Assert.Single(row.TitleEvidenceBadge!.Excerpts).Source);
         Assert.False(row.HasCardDetails);
         Assert.Equal(new[] { "群里回复姓名", "现场带笔记本" }, row.LayeredCardKeyPoints.Select(point => point.Text));
         Assert.All(row.LayeredCardKeyPoints, point =>
         {
-            Assert.Equal("②", point.EvidenceBadge?.Label);
+            Assert.Equal("参加要点依据", point.EvidenceBadge?.Label);
             Assert.Equal(Later, Assert.Single(point.EvidenceBadge!.Excerpts).Source);
         });
     }
@@ -77,7 +77,7 @@ public sealed class AcademicLayeredPresentationTests
         Assert.Equal(AcademicStatusTone.Highlight, before.Tone);
         Assert.Equal(AcademicStatusTone.Passed, after.Tone);
         var chip = Assert.Single(row.StatusChips);
-        Assert.Equal(("②", Later, announced.Evidence.Quote), (chip.EvidenceBadge?.Label,
+        Assert.Equal(("名单公布依据", Later, announced.Evidence.Quote), (chip.EvidenceBadge?.Label,
             Assert.Single(chip.EvidenceBadge!.Excerpts).Source, chip.EvidenceBadge.Excerpts[0].Quote));
     }
 

@@ -905,12 +905,11 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
                 Assert.Contains("展示区", row.RegistrationSessionLabel);
             }
             Assert.DoesNotContain(Descendants(rows).OfType<Expander>(), element => Equals(element.Header, "详情与来源"));
-            var badges = Descendants(rows).OfType<AcademicEvidenceBadge>().Where(badge => badge.IsVisible).ToArray();
-            Assert.Contains(badges, badge => badge.Entry?.Field == "截止时间" &&
-                badge.Entry.Excerpts.Any(excerpt => excerpt.Quote == deadlineProof.Quote));
+            Assert.DoesNotContain(Descendants(rows).OfType<AcademicEvidenceBadge>(), badge => badge.IsVisible);
+            var excerpts = Assert.IsType<AcademicEvidenceBadgeEntry>(row.RelatedEvidenceBadge).Excerpts;
             AcademicScheduleEvidence[] expectedProofs = legacyHeld ? [deadlineProof, sessionProof, secondProof] : [deadlineProof, sessionProof];
-            Assert.All(expectedProofs, proof => Assert.Contains(badges, badge => badge.Entry?.Excerpts.Any(excerpt =>
-                excerpt.Quote == proof.Quote && excerpt.MaterialUri?.AbsoluteUri == proof.LinkedMaterial!.Url) == true));
+            Assert.All(expectedProofs, proof => Assert.Contains(excerpts, excerpt =>
+                excerpt.Quote == proof.Quote && excerpt.MaterialUri?.AbsoluteUri == proof.LinkedMaterial!.Url));
             var strip = Assert.Single(Descendants(rows).OfType<AcademicAttachmentStrip>(),
                 control => control.IsVisible && Equals(control.ItemsSource, row.CardAttachments.Items));
             foreach (var proof in expectedProofs)

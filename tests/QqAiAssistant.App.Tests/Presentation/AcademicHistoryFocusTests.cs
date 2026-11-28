@@ -21,8 +21,9 @@ public sealed partial class GroupMemoryManagementRenderTests
             DataContext = new
             {
                 HasUpdateTimeline = true, UpdateCountLabel = "更新记录 · 1 次", HasUnseenUpdates = false,
-                UpdateTimeline = new[] { new { NumberLabel = "②", TimeLabel = "11 月 27 日", KindLabel = "补充", KindVariant = "Plain",
-                    ChangeLines = new[] { "活动增加了一个场次。" }, HasChangeLines = true, IsCurrent = true, IsUnseen = false,
+                UpdateTimeline = new[] { new { TimeLabel = "11 月 27 日", KindLabel = "补充", KindVariant = "Plain",
+                    ChangeLines = new[] { "活动增加了一个场次。" }, OriginalEvidenceBadge = (AcademicEvidenceBadgeEntry?)null,
+                    IsCurrent = true, IsUnseen = false,
                     ShowsSeenDivider = false, ShowsSnapshot = false } }
             }
         };

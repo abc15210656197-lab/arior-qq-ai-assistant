@@ -1169,7 +1169,7 @@ internal partial class AcademicDrawer : UserControl
         public bool CanIgnore => CanMove && Folder == AcademicItemDisposition.Pending;
         public bool CanReturnPending => CanMove && !Item.IsManual && Folder is AcademicItemDisposition.Unrelated or AcademicItemDisposition.Held;
         public bool CanRestoreRead => CanMove && Folder == AcademicItemDisposition.Read;
-        public bool HasCardMenuActions => CanEdit || CanRecheck || CanDeleteUnrelated;
+        public bool HasCardMenuActions => CanEdit || CanRecheck || CanDeleteUnrelated || HasRelatedEvidence;
         public bool CanDeleteUnrelated => CanChangeActivity && Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
         public bool CanPlaceInWeek => CanChangeActivity && Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;

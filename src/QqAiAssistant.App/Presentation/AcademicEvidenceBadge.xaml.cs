@@ -18,6 +18,7 @@ internal partial class AcademicEvidenceBadge : UserControl
         nameof(Caption), typeof(string), typeof(AcademicEvidenceBadge), new PropertyMetadata(null, OnCaptionChanged));
 
     private Popup? _popup;
+    private AcademicDrawer? _popupDrawer;
     private long _openRequest;
 
     public AcademicEvidenceBadge()
@@ -26,6 +27,7 @@ internal partial class AcademicEvidenceBadge : UserControl
         RefreshBadge();
         Unloaded += (_, _) => ClosePopup();
         DataContextChanged += (_, _) => ClosePopup();
+        IsVisibleChanged += (_, _) => { if (!IsVisible) ClosePopup(); };
     }
 
     public AcademicEvidenceBadgeEntry? Entry
@@ -55,8 +57,7 @@ internal partial class AcademicEvidenceBadge : UserControl
     private void RefreshBadge()
     {
         if (BadgeButton is null) return;
-        BadgeButton.Content = Entry is { } entry && !string.IsNullOrWhiteSpace(Caption)
-            ? $"{Caption} {entry.Label}" : Entry?.Label;
+        BadgeButton.Content = Entry is null ? null : string.IsNullOrWhiteSpace(Caption) ? Entry.Label : Caption;
         Visibility = Entry is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -69,16 +70,25 @@ internal partial class AcademicEvidenceBadge : UserControl
             ClosePopup(restoreFocus: true);
             return;
         }
+        await OpenAtAsync(drawer, entry, BadgeButton);
+    }
+
+    internal async Task OpenAtAsync(AcademicDrawer drawer, AcademicEvidenceBadgeEntry entry, FrameworkElement placementTarget)
+    {
+        ClosePopup();
         var request = ++_openRequest;
+        var context = placementTarget.DataContext;
         var authorized = await drawer.AuthorizedEvidenceExcerptsAsync(entry.Excerpts);
-        if (request != _openRequest || !IsLoaded) return;
-        var originals = new HashSet<(string Group, string Message, DateTimeOffset SentAt)>();
+        if (request != _openRequest || !placementTarget.IsLoaded || !placementTarget.IsVisible ||
+            !ReferenceEquals(placementTarget.DataContext, context)) return;
+        var originals = new HashSet<(string Group, string Message, DateTimeOffset SentAt, bool IsCommunity)>();
         var excerpts = authorized.Select(excerpt => new PopupExcerpt(excerpt,
-            excerpt.Source is { } source && originals.Add(AcademicEvidenceSourceNumbers.Key(source)))).ToArray();
+            excerpt.Source is { } source && originals.Add(AcademicDrawer.EvidenceSourceKey(source)))).ToArray();
         if (excerpts.Length == 0) return;
 
         var document = new PopupDocument(entry.Field, excerpts);
-        var popup = _popup ??= CreatePopup();
+        var popup = _popup = CreatePopup(placementTarget);
+        _popupDrawer = drawer;
         var host = (ContentControl)popup.Child;
         host.Content = document;
         popup.IsOpen = true;
@@ -90,7 +100,7 @@ internal partial class AcademicEvidenceBadge : UserControl
         }));
     }
 
-    private Popup CreatePopup()
+    private Popup CreatePopup(FrameworkElement placementTarget)
     {
         var host = new ContentControl { ContentTemplate = (DataTemplate)Resources["EvidencePopupContent"], Focusable = false };
         var popup = new Popup
@@ -98,20 +108,41 @@ internal partial class AcademicEvidenceBadge : UserControl
             StaysOpen = false,
             AllowsTransparency = true,
             Placement = PlacementMode.Bottom,
-            PlacementTarget = BadgeButton,
+            PlacementTarget = placementTarget,
             PopupAnimation = SystemParameters.ClientAreaAnimation ? PopupAnimation.Fade : PopupAnimation.None,
             Child = host
         };
-        popup.Closed += (_, _) => host.Content = null;
+        placementTarget.Unloaded += OnUnloaded;
+        placementTarget.DataContextChanged += OnContextChanged;
+        placementTarget.IsVisibleChanged += OnVisibilityChanged;
+        popup.Closed += (_, _) =>
+        {
+            host.Content = null;
+            placementTarget.Unloaded -= OnUnloaded;
+            placementTarget.DataContextChanged -= OnContextChanged;
+            placementTarget.IsVisibleChanged -= OnVisibilityChanged;
+            popup.PlacementTarget = null;
+            if (!ReferenceEquals(_popup, popup)) return;
+            _popup = null;
+            _popupDrawer = null;
+        };
         return popup;
+
+        void OnUnloaded(object sender, RoutedEventArgs e) => popup.IsOpen = false;
+        void OnContextChanged(object sender, DependencyPropertyChangedEventArgs e) => popup.IsOpen = false;
+        void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (!placementTarget.IsVisible) popup.IsOpen = false;
+        }
     }
 
     private void ClosePopup(bool restoreFocus = false)
     {
         _openRequest++;
-        if (_popup?.IsOpen != true) return;
-        _popup.IsOpen = false;
-        if (restoreFocus) BadgeButton.Focus();
+        if (_popup is not { IsOpen: true } popup) return;
+        var target = popup.PlacementTarget;
+        popup.IsOpen = false;
+        if (restoreFocus) target?.Focus();
     }
 
     private void Close_OnLoaded(object sender, RoutedEventArgs e)
@@ -134,7 +165,7 @@ internal partial class AcademicEvidenceBadge : UserControl
 
     private async void OpenOriginal_OnClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: PopupExcerpt row } || FindDrawer() is not { } drawer) return;
+        if (sender is not Button { DataContext: PopupExcerpt row } || _popupDrawer is not { } drawer) return;
         e.Handled = true;
         ClosePopup(restoreFocus: true);
         await drawer.OpenEvidenceExcerptAsync(row.Excerpt);
@@ -143,7 +174,7 @@ internal partial class AcademicEvidenceBadge : UserControl
     private async void OpenMaterial_OnClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { DataContext: PopupExcerpt { Excerpt: { MaterialUri: { } uri } excerpt } } ||
-            FindDrawer() is not { } drawer) return;
+            _popupDrawer is not { } drawer) return;
         e.Handled = true;
         if (await drawer.CanShowEvidenceExcerptAsync(excerpt)) LinkDisplayFormatter.OpenSafeWebUri(uri);
     }
@@ -151,7 +182,7 @@ internal partial class AcademicEvidenceBadge : UserControl
     private async void Attachment_OnClick(object sender, RoutedEventArgs e)
     {
         if (sender is not AcademicAttachmentStrip { DataContext: PopupExcerpt row } ||
-            e is not AcademicAttachmentClickEventArgs { Attachment: { } attachment } || FindDrawer() is not { } drawer) return;
+            e is not AcademicAttachmentClickEventArgs { Attachment: { } attachment } || _popupDrawer is not { } drawer) return;
         e.Handled = true;
         if (!attachment.IsImage) ClosePopup(restoreFocus: true);
         await drawer.OpenEvidenceExcerptAttachmentAsync(row.Excerpt, attachment);

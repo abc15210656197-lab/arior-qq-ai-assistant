@@ -92,18 +92,18 @@ public sealed class AcademicVersionChangesTests
     }
 
     [Fact]
-    public void The_timeline_numbers_messages_by_publication_and_folds_repeats()
+    public void The_timeline_orders_messages_by_publication_and_folds_repeats()
     {
         var versions = AcademicCardUpdates.VersionsFor(ThreeUpdates());
 
         var (updates, repeats) = AcademicDrawer.AcademicDrawerRow.BuildTimeline(versions, Start.AddDays(5));
 
-        Assert.Equal(new[] { "③", "②", "①" }, updates.Select(entry => entry.NumberLabel));
+        Assert.Equal(new[] { "requirement", "deadline", "original" }, updates.Select(entry => entry.OriginalSource?.MessageId));
         Assert.Equal(new[] { "补充", "改期", "首次通知" }, updates.Select(entry => entry.KindLabel));
         Assert.Equal("截止 11-25 24:00 → 11-26 17:00", Assert.Single(updates[1].ChangeLines));
         var repeat = Assert.Single(repeats);
-        Assert.Equal("④", repeat.NumberLabel);
-        Assert.Equal("与 ③ 内容相同", repeat.RepeatOf);
+        Assert.Equal("repeat", repeat.OriginalSource?.MessageId);
+        Assert.Equal($"与 {Assert.Single(updates[0].OriginalEvidenceBadge.Excerpts).Heading} 的消息内容相同", repeat.RepeatOf);
         Assert.All(updates, entry => Assert.False(entry.IsUnseen));
         Assert.DoesNotContain(updates, entry => entry.ShowsSeenDivider);
     }
@@ -119,7 +119,7 @@ public sealed class AcademicVersionChangesTests
         Assert.Equal(new[] { false, true, false }, updates.Select(entry => entry.ShowsSeenDivider));
     }
 
-    // ① original, ② moves the deadline, ③ adds a requirement, ④ repeats ③. Each is applied the day it is published.
+    // Original notice, deadline moved, requirement added, same requirement forwarded. Applied on publication.
     private static AcademicItem ThreeUpdates()
     {
         var (original, first, second, third) = (Source("original", 0), Source("deadline", 1), Source("requirement", 2), Source("repeat", 3));

@@ -5,16 +5,10 @@ using QqAiAssistant.App.Services.LocalAi;
 namespace QqAiAssistant.App.Presentation;
 
 /// <summary>One message in a card's update history: what it changed, and the whole card as it then stood.</summary>
-internal sealed class AcademicTimelineEntry(AcademicCardVersion version, int number, IReadOnlyList<AcademicVersionChange> changes)
+internal sealed class AcademicTimelineEntry(AcademicCardVersion version, IReadOnlyList<AcademicVersionChange> changes)
 {
-    private static readonly string[] CircledDigits = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳"];
-
-    internal static string CircledNumber(int number) =>
-        number >= 1 && number <= CircledDigits.Length ? CircledDigits[number - 1] : $"({number})";
-
     public AcademicCardVersion Version { get; } = version;
     public IReadOnlyList<AcademicVersionChange> Changes { get; } = changes;
-    public string NumberLabel { get; } = CircledNumber(number);
     public string TimeLabel => Version.PublishedAt is { } sent && sent != default ? BeijingTime.DateTimeWithWeekday(sent) : "发布时间未知";
     public string ShortTimeLabel => Version.PublishedAt is { } sent && sent != default
         ? BeijingTime.Of(sent).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
@@ -37,9 +31,18 @@ internal sealed class AcademicTimelineEntry(AcademicCardVersion version, int num
     public bool ShowsSeenDivider { get; init; }
     public bool ShowsSnapshot => !IsCurrent;
     public string? RepeatOf { get; init; }
-    public string OriginalHeading => $"{NumberLabel} {TimeLabel}" + (Version.Source?.GroupName is { Length: > 0 } group ? " · " + group : "");
-    public string OriginalQuote => Version.Evidence?.Quote is { Length: > 0 } quote ? quote : "这一版没有留存原话。";
     public AcademicSource? OriginalSource => Version.Evidence?.Source ?? Version.Source;
+    public AcademicEvidenceBadgeEntry OriginalEvidenceBadge => new("原文", "通知原文",
+        [new(OriginalSource, Version.Evidence?.Quote, Material: Version.Evidence?.LinkedMaterial)]);
+
+    internal static string? DescribeSource(AcademicSource? source)
+    {
+        if (source is null) return null;
+        var heading = string.Join(" · ", new[] { source.GroupName,
+            source.SentAtUtc != default ? BeijingTime.DateTimeWithWeekday(source.SentAtUtc) : null }
+            .Where(part => !string.IsNullOrWhiteSpace(part)));
+        return heading.Length == 0 ? null : heading;
+    }
 }
 
 internal partial class AcademicDrawer
@@ -49,7 +52,7 @@ internal partial class AcademicDrawer
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats)? _timeline;
 
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) Timeline =>
-            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, EvidenceNumbers, UpdateDescriptionFor);
+            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, UpdateDescriptionFor);
 
         /// <summary>Newest first, without repeats; each entry says what changed and shows the card as it then stood.</summary>
         public IReadOnlyList<AcademicTimelineEntry> UpdateTimeline => Timeline.Updates;
@@ -76,10 +79,9 @@ internal partial class AcademicDrawer
 
         internal static (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) BuildTimeline(
             IReadOnlyList<AcademicCardVersion> versions, DateTimeOffset seenThroughUtc,
-            AcademicEvidenceSourceNumbers? sourceNumbers = null, Func<AcademicCardVersion, string?>? describe = null)
+            Func<AcademicCardVersion, string?>? describe = null)
         {
             if (versions.Count <= 1 && versions.All(version => !version.IsSupplement)) return ([], []);
-            sourceNumbers ??= new(versions.Select(version => version.Source).OfType<AcademicSource>());
             var updates = new List<AcademicTimelineEntry>();
             var repeats = new List<AcademicTimelineEntry>();
             var anyUnseen = false;
@@ -87,13 +89,12 @@ internal partial class AcademicDrawer
             for (var index = 0; index < versions.Count; index++)
             {
                 var version = versions[index];
-                var number = sourceNumbers.NumberFor(version.Source) ?? versions.Count - index;
                 if (version.IsExactDuplicate)
                 {
-                    repeats.Add(new(version, number, [new(AcademicChangeKind.Repeat, "内容无变化")])
+                    repeats.Add(new(version, [new(AcademicChangeKind.Repeat, "内容无变化")])
                     {
-                        RepeatOf = sourceNumbers.LabelFor(version.ExactDuplicateOf) is { } original
-                            ? $"与 {original} 一字不差" : "与较早的通知一字不差"
+                        RepeatOf = AcademicTimelineEntry.DescribeSource(version.ExactDuplicateOf) is { } original
+                            ? $"与 {original} 的消息一字不差" : "与较早的通知一字不差"
                     });
                     continue;
                 }
@@ -107,16 +108,17 @@ internal partial class AcademicDrawer
                 var unseen = version.IsSupplement && version.AppliedAtUtc is { } applied && applied > seenThroughUtc;
                 if (changes[0].Kind == AcademicChangeKind.Repeat)
                 {
-                    repeats.Add(new(version, number, changes)
+                    repeats.Add(new(version, changes)
                     {
-                        RepeatOf = sourceNumbers.LabelFor(previous?.Source) is { } original ? $"与 {original} 内容相同" : null
+                        RepeatOf = AcademicTimelineEntry.DescribeSource(previous?.Source) is { } original
+                            ? $"与 {original} 的消息内容相同" : null
                     });
                     continue;
                 }
                 var divider = anyUnseen && !unseen && !dividerPlaced;
                 dividerPlaced |= divider;
                 anyUnseen |= unseen;
-                updates.Add(new(version, number, changes)
+                updates.Add(new(version, changes)
                 {
                     IsCurrent = version.IsLatest,
                     IsUnseen = unseen,
@@ -137,11 +139,5 @@ internal partial class AcademicDrawer
             try { await _source.MarkUpdatesSeenAsync(itemId, seenAt).ConfigureAwait(false); }
             catch (Exception) { } // Only a convenience marker; the next look tries again.
         });
-    }
-
-    internal async Task OpenTimelineOriginalAsync(AcademicSource source)
-    {
-        if (await CanOpenPopupOriginalAsync(source))
-            await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开原消息，请重试。");
     }
 }

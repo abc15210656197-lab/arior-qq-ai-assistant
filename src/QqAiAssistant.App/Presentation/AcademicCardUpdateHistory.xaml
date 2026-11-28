@@ -49,39 +49,6 @@
         <DataTrigger Binding="{Binding KindVariant}" Value="Cancel"><Setter Property="Foreground" Value="#8B3A2B"/></DataTrigger>
       </Style.Triggers>
     </Style>
-    <Style x:Key="OriginalButton" TargetType="Button">
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="8,0,0,0"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Surface" Background="#FBF6EC" BorderBrush="#E5D4B4" BorderThickness="1" CornerRadius="9" Padding="9,0,9,1">
-              <ContentPresenter TextElement.FontSize="11.5" TextElement.Foreground="#5A4426"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#F3DCAA"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <!-- The original message opens beside its button instead of unfolding inside the history. -->
-    <DataTemplate x:Key="OriginalPopupContent">
-      <Border Background="#FFFDF8" BorderBrush="#D6BA86" BorderThickness="1" CornerRadius="10" Padding="11,9" Margin="0,4,8,8">
-        <Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.18" Color="#46321A"/></Border.Effect>
-        <StackPanel MaxWidth="380">
-          <TextBlock Text="{Binding OriginalHeading}" FontSize="11.5" FontWeight="SemiBold" Foreground="#3F3121" TextWrapping="Wrap"/>
-          <Border Background="#F7F0E3" CornerRadius="7" Padding="8,6" Margin="0,6,0,0">
-            <TextBlock p:LinkText.Text="{Binding OriginalQuote}" p:LinkText.CompactProseLinks="True" p:LinkText.LinkForeground="#805B24"
-                       TextWrapping="Wrap" FontSize="12.5" Foreground="#3F3121" LineHeight="20"/>
-          </Border>
-          <Button Content="打开 QQ 原消息" Click="OpenOriginal_OnClick" HorizontalAlignment="Left" Margin="0,7,0,0"
-                  Style="{StaticResource OriginalButton}"/>
-        </StackPanel>
-      </Border>
-    </DataTemplate>
   </UserControl.Resources>
   <Expander x:Name="HistoryExpander" Style="{DynamicResource AcademicBottomCardExpander}"
             Header="{Binding UpdateCountLabel}" BorderThickness="0" BorderBrush="Transparent" Padding="0"
@@ -121,14 +88,13 @@
                 <StackPanel>
                 <StackPanel Margin="10,6,10,6">
                   <WrapPanel>
-                    <TextBlock Text="{Binding NumberLabel}" FontSize="12" FontWeight="SemiBold" Foreground="#8A602B" VerticalAlignment="Center"/>
-                    <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource HistoryMeta}" Margin="6,0,0,0"/>
+                    <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource HistoryMeta}"/>
                     <Border Style="{StaticResource KindTag}"><TextBlock Text="{Binding KindLabel}" Style="{StaticResource KindText}"/></Border>
                     <Border Margin="6,0,0,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1" VerticalAlignment="Center"
                             Visibility="{Binding IsUnseen, Converter={StaticResource HistoryVisibility}}">
                       <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
                     </Border>
-                    <Button Content="原文" Click="Original_OnClick" Style="{StaticResource OriginalButton}" ToolTip="查看这条消息的原话"/>
+                    <p:AcademicEvidenceBadge Entry="{Binding OriginalEvidenceBadge}" Margin="8,0,0,0" VerticalAlignment="Center"/>
                   </WrapPanel>
                   <ItemsControl Focusable="False" Margin="0,3,0,0">
                     <ItemsControl.Style>
@@ -173,9 +139,8 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate>
               <StackPanel Orientation="Horizontal" Margin="0,2,14,0" ToolTip="{Binding RepeatOf}">
-                <TextBlock Text="{Binding NumberLabel}" FontSize="12" FontWeight="SemiBold" Foreground="#8A602B" VerticalAlignment="Center"/>
-                <TextBlock Text="{Binding ShortTimeLabel}" Style="{StaticResource HistoryMeta}" Margin="5,0,0,0"/>
-                <Button Content="原文" Click="Original_OnClick" Style="{StaticResource OriginalButton}" ToolTip="查看这条消息的原话"/>
+                <TextBlock Text="{Binding ShortTimeLabel}" Style="{StaticResource HistoryMeta}"/>
+                <p:AcademicEvidenceBadge Entry="{Binding OriginalEvidenceBadge}" Margin="8,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </DataTemplate>
           </ItemsControl.ItemTemplate>

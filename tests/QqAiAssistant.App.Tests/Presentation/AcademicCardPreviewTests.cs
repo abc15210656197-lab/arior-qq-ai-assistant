@@ -14,7 +14,7 @@ public sealed partial class GroupMemoryManagementRenderTests
 {
     /// <summary>
     /// Opt-in visual check (QQAI_CARD_PREVIEW=1): renders a synthetic multi-update registration card folded, with its
-    /// sessions listed, narrow, and with its update history open, to PNG files under D:\Temp\qqdiag\captures.
+    /// sessions listed, narrow, and with its update history open, to PNG files under D:\QQ-AI-Assistant\Temp\AcademicCardPreview.
     /// No archive or user data is read.
     /// </summary>
     [Fact]
@@ -98,7 +98,7 @@ public sealed partial class GroupMemoryManagementRenderTests
 
     private static void Capture(FrameworkElement frame, string name)
     {
-        var folder = @"D:\Temp\qqdiag\captures";
+        var folder = Path.Combine(QqAiAssistant.Core.Storage.FixedRuntimeLayout.ProductionRoot, "Temp", "AcademicCardPreview");
         Directory.CreateDirectory(folder);
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(frame.ActualWidth), (int)Math.Ceiling(frame.ActualHeight), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(frame);

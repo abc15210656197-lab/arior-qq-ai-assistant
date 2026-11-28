@@ -503,16 +503,12 @@ internal partial class AcademicDrawer
                     pills.Add(new("取消安排", IsCancel: true));
                 if (!string.IsNullOrWhiteSpace(Item.Value.Location))
                     pills.Add(new("地点 · " + Item.Value.Location.Trim()));
-                if (!string.IsNullOrWhiteSpace(SubjectLabel))
-                    pills.Add(new(SubjectLabel));
-                if (!string.IsNullOrWhiteSpace(Item.Value.Audience))
-                    pills.Add(new("面向 · " + Item.Value.Audience.Trim()));
                 if (HasCommunitySource && !HasOfficialSource)
                     pills.Add(new("未获官方确认", IsWarn: true));
                 else if (HasCommunitySource && HasOfficialSource)
                     pills.Add(new("有官方通知印证"));
-                if (pills.Count == 0)
-                    pills.Add(new(Item.Timetable is not null ? "南大教务课表" : "纯文字通知"));
+                if (pills.Count == 0 && Item.Timetable is not null)
+                    pills.Add(new("南大教务课表"));
                 return pills;
             }
         }

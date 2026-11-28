@@ -1339,7 +1339,6 @@
                                 <ColumnDefinition Width="Auto"/>
                               </Grid.ColumnDefinitions>
                               <DockPanel Margin="0,0,8,0">
-                                <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding TitleEvidenceBadge}" VerticalAlignment="Top"/>
                                 <TextBlock p:LinkText.Text="{Binding CardTitle}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
                                          LineHeight="20" Margin="0,0,8,0">
                                 <TextBlock.Style>
@@ -1417,6 +1416,8 @@
                                     <Button.ContextMenu>
                                       <ContextMenu Placement="Bottom"
                                                    DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                        <MenuItem Header="原文与资料" Click="OpenRelatedEvidence_OnClick"
+                                                  Visibility="{Binding HasRelatedEvidence, Converter={StaticResource BooleanVisibility}}"/>
                                         <MenuItem Header="编辑" Click="EditItem_OnClick"
                                                   Visibility="{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"/>
                                         <MenuItem Header="重新核对" Click="RecheckItem_OnClick"
@@ -1431,14 +1432,16 @@
                               </StackPanel>
                             </Grid>
 
-                            <!-- Zone 2: Lower Split (Left Event Time + Expand Pill | Single Unbroken S-Curve | Right Light Body) -->
+                            <!-- Zone 2: event time, light card body and source metadata -->
                             <Grid Grid.Row="1" MinHeight="66">
                               <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="116"/>
                                 <ColumnDefinition Width="60"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="17"/>
+                                <ColumnDefinition Width="Auto"/>
                               </Grid.ColumnDefinitions>
-                              <p:AcademicCardLightBackdrop Grid.ColumnSpan="3" Tone="{Binding CardTone}" LeftColumnWidth="116" CurveSpan="60"/>
+                              <p:AcademicCardLightBackdrop Grid.ColumnSpan="5" Tone="{Binding CardTone}" LeftColumnWidth="116" CurveSpan="60"/>
 
                               <!-- Left Lobe: Event Time + Bottom-Left Expand Pill -->
                               <DockPanel Grid.Column="0" LastChildFill="False" Margin="13,4,2,7">
@@ -1478,49 +1481,22 @@
                                 </StackPanel>
                               </DockPanel>
 
-                              <!-- Right Light Body -->
-                              <StackPanel Grid.Column="2" Margin="0,9,12,9">
-                                <Grid>
-                                  <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                  </Grid.ColumnDefinitions>
-
-                                  <!-- Attachments Single-Row Paged Ribbon OR 0-Attachment Context Pills -->
-                                  <Grid Grid.Column="0" VerticalAlignment="Center">
-                                    <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.Items}"
-                                                               AttachmentClick="CardAttachment_OnClick"
-                                                               Visibility="{Binding CardAttachments.HasItems, Converter={StaticResource BooleanVisibility}}"/>
-                                    <ItemsControl ItemsSource="{Binding CardContextPills}" Margin="-12,2,0,0"
-                                                  Visibility="{Binding CardAttachments.IsEmpty, Converter={StaticResource BooleanVisibility}}">
-                                      <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                                      <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                          <Border Style="{StaticResource AcademicCardContextPillBorder}">
-                                            <TextBlock Text="{Binding Text}" FontSize="10.5"/>
-                                          </Border>
-                                        </DataTemplate>
-                                      </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                  </Grid>
-
-                                  <Border Grid.Column="1" Width="1" Background="{StaticResource AcademicGoldLine}" Margin="8,6"/>
-
-                                  <!-- Kind Pill + Message Time + Concise Source -->
-                                  <StackPanel Grid.Column="2" MinWidth="116" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                      <Border Style="{StaticResource AcademicCardKindBadge}" Margin="0,0,6,0">
-                                        <TextBlock Text="{Binding CardKindLabel}" FontSize="10.5" FontWeight="Bold"/>
-                                      </Border>
-                                      <TextBlock Text="{Binding VisibleMessageTimeLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                                                 VerticalAlignment="Center" ToolTip="QQ 消息发送时间"/>
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding CardSourceShort}" FontSize="10" Foreground="#7D6A4E"
-                                               HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="172" Margin="0,3,0,0"
-                                               ToolTip="{Binding CardSourceShort}"
-                                               Visibility="{Binding HasCardSourceShort, Converter={StaticResource BooleanVisibility}}"/>
-                                  </StackPanel>
+                              <StackPanel Grid.Column="2" Margin="0,9,4,9">
+                                <Grid VerticalAlignment="Center">
+                                  <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.Items}"
+                                                             AttachmentClick="CardAttachment_OnClick"
+                                                             Visibility="{Binding CardAttachments.HasItems, Converter={StaticResource BooleanVisibility}}"/>
+                                  <ItemsControl ItemsSource="{Binding CardContextPills}" Margin="-12,2,0,0"
+                                                Visibility="{Binding CardAttachments.IsEmpty, Converter={StaticResource BooleanVisibility}}">
+                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                      <DataTemplate>
+                                        <Border Style="{StaticResource AcademicCardContextPillBorder}">
+                                          <TextBlock Text="{Binding Text}" FontSize="10.5"/>
+                                        </Border>
+                                      </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                  </ItemsControl>
                                 </Grid>
 
                                 <!-- Status from the saved dates and the clock: passed deadlines struck through, the next step highlighted -->
@@ -1569,89 +1545,15 @@
                                             </Style>
                                           </TextBlock.Style>
                                           </TextBlock>
-                                          <p:AcademicEvidenceBadge Entry="{Binding EvidenceBadge}" VerticalAlignment="Center"/>
                                         </StackPanel>
                                       </Border>
                                     </DataTemplate>
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
-                                <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasLayeredCardKeyPoints, Converter={StaticResource BooleanVisibility}}">
-                                  <ItemsControl ItemsSource="{Binding LayeredCardKeyPoints}">
-                                    <ItemsControl.ItemTemplate>
-                                      <DataTemplate>
-                                        <DockPanel Margin="0,1,0,2">
-                                          <TextBlock DockPanel.Dock="Left" Text="•" Foreground="#8A602B" Margin="0,0,6,0"/>
-                                          <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding EvidenceBadge}" VerticalAlignment="Top"/>
-                                          <TextBlock p:LinkText.Text="{Binding Text}" p:LinkText.CompactProseLinks="True"
-                                                     p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" FontSize="12" Foreground="#5A4426"/>
-                                        </DockPanel>
-                                      </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                  </ItemsControl>
-                                </StackPanel>
-                                <!-- Details are regular-weight prose, folded to two lines when long -->
-                                <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasCardDetails, Converter={StaticResource BooleanVisibility}}">
-                                  <DockPanel>
-                                    <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding DetailsEvidenceBadge}" VerticalAlignment="Top"/>
-                                    <TextBlock p:LinkText.Text="{Binding CardDetails}" p:LinkText.CompactProseLinks="True"
-                                             p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
-                                             FontSize="12" LineHeight="19" LineStackingStrategy="BlockLineHeight"
-                                             MaxHeight="{Binding CardDetailsMaxHeight}" Foreground="#5A4426"
-                                             SizeChanged="CardDetails_OnSizeChanged"/>
-                                  </DockPanel>
-                                  <ToggleButton HorizontalAlignment="Left" Margin="0,1,0,0" Cursor="Hand" Focusable="False"
-                                                IsChecked="{Binding IsDetailsTextExpanded, Mode=TwoWay}"
-                                                Visibility="{Binding CardDetailsCanExpand, Converter={StaticResource BooleanVisibility}}">
-                                    <ToggleButton.Template>
-                                      <ControlTemplate TargetType="ToggleButton">
-                                        <TextBlock x:Name="Label" Text="展开全文" FontSize="11.5" Foreground="#8A602B"/>
-                                        <ControlTemplate.Triggers>
-                                          <Trigger Property="IsChecked" Value="True">
-                                            <Setter TargetName="Label" Property="Text" Value="收起"/>
-                                          </Trigger>
-                                        </ControlTemplate.Triggers>
-                                      </ControlTemplate>
-                                    </ToggleButton.Template>
-                                  </ToggleButton>
-                                </StackPanel>
-
-                                <WrapPanel Margin="-12,5,0,0">
-                                  <p:AcademicEvidenceBadge Entry="{Binding LocationEvidenceBadge}" Caption="地点依据"/>
-                                  <p:AcademicEvidenceBadge Entry="{Binding CourseEvidenceBadge}" Caption="课程依据"/>
-                                  <p:AcademicEvidenceBadge Entry="{Binding AudienceEvidenceBadge}" Caption="适用人群依据"/>
-                                  <p:AcademicEvidenceBadge Entry="{Binding RelatedEvidenceBadge}"/>
-                                </WrapPanel>
                                 <ItemsControl ItemsSource="{Binding ScheduleNotices}" ItemTemplate="{StaticResource ScheduleNoticeDetails}"
                                               Margin="-12,6,0,0"
                                               Visibility="{Binding HasScheduleNotices, Converter={StaticResource BooleanVisibility}}"/>
-
-                                <!-- The latest update in one line; marked 新 until the user has looked at the update history -->
-                                <DockPanel Margin="-12,6,0,0">
-                                  <DockPanel.Style>
-                                    <Style TargetType="DockPanel">
-                                      <Setter Property="Visibility" Value="Collapsed"/>
-                                      <Style.Triggers>
-                                        <MultiDataTrigger>
-                                          <MultiDataTrigger.Conditions>
-                                            <Condition Binding="{Binding HasLatestVersionSummary}" Value="True"/>
-                                            <Condition Binding="{Binding IsHistoricalActivity}" Value="False"/>
-                                          </MultiDataTrigger.Conditions>
-                                          <Setter Property="Visibility" Value="Visible"/>
-                                        </MultiDataTrigger>
-                                      </Style.Triggers>
-                                    </Style>
-                                  </DockPanel.Style>
-                                  <Border DockPanel.Dock="Left" Margin="0,0,6,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1"
-                                          VerticalAlignment="Center" Visibility="{Binding HasUnseenUpdates, Converter={StaticResource BooleanVisibility}}">
-                                    <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
-                                  </Border>
-                                  <TextBlock DockPanel.Dock="Left" Text="{Binding LatestVersionShortTime, StringFormat={}{0} 更新：}" FontSize="11.5"
-                                             Foreground="#8B7A5F" VerticalAlignment="Center"/>
-                                  <TextBlock p:LinkText.Text="{Binding LatestVersionSummary}" p:LinkText.CompactProseLinks="True"
-                                             p:LinkText.LinkForeground="#775123" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                             ToolTip="{Binding LatestVersionSummary}" FontSize="11.5" Foreground="#6E5738" VerticalAlignment="Center"/>
-                                </DockPanel>
 
                                 <!-- Inline Review Reason / Unrelated Reason / Registration Decision or Multi-Session Picker -->
                                 <Border Background="#FBF3E2" BorderBrush="#E7CF9D" BorderThickness="1" CornerRadius="6"
@@ -1740,7 +1642,6 @@
                                                 <ItemsControl.ItemTemplate>
                                                   <DataTemplate>
                                                     <DockPanel Margin="0,1,0,0">
-                                                      <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding EvidenceBadge}" VerticalAlignment="Center"/>
                                                       <TextBlock DockPanel.Dock="Left" Text="{Binding Room}" Width="72" FontSize="11.5" Foreground="#8B7A5F"
                                                                  TextTrimming="CharacterEllipsis" ToolTip="{Binding Room}"
                                                                  Visibility="{Binding HasRoom, Converter={StaticResource BooleanVisibility}}"/>
@@ -1779,11 +1680,8 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Margin="0,0,8,0" VerticalAlignment="Center">
                                                   <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="12" FontWeight="SemiBold"/>
-                                                  <DockPanel>
-                                                    <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding EvidenceBadge}" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="{Binding Arrangement}" TextWrapping="Wrap" FontSize="11"
-                                                               Foreground="#7A6240" Margin="0,1,0,0"/>
-                                                  </DockPanel>
+                                                  <TextBlock Text="{Binding Arrangement}" TextWrapping="Wrap" FontSize="11"
+                                                             Foreground="#7A6240" Margin="0,1,0,0"/>
                                                 </StackPanel>
                                                 <Button Grid.Column="1" Content="{Binding ActionLabel}" VerticalAlignment="Center" Margin="0"
                                                         AutomationProperties.Name="{Binding AccessibleAction}" Click="RegistrationSession_OnClick"
@@ -1817,6 +1715,21 @@
                                     </DockPanel>
                                   </StackPanel>
                                 </Border>
+                              </StackPanel>
+                              <p:AcademicSlantedDivider Grid.Column="3" Width="17" TopXRatio="0.66" BottomXRatio="0.34"
+                                                        TopInset="0" BottomInset="0" FadeEnds="True" VerticalAlignment="Stretch"/>
+                              <StackPanel Grid.Column="4" MinWidth="116" Margin="4,9,12,9" VerticalAlignment="Top" HorizontalAlignment="Right">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                  <Border Style="{StaticResource AcademicCardKindBadge}" Margin="0,0,6,0">
+                                    <TextBlock Text="{Binding CardKindLabel}" FontSize="10.5" FontWeight="Bold"/>
+                                  </Border>
+                                  <TextBlock Text="{Binding VisibleMessageTimeLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
+                                             VerticalAlignment="Center" ToolTip="QQ 消息发送时间"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding CardSourceShort}" FontSize="10" Foreground="#7D6A4E"
+                                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="172" Margin="0,3,0,0"
+                                           ToolTip="{Binding CardSourceShort}"
+                                           Visibility="{Binding HasCardSourceShort, Converter={StaticResource BooleanVisibility}}"/>
                               </StackPanel>
                             </Grid>
                           </Grid>

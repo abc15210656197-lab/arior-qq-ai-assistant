@@ -9,7 +9,7 @@ public sealed class AcademicDrawerEvidencePopupTests
     private static readonly DateOnly Day = new(2026, 11, 29);
 
     [Fact]
-    public void A_badge_points_to_its_field_and_preserves_the_preceding_value_and_number()
+    public void Consolidated_evidence_retains_field_quotes_preceding_values_and_material()
     {
         var origin = Source("original", 0);
         var named = Source("title", 1);
@@ -38,18 +38,26 @@ public sealed class AcademicDrawerEvidencePopupTests
         }]);
         var row = new AcademicDrawer.AcademicDrawerRow(item, null);
 
-        Assert.Equal(("②", "读书会报名"), (row.TitleEvidenceBadge?.Label, Assert.Single(row.TitleEvidenceBadge!.Excerpts).Quote));
-        Assert.Equal(("①", origin), (row.DetailsEvidenceBadge?.Label, Assert.Single(row.DetailsEvidenceBadge!.Excerpts).Source));
-        Assert.Equal(new[] { "③", "①" }, row.UpdateTimeline.Select(entry => entry.NumberLabel));
+        Assert.Equal(("标题依据", "读书会报名"), (row.TitleEvidenceBadge?.Label, Assert.Single(row.TitleEvidenceBadge!.Excerpts).Quote));
+        Assert.Equal(("详情依据", origin), (row.DetailsEvidenceBadge?.Label, Assert.Single(row.DetailsEvidenceBadge!.Excerpts).Source));
+        Assert.Equal(new[] { update, origin }, row.UpdateTimeline.Select(entry => entry.OriginalSource));
         Assert.Collection(row.ScheduleEvidenceBadge!.Excerpts,
-            current => Assert.Equal(("③", "2026-11-30 16:00", "截止时间延至 30 日 16 点", false),
-                (current.NumberLabel, current.Value, current.Quote, current.IsPrevious)),
-            previous => Assert.Equal(("①", "2026-11-29 14:00", "29 日 14 点前报名", true),
-                (previous.NumberLabel, previous.Value, previous.Quote, previous.IsPrevious)));
+            current => Assert.Equal((update, "2026-11-30 16:00", "截止时间延至 30 日 16 点", false),
+                (current.Source, current.Value, current.Quote, current.IsPrevious)),
+            previous => Assert.Equal((origin, "2026-11-29 14:00", "29 日 14 点前报名", true),
+                (previous.Source, previous.Value, previous.Quote, previous.IsPrevious)));
         Assert.Collection(row.LocationEvidenceBadge!.Excerpts,
-            current => Assert.Equal(("③", "南厅", "https://example.com/map"),
-                (current.NumberLabel, current.Value, current.MaterialUri?.AbsoluteUri)),
-            previous => Assert.Equal(("①", "北厅", true), (previous.NumberLabel, previous.Value, previous.IsPrevious)));
+            current => Assert.Equal((update, "南厅", "https://example.com/map"),
+                (current.Source, current.Value, current.MaterialUri?.AbsoluteUri)),
+            previous => Assert.Equal((origin, "北厅", true), (previous.Source, previous.Value, previous.IsPrevious)));
+
+        var all = row.RelatedEvidenceBadge!;
+        Assert.Equal("原文与资料", all.Label);
+        var title = Assert.Single(all.Excerpts, excerpt => excerpt.Source == named);
+        Assert.Equal("读书会报名", title.Quote);
+        Assert.StartsWith(named.GroupName, title.Heading);
+        Assert.Contains(all.Excerpts, excerpt => excerpt.Source == origin && excerpt.Value == "2026-11-29 14:00" && excerpt.IsPrevious);
+        Assert.Contains(all.Excerpts, excerpt => excerpt.Source == update && excerpt.MaterialUri?.AbsoluteUri == "https://example.com/map");
     }
 
     [Fact]
@@ -72,15 +80,15 @@ public sealed class AcademicDrawerEvidencePopupTests
         var slot = Assert.Single(row.SessionOverview!.Slots);
         var leftBadge = Assert.Single(slot.Lines, line => line.Title == "甲场").EvidenceBadge!;
         var rightBadge = Assert.Single(slot.Lines, line => line.Title == "乙场").EvidenceBadge!;
-        Assert.Equal("①", leftBadge.Label);
-        Assert.Equal("②", rightBadge.Label);
-        Assert.Equal("③", Assert.Single(leftBadge.Excerpts, evidence => evidence.Annotation == "场次地点依据").NumberLabel);
+        Assert.Equal(first, leftBadge.Excerpts[0].Source);
+        Assert.Equal(second, rightBadge.Excerpts[0].Source);
+        Assert.Equal(moved, Assert.Single(leftBadge.Excerpts, evidence => evidence.Annotation == "场次地点依据").Source);
         Assert.Contains("东厅", Assert.Single(leftBadge.Excerpts, evidence => evidence.IsPrevious).Value);
         Assert.DoesNotContain(rightBadge.Excerpts, evidence => evidence.IsPrevious);
     }
 
     [Fact]
-    public void A_snapshot_keeps_the_whole_activitys_numbers_but_only_earlier_field_values()
+    public void A_snapshot_keeps_its_own_and_earlier_evidence_sources()
     {
         var first = Source("first", 0);
         var second = Source("second", 1);
@@ -100,13 +108,14 @@ public sealed class AcademicDrawerEvidencePopupTests
         var version = Assert.Single(currentRow.CardVersions, entry => entry.Source == second);
         var oldRow = AcademicDrawer.CreateHistoricalVersionRow(currentRow, version)!;
 
-        Assert.Equal("②", oldRow.LocationEvidenceBadge?.Label);
+        Assert.Equal("地点依据", oldRow.LocationEvidenceBadge?.Label);
         Assert.Equal(new[] { "西厅", "东厅" }, oldRow.LocationEvidenceBadge!.Excerpts.Select(excerpt => excerpt.Value));
-        Assert.Equal(new[] { "②", "①" }, oldRow.LocationEvidenceBadge.Excerpts.Select(excerpt => excerpt.NumberLabel));
+        Assert.Equal(new[] { second, first }, oldRow.LocationEvidenceBadge.Excerpts.Select(excerpt => excerpt.Source));
+        Assert.DoesNotContain(oldRow.RelatedEvidenceBadge!.Excerpts, excerpt => excerpt.Source == third);
     }
 
     [Fact]
-    public void A_restricted_history_never_reintroduces_old_values_or_uses_their_group_to_number_a_badge()
+    public void A_restricted_history_never_reintroduces_old_values_or_sources()
     {
         var privateSource = new AcademicSource("private", "private-group", "private group", Sent);
         var visible = Source("visible", 1);
@@ -120,8 +129,8 @@ public sealed class AcademicDrawerEvidencePopupTests
         var row = new AcademicDrawer.AcademicDrawerRow(restricted, null);
 
         var visibleEvidence = Assert.Single(row.LocationEvidenceBadge!.Excerpts);
-        Assert.Equal(("①", visible), (visibleEvidence.NumberLabel, visibleEvidence.Source));
-        Assert.Null(row.EvidenceNumbers.NumberFor(privateSource));
+        Assert.Equal(visible, visibleEvidence.Source);
+        Assert.DoesNotContain(row.UpdateTimeline, entry => entry.OriginalSource == privateSource);
         Assert.All(row.RelatedEvidenceBadge!.Excerpts, excerpt => Assert.NotEqual(privateSource, excerpt.Source));
     }
 
