@@ -111,7 +111,20 @@ public partial class App
                 return;
             }
 
-            var sync = await inbox.SyncStartupIncrementAsync(cancellationToken: token);
+            var acceptingProgress = true;
+            viewModel.UpdateStartupSyncProgress(new(StartupIncrementalSyncPhase.WaitingReception, 0));
+            var progress = new Progress<StartupIncrementalSyncProgress>(update =>
+            {
+                if (acceptingProgress && !token.IsCancellationRequested)
+                    viewModel.UpdateStartupSyncProgress(update);
+            });
+            StartupIncrementalSyncResult sync;
+            try { sync = await inbox.SyncStartupIncrementAsync(progress, token); }
+            finally
+            {
+                acceptingProgress = false;
+                viewModel.UpdateStartupSyncProgress(null);
+            }
             token.ThrowIfCancellationRequested();
             if (!viewModel.AutoReceiveEnabled) return;
             if (!sync.RequestsFinished)
@@ -121,7 +134,8 @@ public partial class App
                 sync.TimedOutConversations.Count > 0)
                 viewModel.RecordStartupNotice(sync.DisplayText + StartupSyncIssueSummary(viewModel, sync.TimedOutConversations, "已跳过超时"));
             else
-                viewModel.ClearStartupTransientBanner();
+                viewModel.RecordStartupNotice(sync.TotalConversations == 0 ? "启动补查结束 · 无待核对会话" :
+                    $"启动补查结束 · 核对 {sync.CompletedConversations}/{sync.TotalConversations} 个会话 · 翻 {sync.Pages} 页");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))

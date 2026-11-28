@@ -27,6 +27,7 @@ public sealed partial class MainWindowViewModel
     private long _receptionVersion;
     private DesktopReceptionHealth _receptionHealth = new(ReceptionHealthState.Idle);
     private string _receptionNoticeText = string.Empty;
+    private string _startupSyncProgressText = string.Empty;
     private string _workspaceNoticeMessage = string.Empty;
     private bool _workspaceNoticeIsError;
     private bool _startupOfflineSelected;
@@ -134,6 +135,7 @@ public sealed partial class MainWindowViewModel
             catch { AddApplicationNotice("收件开关未能保存；本次选择已生效，请检查 D 盘后重试。"); }
             if (!value)
             {
+                UpdateStartupSyncProgress(null);
                 SetReceptionHealth(new(ReceptionHealthState.Paused));
                 if (_liveSession is IAutomaticReceptionSession reception) reception.StopAutomaticReception();
                 else _liveSession?.StopCollection();
@@ -150,6 +152,23 @@ public sealed partial class MainWindowViewModel
     }
     public Task ReceptionPreferenceTask { get; private set; } = Task.CompletedTask;
     public DesktopReceptionHealth ReceptionHealth => _receptionHealth;
+    public string StartupSyncProgressText => _startupSyncProgressText;
+    public bool HasStartupSyncProgress => StartupSyncProgressText.Length != 0;
+
+    internal void UpdateStartupSyncProgress(StartupIncrementalSyncProgress? progress)
+    {
+        if (_disposed) return;
+        var text = AutoReceiveEnabled ? progress switch
+        {
+            { Phase: StartupIncrementalSyncPhase.WaitingReception } => "正在准备启动补查…",
+            { Phase: StartupIncrementalSyncPhase.CheckingMessages } =>
+                $"启动补查 · {progress.CompletedConversations}/{progress.TotalConversations} 个会话 · {progress.Pages} 页",
+            _ => string.Empty
+        } : string.Empty;
+        if (SetProperty(ref _startupSyncProgressText, text, nameof(StartupSyncProgressText)))
+            OnPropertyChanged(nameof(HasStartupSyncProgress));
+    }
+
     public string ReceptionHealthText => !AutoReceiveEnabled ? "自动收件已关闭" : ReceptionHealth.State switch
     {
         ReceptionHealthState.Starting => "正在连接收件通道",

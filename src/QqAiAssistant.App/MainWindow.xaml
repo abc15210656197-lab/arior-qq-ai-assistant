@@ -786,6 +786,8 @@
           <StackPanel>
             <TextBlock Text="通知" Foreground="White" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
             <TextBlock Text="{Binding ReceptionHealthText}" Foreground="#DDFFFFFF" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,0,0,9" ToolTip="{Binding ReceptionHealthExplanation}"/>
+            <TextBlock Text="{Binding StartupSyncProgressText}" Foreground="#F1DDA8" FontSize="11" TextWrapping="Wrap"
+                       Margin="0,0,0,8" Visibility="{Binding HasStartupSyncProgress, Converter={StaticResource BooleanVisibility}}"/>
             <ScrollViewer MaxHeight="118" VerticalScrollBarVisibility="Visible"><ItemsControl ItemsSource="{Binding ApplicationNotices}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Foreground="#E8D7E5" FontSize="10" Margin="0,0,0,7" TextWrapping="Wrap"><Run Text="{Binding Time, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Text, Mode=OneWay}"/></TextBlock></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
           </StackPanel>
         </Border>

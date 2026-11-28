@@ -110,6 +110,23 @@ public sealed class WorkspacePreferencesTests
         Assert.Equal(1, session.RefreshCalls);
         Assert.Empty(saves);
     }
+
+    [Fact]
+    public void StartupSyncProgressShowsActualPagesAndClearsWhenTheCheckEnds()
+    {
+        using var vm = Create(new Session());
+        Assert.False(vm.HasStartupSyncProgress);
+
+        vm.UpdateStartupSyncProgress(new(StartupIncrementalSyncPhase.WaitingReception, 0));
+        Assert.Equal("正在准备启动补查…", vm.StartupSyncProgressText);
+        vm.UpdateStartupSyncProgress(new(StartupIncrementalSyncPhase.CheckingMessages, 9, 2, 20, 5));
+        Assert.True(vm.HasStartupSyncProgress);
+        Assert.Equal("启动补查 · 2/9 个会话 · 5 页", vm.StartupSyncProgressText);
+
+        vm.UpdateStartupSyncProgress(null);
+        Assert.False(vm.HasStartupSyncProgress);
+        Assert.Empty(vm.StartupSyncProgressText);
+    }
     [Fact]
     public async Task FullRecheckRequiresItsOwnButtonAndDoesNotChangeReception()
     {
