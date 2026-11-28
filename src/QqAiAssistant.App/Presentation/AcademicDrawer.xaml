@@ -1396,7 +1396,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                               </Grid.ColumnDefinitions>
-                              <TextBlock p:LinkText.Text="{Binding Title}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
+                              <TextBlock p:LinkText.Text="{Binding CardTitle}" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"
                                          LineHeight="20" Margin="0,0,8,0">
                                 <TextBlock.Style>
                                   <Style TargetType="TextBlock">
@@ -1581,8 +1581,82 @@
                                   </StackPanel>
                                 </Grid>
 
+                                <!-- Status from the saved dates and the clock: passed deadlines struck through, the next step highlighted -->
+                                <ItemsControl ItemsSource="{Binding StatusChips}" Margin="-12,8,0,0" Focusable="False"
+                                              Visibility="{Binding HasStatusChips, Converter={StaticResource BooleanVisibility}}">
+                                  <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                      <Border CornerRadius="9" Padding="8,1,8,2" Margin="0,0,6,3" BorderThickness="1">
+                                        <Border.Style>
+                                          <Style TargetType="Border">
+                                            <Setter Property="Background" Value="#F8F0E2"/>
+                                            <Setter Property="BorderBrush" Value="#E5D4B4"/>
+                                            <Style.Triggers>
+                                              <DataTrigger Binding="{Binding IsHighlight}" Value="True">
+                                                <Setter Property="Background" Value="#F3DCAA"/>
+                                                <Setter Property="BorderBrush" Value="#DDB874"/>
+                                              </DataTrigger>
+                                              <DataTrigger Binding="{Binding IsPassed}" Value="True">
+                                                <Setter Property="Background" Value="Transparent"/>
+                                              </DataTrigger>
+                                              <DataTrigger Binding="{Binding IsEnded}" Value="True">
+                                                <Setter Property="Background" Value="Transparent"/>
+                                              </DataTrigger>
+                                            </Style.Triggers>
+                                          </Style>
+                                        </Border.Style>
+                                        <TextBlock Text="{Binding Text}" FontSize="11.5">
+                                          <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                              <Setter Property="Foreground" Value="#5A4426"/>
+                                              <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsHighlight}" Value="True">
+                                                  <Setter Property="Foreground" Value="#6A410A"/>
+                                                  <Setter Property="FontWeight" Value="SemiBold"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsPassed}" Value="True">
+                                                  <Setter Property="Foreground" Value="#8B7A5F"/>
+                                                  <Setter Property="TextDecorations" Value="Strikethrough"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsEnded}" Value="True">
+                                                  <Setter Property="Foreground" Value="#8B7A5F"/>
+                                                </DataTrigger>
+                                              </Style.Triggers>
+                                            </Style>
+                                          </TextBlock.Style>
+                                        </TextBlock>
+                                      </Border>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- Details are regular-weight prose, folded to two lines when long -->
+                                <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasCardDetails, Converter={StaticResource BooleanVisibility}}">
+                                  <TextBlock p:LinkText.Text="{Binding CardDetails}" p:LinkText.CompactProseLinks="True"
+                                             p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                             FontSize="12" LineHeight="19" LineStackingStrategy="BlockLineHeight"
+                                             MaxHeight="{Binding CardDetailsMaxHeight}" Foreground="#5A4426"
+                                             SizeChanged="CardDetails_OnSizeChanged"/>
+                                  <ToggleButton HorizontalAlignment="Left" Margin="0,1,0,0" Cursor="Hand" Focusable="False"
+                                                IsChecked="{Binding IsDetailsTextExpanded, Mode=TwoWay}"
+                                                Visibility="{Binding CardDetailsCanExpand, Converter={StaticResource BooleanVisibility}}">
+                                    <ToggleButton.Template>
+                                      <ControlTemplate TargetType="ToggleButton">
+                                        <TextBlock x:Name="Label" Text="展开全文" FontSize="11.5" Foreground="#8A602B"/>
+                                        <ControlTemplate.Triggers>
+                                          <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Label" Property="Text" Value="收起"/>
+                                          </Trigger>
+                                        </ControlTemplate.Triggers>
+                                      </ControlTemplate>
+                                    </ToggleButton.Template>
+                                  </ToggleButton>
+                                </StackPanel>
+
                                 <TextBlock p:LinkText.Text="{Binding LatestVersionSummary}" p:LinkText.CompactProseLinks="True"
-                                           p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" FontSize="11.5"
+                                           p:LinkText.LinkForeground="#775123" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding LatestVersionSummary}" FontSize="11.5"
                                            Foreground="#6E5738" Margin="-12,6,0,0">
                                   <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -1668,9 +1742,51 @@
                                 <Border BorderBrush="#E5D7BF" BorderThickness="0,1,0,0" Padding="0,7,0,0" Margin="-14,7,0,0"
                                         Visibility="{Binding HasRegistration, Converter={StaticResource BooleanVisibility}}">
                                   <StackPanel>
-                                    <TextBlock Text="{Binding RegistrationSessionLabel}" TextWrapping="Wrap" FontSize="11.5"
-                                               Visibility="{Binding ShowsRegistrationSummary, Converter={StaticResource BooleanVisibility}}"
-                                               Foreground="#6E5738"/>
+                                    <!-- Sessions grouped by time; more than two start folded behind a one-line summary -->
+                                    <StackPanel Visibility="{Binding ShowsRegistrationSummary, Converter={StaticResource BooleanVisibility}}">
+                                      <TextBlock Text="{Binding RegistrationSessionLabel}" TextWrapping="Wrap" FontSize="11.5" Foreground="#6E5738"
+                                                 Visibility="{Binding ShowsSessionLabelOnly, Converter={StaticResource BooleanVisibility}}"/>
+                                      <DockPanel Visibility="{Binding ShowsSessionSummary, Converter={StaticResource BooleanVisibility}}">
+                                        <ToggleButton DockPanel.Dock="Right" VerticalAlignment="Top" Cursor="Hand" Focusable="False" Margin="8,1,0,0"
+                                                      IsChecked="{Binding IsSessionListExpanded, Mode=TwoWay}"
+                                                      AutomationProperties.Name="展开或收起活动场次">
+                                          <ToggleButton.Template>
+                                            <ControlTemplate TargetType="ToggleButton">
+                                              <TextBlock x:Name="Label" Text="展开 ▾" FontSize="11.5" Foreground="#8A602B"/>
+                                              <ControlTemplate.Triggers>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                  <Setter TargetName="Label" Property="Text" Value="收起 ▴"/>
+                                                </Trigger>
+                                              </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                          </ToggleButton.Template>
+                                        </ToggleButton>
+                                        <TextBlock Text="{Binding SessionOverview.Summary}" TextWrapping="Wrap" FontSize="12" Foreground="#5A4426"
+                                                   ToolTip="{Binding RegistrationSessionLabel}"/>
+                                      </DockPanel>
+                                      <ItemsControl ItemsSource="{Binding SessionOverview.Slots}" Focusable="False"
+                                                    Visibility="{Binding ShowsSessionSlots, Converter={StaticResource BooleanVisibility}}">
+                                        <ItemsControl.ItemTemplate>
+                                          <DataTemplate>
+                                            <StackPanel Margin="0,4,0,0">
+                                              <TextBlock Text="{Binding Heading}" FontSize="11.5" Foreground="#8B7A5F"/>
+                                              <ItemsControl ItemsSource="{Binding Lines}" Focusable="False">
+                                                <ItemsControl.ItemTemplate>
+                                                  <DataTemplate>
+                                                    <DockPanel Margin="0,1,0,0">
+                                                      <TextBlock DockPanel.Dock="Left" Text="{Binding Room}" Width="72" FontSize="11.5" Foreground="#8B7A5F"
+                                                                 TextTrimming="CharacterEllipsis" ToolTip="{Binding Room}"
+                                                                 Visibility="{Binding HasRoom, Converter={StaticResource BooleanVisibility}}"/>
+                                                      <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="12" Foreground="#4A361A"/>
+                                                    </DockPanel>
+                                                  </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                              </ItemsControl>
+                                            </StackPanel>
+                                          </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                      </ItemsControl>
+                                    </StackPanel>
                                     <StackPanel Visibility="{Binding ShowsRegistrationChoices, Converter={StaticResource BooleanVisibility}}">
                                       <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#5B4320" Margin="0,0,0,4">
                                         <TextBlock.Style>
@@ -1723,7 +1839,7 @@
                                       <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
                                         <Button Content="{Binding ParticipationAction}" Tag="True" Click="Participation_OnClick"
                                                 Style="{StaticResource AcademicChoiceChip}" Margin="0,0,6,0" ToolTip="{Binding ParticipationHint}"/>
-                                        <Button Content="不参加" Tag="False" Click="Participation_OnClick"
+                                        <Button Content="{Binding DeclineAction}" Tag="False" Click="Participation_OnClick"
                                                 Style="{StaticResource AcademicChoiceChip}" Margin="0"/>
                                       </WrapPanel>
                                       <TextBlock Text="{Binding ParticipationQuestion}" TextWrapping="Wrap" FontSize="12.5" FontWeight="SemiBold"

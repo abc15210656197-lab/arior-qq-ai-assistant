@@ -66,11 +66,13 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Assert.Equal((day, new TimeOnly(17, 0)), (parent.Item.Value.Date!.Value, parent.Item.Value.Time!.Value));
                 var attached = Assert.Single(parent.AttachedProposals);
                 Assert.Equal(suggestion.Id, attached.Proposal.Id);
-                var summary = Assert.Single(Descendants(list).OfType<TextBlock>(), text =>
-                    text.Visibility == Visibility.Visible && text.Text.Contains("上午场", StringComparison.Ordinal) &&
-                    text.Text.Contains("下午场", StringComparison.Ordinal));
-                Assert.Contains("11:00", summary.Text, StringComparison.Ordinal);
-                Assert.Contains("14:00", summary.Text, StringComparison.Ordinal);
+                // Two sessions are listed directly, one line each under its time slot.
+                var texts = Descendants(list).OfType<TextBlock>().Where(text => text.Visibility == Visibility.Visible)
+                    .Select(text => text.Text).ToArray();
+                Assert.Contains("上午场", texts);
+                Assert.Contains("下午场", texts);
+                Assert.Contains("上午 11:00–12:00 · 1 场", texts);
+                Assert.Contains("下午 14:00–15:00 · 1 场", texts);
                 var cardButtons = Descendants(list).OfType<Button>().Where(button => button.IsEnabled).ToArray();
                 Assert.Contains(cardButtons, button => button.DataContext == parent && Equals(button.Content, "我要报名"));
                 Assert.Contains(cardButtons, button => button.DataContext == parent && Equals(button.Content, "不参加"));

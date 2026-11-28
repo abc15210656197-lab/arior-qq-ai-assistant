@@ -265,7 +265,7 @@ public sealed class AcademicClarificationPresentationTests
         Assert.Contains(original.Descendants(ui + "Button"), element => (string?)element.Attribute("Click") == "OpenClarificationEvidence_OnClick");
         var item = Assert.Single(list.Descendants(ui + "DataTemplate"), element =>
             (string?)element.Attribute(xaml + "Key") == "ChecklistItemTemplate");
-        Assert.Equal(new[] { "{Binding ParticipationAction}", "不参加" }, item.Descendants(ui + "Button")
+        Assert.Equal(new[] { "{Binding ParticipationAction}", "{Binding DeclineAction}" }, item.Descendants(ui + "Button")
             .Where(element => (string?)element.Attribute("Click") == "Participation_OnClick")
             .Select(element => (string?)element.Attribute("Content")));
     }

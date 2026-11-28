@@ -358,6 +358,8 @@ internal partial class AcademicDrawer
         {
             get
             {
+                // Once registration has closed, the date that matters next is the activity's.
+                if (Status.LeadDate is { } lead) return lead;
                 if (Item.Value.DateOptions is { IsDefaultOrEmpty: false } options)
                     return FormatDateOptions(options);
                 if (Item.Value.Date is { } date)
@@ -370,6 +372,7 @@ internal partial class AcademicDrawer
         {
             get
             {
+                if (Status.LeadTime is { } leadTime) return leadTime;
                 var hasDate = Item.Value.Date is not null || Item.Value.DateOptions is { IsDefaultOrEmpty: false };
                 var baseTime = hasDate ? ScheduleTimeLabel(Item.Value) : (CanPlaceInWeek ? "可排入周历" : "");
                 var suffix = Item.Status == AcademicItemStatus.Cancelled || Item.Value.Change == AcademicChange.Cancel

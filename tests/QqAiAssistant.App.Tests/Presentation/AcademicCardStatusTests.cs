@@ -1,0 +1,173 @@
+using System.Collections.Immutable;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Tests.Presentation;
+
+public sealed class AcademicCardStatusTests
+{
+    // 2026-11-28 is a Saturday; 02:00 UTC is 10:00 in Beijing.
+    private static readonly DateTimeOffset Saturday10 = DateTimeOffset.Parse("2026-11-28T02:00:00Z");
+    private static readonly DateOnly Saturday = new(2026, 11, 28);
+    private static readonly AcademicSource Source = new("m-1", "g-1", "合成课程群", Saturday10);
+
+    private static string Day(DateOnly date) => AcademicDrawer.FormatCompactCardDay(date);
+
+    private static AcademicRegistrationSession Session(DateOnly date, int hour, int endHour, string room, string title) =>
+        new(date, new TimeOnly(hour, 0), new TimeOnly(endHour, 0), room, null, new(Source, title)) { Title = title };
+
+    private static AcademicCandidate Registration(DateOnly deadline, params AcademicRegistrationSession[] sessions) =>
+        new("合成工作坊报名", AcademicItemKind.Task, "原文", Date: deadline, Time: new TimeOnly(17, 0))
+        {
+            Registration = new AcademicRegistration("合成工作坊") { Sessions = ImmutableArray.Create(sessions) }
+        };
+
+    [Fact]
+    public void An_open_registration_lists_the_deadline_before_the_activity()
+    {
+        var value = Registration(Saturday.AddDays(5), Session(Saturday.AddDays(7), 11, 12, "新教-202", "讲座"));
+
+        var status = AcademicCardStatus.For(value, Saturday10);
+
+        Assert.False(status.RegistrationClosed);
+        Assert.Null(status.LeadDate);
+        Assert.Equal(new[] { $"报名截止 {Day(Saturday.AddDays(5))} 17:00 · 还剩 5 天", $"活动 {Day(Saturday.AddDays(7))} 11:00" },
+            status.Chips.Select(chip => chip.Text));
+        Assert.All(status.Chips, chip => Assert.Equal(AcademicStatusTone.Normal, chip.Tone));
+    }
+
+    [Fact]
+    public void A_deadline_within_two_days_stands_out()
+    {
+        var status = AcademicCardStatus.For(Registration(Saturday.AddDays(1), Session(Saturday.AddDays(3), 9, 10, "仙Ⅱ-201", "讲座")), Saturday10);
+
+        Assert.Equal("明天 17:00 报名截止", status.Chips[0].Text);
+        Assert.True(status.Chips[0].IsHighlight);
+    }
+
+    [Fact]
+    public void After_the_deadline_the_activity_leads_and_the_deadline_is_shown_as_passed()
+    {
+        var value = Registration(Saturday.AddDays(-2),
+            Session(Saturday, 11, 12, "新教-202", "上午一"), Session(Saturday, 11, 12, "新教-203", "上午二"),
+            Session(Saturday, 14, 15, "新教-202", "下午"));
+
+        var status = AcademicCardStatus.For(value, Saturday10);
+
+        Assert.True(status.RegistrationClosed);
+        Assert.False(status.ActivityOver);
+        Assert.Equal("今天 11:00 开始", status.Chips[0].Text);
+        Assert.True(status.Chips[0].IsHighlight);
+        Assert.Equal($"报名截止 {Day(Saturday.AddDays(-2))} 17:00", status.Chips[1].Text);
+        Assert.True(status.Chips[1].IsPassed);
+        Assert.Equal("今天 11-28", status.LeadDate);
+        Assert.Equal("11:00 开始", status.LeadTime);
+    }
+
+    [Fact]
+    public void A_running_session_reads_as_in_progress_and_the_next_one_follows_it()
+    {
+        var value = Registration(Saturday.AddDays(-2), Session(Saturday, 11, 12, "新教-202", "上午"), Session(Saturday, 14, 15, "新教-202", "下午"));
+
+        Assert.Equal("进行中 11:00–12:00", AcademicCardStatus.For(value, Saturday10.AddMinutes(90)).Chips[0].Text);
+        Assert.Equal("今天 14:00 开始", AcademicCardStatus.For(value, Saturday10.AddHours(3)).Chips[0].Text);
+    }
+
+    [Fact]
+    public void Once_every_session_is_over_only_the_end_remains()
+    {
+        var value = Registration(Saturday.AddDays(-2), Session(Saturday, 11, 12, "新教-202", "上午"));
+
+        var status = AcademicCardStatus.For(value, Saturday10.AddDays(1));
+
+        Assert.True(status.ActivityOver);
+        var chip = Assert.Single(status.Chips);
+        Assert.Equal($"活动已于 {Day(Saturday)} 结束", chip.Text);
+        Assert.True(chip.IsEnded);
+    }
+
+    [Fact]
+    public void A_plain_event_only_gets_a_chip_when_it_is_near()
+    {
+        var later = new AcademicCandidate("合成讲座", AcademicItemKind.Event, "原文", Date: Saturday.AddDays(12), Time: new TimeOnly(19, 0));
+        var today = later with { Date = Saturday, Time = new TimeOnly(15, 0) };
+
+        Assert.Empty(AcademicCardStatus.For(later, Saturday10).Chips);
+        var chip = Assert.Single(AcademicCardStatus.For(today, Saturday10).Chips);
+        Assert.Equal("今天 15:00 开始", chip.Text);
+        Assert.True(chip.IsHighlight);
+    }
+
+    [Fact]
+    public void A_plain_task_past_its_deadline_is_shown_as_passed()
+    {
+        var value = new AcademicCandidate("第 5 次作业", AcademicItemKind.Task, "原文", Date: Saturday.AddDays(-1), Time: new TimeOnly(18, 0));
+
+        var chip = Assert.Single(AcademicCardStatus.For(value, Saturday10).Chips);
+
+        Assert.Equal($"截止 {Day(Saturday.AddDays(-1))} 18:00", chip.Text);
+        Assert.True(chip.IsPassed);
+    }
+
+    [Fact]
+    public void Sessions_sharing_a_time_are_grouped_and_written_once()
+    {
+        string[] rooms = ["新教-202", "新教-203", "新教-204", "新教-301", "新教-304", "新教-302"];
+        var sessions = rooms.Select((room, index) => Session(Saturday, 11, 12, room, $"讲题{index}"))
+            .Append(Session(Saturday, 14, 15, "新教-202", "下午讲题")).ToArray();
+
+        var overview = AcademicSessionOverview.For(new AcademicRegistration("合成工作坊") { Sessions = ImmutableArray.Create(sessions) })!;
+
+        Assert.True(overview.StartsCollapsed);
+        Assert.Equal($"共 7 场 · {Day(Saturday)} · 上午 11:00–12:00 6 场，下午 14:00–15:00 1 场", overview.Summary);
+        Assert.Equal(new[] { "上午 11:00–12:00 · 6 场", "下午 14:00–15:00 · 1 场" }, overview.Slots.Select(slot => slot.Heading));
+        Assert.Equal(new[] { "新教-202", "新教-203", "新教-204", "新教-301", "新教-302", "新教-304" },
+            overview.Slots[0].Lines.Select(line => line.Room));
+        Assert.Equal("下午讲题", Assert.Single(overview.Slots[1].Lines).Title);
+    }
+
+    [Fact]
+    public void Two_sessions_are_listed_without_a_summary()
+    {
+        var overview = AcademicSessionOverview.For(new AcademicRegistration("合成讲座")
+        {
+            Sessions = ImmutableArray.Create(Session(Saturday, 9, 10, "仙Ⅱ-201", "第一场"), Session(Saturday, 14, 15, "仙Ⅱ-201", "第二场"))
+        })!;
+
+        Assert.Null(overview.Summary);
+        Assert.False(overview.StartsCollapsed);
+        Assert.Equal(2, overview.Slots.Count);
+    }
+
+    [Fact]
+    public void Sessions_on_several_days_name_each_day()
+    {
+        var overview = AcademicSessionOverview.For(new AcademicRegistration("合成培训")
+        {
+            Sessions = ImmutableArray.Create(Session(Saturday, 9, 10, "A", "一"), Session(Saturday.AddDays(1), 9, 10, "A", "二"),
+                Session(Saturday.AddDays(2), 19, 20, "A", "三"))
+        })!;
+
+        Assert.StartsWith($"共 3 场 · {Day(Saturday)} 至 {Day(Saturday.AddDays(2))} · ", overview.Summary);
+        Assert.Equal($"{Day(Saturday.AddDays(2))} 晚上 19:00–20:00 · 1 场", overview.Slots[2].Heading);
+    }
+
+    [Fact]
+    public void The_card_names_the_item_and_asks_whether_the_user_signed_up_after_the_deadline()
+    {
+        var today = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today;
+        var value = Registration(today.AddDays(-1), Session(today.AddDays(1), 11, 12, "新教-202", "讲座")) with
+        {
+            Details = "自愿报名，采用报名加互选模式。"
+        };
+        var row = new AcademicDrawer.AcademicDrawerRow(new AcademicItem("closed", value, AcademicItemStatus.Active, [Source]), null);
+
+        Assert.Equal("合成工作坊报名", row.CardTitle);
+        Assert.Equal("自愿报名，采用报名加互选模式。", row.CardDetails);
+        Assert.Equal("报名已截止，你报上了吗？", row.ParticipationQuestion);
+        Assert.Equal("报上了", row.ParticipationAction);
+        Assert.Equal("没报", row.DeclineAction);
+        Assert.Equal("明天 " + today.AddDays(1).ToString("MM-dd", System.Globalization.CultureInfo.InvariantCulture), row.CardEventDateLabel);
+        Assert.Equal("11:00 开始", row.CardEventSubLabel);
+    }
+}

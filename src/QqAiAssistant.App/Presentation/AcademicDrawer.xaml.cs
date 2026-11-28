@@ -1197,10 +1197,14 @@ internal partial class AcademicDrawer : UserControl
             .Select(revision => new AcademicDrawerHistory(revision)).ToArray() ?? [];
         public bool HasRegistration => Item.Value.Registration is not null;
         public bool AsksParticipation => CanChangeActivity && HasRegistration && !Item.IsCompleted && Item.Participation is null &&
-            Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Held;
-        public string ParticipationQuestion => IsTask ? "你要报名参加吗？" : "你要参加吗？";
-        public string ParticipationAction => IsTask ? "我要报名" : "我要参加";
-        public string ParticipationHint => IsTask
+            Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Held && !Status.ActivityOver;
+        // After the deadline the question is whether the user did sign up; the answers keep the same meaning.
+        public string ParticipationQuestion => Status.RegistrationClosed ? "报名已截止，你报上了吗？" : IsTask ? "你要报名参加吗？" : "你要参加吗？";
+        public string ParticipationAction => Status.RegistrationClosed ? "报上了" : IsTask ? "我要报名" : "我要参加";
+        public string DeclineAction => Status.RegistrationClosed ? "没报" : "不参加";
+        public string ParticipationHint => Status.RegistrationClosed
+            ? "报名已截止。选“报上了”会保留活动场次，可逐场加入周历。"
+            : IsTask
             ? "已核实的报名截止会加入周历。活动场次可逐场选择，报名表请通过原通知提交。"
             : "确认参加后，可逐场选择加入周历。";
         public string RegistrationSessionLabel
