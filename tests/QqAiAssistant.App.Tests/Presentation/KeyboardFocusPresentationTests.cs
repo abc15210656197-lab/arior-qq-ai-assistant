@@ -41,14 +41,15 @@ public sealed class KeyboardFocusPresentationTests
             (string?)style.Attribute(Xaml + "Key") == "DisclosureKeyboardFocus");
         Assert.Empty(focus.Descendants(Ui + "Border"));
 
-        foreach (var document in new[]
+        foreach (var (document, key) in new (XDocument, string?)[]
         {
-            app,
-            XDocument.Load(Path.Combine(fixtures, "AcademicDrawer.layout.xaml")),
-            XDocument.Load(Path.Combine(fixtures, "GroupMemoryManagementView.layout.xaml"))
+            (app, null),
+            (XDocument.Load(Path.Combine(fixtures, "AcademicDrawer.layout.xaml")), null),
+            (XDocument.Load(Path.Combine(fixtures, "GroupMemoryManagementView.layout.xaml")), "MemoryDisclosure")
         })
         {
-            var style = Assert.Single(document.Descendants(Ui + "Style"), item => (string?)item.Attribute("TargetType") == "Expander");
+            var style = Assert.Single(document.Descendants(Ui + "Style"), item =>
+                (string?)item.Attribute("TargetType") == "Expander" && (string?)item.Attribute(Xaml + "Key") == key);
             Assert.Contains(style.Elements(Ui + "Setter"), setter =>
                 (string?)setter.Attribute("Property") == "Focusable" && (string?)setter.Attribute("Value") == "False");
             var toggle = Assert.Single(style.Descendants(Ui + "ToggleButton"));

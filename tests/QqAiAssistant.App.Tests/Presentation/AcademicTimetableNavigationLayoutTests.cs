@@ -69,6 +69,7 @@ public sealed class AcademicTimetableNavigationLayoutTests
         foreach (var element in wrapper.Descendants())
         {
             element.Attribute("Click")?.Remove();
+            element.Attribute("AttachmentClick")?.Remove();
             element.Attribute("PreviewMouseLeftButtonDown")?.Remove();
             element.Attribute("PreviewMouseMove")?.Remove();
         }

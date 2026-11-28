@@ -12,6 +12,7 @@ public sealed class AcademicDrawerLayoutTests
 {
     private static readonly XNamespace Ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+    private static readonly XNamespace Presentation = "clr-namespace:QqAiAssistant.App.Presentation";
 
     [Fact]
     public void SubjectEvidenceSurvivesReloadAndOpensItsSourceWhenTimeIsUnknown()
@@ -31,6 +32,9 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Contains(value.Evidence, row.Evidence);
         Assert.Contains(value.SubjectEvidence.Quote, row.Evidence);
         Assert.Equal(announcement, Assert.Single(row.Sources, source => source.IsSubjectEvidence).Source);
+        Assert.Equal("通知群", row.CardSourceShort);
+        var course = new AcademicDrawer.AcademicDrawerRow(reopened with { Value = reopened.Value with { Course = "流体力学" } }, null);
+        Assert.Contains(course.CardContextPills, pill => pill.Text == "科目 · 流体力学");
         var same = new AcademicDrawer.AcademicDrawerRow(item with { Value = value with
             { ScheduleEvidence = value.SubjectEvidence } }, null);
         Assert.True(same.HasScheduleEvidence);
@@ -417,8 +421,12 @@ public sealed class AcademicDrawerLayoutTests
             detailsFolderActions.Select(button => ((string?)button.Attribute("Tag"), (string?)button.Attribute("Content"))));
         var timeline = Assert.Single(layout.Descendants(Ui + "ListBox"), element =>
             (string?)element.Attribute(Xaml + "Name") == "ItemList");
-        Assert.Contains(timeline.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding SubjectLabel}");
-        Assert.Contains(timeline.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding SourceLabel}");
+        var card = Assert.Single(timeline.Descendants(Ui + "DataTemplate"), element =>
+            (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
+        var context = Assert.Single(card.Descendants(Ui + "ItemsControl"), element =>
+            (string?)element.Attribute("ItemsSource") == "{Binding CardContextPills}");
+        Assert.Contains(context.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding Text}");
+        Assert.Contains(card.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "{Binding CardSourceShort}");
         Assert.Contains(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "AcademicSettings_OnClick");
     }
 
@@ -444,9 +452,17 @@ public sealed class AcademicDrawerLayoutTests
         Assert.All(navigation.Descendants(Ui + "ToggleButton"), tab =>
             Assert.False(string.IsNullOrWhiteSpace((string?)tab.Attribute("Tag"))));
         Assert.DoesNotContain(navigation.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute("Text") == "时间范围");
-        Assert.Empty(navigation.Descendants(Ui + "Button"));
+        var migration = Assert.Single(navigation.Descendants(Ui + "StackPanel"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "CardMigrationPanel");
+        Assert.Equal("Collapsed", (string?)migration.Attribute("Visibility"));
+        var sidebarButtons = navigation.Descendants(Ui + "Button").ToArray();
+        Assert.All(sidebarButtons, button => Assert.Contains(migration, button.Ancestors()));
+        Assert.Equal(new[] { "StartCardMigration_OnClick", "PauseCardMigration_OnClick" },
+            sidebarButtons.Select(button => (string?)button.Attribute("Click")));
         var sidebar = Assert.Single(navigation.Elements(Ui + "StackPanel"));
-        var glance = Assert.Single(sidebar.Elements(Ui + "StackPanel"));
+        var glance = Assert.Single(sidebar.Elements(Ui + "StackPanel"), panel =>
+            panel.Elements(Presentation + "AcademicFlipClock").Any(clock =>
+                (string?)clock.Attribute(Xaml + "Name") == "SidebarFlipClock"));
         Assert.Equal("WorkflowStatus", (string?)glance.ElementsAfterSelf().First().Attribute(Xaml + "Name"));
         Assert.Collection(glance.Elements(),
             clock => Assert.Equal("AcademicFlipClock", clock.Name.LocalName),
@@ -468,7 +484,20 @@ public sealed class AcademicDrawerLayoutTests
             folderActions.Select(button => ((string?)button.Attribute("Tag"), (string?)button.Attribute("Content"))));
         Assert.Contains(timeline.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "RestoreReadItem_OnClick");
         Assert.Contains(timeline.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "OpenHeldWeek_OnClick");
-        Assert.Contains(timeline.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "OpenEvidence_OnClick");
+        var card = Assert.Single(timeline.Descendants(Ui + "DataTemplate"), element =>
+            (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
+        Assert.Contains(card.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
+            (string?)badge.Attribute("Entry") == "{Binding RelatedEvidenceBadge}");
+        var more = Assert.Single(card.Descendants(Ui + "Button"), button =>
+            (string?)button.Attribute(Xaml + "Name") == "CardMoreActionsButton");
+        Assert.Equal("OpenCardActions_OnClick", (string?)more.Attribute("Click"));
+        Assert.Equal(new (string?, string?, string?)[]
+        {
+            ("编辑", "EditItem_OnClick", "{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"),
+            ("重新核对", "RecheckItem_OnClick", "{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}"),
+            ("删除事项", "DeleteUnrelatedItem_OnClick", "{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}")
+        }, more.Descendants(Ui + "MenuItem").Select(item =>
+            ((string?)item.Attribute("Header"), (string?)item.Attribute("Click"), (string?)item.Attribute("Visibility"))));
     }
 
     [Theory]
@@ -502,9 +531,17 @@ public sealed class AcademicDrawerLayoutTests
         Assert.DoesNotContain(settings.Descendants(Ui + "Button"), element =>
             (string?)element.Attribute(Xaml + "Name") == "AcademicReadingScopeButton");
         Assert.Contains(settings.Descendants(), element => element.Name.LocalName == "AcademicReadingRulesView");
-        Assert.Contains(layout.Descendants(Ui + "TextBox"), element =>
-            (string?)element.Attribute("Text") == "{Binding ScheduleEvidence.Quote, Mode=OneWay}");
-        Assert.Contains(layout.Descendants(Ui + "Button"), element =>
+        var card = Assert.Single(layout.Descendants(Ui + "DataTemplate"), element =>
+            (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
+        Assert.Contains(card.Descendants(Presentation + "AcademicEvidenceBadge"), badge =>
+            (string?)badge.Attribute("Entry") == "{Binding LeadScheduleEvidenceBadge}");
+        var weekDetails = Assert.Single(layout.Descendants(Ui + "StackPanel"), element =>
+            (string?)element.Attribute(Xaml + "Name") == "WeekDetailsForm");
+        var schedule = Assert.Single(weekDetails.Descendants(Ui + "Border"), element =>
+            (string?)element.Attribute("Visibility") == "{Binding HasScheduleEvidence, Converter={StaticResource BooleanVisibility}}");
+        Assert.Contains(schedule.Descendants(Ui + "TextBlock"), element =>
+            (string?)element.Attribute(Presentation + "LinkText.Text") == "{Binding ScheduleEvidence.RawQuote}");
+        Assert.Contains(schedule.Descendants(Ui + "Button"), element =>
             (string?)element.Attribute("DataContext") == "{Binding ScheduleEvidence}" &&
             (string?)element.Attribute("Click") == "OpenEvidence_OnClick");
     }

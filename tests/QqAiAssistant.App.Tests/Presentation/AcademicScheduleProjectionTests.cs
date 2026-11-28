@@ -513,7 +513,9 @@ public sealed class AcademicScheduleProjectionTests
                 new XElement(Ui + "ResourceDictionary.MergedDictionaries", new XElement(Ui + "ResourceDictionary",
                     styles.Root!.Element(Ui + "Application.Resources")!.Elements().Select(element => new XElement(element)))),
                 document.Root!.Element(Ui + "UserControl.Resources")!.Elements().Select(element => new XElement(element)))), markup);
-        string[] handlers = ["Click", "PreviewDragOver", "PreviewDragLeave", "PreviewDrop"];
+        // The loose fixture uses production templates without the drawer's code-behind.
+        string[] handlers =
+            ["Click", "AttachmentClick", "PreviewDragOver", "PreviewDragLeave", "PreviewDrop", "PreviewMouseLeftButtonDown", "PreviewMouseMove"];
         foreach (var element in wrapper.Descendants())
             foreach (var handler in handlers)
                 element.Attribute(handler)?.Remove();

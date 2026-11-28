@@ -165,7 +165,9 @@ public sealed class FrozenBackdropTests
         Assert.DoesNotContain(backdrop.Descendants(), element => element.Name.LocalName.EndsWith("Transform", StringComparison.Ordinal));
         Assert.Equal("Fill", (string?)image.Attribute("Stretch"));
         Assert.Equal("True", (string?)backdrop.Attribute("ClipToBounds"));
-        var blur = Assert.Single(layout.Descendants(Ui + "BlurEffect"));
+        // The fixed week-trash glow is decorative and never blurs the drawer content.
+        var blur = Assert.Single(layout.Descendants(Ui + "BlurEffect"), effect =>
+            !effect.Ancestors(Ui + "Ellipse").Any(ellipse => (string?)ellipse.Attribute(Xaml + "Name") == "WeekTrashBloom"));
         Assert.Same(image, blur.Parent!.Parent);
         Assert.Equal(FrozenBackdrop.BlurRadius, double.Parse((string)blur.Attribute("Radius")!, CultureInfo.InvariantCulture));
         Assert.DoesNotContain(layout.Descendants(), element =>

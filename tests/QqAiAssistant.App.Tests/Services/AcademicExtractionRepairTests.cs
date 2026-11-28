@@ -75,7 +75,8 @@ public sealed class AcademicExtractionRepairTests
             DateTimeOffset.UtcNow, "g", "合成群", "model", [Report, Notes], result);
         var held = Assert.Single(run.Entries, entry => entry.MessageId == "notes");
         Assert.Equal(AcademicProcessingEntryOutcome.Failed, held.Outcome);
-        Assert.Contains("放回待处理队列", held.DecisionReason, StringComparison.Ordinal);
+        Assert.Contains("仍待处理", held.DecisionReason, StringComparison.Ordinal);
+        Assert.Contains("事项文字不合规", held.DecisionReason, StringComparison.Ordinal);
         Assert.Equal(AcademicProcessingEntryOutcome.Created, Assert.Single(run.Entries, entry => entry.MessageId == "report").Outcome);
         Assert.Equal((1, 0), (run.RepairRequested, run.RepairFixed));
     }
