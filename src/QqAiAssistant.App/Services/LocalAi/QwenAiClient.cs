@@ -157,7 +157,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         {
             var prepared = PrepareRequest(request, streaming: false, structuredTierOverride: tierOverride);
             cancellationToken.ThrowIfCancellationRequested();
-            var audit = TokenAuditEvents.Current is { Enabled: true }
+            var audit = TokenAuditEvents.ShouldMeasure(request)
                 ? TokenAuditEvents.Measure(request, prepared.Payload.Length, prepared.SystemInstructionBytes, prepared.SystemInstructionChars, streaming: false)
                 : null;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

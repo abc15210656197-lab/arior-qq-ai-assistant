@@ -217,7 +217,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         await RequireChatGptLoginAsync(executable.Path, work, cancellationToken, allowCached: true).ConfigureAwait(false);
         using var visualInputs = await StageImagesAsync(images, cancellationToken).ConfigureAwait(false);
         var stopwatch = Stopwatch.StartNew();
-        var audit = TokenAuditEvents.Current is { Enabled: true }
+        var audit = TokenAuditEvents.ShouldMeasure(request)
             ? TokenAuditEvents.Measure(request, Math.Max(0L, turn.InputBytes - 1024L),
                 turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
                 hasMaterialTools: materials is not null, streaming: progress is not null)

@@ -33,7 +33,8 @@ public enum TokenAuditCallKind
     ChatPublicWeb,
     ChatAcademicImport,
     ChatDirect,
-    MemoryEdit
+    MemoryEdit,
+    AcademicCardMigration
 }
 
 /// <summary>

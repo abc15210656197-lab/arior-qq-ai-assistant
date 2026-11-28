@@ -285,6 +285,7 @@ internal partial class AcademicDrawer : UserControl
     private void ApplySnapshot(AcademicDrawerSnapshot snapshot)
     {
         _snapshot = snapshot;
+        ApplyCardMigrationProgress(snapshot);
         var workflow = _snapshot.Workflow;
         var previewVisible = workflow is { EnabledAtUtc: not null, PreviewConfirmed: false } &&
             _snapshot.EligibleGroups.Any(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal));

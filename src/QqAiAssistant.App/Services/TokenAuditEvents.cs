@@ -61,6 +61,12 @@ public static class TokenAuditEvents
     /// <summary>Persistent SQLite model usage ledger (always active regardless of the diagnostics log toggle).</summary>
     public static LocalModelUsageLedger? Ledger { get; set; }
 
+    internal static bool ShouldMeasure(AiRequest request) => Current is { Enabled: true } ||
+        Ledger is not null && IsCardMigration(request);
+
+    private static bool IsCardMigration(AiRequest request) => request.IsKnowledgeReading &&
+        request.Question.StartsWith(AcademicCardMigration.Instruction, StringComparison.Ordinal);
+
     internal static TokenAuditMeasurement Measure(
         AiRequest request,
         long wireInputBytes,
@@ -283,6 +289,7 @@ public static class TokenAuditEvents
         if (request.IsQuoteRepair) return TokenAuditCallKind.ChatFullReadQuoteRepair;
         if (request.IsKnowledgeReading)
         {
+            if (IsCardMigration(request)) return TokenAuditCallKind.AcademicCardMigration;
             return request.Question.StartsWith(AcademicKnowledgeReview.Instruction, StringComparison.Ordinal)
                 ? TokenAuditCallKind.AcademicKnowledgeReview
                 : TokenAuditCallKind.AcademicKnowledgeMigration;

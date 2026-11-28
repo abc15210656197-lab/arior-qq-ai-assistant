@@ -1008,6 +1008,15 @@
                    AutomationProperties.LiveSetting="Polite"/>
         <TextBlock x:Name="ActionError" TextWrapping="Wrap" FontSize="11" Foreground="#FFCDAC"
                    Margin="0,5,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+        <StackPanel x:Name="CardMigrationPanel" Margin="0,9,5,0" Visibility="Collapsed">
+          <TextBlock x:Name="CardMigrationStatus" Foreground="#F0DBEC" TextWrapping="Wrap" FontSize="11"/>
+          <WrapPanel Margin="0,5,0,0">
+            <Button x:Name="StartCardMigrationButton" Content="整理旧卡片" Click="StartCardMigration_OnClick"
+                    Style="{StaticResource AcademicChoiceChip}"/>
+            <Button x:Name="PauseCardMigrationButton" Content="暂停" Click="PauseCardMigration_OnClick"
+                    Style="{StaticResource AcademicChoiceChip}"/>
+          </WrapPanel>
+        </StackPanel>
         <Border Height="1" Background="#29FFFFFF" Margin="0,12,6,7"/>
 
         <ToggleButton x:Name="AllAgendaTab" Style="{StaticResource AcademicNav}" Click="AllAgendaTab_OnClick"

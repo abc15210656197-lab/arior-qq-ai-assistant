@@ -587,6 +587,7 @@ public sealed partial class MainWindowViewModel
         TokenAuditCallKind.AcademicOfficialLookup or TokenAuditCallKind.AcademicOfficialRepair
             or TokenAuditCallKind.AcademicOfficialRecheck or TokenAuditCallKind.AcademicCommunityLookup
             or TokenAuditCallKind.AcademicCommunityRepair or TokenAuditCallKind.AcademicScheduleReview
+            or TokenAuditCallKind.AcademicCardMigration
             => ("学业补查与复核", "#C57B2B"),
         TokenAuditCallKind.AcademicKnowledgeReview or TokenAuditCallKind.AcademicKnowledgeMigration
             or TokenAuditCallKind.AcademicGroupBackground or TokenAuditCallKind.AcademicMemoryLearning
@@ -606,6 +607,7 @@ public sealed partial class MainWindowViewModel
         TokenAuditCallKind.AcademicCommunityRepair => "社区群修复",
         TokenAuditCallKind.AcademicCommunityChronological => "社区群按序读",
         TokenAuditCallKind.AcademicScheduleReview => "日程复核",
+        TokenAuditCallKind.AcademicCardMigration => "旧卡片整理",
         TokenAuditCallKind.AcademicKnowledgeReview => "知识卡复核",
         TokenAuditCallKind.AcademicKnowledgeMigration => "知识迁移",
         TokenAuditCallKind.AcademicGroupBackground => "群背景学习",
@@ -633,6 +635,7 @@ public sealed partial class MainWindowViewModel
         TokenAuditCallKind.AcademicCommunityRepair => "社区群修复",
         TokenAuditCallKind.AcademicCommunityChronological => "社区群按序提取",
         TokenAuditCallKind.AcademicScheduleReview => "学业日程复核",
+        TokenAuditCallKind.AcademicCardMigration => "学业旧卡片整理",
         TokenAuditCallKind.AcademicKnowledgeReview => "知识卡复核",
         TokenAuditCallKind.AcademicKnowledgeMigration => "知识卡迁移",
         TokenAuditCallKind.AcademicGroupBackground => "群背景学习",
