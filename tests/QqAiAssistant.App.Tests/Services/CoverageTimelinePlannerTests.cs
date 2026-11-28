@@ -45,27 +45,31 @@ public sealed class CoverageTimelinePlannerTests
         Assert.NotEqual(CoverageTimelineState.RequestFinished, result[2].State);
     }
     [Theory]
-    [InlineData(ArchiveTimelineReceiptState.Failed, CoverageTimelineState.Failed)]
-    [InlineData(ArchiveTimelineReceiptState.Paused, CoverageTimelineState.NeedsContinuation)]
-    public void TerminalFailureOrPauseOverridesOldCompletion(ArchiveTimelineReceiptState state, CoverageTimelineState expected)
+    [InlineData(ArchiveTimelineReceiptState.Failed)]
+    [InlineData(ArchiveTimelineReceiptState.Paused)]
+    public void FinishedCoverageKeepsItsColorAndReportsLaterFailureOrPause(ArchiveTimelineReceiptState state)
     {
         var failed = new ArchiveTimelineReceipt("1", Start, Start.AddHours(1), state, ArchiveTimelineReason.CursorRepeated, Start.AddDays(2));
         var snapshot = Snapshot([Done("1", 0, 4), failed], count: 1);
-        Assert.Equal(expected, CoverageTimelinePlanner.Build(snapshot)[0].State);
-        Assert.Equal(CoverageTimelineState.RequestFinished, CoverageTimelinePlanner.Build(snapshot)[1].State);
+        var result = CoverageTimelinePlanner.Build(snapshot);
+        Assert.All(result, segment => Assert.Equal(CoverageTimelineState.RequestFinished, segment.State));
+        Assert.Contains("后续核对提示", Assert.Single(result[0].Conversations).Reason);
+        Assert.Contains("同一位置", Assert.Single(result[0].Conversations).Reason);
+        Assert.DoesNotContain("后续核对提示", Assert.Single(result[1].Conversations).Reason);
         var recovered = snapshot with { Archive = snapshot.Archive with { Receipts = [.. snapshot.Archive.Receipts, Done("1", 0, 1, 3)] } };
-        Assert.Equal(CoverageTimelineState.RequestFinished, CoverageTimelinePlanner.Build(recovered)[0].State);
+        var completed = CoverageTimelinePlanner.Build(recovered)[0];
+        Assert.Equal(CoverageTimelineState.RequestFinished, completed.State);
+        Assert.DoesNotContain("后续核对提示", Assert.Single(completed.Conversations).Reason);
     }
     [Fact]
-    public void AnUnconcludedStartupCheckShowsLoadingRatherThanTheEarlierResult()
+    public void StartupCheckShowsLoadingOnlyWhereDurableCompletionIsMissing()
     {
-        // The last session finished this time; this session's check has not concluded yet.
         var pending = new CoverageTimelineActivity("1", Start, Start.AddHours(2), IsActive: false, IsPending: true);
-        var result = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4)], activities: [pending], count: 1));
-        Assert.Equal(CoverageTimelineState.Loading, result[0].State);
+        var result = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 1), Done("1", 2, 4)], activities: [pending], count: 1));
+        Assert.Equal(CoverageTimelineState.RequestFinished, result[0].State);
         Assert.Equal(CoverageTimelineState.Loading, result[1].State);
         Assert.Equal(CoverageTimelineState.RequestFinished, result[2].State);
-        Assert.Equal(CoverageTimelineSegment.LoadingColor, result[0].Color);
+        Assert.Equal(CoverageTimelineSegment.LoadingColor, result[1].Color);
 
         // An older failure does not show through either, and live work there reads as synchronizing.
         var failed = new ArchiveTimelineReceipt("1", Start, Start.AddHours(1), ArchiveTimelineReceiptState.Failed,
@@ -77,21 +81,25 @@ public sealed class CoverageTimelinePlannerTests
             CoverageTimelinePlanner.Build(Snapshot([], activities: [pending, running], count: 1))[0].State);
 
         // One loading conversation keeps the aggregate from turning green.
-        var mixed = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4), Done("2", 0, 4)],
+        var mixed = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4), Done("2", 1, 4)],
             activities: [pending with { ScopeKey = "2" }]));
         Assert.Equal(CoverageTimelineState.Loading, mixed[0].State);
+        Assert.Equal(CoverageTimelineState.RequestFinished, mixed[1].State);
+        var fullyCovered = CoverageTimelinePlanner.Build(Snapshot([Done("1", 0, 4)], activities: [pending, running], count: 1));
+        Assert.All(fullyCovered, segment => Assert.Equal(CoverageTimelineState.RequestFinished, segment.State));
     }
 
     [Fact]
-    public void ActiveWorkOnlyMarksItsCapturedTimeAndConflictCannotBecomeGreen()
+    public void ActiveWorkOnlyMarksUncoveredBucketsInItsCapturedTime()
     {
-        var snapshot = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)],
-            [new("1", Start.AddHours(1), Start.AddHours(2), true)], 1);
+        var snapshot = Snapshot([Done("1", 0, 1)], [new("1", 2, 1, 1)],
+            [new("1", Start, Start.AddHours(2), true)], 1);
         var result = CoverageTimelinePlanner.Build(snapshot);
         Assert.Equal(CoverageTimelineState.RequestFinished, result[0].State);
         Assert.Equal(CoverageTimelineState.Synchronizing, result[1].State);
         Assert.NotEqual(result[0].Color, result[1].Color);
         Assert.Equal(CoverageTimelineState.NeedsContinuation, result[2].State);
+        Assert.Equal(CoverageTimelineState.Unknown, result[3].State);
     }
     [Theory]
     [InlineData(ArchiveTimelineReceiptState.Failed, CoverageTimelineState.Failed, CoverageTimelineState.Failed)]
@@ -101,14 +109,14 @@ public sealed class CoverageTimelinePlannerTests
     {
         var receipt = new ArchiveTimelineReceipt("1", Start, Start.AddHours(1), receiptState,
             ArchiveTimelineReason.SourceApiRejected, Start.AddDays(2));
-        var activeSnapshot = Snapshot([Done("1", 0, 4), receipt], activities:
+        var activeSnapshot = Snapshot([Done("1", 1, 4), receipt], activities:
             [new("1", Start, Start.AddHours(1), true), new("2", Start, Start.AddHours(1), true)]);
         var activeSegment = CoverageTimelinePlanner.Build(activeSnapshot)[0];
         Assert.Equal(activeExpected, activeSegment.State);
         Assert.Equal(activeExpected, activeSegment.Conversations[0].State);
         Assert.NotEqual("#348163", activeSegment.Color);
 
-        var settledSnapshot = Snapshot([Done("1", 0, 4), receipt]);
+        var settledSnapshot = Snapshot([Done("1", 1, 4), receipt]);
         var settledSegment = CoverageTimelinePlanner.Build(settledSnapshot)[0];
         Assert.Equal(settledExpected, settledSegment.Conversations[0].State);
         Assert.Equal(settledExpected, settledSegment.State);
@@ -116,15 +124,20 @@ public sealed class CoverageTimelinePlannerTests
     [Fact]
     public void ActiveRetryOverridesYellowConflictWhileRunningAndRevertsWhenFinished()
     {
-        var active = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)],
+        var active = Snapshot([Done("1", 0, 2)], [new("1", 2, 1, 1)],
             [new("1", Start, Start.AddHours(4), true)], 1);
         var activeSegments = CoverageTimelinePlanner.Build(active);
-        Assert.Equal(CoverageTimelineState.Synchronizing, activeSegments[0].State);
-        Assert.Equal(0, activeSegments[0].Finished);
+        Assert.Equal(CoverageTimelineState.RequestFinished, activeSegments[0].State);
+        Assert.Equal(1, activeSegments[0].Finished);
         Assert.Equal(CoverageTimelineState.Synchronizing, activeSegments[2].State);
 
-        var settled = Snapshot([Done("1", 0, 4)], [new("1", 2, 1, 1)], count: 1);
+        var settled = active with { Activities = [] };
         Assert.Equal(CoverageTimelineState.NeedsContinuation, CoverageTimelinePlanner.Build(settled)[2].State);
+        var covered = active with { Archive = active.Archive with { Receipts = [Done("1", 0, 4)] } };
+        var green = CoverageTimelinePlanner.Build(covered)[2];
+        Assert.Equal(CoverageTimelineState.RequestFinished, green.State);
+        Assert.Equal(1, Assert.Single(green.Conversations).Conflicts);
+        Assert.Contains("同 ID 内容冲突", Assert.Single(green.Conversations).Reason);
     }
     [Fact]
     public void SynchronizingOverridesNeedsContinuationInSingleAndAggregatedBars()
@@ -139,8 +152,9 @@ public sealed class CoverageTimelinePlannerTests
             count: 2);
         var segments = CoverageTimelinePlanner.Build(snapshot);
 
-        // Chat 1 is actively syncing its entire 4-hour window, covering its own yellow pause at hour 3..4.
-        Assert.All(segments, segment => Assert.Equal(CoverageTimelineState.Synchronizing, segment.Conversations[0].State));
+        // Both chats stay green until hour 3. Only chat 1's unfinished hour is actively syncing.
+        Assert.All(segments.Take(3), segment => Assert.Equal(CoverageTimelineState.RequestFinished, segment.State));
+        Assert.Equal(CoverageTimelineState.Synchronizing, segments[3].Conversations[0].State);
         // Chat 2 is yellow at hour 3..4, yet the aggregated category bar shows purple (Synchronizing > NeedsContinuation).
         Assert.Equal(CoverageTimelineState.NeedsContinuation, segments[3].Conversations[1].State);
         Assert.Equal(CoverageTimelineState.Synchronizing, segments[3].State);

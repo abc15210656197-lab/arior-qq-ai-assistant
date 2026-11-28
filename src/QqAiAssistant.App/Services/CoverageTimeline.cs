@@ -42,6 +42,8 @@ public sealed record CoverageTimelineSegment(DateTimeOffset StartUtc, DateTimeOf
 /// <summary>Conservative visual aggregation. An archive hit is not continuous coverage.</summary>
 public static class CoverageTimelinePlanner
 {
+    private const string FinishedReason = "来源核对请求已翻至起点或来源末尾；不是 QQ 历史完整的证明。";
+    private const string ConflictReason = "存在同 ID 内容冲突；原归档保留，当前来源内容不确定。";
     public const int DisplayBucketCount = 144;
     public static string Label(CoverageTimelineState state) => state switch
     {
@@ -95,18 +97,25 @@ public static class CoverageTimelinePlanner
                 var attempted = closed.Where(item => item.State == ArchiveTimelineReceiptState.Attempted &&
                     !limits.Any(limit => (limit.ObservedUtc ?? DateTimeOffset.MinValue) >= (item.ObservedUtc ?? DateTimeOffset.MinValue))).ToArray();
                 var limit = limits.OrderByDescending(item => item.ObservedUtc).FirstOrDefault();
+                var hasConflict = (count?.Conflicts ?? 0) > 0;
                 CoverageTimelineState state;
                 string reason;
-                // Until this session's own startup check concludes, earlier receipts may still be overturned: show
-                // synchronizing/loading rather than a stale result from an earlier session.
-                if (localActivities.Any(item => item.IsPending))
+                // A persisted receipt establishes that a source check finished. Subsequent attempts and content
+                // conflicts can still be reported in details without invalidating that coverage.
+                if (Covers(localReceipts.Where(item => item.State == ArchiveTimelineReceiptState.Finished), start, end))
+                {
+                    state = CoverageTimelineState.RequestFinished;
+                    reason = FinishedReason;
+                    if (hasConflict) reason += "\n" + ConflictReason;
+                    if (failure is not null)
+                        reason += "\n后续核对提示 · " + Reason(failure.Reason, failure.State == ArchiveTimelineReceiptState.Paused);
+                }
+                else if (localActivities.Any(item => item.IsPending))
                 {
                     var running = localActivities.Any(item => item.IsActive);
                     state = running ? CoverageTimelineState.Synchronizing : CoverageTimelineState.Loading;
                     reason = running ? "这段时间正在执行本机来源补查。" : "本次启动的来源核对尚未完成；完成后显示实际状态。";
                 }
-                // Priority order: Failed (red) > Synchronizing (purple) > NeedsContinuation (yellow) >
-                // Loading (blue) > RequestFinished (green) > Archived > Unknown.
                 else if (failure is { State: ArchiveTimelineReceiptState.Failed })
                 {
                     state = CoverageTimelineState.Failed;
@@ -117,17 +126,17 @@ public static class CoverageTimelinePlanner
                     state = CoverageTimelineState.Synchronizing;
                     reason = "这段时间正在执行本机来源补查。";
                 }
-                else if ((count?.Conflicts ?? 0) > 0)
+                else if (hasConflict)
                 {
                     state = CoverageTimelineState.NeedsContinuation;
-                    reason = "存在同 ID 内容冲突；原归档保留，当前来源内容不确定。";
+                    reason = ConflictReason;
                 }
                 else if (failure is not null)
                 {
                     state = CoverageTimelineState.NeedsContinuation;
                     reason = Reason(failure.Reason, paused: true);
                 }
-                else if (Covers(finished, start, end)) { state = CoverageTimelineState.RequestFinished; reason = "来源核对请求已翻至起点或来源末尾；不是 QQ 历史完整的证明。"; }
+                else if (Covers(finished, start, end)) { state = CoverageTimelineState.RequestFinished; reason = FinishedReason; }
                 else if (attempted.Length != 0) { state = CoverageTimelineState.NeedsContinuation; reason = "曾尝试补查，但这整段没有完成收据，可继续核对。"; }
                 else if ((count?.Messages ?? 0) > 0)
                 {

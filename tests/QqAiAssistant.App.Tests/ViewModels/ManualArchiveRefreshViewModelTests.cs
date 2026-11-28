@@ -206,6 +206,32 @@ public sealed class ManualArchiveRefreshViewModelTests
         Assert.Contains("合成甲群", vm.WorkspaceNoticeMessage);
     }
 
+    [Theory]
+    [InlineData(HistoryFailureCode.Incomplete, false)]
+    [InlineData(HistoryFailureCode.SourceUnavailable, true)]
+    public async Task SegmentRetrySeparatesResumableProgressFromOtherIssuesAndKeepsConflictDetails(
+        HistoryFailureCode code, bool expectedError)
+    {
+        var session = new Session
+        {
+            Result = new(false, [new("10001", code)]) { Warnings = [new("10001", HistoryFailureCode.MessageIdentityConflict)] }
+        };
+        using var vm = Create(session);
+        vm.Groups[0].IsSelected = true;
+        vm.ConfigureCoverageTimeline(session);
+        await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        vm.SelectCoverageSegment(vm.CoverageTimelineSegments[0]);
+
+        await ExecuteAsync(vm.RetryCoverageSegmentCommand);
+
+        Assert.True(vm.HasWorkspaceNotice);
+        Assert.Equal(expectedError, vm.WorkspaceNoticeIsError);
+        Assert.Equal(!expectedError, vm.WorkspaceNoticeMessage.Contains("可以继续补查", StringComparison.Ordinal));
+        Assert.Contains(code.ToString(), vm.AutoSyncIssueDetails);
+        Assert.Contains("合成甲群", vm.WorkspaceNoticeMessage);
+        Assert.Contains("内容存在冲突", vm.WorkspaceNoticeMessage);
+    }
+
     private static MainWindowViewModel Create(Session session, params GroupOptionViewModel[] more) => new(
         new LocalMessageQueryService(new InMemoryMessageCatalog()), [new GroupOptionViewModel("10001", "合成甲群"), .. more],
         new TimeRangeViewModel(Start, Start.AddDays(20), Start, Start.AddDays(1), TimeZoneInfo.Utc,

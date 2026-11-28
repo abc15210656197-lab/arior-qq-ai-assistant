@@ -73,7 +73,7 @@ public sealed class CoverageTimelineViewModelTests
     }
 
     [Fact]
-    public async Task QuestionRecheckReplacesOldGreenBeforeReadingNewMetadataAndKeepsRealGapAfterward()
+    public async Task QuestionRecheckPreservesGreenAndOnlyShowsProgressOnTheRealGap()
     {
         var session = new QuestionSession();
         using var vm = new MainWindowViewModel(new LocalMessageQueryService(new Store()),
@@ -85,20 +85,20 @@ public sealed class CoverageTimelineViewModelTests
         vm.ConfigureCoverageTimeline(source);
         var initial = await source.NextAsync();
         var complete = Snapshot(initial.Scope, initial.Buckets, CoverageTimelineState.RequestFinished);
-        initial.Complete(complete);
-        await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
         var freshStart = Start.AddDays(1);
-        var green = vm.CoverageTimelineSegments[^1].Color;
+        var verifiedEnd = freshStart.AddHours(12);
+        var verified = complete with { Archive = complete.Archive with
+        { Receipts = complete.Archive.Receipts.Select(receipt => receipt with { EndUtc = verifiedEnd }).ToArray() } };
+        initial.Complete(verified);
+        await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Equal(CoverageTimelineState.Unknown, vm.CoverageTimelineSegments[^1].State);
         vm.SelectCoverageSegment(vm.CoverageTimelineSegments[^1]);
 
         var question = vm.EnsureArchiveReadyForQuestionAsync(CancellationToken.None);
-        Assert.All(vm.CoverageTimelineSegments.Where(segment => segment.EndUtc <= freshStart), segment =>
+        Assert.All(vm.CoverageTimelineSegments.Where(segment => segment.EndUtc <= verifiedEnd), segment =>
             Assert.Equal(CoverageTimelineState.RequestFinished, segment.State));
-        Assert.All(vm.CoverageTimelineSegments.Where(segment => segment.EndUtc > freshStart), segment =>
-        {
-            Assert.Equal(CoverageTimelineState.Synchronizing, segment.State);
-            Assert.NotEqual(green, segment.Color);
-        });
+        Assert.All(vm.CoverageTimelineSegments.Where(segment => segment.StartUtc >= verifiedEnd), segment =>
+            Assert.Equal(CoverageTimelineState.Synchronizing, segment.State));
         Assert.Contains("本次提问正在核对", vm.CoverageTimelineDetails);
 
         session.Result.SetResult(new(false, [new("10001", HistoryFailureCode.RateLimitDeferred)]));
@@ -106,9 +106,11 @@ public sealed class CoverageTimelineViewModelTests
         Assert.Equal(CoverageTimelineState.Synchronizing, vm.CoverageTimelineSegments[^1].State);
         var pause = new ArchiveTimelineReceipt("10001", freshStart, Start.AddDays(2),
             ArchiveTimelineReceiptState.Paused, ArchiveTimelineReason.Incomplete, Start.AddDays(4));
-        next.Complete(complete with { Archive = complete.Archive with { Receipts = [.. complete.Archive.Receipts, pause] } });
+        next.Complete(verified with { Archive = verified.Archive with { Receipts = [.. verified.Archive.Receipts, pause] } });
         await vm.CoverageTimelineRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
-        Assert.Equal(CoverageTimelineState.RequestFinished, vm.CoverageTimelineSegments[0].State);
+        var coveredRecheck = vm.CoverageTimelineSegments.First(segment => segment.StartUtc >= freshStart);
+        Assert.Equal(CoverageTimelineState.RequestFinished, coveredRecheck.State);
+        Assert.Contains("后续核对提示", Assert.Single(coveredRecheck.Conversations).Reason);
         Assert.Equal(CoverageTimelineState.NeedsContinuation, vm.CoverageTimelineSegments[^1].State);
         Assert.True(vm.CanContinueWithArchived);
         vm.ContinueWithArchivedCommand.Execute(null);

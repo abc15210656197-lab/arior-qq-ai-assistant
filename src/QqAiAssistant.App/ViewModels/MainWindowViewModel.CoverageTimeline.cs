@@ -117,7 +117,8 @@ public sealed partial class MainWindowViewModel
                 if (segment.EndUtc <= check.StartUtcInclusive || segment.StartUtc >= check.EndUtcExclusive)
                     return segment;
                 var states = segment.Conversations.Select(item =>
-                    check.GroupIds.Contains(item.ScopeKey) && item.State != CoverageTimelineState.Failed
+                    check.GroupIds.Contains(item.ScopeKey) &&
+                    item.State is not (CoverageTimelineState.RequestFinished or CoverageTimelineState.Failed)
                         ? item with { State = CoverageTimelineState.Synchronizing, Reason = "本次提问正在核对这段来源记录。" }
                         : item).ToArray();
                 return segment with { State = CoverageTimelinePlanner.Aggregate(states), Conversations = states };
@@ -274,8 +275,15 @@ public sealed partial class MainWindowViewModel
                 }
                 else if (result.RequestsFinished)
                     SetWorkspaceNotice("这段来源翻页已结束；有内容冲突，已有原文保留。\n" + DescribeWarnings(result), isError: false);
-                else if (!result.RequestsFinished)
-                    SetWorkspaceNotice(DescribeUnfinished(result) + " 已有归档保留。\n" + AutoSyncIssueDetails);
+                else
+                {
+                    var partial = result.Issues.Count > 0 && result.Issues.All(issue => issue.ErrorCode == HistoryFailureCode.Incomplete);
+                    var unfinished = DescribeUnfinished(result);
+                    var note = partial ? " 已有本地记录仍保留，可以继续补查。" : " 已有归档保留。";
+                    var warnings = DescribeWarnings(result);
+                    SetWorkspaceNotice(string.Join("\n", new[] { unfinished + note, AutoSyncIssueDetails, warnings }
+                        .Where(text => text.Length > 0)), isError: !partial);
+                }
             }
         }
         catch (OperationCanceledException) { }

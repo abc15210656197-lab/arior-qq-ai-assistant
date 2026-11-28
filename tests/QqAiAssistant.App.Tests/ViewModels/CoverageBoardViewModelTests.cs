@@ -165,6 +165,41 @@ public sealed class CoverageBoardViewModelTests
     }
 
     [Fact]
+    public void StartingBackfillForThreeChatsKeepsTheCategoryGreenUntilItsUnfinishedTail()
+    {
+        var members = new (string GroupId, string DisplayName)[] { ("1", "会话一"), ("2", "会话二"), ("3", "会话三"), ("4", "会话四") };
+        var greenEnd = Start.AddHours(3);
+        var end = Start.AddHours(4);
+        var archive = new ArchiveCoverageTimeline("10000", Start, end, 4,
+            members.Select(member => new ArchiveTimelineConversation(member.GroupId, member.DisplayName)).ToArray(),
+            [new("1", 2, Messages: 3, Conflicts: 1)],
+            members.Select(member => new ArchiveTimelineReceipt(member.GroupId, Start, member.GroupId == "1" ? greenEnd : end,
+                ArchiveTimelineReceiptState.Finished, ArchiveTimelineReason.None, Start.AddDays(1))).ToArray());
+        var before = CoverageBoardRuns.Build(CoverageTimelinePlanner.Build(new(archive, [])), "分组", members);
+        var activities = members.Take(3).Select(member => new CoverageTimelineActivity(member.GroupId, Start, end, IsActive: true)).ToArray();
+        var active = CoverageBoardRuns.Build(CoverageTimelinePlanner.Build(new(archive, activities)), "分组", members);
+
+        var previousGreen = before.Summary[0];
+        var currentGreen = active.Summary[0];
+        Assert.Equal(CoverageTimelineState.RequestFinished, previousGreen.State);
+        Assert.Equal((previousGreen.StartUtc, previousGreen.EndUtc, previousGreen.State, previousGreen.Detail),
+            (currentGreen.StartUtc, currentGreen.EndUtc, currentGreen.State, currentGreen.Detail));
+        Assert.Equal(previousGreen.GroupIds, currentGreen.GroupIds);
+        Assert.Equal("来源核对请求结束 4", currentGreen.Detail);
+        Assert.Equal(CoverageTimelineState.Synchronizing, active.Summary[1].State);
+        Assert.Equal(greenEnd, active.Summary[1].StartUtc);
+        Assert.Equal(end, active.Summary[1].EndUtc);
+        Assert.Equal(CoverageTimelineState.RequestFinished, Assert.Single(active.Rows["2"]).State);
+        Assert.Equal(CoverageTimelineState.RequestFinished, Assert.Single(active.Rows["4"]).State);
+
+        var green = active.Rows["1"][0];
+        Assert.Equal(CoverageTimelineState.RequestFinished, green.State);
+        Assert.Equal(greenEnd, green.EndUtc);
+        Assert.Contains("同 ID 内容冲突", green.Detail);
+        Assert.Contains("本段归档 3 条", green.Detail);
+    }
+
+    [Fact]
     public void IgnoredChatsAreLeftOutOfTheSummaryButKeepTheirOwnBar()
     {
         static CoverageTimelineConversationStatus Status(string key, CoverageTimelineState state) =>

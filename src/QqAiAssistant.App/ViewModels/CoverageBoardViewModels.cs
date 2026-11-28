@@ -156,6 +156,15 @@ internal static class CoverageBoardRuns
                 end++;
             }
             var reason = first?.Reason is { Length: > 0 } text ? text : CoverageTimelinePlanner.Label(state);
+            if (state == CoverageTimelineState.RequestFinished)
+            {
+                // A single green run can cover a later bucket with a separate integrity or retry warning.
+                var reasons = Enumerable.Range(index, end - index)
+                    .SelectMany(position => indexed[position].GetValueOrDefault(id)?.Reason.Split('\n',
+                        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries) ?? [])
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                if (reasons.Length > 0) reason = string.Join("\n", reasons);
+            }
             runs.Add(new(segments[index].StartUtc, segments[end - 1].EndUtc, state, displayName, [id], $"{reason}\n本段归档 {archived} 条"));
             index = end;
         }

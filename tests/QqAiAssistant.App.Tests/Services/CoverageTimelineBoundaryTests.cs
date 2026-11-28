@@ -87,7 +87,7 @@ public sealed class CoverageTimelineBoundaryTests
         var middle = Start.AddMinutes(30);
         var failed = Failure(Start, end, observedDays: 2);
         var partial = Snapshot(end, 1,
-            [Done(Start, end, 1), failed, Done(Start, middle, 3)]);
+            [failed, Done(Start, middle, 3)]);
         Assert.Equal(CoverageTimelineState.Failed, Assert.Single(CoverageTimelinePlanner.Build(partial)).State);
 
         var stillGapped = partial with
@@ -107,11 +107,12 @@ public sealed class CoverageTimelineBoundaryTests
     }
 
     [Fact]
-    public void AFailureWithUnknownObservationTimeIsNotDeclaredRecoveredByAnUnorderedSuccess()
+    public void AFailureWithUnknownObservationTimeIsNotClearedByAnUnorderedTransientSuccess()
     {
         var end = Start.AddHours(1);
         var failure = Failure(Start, end) with { ObservedUtc = null };
-        var snapshot = Snapshot(end, 1, [failure, Done(Start, end, 3)]);
+        var snapshot = Snapshot(end, 1, [failure],
+            [new("1", Start, end, false, ArchiveTimelineReceiptState.Finished, ObservedUtc: Start.AddDays(3))]);
         Assert.Equal(CoverageTimelineState.Failed, Assert.Single(CoverageTimelinePlanner.Build(snapshot)).State);
     }
 
@@ -121,7 +122,8 @@ public sealed class CoverageTimelineBoundaryTests
         var end = Start.AddHours(1);
         var conversations = Enumerable.Range(1, 40)
             .Select(index => new ArchiveTimelineConversation(index.ToString(), "合成会话 " + index)).ToArray();
-        var receipts = conversations.Select(item => Done(Start, end, 1) with { ScopeKey = item.ScopeKey }).ToList();
+        var receipts = conversations.Where(item => item.ScopeKey != "17")
+            .Select(item => Done(Start, end, 1) with { ScopeKey = item.ScopeKey }).ToList();
         receipts.Add(Failure(Start, end, 2) with { ScopeKey = "17" });
         var snapshot = new CoverageTimelineSnapshot(new ArchiveCoverageTimeline("10000", Start, end, 144,
             conversations, [], receipts), [new("17", Start, end, true)]);
