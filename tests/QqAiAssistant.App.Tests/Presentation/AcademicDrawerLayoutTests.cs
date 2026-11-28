@@ -445,7 +445,10 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Equal("{StaticResource AcademicCardBottomBars}", (string?)historyRow.Attribute("Style"));
         Assert.Equal("0", (string?)historyRow.Attribute("Margin"));
         Assert.Same(historyRow.Parent, Assert.Single(clip.Descendants(Presentation + "AcademicCardHaloSurface")).Parent);
-        Assert.Contains(card.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "关联卡片");
+        Assert.DoesNotContain(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "关联卡片");
+        var linkedButton = Assert.Single(layout.Descendants(Ui + "DataTemplate"), template =>
+            (string?)template.Attribute(Xaml + "Key") == "AcademicRelatedItemButtonTemplate");
+        Assert.Equal("OpenLinkedItem_OnClick", (string?)Assert.Single(linkedButton.Elements(Ui + "Button")).Attribute("Click"));
         Assert.DoesNotContain(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "查看整件事");
         Assert.DoesNotContain(layout.Descendants(), element => (string?)element.Attribute(Xaml + "Name") == "ActivityThreadPage");
         Assert.Contains(layout.Descendants(Ui + "Button"), button => (string?)button.Attribute("Click") == "AcademicSettings_OnClick");

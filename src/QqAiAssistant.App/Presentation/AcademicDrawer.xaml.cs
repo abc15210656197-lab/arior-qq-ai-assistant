@@ -706,10 +706,10 @@ internal partial class AcademicDrawer : UserControl
         ReleaseCardPopupOwner();
     }
 
-    private void OpenCardPopupRelatedItem_OnClick(object sender, RoutedEventArgs args)
+    private void OpenLinkedItem_OnClick(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { DataContext: RelatedCard card }) return;
-        CloseCardPopup();
+        args.Handled = true;
         OpenRelatedCard(card);
     }
 
@@ -1270,7 +1270,7 @@ internal partial class AcademicDrawer : UserControl
             .Select(revision => new AcademicDrawerHistory(revision)).ToArray() ?? [];
         public bool HasRegistration => Item.Value.Registration is not null;
         public bool AsksParticipation => CanChangeActivity && HasRegistration && !Item.IsCompleted && Item.Participation is null &&
-            Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Held && !Status.ActivityOver;
+            Folder is AcademicItemDisposition.Pending or AcademicItemDisposition.Held;
         // After the deadline the question is whether the user did sign up; the answers keep the same meaning.
         public string ParticipationQuestion => Status.RegistrationClosed ? "报名已截止，你报上了吗？" : IsTask ? "你要报名参加吗？" : "你要参加吗？";
         public string ParticipationAction => Status.RegistrationClosed ? "报上了" : IsTask ? "我要报名" : "我要参加";

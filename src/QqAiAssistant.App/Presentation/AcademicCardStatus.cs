@@ -3,7 +3,7 @@ using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Presentation;
 
-internal enum AcademicStatusTone { Normal, Highlight, Passed, Ended }
+internal enum AcademicStatusTone { Normal, Highlight, Passed }
 
 internal sealed record AcademicStatusChip(string Text, AcademicStatusTone Tone)
 {
@@ -12,18 +12,17 @@ internal sealed record AcademicStatusChip(string Text, AcademicStatusTone Tone)
     public AcademicEvidenceBadgeEntry? EvidenceBadge { get; init; }
     public bool IsHighlight => Tone == AcademicStatusTone.Highlight;
     public bool IsPassed => Tone == AcademicStatusTone.Passed;
-    public bool IsEnded => Tone == AcademicStatusTone.Ended;
 }
 
 /// <summary>
 /// Where an item stands at one instant, read only from its saved dates and the Beijing clock; no model
 /// supplies any of it. A deadline or session that has passed is shown as past, the nearest upcoming one
-/// stands out, and once registration has closed the date column follows the activity instead.
+/// stands out, and after registration closes the date column can highlight a current or upcoming session.
 /// </summary>
 internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chips, bool RegistrationClosed,
-    bool ActivityOver, string? LeadDate, string? LeadTime)
+    string? LeadDate, string? LeadTime)
 {
-    internal static readonly AcademicCardStatus None = new([], false, false, null, null);
+    internal static readonly AcademicCardStatus None = new([], false, null, null);
     internal static AcademicCardStatus For(AcademicCandidate value, DateTimeOffset instant, bool includeKeyDates = true)
     {
         var (today, now) = AcademicScheduleClock.BeijingNow(instant);
@@ -57,17 +56,16 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
                 : new List<Occurrence>();
         occurrences.Sort((left, right) => left.Date != right.Date ? left.Date.CompareTo(right.Date)
             : (left.Time ?? TimeOnly.MinValue).CompareTo(right.Time ?? TimeOnly.MinValue));
-        // Without an end time an activity is treated as running until its day ends, never as already over.
+        // A date without a stated end time stays eligible through that day.
         Occurrence? next = null;
         foreach (var occurrence in occurrences)
         {
-            if (occurrence.Date < today || occurrence.Date == today && (occurrence.EndTime ?? AcademicClockTime.EndOfDay) < now) continue;
+            if (occurrence.Date < today || occurrence.Date == today && (occurrence.EndTime ?? AcademicClockTime.EndOfDay) <= now) continue;
             next = occurrence;
             break;
         }
 
         AcademicStatusChip? activity = null;
-        var over = false;
         string? leadDate = null, leadTime = null;
         if (next is { } upcoming)
         {
@@ -92,16 +90,8 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
                 leadTime = start is null ? "活动日" : start + " 开始";
             }
         }
-        else if (occurrences.Count > 0)
-        {
-            over = true;
-            activity = new((registration is null ? "已于 " : "活动已于 ") + AcademicDrawer.FormatCompactCardDay(occurrences[^1].Date) + " 结束",
-                AcademicStatusTone.Ended) { Session = occurrences[^1].Session };
-        }
-
         var chips = new List<AcademicStatusChip>(2);
-        if (over) chips.Add(activity!);
-        else if (closed)
+        if (closed)
         {
             if (activity is not null) chips.Add(activity);
             if (deadline is not null) chips.Add(deadline);
@@ -126,7 +116,7 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
                 chips.Add(new($"{keyDate.Label} {dateLabel}", tone) { KeyDate = keyDate });
             }
         }
-        return new(chips, closed && registration is not null, over, leadDate, leadTime);
+        return new(chips, closed && registration is not null, leadDate, leadTime);
     }
 
     internal static string Range(TimeOnly? start, TimeOnly? end) =>

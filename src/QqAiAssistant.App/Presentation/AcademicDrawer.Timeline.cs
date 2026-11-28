@@ -62,7 +62,7 @@ internal partial class AcademicDrawer
             ? BeijingTime.Of(sent).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture) : null;
         public bool HasRepeatedUpdates => RepeatedUpdates.Count > 0;
         public string RepeatedUpdatesLabel => $"另有 {RepeatedUpdates.Count} 次重复通知，内容无变化";
-        public string UpdateCountLabel => $"更新记录 · {UpdateHistory.Count} 次";
+        public string UpdateCountLabel => HasUpdateTimeline ? $"更新记录 · {UpdateHistory.Count} 次" : "更新记录";
         public bool HasUnseenUpdates => !IsHistoricalActivity && UpdateTimeline.Any(entry => entry.IsUnseen);
 
         internal DateTimeOffset? LatestVisibleUnseenUpdateUtc => UpdateTimeline.Where(entry => entry.IsUnseen)

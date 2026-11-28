@@ -55,7 +55,6 @@ public sealed class AcademicCardStatusTests
         var status = AcademicCardStatus.For(value, Saturday10);
 
         Assert.True(status.RegistrationClosed);
-        Assert.False(status.ActivityOver);
         Assert.Equal("今天 11:00 开始", status.Chips[0].Text);
         Assert.True(status.Chips[0].IsHighlight);
         Assert.Equal($"报名截止 {Day(Saturday.AddDays(-2))} 17:00", status.Chips[1].Text);
@@ -70,20 +69,30 @@ public sealed class AcademicCardStatusTests
         var value = Registration(Saturday.AddDays(-2), Session(Saturday, 11, 12, "新教-202", "上午"), Session(Saturday, 14, 15, "新教-202", "下午"));
 
         Assert.Equal("进行中 11:00–12:00", AcademicCardStatus.For(value, Saturday10.AddMinutes(90)).Chips[0].Text);
-        Assert.Equal("今天 14:00 开始", AcademicCardStatus.For(value, Saturday10.AddHours(3)).Chips[0].Text);
+        Assert.Equal("今天 14:00 开始", AcademicCardStatus.For(value, Saturday10.AddHours(2)).Chips[0].Text);
     }
 
     [Fact]
-    public void Once_every_session_is_over_only_the_end_remains()
+    public void Past_registration_sessions_leave_the_stored_deadline_visible()
     {
         var value = Registration(Saturday.AddDays(-2), Session(Saturday, 11, 12, "新教-202", "上午"));
 
         var status = AcademicCardStatus.For(value, Saturday10.AddDays(1));
 
-        Assert.True(status.ActivityOver);
+        Assert.True(status.RegistrationClosed);
+        Assert.Null(status.LeadDate);
+        Assert.Null(status.LeadTime);
         var chip = Assert.Single(status.Chips);
-        Assert.Equal($"活动已于 {Day(Saturday)} 结束", chip.Text);
-        Assert.True(chip.IsEnded);
+        Assert.Equal($"报名截止 {Day(Saturday.AddDays(-2))} 17:00", chip.Text);
+        Assert.True(chip.IsPassed);
+
+        var pastDay = new DateOnly(2000, 1, 2);
+        var archivedRegistration = Registration(pastDay.AddDays(-1), Session(pastDay, 11, 12, "新教-202", "上午"));
+        var row = new AcademicDrawer.AcademicDrawerRow(
+            new AcademicItem("past-registration", archivedRegistration, AcademicItemStatus.Active, []), null,
+            folder: AcademicItemDisposition.Pending);
+        Assert.True(row.AsksParticipation);
+        Assert.Equal("报上了", row.ParticipationAction);
     }
 
     [Fact]
@@ -96,6 +105,11 @@ public sealed class AcademicCardStatusTests
         var chip = Assert.Single(AcademicCardStatus.For(today, Saturday10).Chips);
         Assert.Equal("今天 15:00 开始", chip.Text);
         Assert.True(chip.IsHighlight);
+
+        var elapsed = AcademicCardStatus.For(today with { EndTime = new TimeOnly(16, 0) }, Saturday10.AddHours(6));
+        Assert.Empty(elapsed.Chips);
+        Assert.Null(elapsed.LeadDate);
+        Assert.Null(elapsed.LeadTime);
     }
 
     [Fact]

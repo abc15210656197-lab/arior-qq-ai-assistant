@@ -121,6 +121,53 @@ public sealed class AcademicDrawerRelatedMessageDataTests
         Assert.False(links.IsExpanded);
     }
 
+    [Fact]
+    public void PendingItemsAndQuestionsAreShownOnlyOnTheOwningCard()
+    {
+        var parent = Item("signup", Source("signup"));
+        var pending = Item("pending", Source("result", 1)) with { TargetItemId = parent.Id };
+        var read = Item("read", Source("location", 2)) with
+        {
+            TargetItemId = parent.Id, Disposition = AcademicItemDisposition.Read
+        };
+        var classifiedElsewhere = Item("unrelated", Source("other", 3)) with { TargetItemId = parent.Id };
+        var question = new AcademicClarificationQuestion("question", "", "", "", "你报上了吗？", "", Source("question", 4),
+            "请确认你是否参加。", AcademicClarificationStatus.Pending, null, OriginalTime, OriginalTime)
+            { ActivityItemId = parent.Id };
+        var answered = question with { Id = "answered", Status = AcademicClarificationStatus.Answered, Answer = "已报名" };
+        var index = AcademicDrawer.BuildRelatedIndex([parent, pending, read, classifiedElsewhere], [question, answered], [],
+            Groups("g"), new Dictionary<string, string>(), pendingItemIds: Groups(parent.Id, pending.Id));
+        var links = new AcademicDrawer.CardLinks();
+        links.Update(index.Items[parent.Id]);
+
+        Assert.Equal(new[] { pending.Id, question.Id }, links.PendingRelatedItems.Select(item => item.Id));
+        Assert.True(links.HasPendingRelatedItems);
+        Assert.True(links.HasArchivedRelatedItems);
+        Assert.Equal(new[] { answered.Id, read.Id, classifiedElsewhere.Id }, links.ArchivedRelatedItems.Select(item => item.Id).Order());
+        Assert.Empty(index.Items[pending.Id].PendingRelatedItems!);
+        Assert.Equal(parent.Id, Assert.Single(index.Items[pending.Id].RelatedCards).Id);
+        Assert.Empty(index.Questions[question.Id].PendingRelatedItems ?? []);
+    }
+
+    [Fact]
+    public void HandlingAChildUpdatesTheInlineListEvenIfItsRelationshipIsUnchanged()
+    {
+        var child = new AcademicDrawer.RelatedCard("result", "录取名单", "通知", null);
+        var thread = new AcademicDrawer.RelatedThread([child], [], [child]);
+        var links = new AcademicDrawer.CardLinks();
+        links.Update(thread);
+        var changed = new List<string?>();
+        links.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+
+        links.Update(thread with { PendingRelatedItems = [] });
+
+        Assert.False(links.HasPendingRelatedItems);
+        Assert.True(links.HasArchivedRelatedItems);
+        Assert.Equal(child, Assert.Single(links.ArchivedRelatedItems));
+        Assert.Contains(nameof(AcademicDrawer.CardLinks.PendingRelatedItems), changed);
+        Assert.Contains(nameof(AcademicDrawer.CardLinks.HasArchivedRelatedItems), changed);
+    }
+
     private static AcademicSource Source(string id, int minutes = 0) => new(id, "g", "通知群", OriginalTime.AddMinutes(minutes));
 
     private static AcademicItem Item(string id, params AcademicSource[] sources) =>

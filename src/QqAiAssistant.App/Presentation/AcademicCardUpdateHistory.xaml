@@ -10,6 +10,12 @@
         <DataTrigger Binding="{Binding HasUpdateTimeline}" Value="True">
           <Setter Property="Visibility" Value="Visible"/>
         </DataTrigger>
+        <DataTrigger Binding="{Binding Links.HasPendingRelatedItems}" Value="True">
+          <Setter Property="Visibility" Value="Visible"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Links.HasArchivedRelatedItems}" Value="True">
+          <Setter Property="Visibility" Value="Visible"/>
+        </DataTrigger>
       </Style.Triggers>
     </Style>
   </UserControl.Style>
@@ -50,8 +56,26 @@
       </Style.Triggers>
     </Style>
   </UserControl.Resources>
+  <StackPanel>
+    <ItemsControl x:Name="PendingRelatedItems" ItemsSource="{Binding Links.PendingRelatedItems}"
+                  ItemTemplate="{DynamicResource AcademicRelatedItemButtonTemplate}" Margin="14,4,14,4"
+                  Visibility="{Binding Links.HasPendingRelatedItems, Converter={StaticResource HistoryVisibility}}"/>
+    <Grid>
+      <Grid.Style>
+        <Style TargetType="Grid">
+          <Setter Property="Visibility" Value="Collapsed"/>
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding HasUpdateTimeline}" Value="True">
+              <Setter Property="Visibility" Value="Visible"/>
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Links.HasArchivedRelatedItems}" Value="True">
+              <Setter Property="Visibility" Value="Visible"/>
+            </DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Grid.Style>
   <Expander x:Name="HistoryExpander" Style="{DynamicResource AcademicBottomCardExpander}"
-            Header="{Binding UpdateCountLabel}" BorderThickness="0" BorderBrush="Transparent" Padding="0"
+            Header="{Binding UpdateCountLabel, FallbackValue=更新记录, TargetNullValue=更新记录}" BorderThickness="0" BorderBrush="Transparent" Padding="0"
             Expanded="History_OnExpanded" Collapsed="History_OnCollapsed">
     <Expander.HeaderTemplate>
       <DataTemplate>
@@ -146,6 +170,11 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </StackPanel>
+      <ItemsControl x:Name="ArchivedRelatedItems" ItemsSource="{Binding Links.ArchivedRelatedItems}"
+                    ItemTemplate="{DynamicResource AcademicRelatedItemButtonTemplate}" Margin="14,4,14,4"
+                    Visibility="{Binding Links.HasArchivedRelatedItems, Converter={StaticResource HistoryVisibility}}"/>
     </StackPanel>
   </Expander>
+    </Grid>
+  </StackPanel>
 </UserControl>

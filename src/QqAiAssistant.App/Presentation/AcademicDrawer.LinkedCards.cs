@@ -25,7 +25,8 @@ internal partial class AcademicDrawer
 
     internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary, bool IsClarification = false);
 
-    internal sealed record RelatedThread(IReadOnlyList<RelatedCard> RelatedCards, IReadOnlyList<RelatedMessage> EvidenceMessages);
+    internal sealed record RelatedThread(IReadOnlyList<RelatedCard> RelatedCards, IReadOnlyList<RelatedMessage> EvidenceMessages,
+        IReadOnlyList<RelatedCard>? PendingRelatedItems = null);
 
     internal sealed class CardLinks : INotifyPropertyChanged
     {
@@ -34,6 +35,11 @@ internal partial class AcademicDrawer
         private RelatedThread? _thread;
         public IReadOnlyList<RelatedCard> RelatedCards => _thread?.RelatedCards ?? [];
         public bool HasRelatedCards => RelatedCards.Count > 0;
+        public IReadOnlyList<RelatedCard> PendingRelatedItems => _thread?.PendingRelatedItems ?? [];
+        public bool HasPendingRelatedItems => PendingRelatedItems.Count > 0;
+        public IReadOnlyList<RelatedCard> ArchivedRelatedItems => HasPendingRelatedItems
+            ? RelatedCards.Except(PendingRelatedItems).ToArray() : RelatedCards;
+        public bool HasArchivedRelatedItems => ArchivedRelatedItems.Count > 0;
         public IReadOnlyList<RelatedMessage> EvidenceMessages => _thread?.EvidenceMessages ?? [];
         public bool HasEvidenceMessages => EvidenceMessages.Count > 0;
         public bool IsExpanded
@@ -51,6 +57,8 @@ internal partial class AcademicDrawer
         {
             if (ReferenceEquals(thread, _thread)) return;
             var previousCards = RelatedCards;
+            var previousPending = PendingRelatedItems;
+            var previousArchived = ArchivedRelatedItems;
             var previousEvidence = EvidenceMessages;
             _thread = thread;
             if (!HasRelatedCards) IsExpanded = false;
@@ -58,6 +66,14 @@ internal partial class AcademicDrawer
                 PropertyChanged?.Invoke(this, new(nameof(RelatedCards)));
             if ((previousCards.Count > 0) != HasRelatedCards)
                 PropertyChanged?.Invoke(this, new(nameof(HasRelatedCards)));
+            if (!previousPending.SequenceEqual(PendingRelatedItems))
+                PropertyChanged?.Invoke(this, new(nameof(PendingRelatedItems)));
+            if ((previousPending.Count > 0) != HasPendingRelatedItems)
+                PropertyChanged?.Invoke(this, new(nameof(HasPendingRelatedItems)));
+            if (!previousArchived.SequenceEqual(ArchivedRelatedItems))
+                PropertyChanged?.Invoke(this, new(nameof(ArchivedRelatedItems)));
+            if ((previousArchived.Count > 0) != HasArchivedRelatedItems)
+                PropertyChanged?.Invoke(this, new(nameof(HasArchivedRelatedItems)));
             if (!previousEvidence.SequenceEqual(EvidenceMessages))
                 PropertyChanged?.Invoke(this, new(nameof(EvidenceMessages)));
             if ((previousEvidence.Count > 0) != HasEvidenceMessages)
@@ -103,8 +119,10 @@ internal partial class AcademicDrawer
         {
             var items = (snapshot.Workflow?.Items ?? []).Where(item => CanNavigateRelatedItem(snapshot, item)).ToArray();
             var runs = snapshot.ProcessingLedger.Where(run => IsRelatedRunAllowed(run, official, community)).ToArray();
+            var pending = items.Where(item => InboxFolder(snapshot, item) == AcademicItemDisposition.Pending)
+                .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             return BuildRelatedIndex(items, VisibleClarifications(snapshot), runs, official,
-                AcademicHistoricalItemLinks.Build(items, runs), community);
+                AcademicHistoricalItemLinks.Build(items, runs), community, pending);
         }).ConfigureAwait(false);
         if (Dispatcher.HasShutdownStarted) return;
         await Dispatcher.InvokeAsync(() =>
@@ -129,7 +147,7 @@ internal partial class AcademicDrawer
     internal static RelatedIndex BuildRelatedIndex(IReadOnlyList<AcademicItem> items,
         IReadOnlyList<AcademicClarificationQuestion> questions, IReadOnlyList<AcademicProcessingRunRecord> runs,
         IReadOnlySet<string> allowedGroups, IReadOnlyDictionary<string, string> parents,
-        IReadOnlySet<string>? allowedCommunityGroups = null)
+        IReadOnlySet<string>? allowedCommunityGroups = null, IReadOnlySet<string>? pendingItemIds = null)
     {
         var community = allowedCommunityGroups ?? allowedGroups;
         bool Allowed(AcademicSource source) => (source.IsCommunity ? community : allowedGroups).Contains(source.GroupId);
@@ -139,6 +157,7 @@ internal partial class AcademicDrawer
             (item.Sources.Count == 0 || item.Sources.Any(Allowed))).ToArray();
         var cards = visible.ToDictionary(item => item.Id, ToRelatedCard, StringComparer.Ordinal);
         var links = visible.ToDictionary(item => item.Id, _ => new List<RelatedCard>(), StringComparer.Ordinal);
+        var pending = visible.ToDictionary(item => item.Id, _ => new List<RelatedCard>(), StringComparer.Ordinal);
         var sources = visible.ToDictionary(item => item.Id,
             item => RelatedSources(item).Where(message => Allowed(message.Original.Source)).ToArray(), StringComparer.Ordinal);
         var owners = visible.SelectMany(item => item.Sources.Where(Allowed)
@@ -152,6 +171,8 @@ internal partial class AcademicDrawer
             if (parentId is null || parentId == item.Id || !cards.TryGetValue(parentId, out var parent)) continue;
             links[item.Id].Add(parent);
             links[parentId].Add(cards[item.Id]);
+            if (pendingItemIds?.Contains(item.Id) ?? item.GetDisposition() == AcademicItemDisposition.Pending)
+                pending[parentId].Add(cards[item.Id]);
         }
 
         foreach (var question in questions)
@@ -161,8 +182,11 @@ internal partial class AcademicDrawer
             if (ownerId is null && owners[RelatedMessageKey(question.Source)].Distinct().Take(2).ToArray() is [var unique])
                 ownerId = unique;
             if (ownerId is null || !cards.TryGetValue(ownerId, out var owner)) continue;
-            links[ownerId].Add(new(question.Id, MemoryDisplayText.Clean(question.Question), "待你确认",
-                question.Status == AcademicClarificationStatus.Pending ? null : "已处理", IsClarification: true));
+            var isPending = question.Status == AcademicClarificationStatus.Pending;
+            var card = new RelatedCard(question.Id, MemoryDisplayText.Clean(question.Question), "待你确认",
+                isPending ? null : "已处理", IsClarification: true);
+            links[ownerId].Add(card);
+            if (isPending) pending[ownerId].Add(card);
             index.Questions[question.Id] = new([owner], []);
         }
 
@@ -190,13 +214,16 @@ internal partial class AcademicDrawer
                 .ThenBy(message => message.Original.Source.GroupId, StringComparer.Ordinal)
                 .ThenBy(message => message.Original.Source.MessageId, StringComparer.Ordinal)
                 .ThenBy(message => message.Original.Source.IsCommunity).ToArray();
-            var related = links[item.Id].DistinctBy(card => (card.Id, card.IsClarification))
-                .OrderBy(card => card.IsClarification).ThenBy(card => card.Title, StringComparer.Ordinal)
-                .ThenBy(card => card.Id, StringComparer.Ordinal).ToArray();
-            if (related.Length > 0 || messages.Length > 0) index.Items[item.Id] = new(related, messages);
+            var related = OrderedCards(links[item.Id]);
+            if (related.Length > 0 || messages.Length > 0)
+                index.Items[item.Id] = new(related, messages, OrderedCards(pending[item.Id]));
         }
         return index;
     }
+
+    private static RelatedCard[] OrderedCards(IEnumerable<RelatedCard> cards) => cards
+        .DistinctBy(card => (card.Id, card.IsClarification)).OrderBy(card => card.IsClarification)
+        .ThenBy(card => card.Title, StringComparer.Ordinal).ThenBy(card => card.Id, StringComparer.Ordinal).ToArray();
 
     private static RelatedCard ToRelatedCard(AcademicItem item) =>
         new(item.Id, AcademicItemTitle.Display(item), item.Value.Kind switch
