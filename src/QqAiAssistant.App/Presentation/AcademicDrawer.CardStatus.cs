@@ -4,6 +4,8 @@ using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Presentation;
 
+internal sealed record AcademicLayeredKeyPoint(string Text, AcademicEvidenceBadgeEntry? EvidenceBadge);
+
 internal partial class AcademicDrawer
 {
     // Lays the details out at the card's actual width, off screen, to decide whether “展开全文” is needed.
@@ -27,6 +29,7 @@ internal partial class AcademicDrawer
         private bool _cardDetailsOverflows;
         private AcademicCardStatus? _status;
         private IReadOnlyList<AcademicStatusChip>? _statusChips;
+        private IReadOnlyList<AcademicLayeredKeyPoint>? _layeredCardKeyPoints;
         private AcademicSessionOverview? _sessionOverview;
         private bool _sessionOverviewRead;
         private bool _isSessionListExpanded;
@@ -37,6 +40,7 @@ internal partial class AcademicDrawer
         {
             get
             {
+                if (CanUseLayeredCardText && Clean(Item.Value.LayeredText?.Headline) is { } headline) return headline;
                 var title = AcademicItemTitle.Display(Item).Trim();
                 var details = Item.Value.Details?.Trim();
                 if (Item.Timetable is not null || string.IsNullOrEmpty(details)) return title;
@@ -48,6 +52,9 @@ internal partial class AcademicDrawer
         {
             get
             {
+                if (HasLayeredCardKeyPoints) return null;
+                if (CanUseLayeredCardText && Clean(Item.Value.OriginalDetails) is { } original)
+                    return CardTitle.Contains(original, StringComparison.Ordinal) ? null : original;
                 var details = Item.Value.Details?.Trim();
                 if (Item.Timetable is not null || string.IsNullOrEmpty(details) || CardTitle.Contains(details, StringComparison.Ordinal))
                     return null;
@@ -56,6 +63,13 @@ internal partial class AcademicDrawer
         }
 
         public bool HasCardDetails => CardDetails is not null;
+
+        private bool CanUseLayeredCardText => Item.Timetable is null && !Item.IsManual;
+
+        public bool HasLayeredCardKeyPoints => CanUseLayeredCardText && Item.Value.LayeredText is { KeyPoints.IsDefaultOrEmpty: false };
+
+        public IReadOnlyList<AcademicLayeredKeyPoint> LayeredCardKeyPoints => _layeredCardKeyPoints ??= HasLayeredCardKeyPoints
+            ? Item.Value.LayeredText!.KeyPoints.Select(point => new AcademicLayeredKeyPoint(point, KeyPointEvidenceBadge(point))).ToArray() : [];
 
         /// <summary>Set from the laid-out width: whether the details need more than the two folded lines.</summary>
         internal bool CardDetailsOverflows
@@ -87,7 +101,9 @@ internal partial class AcademicDrawer
         public double CardDetailsMaxHeight => IsDetailsTextExpanded ? double.PositiveInfinity : CollapsedDetailsHeight;
 
         /// <summary>Computed once per snapshot row; the drawer rebuilds rows whenever the workflow changes.</summary>
-        public AcademicCardStatus Status => _status ??= ShowsStatus ? AcademicCardStatus.For(Item.Value, DateTimeOffset.UtcNow) : AcademicCardStatus.None;
+        public AcademicCardStatus Status => _status ??= ShowsStatus
+            ? AcademicCardStatus.For(Item.Value, DateTimeOffset.UtcNow, includeKeyDates: CanUseLayeredCardText)
+            : AcademicCardStatus.None;
 
         // An earlier version drawn in the update history shows how the card then read, not where it stands now.
         private bool ShowsStatus => Item.Timetable is null && !Item.IsCompleted && Item.Status != AcademicItemStatus.Cancelled &&
@@ -95,7 +111,8 @@ internal partial class AcademicDrawer
 
         public IReadOnlyList<AcademicStatusChip> StatusChips => _statusChips ??= Status.Chips.Select(chip => chip with
         {
-            EvidenceBadge = chip.Session is { } session ? SessionEvidenceBadge(session) : ScheduleEvidenceBadge
+            EvidenceBadge = chip.KeyDate is { } keyDate ? KeyDateEvidenceBadge(keyDate) :
+                chip.Session is { } session ? SessionEvidenceBadge(session) : ScheduleEvidenceBadge
         }).ToArray();
         public bool HasStatusChips => Status.Chips.Count > 0;
 

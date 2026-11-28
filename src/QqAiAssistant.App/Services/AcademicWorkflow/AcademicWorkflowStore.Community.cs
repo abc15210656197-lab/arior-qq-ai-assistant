@@ -108,12 +108,13 @@ public sealed partial class AcademicWorkflowStore
                             learningNotices, throughUtc, allowOwnQuote: candidate.Registration?.GetSessions().Any(leg => leg.Evidence == schedule) == true ||
                                 candidate.ScheduleProposals?.Any(proposal => proposal.Evidence == schedule) == true ||
                                 candidate.ScheduleEvidence == schedule || candidate.LocationEvidence == schedule ||
-                                candidate.Registration?.GetSessions().Any(leg => leg.LocationEvidence == schedule) == true)))
+                                candidate.Registration?.GetSessions().Any(leg => leg.LocationEvidence == schedule) == true ||
+                                CardTextEvidence(candidate).Contains(schedule))))
                         throw new ArgumentException("Community schedule evidence must be bound to this notice within its authorized group and time.", nameof(results));
                     // Leads from other groups are shown as leads (marked as other-group sources), not as confirmations
                     // to perform; only a real doubt the model or a local rule raised puts one in review. A claim that
                     // some arrangement changed or was cancelled never edits that arrangement, so it is a real doubt.
-                    var pending = candidate with
+                    var pending = MarkCommunityCardText(candidate) with
                     {
                         TargetItemId = null,
                         SubjectEvidence = candidate.SubjectEvidence is { } subject
@@ -190,9 +191,10 @@ public sealed partial class AcademicWorkflowStore
                             learningNotices, throughUtc, allowOwnQuote: candidate.Registration?.GetSessions().Any(leg => leg.Evidence == schedule) == true ||
                                 candidate.ScheduleProposals?.Any(proposal => proposal.Evidence == schedule) == true ||
                                 candidate.ScheduleEvidence == schedule || candidate.LocationEvidence == schedule ||
-                                candidate.Registration?.GetSessions().Any(leg => leg.LocationEvidence == schedule) == true)))
+                                candidate.Registration?.GetSessions().Any(leg => leg.LocationEvidence == schedule) == true ||
+                                CardTextEvidence(candidate).Contains(schedule))))
                         throw new ArgumentException("Community schedule evidence must be bound to this notice within its authorized group and time.", nameof(results));
-                    var pending = candidate with
+                    var pending = MarkCommunityCardText(candidate) with
                     {
                         TargetItemId = null,
                         SubjectEvidence = candidate.SubjectEvidence is { } subject

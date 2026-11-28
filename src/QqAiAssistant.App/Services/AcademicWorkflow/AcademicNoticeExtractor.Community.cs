@@ -166,7 +166,9 @@ public sealed partial class AcademicNoticeExtractor
         if (item is null) return context;
         var history = AcademicHistoricalReference.CanReuseSchedule(notice.Text);
         var titleCitations = (item.DisplayTitleSources ?? []).Take(4).Select(source => source?.Source);
-        foreach (var alias in titleCitations.Append(item.ScheduleSource))
+        var keyDateCitations = (DeserializeLayeredReply(item.CardText)?.KeyDates ?? []).Take(MaximumDateOptions)
+            .Select(date => date?.SourceMessageId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        foreach (var alias in titleCitations.Append(item.ScheduleSource).Concat(keyDateCitations).Distinct(StringComparer.Ordinal))
         {
             if (alias is null || !allRows.TryGetValue(alias, out var linked) ||
                 linked.Source.MessageId == notice.Source.MessageId || linked.Source.GroupId != notice.Source.GroupId)
@@ -177,7 +179,7 @@ public sealed partial class AcademicNoticeExtractor
             context[alias] = linked with
             {
                 IsExplicitReplyContext = explicitReply,
-                IsBackgroundOnlyContext = !schedule || !earlier,
+                IsBackgroundOnlyContext = !earlier || !schedule && !keyDateCitations.Contains(alias),
                 IsHistoricalReferenceContext = schedule && earlier && history,
                 IsExpandedContext = schedule && earlier && !explicitReply &&
                     notice.Source.SentAtUtc - linked.Source.SentAtUtc > AcademicNoticeContextSelector.NearbyWindow
@@ -339,7 +341,8 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
         IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions advanced, string? rawOutput = null)
     {
-        if (ReadCalendarCancellation(item, notice, targets: null, community: true) is { } cancellation) return cancellation;
+        if (ReadCalendarCancellation(item, notice, targets: null, community: true) is { } cancellation)
+            return ReadLayeredModel(item!, cancellation, notice, context, sourceAlias);
         if (item is null || item.TargetItem is not null ||
             item.Change != "create" && (item.Change != "update" || item.SameSavedItem is null))
             throw Rejected(DiagnosticFailure.ExtractionCommunityShape, rawOutput);

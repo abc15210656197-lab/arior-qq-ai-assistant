@@ -53,7 +53,7 @@
       </StackPanel>
     </DataTemplate>
     <DataTemplate x:Key="ThreadProgressTemplate">
-      <StackPanel AutomationProperties.Name="{Binding AccessibleLabel}">
+      <StackPanel AutomationProperties.Name="{Binding AccessibleLabel}" Margin="0,0,0,4">
         <Grid Height="13">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
@@ -95,8 +95,11 @@
             </Style>
           </TextBlock.Style>
         </TextBlock>
-        <TextBlock Text="{Binding DateLabel}" Foreground="{DynamicResource AcademicGoldInk}" TextAlignment="Center"
-                   TextWrapping="Wrap" Margin="2,1" FontSize="11"/>
+        <WrapPanel HorizontalAlignment="Center">
+          <TextBlock Text="{Binding DateLabel}" Foreground="{DynamicResource AcademicGoldInk}" TextAlignment="Center"
+                     TextWrapping="Wrap" Margin="2,1" FontSize="11" VerticalAlignment="Center"/>
+          <p:AcademicEvidenceBadge Entry="{Binding EvidenceBadge}" VerticalAlignment="Center"/>
+        </WrapPanel>
         <TextBlock Text="现在" FontSize="11" FontWeight="SemiBold" Foreground="#80551F" TextAlignment="Center"
                    Visibility="{Binding IsCurrent, Converter={StaticResource ThreadVisibility}}"/>
       </StackPanel>
@@ -152,9 +155,11 @@
         <Border Background="{DynamicResource AcademicPaperLight}" BorderBrush="{DynamicResource AcademicGoldLine}"
                 BorderThickness="1" CornerRadius="10" Padding="7,9" Margin="0,0,0,10"
                 Visibility="{Binding HasItems, ElementName=ProgressSteps, Converter={StaticResource ThreadVisibility}}">
-          <ItemsControl x:Name="ProgressSteps" AutomationProperties.Name="事项进度"
+          <ItemsControl x:Name="ProgressSteps" AutomationProperties.Name="事项进度" Tag="1"
                         ItemTemplate="{StaticResource ThreadProgressTemplate}" Focusable="False">
-            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate><UniformGrid Columns="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
           </ItemsControl>
         </Border>
         <ContentControl x:Name="CurrentCard" HorizontalContentAlignment="Stretch" Focusable="False"/>

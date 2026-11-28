@@ -1593,6 +1593,20 @@
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
+                                <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasLayeredCardKeyPoints, Converter={StaticResource BooleanVisibility}}">
+                                  <ItemsControl ItemsSource="{Binding LayeredCardKeyPoints}">
+                                    <ItemsControl.ItemTemplate>
+                                      <DataTemplate>
+                                        <DockPanel Margin="0,1,0,2">
+                                          <TextBlock DockPanel.Dock="Left" Text="•" Foreground="#8A602B" Margin="0,0,6,0"/>
+                                          <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding EvidenceBadge}" VerticalAlignment="Top"/>
+                                          <TextBlock p:LinkText.Text="{Binding Text}" p:LinkText.CompactProseLinks="True"
+                                                     p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" FontSize="12" Foreground="#5A4426"/>
+                                        </DockPanel>
+                                      </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                  </ItemsControl>
+                                </StackPanel>
                                 <!-- Details are regular-weight prose, folded to two lines when long -->
                                 <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasCardDetails, Converter={StaticResource BooleanVisibility}}">
                                   <DockPanel>

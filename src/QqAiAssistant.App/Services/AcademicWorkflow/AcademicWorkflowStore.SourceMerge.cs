@@ -48,7 +48,8 @@ public sealed partial class AcademicWorkflowStore
         // A match against a partial view can add its own source, but cannot replace a field the model never saw.
         if (visible.Sources.Count != stored.Sources.Count || next.SourceOnly || next.Kind == AcademicItemKind.Notice && previous.Kind != next.Kind)
         {
-            items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now);
+            items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now,
+                rebuildCardText: visible.Sources.Count == stored.Sources.Count && next.SourceOnly);
             return true;
         }
         if (signupFollowUp)
@@ -97,7 +98,7 @@ public sealed partial class AcademicWorkflowStore
                     stored.ReviewedScheduleProposalIds) };
             }
             items[index] = ApplyModelFollowUp(stored, parent, incoming, source, now,
-                slot?.Evidence, slot is null ? null : stored.RegistrationSessionId(slot));
+                slot?.Evidence, slot is null ? null : stored.RegistrationSessionId(slot), rebuildCardText: false);
             return true;
         }
         if (previous.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline &&
@@ -174,7 +175,8 @@ public sealed partial class AcademicWorkflowStore
         value = value with { Registration = MergeRegistration(previous.Registration, registration),
             ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals,
                 (corroboration.ScheduleProposals ?? []).Concat(proposals).ToImmutableArray(), stored.ReviewedScheduleProposalIds) };
-        var updated = ApplyModelFollowUp(stored, value, incoming, source, now);
+        var updated = ApplyModelFollowUp(stored, value, incoming, source, now,
+            rebuildCardText: (!timeConflict || applyChange) && !venueConflict);
         items[index] = applyChange ? TrackReadScheduleUpdate(stored, updated, next, source) : updated;
         return true;
     }
@@ -214,28 +216,40 @@ public sealed partial class AcademicWorkflowStore
 
     private static AcademicItem ApplyModelFollowUp(AcademicItem stored, AcademicCandidate value, AcademicItem incoming,
         AcademicSource source, DateTimeOffset now, AcademicScheduleEvidence? earlier = null, string? sessionId = null,
-        string? reviewReason = null)
+        string? reviewReason = null, bool rebuildCardText = true)
     {
         var original = stored.Sources.FirstOrDefault();
         // Keep the original evidence's anchor first and make room for the source of any new claim.
         var sources = stored.Sources.Take(1).Concat(incoming.Sources).Concat(stored.Sources.Skip(1))
             .DistinctBy(entry => (entry.GroupId, entry.MessageId, entry.SentAtUtc))
             .Take(MaximumSourcesPerItem).ToArray();
-        var updated = UpdateValue(stored, value, sources, now);
         var next = incoming.Value;
-        if (stored.Sources.Any(saved => saved.GroupId == source.GroupId && saved.MessageId == source.MessageId && saved.SentAtUtc == source.SentAtUtc))
+        var repeatedSource = stored.Sources.Any(saved => saved.GroupId == source.GroupId &&
+            saved.MessageId == source.MessageId && saved.SentAtUtc == source.SentAtUtc);
+        if (next.HasLayeredModelOutput)
+        {
+            var authoritative = rebuildCardText && !stored.IsManual && !repeatedSource && !next.NeedsReview &&
+                reviewReason is null && stored.ContentSources().All(saved => saved.SentAtUtc <= source.SentAtUtc);
+            var cardText = authoritative ? next : stored.Value;
+            value = value with { LayeredText = cardText.LayeredText, OriginalDetails = cardText.OriginalDetails,
+                LayeredTextEvidence = cardText.LayeredTextEvidence, ChangeDescription = null };
+        }
+        var updated = UpdateValue(stored, value, sources, now);
+        if (repeatedSource)
             return updated;
 
         earlier ??= original is not null ? new(original, stored.Value.Evidence) : null;
         // An image with imperfect OCR can still be opened as an original source.
         // Never display the model's unverified transcription as a direct quotation.
         var current = new AcademicScheduleEvidence(source, next.EvidenceUnverified ? string.Empty : next.Evidence);
-        var summary = string.IsNullOrWhiteSpace(next.Details) ? SupplementTitle(next.DisplayTitle) ?? SupplementTitle(next.Title) : next.Details;
+        var summary = next.OriginalDetails ?? (string.IsNullOrWhiteSpace(next.Details)
+            ? SupplementTitle(next.DisplayTitle) ?? SupplementTitle(next.Title) : next.Details);
         var revision = new AcademicRevision(stored.Value, earlier?.Source ?? source, now)
         {
             ValueGroupIds = stored.ContentSources().Select(s => s.GroupId)
                 .Concat(CandidateScheduleEvidence(stored.Value).Select(e => e.Source.GroupId)).Distinct(StringComparer.Ordinal).ToImmutableArray(),
             ResultValue = updated.Value,
+            ChangeDescription = next.ChangeDescription,
             FollowUp = new(earlier, current, summary, reviewReason ?? next.ModelReason ?? next.SourceMatchReason ?? next.ReviewReason, sessionId)
         };
         return updated with { PreviousValues = RetainAcademicRevisions(new[] { revision }.Concat(stored.PreviousValues ?? [])) };

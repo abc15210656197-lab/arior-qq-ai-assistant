@@ -78,7 +78,9 @@ public sealed partial class AcademicWorkflowStore
             Location = incoming.Value.Location, LocationEvidence = incoming.Value.LocationEvidence,
             Evidence = incoming.Value.Evidence, MemoryRelevance = null
         };
-        items[items.IndexOf(previous)] = UpdateValue(previous, corrected, MergeSources(previous.Sources, incoming.Sources), now);
+        items[items.IndexOf(previous)] = incoming.Value.HasLayeredModelOutput
+            ? ApplyModelFollowUp(previous, corrected, incoming, source, now)
+            : UpdateValue(previous, corrected, MergeSources(previous.Sources, incoming.Sources), now);
         return true;
     }
 

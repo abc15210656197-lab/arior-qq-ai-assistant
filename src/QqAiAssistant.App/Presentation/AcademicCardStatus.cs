@@ -8,6 +8,7 @@ internal enum AcademicStatusTone { Normal, Highlight, Passed, Ended }
 internal sealed record AcademicStatusChip(string Text, AcademicStatusTone Tone)
 {
     internal AcademicRegistrationSession? Session { get; init; }
+    internal AcademicCardKeyDate? KeyDate { get; init; }
     public AcademicEvidenceBadgeEntry? EvidenceBadge { get; init; }
     public bool IsHighlight => Tone == AcademicStatusTone.Highlight;
     public bool IsPassed => Tone == AcademicStatusTone.Passed;
@@ -25,7 +26,7 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
     internal static readonly AcademicCardStatus None = new([], false, false, null, null);
     internal AcademicRegistrationSession? LeadSession { get; init; }
 
-    internal static AcademicCardStatus For(AcademicCandidate value, DateTimeOffset instant)
+    internal static AcademicCardStatus For(AcademicCandidate value, DateTimeOffset instant, bool includeKeyDates = true)
     {
         var (today, now) = AcademicScheduleClock.BeijingNow(instant);
         var registration = value.Registration;
@@ -111,6 +112,21 @@ internal sealed record AcademicCardStatus(IReadOnlyList<AcademicStatusChip> Chip
         {
             if (deadline is not null) chips.Add(deadline);
             if (activity is not null) chips.Add(activity);
+        }
+        if (includeKeyDates && value.LayeredText is { KeyDates.IsDefaultOrEmpty: false } layered)
+        {
+            var keyDates = layered.KeyDates.Where(keyDate => deadline is null || keyDate.Date != value.Date ||
+                    keyDate.Label != "截止" && (registration is null || keyDate.Label != "报名截止"))
+                .DistinctBy(keyDate => (keyDate.Label, keyDate.Date)).OrderBy(keyDate => keyDate.Date).ToArray();
+            var nextKeyDate = chips.Any(chip => chip.IsHighlight) ? null : keyDates.FirstOrDefault(row => row.Date >= today);
+            foreach (var keyDate in keyDates)
+            {
+                var days = keyDate.Date.DayNumber - today.DayNumber;
+                var tone = days < 0 ? AcademicStatusTone.Passed
+                    : keyDate == nextKeyDate && days <= 2 ? AcademicStatusTone.Highlight : AcademicStatusTone.Normal;
+                var dateLabel = keyDate.Date.ToString("MM-dd", CultureInfo.InvariantCulture);
+                chips.Add(new($"{keyDate.Label} {dateLabel}", tone) { KeyDate = keyDate });
+            }
         }
         return new(chips, closed && registration is not null, over, leadDate, leadTime)
             { LeadSession = leadDate is null ? null : next?.Session };

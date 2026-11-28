@@ -278,6 +278,7 @@ public sealed partial class AcademicWorkflowStore
         if (candidate.SubjectEvidence is { } subject) yield return subject;
         if (candidate.ScheduleEvidence is { } own) yield return own;
         if (candidate.LocationEvidence is { } venue) yield return venue;
+        foreach (var evidence in CardTextEvidence(candidate)) yield return evidence;
         foreach (var proposal in candidate.ScheduleProposals ?? [])
         {
             yield return proposal.Evidence;
@@ -289,6 +290,24 @@ public sealed partial class AcademicWorkflowStore
             if (session?.LocationEvidence is { } sessionVenue && sessionVenue != session.Evidence) yield return sessionVenue;
         }
     }
+
+    private static IEnumerable<AcademicScheduleEvidence> CardTextEvidence(AcademicCandidate candidate)
+    {
+        if (candidate.LayeredTextEvidence is { } prose) yield return prose;
+        if (candidate.LayeredText is { KeyDates.IsDefaultOrEmpty: false } text)
+            foreach (var date in text.KeyDates) yield return date.Evidence;
+    }
+
+    private static AcademicCandidate MarkCommunityCardText(AcademicCandidate candidate) => candidate with
+    {
+        LayeredTextEvidence = candidate.LayeredTextEvidence is { } evidence ? CommunityCitation(evidence) : null,
+        LayeredText = candidate.LayeredText is { KeyDates.IsDefaultOrEmpty: false } text
+            ? text with { KeyDates = text.KeyDates.Select(date => date with { Evidence = CommunityCitation(date.Evidence) }).ToImmutableArray() }
+            : candidate.LayeredText
+    };
+
+    private static AcademicScheduleEvidence CommunityCitation(AcademicScheduleEvidence evidence) =>
+        evidence with { Source = evidence.Source with { IsCommunity = true } };
 
     private static AcademicRegistration? MarkCommunityRegistration(AcademicRegistration? registration)
     {
@@ -341,6 +360,8 @@ public sealed partial class AcademicWorkflowStore
                     ScheduleWording = null, UnrepresentableRange = null, ScheduleEvidence = null };
             if (candidate.LocationEvidence is { } venue && !groups.Contains(venue.Source.GroupId))
                 candidate = candidate with { Location = null, LocationEvidence = null };
+            if (CardTextEvidence(candidate).Any(evidence => !groups.Contains(evidence.Source.GroupId)))
+                candidate = candidate with { LayeredText = null, OriginalDetails = null, LayeredTextEvidence = null };
             return candidate;
         }
     }

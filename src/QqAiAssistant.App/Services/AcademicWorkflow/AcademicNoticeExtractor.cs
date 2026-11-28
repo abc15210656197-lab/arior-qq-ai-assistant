@@ -717,9 +717,11 @@ public sealed partial class AcademicNoticeExtractor
         AcademicAdvancedOptions? advanced = null)
     {
         advanced ??= AcademicAdvancedOptions.Default;
-        if (ReadCalendarCancellation(item, notice, targets, community: false) is { } cancellation) return cancellation;
+        if (ReadCalendarCancellation(item, notice, targets, community: false) is { } cancellation)
+            return ReadLayeredModel(item!, cancellation, notice, context, sourceAlias);
         item = NormalizeSavedSessionUpdate(item, notice, targets);
-        if (item is { SourceOnly: true }) return ReadMaterialFollowUp(item, notice);
+        if (item is { SourceOnly: true })
+            return ReadLayeredModel(item, ReadMaterialFollowUp(item, notice), notice, context, sourceAlias);
         if (item is null || !IsText(item.Title, 200) || !IsText(item.Evidence, 2400, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
         var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 2400) ?? (notice.IsImageText
@@ -727,11 +729,12 @@ public sealed partial class AcademicNoticeExtractor
         if (!IsText(quote, 2400, multiline: true))
         {
             var proposal = ReadProposalForUnmatchedSourceQuote(item, notice);
+            if (proposal is not null) proposal = ReadLayeredModel(item, proposal, notice, context, sourceAlias);
             if (proposal is null && item.Change is "update" or "cancel" && item.TargetItem is { } id &&
                 targets?.ContainsKey(id) == true)
             {
                 proposal = ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules,
-                    communityOnly: false, advanced);
+                    communityOnly: false, advanced, sourceAlias);
                 proposal = proposal?.RequireReview(AnchorQuoteReviewReason(notice));
             }
             if (proposal is null) throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound);
@@ -1070,6 +1073,7 @@ public sealed partial class AcademicNoticeExtractor
             UnrepresentableRange = unrepresentableRange,
             TargetItemId = target?.Item.Id
         };
+        candidate = ReadLayeredModel(item, candidate, notice, context, sourceAlias);
         if (reviewRule is null || date is null && options is null && reviewRule == UngroundedDateReviewReason)
             candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
         // "中午前" as 12:00 where the user chose so; the wording is otherwise kept as written.
@@ -1125,7 +1129,8 @@ public sealed partial class AcademicNoticeExtractor
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (item is null) return null;
-        if (ReadCalendarCancellation(item, notice, targets, communityOnly) is { } cancellation) return cancellation;
+        if (ReadCalendarCancellation(item, notice, targets, communityOnly) is { } cancellation)
+            return ReadLayeredModel(item!, cancellation, notice, context, sourceAlias);
         item = NormalizeSavedSessionUpdate(item, notice, targets);
         if (item.SourceOnly) return ReadMaterialFollowUp(item, notice);
         var title = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Title, 200);
@@ -1268,6 +1273,7 @@ public sealed partial class AcademicNoticeExtractor
             ReviewReasonOrigin = reviewOrigin,
             EvidenceUnverified = evidenceUnverified
         };
+        candidate = ReadLayeredModel(item, candidate, notice, context, sourceAlias);
         candidate = candidate with { LearnedRelevance = ReadLearnedRelevance(item, notice, candidate, relevanceRules) };
         if (item.Registration is not null && sourceAlias is not null)
         {
@@ -2673,6 +2679,7 @@ public sealed partial class AcademicNoticeExtractor
         public string? LocationQuote { get; init; }
         public string? ConflictingSavedLocation { get; init; }
         public string? Details { get; init; }
+        public JsonElement? CardText { get; init; }
         public string? DateRole { get; init; }
         public DateOptionReply?[]? DateOptions { get; init; }
         public string? Date { get => _date; init { _date = value; DateWasLeftBlank = value is null; } }

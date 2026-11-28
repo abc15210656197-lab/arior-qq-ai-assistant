@@ -203,6 +203,9 @@ public sealed partial class AcademicWorkflowStore
             // This action extracts the complete notice again. An omitted model summary must not
             // keep an old guess; retain only an old detail that is still directly supported by a quote.
             Details = candidate.Details ?? GroundedRecheckDetails(original, candidate),
+            LayeredText = candidate.HasLayeredModelOutput ? candidate.LayeredText : original.LayeredText,
+            OriginalDetails = candidate.HasLayeredModelOutput ? candidate.OriginalDetails : original.OriginalDetails,
+            LayeredTextEvidence = candidate.HasLayeredModelOutput ? candidate.LayeredTextEvidence : original.LayeredTextEvidence,
             Date = date,
             DateOptions = options,
             Time = time,

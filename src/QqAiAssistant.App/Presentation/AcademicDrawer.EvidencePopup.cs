@@ -67,9 +67,13 @@ internal partial class AcademicDrawer
 
         internal AcademicEvidenceSourceNumbers EvidenceNumbers => _evidenceNumbers ??= new(EvidenceSources());
 
-        public AcademicEvidenceBadgeEntry? TitleEvidenceBadge => FieldBadge("标题", value => Clean(value.DisplayTitle) ?? Clean(value.Title),
-            value => value.SubjectEvidence);
-        public AcademicEvidenceBadgeEntry? DetailsEvidenceBadge => FieldBadge("详情", value => Clean(value.Details));
+        public AcademicEvidenceBadgeEntry? TitleEvidenceBadge => FieldBadge("标题",
+            value => (CanUseLayeredCardText ? Clean(value.LayeredText?.Headline) : null) ?? Clean(value.DisplayTitle) ?? Clean(value.Title),
+            value => CanUseLayeredCardText && Clean(value.LayeredText?.Headline) is not null
+                ? value.LayeredTextEvidence ?? value.SubjectEvidence : value.SubjectEvidence);
+        public AcademicEvidenceBadgeEntry? DetailsEvidenceBadge => FieldBadge("详情",
+            value => (CanUseLayeredCardText ? Clean(value.OriginalDetails) : null) ?? Clean(value.Details),
+            value => CanUseLayeredCardText && Clean(value.OriginalDetails) is not null ? value.LayeredTextEvidence : null);
         public AcademicEvidenceBadgeEntry? AudienceEvidenceBadge => FieldBadge("适用对象", value => Clean(value.Audience));
         public AcademicEvidenceBadgeEntry? CourseEvidenceBadge => FieldBadge("课程", value => Clean(value.Course) ?? Clean(value.GroupCourse));
         public AcademicEvidenceBadgeEntry? LocationEvidenceBadge => FieldBadge("地点", value => Clean(value.Location), value => value.LocationEvidence);
@@ -79,6 +83,22 @@ internal partial class AcademicDrawer
             ScheduleValue, value => value.ScheduleEvidence);
         public AcademicEvidenceBadgeEntry? LeadScheduleEvidenceBadge => Status.LeadSession is { } session
             ? SessionEvidenceBadge(session) : ScheduleEvidenceBadge;
+
+        private AcademicEvidenceBadgeEntry? KeyPointEvidenceBadge(string point) => FieldBadge("参加要点",
+            value => value.LayeredText is { KeyPoints.IsDefaultOrEmpty: false } layer
+                ? layer.KeyPoints.Contains(point, StringComparer.Ordinal) ? point : string.Join("\n", layer.KeyPoints) : null,
+            value => value.LayeredTextEvidence);
+
+        private AcademicEvidenceBadgeEntry? KeyDateEvidenceBadge(AcademicCardKeyDate keyDate) => FieldBadge(keyDate.Label,
+            value => FindKeyDate(value, keyDate)?.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            value => FindKeyDate(value, keyDate)?.Evidence);
+
+        private static AcademicCardKeyDate? FindKeyDate(AcademicCandidate value, AcademicCardKeyDate target)
+        {
+            if (value.LayeredText is not { KeyDates.IsDefaultOrEmpty: false } layer) return null;
+            if (layer.KeyDates.Contains(target)) return target;
+            return layer.KeyDates.Where(date => date.Label == target.Label).Take(2).ToArray() is [var match] ? match : null;
+        }
 
         public AcademicEvidenceBadgeEntry? RelatedEvidenceBadge
         {
@@ -248,6 +268,9 @@ internal partial class AcademicDrawer
             if (value.SubjectEvidence is { } subject) yield return subject.Source;
             if (value.ScheduleEvidence is { } schedule) yield return schedule.Source;
             if (value.LocationEvidence is { } location) yield return location.Source;
+            if (value.LayeredTextEvidence is { } prose) yield return prose.Source;
+            if (value.LayeredText is { KeyDates.IsDefaultOrEmpty: false } text)
+                foreach (var keyDate in text.KeyDates) yield return keyDate.Evidence.Source;
             foreach (var session in value.Registration?.GetSessions() ?? [])
             {
                 yield return session.Evidence.Source;

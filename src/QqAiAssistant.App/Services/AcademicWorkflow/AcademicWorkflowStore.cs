@@ -799,7 +799,10 @@ public sealed partial class AcademicWorkflowStore
             if (incoming.Sources.FirstOrDefault() is { } source) updatedValue = RetainUserSchedule(target, updatedValue, source);
             updatedValue = MergeProposalReview(target, updatedValue, value);
         }
-        var updated = UpdateValue(target, updatedValue, MergeSources(target.Sources, incoming.Sources), now) with
+        var saved = value.HasLayeredModelOutput && incoming.Sources.FirstOrDefault() is { } updateSource
+            ? ApplyModelFollowUp(target, updatedValue, incoming, updateSource, now)
+            : UpdateValue(target, updatedValue, MergeSources(target.Sources, incoming.Sources), now);
+        var updated = saved with
         {
             Status = value.Change == AcademicChange.Cancel ? AcademicItemStatus.Cancelled : target.Status,
             IsAdopted = target.IsAdopted || approved

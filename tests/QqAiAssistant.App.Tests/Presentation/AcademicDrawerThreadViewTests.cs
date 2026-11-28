@@ -33,6 +33,38 @@ public sealed partial class GroupMemoryManagementRenderTests
     }
 
     [Fact]
+    public void Academic_whole_case_uses_validated_key_date_until_its_beijing_day_ends()
+    {
+        var source = new AcademicSource("dates", "workshops", "工作坊群", new(2027, 1, 1, 12, 0, 0, TimeSpan.Zero));
+        var result = new AcademicScheduleEvidence(source, "1月3日公布入选结果。");
+        var session = new AcademicRegistrationSession(new(2027, 1, 4), new(14, 0), null, null, null,
+            new(source, "1月4日下午2点开始。"));
+        var candidate = new AcademicCandidate("陶艺工作坊报名", AcademicItemKind.Task,
+            "1月2日截止报名，1月3日公布入选结果，1月4日下午2点开始。", Date: new(2027, 1, 2), DateRole: AcademicDateRole.Deadline)
+        {
+            Registration = new("陶艺工作坊", session),
+            LayeredText = new(null, [], [new("入选公布", new(2027, 1, 3), result)])
+        };
+        var item = new AcademicItem("workshop", candidate, AcademicItemStatus.Active, [source]);
+        var beforeMidnight = new DateTimeOffset(2027, 1, 3, 15, 59, 0, TimeSpan.Zero);
+        var numbers = new AcademicEvidenceSourceNumbers([source]);
+
+        var waiting = AcademicEventThreadPage.BuildProgress(item, beforeMidnight, numbers);
+        var afterResultDay = AcademicEventThreadPage.BuildProgress(item, beforeMidnight.AddMinutes(1), numbers);
+        var manual = AcademicEventThreadPage.BuildProgress(item with { IsManual = true }, beforeMidnight, numbers);
+
+        Assert.Equal(["报名通知", "报名截止", "入选公布", "活动开始"], waiting.Select(step => step.Label));
+        var publication = Assert.Single(waiting, step => step.IsCurrent);
+        Assert.Equal("入选公布", publication.Label);
+        Assert.Equal("01-03", publication.DateLabel);
+        Assert.Equal("①", publication.EvidenceNumber);
+        Assert.Equal(result.Quote, Assert.Single(publication.EvidenceBadge!.Excerpts).Quote);
+        Assert.Equal("活动开始", Assert.Single(afterResultDay, step => step.IsCurrent).Label);
+        Assert.True(afterResultDay[2].IsPast);
+        Assert.Equal(["报名通知", "报名截止", "活动开始"], manual.Select(step => step.Label));
+    }
+
+    [Fact]
     public void Academic_whole_case_shows_only_the_selected_case_and_restores_the_drawer_twice() => host.Run(() =>
     {
         var now = DateTimeOffset.UtcNow;

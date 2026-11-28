@@ -1,0 +1,129 @@
+using System.Text.Json;
+using QqAiAssistant.App.Services.AcademicWorkflow;
+
+namespace QqAiAssistant.App.Tests.Services;
+
+public sealed partial class AcademicSavedSourceIntegrationTests
+{
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task LayeredTextKeepsExactMilestoneEvidenceInOfficialAndCommunityExtraction(bool community, bool verifyWithProgram)
+    {
+        using var fixture = new Fixture(community);
+        const string quote = "课程助教报名请在课程平台登记。明天公布入选名单。";
+        var source = new AcademicSource("layered", community ? NextGroup : FirstGroup, "课程", Start.AddHours(16), IsCommunity: community);
+        var notice = new AcademicNotice(source, quote);
+        var extractor = new AcademicNoticeExtractor(new Model(request =>
+        {
+            Assert.Contains("报名·多场次", request.Question);
+            Assert.Contains("item.card_text", request.Question);
+            return LayeredReply(quote, """
+                {"headline":"课程助教报名","key_points":["请在课程平台登记"],"key_dates":[
+                    {"label":"入选公布","date":"2026-11-24","quote":"明天公布入选名单"}]}
+                """);
+        }));
+
+        var items = community
+            ? await extractor.ExtractCommunityAsync([notice], verifyWithProgram: verifyWithProgram)
+            : await extractor.ExtractAsync([notice], verifyWithProgram: verifyWithProgram);
+        var candidate = Assert.Single(items[source.MessageId]);
+        var text = Assert.IsType<AcademicCardLayeredText>(candidate.LayeredText);
+        Assert.Equal("课程助教报名", text.Headline);
+        Assert.Equal("请在课程平台登记", Assert.Single(text.KeyPoints));
+        var milestone = Assert.Single(text.KeyDates);
+        Assert.Equal(new DateOnly(2026, 11, 24), milestone.Date); // The message is already 11/23 in Beijing.
+        Assert.Equal(new AcademicScheduleEvidence(source, "明天公布入选名单"), milestone.Evidence);
+        Assert.Equal("课程平台登记，公布后可查询入选名单。", candidate.Details);
+        Assert.Null(candidate.OriginalDetails);
+
+        fixture.Receive(notice, candidate);
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(text, saved.Value.LayeredText);
+        Assert.Equal(new AcademicScheduleEvidence(source, quote), saved.Value.LayeredTextEvidence);
+    }
+
+    [Theory]
+    [InlineData("""{"headline":"这是一句超过十六个汉字长度限制的标题"}""")]
+    [InlineData("""{"headline":"助教报名","key_points":["一","二","三","四"]}""")]
+    [InlineData("""{"headline":"助教报名","key_points":["11/2公布名单"]}""")]
+    [InlineData("""{"headline":"助教报名","key_points":["9:00公布名单"]}""")]
+    [InlineData("""{"headline":"助教报名","key_dates":[{"label":"入选公布","date":"2026-11-02","quote":"11/2"}]}""")]
+    [InlineData("""{"headline":"助教报名","key_dates":[{"label":"入选公布","date":"2026-11-20","quote":"11月20日公布名单"}]}""")]
+    [InlineData("""{"headline":"助教报名","key_dates":[{"label":"入选公布","date":"2026-11-20","quote":"11/20公布名单","source_message_id":"unbound"}]}""")]
+    [InlineData("""{"headline":"助教报名","key_points":"怎么做"}""")]
+    public async Task InvalidLayerFallsBackToVerbatimWithoutDiscardingTheItemOrItsDetails(string proposed)
+    {
+        const string quote = "课程助教报名请在课程平台登记。11/20公布名单。登记窗口19:00开放。";
+        var notice = new AcademicNotice(new("layered", FirstGroup, "课程", Start), quote);
+        var extractor = new AcademicNoticeExtractor(new Model(_ => LayeredReply(quote, proposed)));
+
+        var candidate = Assert.Single((await extractor.ExtractAsync([notice]))[notice.Source.MessageId]);
+
+        Assert.Equal("课程助教报名", candidate.Title);
+        Assert.Null(candidate.LayeredText);
+        Assert.Equal(quote, candidate.OriginalDetails);
+        Assert.Equal("课程平台登记，公布后可查询入选名单。", candidate.Details);
+    }
+
+    [Fact]
+    public async Task CommunityChronologyCanCiteAnEarlierBoundMilestone()
+    {
+        const string quote = "课程助教报名请在课程平台登记。";
+        var earlier = new AcademicNotice(new("earlier", NextGroup, "课程", Start, IsCommunity: true), "入选名单11月25日公布。");
+        var current = new AcademicNotice(earlier.Source with { MessageId = "current", SentAtUtc = Start.AddMinutes(1) }, quote);
+        var extractor = new AcademicNoticeExtractor(new Model(_ => LayeredReply(quote, """
+            {"headline":"课程助教报名","key_dates":[{"label":"入选公布","date":"2026-11-25",
+                "quote":"入选名单11月25日公布","source_message_id":"m1"}]}
+            """, "m2")));
+        IReadOnlyList<AcademicNotice> bound = [];
+
+        var result = await extractor.ExtractCommunityChronologicalAsync([current], [earlier], default, null, null,
+            "test", "low", (_, sources) => bound = sources);
+
+        var layer = Assert.IsType<AcademicCardLayeredText>(Assert.Single(result[current.Source.MessageId]).LayeredText);
+        Assert.Equal(earlier.Source, Assert.Single(layer.KeyDates).Evidence.Source);
+        Assert.Equal(earlier.Source, Assert.Single(bound).Source);
+    }
+
+    [Fact]
+    public void ModelFollowUpReplacesTheWholeLayerAndPersistsItsVersionAndOriginalDetail()
+    {
+        using var fixture = new Fixture();
+        var first = new AcademicSource("layered-first", FirstGroup, "课程", Start.AddMinutes(1));
+        var before = new AcademicCardLayeredText("课程助教报名", ["填写纸质表"], []);
+        const string original = "课程助教报名请填写纸质表。";
+        fixture.Receive(new(first, original), new("课程助教报名", AcademicItemKind.Task, original, Details: original)
+        {
+            LayeredText = before, LayeredTextEvidence = new(first, original)
+        });
+        var card = Assert.Single(fixture.Store.Snapshot().Items);
+        var later = first with { MessageId = "layered-later", SentAtUtc = first.SentAtUtc.AddMinutes(10) };
+        const string update = "课程助教报名改用在线表单，需附上课表。";
+        var after = new AcademicCardLayeredText("课程助教报名", ["改用在线表单", "附上课表"], []);
+        fixture.Receive(new(later, update), new("课程助教报名", AcademicItemKind.Task, update, Details: "请提交电子材料。")
+        {
+            SameSavedItemId = card.Id, LayeredText = after, LayeredTextEvidence = new(later, update),
+            ChangeDescription = "改用在线表单并附课表"
+        });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+
+        Assert.Equal(card.Id, saved.Id);
+        Assert.Equal(after, saved.Value.LayeredText);
+        Assert.Equal(new AcademicScheduleEvidence(later, update), saved.Value.LayeredTextEvidence);
+        Assert.Equal(original, saved.Value.Details);
+        var revision = Assert.Single(saved.PreviousValues!);
+        Assert.Equal("改用在线表单并附课表", revision.ChangeDescription);
+        Assert.Equal(before, revision.Value.LayeredText);
+        Assert.Equal(after, revision.ResultValue!.LayeredText);
+    }
+
+    private static string LayeredReply(string quote, string card, string alias = "m1") => $$"""
+        [{"source":"{{alias}}","items":[{"title":"课程助教报名","kind":"task","change":"create",
+          "evidence":{{JsonSerializer.Serialize(quote)}},"summary":"课程平台登记，公布后可查询入选名单。",
+          "date":null,"time":null,"end_time":null,"card_text":{{card}}}]}]
+        """;
+}

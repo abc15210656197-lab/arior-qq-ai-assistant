@@ -49,7 +49,7 @@ internal partial class AcademicDrawer
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats)? _timeline;
 
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) Timeline =>
-            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, EvidenceNumbers);
+            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, EvidenceNumbers, UpdateDescriptionFor);
 
         /// <summary>Newest first, without repeats; each entry says what changed and shows the card as it then stood.</summary>
         public IReadOnlyList<AcademicTimelineEntry> UpdateTimeline => Timeline.Updates;
@@ -68,8 +68,15 @@ internal partial class AcademicDrawer
         public string? LatestUnseenChange => UpdateTimeline.FirstOrDefault(entry => entry.IsUnseen) is { } entry
             ? $"最近 {entry.ShortTimeLabel}：{entry.ChangeLines.FirstOrDefault() ?? entry.KindLabel}" : null;
 
+        private string? UpdateDescriptionFor(AcademicCardVersion version) =>
+            VersionOwner.IsUpdateHistoryRestricted || version.Source is not { } source ? null :
+                VersionOwner.PreviousValues?.FirstOrDefault(revision => !revision.IsExactDuplicate &&
+                    revision.ChangedAtUtc == version.AppliedAtUtc &&
+                    revision.FollowUp is { } followUp && IsSameEvidenceMessage(followUp.Current.Source, source))?.ChangeDescription;
+
         internal static (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) BuildTimeline(
-            IReadOnlyList<AcademicCardVersion> versions, DateTimeOffset seenThroughUtc, AcademicEvidenceSourceNumbers? sourceNumbers = null)
+            IReadOnlyList<AcademicCardVersion> versions, DateTimeOffset seenThroughUtc,
+            AcademicEvidenceSourceNumbers? sourceNumbers = null, Func<AcademicCardVersion, string?>? describe = null)
         {
             if (versions.Count <= 1 && versions.All(version => !version.IsSupplement)) return ([], []);
             sourceNumbers ??= new(versions.Select(version => version.Source).OfType<AcademicSource>());
@@ -91,11 +98,12 @@ internal partial class AcademicDrawer
                     continue;
                 }
                 var previous = versions.Skip(index + 1).FirstOrDefault(entry => !entry.IsExactDuplicate);
+                var summary = Clean(describe?.Invoke(version)) ?? version.Summary;
                 IReadOnlyList<AcademicVersionChange> changes = version.IsOriginal
                     ? [new(AcademicChangeKind.FirstNotice, "")]
                     : previous?.Value is null || version.Value is null
-                        ? [new(AcademicChangeKind.Unverifiable, version.Summary is { Length: > 0 } summary ? summary.Trim() : "这次更新的内容当前无法核对")]
-                        : AcademicVersionChanges.Between(previous.Value, version.Value, version.Summary);
+                        ? [new(AcademicChangeKind.Unverifiable, Clean(summary) ?? "这次更新的内容当前无法核对")]
+                        : AcademicVersionChanges.Between(previous.Value, version.Value, summary);
                 var unseen = version.IsSupplement && version.AppliedAtUtc is { } applied && applied > seenThroughUtc;
                 if (changes[0].Kind == AcademicChangeKind.Repeat)
                 {
