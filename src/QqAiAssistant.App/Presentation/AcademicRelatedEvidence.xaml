@@ -36,13 +36,9 @@
   <ItemsControl x:Name="MessageItems">
     <ItemsControl.ItemTemplate>
       <DataTemplate>
-        <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource MessageLine}" Padding="0,7,0,3"
-                Margin="0,5,0,0" Visibility="{Binding IsVisible, Converter={StaticResource ToVisibility}}">
-          <StackPanel>
-            <TextBlock Text="{Binding Heading}" FontSize="12" FontWeight="SemiBold"
-                       Foreground="{StaticResource MessageInk}" TextWrapping="Wrap"/>
+        <StackPanel Margin="0,7,0,2" Visibility="{Binding IsVisible, Converter={StaticResource ToVisibility}}">
             <TextBlock Text="{Binding Source}" TextWrapping="Wrap" FontSize="11"
-                       Foreground="{StaticResource MessageMutedInk}" Margin="0,2,0,0"/>
+                       Foreground="{StaticResource MessageMutedInk}"/>
             <TextBlock p:LinkText.Text="{Binding Message.Quote}" p:LinkText.LinkForeground="#775123" p:LinkText.CompactProseLinks="True"
                        TextWrapping="Wrap" Foreground="{StaticResource MessageInk}" FontSize="12"
                        Margin="0,4,0,0" Visibility="{Binding HasText, Converter={StaticResource ToVisibility}}"/>
@@ -63,8 +59,7 @@
             <TextBlock Text="{Binding ImageNotice}" TextWrapping="Wrap" Foreground="#8B5321" FontSize="11"
                        AutomationProperties.LiveSetting="Polite"
                        Visibility="{Binding HasImageNotice, Converter={StaticResource ToVisibility}}"/>
-          </StackPanel>
-        </Border>
+        </StackPanel>
       </DataTemplate>
     </ItemsControl.ItemTemplate>
   </ItemsControl>

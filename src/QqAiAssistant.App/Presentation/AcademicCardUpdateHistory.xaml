@@ -32,6 +32,7 @@
     </Style>
   </UserControl.Resources>
   <Expander x:Name="HistoryExpander" Style="{DynamicResource AcademicBottomCardExpander}" Header="更新记录"
+            BorderThickness="0" BorderBrush="Transparent" Padding="0"
             Tag="{Binding Items.Count, ElementName=HistoryItems}">
     <Expander.HeaderTemplate>
       <DataTemplate>

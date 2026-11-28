@@ -801,8 +801,15 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         var workflow = new AcademicWorkflowSnapshot(true, now, [], [item], 0, 0, true, true, null, 1);
         var provider = new SyntheticSource(workflow, []) { RecheckedRegistration = activity };
         var drawer = new AcademicDrawer(provider);
+        var host = new Window
+        {
+            Content = drawer, Width = 850, Height = 620, Left = -10000, Top = -10000,
+            WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false
+        };
         try
         {
+            host.Show();
+            Assert.NotNull(PresentationSource.FromVisual(drawer));
             if (legacyHeld)
             {
                 var held = Assert.IsType<ToggleButton>(drawer.FindName("HeldTab"));
@@ -843,16 +850,29 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             var sourceDetails = Assert.Single(Descendants(rows).OfType<Expander>(), element => Equals(element.Header, "详情与来源"));
             sourceDetails.IsExpanded = true;
             Layout(drawer, 850, 620);
-            var links = Descendants(sourceDetails).OfType<Button>()
-                .Where(button => button.DataContext is AcademicDrawer.LinkedScheduleRow)
-                .Select(button => Assert.IsType<AcademicDrawer.LinkedScheduleRow>(button.DataContext)).ToArray();
+            var fieldText = Descendants(sourceDetails).OfType<TextBlock>().Where(block => block.IsVisible).ToArray();
+            var links = fieldText
+                .Where(block => block.DataContext is AcademicDrawer.LinkedScheduleRow field && block.Text == field.Heading)
+                .Select(block => Assert.IsType<AcademicDrawer.LinkedScheduleRow>(block.DataContext)).ToArray();
             string[] expectedHeadings = legacyHeld
                 ? ["报名截止依据", "公开讲座 · 时间依据", "现场交流 · 时间依据"]
                 : ["报名截止依据", "活动时间依据"];
             AcademicScheduleEvidence[] expectedProofs = legacyHeld ? [deadlineProof, sessionProof, secondProof] : [deadlineProof, sessionProof];
             Assert.Equal(expectedHeadings, links.Select(link => link.Heading));
             Assert.Equal(expectedProofs.Select(proof => proof.Quote), links.Select(link => link.Quote));
+            Assert.All(links, link => Assert.Contains(fieldText,
+                block => ReferenceEquals(block.DataContext, link) && block.Text == link.Quote));
             Assert.Equal(expectedProofs.Select(proof => proof.LinkedMaterial!.Url), links.Select(link => link.Uri?.AbsoluteUri));
+            var strip = Assert.Single(Descendants(rows).OfType<AcademicAttachmentStrip>(),
+                control => control.IsVisible && Equals(control.ItemsSource, row.CardAttachments.Items));
+            foreach (var proof in expectedProofs)
+            {
+                var uri = new Uri(proof.LinkedMaterial!.Url);
+                var material = Assert.Single(Assert.IsAssignableFrom<IEnumerable<AcademicCardAttachment>>(strip.ItemsSource),
+                    attachment => attachment.WebUri == uri);
+                Assert.Single(Descendants(strip).OfType<Button>(),
+                    action => action.IsVisible && action.IsEnabled && action.ActualWidth > 0 && Equals(action.ToolTip, material.ToolTip));
+            }
             var button = Assert.Single(Descendants(rows).OfType<Button>(), item => Equals(item.Content, "我要报名"));
             AsInApplication(() =>
             {
@@ -883,7 +903,7 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             Assert.DoesNotContain(planned, entry => entry.Value.Time == firstSession.Time);
             if (legacyHeld) Assert.Contains(planned, entry => entry.Value.Time == secondSession.Time && entry.Value.Location == "展示区");
         }
-        finally { drawer.Detach(); }
+        finally { drawer.Detach(); host.Close(); }
     }
 
     private static void AssertRestoringReadItemsLeavesTheFolderInteractive()

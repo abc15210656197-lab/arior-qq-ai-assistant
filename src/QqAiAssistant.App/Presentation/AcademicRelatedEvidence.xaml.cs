@@ -2,7 +2,6 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.ViewModels;
 using static QqAiAssistant.App.Presentation.AcademicDrawer;
 
@@ -52,16 +51,23 @@ internal partial class AcademicRelatedEvidence : UserControl
         DismissMessages();
         _displayedMessages = messages;
         _panelLifetime = new CancellationTokenSource();
-        var documentedSources = (DataContext as AcademicDrawerRow)?.LinkedScheduleEvidence
-            .Where(evidence => evidence.HasOriginal).Select(evidence => SourceKey(evidence.Source)).ToHashSet();
-        var rows = messages.Select(message => new MessageRow(message,
-            documentedSources?.Contains(SourceKey(message.Original.Source)) != true)).ToArray();
+        var owner = DataContext as AcademicDrawerRow;
+        var documentedQuotes = owner?.DistinctFieldEvidence
+            .Select(evidence => (EvidenceSourceKey(evidence.Source), Quote: evidence.Quote?.Trim())).ToHashSet();
+        var documentedOrigins = owner?.DistinctEvidenceOriginals
+            .Select(evidence => EvidenceSourceKey(evidence.Source)).ToHashSet();
+        var rows = messages.Select(message =>
+        {
+            var source = EvidenceSourceKey(message.Original.Source);
+            var quote = message.Quote?.Trim();
+            var hasQuote = quote is not (null or "" or "[图片]" or "［图片］" or "【图片】");
+            return new MessageRow(message,
+                hasQuote && documentedQuotes?.Contains((source, quote)) != true,
+                documentedOrigins?.Contains(source) != true);
+        }).ToArray();
         MessageItems.ItemsSource = rows;
         foreach (var row in rows) _ = PopulatePicturesAsync(drawer, row, _panelLifetime.Token);
     }
-
-    private static (string Group, string Message, DateTimeOffset SentAt, bool IsCommunity) SourceKey(AcademicSource source) =>
-        (source.GroupId, source.MessageId, source.SentAtUtc, source.IsCommunity);
 
     private void DismissMessages()
     {
@@ -120,18 +126,17 @@ internal partial class AcademicRelatedEvidence : UserControl
 
     internal sealed record MessagePicture(MessageRow Row, int Position, string Caption);
 
-    internal sealed class MessageRow(RelatedMessage message, bool showsText) : ObservableObject
+    internal sealed class MessageRow(RelatedMessage message, bool showsText, bool showsSourceAction) : ObservableObject
     {
         private IReadOnlyList<MessagePicture> _pictures = [];
         private bool _canOpenPicture = true;
         private string? _imageNotice;
 
         public RelatedMessage Message => message;
-        public string Heading => showsText ? Message.Heading : "补充原图";
-        public string Source => $"{Message.SourceLabel} · {Message.SentAtLabel}";
-        public bool ShowsSourceAction => showsText;
-        public bool IsVisible => showsText || Pictures.Count > 0;
-        public bool HasText => showsText && !string.IsNullOrWhiteSpace(Message.Quote);
+        public string Source => $"{(showsText || showsSourceAction ? Message.Heading : "补充原图")} · {Message.SourceLabel} · {Message.SentAtLabel}";
+        public bool ShowsSourceAction => showsSourceAction;
+        public bool IsVisible => showsText || showsSourceAction || Pictures.Count > 0;
+        public bool HasText => showsText;
         public bool HasImageNotice => !string.IsNullOrWhiteSpace(ImageNotice);
 
         public IReadOnlyList<MessagePicture> Pictures

@@ -471,93 +471,7 @@ internal sealed class AcademicSlantedDivider : FrameworkElement
 }
 
 /// <summary>
-/// Draws the symmetric curved-edge parallelogram shape for an attachment tile at any width.
-/// Left and right curved flanks mirror the card's S-curve slope so tiles nest in parallel channels.
-/// </summary>
-internal sealed class AcademicCurvedParallelogramSurface : FrameworkElement
-{
-    public static readonly DependencyProperty FillProperty = DependencyProperty.Register(
-        nameof(Fill), typeof(Brush), typeof(AcademicCurvedParallelogramSurface),
-        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
-
-    public static readonly DependencyProperty StrokeProperty = DependencyProperty.Register(
-        nameof(Stroke), typeof(Brush), typeof(AcademicCurvedParallelogramSurface),
-        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
-
-    public AcademicCurvedParallelogramSurface()
-    {
-        IsHitTestVisible = false;
-    }
-
-    public Brush? Fill
-    {
-        get => (Brush?)GetValue(FillProperty);
-        set => SetValue(FillProperty, value);
-    }
-
-    public Brush? Stroke
-    {
-        get => (Brush?)GetValue(StrokeProperty);
-        set => SetValue(StrokeProperty, value);
-    }
-
-    internal static StreamGeometry BuildGeometry(double width, double height)
-    {
-        var w = Math.Max(width, 48.0);
-        var h = Math.Max(height, 24.0);
-        var sy = h / 44.0;
-        var geom = new StreamGeometry();
-        using (var ctx = geom.Open())
-        {
-            ctx.BeginFigure(new Point(21.5, 0.8 * sy), isFilled: true, isClosed: true);
-            ctx.LineTo(new Point(w - 7.5, 0.8 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.BezierTo(
-                new Point(w - 1.5, 0.8 * sy),
-                new Point(w - 0.6, 4.4 * sy),
-                new Point(w - 2.6, 10.2 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.BezierTo(
-                new Point(w - 5.8, 19.6 * sy),
-                new Point(w - 9.8, 28.4 * sy),
-                new Point(w - 13.4, 36.8 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.BezierTo(
-                new Point(w - 15.4, 41.4 * sy),
-                new Point(w - 17.8, 43.2 * sy),
-                new Point(w - 22.0, 43.2 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.LineTo(new Point(7.5, 43.2 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.BezierTo(
-                new Point(1.5, 43.2 * sy),
-                new Point(0.6, 39.6 * sy),
-                new Point(2.6, 33.8 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.BezierTo(
-                new Point(5.8, 24.4 * sy),
-                new Point(9.8, 15.6 * sy),
-                new Point(13.4, 7.2 * sy), isStroked: true, isSmoothJoin: true);
-            ctx.BezierTo(
-                new Point(15.4, 2.6 * sy),
-                new Point(17.8, 0.8 * sy),
-                new Point(21.5, 0.8 * sy), isStroked: true, isSmoothJoin: true);
-        }
-        geom.Freeze();
-        return geom;
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        if (RenderSize.Width < 24 || RenderSize.Height < 16) return;
-        var geom = BuildGeometry(RenderSize.Width, RenderSize.Height);
-        Pen? pen = null;
-        if (Stroke is not null)
-        {
-            pen = new Pen(Stroke, 1.15);
-            if (Stroke.IsFrozen) pen.Freeze();
-        }
-        dc.DrawGeometry(Fill, pen, geom);
-    }
-}
-
-/// <summary>
-/// Single-row horizontal curved-parallelogram attachment ribbon with automatic overflow detection,
-/// slanted left/right pagination buttons, and slanted soft fade-in/fade-out edges matching MainWindow's chat fade.
+/// Single-row horizontal attachment ribbon with pagers and subtle overflow indicators.
 /// </summary>
 internal sealed class AcademicAttachmentStrip : Grid
 {
@@ -567,14 +481,6 @@ internal sealed class AcademicAttachmentStrip : Grid
     public static readonly DependencyProperty ItemsSourceProperty = DependencyProperty.Register(
         nameof(ItemsSource), typeof(IEnumerable), typeof(AcademicAttachmentStrip),
         new PropertyMetadata(null, OnItemsSourceChanged));
-
-    public static readonly DependencyProperty DefaultPullMarginProperty = DependencyProperty.Register(
-        nameof(DefaultPullMargin), typeof(double), typeof(AcademicAttachmentStrip),
-        new PropertyMetadata(-24.0, (d, _) => ((AcademicAttachmentStrip)d).SyncPullMargin()));
-
-    public static readonly DependencyProperty OverflowPullMarginProperty = DependencyProperty.Register(
-        nameof(OverflowPullMargin), typeof(double), typeof(AcademicAttachmentStrip),
-        new PropertyMetadata(-16.0, (d, _) => ((AcademicAttachmentStrip)d).SyncPullMargin()));
 
     private static readonly SolidColorBrush TileBg = FrozenBrush(0xFB, 0xF5, 0xE9);
     private static readonly SolidColorBrush TileHoverBg = FrozenBrush(0xF5, 0xE9, 0xD3);
@@ -638,26 +544,20 @@ internal sealed class AcademicAttachmentStrip : Grid
 
         _leftFade = new Border
         {
-            Width = 38,
+            Width = 24,
             HorizontalAlignment = HorizontalAlignment.Left,
             Background = LeftFadeBrush,
-            Margin = new Thickness(-12, 0, 0, 0),
             IsHitTestVisible = false,
-            Opacity = 0,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = new SkewTransform(-16, 0)
+            Opacity = 0
         };
 
         _rightFade = new Border
         {
-            Width = 40,
+            Width = 24,
             HorizontalAlignment = HorizontalAlignment.Right,
             Background = RightFadeBrush,
-            Margin = new Thickness(0, 0, -12, 0),
             IsHitTestVisible = false,
-            Opacity = 0,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = new SkewTransform(-16, 0)
+            Opacity = 0
         };
 
         _viewport = new Grid { ClipToBounds = true };
@@ -672,7 +572,6 @@ internal sealed class AcademicAttachmentStrip : Grid
         Children.Add(_nextButton);
 
         Loaded += (_, _) => UpdateOverflowState(animate: false);
-        SyncPullMargin();
     }
 
     public event RoutedEventHandler AttachmentClick
@@ -685,18 +584,6 @@ internal sealed class AcademicAttachmentStrip : Grid
     {
         get => (IEnumerable?)GetValue(ItemsSourceProperty);
         set => SetValue(ItemsSourceProperty, value);
-    }
-
-    public double DefaultPullMargin
-    {
-        get => (double)GetValue(DefaultPullMarginProperty);
-        set => SetValue(DefaultPullMarginProperty, value);
-    }
-
-    public double OverflowPullMargin
-    {
-        get => (double)GetValue(OverflowPullMarginProperty);
-        set => SetValue(OverflowPullMarginProperty, value);
     }
 
     internal bool HasOverflowForTest => _hasOverflow;
@@ -752,11 +639,6 @@ internal sealed class AcademicAttachmentStrip : Grid
         UpdateOverflowState(animate: false);
     }
 
-    private void SyncPullMargin()
-    {
-        Margin = new Thickness(_hasOverflow ? OverflowPullMargin : DefaultPullMargin, 0, 0, 0);
-    }
-
     private void UpdateOverflowState(bool animate)
     {
         // Measure natural track width independently so widening the window dismisses pager buttons cleanly.
@@ -772,7 +654,6 @@ internal sealed class AcademicAttachmentStrip : Grid
             _hasOverflow = overflow;
             _prevButton.Visibility = overflow ? Visibility.Visible : Visibility.Collapsed;
             _nextButton.Visibility = overflow ? Visibility.Visible : Visibility.Collapsed;
-            SyncPullMargin();
         }
 
         var viewportWidth = overflow
@@ -878,22 +759,22 @@ internal sealed class AcademicAttachmentStrip : Grid
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(20, 0, 22, 0)
+            Margin = new Thickness(9, 0, 9, 0)
         };
         inner.Children.Add(iconBadge);
         inner.Children.Add(textStack);
 
         var button = new Button
         {
-            Height = 44,
-            MinWidth = 132,
-            MaxWidth = 226,
-            Margin = new Thickness(isFirst ? 0 : -6, 0, 0, 0),
+            Height = 40,
+            MinWidth = 112,
+            MaxWidth = 218,
+            Margin = new Thickness(isFirst ? 0 : 6, 0, 0, 0),
             Cursor = Cursors.Hand,
             FocusVisualStyle = null,
             ToolTip = attachment.ToolTip,
             Content = inner,
-            Template = BuildCurvedTileTemplate()
+            Template = BuildTileTemplate()
         };
         AutomationProperties.SetName(button, $"打开附件：{attachment.Title}");
         button.Click += (_, _) => RaiseEvent(new AcademicAttachmentClickEventArgs(AttachmentClickEvent, button, attachment));
@@ -948,29 +829,31 @@ internal sealed class AcademicAttachmentStrip : Grid
         };
     }
 
-    private static ControlTemplate BuildCurvedTileTemplate()
+    private static ControlTemplate BuildTileTemplate()
     {
         var template = new ControlTemplate(typeof(Button));
-        var root = new FrameworkElementFactory(typeof(Grid));
-        root.SetValue(RenderTransformProperty, new TranslateTransform(0, 0));
-
-        var surface = new FrameworkElementFactory(typeof(AcademicCurvedParallelogramSurface));
+        var surface = new FrameworkElementFactory(typeof(Border));
         surface.Name = "TileSurface";
-        surface.SetValue(AcademicCurvedParallelogramSurface.FillProperty, TileBg);
-        surface.SetValue(AcademicCurvedParallelogramSurface.StrokeProperty, TileStroke);
-        root.AppendChild(surface);
+        surface.SetValue(Border.BackgroundProperty, TileBg);
+        surface.SetValue(Border.BorderBrushProperty, TileStroke);
+        surface.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        surface.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
 
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
         presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
         presenter.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Left);
-        root.AppendChild(presenter);
+        surface.AppendChild(presenter);
 
-        template.VisualTree = root;
+        template.VisualTree = surface;
 
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(AcademicCurvedParallelogramSurface.FillProperty, TileHoverBg, "TileSurface"));
-        hover.Setters.Add(new Setter(AcademicCurvedParallelogramSurface.StrokeProperty, TileHoverStroke, "TileSurface"));
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, TileHoverBg, "TileSurface"));
+        hover.Setters.Add(new Setter(Border.BorderBrushProperty, TileHoverStroke, "TileSurface"));
         template.Triggers.Add(hover);
+
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty, TileHoverStroke, "TileSurface"));
+        template.Triggers.Add(focus);
 
         var pressed = new Trigger { Property = Button.IsPressedProperty, Value = true };
         pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.84));
@@ -993,9 +876,7 @@ internal sealed class AcademicAttachmentStrip : Grid
             StrokeEndLineCap = PenLineCap.Round,
             StrokeLineJoin = PenLineJoin.Round,
             HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = new SkewTransform(16, 0)
+            VerticalAlignment = VerticalAlignment.Center
         };
 
         var template = new ControlTemplate(typeof(Button));
@@ -1005,8 +886,6 @@ internal sealed class AcademicAttachmentStrip : Grid
         border.SetValue(Border.BorderBrushProperty, PagerBorder);
         border.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         border.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-        border.SetValue(RenderTransformOriginProperty, new Point(0.5, 0.5));
-        border.SetValue(RenderTransformProperty, new SkewTransform(-16, 0));
 
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
         presenter.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
@@ -1018,6 +897,10 @@ internal sealed class AcademicAttachmentStrip : Grid
         hover.Setters.Add(new Setter(Border.BackgroundProperty, PagerHoverBg, "PagerSurface"));
         hover.Setters.Add(new Setter(Border.BorderBrushProperty, PagerHoverBorder, "PagerSurface"));
         template.Triggers.Add(hover);
+
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty, PagerHoverBorder, "PagerSurface"));
+        template.Triggers.Add(focus);
 
         var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
         disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.28));

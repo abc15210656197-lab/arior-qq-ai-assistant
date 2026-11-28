@@ -84,7 +84,7 @@ public sealed class AcademicCardDesignTests
     });
 
     [Fact]
-    public void AttachmentStripKeepsSingleRowPagersAndSlantedEdgeFadesSynchronized() => InSta(() =>
+    public void AttachmentStripKeepsSingleRowPagersAndEdgeFadesSynchronized() => InSta(() =>
     {
         var attachments = new ObservableCollection<AcademicCardAttachment>(
             Enumerable.Range(1, 5).Select(i => new AcademicCardAttachment(
@@ -124,6 +124,35 @@ public sealed class AcademicCardDesignTests
         Assert.Equal(0.0, strip.LeftFadeOpacityForTest, precision: 6);
         Assert.Equal(0.0, strip.RightFadeOpacityForTest, precision: 6);
     });
+
+    [Fact]
+    public void ActivityEvidenceKeepsSeparateFieldsWithOneActionPerMaterialAndOriginal()
+    {
+        var source = new AcademicSource("notice", "group", "工作坊群", DateTimeOffset.UnixEpoch);
+        var article = new AcademicLinkedScheduleMaterial("https://mp.weixin.qq.com/s/fixture-material", "工作坊通知", false);
+        AcademicScheduleEvidence Cite(string quote) => new(source, quote) { LinkedMaterial = article };
+        var day = new DateOnly(2026, 11, 28);
+        var session = new AcademicRegistrationSession(day, new TimeOnly(11, 0), new TimeOnly(12, 0),
+            "新教202", null, Cite("第一场 11:00–12:00")) { LocationEvidence = Cite("第一场在新教202"), Title = "第一场" };
+        var next = session with
+        {
+            Time = new TimeOnly(14, 0), EndTime = new TimeOnly(15, 0), Location = "新教203",
+            Evidence = Cite("第二场 14:00–15:00"), LocationEvidence = Cite("第二场在新教203"), Title = "第二场"
+        };
+        var value = new AcademicCandidate("工作坊报名", AcademicItemKind.Task, "活动群发布报名通知",
+            Details: "先完成课前任务", ScheduleEvidence: Cite("11月26日17点截止"))
+        { Registration = new("工作坊") { Sessions = [session, next] } };
+        var item = new AcademicItem("item", value, AcademicItemStatus.Active, [source, source]);
+        var row = new AcademicDrawer.AcademicDrawerRow(item, null) { IsActivityThreadCard = true };
+
+        Assert.Contains("先完成课前任务", row.Title);
+        Assert.Null(row.OrganizedEvidenceDetails);
+        var fields = row.DistinctFieldEvidence.Select(evidence => evidence.Quote).ToArray();
+        Assert.Equal(new[] { "11月26日17点截止", "第一场 11:00–12:00", "第二场 14:00–15:00", "第一场在新教202", "第二场在新教203" }, fields);
+        Assert.Single(row.CardAttachments.Items, attachment => attachment.WebUri?.AbsoluteUri == article.Url);
+        Assert.Empty(row.DistinctEvidenceMaterials);
+        Assert.Equal(source, Assert.Single(row.DistinctEvidenceOriginals).Source);
+    }
 
     [Fact]
     public void CardViewModelDistinguishesOfficialAndCommunityTonesAndSeparatesEventFromMessageTime()
