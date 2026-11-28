@@ -46,14 +46,13 @@ internal partial class AcademicDrawer
         IReadOnlyList<ProposalRow> proposals, IEnumerable<ClarificationRow>? clarifications = null,
         IEnumerable<ScheduleNoticeRow>? scheduleNotices = null)
     {
-        var itemList = items.ToArray();
-        var replaced = proposals.Where(row => !row.Proposal.IsRegistrationSession)
+        var mainProposalOwners = proposals.Where(row => !row.Proposal.IsRegistrationSession)
             .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
-        var visibleItems = itemList.Where(row => !replaced.Contains(row.PersistedItemId)).ToArray();
+        // Active items retain their saved arrangement and actions while a new suggestion is under review.
+        var visibleItems = items.Where(row => row.Item.Status == AcademicItemStatus.Active ||
+            !mainProposalOwners.Contains(row.PersistedItemId)).ToArray();
 
-        // Attach correlated proposals (same-item registration session proposals, OR same-notice / same-burst
-        // split proposals with high title correlation) as quoted reference sub-cards inside their parent row
-        // instead of rendering two disconnected top-level cards for one notification.
+        // Use the saved item's ID first. Separately extracted proposals can still be attached by source and title.
         var attachedByParent = new Dictionary<string, List<ProposalRow>>(StringComparer.Ordinal);
         var standaloneProposals = new List<ProposalRow>(proposals.Count);
         var proposalsByItemCount = proposals.GroupBy(p => p.ItemId, StringComparer.Ordinal)
@@ -61,9 +60,7 @@ internal partial class AcademicDrawer
 
         foreach (var proposal in proposals)
         {
-            AcademicDrawerRow? parent = null;
-            if (proposal.Proposal.IsRegistrationSession)
-                parent = visibleItems.FirstOrDefault(row => row.PersistedItemId == proposal.ItemId);
+            var parent = visibleItems.FirstOrDefault(row => row.PersistedItemId == proposal.ItemId);
             if (parent is null && proposalsByItemCount.GetValueOrDefault(proposal.ItemId) == 1)
                 parent = FindCorrelatedParentRow(visibleItems, proposal);
 

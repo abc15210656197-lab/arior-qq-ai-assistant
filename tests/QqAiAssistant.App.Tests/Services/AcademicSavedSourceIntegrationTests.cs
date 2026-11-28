@@ -122,6 +122,133 @@ public sealed partial class AcademicSavedSourceIntegrationTests
     }
 
     [Fact]
+    public async Task AReviewedPreparationTaskKeepsItsOwnTimeAndPlaceInTheSignupFollowUp()
+    {
+        using var fixture = new Fixture();
+        var original = AddMultiSessionSignup(fixture);
+        var selected = original.GetRegistrationSessions()[1];
+        fixture.Store.SetParticipation(original.Id, true);
+        fixture.Store.SetRegistrationSession(original.Id, selected, true);
+        const string quote = "请今天下午在东楼201参加活动的同学";
+        var notice = fixture.Notice(quote + "先提交样稿，现场带电脑。") with
+        {
+            Source = new("preparation", NextGroup, "跨院群", Start.AddDays(2))
+        };
+        var alias = Assert.Single(notice.SavedItemsForComparison).WireId;
+        const string summary = "提前提交样稿，现场带电脑。";
+        const string concern = "尚不确定本人是否参加该场。";
+        var replies = 0;
+        var extractor = new AcademicNoticeExtractor(new Model(request =>
+        {
+            replies++;
+            if (request.IsAcademicScheduleReview)
+            {
+                return JsonSerializer.Serialize(new[] { new { id = "r1", consistent = true,
+                    reason = "补充准备要求，旧卡日期是报名截止。",
+                    schedule = new { date = "2026-11-24", time = (string?)null, date_role = "unspecified", source = "m1", quote } } });
+            }
+            return JsonSerializer.Serialize(new[] { new { source = "m1", disposition = "actionable", items = new[]
+            {
+                new { title = "提交样稿", kind = "task", change = "create", same_saved_item = alias, evidence = notice.Text,
+                    date = (string?)null, time = (string?)null, end_time = (string?)null, date_role = "unspecified",
+                    summary, location = "东楼201", location_quote = quote, needs_review = true, review_reason = concern }
+            } } });
+        }), materials: null, reviewSchedules: true);
+
+        var candidate = Assert.Single((await extractor.ExtractAsync([notice], verifyWithAi: true))[notice.Source.MessageId]);
+        Assert.Equal(2, replies);
+        Assert.Equal(Day, candidate.Date);
+        Assert.Equal(AcademicDateRole.Unspecified, candidate.DateRole);
+        Assert.Equal(quote, candidate.ScheduleEvidence?.Quote);
+        Assert.Equal("东楼201", candidate.Location);
+        fixture.Receive(notice, candidate);
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal((original.Value.Date, original.Value.Time, original.Value.DateRole, original.Value.ScheduleEvidence),
+            (saved.Value.Date, saved.Value.Time, saved.Value.DateRole, saved.Value.ScheduleEvidence));
+        Assert.Null(saved.Value.Location);
+        Assert.Null(saved.Value.LocationEvidence);
+        Assert.Equal(original.GetRegistrationSessions().ToArray(), saved.GetRegistrationSessions().ToArray());
+        Assert.Equal(new[] { original.Sources[0], notice.Source }, saved.Sources);
+        Assert.True(saved.IsRegistrationSessionSelected(selected));
+        Assert.Empty(saved.PendingScheduleProposals);
+        var followUp = Assert.Single(saved.PreviousValues!).FollowUp;
+        Assert.NotNull(followUp);
+        Assert.Equal(new AcademicScheduleEvidence(notice.Source, notice.Text), followUp.Current);
+        Assert.Equal(summary, followUp.Summary);
+        Assert.Equal(concern, followUp.ReviewReason);
+    }
+
+    [Fact]
+    public void AMatchedNewSignupDeadlineCanStillBeProposedOnTheDayOfTheActivities()
+    {
+        using var fixture = new Fixture();
+        var original = AddMultiSessionSignup(fixture);
+        var notice = fixture.Notice("报名截止改为11月24日10:00。");
+        var evidence = new AcademicScheduleEvidence(notice.Source, notice.Text);
+        fixture.Receive(notice, new(original.Value.Title, AcademicItemKind.Task, notice.Text,
+            Date: Day, Time: new(10, 0), DateRole: AcademicDateRole.Deadline, ScheduleEvidence: evidence)
+        {
+            SameSavedItemId = original.Id
+        });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(original.Value.Date, saved.Value.Date);
+        Assert.Equal(original.GetRegistrationSessions().ToArray(), saved.GetRegistrationSessions().ToArray());
+        var proposed = Assert.Single(saved.PendingScheduleProposals);
+        Assert.False(proposed.IsRegistrationSession);
+        Assert.Equal((Day, new TimeOnly(10, 0), AcademicDateRole.Deadline), (proposed.Date, proposed.Time, proposed.DateRole));
+        Assert.Equal(evidence, proposed.Evidence);
+    }
+
+    [Fact]
+    public void AMatchedSignupVenueConflictStillUsesThePlaceTheModelCompared()
+    {
+        using var fixture = new Fixture();
+        var original = AddMultiSessionSignup(fixture, "东门");
+        var notice = fixture.Notice("今天下午的导览照常。报名地点改为西门。");
+        var venue = new AcademicScheduleEvidence(notice.Source, "报名地点改为西门。");
+        fixture.Receive(notice, new(original.Value.Title, AcademicItemKind.Task, notice.Text,
+            Date: Day, Location: "西门", DateRole: AcademicDateRole.Unspecified)
+        {
+            SameSavedItemId = original.Id,
+            LocationEvidence = venue,
+            ConflictingSavedLocation = "东门"
+        });
+
+        var saved = Assert.Single(fixture.Reopen().Snapshot().Items);
+        Assert.Equal(original.Id, saved.Id);
+        Assert.Equal(original.Value.Date, saved.Value.Date);
+        Assert.Equal("东门", saved.Value.Location);
+        var proposed = Assert.Single(saved.PendingScheduleProposals);
+        Assert.Null(proposed.Date);
+        Assert.Equal("西门", proposed.Location);
+        Assert.Equal(venue, proposed.LocationEvidence);
+    }
+
+    private static AcademicItem AddMultiSessionSignup(Fixture fixture, string? registrationVenue = null)
+    {
+        var source = new AcademicSource("signup", FirstGroup, "学院通知", Start.AddMinutes(1));
+        const string cutoff = "报名截止11月23日12:00。";
+        const string first = "11月24日14:00在东楼201举行图像档案导览。";
+        const string second = "11月24日16:00在西楼101举行文献档案导览。";
+        var original = cutoff + first + second + (registrationVenue is null ? "" : $"报名地点：{registrationVenue}。");
+        fixture.Receive(new(source, original), new("档案导览报名", AcademicItemKind.Task, original,
+            Date: Day.AddDays(-1), Time: new(12, 0), Location: registrationVenue,
+            DateRole: AcademicDateRole.Deadline, ScheduleEvidence: new(source, cutoff))
+        {
+            LocationEvidence = registrationVenue is null ? null : new(source, registrationVenue),
+            Registration = new("档案导览") { Sessions = [
+                new(Day, new(14, 0), null, "东楼201", null, new(source, first)) { Title = "图像档案导览" },
+                new(Day, new(16, 0), null, "西楼101", null, new(source, second)) { Title = "文献档案导览" }
+            ] }
+        });
+        return Assert.Single(fixture.Store.Snapshot().Items);
+    }
+
+    [Fact]
     public async Task ModelMatchedMaterialOnlyMessageAddsItsOwnImageLinkAndKeepsTheOriginalItem()
     {
         using var fixture = new Fixture();

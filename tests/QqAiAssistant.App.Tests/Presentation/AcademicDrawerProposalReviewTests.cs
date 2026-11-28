@@ -6,24 +6,28 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class AcademicDrawerProposalReviewTests
 {
     [Fact]
-    public void ProposalsShareTheTimelineWithOrdinaryRowsAndOnlyReplaceTheirOwnMainItem()
+    public void ProposalsShareTheTimelineAndPreserveTheirOwnAcceptedItem()
     {
         var day = new DateOnly(2026, 11, 21);
         var published = new DateTimeOffset(2026, 11, 21, 2, 30, 0, TimeSpan.Zero);
         var evidence = new AcademicScheduleEvidence(new("source", "group", "通知群", published), "原文");
         var first = Item("first", day, new(9, 0));
-        var replaced = Item("replaced", day, new(8, 0));
+        var accepted = Item("accepted", day, new(8, 0));
         var registration = Item("registration", day, new(11, 30));
         var last = Item("last", day.AddDays(1), null);
         var undated = Proposal("older", false, null, null);
-        var updatedTime = Proposal("replaced", false, day, new(10, 0));
+        var updatedTime = Proposal("accepted", false, day, new(10, 0));
         var session = Proposal("registration", true, day, new(14, 0));
 
-        var rows = AcademicDrawer.MergePendingTimelineRows([first, replaced, registration, last], [session, undated, updatedTime]).ToArray();
+        var rows = AcademicDrawer.MergePendingTimelineRows([first, accepted, registration, last], [session, undated, updatedTime]).ToArray();
 
         Assert.Collection(rows,
+            row =>
+            {
+                Assert.Same(accepted, row);
+                Assert.Same(updatedTime, Assert.Single(accepted.AttachedProposals));
+            },
             row => Assert.Same(first, row),
-            row => Assert.Same(updatedTime, row),
             row => Assert.Same(undated, row),
             row =>
             {

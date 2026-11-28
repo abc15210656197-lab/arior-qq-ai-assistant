@@ -27,7 +27,11 @@ public sealed partial class AcademicWorkflowStore
         var authorized = LearningGroups(_state);
         if (!authorized.Contains(source.GroupId) || ProjectAuthorizedItem(stored, authorized) is not { } visible ||
             !IsSavedComparisonItem(visible, authorized)) return TryIntegrateRescheduledUserTime(items, incoming, now);
-        if (TryIntegrateRescheduledUserTime(items, incoming, now))
+        // A task can refer to an existing signup without claiming its primary deadline or venue.
+        var signupFollowUp = previous is { Kind: AcademicItemKind.Task, Registration: not null } &&
+            next is { Kind: AcademicItemKind.Task, Registration: null, DateRole: not AcademicDateRole.Deadline,
+                ExplicitScheduleCorrection: false, RescheduledRegistrationSessionId: null, UnresolvedRescheduledRegistrationSession: false };
+        if (!signupFollowUp && TryIntegrateRescheduledUserTime(items, incoming, now))
         {
             // A timing decision, including keeping the same clock, does not decide a separately cited venue.
             if (visible.Sources.Count == stored.Sources.Count && previous.Kind == next.Kind &&
@@ -45,6 +49,16 @@ public sealed partial class AcademicWorkflowStore
         if (visible.Sources.Count != stored.Sources.Count || next.SourceOnly || next.Kind == AcademicItemKind.Notice && previous.Kind != next.Kind)
         {
             items[index] = ApplyModelFollowUp(stored, previous, incoming, source, now);
+            return true;
+        }
+        if (signupFollowUp)
+        {
+            var relevantProposals = (next.ScheduleProposals ?? []).Where(proposal =>
+                proposal.IsRegistrationSession || proposal.DateRole == AcademicDateRole.Deadline).ToImmutableArray();
+            if (MatchedVenueProposal(previous, next) is { } signupVenue) relevantProposals = relevantProposals.Add(signupVenue);
+            var signupValue = previous with { ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals, relevantProposals,
+                stored.ReviewedScheduleProposalIds) };
+            items[index] = ApplyModelFollowUp(stored, signupValue, incoming, source, now);
             return true;
         }
         if (previous.Kind != next.Kind)
