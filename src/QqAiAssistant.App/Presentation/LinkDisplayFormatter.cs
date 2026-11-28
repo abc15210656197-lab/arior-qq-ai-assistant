@@ -15,6 +15,7 @@ public sealed record CompactWebLink(string Title, string Host, Uri Uri);
 /// </summary>
 public static class LinkDisplayFormatter
 {
+    private const string ChineseSentencePunctuation = "。，、；：！？“”‘’（）《》【】「」『』";
     internal static readonly Regex UrlPattern = new("https?://[^\\s<>\"'\\[\\]{}]+",
         RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MarkdownLinkPattern = new(@"\[([^\[\]\r\n]{1,120})\]\((https?://[^\s()<>""']+)\)",
@@ -160,12 +161,11 @@ public static class LinkDisplayFormatter
         var changed = false;
         var replaced = UrlPattern.Replace(text, match =>
         {
-            var raw = TrimUrlPunctuation(match.Value);
-            var trailing = match.Value[raw.Length..];
-            if (!AnswerLinkPolicy.TryGetWebUri(raw, out var uri) || uri is null || AnswerLinkPolicy.IsQqAttachmentHost(uri))
+            if (!TryGetBareWebUri(match.Value, out var uri, out var length, out _) || uri is null ||
+                AnswerLinkPolicy.IsQqAttachmentHost(uri))
                 return match.Value;
             changed = true;
-            return $"「{FriendlySiteName(uri)}」{trailing}";
+            return $"「{FriendlySiteName(uri)}」{match.Value[length..]}";
         });
         return changed ? replaced : text;
     }
@@ -197,8 +197,7 @@ public static class LinkDisplayFormatter
 
         foreach (Match match in UrlPattern.Matches(text))
         {
-            var raw = TrimUrlPunctuation(match.Value);
-            if (!AnswerLinkPolicy.TryGetWebUri(raw, out var uri) || uri is null || AnswerLinkPolicy.IsQqAttachmentHost(uri))
+            if (!TryGetBareWebUri(match.Value, out var uri, out _, out _) || uri is null || AnswerLinkPolicy.IsQqAttachmentHost(uri))
                 continue;
             if (!seen.Add(uri.AbsoluteUri)) continue;
             var label = titlesByUrl.TryGetValue(uri.AbsoluteUri, out var mdLabel)
@@ -212,6 +211,41 @@ public static class LinkDisplayFormatter
 
     public static string TrimUrlPunctuation(string value) =>
         value.TrimEnd('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '、', ')', '）', '】', '」', '』');
+
+    internal static bool TryGetBareWebUri(string token, out Uri? uri, out int length, out bool malformed,
+        bool compactProseLinks = false)
+    {
+        var hostStart = token.IndexOf("://", StringComparison.Ordinal) + 3;
+        var pathStart = token.AsSpan(hostStart).IndexOfAny('/', '?', '#');
+        var hostEnd = pathStart < 0 ? token.Length : hostStart + pathStart;
+        var punctuation = token.AsSpan().IndexOfAny(ChineseSentencePunctuation);
+        var punctuationInHost = punctuation >= hostStart && punctuation < hostEnd;
+        var asciiHostPrefix = punctuationInHost && Ascii.IsValid(token.AsSpan(hostStart, punctuation - hostStart));
+
+        if (compactProseLinks && punctuation >= 0)
+        {
+            // An ideographic full stop also serves as a valid IDN label separator.
+            if (punctuationInHost && token[punctuation] == '。' &&
+                (!asciiHostPrefix || pathStart >= 0 || !AnswerLinkPolicy.TryGetWebUri(token[..punctuation], out _)))
+            {
+                var pathPunctuation = token.AsSpan(hostEnd).IndexOfAny(ChineseSentencePunctuation);
+                if (pathPunctuation >= 0) token = token[..(hostEnd + pathPunctuation)];
+            }
+            else token = token[..punctuation];
+        }
+
+        var raw = TrimUrlPunctuation(token);
+        length = raw.Length;
+        if (AnswerLinkPolicy.TryGetWebUri(raw, out uri, out malformed)) return true;
+        if (!malformed || !asciiHostPrefix || punctuation >= raw.Length ||
+            !AnswerLinkPolicy.TryGetWebUri(raw[..punctuation], out uri)) return false;
+
+        // A URL at the end of a Chinese sentence may touch the following text.
+        // Recover the valid address when that text made the whole host malformed.
+        length = punctuation;
+        malformed = false;
+        return true;
+    }
 
     public static string Truncate(string text, int maxLength)
     {

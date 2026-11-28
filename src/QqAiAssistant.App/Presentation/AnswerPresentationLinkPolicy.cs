@@ -40,9 +40,13 @@ public static class AnswerLinkPolicy
         return query.Length == safe.Query.Length - 1 ? safe.AbsoluteUri : new UriBuilder(safe) { Query = query }.Uri.AbsoluteUri;
     }
 
-    public static bool TryGetWebUri(string? candidate, out Uri? uri)
+    public static bool TryGetWebUri(string? candidate, out Uri? uri) =>
+        TryGetWebUri(candidate, out uri, out _);
+
+    internal static bool TryGetWebUri(string? candidate, out Uri? uri, out bool malformed)
     {
         uri = null;
+        malformed = true;
         if (string.IsNullOrWhiteSpace(candidate) || candidate.Length > 8192 ||
             candidate.Any(value => char.IsControl(value) || char.IsWhiteSpace(value) || value == '\\'))
             return false;
@@ -51,13 +55,22 @@ public static class AnswerLinkPolicy
         try { decoded = Uri.UnescapeDataString(candidate); }
         catch (UriFormatException) { return false; }
         if (decoded.Any(value => char.IsControl(value) || value == '\\')) return false;
-        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var parsed) ||
-            parsed.Scheme is not ("http" or "https") || parsed.UserInfo.Length != 0 ||
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var parsed)) return false;
+        malformed = false;
+        if (parsed.Scheme is not ("http" or "https") || parsed.UserInfo.Length != 0 ||
             parsed.Port is not (80 or 443)) return false;
 
-        var host = parsed.IdnHost.TrimEnd('.');
-        if (host.Length == 0 || host.Contains('%') || host.Contains(':') ||
-            IPAddress.TryParse(host, out _) || Uri.CheckHostName(host) != UriHostNameType.Dns ||
+        // Uri.TryCreate may succeed before the runtime validates the internationalized host.
+        string host;
+        try { host = parsed.IdnHost.TrimEnd('.'); }
+        catch (UriFormatException)
+        {
+            malformed = true;
+            return false;
+        }
+        var hostType = Uri.CheckHostName(host);
+        malformed = host.Length == 0 || host.Contains('%') || hostType == UriHostNameType.Unknown;
+        if (malformed || host.Contains(':') || IPAddress.TryParse(host, out _) || hostType != UriHostNameType.Dns ||
             !host.Contains('.') || host.All(value => char.IsDigit(value) || value == '.')) return false;
         // IP literals are intentionally disallowed too: a citation is not authority to contact a local service.
         string[] privateSuffixes = ["localhost", "local", "internal", "lan", "home", "localdomain", "test", "invalid", "onion"];

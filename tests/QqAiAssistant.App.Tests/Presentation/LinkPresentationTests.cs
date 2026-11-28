@@ -189,6 +189,67 @@ public sealed class LinkPresentationTests
         var plainText = Assert.IsType<Run>(Assert.Single(block.Inlines));
         Assert.Equal("地址 链接，请在原消息中核对。", plainText.Text);
         Assert.True(block.DesiredSize.Width > 0);
+
+        LinkText.SetText(block, "报名地址https://example.com。很好");
+        var shortLink = Assert.Single(block.Inlines.OfType<Hyperlink>());
+        Assert.Equal(new Uri("https://example.com"), shortLink.NavigateUri);
+        Assert.Contains(block.Inlines.OfType<Run>(), run => run.Text == "。很好");
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinkText_preserves_malformed_notice_links_and_keeps_valid_links_clickable(bool compact) => InSta(() =>
+    {
+        const string malformedUrl = "https://example.com\u200D报名/form";
+        const string formUrl = "https://table.nju.edu.cn/dtable/forms/12345";
+        const string noticeUrl = "https://例子.中国/报名通知";
+        const string prefix = $"旧表单{malformedUrl}，如打不开，请保留[旧通知]({malformedUrl})。请填写";
+        const string notice = $"{prefix}[活动报名表]({formUrl})后查看[报名通知]({noticeUrl})。";
+
+        Assert.True(Uri.TryCreate(malformedUrl, UriKind.Absolute, out _));
+        Assert.False(AnswerLinkPolicy.TryGetWebUri(malformedUrl, out var rejected));
+        Assert.Null(rejected);
+
+        var block = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        LinkText.SetCompactProseLinks(block, compact);
+        LinkText.SetText(block, notice);
+        Layout(block);
+
+        Assert.Collection(block.Inlines.OfType<Hyperlink>(),
+            link => Assert.Equal(new Uri(formUrl), link.NavigateUri),
+            link => Assert.Equal(new Uri(noticeUrl), link.NavigateUri));
+        var rendered = string.Concat(block.Inlines.Select(inline =>
+            inline is Run run ? run.Text : new TextRange(inline.ContentStart, inline.ContentEnd).Text));
+        Assert.Equal($"{prefix}活动报名表 ↗后查看报名通知 ↗。", rendered);
+        Assert.True(block.DesiredSize.Width > 0);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Bare_notice_link_recovers_ascii_host_before_Chinese_full_stop(bool compact) => InSta(() =>
+    {
+        const string formUrl = "https://example.com";
+        const string instructions = "。请携带身份证件准时到指定教室参加新生学期课程讲座。";
+        const string chineseUrl = "https://例子。中国/报名通知";
+        const string notice = $"报名地址{formUrl}{instructions} 官方材料 {chineseUrl}";
+        Assert.True(Uri.TryCreate($"{formUrl}{instructions.TrimEnd('。')}", UriKind.Absolute, out var raw));
+        Assert.Throws<UriFormatException>(() => raw!.IdnHost);
+
+        var block = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        LinkText.SetCompactProseLinks(block, compact);
+        LinkText.SetText(block, notice);
+        Layout(block);
+
+        Assert.Collection(block.Inlines.OfType<Hyperlink>(),
+            link => Assert.Equal(new Uri(formUrl), link.NavigateUri),
+            link => Assert.Equal(new Uri(chineseUrl), link.NavigateUri));
+        Assert.Contains(block.Inlines.OfType<Run>(), run => run.Text.StartsWith(instructions, StringComparison.Ordinal));
+        Assert.Collection(LinkDisplayFormatter.ExtractCompactLinks(notice),
+            link => Assert.Equal(new Uri(formUrl), link.Uri),
+            link => Assert.Equal(new Uri(chineseUrl), link.Uri));
+        Assert.StartsWith($"报名地址「example.com」{instructions}", LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(notice));
     });
 
     [Fact]

@@ -15,7 +15,6 @@ namespace QqAiAssistant.App.Presentation;
 /// </summary>
 public static class LinkText
 {
-    private const string ChineseSentencePunctuation = "。，、；：！？“”‘’（）《》【】「」『』";
     private static readonly Brush DefaultLinkBrush = FrozenBrush("#6A005E");
     private static readonly Brush CardSurface = FrozenBrush("#FBF8FB");
     private static readonly Brush CardHoverSurface = FrozenBrush("#F5ECF4");
@@ -127,7 +126,7 @@ public static class LinkText
             if (text[index] == '[' && TryReadMarkdownLink(text, index, out var end, out var label, out var url))
             {
                 var trimmedUrl = LinkDisplayFormatter.TrimUrlPunctuation(url);
-                if (AnswerLinkPolicy.TryGetWebUri(trimmedUrl, out var uri) && uri is not null &&
+                if (AnswerLinkPolicy.TryGetWebUri(trimmedUrl, out var uri, out var malformed) && uri is not null &&
                     !AnswerLinkPolicy.IsQqAttachmentHost(uri))
                 {
                     Flush();
@@ -137,10 +136,15 @@ public static class LinkText
                     index = end;
                     continue;
                 }
-                if (compactProseLinks && StartsWithWebUrl(trimmedUrl.AsSpan()))
+                if (StartsWithWebUrl(trimmedUrl.AsSpan()) && (malformed || compactProseLinks))
                 {
-                    plain.Append(uri is null ? "链接" : "QQ 附件");
-                    formatted = true;
+                    if (malformed)
+                        plain.Append(text, index, end - index);
+                    else
+                    {
+                        plain.Append(uri is null ? "链接" : "QQ 附件");
+                        formatted = true;
+                    }
                     index = end;
                     continue;
                 }
@@ -149,25 +153,24 @@ public static class LinkText
             {
                 var urlEnd = index;
                 while (urlEnd < text.Length && !char.IsWhiteSpace(text[urlEnd]) &&
-                       text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}') &&
-                       (!compactProseLinks || !ChineseSentencePunctuation.Contains(text[urlEnd])))
+                       text[urlEnd] is not ('<' or '>' or '"' or '\'' or '[' or ']' or '{' or '}'))
                     urlEnd++;
-                var raw = LinkDisplayFormatter.TrimUrlPunctuation(text[index..urlEnd]);
-                if (AnswerLinkPolicy.TryGetWebUri(raw, out var uri) && uri is not null &&
+                if (LinkDisplayFormatter.TryGetBareWebUri(text[index..urlEnd], out var uri, out var length,
+                    out var malformed, compactProseLinks) && uri is not null &&
                     !AnswerLinkPolicy.IsQqAttachmentHost(uri))
                 {
                     Flush();
                     var shortLabel = LinkDisplayFormatter.FormatInlineLinkLabel(null, uri);
                     items.Add(CreateInlineHyperlink(shortLabel, uri, linkBrush));
                     formatted = true;
-                    index += raw.Length;
+                    index += length;
                     continue;
                 }
-                if (compactProseLinks)
+                if (compactProseLinks && !malformed)
                 {
                     plain.Append(uri is null ? "链接" : "QQ 附件");
                     formatted = true;
-                    index += raw.Length;
+                    index += length;
                     continue;
                 }
             }
