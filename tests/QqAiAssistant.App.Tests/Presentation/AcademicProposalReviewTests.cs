@@ -112,20 +112,20 @@ public sealed partial class GroupMemoryManagementRenderTests
                     presenter.Content is AcademicDrawer.ProposalRow proposal && proposal.Title == label);
                 void AssertProposalEvidence(AcademicScheduleProposal proposal)
                 {
-                    var row = Row(proposal.Title);
-                    var opener = Action(row, "对照原文");
-                    var popup = Assert.IsType<Popup>(drawer.FindName("CardInfoPopup"));
-                    Assert.False(popup.IsOpen);
+                    var opener = Action(rows, "依据");
+                    var dialog = Assert.IsType<Grid>(drawer.FindName("EvidenceDialog"));
+                    Assert.False(dialog.IsVisible);
                     Assert.True(opener.IsVisible);
                     Click(opener);
-                    var content = Assert.IsAssignableFrom<FrameworkElement>(popup.Child);
-                    WaitFor(() => popup.IsOpen && Descendants(content).OfType<TextBox>().Any(
-                        text => text.IsVisible && text.Text == proposal.Evidence.Quote));
-                    Assert.Same(opener, popup.PlacementTarget);
+                    var content = Assert.IsType<AcademicEvidenceBadge>(drawer.FindName("EvidenceCard"));
+                    WaitFor(() => dialog.IsVisible && Descendants(content).OfType<TextBlock>().Any(
+                        text => text.IsVisible && (LinkText.GetText(text) ?? text.Text) == proposal.Evidence.Quote));
                     openedSource = null;
-                    Click(Action(content, "打开 QQ 原消息"));
+                    var openOriginal = Assert.Single(Descendants(content).OfType<Button>(),
+                        button => button.IsVisible && Equals(button.Content, "打开 QQ 原消息"));
+                    Click(openOriginal);
+                    WaitFor(() => !dialog.IsVisible);
                     Assert.Equal(proposal.Evidence.Source, openedSource);
-                    Assert.False(popup.IsOpen);
                     Drain(drawer.SnapshotRefreshTask);
                     Layout(drawer);
                 }

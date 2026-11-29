@@ -158,7 +158,6 @@ internal partial class AcademicDrawer : UserControl
     internal void Detach()
     {
         _detached = true;
-        CloseCardPopup();
         _pendingFocusItemId = null;
         _folderSaveSnapshot?.TrySetResult(false);
         _folderSaveSnapshot = null;
@@ -656,72 +655,11 @@ internal partial class AcademicDrawer : UserControl
         args.Handled = true;
     }
 
-    private void OpenCardPopup_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (_detached || sender is not Button { Tag: DataTemplate template, DataContext: { } content } opener)
-            return;
-        args.Handled = true;
-        CloseCardPopup();
-        CardInfoPopupContent.ContentTemplate = template;
-        CardInfoPopupContent.Content = content;
-        CardInfoPopupSurface.Width = Math.Min(430, Math.Max(240, ActualWidth - 24));
-        CardInfoPopup.PlacementTarget = opener;
-        opener.Unloaded += CardPopupOwner_OnUnloaded;
-        opener.DataContextChanged += CardPopupOwner_OnDataContextChanged;
-        CardInfoPopup.IsOpen = true;
-        _ = Dispatcher.InvokeAsync(() =>
-        {
-            if (CardInfoPopup.IsOpen && ReferenceEquals(CardInfoPopup.PlacementTarget, opener))
-                CardInfoPopupSurface.Focus();
-        }, DispatcherPriority.Input);
-    }
-
-    private void CardPopupOwner_OnUnloaded(object sender, RoutedEventArgs args) => CloseCardPopup();
-    private void CardPopupOwner_OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args) => CloseCardPopup();
-
-    private void CardInfoPopup_OnClosed(object? sender, EventArgs args)
-    {
-        if (!CardInfoPopup.IsOpen) ReleaseCardPopupOwner();
-    }
-
-    private void ReleaseCardPopupOwner()
-    {
-        if (CardInfoPopup.PlacementTarget is FrameworkElement opener)
-        {
-            opener.Unloaded -= CardPopupOwner_OnUnloaded;
-            opener.DataContextChanged -= CardPopupOwner_OnDataContextChanged;
-        }
-        CardInfoPopup.PlacementTarget = null;
-        CardInfoPopupContent.Content = null;
-        CardInfoPopupContent.ContentTemplate = null;
-    }
-
-    private void CardInfoPopup_OnPreviewKeyDown(object sender, KeyEventArgs args)
-    {
-        if (args.Key != Key.Escape) return;
-        args.Handled = true;
-        var opener = CardInfoPopup.PlacementTarget as Control;
-        CloseCardPopup();
-        opener?.Focus();
-    }
-
-    private void CloseCardPopup()
-    {
-        CardInfoPopup.IsOpen = false;
-        ReleaseCardPopupOwner();
-    }
-
     private void OpenLinkedItem_OnClick(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { DataContext: RelatedCard card }) return;
         args.Handled = true;
         OpenRelatedCard(card);
-    }
-
-    private void OpenClarificationPopupEvidence_OnClick(object sender, RoutedEventArgs args)
-    {
-        OpenClarificationEvidence_OnClick(sender, args);
-        CloseCardPopup();
     }
 
     private void ShowEditor(AcademicItem? item, Control anchor, ProposalRow? proposal = null)
@@ -856,7 +794,6 @@ internal partial class AcademicDrawer : UserControl
             GroupBackgroundCitationRow citation => citation.Source,
             _ => null
         };
-        CloseCardPopup();
         if (source is not null)
             await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开收件会话，请重试。");
     }
@@ -907,6 +844,7 @@ internal partial class AcademicDrawer : UserControl
 
     private void HideDialog()
     {
+        ResetEvidenceDialog();
         SetWeekDetailsOpen(false);
         ResetEditorDialog();
         SetBehindDialog(DrawerContent, false);
@@ -940,7 +878,8 @@ internal partial class AcademicDrawer : UserControl
         if (!IsDrawerDialogOpen) CloseRequested?.Invoke();
         else if (!_busy)
         {
-            if (_weekDetailsOpen) CloseWeekDetails();
+            if (IsEvidenceOpen) CloseEvidenceDialog();
+            else if (_weekDetailsOpen) CloseWeekDetails();
             else CloseEditorDialog();
         }
     }
@@ -1175,7 +1114,7 @@ internal partial class AcademicDrawer : UserControl
         public bool CanIgnore => CanMove && Folder == AcademicItemDisposition.Pending;
         public bool CanReturnPending => CanMove && !Item.IsManual && Folder is AcademicItemDisposition.Unrelated or AcademicItemDisposition.Held;
         public bool CanRestoreRead => CanMove && Folder == AcademicItemDisposition.Read;
-        public bool HasCardMenuActions => CanEdit || CanRecheck || CanDeleteUnrelated || HasRelatedEvidence;
+        public bool HasCardMenuActions => CanEdit || CanRecheck || CanDeleteUnrelated;
         public bool CanDeleteUnrelated => CanChangeActivity && Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
         public bool CanPlaceInWeek => CanChangeActivity && Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;

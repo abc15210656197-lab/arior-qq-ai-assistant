@@ -118,7 +118,6 @@
                             Visibility="{Binding IsUnseen, Converter={StaticResource HistoryVisibility}}">
                       <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
                     </Border>
-                    <p:AcademicEvidenceBadge Entry="{Binding OriginalEvidenceBadge}" Margin="8,0,0,0" VerticalAlignment="Center"/>
                   </WrapPanel>
                   <ItemsControl Focusable="False" Margin="0,3,0,0">
                     <ItemsControl.Style>
@@ -164,7 +163,6 @@
             <DataTemplate>
               <StackPanel Orientation="Horizontal" Margin="0,2,14,0" ToolTip="{Binding RepeatOf}">
                 <TextBlock Text="{Binding ShortTimeLabel}" Style="{StaticResource HistoryMeta}"/>
-                <p:AcademicEvidenceBadge Entry="{Binding OriginalEvidenceBadge}" Margin="8,0,0,0" VerticalAlignment="Center"/>
               </StackPanel>
             </DataTemplate>
           </ItemsControl.ItemTemplate>

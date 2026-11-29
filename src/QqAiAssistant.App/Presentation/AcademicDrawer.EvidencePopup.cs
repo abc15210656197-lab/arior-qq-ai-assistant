@@ -1,8 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Threading;
+using System.Windows.Media.Animation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
@@ -41,21 +40,145 @@ internal sealed record AcademicEvidenceBadgeEntry(string Label, string Field, IR
 
 internal partial class AcademicDrawer
 {
-    private AcademicEvidenceBadge? _relatedEvidencePopupPresenter;
-    internal Popup? RelatedEvidencePopup => _relatedEvidencePopupPresenter?.OpenPopup;
+    private Control? _evidenceAnchor;
+    private int _evidenceRequest;
+    private bool _evidenceClosing;
+    private bool IsEvidenceOpen => EvidenceDialog.Visibility == Visibility.Visible;
 
-    private async void OpenRelatedEvidence_OnClick(object sender, RoutedEventArgs args)
+    private async void OpenCardEvidence_OnClick(object sender, RoutedEventArgs args)
     {
-        if (_detached || sender is not MenuItem { DataContext: AcademicDrawerRow row } menuItem ||
-            ItemsControl.ItemsControlFromItemContainer(menuItem) is not ContextMenu { PlacementTarget: FrameworkElement anchor } menu ||
-            row.RelatedEvidenceBadge is not { } entry) return;
+        if (_detached || IsDrawerDialogOpen || sender is not Button { DataContext: { } row } anchor) return;
+        var entry = row switch
+        {
+            AcademicDrawerRow card => card.RelatedEvidenceBadge,
+            ProposalRow proposal => EvidenceDocument(ProposalExcerpts(proposal)),
+            ProposalGroupRow group => EvidenceDocument(group.Rows.SelectMany(ProposalExcerpts)),
+            ScheduleNoticeRow notice => EvidenceDocument(ScheduleNoticeExcerpts(notice)),
+            AcademicCardVersionRow history when history.Original is { } original =>
+                EvidenceDocument([new(original.Source, original.RawQuote, Material: history.Version.Evidence?.LinkedMaterial)]),
+            ClarificationRow clarification => EvidenceDocument(ClarificationExcerpts(clarification)),
+            _ => null
+        };
+        if (entry is null) return;
         args.Handled = true;
-        menu.IsOpen = false;
-        // The context menu must give up mouse capture before the evidence popup opens.
-        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-        if (_detached || !ReferenceEquals(anchor.DataContext, row)) return;
-        await (_relatedEvidencePopupPresenter ??= new()).OpenAtAsync(this, entry, anchor);
+        var request = ++_evidenceRequest;
+        var authorized = await AuthorizedEvidenceExcerptsAsync(entry.Excerpts);
+        if (_detached || request != _evidenceRequest || IsDrawerDialogOpen || !anchor.IsLoaded ||
+            !anchor.IsVisible || !ReferenceEquals(anchor.DataContext, row)) return;
+        _evidenceAnchor = anchor;
+        anchor.Unloaded += EvidenceAnchor_OnUnloaded;
+        anchor.DataContextChanged += EvidenceAnchor_OnDataContextChanged;
+        SetBehindDialog(DrawerContent, true);
+        SetBehindDialog(AcademicSidebarVisual, true);
+        EvidenceDialog.Visibility = Visibility.Visible;
+        var animate = IsLoaded && SystemParameters.ClientAreaAnimation;
+        OpenDialogBackdrop(EvidenceScrim, animate);
+        if (animate)
+        {
+            var motion = BeginDialogMotion();
+            var fade = DialogAnimation(0, 1, DialogEntranceMilliseconds);
+            fade.Completed += (_, _) => EndDialogMotion(motion);
+            EvidenceCard.BeginAnimation(OpacityProperty, fade);
+        }
+        var load = EvidenceCard.ShowAsync(this, entry, authorized);
+        EvidenceCard.ApplyTemplate();
+        EvidenceCard.UpdateLayout();
+        EvidenceCard.MoveFocus(new(System.Windows.Input.FocusNavigationDirection.First));
+        await load;
     }
+
+    private void EvidenceScrim_OnMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs args)
+    {
+        args.Handled = true;
+        CloseEvidenceDialog();
+    }
+
+    internal void CloseEvidenceDialog()
+    {
+        if (!IsEvidenceOpen || _evidenceClosing) return;
+        var anchor = _evidenceAnchor;
+        if (!HasDialogBackdrop || !IsLoaded || !SystemParameters.ClientAreaAnimation)
+        {
+            Finish();
+            return;
+        }
+        _evidenceClosing = true;
+        BeginDialogMotion();
+        EvidenceDialog.IsEnabled = false;
+        EvidenceCard.BeginAnimation(OpacityProperty, DialogAnimation(EvidenceCard.Opacity, 0,
+            DialogExitMilliseconds, EasingMode.EaseIn));
+        CloseDialogBackdrop(EvidenceScrim, Finish);
+
+        void Finish()
+        {
+            HideDialog();
+            if (anchor is { IsVisible: true, IsLoaded: true }) anchor.Focus();
+            else FocusCloseButton();
+        }
+    }
+
+    private void EvidenceAnchor_OnUnloaded(object sender, RoutedEventArgs args) => HideDialog();
+    private void EvidenceAnchor_OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args) => HideDialog();
+
+    private void ResetEvidenceDialog()
+    {
+        _evidenceRequest++;
+        if (!IsEvidenceOpen) return;
+        if (_evidenceAnchor is { } anchor)
+        {
+            anchor.Unloaded -= EvidenceAnchor_OnUnloaded;
+            anchor.DataContextChanged -= EvidenceAnchor_OnDataContextChanged;
+        }
+        _evidenceAnchor = null;
+        _evidenceClosing = false;
+        EvidenceDialog.Visibility = Visibility.Collapsed;
+        EvidenceDialog.IsEnabled = true;
+        EvidenceCard.BeginAnimation(OpacityProperty, null);
+        EvidenceScrim.BeginAnimation(OpacityProperty, null);
+        EvidenceCard.Clear();
+        ClearDialogBackdrop();
+    }
+
+    private static AcademicEvidenceBadgeEntry? EvidenceDocument(IEnumerable<AcademicEvidenceExcerpt> rows)
+    {
+        var excerpts = rows
+            .GroupBy(row => row.Source is { } source ? EvidenceSourceKey(source) : default)
+            .SelectMany(group => group.Any(row => !string.IsNullOrWhiteSpace(row.Quote) || row.HasValue || row.Material is not null)
+                ? group.Where(row => !string.IsNullOrWhiteSpace(row.Quote) || row.HasValue || row.Material is not null) : group.Take(1))
+            .DistinctBy(row => (Source: row.Source is { } source ? EvidenceSourceKey(source) : default,
+                Quote: row.Quote?.Trim(), row.Value, row.IsPrevious, Material: row.Material?.Url, row.IsRelated))
+            .OrderBy(row => row.Source?.SentAtUtc).ToArray();
+        return excerpts.Length == 0 ? null : new("依据", "依据", excerpts);
+    }
+
+    private static IEnumerable<AcademicEvidenceExcerpt> ProposalExcerpts(ProposalRow row)
+    {
+        yield return Excerpt(row.Proposal.Evidence, row.Heading);
+        if (row.Proposal.LocationEvidence is { } location && location != row.Proposal.Evidence)
+            yield return Excerpt(location, row.Location, annotation: "地点");
+    }
+
+    private static IEnumerable<AcademicEvidenceExcerpt> ScheduleNoticeExcerpts(ScheduleNoticeRow row)
+    {
+        yield return LinkedExcerpt(row.Citation);
+        if (row.PreviousCitation is { } previous)
+            yield return LinkedExcerpt(previous, row.PreviousSchedule, isPrevious: true);
+    }
+
+    private IEnumerable<AcademicEvidenceExcerpt> ClarificationExcerpts(ClarificationRow row)
+    {
+        yield return new(row.Source, row.Quote);
+        if (row.CurrentReminder(_snapshot) is { } reminder)
+            yield return new(reminder.Source, reminder.Quote, Annotation: "重新提醒");
+    }
+
+    private static AcademicEvidenceExcerpt LinkedExcerpt(LinkedScheduleRow row, string? value = null, bool isPrevious = false) =>
+        Excerpt(new(row.Source, row.Quote) { LinkedMaterial = row.Material }, value, isPrevious,
+            string.Join(" · ", new[] { row.Heading, row.EvidenceAnnotation }.Where(text => !string.IsNullOrWhiteSpace(text))));
+
+    private static AcademicEvidenceExcerpt Excerpt(AcademicScheduleEvidence evidence, string? value,
+        bool isPrevious = false, string? annotation = null) =>
+        new(evidence.Source, evidence.Quote, value, isPrevious, evidence.LinkedMaterial, annotation);
 
     internal sealed partial class AcademicDrawerRow
     {
@@ -114,35 +237,42 @@ internal partial class AcademicDrawer
                     Links.PropertyChanged += (_, args) =>
                     {
                         if (args.PropertyName != nameof(CardLinks.EvidenceMessages)) return;
-                        _hasCachedRelatedEvidence = false;
-                        PropertyChanged?.Invoke(this, new(nameof(RelatedEvidenceBadge)));
-                        PropertyChanged?.Invoke(this, new(nameof(HasRelatedEvidence)));
-                        PropertyChanged?.Invoke(this, new(nameof(HasCardMenuActions)));
+                        InvalidateRelatedEvidence();
                     };
                 }
                 if (_hasCachedRelatedEvidence) return _relatedEvidenceBadge;
+                if (IsSupplementBatch)
+                {
+                    _hasCachedRelatedEvidence = true;
+                    return _relatedEvidenceBadge = EvidenceDocument(SupplementLines.SelectMany(line => line.Original.Excerpts));
+                }
+
                 var rows = CardFieldExcerpts().Concat(DistinctFieldEvidence.Select(row => LinkedExcerpt(row)))
-                    .Concat(ScheduleNotices.SelectMany(notice => notice.PreviousCitation is { } previous
-                        ? new[] { LinkedExcerpt(notice.Citation), LinkedExcerpt(previous, notice.PreviousSchedule, isPrevious: true) }
-                        : [LinkedExcerpt(notice.Citation)]));
+                    .Concat(ScheduleNotices.SelectMany(ScheduleNoticeExcerpts));
                 var current = Item.Value;
                 var evidence = EvidenceProvenance(current);
                 var originals = Item.Sources.Select(source => new AcademicEvidenceExcerpt(source,
-                    evidence is not null && IsSameEvidenceMessage(evidence.Source, source) ? evidence.Quote : null));
+                    evidence is not null && IsSameEvidenceMessage(evidence.Source, source) ? evidence.Quote : null,
+                    Material: evidence is not null && IsSameEvidenceMessage(evidence.Source, source) ? evidence.LinkedMaterial : null));
                 if (Item.IsChatImported && Clean(current.Evidence) is { } imported)
                     originals = originals.Append(new(null, imported, Annotation: "导入原文"));
                 var related = Links.EvidenceMessages.Select(message => new AcademicEvidenceExcerpt(
                     message.Original.Source, message.Quote, IsRelated: true, Annotation: message.Heading));
-                var excerpts = rows.Concat(originals).Concat(related)
-                    .GroupBy(row => row.Source is { } source ? EvidenceSourceKey(source) : default)
-                    .SelectMany(group => group.Any(row => !string.IsNullOrWhiteSpace(row.Quote) || row.HasValue || row.Material is not null)
-                        ? group.Where(row => !string.IsNullOrWhiteSpace(row.Quote) || row.HasValue || row.Material is not null) : group.Take(1))
-                    .DistinctBy(row => (Source: row.Source is { } source ? EvidenceSourceKey(source) : default,
-                        Quote: row.Quote?.Trim(), row.Value, row.IsPrevious, Material: row.Material?.Url))
-                    .OrderBy(row => row.Source?.SentAtUtc).ToArray();
+                if (EvidenceVersion is null && !Item.IsUpdateHistoryRestricted)
+                    originals = originals.Concat(UpdateTimeline.Concat(RepeatedUpdates)
+                        .SelectMany(update => update.OriginalEvidenceBadge.Excerpts)
+                        .Where(excerpt => excerpt.Source is not null));
+                var proposals = AttachedProposals.SelectMany(ProposalExcerpts);
                 _hasCachedRelatedEvidence = true;
-                return _relatedEvidenceBadge = excerpts.Length == 0 ? null : new("原文与资料", "原文与资料", excerpts);
+                return _relatedEvidenceBadge = EvidenceDocument(rows.Concat(originals).Concat(related).Concat(proposals));
             }
+        }
+
+        private void InvalidateRelatedEvidence()
+        {
+            _hasCachedRelatedEvidence = false;
+            PropertyChanged?.Invoke(this, new(nameof(RelatedEvidenceBadge)));
+            PropertyChanged?.Invoke(this, new(nameof(HasRelatedEvidence)));
         }
 
         private IEnumerable<AcademicEvidenceExcerpt> CardFieldExcerpts()
@@ -215,14 +345,6 @@ internal partial class AcademicDrawer
             }
             return new(field + "依据", field, excerpts);
         }
-
-        private AcademicEvidenceExcerpt LinkedExcerpt(LinkedScheduleRow row, string? value = null, bool isPrevious = false) =>
-            Excerpt(new(row.Source, row.Quote) { LinkedMaterial = row.Material }, value, isPrevious,
-                string.Join(" · ", new[] { row.Heading, row.EvidenceAnnotation }.Where(text => !string.IsNullOrWhiteSpace(text))));
-
-        private AcademicEvidenceExcerpt Excerpt(AcademicScheduleEvidence evidence, string? value, bool isPrevious = false,
-            string? annotation = null) => new(evidence.Source, evidence.Quote, value,
-                isPrevious, evidence.LinkedMaterial, annotation);
 
         private AcademicScheduleEvidence? EvidenceProvenance(AcademicCandidate value, AcademicSource? fallback = null)
         {

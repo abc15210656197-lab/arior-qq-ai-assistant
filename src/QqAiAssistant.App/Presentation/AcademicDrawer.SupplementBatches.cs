@@ -10,7 +10,7 @@ internal partial class AcademicDrawer
     {
         public string PublishedAt => BeijingTime.Of(Evidence.Source.SentAtUtc).ToString("HH:mm");
         public AcademicEvidenceBadgeEntry Original => new("原文", Text,
-            [new(Evidence.Source, Evidence.Quote, Material: Evidence.LinkedMaterial)]);
+            [new(Evidence.Source, Evidence.Quote, Value: Text, Material: Evidence.LinkedMaterial)]);
     }
 
     internal sealed record SupplementBatchRow(string ItemId, DateTimeOffset AppliedAtUtc, string Title,

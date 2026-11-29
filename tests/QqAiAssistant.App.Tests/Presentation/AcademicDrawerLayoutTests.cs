@@ -35,7 +35,7 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Equal("通知群", row.CardSourceShort);
         var course = new AcademicDrawer.AcademicDrawerRow(reopened with { Value = reopened.Value with { Course = "流体力学" } }, null);
         Assert.Empty(course.CardContextPills);
-        Assert.True(course.HasCardMenuActions && course.HasRelatedEvidence);
+        Assert.True(course.HasRelatedEvidence);
         var originals = Assert.IsType<AcademicEvidenceBadgeEntry>(course.RelatedEvidenceBadge);
         Assert.Contains(originals.Excerpts, excerpt =>
             excerpt.Source == announcement && excerpt.Quote == value.SubjectEvidence.Quote);
@@ -507,12 +507,15 @@ public sealed class AcademicDrawerLayoutTests
         var card = Assert.Single(timeline.Descendants(Ui + "DataTemplate"), element =>
             (string?)element.Attribute(Xaml + "Key") == "ChecklistItemTemplate");
         Assert.Empty(card.Descendants(Presentation + "AcademicEvidenceBadge"));
+        var evidence = Assert.Single(card.Descendants(Ui + "Button"), button => (string?)button.Attribute("Content") == "依据");
+        Assert.Equal("OpenCardEvidence_OnClick", (string?)evidence.Attribute("Click"));
+        Assert.Equal("Bottom", (string?)evidence.Attribute("DockPanel.Dock"));
+        Assert.Equal("0", (string?)evidence.Parent!.Attribute("Grid.Column"));
         var more = Assert.Single(card.Descendants(Ui + "Button"), button =>
             (string?)button.Attribute(Xaml + "Name") == "CardMoreActionsButton");
         Assert.Equal("OpenCardActions_OnClick", (string?)more.Attribute("Click"));
         Assert.Equal(new (string?, string?, string?)[]
         {
-            ("原文与资料", "OpenRelatedEvidence_OnClick", "{Binding HasRelatedEvidence, Converter={StaticResource BooleanVisibility}}"),
             ("编辑", "EditItem_OnClick", "{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"),
             ("重新核对", "RecheckItem_OnClick", "{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}"),
             ("删除事项", "DeleteUnrelatedItem_OnClick", "{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}")

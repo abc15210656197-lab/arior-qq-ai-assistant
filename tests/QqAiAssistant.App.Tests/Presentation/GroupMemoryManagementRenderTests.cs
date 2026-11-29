@@ -911,16 +911,8 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             AcademicScheduleEvidence[] expectedProofs = legacyHeld ? [deadlineProof, sessionProof, secondProof] : [deadlineProof, sessionProof];
             Assert.All(expectedProofs, proof => Assert.Contains(excerpts, excerpt =>
                 excerpt.Quote == proof.Quote && excerpt.MaterialUri?.AbsoluteUri == proof.LinkedMaterial!.Url));
-            var strip = Assert.Single(Descendants(rows).OfType<AcademicAttachmentStrip>(),
-                control => control.IsVisible && Equals(control.ItemsSource, row.CardAttachments.Items));
-            foreach (var proof in expectedProofs)
-            {
-                var uri = new Uri(proof.LinkedMaterial!.Url);
-                var material = Assert.Single(Assert.IsAssignableFrom<IEnumerable<AcademicCardAttachment>>(strip.ItemsSource),
-                    attachment => attachment.WebUri == uri);
-                Assert.Single(Descendants(strip).OfType<Button>(),
-                    action => action.IsVisible && action.IsEnabled && action.ActualWidth > 0 && Equals(action.ToolTip, material.ToolTip));
-            }
+            Assert.DoesNotContain(Descendants(rows).OfType<AcademicAttachmentStrip>(), control => control.IsVisible);
+            Assert.Single(Descendants(rows).OfType<Button>(), action => action.IsVisible && Equals(action.Content, "依据"));
             var button = Assert.Single(Descendants(rows).OfType<Button>(), item => Equals(item.Content, "我要报名"));
             AsInApplication(() =>
             {
@@ -1146,7 +1138,11 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             Assert.Contains("第二条解题提示", text);
             Assert.Contains("知晓通知", text);
             Assert.Contains("通知", text);
-            Assert.Equal(2, Descendants(lines).OfType<AcademicEvidenceBadge>().Count());
+            Assert.Empty(Descendants(lines).OfType<AcademicEvidenceBadge>());
+            var evidence = Assert.Single(Descendants(surface).OfType<Button>(), action => Equals(action.Content, "依据"));
+            Assert.Equal(Dock.Bottom, DockPanel.GetDock(evidence));
+            Assert.Equal(batch.Lines.Select(line => line.Evidence.Source),
+                batch.Card.RelatedEvidenceBadge!.Excerpts.Select(excerpt => excerpt.Source));
             CaptureWhenRequested(surface, "academic-supplement-card.png");
 
             var read = Assert.Single(Descendants(surface).OfType<Button>(), button =>

@@ -173,44 +173,11 @@ internal sealed class AcademicCardAttachmentsModel : INotifyPropertyChanged
 
 internal partial class AcademicDrawer
 {
-    private readonly Dictionary<(string Group, string Message), Task<IReadOnlyList<AcademicEvidenceMediaItem>>> _evidenceAttachments = [];
-
-    private async void CardSurface_OnLoadedOrContextChanged(object sender, EventArgs args)
-    {
-        if (_detached || sender is not FrameworkElement { DataContext: var context }) return;
-        var model = context switch
-        {
-            AcademicDrawerRow row => row.CardAttachments,
-            ProposalRow proposal => proposal.CardAttachments,
-            _ => null
-        };
-        if (model is null || model.MediaRequested || model.MediaSource is not { } source) return;
-        model.MediaRequested = true;
-        IReadOnlyList<AcademicEvidenceMediaItem> media;
-        try
-        {
-            media = await ReadEvidenceAttachmentsCachedAsync(source);
-        }
-        catch (Exception)
-        {
-            model.MediaRequested = false;
-            return;
-        }
-        if (_detached || media.Count == 0) return;
-        model.MergeArchiveMedia(media);
-        if (media.Any(item => item.Kind == AcademicMediaKind.Image && item.ImageOnlyMessage))
-        {
-            var pictures = context is AcademicDrawerRow row ? row.Pictures : (context as ProposalRow)?.Pictures;
-            pictures?.MarkImageOnlyAttachment();
-        }
-    }
-
-    private void CardSurface_OnLoaded(object sender, RoutedEventArgs args) => CardSurface_OnLoadedOrContextChanged(sender, args);
-    private void CardSurface_OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args) => CardSurface_OnLoadedOrContextChanged(sender, EventArgs.Empty);
+    private readonly Dictionary<(string Group, string Message, DateTimeOffset SentAt, bool IsCommunity), Task<IReadOnlyList<AcademicEvidenceMediaItem>>> _evidenceAttachments = [];
 
     private async Task<IReadOnlyList<AcademicEvidenceMediaItem>> ReadEvidenceAttachmentsCachedAsync(AcademicSource source)
     {
-        var key = (source.GroupId, source.MessageId);
+        var key = EvidenceSourceKey(source);
         if (!_evidenceAttachments.TryGetValue(key, out var read))
         {
             if (_evidenceAttachments.Count >= 160) _evidenceAttachments.Clear();
@@ -223,29 +190,6 @@ internal partial class AcademicDrawer
                 _evidenceAttachments.Remove(key);
             throw;
         }
-    }
-
-    private async void CardAttachment_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (args is not AcademicAttachmentClickEventArgs { Attachment: { } attachment }) return;
-        args.Handled = true;
-
-        if (attachment.WebUri is { } webUri)
-        {
-            LinkDisplayFormatter.OpenSafeWebUri(webUri);
-            return;
-        }
-
-        if (attachment.Source is { } imageSource && attachment.ImagePosition is int position)
-        {
-            SetActionError(null);
-            var notice = await OpenArchivedImageAsync(imageSource, position);
-            if (!_detached) SetActionError(notice);
-            return;
-        }
-
-        if (attachment.Source is { } source)
-            await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开原消息，请重试。");
     }
 
     internal async Task<string?> OpenArchivedImageAsync(AcademicSource source, int position,
@@ -332,6 +276,7 @@ internal partial class AcademicDrawer
         internal void SetAttachedProposals(IReadOnlyList<ProposalRow> proposals)
         {
             AttachedProposals = proposals.Count == 0 ? [] : proposals.ToArray();
+            InvalidateRelatedEvidence();
             PropertyChanged?.Invoke(this, new(nameof(AttachedProposals)));
             PropertyChanged?.Invoke(this, new(nameof(HasAttachedProposals)));
             PropertyChanged?.Invoke(this, new(nameof(ShowsRegistrationSummary)));

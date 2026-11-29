@@ -52,7 +52,7 @@ public sealed class AcademicDrawerEvidencePopupTests
             previous => Assert.Equal((origin, "北厅", true), (previous.Source, previous.Value, previous.IsPrevious)));
 
         var all = row.RelatedEvidenceBadge!;
-        Assert.Equal("原文与资料", all.Label);
+        Assert.Equal("依据", all.Label);
         var title = Assert.Single(all.Excerpts, excerpt => excerpt.Source == named);
         Assert.Equal("读书会报名", title.Quote);
         Assert.StartsWith(named.GroupName, title.Heading);

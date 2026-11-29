@@ -60,20 +60,6 @@ internal partial class AcademicDrawer
         await RunAsync(() => _source.DismissClarificationAsync(row.Id), "暂未能收起这个问题，请重试。");
     }
 
-    private async void OpenClarificationEvidence_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (_busy || sender is not FrameworkElement { DataContext: ClarificationRow row } ||
-            !VisibleClarifications(_snapshot).Any(question => question.Id == row.Id)) return;
-        await RunAsync(() => _source.OpenEvidenceAsync(row.Source), "暂时无法打开原消息，请重试。");
-    }
-
-    private async void OpenClarificationReminder_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (_busy || sender is not FrameworkElement { DataContext: ClarificationRow row } ||
-            row.CurrentReminderSource(_snapshot) is not { } source) return;
-        await RunAsync(() => _source.OpenEvidenceAsync(source), "暂时无法打开新通知，请重试。");
-    }
-
     internal static AcademicClarificationQuestion[] VisibleClarifications(AcademicDrawerSnapshot snapshot)
     {
         var allowed = snapshot.AllVisibleGroups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
@@ -135,10 +121,12 @@ internal partial class AcademicDrawer
                 LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(MemoryDisplayText.Clean(reminder.Quote)) + "」" : "";
         public string ReminderSourceLabel => Reminder is { } reminder
             ? "查看新通知 · " + MemoryDisplayText.Clean(reminder.Source.GroupName) : "";
-        internal AcademicSource? CurrentReminderSource(AcademicDrawerSnapshot snapshot)
+        internal AcademicSource? CurrentReminderSource(AcademicDrawerSnapshot snapshot) => CurrentReminder(snapshot)?.Source;
+
+        internal AcademicClarificationReminder? CurrentReminder(AcademicDrawerSnapshot snapshot)
         {
             var current = VisibleClarifications(snapshot).FirstOrDefault(question => question.Id == Id);
-            return Reminder is { } displayed && current?.Reminders.LastOrDefault() == displayed ? displayed.Source : null;
+            return Reminder is { } displayed && current?.Reminders.LastOrDefault() == displayed ? displayed : null;
         }
         public AcademicSource Source => _question.Source;
         public string SourceLabel => "来源群 · " + Source.GroupName;

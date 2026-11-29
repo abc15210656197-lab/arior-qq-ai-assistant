@@ -507,43 +507,6 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <DataTemplate x:Key="AcademicProposalOriginalContent">
-      <StackPanel>
-        <TextBlock Text="{Binding SourceLabel}" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Foreground="{StaticResource AcademicGoldInk}" Margin="0,0,0,5"/>
-        <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.ArchivedImages}" Margin="0,0,0,5"
-                                   AttachmentClick="CardAttachment_OnClick"
-                                   Visibility="{Binding CardAttachments.HasArchivedImages, Converter={StaticResource BooleanVisibility}}"/>
-        <TextBlock Text="本机识别的图片文字（可能有错）" FontSize="11" Foreground="{StaticResource MutedInkBrush}"
-                   Visibility="{Binding Pictures.HidesText, Converter={StaticResource BooleanVisibility}}"/>
-        <TextBox Text="{Binding EvidenceDisplayText, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                 FontSize="12" MaxHeight="175" VerticalScrollBarVisibility="Auto"/>
-        <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding EvidenceText}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
-        <Button Content="打开 QQ 原消息" DataContext="{Binding SourceLink}" Click="OpenEvidence_OnClick"
-                Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" Margin="0,6,0,0"/>
-      </StackPanel>
-    </DataTemplate>
-    <DataTemplate x:Key="AcademicClarificationOriginalContent">
-      <StackPanel>
-        <TextBlock Text="{Binding SourceLabel}" Foreground="{StaticResource AcademicGoldInk}" FontWeight="SemiBold"
-                   TextWrapping="Wrap" Margin="0,0,0,5"/>
-        <TextBox Text="{Binding QuoteDisplay, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}"
-                 FontSize="12" MaxHeight="175" VerticalScrollBarVisibility="Auto"/>
-        <WrapPanel p:LinkText.ExtractedLinksFrom="{Binding Quote}" p:LinkText.UseAcademicPalette="True" Margin="0,5,0,2"/>
-        <Button Content="打开 QQ 原消息" Click="OpenClarificationPopupEvidence_OnClick" Style="{StaticResource AcademicEvidenceAction}"
-                HorizontalAlignment="Left" Margin="0,6,0,0"/>
-      </StackPanel>
-    </DataTemplate>
-    <DataTemplate x:Key="AcademicHistoricalOriginalContent">
-      <StackPanel>
-        <TextBlock Text="{Binding Original.Label}" Foreground="{StaticResource AcademicGoldInk}" FontWeight="SemiBold"
-                   TextWrapping="Wrap" Margin="0,0,0,5"/>
-        <TextBlock p:LinkText.Text="{Binding Original.RawQuote}" p:LinkText.CompactProseLinks="True"
-                   p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" FontSize="12"/>
-        <Button Content="打开 QQ 原消息" DataContext="{Binding Original}" Click="OpenEvidence_OnClick"
-                Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" Margin="0,6,0,0"/>
-      </StackPanel>
-    </DataTemplate>
     <DataTemplate x:Key="AcademicRelatedItemButtonTemplate">
       <Button Click="OpenLinkedItem_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
               HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,2"
@@ -912,6 +875,14 @@
                 Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}"/>
       </StackPanel>
     </DataTemplate>
+    <Style x:Key="WeekScheduleCitation" TargetType="ContentControl">
+      <Setter Property="ContentTemplate" Value="{StaticResource ScheduleNoticeCitation}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Visibility, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="Visible">
+          <Setter Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
     <DataTemplate x:Key="ScheduleNoticeDetails">
       <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1" Padding="0,4,0,9" Margin="0,0,0,6">
         <StackPanel>
@@ -926,13 +897,12 @@
             <StackPanel Margin="0,0,8,0">
               <TextBlock Text="{Binding PreviousHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
               <TextBlock Text="{Binding PreviousSchedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-              <ContentControl Content="{Binding PreviousCitation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"
-                              Visibility="{Binding HasPreviousCitation, Converter={StaticResource BooleanVisibility}}"/>
+              <ContentControl Content="{Binding PreviousCitation}" Style="{StaticResource WeekScheduleCitation}"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Margin="8,0,0,0">
               <TextBlock Text="{Binding CurrentHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
               <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-              <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
+              <ContentControl Content="{Binding Citation}" Style="{StaticResource WeekScheduleCitation}"/>
             </StackPanel>
           </Grid>
           <Button Content="采用新时间" Click="AdoptUserSchedule_OnClick" Style="{StaticResource AcademicChoiceChip}"
@@ -947,7 +917,7 @@
                          Visibility="{Binding Removed, Converter={StaticResource BooleanVisibility}}"/>
               <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
-            <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"/>
+            <ContentControl Content="{Binding Citation}" Style="{StaticResource WeekScheduleCitation}"/>
           </StackPanel>
         </StackPanel>
       </Border>
@@ -955,16 +925,6 @@
   </UserControl.Resources>
 
   <Grid x:Name="DrawerRoot">
-    <Popup x:Name="CardInfoPopup" StaysOpen="False" AllowsTransparency="True" Placement="Bottom"
-           Closed="CardInfoPopup_OnClosed">
-      <Border x:Name="CardInfoPopupSurface" Background="{StaticResource AcademicPaperLight}"
-              BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="1" CornerRadius="8" Padding="12"
-              Focusable="True" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="CardInfoPopup_OnPreviewKeyDown">
-        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <ContentControl x:Name="CardInfoPopupContent" Focusable="False"/>
-        </ScrollViewer>
-      </Border>
-    </Popup>
     <Grid x:Name="AcademicSidebarVisual" PreviewKeyDown="AcademicSidebarVisual_OnPreviewKeyDown"
           AutomationProperties.Name="学业日程侧栏">
       <Grid.Resources>
@@ -1250,14 +1210,13 @@
                         <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap"/>
                       </StackPanel>
                     </UniformGrid>
-                    <ContentControl Content="{Binding Citation}" ContentTemplate="{StaticResource ScheduleNoticeCitation}"
-                                    Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}"/>
                     <DockPanel Margin="0,3,0,0">
                       <Button DockPanel.Dock="Right" Content="采用新时间" Click="AdoptUserSchedule_OnClick"
                               Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanAdopt, Converter={StaticResource BooleanVisibility}}"/>
                       <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
                               Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanRemove, Converter={StaticResource BooleanVisibility}}"/>
                       <WrapPanel>
+                        <Button Content="依据" Click="OpenCardEvidence_OnClick" Style="{StaticResource AcademicEvidenceRowAction}" Margin="0,0,7,0"/>
                         <Button Content="查看原卡" Click="OpenScheduleNotice_OnClick" Style="{StaticResource AcademicChoiceChip}"/>
                         <Button Content="已读" Click="AcknowledgeScheduleNotice_OnClick" Style="{StaticResource AcademicChoiceChip}"/>
                       </WrapPanel>
@@ -1273,7 +1232,7 @@
                     <TextBlock Text="{Binding SectionHeading}" FontSize="11" FontWeight="SemiBold" Foreground="#5B4523"/>
                   </Border>
                   <Border x:Name="ChecklistRowSurface" Style="{StaticResource AcademicTwoZoneCardBorder}"
-                          IsEnabled="{Binding CanInteract}" Loaded="CardSurface_OnLoaded" DataContextChanged="CardSurface_OnDataContextChanged">
+                          IsEnabled="{Binding CanInteract}">
                     <p:AcademicRoundedClipHost Radius="11">
                       <Grid>
                         <Grid.RowDefinitions>
@@ -1399,8 +1358,6 @@
                                     <Button.ContextMenu>
                                       <ContextMenu Placement="Bottom"
                                                    DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                        <MenuItem Header="原文与资料" Click="OpenRelatedEvidence_OnClick"
-                                                  Visibility="{Binding HasRelatedEvidence, Converter={StaticResource BooleanVisibility}}"/>
                                         <MenuItem Header="编辑" Click="EditItem_OnClick"
                                                   Visibility="{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"/>
                                         <MenuItem Header="重新核对" Click="RecheckItem_OnClick"
@@ -1462,6 +1419,9 @@
                                     </TextBlock.Style>
                                   </TextBlock>
                                 </StackPanel>
+                                <Button x:Name="CardEvidenceButton" DockPanel.Dock="Bottom" Content="依据" Click="OpenCardEvidence_OnClick"
+                                        Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0"
+                                        Visibility="{Binding HasRelatedEvidence, Converter={StaticResource BooleanVisibility}}"/>
                               </DockPanel>
 
                               <StackPanel Grid.Column="2" Margin="0,9,4,9">
@@ -1470,7 +1430,6 @@
                                   <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                       <DockPanel Margin="0,2,0,1">
-                                        <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding Original}" Margin="7,0,0,0"/>
                                         <TextBlock DockPanel.Dock="Left" Text="{Binding PublishedAt}" FontSize="11"
                                                    Foreground="{StaticResource MutedInkBrush}" Margin="0,0,7,0" VerticalAlignment="Center"/>
                                         <TextBlock p:LinkText.Text="{Binding Text}" FontSize="12" Foreground="#5A4426"
@@ -1480,11 +1439,7 @@
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                                 <Grid VerticalAlignment="Center">
-                                  <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.Items}"
-                                                             AttachmentClick="CardAttachment_OnClick"
-                                                             Visibility="{Binding CardAttachments.HasItems, Converter={StaticResource BooleanVisibility}}"/>
-                                  <ItemsControl ItemsSource="{Binding CardContextPills}" Margin="-12,2,0,0"
-                                                Visibility="{Binding CardAttachments.IsEmpty, Converter={StaticResource BooleanVisibility}}">
+                                  <ItemsControl ItemsSource="{Binding CardContextPills}" Margin="-12,2,0,0">
                                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                       <DataTemplate>
@@ -1591,8 +1546,6 @@
                                                      Foreground="#5E4622" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                           <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
                                                      FontSize="11" Foreground="#7D5218" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                                          <Button Content="对照原文" Click="OpenCardPopup_OnClick" Tag="{StaticResource AcademicProposalOriginalContent}"
-                                                  Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
                                         </StackPanel>
                                       </Border>
                                     </DataTemplate>
@@ -1758,18 +1711,20 @@
                               <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <p:AcademicCardLightBackdrop Grid.ColumnSpan="3" Tone="Archive" LeftColumnWidth="116" CurveSpan="60"/>
-                            <StackPanel Margin="13,3,0,8">
-                              <TextBlock Text="{Binding KindLabel}" FontSize="11" FontWeight="SemiBold" Foreground="#5C5249"/>
-                              <TextBlock Text="{Binding SentAtLabel}" FontSize="10.5" Foreground="#6E6355"
-                                         TextWrapping="Wrap" Margin="0,3,0,0" ToolTip="QQ 消息发送时间"/>
-                            </StackPanel>
+                            <DockPanel Margin="13,3,0,8" LastChildFill="False">
+                              <StackPanel DockPanel.Dock="Top">
+                                <TextBlock Text="{Binding KindLabel}" FontSize="11" FontWeight="SemiBold" Foreground="#5C5249"/>
+                                <TextBlock Text="{Binding SentAtLabel}" FontSize="10.5" Foreground="#6E6355"
+                                           TextWrapping="Wrap" Margin="0,3,0,0" ToolTip="QQ 消息发送时间"/>
+                              </StackPanel>
+                              <Button DockPanel.Dock="Bottom" Content="依据" Click="OpenCardEvidence_OnClick"
+                                      Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0"
+                                      Visibility="{Binding HasOriginal, Converter={StaticResource BooleanVisibility}}"/>
+                            </DockPanel>
                             <StackPanel Grid.Column="2" Margin="0,4,12,9">
                               <TextBlock p:LinkText.Text="{Binding Summary}" p:LinkText.CompactProseLinks="True"
                                          p:LinkText.LinkForeground="#775123" FontSize="12"
                                          Foreground="{StaticResource InkBrush}" TextWrapping="Wrap"/>
-                              <Button Content="原文" Click="OpenCardPopup_OnClick" Tag="{StaticResource AcademicHistoricalOriginalContent}"
-                                      Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,4,0,0"
-                                      Visibility="{Binding HasOriginal, Converter={StaticResource BooleanVisibility}}"/>
                             </StackPanel>
                           </Grid>
                         </Grid>
@@ -1784,8 +1739,7 @@
 
               <!-- Standalone Model Schedule Proposal Card -->
               <DataTemplate x:Key="ChecklistProposalTemplate">
-                <Border Style="{StaticResource AcademicTwoZoneCardBorder}"
-                        Loaded="CardSurface_OnLoaded" DataContextChanged="CardSurface_OnDataContextChanged">
+                <Border Style="{StaticResource AcademicTwoZoneCardBorder}">
                   <p:AcademicRoundedClipHost Radius="11">
                     <Grid>
                       <Grid.RowDefinitions>
@@ -1863,7 +1817,7 @@
                                   </TextBlock.Style>
                                 </TextBlock>
                               </StackPanel>
-                              <Button DockPanel.Dock="Bottom" Content="对照原文" Click="OpenCardPopup_OnClick" Tag="{StaticResource AcademicProposalOriginalContent}"
+                              <Button DockPanel.Dock="Bottom" Content="依据" Click="OpenCardEvidence_OnClick"
                                       Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
                             </DockPanel>
 
@@ -1875,11 +1829,7 @@
                                   <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Grid Grid.Column="0" VerticalAlignment="Center">
-                                  <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.Items}"
-                                                             AttachmentClick="CardAttachment_OnClick"
-                                                             Visibility="{Binding CardAttachments.HasItems, Converter={StaticResource BooleanVisibility}}"/>
-                                  <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="#6D5635" TextWrapping="Wrap" Margin="-10,0,0,0"
-                                             Visibility="{Binding CardAttachments.IsEmpty, Converter={StaticResource BooleanVisibility}}"/>
+                                  <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="#6D5635" TextWrapping="Wrap" Margin="-10,0,0,0"/>
                                 </Grid>
                                 <Border Grid.Column="1" Width="1" Background="{StaticResource AcademicGoldLine}" Margin="8,6"/>
                                 <StackPanel Grid.Column="2" MinWidth="116" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -1911,7 +1861,7 @@
 
               <!-- Sub-row template inside ProposalGroup: shares the outer single-stroke S-curve & continuous halo -->
               <DataTemplate x:Key="ProposalGroupSubRowTemplate">
-                <Grid MinHeight="68" Loaded="CardSurface_OnLoaded" DataContextChanged="CardSurface_OnDataContextChanged">
+                <Grid MinHeight="68">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="120"/>
                     <ColumnDefinition Width="64"/>
@@ -1957,8 +1907,6 @@
                         </TextBlock.Style>
                       </TextBlock>
                     </StackPanel>
-                    <Button DockPanel.Dock="Bottom" Content="对照原文" Click="OpenCardPopup_OnClick" Tag="{StaticResource AcademicProposalOriginalContent}"
-                            Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
                   </DockPanel>
 
                   <!-- Right Light Pane for this Sub-row -->
@@ -1989,12 +1937,8 @@
                         <ColumnDefinition Width="Auto"/>
                       </Grid.ColumnDefinitions>
                       <Grid Grid.Column="0" VerticalAlignment="Center">
-                        <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.Items}"
-                                                   AttachmentClick="CardAttachment_OnClick"
-                                                   Visibility="{Binding CardAttachments.HasItems, Converter={StaticResource BooleanVisibility}}"/>
                         <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
-                                   FontSize="11" Foreground="#7D5218" TextWrapping="Wrap"
-                                   Visibility="{Binding CardAttachments.IsEmpty, Converter={StaticResource BooleanVisibility}}"/>
+                                   FontSize="11" Foreground="#7D5218" TextWrapping="Wrap"/>
                       </Grid>
                       <Border Grid.Column="1" Width="1" Background="{StaticResource AcademicGoldLine}" Margin="8,6"/>
                       <StackPanel Grid.Column="2" MinWidth="104" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -2006,9 +1950,6 @@
                       </StackPanel>
                     </Grid>
 
-                    <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
-                               FontSize="11" Foreground="#7D5218" TextWrapping="Wrap" Margin="0,5,0,0"
-                               Visibility="{Binding CardAttachments.HasItems, Converter={StaticResource BooleanVisibility}}"/>
 
                   </StackPanel>
                 </Grid>
@@ -2065,7 +2006,11 @@
                         <!-- ONE Continuous S-Curve spanning ALL sub-rows from top to bottom -->
                         <Grid Grid.Row="1">
                           <p:AcademicCardLightBackdrop Tone="{Binding CardTone}" LeftColumnWidth="120" CurveSpan="64" IsGroupStroke="True"/>
-                          <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource ProposalGroupSubRowTemplate}"/>
+                          <DockPanel>
+                            <Button DockPanel.Dock="Bottom" Content="依据" Click="OpenCardEvidence_OnClick"
+                                    Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="13,0,0,8"/>
+                            <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource ProposalGroupSubRowTemplate}"/>
+                          </DockPanel>
                         </Grid>
                       </Grid>
                     </p:AcademicCardHaloSurface>
@@ -2155,8 +2100,8 @@
                                   </TextBlock.Style>
                                 </TextBlock>
                               </StackPanel>
-                              <Button DockPanel.Dock="Bottom" Content="相关原文" Click="OpenCardPopup_OnClick" Tag="{StaticResource AcademicClarificationOriginalContent}"
-                                      Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0" Visibility="{Binding HasQuote, Converter={StaticResource BooleanVisibility}}"/>
+                              <Button DockPanel.Dock="Bottom" Content="依据" Click="OpenCardEvidence_OnClick"
+                                      Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,5,0,0"/>
                             </DockPanel>
 
                             <Grid Grid.Column="2" Margin="0,9,12,10">
@@ -2172,8 +2117,6 @@
                                            Visibility="{Binding HasReason, Converter={StaticResource BooleanVisibility}}"/>
                                 <StackPanel Margin="0,0,0,5" Visibility="{Binding HasReminder, Converter={StaticResource BooleanVisibility}}">
                                   <TextBlock Text="{Binding ReminderDescription}" TextWrapping="Wrap"/>
-                                  <Button Content="{Binding ReminderSourceLabel}" Click="OpenClarificationReminder_OnClick"
-                                          HorizontalAlignment="Left" Style="{StaticResource AcademicEvidenceAction}"/>
                                 </StackPanel>
                                 <TextBlock Text="{Binding AnswerPrompt}" FontSize="11" FontWeight="SemiBold"
                                            Foreground="{StaticResource AcademicGoldInk}" TextWrapping="Wrap" Margin="0,0,0,5"/>
@@ -2965,6 +2908,13 @@
           <Image.Effect><BlurEffect Radius="10" KernelType="Gaussian"/></Image.Effect>
         </Image>
       </Border>
+
+      <Grid x:Name="EvidenceDialog" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle"
+            AutomationProperties.Name="事项依据">
+        <Border x:Name="EvidenceScrim" Background="#5CC7AF91" MouseLeftButtonDown="EvidenceScrim_OnMouseLeftButtonDown"/>
+        <p:AcademicEvidenceBadge x:Name="EvidenceCard" Margin="24" MaxWidth="620"
+                                 VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+      </Grid>
 
       <Grid x:Name="DrawerDialog" Background="Transparent" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
         <Border x:Name="DrawerEditorScrim" Background="#5CC7AF91" IsHitTestVisible="False"/>

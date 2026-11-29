@@ -39,7 +39,7 @@ internal partial class AcademicDrawer
     private int _dialogMotionSession;
     private bool _snapshotDeferred;
     private bool _backdropRefreshDeferred;
-    private bool IsDrawerDialogOpen => _weekDetailsOpen || DrawerDialog.Visibility == Visibility.Visible;
+    private bool IsDrawerDialogOpen => _weekDetailsOpen || DrawerDialog.Visibility == Visibility.Visible || IsEvidenceOpen;
     private bool HasDialogBackdrop => DialogBackdrop.Visibility == Visibility.Visible || DrawerContent.Effect is BlurEffect;
 
     private void OpenEditorDialog()

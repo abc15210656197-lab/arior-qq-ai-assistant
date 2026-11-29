@@ -187,18 +187,22 @@ public sealed partial class GroupMemoryManagementRenderTests
                     card = Realize(FindItem(item.Id));
                     Assert.DoesNotContain(Descendants(card).OfType<Expander>(), expander => expander.Name == "EvidenceExpander");
                     Assert.DoesNotContain(Descendants(card).OfType<AcademicEvidenceBadge>(), badge => badge.IsVisible);
-                    var more = Find<Button>(card, "CardMoreActionsButton");
-                    Click(more);
-                    var menu = Assert.IsType<ContextMenu>(more.ContextMenu);
-                    Assert.True(menu.IsOpen);
-                    var originals = Assert.Single(menu.Items.OfType<MenuItem>(), entry => Equals(entry.Header, "原文与资料"));
-                    Assert.Equal(Visibility.Visible, originals.Visibility);
-                    originals.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, originals));
-                    WaitFor(() => drawer.RelatedEvidencePopup is not null, "The more menu did not open the evidence popup.");
-                    var evidence = Assert.IsAssignableFrom<FrameworkElement>(drawer.RelatedEvidencePopup!.Child);
+                    var opener = Find<Button>(card, "CardEvidenceButton");
+                    Assert.Equal("依据", opener.Content);
+                    Assert.Equal(Dock.Bottom, DockPanel.GetDock(opener));
+                    var dialog = Assert.IsType<Grid>(drawer.FindName("EvidenceDialog"));
+                    var evidence = Assert.IsType<AcademicEvidenceBadge>(drawer.FindName("EvidenceCard"));
+                    Click(opener);
+                    WaitFor(() => dialog.IsVisible, "The evidence dialog did not open.");
+                    Assert.True(Assert.IsType<Border>(drawer.FindName("DialogBackdrop")).IsVisible);
+                    Assert.True(evidence.RenderTransform.Value.IsIdentity);
                     WaitFor(() => Descendants(evidence).OfType<AcademicAttachmentStrip>().Any(ShowsSupplementPicture),
                         "The supplement did not show both image entries.");
                     var pictures = Assert.Single(Descendants(evidence).OfType<AcademicAttachmentStrip>(), ShowsSupplementPicture);
+                    WaitFor(() => evidence.Opacity >= 0.999);
+                    Assert.Single(Descendants(evidence).OfType<TextBlock>(),
+                        text => text.IsVisible && LinkText.GetText(text)?.Contains(resultLink, StringComparison.Ordinal) == true);
+                    CaptureWhenRequested(drawer, "academic-evidence-center.png");
                     Assert.Contains(supplement, metadataReads);
                     Assert.DoesNotContain(otherSupplement, metadataReads);
                     Assert.Empty(pictureOpens);
@@ -218,7 +222,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                     var sourceBlock = Assert.IsAssignableFrom<Panel>(VisualTreeHelper.GetParent(pictures));
                     Click(Assert.Single(Descendants(sourceBlock).OfType<Button>(),
                         button => button.IsVisible && Equals(button.Content, "打开 QQ 原消息")));
-                    WaitFor(() => opened.Count == 1 && list.IsEnabled, "The supplement did not open its QQ source message.");
+                    WaitFor(() => opened.Count == 1 && !dialog.IsVisible, "The supplement did not open its QQ source message.");
                     Assert.Equal(supplement, opened[0]);
                     Assert.Empty(bulkReads);
 

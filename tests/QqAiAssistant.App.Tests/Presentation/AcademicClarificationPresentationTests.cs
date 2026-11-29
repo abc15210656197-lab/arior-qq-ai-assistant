@@ -207,7 +207,8 @@ public sealed class AcademicClarificationPresentationTests
         Assert.Contains(buttons, button => (string?)button.Attribute("Content") == "{Binding SaveAnswerLabel}");
         var editor = Assert.Single(buttons, button => (string?)button.Attribute("Command") == "{x:Static p:ClarificationPreferenceNavigation.EditPreference}");
         Assert.Null(editor.Attribute("CommandParameter"));
-        Assert.Contains(buttons, button => (string?)button.Attribute("Content") == "{Binding ReminderSourceLabel}");
+        var evidenceLabel = templateKey == "ChecklistClarificationTemplate" ? "依据" : "{Binding ReminderSourceLabel}";
+        Assert.Contains(buttons, button => (string?)button.Attribute("Content") == evidenceLabel);
     }
 
     [Fact]
@@ -261,19 +262,9 @@ public sealed class AcademicClarificationPresentationTests
         Assert.Contains(options.Descendants(ui + "Button"), element => (string?)element.Attribute("Click") == "SelectClarificationOption_OnClick");
         Assert.DoesNotContain(options.Descendants(), element => element.Name == ui + "RadioButton" || element.Name == ui + "ToggleButton");
         var originalAction = Assert.Single(page.Descendants(ui + "Button"), element =>
-            (string?)element.Attribute("Content") == "相关原文");
-        Assert.Equal("OpenCardPopup_OnClick", (string?)originalAction.Attribute("Click"));
-        Assert.Equal("{StaticResource AcademicClarificationOriginalContent}", (string?)originalAction.Attribute("Tag"));
-        var popup = Assert.Single(layout.Descendants(ui + "Popup"), element =>
-            (string?)element.Attribute(xaml + "Name") == "CardInfoPopup");
-        Assert.Equal("False", (string?)popup.Attribute("StaysOpen"));
-        var original = Assert.Single(layout.Descendants(ui + "DataTemplate"), element =>
-            (string?)element.Attribute(xaml + "Key") == "AcademicClarificationOriginalContent");
-        Assert.Contains(original.Descendants(ui + "TextBox"), element =>
-            (string?)element.Attribute("Text") == "{Binding QuoteDisplay, Mode=OneWay}");
-        Assert.Contains(original.Descendants(ui + "Button"), element =>
-            (string?)element.Attribute("Content") == "打开 QQ 原消息" &&
-            (string?)element.Attribute("Click") == "OpenClarificationPopupEvidence_OnClick");
+            (string?)element.Attribute("Content") == "依据");
+        Assert.Equal("OpenCardEvidence_OnClick", (string?)originalAction.Attribute("Click"));
+        Assert.Equal("Bottom", (string?)originalAction.Attribute("DockPanel.Dock"));
         var item = Assert.Single(list.Descendants(ui + "DataTemplate"), element =>
             (string?)element.Attribute(xaml + "Key") == "ChecklistItemTemplate");
         Assert.Equal(new[] { "{Binding ParticipationAction}", "{Binding DeclineAction}" }, item.Descendants(ui + "Button")
