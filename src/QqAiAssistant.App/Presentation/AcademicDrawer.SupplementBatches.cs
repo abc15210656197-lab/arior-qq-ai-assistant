@@ -16,9 +16,17 @@ internal partial class AcademicDrawer
     internal sealed record SupplementBatchRow(string ItemId, DateTimeOffset AppliedAtUtc, string Title,
         SupplementLine[] Lines)
     {
+        private AcademicDrawerRow? _card;
         internal (string ItemId, DateTimeOffset AppliedAtUtc) Key => (ItemId, AppliedAtUtc);
         internal DateTimeOffset SentAtUtc => Lines[^1].Evidence.Source.SentAtUtc;
-        public string SourceLabel => Lines[^1].Evidence.Source.GroupName;
+        public AcademicDrawerRow Card => _card ??= new AcademicDrawerRow(
+            new(ItemId, new(Title, AcademicItemKind.Notice, string.Empty), AcademicItemStatus.Active,
+                Lines.Select(line => line.Evidence.Source).ToArray()),
+            null, folder: AcademicItemDisposition.Pending)
+        {
+            SupplementKey = Key,
+            SupplementLines = Lines
+        };
 
         internal bool SameContent(SupplementBatchRow other) =>
             Key == other.Key && Title == other.Title && Lines.SequenceEqual(other.Lines);
@@ -36,8 +44,15 @@ internal partial class AcademicDrawer
 
     private async void AcknowledgeSupplementBatch_OnClick(object sender, RoutedEventArgs args)
     {
-        if (sender is FrameworkElement { DataContext: SupplementBatchRow batch })
+        if (sender is FrameworkElement { DataContext: AcademicDrawerRow { SupplementKey: { } batch } })
             await RunAsync(() => _source.AcknowledgeSupplementBatchAsync(batch.ItemId, batch.AppliedAtUtc),
                 "这批补充未能标为已读，请重试。");
+    }
+
+    internal sealed partial class AcademicDrawerRow
+    {
+        internal (string ItemId, DateTimeOffset AppliedAtUtc)? SupplementKey { get; init; }
+        public IReadOnlyList<SupplementLine> SupplementLines { get; init; } = [];
+        public bool IsSupplementBatch => SupplementKey is not null;
     }
 }

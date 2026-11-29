@@ -1134,14 +1134,24 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         {
             Layout(drawer, 1000, 700);
             var list = Assert.IsType<ListBox>(drawer.FindName("ItemList"));
-            Assert.IsType<AcademicDrawer.SupplementBatchRow>(Assert.Single(list.Items.Cast<object>()));
-            var text = Descendants(list).OfType<TextBlock>().Select(block => block.Text).ToArray();
+            var batch = Assert.IsType<AcademicDrawer.SupplementBatchRow>(Assert.Single(list.Items.Cast<object>()));
+            var surface = Assert.Single(Descendants(list).OfType<Border>(), border => border.Name == "ChecklistRowSurface");
+            Assert.Same(batch.Card, surface.DataContext);
+            Assert.Equal(AcademicCardTone.Official, Assert.Single(Descendants(surface).OfType<AcademicCardHaloSurface>()).Tone);
+            Assert.Single(Descendants(surface).OfType<AcademicCardLightBackdrop>());
+            var lines = Assert.Single(Descendants(surface).OfType<ItemsControl>(), control => control.Name == "SupplementLinesPanel");
+            var text = Descendants(surface).OfType<TextBlock>().Select(block => LinkText.GetText(block) ?? block.Text).ToArray();
             Assert.Contains("合成练习 · 本次补充", text);
             Assert.Contains("第一条解题提示", text);
             Assert.Contains("第二条解题提示", text);
-            Assert.Equal(2, Descendants(list).OfType<AcademicEvidenceBadge>().Count());
+            Assert.Contains("知晓通知", text);
+            Assert.Contains("通知", text);
+            Assert.Equal(2, Descendants(lines).OfType<AcademicEvidenceBadge>().Count());
+            CaptureWhenRequested(surface, "academic-supplement-card.png");
 
-            var read = Assert.Single(Descendants(list).OfType<Button>(), button => Equals(button.Content, "已读"));
+            var read = Assert.Single(Descendants(surface).OfType<Button>(), button =>
+                Equals(button.Content, "已读") && button.Visibility == Visibility.Visible);
+            Assert.Same(drawer.FindResource("AcademicCardHeaderAction"), read.Style);
             read.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, read));
             Drain(drawer.SnapshotRefreshTask);
             Assert.Empty(list.Items);

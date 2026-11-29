@@ -1229,31 +1229,6 @@
               </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.Resources>
-              <DataTemplate x:Key="SupplementBatchTemplate">
-                <Border Style="{StaticResource AcademicTwoZoneCardBorder}" Padding="12,9">
-                  <StackPanel>
-                    <DockPanel>
-                      <Button DockPanel.Dock="Right" Content="已读" Click="AcknowledgeSupplementBatch_OnClick"
-                              Style="{StaticResource AcademicChoiceChip}" Margin="10,0,0,0"/>
-                      <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14"
-                                 FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    </DockPanel>
-                    <ItemsControl ItemsSource="{Binding Lines}" Margin="0,4,0,0">
-                      <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                          <DockPanel Margin="0,3,0,0">
-                            <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding Original}" Margin="8,0,0,0"/>
-                            <TextBlock DockPanel.Dock="Left" Text="{Binding PublishedAt}" FontSize="11"
-                                       Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                          </DockPanel>
-                        </DataTemplate>
-                      </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="0,6,0,0"/>
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
               <DataTemplate x:Key="ScheduleNoticeTemplate">
                 <Border Background="{StaticResource AcademicPaperCardFill}" BorderBrush="{StaticResource AcademicGoldLine}"
                         BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="10,4">
@@ -1391,6 +1366,9 @@
                                     </Style>
                                   </TextBlock.Style>
                                 </TextBlock>
+                                <Button Content="已读" Click="AcknowledgeSupplementBatch_OnClick"
+                                        Style="{StaticResource AcademicCardHeaderAction}" HorizontalAlignment="Right"
+                                        Visibility="{Binding IsSupplementBatch, Converter={StaticResource BooleanVisibility}}"/>
                                 <WrapPanel HorizontalAlignment="Right" MaxWidth="220">
                                   <WrapPanel.Style>
                                     <Style TargetType="WrapPanel">
@@ -1487,6 +1465,20 @@
                               </DockPanel>
 
                               <StackPanel Grid.Column="2" Margin="0,9,4,9">
+                                <ItemsControl x:Name="SupplementLinesPanel" ItemsSource="{Binding SupplementLines}"
+                                              Visibility="{Binding IsSupplementBatch, Converter={StaticResource BooleanVisibility}}">
+                                  <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                      <DockPanel Margin="0,2,0,1">
+                                        <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding Original}" Margin="7,0,0,0"/>
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding PublishedAt}" FontSize="11"
+                                                   Foreground="{StaticResource MutedInkBrush}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                        <TextBlock p:LinkText.Text="{Binding Text}" FontSize="12" Foreground="#5A4426"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                      </DockPanel>
+                                    </DataTemplate>
+                                  </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <Grid VerticalAlignment="Center">
                                   <p:AcademicAttachmentStrip ItemsSource="{Binding CardAttachments.Items}"
                                                              AttachmentClick="CardAttachment_OnClick"
@@ -1741,6 +1733,10 @@
                     </p:AcademicRoundedClipHost>
                   </Border>
                 </StackPanel>
+              </DataTemplate>
+
+              <DataTemplate x:Key="SupplementBatchTemplate">
+                <ContentPresenter Content="{Binding Card}" ContentTemplate="{StaticResource ChecklistItemTemplate}"/>
               </DataTemplate>
 
               <DataTemplate x:Key="ChecklistHistoricalActivityTemplate">

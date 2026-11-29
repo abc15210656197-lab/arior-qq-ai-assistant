@@ -32,7 +32,7 @@ internal partial class AcademicDrawer
 
         public bool IsHistoricalActivity { get; init; }
         internal string? HistoricalNoticeHeading { get; init; }
-        public bool CanChangeActivity => !IsHistoricalActivity;
+        public bool CanChangeActivity => !IsHistoricalActivity && !IsSupplementBatch;
         // Earlier versions keep the same gold as the current card; the frame around them marks them as history.
         public AcademicCardTone ActivityHaloTone => CardTone;
         public string VisibleMessageTimeLabel => IsHistoricalActivity ? CardMessageTimeLabel : LatestVersionSentAtLabel ?? CardMessageTimeLabel;
