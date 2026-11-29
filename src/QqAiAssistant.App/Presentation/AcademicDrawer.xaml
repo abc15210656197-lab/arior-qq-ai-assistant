@@ -1229,6 +1229,31 @@
               </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.Resources>
+              <DataTemplate x:Key="SupplementBatchTemplate">
+                <Border Style="{StaticResource AcademicTwoZoneCardBorder}" Padding="12,9">
+                  <StackPanel>
+                    <DockPanel>
+                      <Button DockPanel.Dock="Right" Content="已读" Click="AcknowledgeSupplementBatch_OnClick"
+                              Style="{StaticResource AcademicChoiceChip}" Margin="10,0,0,0"/>
+                      <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="14"
+                                 FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding Lines}" Margin="0,4,0,0">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <DockPanel Margin="0,3,0,0">
+                            <p:AcademicEvidenceBadge DockPanel.Dock="Right" Entry="{Binding Original}" Margin="8,0,0,0"/>
+                            <TextBlock DockPanel.Dock="Left" Text="{Binding PublishedAt}" FontSize="11"
+                                       Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                          </DockPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding SourceLabel}" FontSize="11" Foreground="{StaticResource MutedInkBrush}" Margin="0,6,0,0"/>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
               <DataTemplate x:Key="ScheduleNoticeTemplate">
                 <Border Background="{StaticResource AcademicPaperCardFill}" BorderBrush="{StaticResource AcademicGoldLine}"
                         BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="10,4">

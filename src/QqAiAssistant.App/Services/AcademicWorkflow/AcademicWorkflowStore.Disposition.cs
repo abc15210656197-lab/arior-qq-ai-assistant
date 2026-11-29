@@ -34,6 +34,8 @@ public sealed partial class AcademicWorkflowStore
                 CalendarPlacement = disposition == AcademicItemDisposition.Read ? CaptureCalendarPlacement(item) : null,
                 Participation = disposition == AcademicItemDisposition.Read ? item.Participation : null
             };
+            if (disposition == AcademicItemDisposition.Read)
+                items[index] = AcademicSupplementBatch.Acknowledge(items[index], AcademicSupplementBatch.ForItem(item));
             var next = _state with { Items = items };
             if (disposition == AcademicItemDisposition.Unrelated)
                 next = WithFeedback(next, item, AcademicFeedbackAction.Ignored, reason: "忽略并移到与我无关", markedUnrelated: true);

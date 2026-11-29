@@ -334,6 +334,7 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             AcademicSnapshotOffUiThreadTests.AssertDrawerRefreshReadsOffTheUiThread();
             AcademicSnapshotOffUiThreadTests.AssertLedgerSkipsOffPageRebuildsVirtualizesListAndReconcilesInPlace();
             LedgerOptimizationTests.AssertLedgerHeadingAndHeroMessages();
+            AssertReadItemSupplementsRenderTogetherInPending();
         }
         finally
         {
@@ -1110,6 +1111,45 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         }
     }
 
+    private static void AssertReadItemSupplementsRenderTogetherInPending()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 2, 0, 0, TimeSpan.Zero);
+        var original = new AcademicSource("original", "synthetic-0", GroupName, now.AddDays(-2));
+        var value = new AcademicCandidate("合成练习", AcademicItemKind.Task, "原作业");
+        var updates = new[] { "第一条解题提示", "第二条解题提示" }.Select((text, index) =>
+            new AcademicRevision(value, original, now)
+            {
+                ResultValue = value,
+                FollowUp = new(null, new(original with { MessageId = "supplement-" + index, SentAtUtc = now.AddMinutes(index) },
+                    text), text, null),
+                ChangeDescription = text
+            }).Reverse().ToArray();
+        var item = new AcademicItem("read-parent", value, AcademicItemStatus.Active,
+            [original, .. updates.Select(revision => revision.FollowUp!.Current.Source)], PreviousValues: updates)
+            { Disposition = AcademicItemDisposition.Read };
+        var workflow = new AcademicWorkflowSnapshot(true, now, [], [item], 0, 0, true, true, null, 1);
+        var source = new SyntheticSource(workflow, []);
+        var drawer = new AcademicDrawer(source);
+        try
+        {
+            Layout(drawer, 1000, 700);
+            var list = Assert.IsType<ListBox>(drawer.FindName("ItemList"));
+            Assert.IsType<AcademicDrawer.SupplementBatchRow>(Assert.Single(list.Items.Cast<object>()));
+            var text = Descendants(list).OfType<TextBlock>().Select(block => block.Text).ToArray();
+            Assert.Contains("合成练习 · 本次补充", text);
+            Assert.Contains("第一条解题提示", text);
+            Assert.Contains("第二条解题提示", text);
+            Assert.Equal(2, Descendants(list).OfType<AcademicEvidenceBadge>().Count());
+
+            var read = Assert.Single(Descendants(list).OfType<Button>(), button => Equals(button.Content, "已读"));
+            read.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, read));
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Empty(list.Items);
+            Assert.Equal(AcademicItemDisposition.Read, Assert.Single(source.GetSnapshot().Workflow!.Items).GetDisposition());
+        }
+        finally { drawer.Detach(); }
+    }
+
     private static void AssertPendingDispositionLeavesOtherRowsInteractive()
     {
         var now = DateTimeOffset.UtcNow;
@@ -1469,6 +1509,17 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
                     ? item with { Disposition = item.ReadReturnDisposition ??
                         (item.CalendarPlacement is null ? AcademicItemDisposition.Pending : AcademicItemDisposition.Held) }
                     : item).ToArray() };
+        }
+
+        public Task AcknowledgeSupplementBatchAsync(string itemId, DateTimeOffset batchTime)
+        {
+            if (workflow is not null)
+                workflow = workflow with { Items = workflow.Items.Select(item => item.Id == itemId
+                    ? AcademicSupplementBatch.Acknowledge(item, AcademicSupplementBatch.ForItem(item)
+                        .Where(batch => batch.AppliedAtUtc == batchTime))
+                    : item).ToArray() };
+            Changed?.Invoke();
+            return Task.CompletedTask;
         }
 
         public async Task SetItemDispositionAsync(string itemId, AcademicItemDisposition disposition)

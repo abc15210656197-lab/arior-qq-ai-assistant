@@ -41,6 +41,7 @@ internal partial class AcademicDrawer
             get
             {
                 if (HistoricalNoticeHeading is { } noticeHeading) return noticeHeading;
+                if (LatestIsGroupedSupplement) return AcademicItemTitle.Display(Item);
                 if (CanUseLayeredCardText && Clean(Item.Value.LayeredText?.Headline) is { } headline) return headline;
                 var title = AcademicItemTitle.Display(Item).Trim();
                 var details = Item.Value.Details?.Trim();

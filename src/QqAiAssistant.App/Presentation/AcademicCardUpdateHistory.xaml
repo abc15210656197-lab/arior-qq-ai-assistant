@@ -139,7 +139,7 @@
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
                   <TextBlock Text="这一版就是上面的当前卡片。" Style="{StaticResource HistoryMeta}" Margin="0,3,0,0"
-                             Visibility="{Binding IsCurrent, Converter={StaticResource HistoryVisibility}}"/>
+                             Visibility="{Binding ShowsCurrentCardNote, Converter={StaticResource HistoryVisibility}}"/>
                 </StackPanel>
                   <ContentControl x:Name="SnapshotHost" Margin="4,0,4,4" Focusable="False" HorizontalContentAlignment="Stretch"
                                   Loaded="Snapshot_OnLoaded"

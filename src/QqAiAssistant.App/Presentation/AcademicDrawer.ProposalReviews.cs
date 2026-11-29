@@ -44,7 +44,7 @@ internal partial class AcademicDrawer
 
     internal static IEnumerable<object> MergePendingTimelineRows(IEnumerable<AcademicDrawerRow> items,
         IReadOnlyList<ProposalRow> proposals, IEnumerable<ClarificationRow>? clarifications = null,
-        IEnumerable<ScheduleNoticeRow>? scheduleNotices = null)
+        IEnumerable<ScheduleNoticeRow>? scheduleNotices = null, IEnumerable<SupplementBatchRow>? supplementBatches = null)
     {
         var mainProposalOwners = proposals.Where(row => !row.Proposal.IsRegistrationSession)
             .Select(row => row.ItemId).ToHashSet(StringComparer.Ordinal);
@@ -115,6 +115,10 @@ internal partial class AcademicDrawer
                 (Row: (object)notice, SentAt: notice.Citation.Source.SentAtUtc,
                     When: PendingTimelineTime(null, null, notice.Citation.Source),
                     IsCompleted: false, notice.Title)))
+            .Concat((supplementBatches ?? []).Select(batch =>
+                (Row: (object)batch, SentAt: batch.SentAtUtc,
+                    When: PendingTimelineTime(null, null, batch.Lines[^1].Evidence.Source),
+                    IsCompleted: false, batch.Title)))
             .OrderByDescending(entry => entry.SentAt)
             .ThenBy(entry => entry.IsCompleted)
             .ThenBy(entry => entry.When)

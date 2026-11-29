@@ -26,10 +26,12 @@ internal sealed class AcademicTimelineEntry(AcademicCardVersion version, IReadOn
     public bool IsRepeat => Kind == AcademicChangeKind.Repeat;
     /// <summary>This version is the card shown above, so its snapshot is not drawn again.</summary>
     public bool IsCurrent { get; init; }
+    public bool IsGroupedSupplement { get; init; }
     public bool IsUnseen { get; init; }
     /// <summary>The newest entry the user had already seen, under which “你上次看到这里” is drawn.</summary>
     public bool ShowsSeenDivider { get; init; }
-    public bool ShowsSnapshot => !IsCurrent;
+    public bool ShowsSnapshot => !IsCurrent && !IsGroupedSupplement;
+    public bool ShowsCurrentCardNote => IsCurrent && !IsGroupedSupplement;
     public string? RepeatOf { get; init; }
     public AcademicSource? OriginalSource => Version.Evidence?.Source ?? Version.Source;
     public AcademicEvidenceBadgeEntry OriginalEvidenceBadge => new("原文", "通知原文",
@@ -50,9 +52,15 @@ internal partial class AcademicDrawer
     internal sealed partial class AcademicDrawerRow
     {
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats)? _timeline;
+        private IReadOnlyDictionary<DateTimeOffset, bool>? _groupedSupplements;
+        private IReadOnlyDictionary<DateTimeOffset, bool> GroupedSupplements =>
+            _groupedSupplements ??= AcademicSupplementBatch.ForItem(VersionOwner)
+                .ToDictionary(batch => batch.AppliedAtUtc, batch => batch.IsPending);
+        private bool LatestIsGroupedSupplement => VersionOwner.PreviousValues is { Count: >= 2 } &&
+            LatestVersion?.AppliedAtUtc is { } time && GroupedSupplements.ContainsKey(time);
 
         private (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) Timeline =>
-            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, UpdateDescriptionFor);
+            _timeline ??= BuildTimeline(CardVersions, VersionOwner.UpdatesSeenThroughUtc, UpdateDescriptionFor, GroupedSupplements);
 
         /// <summary>Newest first, without repeats; each entry says what changed and shows the card as it then stood.</summary>
         public IReadOnlyList<AcademicTimelineEntry> UpdateTimeline => Timeline.Updates;
@@ -79,7 +87,7 @@ internal partial class AcademicDrawer
 
         internal static (IReadOnlyList<AcademicTimelineEntry> Updates, IReadOnlyList<AcademicTimelineEntry> Repeats) BuildTimeline(
             IReadOnlyList<AcademicCardVersion> versions, DateTimeOffset seenThroughUtc,
-            Func<AcademicCardVersion, string?>? describe = null)
+            Func<AcademicCardVersion, string?>? describe = null, IReadOnlyDictionary<DateTimeOffset, bool>? groupedSupplements = null)
         {
             if (versions.Count <= 1 && versions.All(version => !version.IsSupplement)) return ([], []);
             var updates = new List<AcademicTimelineEntry>();
@@ -105,7 +113,11 @@ internal partial class AcademicDrawer
                     : previous?.Value is null || version.Value is null
                         ? [new(AcademicChangeKind.Unverifiable, Clean(summary) ?? "这次更新的内容当前无法核对")]
                         : AcademicVersionChanges.Between(previous.Value, version.Value, summary);
-                var unseen = version.IsSupplement && version.AppliedAtUtc is { } applied && applied > seenThroughUtc;
+                var pending = true;
+                var grouped = version.IsSupplement && version.AppliedAtUtc is { } appliedAt &&
+                    groupedSupplements?.TryGetValue(appliedAt, out pending) == true;
+                var unseen = version.IsSupplement && version.AppliedAtUtc is { } applied && applied > seenThroughUtc &&
+                    (!grouped || pending);
                 if (changes[0].Kind == AcademicChangeKind.Repeat)
                 {
                     repeats.Add(new(version, changes)
@@ -121,6 +133,7 @@ internal partial class AcademicDrawer
                 updates.Add(new(version, changes)
                 {
                     IsCurrent = version.IsLatest,
+                    IsGroupedSupplement = grouped,
                     IsUnseen = unseen,
                     ShowsSeenDivider = divider
                 });

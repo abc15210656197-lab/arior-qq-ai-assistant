@@ -46,6 +46,8 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前学业数据源不支持恢复已读事项。"));
     /// <summary>Records that the user has looked at the item's updates; a source without persistence ignores it.</summary>
     Task MarkUpdatesSeenAsync(string itemId, DateTimeOffset seenAtUtc) => Task.CompletedTask;
+    Task AcknowledgeSupplementBatchAsync(string itemId, DateTimeOffset batchTime) =>
+        Task.FromException(new NotSupportedException("当前数据源不支持处理补充通知。"));
     Task AcknowledgeScheduleUpdateAsync(string itemId, string key) =>
         Task.FromException(new NotSupportedException("当前数据源不支持处理时间更新提醒。"));
     Task AcknowledgeUserScheduleUpdateAsync(string itemId, string key) =>

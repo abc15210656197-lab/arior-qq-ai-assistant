@@ -44,7 +44,7 @@ internal partial class AcademicDrawer
         public AcademicCardVersion? LatestVersion => CardVersions.FirstOrDefault(version => version.IsLatest);
         public string? LatestVersionSentAtLabel => HasMultipleContentVersions && LatestVersion?.PublishedAt is { } published && published != default
             ? BeijingTime.DateTimeWithWeekday(published) : null;
-        public string? LatestVersionSummary => HasMultipleContentVersions && LatestVersion?.Summary is { } summary &&
+        public string? LatestVersionSummary => !LatestIsGroupedSupplement && HasMultipleContentVersions && LatestVersion?.Summary is { } summary &&
             !Title.Contains(summary, StringComparison.Ordinal) ? summary : null;
         public bool HasLatestVersionSummary => !string.IsNullOrWhiteSpace(LatestVersionSummary);
     }
@@ -66,6 +66,7 @@ internal partial class AcademicDrawer
         ProposalRow proposal => proposal.Proposal.Evidence.Source.SentAtUtc,
         ProposalGroupRow grouped => grouped.Rows.Max(proposal => proposal.Proposal.Evidence.Source.SentAtUtc),
         ScheduleNoticeRow notice => notice.Citation.Source.SentAtUtc,
+        SupplementBatchRow batch => batch.SentAtUtc,
         _ => DateTimeOffset.MinValue
     };
 }

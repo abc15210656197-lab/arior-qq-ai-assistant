@@ -73,6 +73,7 @@ internal partial class AcademicDrawer : UserControl
             (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistProposalGroupTemplate"],
             (DataTemplate)ItemList.Resources["ScheduleNoticeTemplate"],
+            (DataTemplate)ItemList.Resources["SupplementBatchTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistHistoricalActivityTemplate"]);
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
@@ -298,10 +299,11 @@ internal partial class AcademicDrawer : UserControl
         var counts = items.ToLookup(item => InboxFolder(snapshot, item));
         var proposals = PendingProposalRows(items);
         var scheduleNotices = PendingScheduleNotices(items).ToArray();
+        var supplementBatches = PendingSupplementBatches(items);
         var pendingRows = counts[AcademicItemDisposition.Pending]
             .Select(item => new AcademicDrawerRow(item, null))
             .ToArray();
-        var review = MergePendingTimelineRows(pendingRows, proposals).Count() + scheduleNotices.Length +
+        var review = MergePendingTimelineRows(pendingRows, proposals).Count() + scheduleNotices.Length + supplementBatches.Length +
             VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending);
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
         var held = counts[AcademicItemDisposition.Held].Count(IsHeldFolderItem);
@@ -359,7 +361,7 @@ internal partial class AcademicDrawer : UserControl
         else StopLedgerTick();
         SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
         RefreshPreview(workflow, failed, today, time);
-        RefreshRows(items, today, time, proposals, scheduleNotices);
+        RefreshRows(items, today, time, proposals, scheduleNotices, supplementBatches);
         SetWeekSidebarOpen(calendar, animate: _viewInitialized && IsVisible);
         QueueDialogBackdropRefresh();
         if (_pendingFocusItemId is { } pendingFocusId &&
@@ -386,7 +388,8 @@ internal partial class AcademicDrawer : UserControl
     }
 
     private void RefreshRows(IReadOnlyList<AcademicItem> items, DateOnly today, TimeOnly time,
-        ProposalRow[]? proposals = null, ScheduleNoticeRow[]? scheduleNotices = null)
+        ProposalRow[]? proposals = null, ScheduleNoticeRow[]? scheduleNotices = null,
+        SupplementBatchRow[]? supplementBatches = null)
     {
         if (_page is DrawerPage.Profile or DrawerPage.GroupBackgrounds or DrawerPage.Ledger)
         {
@@ -404,7 +407,7 @@ internal partial class AcademicDrawer : UserControl
             ? _clarificationRows.Cast<object>().ToArray()
             : _page == DrawerPage.Agenda
                 ? MergePendingTimelineRows(BuildFolderRows(items, today, time), proposals, _clarificationRows,
-                    scheduleNotices ?? PendingScheduleNotices(items)).ToArray()
+                    scheduleNotices ?? PendingScheduleNotices(items), supplementBatches ?? PendingSupplementBatches(items)).ToArray()
                 : BuildFolderRows(items, today, time);
         if (_page != DrawerPage.Preview) rows = OrderByLatestUpdate(rows);
         ReconcileRows(_rows, rows,
@@ -415,6 +418,7 @@ internal partial class AcademicDrawer : UserControl
                 ProposalRow proposal => proposal.Key,
                 ProposalGroupRow group => group.Key,
                 ScheduleNoticeRow notice => (notice.ItemId, notice.Key, notice.IsCancellation, notice.IsUserSchedule),
+                SupplementBatchRow batch => batch.Key,
                 _ => row
             },
             (left, right) => (left, right) switch
@@ -424,6 +428,7 @@ internal partial class AcademicDrawer : UserControl
                 (AcademicDrawerRow a, AcademicDrawerRow b) => a.SameContent(b),
                 (AcademicCardVersionRow a, AcademicCardVersionRow b) => a.SameContent(b),
                 (ScheduleNoticeRow a, ScheduleNoticeRow b) => a == b,
+                (SupplementBatchRow a, SupplementBatchRow b) => a.SameContent(b),
                 _ => ReferenceEquals(left, right)
             });
         RefreshLinkedCards(_snapshot);
@@ -1139,11 +1144,12 @@ internal partial class AcademicDrawer : UserControl
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
     private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
-        DataTemplate proposalGroup, DataTemplate scheduleNotice, DataTemplate historicalActivity) : DataTemplateSelector
+        DataTemplate proposalGroup, DataTemplate scheduleNotice, DataTemplate supplementBatch, DataTemplate historicalActivity) : DataTemplateSelector
     {
         public override DataTemplate SelectTemplate(object entry, DependencyObject container) =>
             entry switch { ProposalRow => proposal, ProposalGroupRow => proposalGroup, ClarificationRow => clarification,
-                ScheduleNoticeRow => scheduleNotice, AcademicCardVersionRow => historicalActivity, _ => item };
+                ScheduleNoticeRow => scheduleNotice, SupplementBatchRow => supplementBatch,
+                AcademicCardVersionRow => historicalActivity, _ => item };
     }
 
     internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
