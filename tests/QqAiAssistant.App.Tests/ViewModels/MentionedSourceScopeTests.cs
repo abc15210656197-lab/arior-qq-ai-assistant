@@ -1,12 +1,14 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Windows.Threading;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
+using QqAiAssistant.Search.Query;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
 
@@ -35,8 +37,25 @@ public sealed class MentionedSourceScopeTests
             typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
             await using var workflow = new AcademicWorkflowController(session, null!, _ => Task.CompletedTask, deferBackgroundWorkers: true);
             workflow.SetContext(account, [new(group, "来源群")]);
-            var chipId = Assert.Single(workflow.ReadMentionableItems()).Id;
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            using var model = new MainWindowViewModel(new LocalMessageQueryService(archive), [],
+                new TimeRangeViewModel(Start, Start.AddDays(1), TimeZoneInfo.Utc));
+            model.ConfigureChatAcademicContext(workflow);
+            model.UpdateAcademicMentionFilter("材料");
+            var chipId = Assert.Single(model.AcademicMentionSuggestions).Id;
+            model.SelectAcademicMentionCategory("Pending");
+
+            Drain(workflow.SetItemDispositionAsync(chipId, AcademicItemDisposition.Read));
+            Assert.True(model.IsAcademicMentionPopupOpen);
+            Assert.Empty(model.AcademicMentionSuggestions);
+            Assert.Equal(1, Assert.Single(model.AcademicMentionCategories, tab => tab.Key == "Read").Count);
+            model.SelectAcademicMentionCategory("Read");
+            Assert.Equal(chipId, Assert.Single(model.AcademicMentionSuggestions).Id);
+
             workflow.SetContext(account, []);
+            dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Empty(model.AcademicMentionSuggestions);
+            Assert.All(model.AcademicMentionCategories, tab => Assert.Equal(0, tab.Count));
             Assert.DoesNotContain(workflow.ReadMentionableItems(), item => item.Id == chipId);
             Assert.Contains(store.Snapshot(false).Items, item => item.Id == chipId);
         }
@@ -45,6 +64,16 @@ public sealed class MentionedSourceScopeTests
             CryptographicOperations.ZeroMemory(key);
             foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(path + suffix);
         }
+    }
+
+    private static void Drain(Task task)
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        var frame = new DispatcherFrame();
+        _ = task.ContinueWith(_ => dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,
+            () => frame.Continue = false), TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        task.GetAwaiter().GetResult();
     }
 
     [Theory]

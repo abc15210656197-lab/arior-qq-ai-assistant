@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
@@ -232,6 +233,10 @@ public sealed partial class MainWindowViewModel
     private bool _academicMentionCategoryUserChosen;
     private bool _isAcademicMentionPopupOpen;
     private int _selectedAcademicMentionIndex;
+    private Dispatcher? _academicMentionDispatcher;
+    private AcademicWorkflowController? _academicMentionSource;
+    private int _academicMentionRefreshQueued;
+    private string? _academicMentionQuery;
 
     public event Action<string>? FocusAcademicItemRequested;
 
@@ -249,7 +254,14 @@ public sealed partial class MainWindowViewModel
     public bool IsAcademicMentionPopupOpen
     {
         get => _isAcademicMentionPopupOpen;
-        set => SetProperty(ref _isAcademicMentionPopupOpen, value);
+        private set
+        {
+            if (_isAcademicMentionPopupOpen == value) return;
+            if (_academicMentionSource is not null) _academicMentionSource.Changed -= OnAcademicMentionSourceChanged;
+            _academicMentionSource = value ? _academicFeedback : null;
+            if (_academicMentionSource is not null) _academicMentionSource.Changed += OnAcademicMentionSourceChanged;
+            SetProperty(ref _isAcademicMentionPopupOpen, value);
+        }
     }
     public int SelectedAcademicMentionIndex
     {
@@ -275,6 +287,7 @@ public sealed partial class MainWindowViewModel
 
     private void InitializeAcademicChat()
     {
+        _academicMentionDispatcher = Dispatcher.FromThread(Thread.CurrentThread);
         MentionedAcademicItems = new(_mentionedAcademicItems);
         AcademicMentionSuggestions = new(_academicMentionSuggestions);
         AcademicMentionCategories = new(_academicMentionCategories);
@@ -292,7 +305,20 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(AiQuestionHint));
     }
 
-    public void UpdateAcademicMentionFilter(string? query)
+    private void OnAcademicMentionSourceChanged()
+    {
+        if (_academicMentionDispatcher is not { HasShutdownStarted: false } dispatcher ||
+            Interlocked.Exchange(ref _academicMentionRefreshQueued, 1) != 0) return;
+        _ = dispatcher.InvokeAsync(() =>
+        {
+            Interlocked.Exchange(ref _academicMentionRefreshQueued, 0);
+            if (_isAcademicMentionPopupOpen) UpdateAcademicMentionFilter(_academicMentionQuery, liveRefresh: true);
+        }, DispatcherPriority.Background);
+    }
+
+    public void UpdateAcademicMentionFilter(string? query) => UpdateAcademicMentionFilter(query, liveRefresh: false);
+
+    private void UpdateAcademicMentionFilter(string? query, bool liveRefresh)
     {
         if (_disposed || _academicFeedback is not { } workflow)
         {
@@ -305,17 +331,21 @@ public sealed partial class MainWindowViewModel
             _selectedAcademicMentionCategory = "Held";
             _academicMentionCategoryUserChosen = false;
         }
-        var items = workflow.ReadMentionableItems();
+        _academicMentionQuery = query;
+        var items = workflow.ReadMentionableItemsWithFolders();
         var pinned = _mentionedAcademicItems.Select(chip => chip.Id).ToHashSet(StringComparer.Ordinal);
         var needle = (query ?? string.Empty).Trim();
-        _allFilteredAcademicMentions = items
-            .Where(item => !pinned.Contains(item.Id))
-            .Select(ToMentionOption)
+        var refreshed = items
+            .Where(entry => !pinned.Contains(entry.Item.Id))
+            .Select(entry => ToMentionOption(entry.Item, entry.Folder))
             .Where(option => needle.Length == 0 ||
                 option.SearchText.Contains(needle, StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
-        if (_allFilteredAcademicMentions.Length == 0)
+        if (liveRefresh && _allFilteredAcademicMentions.Select(MentionDisplayKey)
+                .SequenceEqual(refreshed.Select(MentionDisplayKey))) return;
+        _allFilteredAcademicMentions = refreshed;
+        if (!liveRefresh && _allFilteredAcademicMentions.Length == 0)
         {
             _academicMentionSuggestions.Clear();
             OnPropertyChanged(nameof(HasAcademicMentionSuggestions));
@@ -340,7 +370,7 @@ public sealed partial class MainWindowViewModel
             }
         }
 
-        ApplyMentionCategoryView();
+        ApplyMentionCategoryView(preserveSelection: liveRefresh);
         IsAcademicMentionPopupOpen = true;
     }
 
@@ -357,8 +387,14 @@ public sealed partial class MainWindowViewModel
             ? _allFilteredAcademicMentions.Length
             : _allFilteredAcademicMentions.Count(option => option.CategoryKey == categoryKey);
 
-    private void ApplyMentionCategoryView()
+    private static (string Id, string Search, string Metadata, string Folder, DateTimeOffset Time) MentionDisplayKey(
+        AcademicMentionOption option) => (option.Id, option.SearchText, option.MetaLine, option.FolderLabel, option.SortUtc);
+
+    private void ApplyMentionCategoryView(bool preserveSelection = false)
     {
+        var previousId = preserveSelection && _selectedAcademicMentionIndex >= 0 &&
+            _selectedAcademicMentionIndex < _academicMentionSuggestions.Count
+                ? _academicMentionSuggestions[_selectedAcademicMentionIndex].Id : null;
         foreach (var tab in _academicMentionCategories)
         {
             tab.Count = CountMentionsInCategory(tab.Key);
@@ -374,7 +410,8 @@ public sealed partial class MainWindowViewModel
         foreach (var option in visible) _academicMentionSuggestions.Add(option);
         OnPropertyChanged(nameof(HasAcademicMentionSuggestions));
         OnPropertyChanged(nameof(IsAcademicMentionEmpty));
-        _selectedAcademicMentionIndex = visible.Length > 0 ? 0 : -1;
+        var previousIndex = previousId is null ? -1 : Array.FindIndex(visible, option => option.Id == previousId);
+        _selectedAcademicMentionIndex = previousIndex >= 0 ? previousIndex : visible.Length > 0 ? 0 : -1;
         OnPropertyChanged(nameof(SelectedAcademicMentionIndex));
         UpdateMentionHighlights();
     }
@@ -382,6 +419,7 @@ public sealed partial class MainWindowViewModel
     public void CloseAcademicMentionPopup()
     {
         IsAcademicMentionPopupOpen = false;
+        _academicMentionQuery = null;
         SelectedAcademicMentionIndex = -1;
         _academicMentionCategoryUserChosen = false;
     }
@@ -550,12 +588,11 @@ public sealed partial class MainWindowViewModel
         return clean[..cut] + "…（内容已截断）";
     }
 
-    private static AcademicMentionOption ToMentionOption(AcademicItem item)
+    private static AcademicMentionOption ToMentionOption(AcademicItem item, AcademicItemDisposition disposition)
     {
         var v = item.Value;
-        var title = v.DisplayTitle ?? v.Title;
+        var title = AcademicItemTitle.Display(item);
         var kind = v.Kind switch { AcademicItemKind.Task => "待办", AcademicItemKind.Notice => "通知", _ => "日程" };
-        var disposition = item.GetDisposition();
         var categoryKey = disposition switch
         {
             AcademicItemDisposition.Held => "Held",

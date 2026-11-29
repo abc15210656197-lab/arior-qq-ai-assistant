@@ -697,6 +697,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CloseAcademicMentionPopup();
         DisposeLearningSettings();
         _lifetime.Cancel();
         _receptionCancellation?.Cancel();

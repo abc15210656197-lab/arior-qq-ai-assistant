@@ -1468,20 +1468,27 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         throw new InvalidOperationException("仅支持重新整理 QQ 群批次（立即读取或定时整理）。");
     }, completionNotice: () => "已安排重新整理该批次消息。");
 
-    internal IReadOnlyList<AcademicItem> ReadMentionableItems()
+    internal IReadOnlyList<AcademicItem> ReadMentionableItems() =>
+        ReadMentionableItemsWithFolders(classifyUnrelated: false).Select(entry => entry.Item).ToArray();
+
+    internal IReadOnlyList<(AcademicItem Item, AcademicItemDisposition Folder)> ReadMentionableItemsWithFolders(
+        bool classifyUnrelated = true)
     {
         lock (_gate)
         {
             if (_disposed || _store is not { } store) return [];
             var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var workflow = store.Snapshot(includeTimetableItems: false, availableGroupIds: availableGroups);
+            var unrelated = classifyUnrelated
+                ? ClassifyVisibleItems(store, workflow, PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text), availableGroups)
+                : null;
             return workflow.Items
                 .Select((item, index) => (Item: item, Index: index))
                 .Where(entry => !entry.Item.RemovedFromUnrelated && entry.Item.Timetable is null &&
                     entry.Item.Status is not (AcademicItemStatus.Cancelled or AcademicItemStatus.Preview))
                 .OrderByDescending(entry => MentionRecencyUtc(entry.Item))
                 .ThenByDescending(entry => entry.Index)
-                .Select(entry => entry.Item)
+                .Select(entry => (entry.Item, entry.Item.GetDisposition(unrelated?.ContainsKey(entry.Item.Id) == true)))
                 .ToArray();
         }
     }
