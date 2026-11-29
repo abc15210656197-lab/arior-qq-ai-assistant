@@ -876,17 +876,13 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             {
                 Assert.False(row.AsksParticipation);
                 Assert.True(row.CanRecheck);
-                var more = Assert.Single(Descendants(rows).OfType<Button>(), button => button.IsVisible && button.Name == "CardMoreActionsButton");
-                more.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, more));
-                var menu = Assert.IsType<ContextMenu>(more.ContextMenu);
-                Assert.True(menu.IsOpen);
-                Layout(drawer, 850, 620);
-                var recheck = Assert.Single(menu.Items.OfType<MenuItem>(), action => Equals(action.Header, "重新核对"));
-                Assert.Equal(Visibility.Visible, recheck.Visibility);
+                var recheck = Assert.Single(Descendants(rows).OfType<Button>(), button =>
+                    button.IsVisible && button.Name == "CardRecheckButton");
+                Assert.Equal("重新核对", AutomationProperties.GetName(recheck));
+                CaptureWhenRequested(drawer, "academic-card-actions.png");
                 AsInApplication(() =>
                 {
-                    recheck.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, recheck));
-                    menu.IsOpen = false;
+                    recheck.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, recheck));
                     Drain(drawer.SnapshotRefreshTask);
                 });
                 Layout(drawer, 850, 620);

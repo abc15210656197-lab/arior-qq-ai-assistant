@@ -638,22 +638,9 @@ internal partial class AcademicDrawer : UserControl
     private void EditItem_OnClick(object sender, RoutedEventArgs args)
     {
         if (sender is Control { DataContext: AcademicDrawerRow { CanEdit: true } row } control)
-        {
-            var anchor = control is MenuItem menuItem &&
-                         ItemsControl.ItemsControlFromItemContainer(menuItem) is ContextMenu { PlacementTarget: Control opener }
-                ? opener : control;
-            ShowEditor(row.Item, anchor);
-        }
+            ShowEditor(row.Item, control);
     }
 
-    private void OpenCardActions_OnClick(object sender, RoutedEventArgs args)
-    {
-        if (sender is not Button { DataContext: AcademicDrawerRow { HasCardMenuActions: true }, ContextMenu: { } menu } opener)
-            return;
-        menu.PlacementTarget = opener;
-        menu.IsOpen = true;
-        args.Handled = true;
-    }
 
     private void OpenLinkedItem_OnClick(object sender, RoutedEventArgs args)
     {
@@ -1114,7 +1101,6 @@ internal partial class AcademicDrawer : UserControl
         public bool CanIgnore => CanMove && Folder == AcademicItemDisposition.Pending;
         public bool CanReturnPending => CanMove && !Item.IsManual && Folder is AcademicItemDisposition.Unrelated or AcademicItemDisposition.Held;
         public bool CanRestoreRead => CanMove && Folder == AcademicItemDisposition.Read;
-        public bool HasCardMenuActions => CanEdit || CanRecheck || CanDeleteUnrelated;
         public bool CanDeleteUnrelated => CanChangeActivity && Folder == AcademicItemDisposition.Unrelated && !Item.IsManual && !Item.IsCompleted &&
             Item.Sources.Count > 0 && Item.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
         public bool CanPlaceInWeek => CanChangeActivity && Folder == AcademicItemDisposition.Held && !ShowsRegistrationChoices && Item.GetCalendarItem() is null;

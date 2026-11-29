@@ -245,7 +245,7 @@
       </Style.Triggers>
     </Style>
     <Style x:Key="AcademicEvidenceRowAction" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
-      <Setter Property="Background" Value="#FFFBF2"/>
+      <Setter Property="Background" Value="#FAEDC8"/>
       <Setter Property="BorderBrush" Value="#DDCDB0"/>
       <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
       <Setter Property="Margin" Value="0,0,6,4"/>
@@ -1351,22 +1351,21 @@
                                           Visibility="{Binding CanRestoreRead, Converter={StaticResource BooleanVisibility}}"/>
                                   <Button Content="排入周历" Click="OpenHeldWeek_OnClick" Style="{StaticResource AcademicCardHeaderAction}"
                                           Visibility="{Binding CanPlaceInWeek, Converter={StaticResource BooleanVisibility}}"/>
-                                  <Button x:Name="CardMoreActionsButton" Content="⋯" Click="OpenCardActions_OnClick"
-                                          Style="{StaticResource AcademicCardHeaderAction}" ToolTip="更多事项操作"
-                                          AutomationProperties.Name="更多事项操作"
-                                          Visibility="{Binding HasCardMenuActions, Converter={StaticResource BooleanVisibility}}">
-                                    <Button.ContextMenu>
-                                      <ContextMenu Placement="Bottom"
-                                                   DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                        <MenuItem Header="编辑" Click="EditItem_OnClick"
-                                                  Visibility="{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"/>
-                                        <MenuItem Header="重新核对" Click="RecheckItem_OnClick"
-                                                  ToolTip="回查同群原文，重新核对这条通知的安排"
-                                                  Visibility="{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}"/>
-                                        <MenuItem Header="删除事项" Click="DeleteUnrelatedItem_OnClick" Foreground="#8C2B21"
-                                                  Visibility="{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}"/>
-                                      </ContextMenu>
-                                    </Button.ContextMenu>
+                                  <Button x:Name="CardEditButton" Content="编辑" Click="EditItem_OnClick"
+                                          Style="{StaticResource AcademicCardHeaderAction}"
+                                          Visibility="{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"/>
+                                  <Button Content="删除事项" Click="DeleteUnrelatedItem_OnClick" Foreground="#8C2B21"
+                                          Style="{StaticResource AcademicCardHeaderAction}"
+                                          Visibility="{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}"/>
+                                  <Button x:Name="CardRecheckButton" Click="RecheckItem_OnClick"
+                                          Style="{StaticResource AcademicCardHeaderAction}"
+                                          ToolTip="重新核对"
+                                          AutomationProperties.Name="重新核对"
+                                          Visibility="{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}">
+                                    <Path Data="M 12,5 A 5,5 0 1 1 7,2 M 12,1.5 L 12,5 L 8.5,5"
+                                          Width="13" Height="13" Stretch="Uniform"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                   </Button>
                                 </WrapPanel>
                               </StackPanel>

@@ -511,16 +511,23 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Equal("OpenCardEvidence_OnClick", (string?)evidence.Attribute("Click"));
         Assert.Equal("Bottom", (string?)evidence.Attribute("DockPanel.Dock"));
         Assert.Equal("0", (string?)evidence.Parent!.Attribute("Grid.Column"));
-        var more = Assert.Single(card.Descendants(Ui + "Button"), button =>
-            (string?)button.Attribute(Xaml + "Name") == "CardMoreActionsButton");
-        Assert.Equal("OpenCardActions_OnClick", (string?)more.Attribute("Click"));
-        Assert.Equal(new (string?, string?, string?)[]
+        Assert.Empty(card.Descendants(Ui + "ContextMenu"));
+        foreach (var (handler, property) in new[]
         {
-            ("编辑", "EditItem_OnClick", "{Binding CanEdit, Converter={StaticResource BooleanVisibility}}"),
-            ("重新核对", "RecheckItem_OnClick", "{Binding CanRecheck, Converter={StaticResource BooleanVisibility}}"),
-            ("删除事项", "DeleteUnrelatedItem_OnClick", "{Binding CanDeleteUnrelated, Converter={StaticResource BooleanVisibility}}")
-        }, more.Descendants(Ui + "MenuItem").Select(item =>
-            ((string?)item.Attribute("Header"), (string?)item.Attribute("Click"), (string?)item.Attribute("Visibility"))));
+            ("EditItem_OnClick", "CanEdit"),
+            ("RecheckItem_OnClick", "CanRecheck"),
+            ("DeleteUnrelatedItem_OnClick", "CanDeleteUnrelated")
+        })
+        {
+            var button = Assert.Single(card.Descendants(Ui + "Button"), element => (string?)element.Attribute("Click") == handler);
+            Assert.Equal("{Binding " + property + ", Converter={StaticResource BooleanVisibility}}",
+                (string?)button.Attribute("Visibility"));
+            if (handler == "RecheckItem_OnClick")
+            {
+                Assert.Equal("重新核对", (string?)button.Attribute("AutomationProperties.Name"));
+                Assert.Single(button.Elements(Ui + "Path"));
+            }
+        }
     }
 
     [Theory]

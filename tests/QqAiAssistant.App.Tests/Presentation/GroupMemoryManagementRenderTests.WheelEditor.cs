@@ -148,21 +148,9 @@ public sealed partial class GroupMemoryManagementRenderTests
                 {
                     var rows = (ListBox)drawer.FindName("ItemList");
                     Layout(drawer);
-                    var more = Assert.Single(Descendants(rows).OfType<Button>(), button =>
-                        button.IsVisible && button.Name == "CardMoreActionsButton");
-                    var menu = Assert.IsType<ContextMenu>(more.ContextMenu);
-                    Assert.False(menu.IsOpen);
-                    Click(more);
-                    Assert.True(menu.IsOpen);
-                    Assert.Same(more, menu.PlacementTarget);
-                    Layout(drawer);
-                    try
-                    {
-                        var edit = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Header, "编辑"));
-                        Assert.Equal(Visibility.Visible, edit.Visibility);
-                        edit.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, edit));
-                    }
-                    finally { menu.IsOpen = false; }
+                    var edit = Assert.Single(Descendants(rows).OfType<Button>(), button =>
+                        button.IsVisible && button.Name == "CardEditButton");
+                    Click(edit);
                     Assert.Equal(Visibility.Visible, modal.Visibility);
                     Assert.Equal("悦读", title.Text);
                 }
