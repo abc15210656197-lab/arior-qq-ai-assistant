@@ -33,6 +33,8 @@ public sealed class LoopbackOneBotOptions
         }
         AccessToken = accessToken;
         RequestTimeout = RequireTimeout(requestTimeout ?? TimeSpan.FromSeconds(15), 60, nameof(requestTimeout));
+        // A forward SnowLuma read may scan multiple QQ sequence windows behind login history requests.
+        SnowLumaForwardHistoryTimeout = requestTimeout ?? TimeSpan.FromSeconds(30);
         EventIdleTimeout = RequireTimeout(eventIdleTimeout ?? TimeSpan.FromSeconds(90), 300, nameof(eventIdleTimeout));
         if (maximumPayloadBytes is < 1024 or > 8 * 1024 * 1024)
         {
@@ -69,6 +71,7 @@ public sealed class LoopbackOneBotOptions
     // Intentionally no public token getter, record-generated ToString, or logging.
     internal string AccessToken { get; }
     public TimeSpan RequestTimeout { get; }
+    internal TimeSpan SnowLumaForwardHistoryTimeout { get; }
     public TimeSpan EventIdleTimeout { get; }
     public int MaximumPayloadBytes { get; }
     public int HistoryPageSize { get; }

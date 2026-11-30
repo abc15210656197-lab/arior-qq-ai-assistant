@@ -60,6 +60,21 @@ public sealed class HistoryStatusViewModelTests
     }
 
     [Fact]
+    public void BackgroundTimeoutBelongsToTheStartupSummaryWhileManualTimeoutStillOffersRetry()
+    {
+        var session = new Session();
+        using var vm = Create(session);
+        var timeout = new DesktopHistoryProgress(DesktopHistoryPhase.Failed, 0, 0, 1, HistoryFailureCode.SourceTimeout);
+        session.Emit(new(true, "启动补查", "收件继续", timeout with { IsStartupBackfill = true }));
+        Assert.Equal(HistoryFailureCode.SourceTimeout, vm.HistoryProgress.ErrorCode);
+        Assert.Empty(vm.WorkspaceNoticeMessage);
+
+        session.Emit(new(true, "手动补查", "收件继续", timeout));
+        Assert.Contains("SourceTimeout", vm.WorkspaceNoticeMessage);
+        Assert.True(vm.WorkspaceNoticeIsError);
+    }
+
+    [Fact]
     public void FailureBeforeSessionProgressIsVisibleAndSurvivesRealtimeStatus()
     {
         var session = new Session { Failure = new ArgumentException("sensitive argument details") };

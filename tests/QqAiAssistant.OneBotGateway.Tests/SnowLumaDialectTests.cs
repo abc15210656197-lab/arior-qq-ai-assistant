@@ -207,6 +207,38 @@ public sealed class SnowLumaDialectTests
     }
 
     [Fact]
+    public async Task SlowForwardGroupHistoryCanFinishWithoutRepeatingTheFirstPage()
+    {
+        var handler = new Handler(Messages(GroupEvent("10", "101")),
+            Messages(GroupEvent("10", "101"), GroupEvent("20", "102")))
+        {
+            ForwardDelay = TimeSpan.FromSeconds(16)
+        };
+        using var client = Client(handler);
+        var page = await client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group));
+
+        Assert.Equal(new[] { "sl:10:101", "sl:20:102" }, page.Messages.Select(message => message.Observation.ExternalId));
+        Assert.Equal(new[] { "0", "10" }, handler.Anchors);
+    }
+
+    [Fact]
+    public async Task ExplicitRequestDeadlineStillBoundsTheForwardRead()
+    {
+        var handler = new Handler(Messages(GroupEvent("10", "101")), Messages(GroupEvent("10", "101")))
+        {
+            ForwardDelay = TimeSpan.FromSeconds(5)
+        };
+        using var client = new LoopbackOneBotClient(new LoopbackOneBotOptions(
+            new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), "synthetic-token",
+            requestTimeout: TimeSpan.FromMilliseconds(200), dialect: OneBotSourceDialect.SnowLuma), handler);
+
+        var error = await Assert.ThrowsAsync<OneBotGatewayException>(() =>
+            client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group)));
+        Assert.Equal(OneBotGatewayFailure.Timeout, error.Failure);
+        Assert.Equal(new[] { "0", "10" }, handler.Anchors);
+    }
+
+    [Fact]
     public async Task AFullForwardPageContinuesFromTheLastRecoveredMessageWithoutRereadingTheLocalNewest()
     {
         var handler = new Handler(
@@ -315,6 +347,7 @@ public sealed class SnowLumaDialectTests
     private sealed class Handler(params string[] responses) : HttpMessageHandler
     {
         private readonly Queue<string> _responses = new(responses);
+        internal TimeSpan ForwardDelay { get; init; }
         internal List<string> Anchors { get; } = [];
         internal List<bool> ReverseOrders { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -325,6 +358,8 @@ public sealed class SnowLumaDialectTests
             Assert.False(body.RootElement.TryGetProperty("message_seq", out _));
             Anchors.Add(body.RootElement.GetProperty("message_id").GetString()!);
             ReverseOrders.Add(body.RootElement.GetProperty("reverse_order").GetBoolean());
+            if (!ReverseOrders[^1] && ForwardDelay > TimeSpan.Zero)
+                await Task.Delay(ForwardDelay, cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("{\"status\":\"ok\",\"retcode\":0,\"data\":" + _responses.Dequeue() + "}", Encoding.UTF8, "application/json")

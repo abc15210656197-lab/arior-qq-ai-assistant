@@ -306,7 +306,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
             ? await InvokeAsync(ReadAction.GroupHistory, new
             {
                 group_id = groupId, message_id = SnowLumaAnchor(olderCursor), count, reverse_order = reverseOrder
-            }, cancellationToken)
+            }, cancellationToken, requestTimeout: reverseOrder ? null : _options.SnowLumaForwardHistoryTimeout)
             : await InvokeAsync(ReadAction.GroupHistory, new
             {
                 group_id = groupId,
@@ -975,7 +975,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     }
 
     private async Task<JsonElement> InvokeAsync(ReadAction action, object parameters, CancellationToken cancellationToken,
-        bool forceServerPacing = false)
+        bool forceServerPacing = false, TimeSpan? requestTimeout = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Spacing is waited before the request timeout starts.
@@ -998,7 +998,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
             _ => throw new ArgumentOutOfRangeException(nameof(action))
         };
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_options.RequestTimeout);
+        timeout.CancelAfter(requestTimeout ?? _options.RequestTimeout);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_options.HttpEndpoint, route));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.AccessToken);
         request.Content = new StringContent(JsonSerializer.Serialize(parameters), Encoding.UTF8, "application/json");
