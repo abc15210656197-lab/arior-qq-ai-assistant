@@ -6,7 +6,10 @@ public sealed partial class AcademicWorkflowStore
 {
     // Recently expired items stay in the compact catalog so late follow-ups, corrections, or reposts still match. How many
     // days they stay is the advanced option ExpiredCatalogWindow (30 by default), read once per call under the store lock.
-    private const int MaximumExpandedEvidenceLength = 1200;
+    // An item the model asked to expand is sent whole: a card's quote is at most 2,400 characters and its details 1,600.
+    // These bounds only guard against a damaged store.
+    private const int MaximumExpandedEvidenceLength = 8_000;
+    private const int MaximumExpandedDetailsLength = 1_600;
     private const int MaximumExpandedSessions = 24;
 
     internal void AttachSavedItemComparisons(List<AcademicNotice> notices, IReadOnlySet<string> visibleAuthorizedGroups,
@@ -16,18 +19,21 @@ public sealed partial class AcademicWorkflowStore
         {
             var notice = notices[index];
             if (notice.SavedItemsForComparison.Count != 0 || notice.CatalogSavedItems.Count != 0 ||
-                notice.ExpandedSavedItems.Count != 0 || notice.AttachedMaterials.Any(IsSavedWebExcerpt))
+                notice.ExpandedSavedItems.Count != 0 || notice.OmittedCatalogItems != 0 ||
+                notice.AttachedMaterials.Any(IsSavedWebExcerpt))
                 notices[index] = notice with
                 {
                     SavedItemsForComparison = [],
                     CatalogSavedItems = [],
                     ExpandedSavedItems = [],
+                    OmittedCatalogItems = 0,
                     AttachedMaterials = notice.AttachedMaterials.Where(material => !IsSavedWebExcerpt(material)).ToArray()
                 };
         }
         AcademicSavedItemComparison[] catalog;
         AcademicItem[] snapshotItems;
         HashSet<string> authorized;
+        var omitted = 0;
         lock (_sync)
         {
             if (!CanSendToCurrentRecipient) return;
@@ -45,6 +51,8 @@ public sealed partial class AcademicWorkflowStore
             if (eligible.Length == 0) return;
             if (eligible.Length > AcademicExtractionWire.MaximumSavedItemComparisons)
             {
+                // The limit only bounds the request size. The processing ledger says when it was reached.
+                omitted = eligible.Length - AcademicExtractionWire.MaximumSavedItemComparisons;
                 eligible = eligible
                     .OrderByDescending(item => LatestRelevantDate(item) ?? DateOnly.MaxValue)
                     .ThenByDescending(item => item.Sources.Count > 0
@@ -73,7 +81,8 @@ public sealed partial class AcademicWorkflowStore
             notices[index] = notice with
             {
                 SavedItemsForComparison = catalog,
-                CatalogSavedItems = snapshotItems
+                CatalogSavedItems = snapshotItems,
+                OmittedCatalogItems = omitted
             };
         }
     }
@@ -189,7 +198,7 @@ public sealed partial class AcademicWorkflowStore
             EndTime: value.EndTime,
             Location: AcademicExtractionWire.CleanName(value.Location, 200),
             TimeWording: AcademicExtractionWire.CleanName(value.ScheduleWording, 40),
-            Details: CleanMultilineDetail(value.Details, 800),
+            Details: CleanMultilineDetail(value.Details, MaximumExpandedDetailsLength),
             Evidence: CleanMultilineDetail(value.Evidence, MaximumExpandedEvidenceLength),
             ActivityTitle: AcademicExtractionWire.CleanName(registration?.ActivityTitle, 160),
             Session: session,

@@ -91,10 +91,12 @@ public sealed partial class LiveDesktopSession
                     AcademicHistoricalReference.NeedsLookup(original) ||
                     AcademicNoticeMaterialReader.RefersToSeparateMaterial(original) ||
                     message.Elements.Any(element => element.Kind == MessageElementKind.ReplyReference));
+                // Same per-request ceiling as official reading. The batch then keeps what fits its combined limit
+                // (AcademicCommunityReadBatch.MaximumCombinedCharacters), as for the chronological transcript.
                 var context = needsContext
                     ? SelectAcademicContext(account, message, group.Name,
                         ReadAcademicContextCandidates(account, message, selectedContextStart!.Value, toUtc, token),
-                        selectedContextStart.Value, toUtc, 8_000, token) : [];
+                        selectedContextStart.Value, toUtc, AcademicNoticeExtractor.MaximumBatchCharacters, token) : [];
                 var source = ToAcademicSource(row, group.Name) with { IsCommunity = true };
                 results.Add(new(source, original, message.SenderDisplayName, Context: context.Count == 0 ? null : context)
                 {

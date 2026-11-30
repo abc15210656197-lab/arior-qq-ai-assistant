@@ -1,4 +1,5 @@
 using System.Globalization;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
@@ -246,6 +247,11 @@ internal static class AcademicProcessingLedgerBuilder
             }
             if (candidates.Count > 0 && AcademicExtractionResult.CardTextNote(extracted, id) is { } cardTextNote)
                 reason = string.IsNullOrWhiteSpace(reason) ? cardTextNote : $"{reason} {cardTextNote}";
+            if (notice.OmittedCatalogItems > 0)
+            {
+                var catalogNote = CatalogLimitNote(notice.OmittedCatalogItems);
+                reason = string.IsNullOrWhiteSpace(reason) ? catalogNote : $"{catalogNote} {reason}";
+            }
 
             entries.Add(new AcademicProcessingRunEntry(
                 id,
@@ -290,6 +296,9 @@ internal static class AcademicProcessingLedgerBuilder
     }
 
     /// <summary>A short name for the rule a single notice's answer broke; never the reply itself.</summary>
+    internal static string CatalogLimitNote(int omitted) =>
+        $"已存事项超过 {AcademicExtractionWire.MaximumSavedItemComparisons} 项，日期最早的 {omitted} 项这次未交给模型比对。";
+
     internal static string DescribeNoticeFailure(DiagnosticFailure rule) => rule switch
     {
         DiagnosticFailure.ExtractionQuoteNotFound => "引文对不上原文",

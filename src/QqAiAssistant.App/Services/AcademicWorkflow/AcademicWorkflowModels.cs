@@ -93,6 +93,8 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal IReadOnlyList<AcademicSavedItemComparison> SavedItemsForComparison { get; init; } = [];
     /// <summary>Local-only snapshot of authorized catalog items for on-demand target validation; never serialized on the wire.</summary>
     internal IReadOnlyList<AcademicItem> CatalogSavedItems { get; init; } = [];
+    /// <summary>Saved items within the comparison window left out because the catalog reached its size limit.</summary>
+    internal int OmittedCatalogItems { get; init; }
     /// <summary>Full details of specific authorized catalog items requested via lookup.expand_items for this notice only.</summary>
     internal IReadOnlyList<AcademicSavedItemDetail> ExpandedSavedItems { get; init; } = [];
     /// <summary>Whether web pages linked from this notice are read (its rule group's 网页链接 option).</summary>
