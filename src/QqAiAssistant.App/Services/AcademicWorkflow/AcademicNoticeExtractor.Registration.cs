@@ -34,7 +34,7 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicRegistration? ReadRegistration(RegistrationReply? reply, AcademicCandidate candidate,
         AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay,
-        List<AcademicScheduleProposal> review, string? sourceAlias = null)
+        List<AcademicScheduleProposal> review, AcademicEveningClock eveningClock, string? sourceAlias = null)
     {
         if (candidate.LearnedRelevance is not null || candidate.DateRole == AcademicDateRole.Start && candidate.Kind == AcademicItemKind.Task ||
             reply?.ActivityTitle is not { } activity) return null;
@@ -67,9 +67,21 @@ public sealed partial class AcademicNoticeExtractor
             {
                 reason = "场次和报名通知是否属于同一活动仍需确认。";
             }
+            var shortEvening = false;
             var verified = reason is null
-                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, reply.ReplyOriginal, out reason, sourceAlias)
+                ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, reply.ReplyOriginal,
+                    out reason, out shortEvening, sourceAlias)
                 : null;
+            if (verified is not null && shortEvening && eveningClock == AcademicEveningClock.Review)
+            {
+                var checkedSession = new AcademicScheduleProposal(true, verified.Title ?? activity, verified.Date, verified.Time,
+                    verified.EndTime, verified.Location, verified.Evidence, "按设置复核简称时刻，请对照场次原文。")
+                {
+                    LocallyVerifiedSession = true, LocationEvidence = verified.LocationEvidence
+                };
+                if (!review.Any(existing => existing.Id == checkedSession.Id)) review.Add(checkedSession);
+                return null;
+            }
             if (verified is null && ReadRegistrationProposal(proposed, activity, source, reason!) is { } suggestion &&
                 !review.Any(existing => existing.Id == suggestion.Id)) review.Add(suggestion);
             return verified;
@@ -115,8 +127,9 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
         AcademicNotice notice, AcademicNotice source,
         IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay, RegistrationSessionReply?[] siblings,
-        AcademicNotice? replyOriginal, out string reason, string? sourceAlias = null)
+        AcademicNotice? replyOriginal, out string reason, out bool shortEvening, string? sourceAlias = null)
     {
+        shortEvening = false;
         reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
         var quote = ReadRegistrationQuote(source.Text, proposed.ScheduleEvidence, 2400, multiline: true);
         if (proposed.Date is null || quote is null || ReadRegistrationQuote(quote, proposed.DateQuote, 48) is not { } dateQuote)
@@ -153,6 +166,7 @@ public sealed partial class AcademicNoticeExtractor
             ScheduleDateTokens(quote).Any(match => MatchesDateQuote(proposed.DateQuote, match.Value, null) && IsTaskDeadline(quote, match)) ||
             IsDoubtfulScheduleQuote(quote, source.Text)) return null;
 
+
         var time = proposed.TimeQuote is not null && proposed.Time is not null
             ? UseInferredTime(proposed.Time, proposed.TimeQuote, schedule.Time, schedule.TimeSource) : null;
         var timingEvidence = new AcademicScheduleEvidence(source.Source, quote) { LinkedMaterial = source.LinkedMaterial };
@@ -182,6 +196,7 @@ public sealed partial class AcademicNoticeExtractor
             reason = "模型给出的地点无法在这场活动的时间依据中核实。";
             return null;
         }
+        shortEvening = time is not null && IsShortEvening(schedule.TimeSource);
         var wording = time is null && schedule.Wording is { } words && IsGroundedScheduleWording(words, quote) ? words : null;
         return new(date, time, endTime, location, wording, timingEvidence)
             {

@@ -19,6 +19,9 @@ public sealed record AcademicScheduleProposal(bool IsRegistrationSession, string
     public string? UnparsedModelTiming { get; init; }
 
     [JsonIgnore]
+    internal bool LocallyVerifiedSession { get; init; }
+
+    [JsonIgnore]
     public string Id
     {
         get

@@ -130,6 +130,77 @@ public sealed class AcademicScheduleReviewExtractionTests
         Assert.NotEqual(new TimeOnly(14, 35), candidate.Time);
     }
 
+    [Theory]
+    [InlineData(true, "r1")]
+    [InlineData(false, null)]
+    [InlineData(false, "r9")]
+    public async Task SameSourceAssignmentPartsCanBeConsolidatedWithoutDroppingEitherAction(
+        bool sameAssignment, string? sameAssignmentAs)
+    {
+        const string first = "请预习第四课并完成听力练习";
+        const string second = "请修改小组方案并提交演讲稿";
+        const string heading = "学术英语·作业";
+        var noticeText = (sameAssignment ? "本次作业有两项要求：" : "以下是两个独立任务：") + first + "。" + second + "。";
+        var notice = new AcademicNotice(Source, noticeText) { IsImageText = true };
+        var extraction = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { Part(first, "预习和听力", "unspecified"), Part(second, "小组演讲稿", null) } }
+        });
+        var review = JsonSerializer.Serialize(new object[]
+        {
+            new { id = "r1", consistent = true },
+            new { id = "r2", consistent = true, same_assignment_as = sameAssignmentAs }
+        });
+        var client = new AssignmentClient(extraction, review);
+        var result = await new AcademicNoticeExtractor(client).ExtractAsync([notice], verifyWithAi: true);
+        var cards = result[Source.MessageId];
+
+        Assert.Equal(1, client.ReviewCalls);
+        if (sameAssignment)
+        {
+            var assignment = Assert.Single(cards);
+            Assert.Equal(heading, assignment.LayeredText?.Headline);
+            Assert.Equal(new[] { first, second }, assignment.LayeredText!.KeyPoints.ToArray());
+            Assert.Contains(first, assignment.Details);
+            Assert.Contains(second, assignment.Details);
+            Assert.Equal(first + "。" + second, assignment.Evidence);
+        }
+        else
+        {
+            Assert.Equal(2, cards.Count);
+            Assert.All(cards, card => Assert.Null(card.LayeredText?.Headline));
+            Assert.Equal(new[] { "预习和听力", "小组演讲稿" }, cards.Select(card => card.DisplayTitle));
+        }
+
+        static object Part(string quote, string display, string? role) => new
+        {
+            kind = "task", change = "create", title = quote, evidence = quote,
+            display_title = display, date_role = role, summary = quote,
+            card_text = new { headline = heading, key_points = new[] { quote } }
+        };
+    }
+
+    private sealed class AssignmentClient(string extraction, string review) : ILocalAiClient
+    {
+        internal int ReviewCalls { get; private set; }
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request.IsAcademicScheduleReview)
+            {
+                ReviewCalls++;
+                Assert.Contains("\"assignment_parts\":true", request.Question);
+                Assert.Contains("请预习第四课并完成听力练习", request.Question);
+                Assert.Contains("请修改小组方案并提交演讲稿", request.Question);
+            }
+            return Task.FromResult(new AiCompletion(request.IsAcademicScheduleReview ? review : extraction,
+                AiCompletionStatus.Completed, "stop"));
+        }
+    }
+
     private static async Task<AcademicCandidate> Extract(string start = "14:15", string end = "15:45",
         string room = Room, string? scheduleSource = null, string? scheduleEvidence = null, string date = "2026-09-14",
         AcademicNotice? otherNotice = null)

@@ -156,9 +156,10 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex WeekDate = Pattern(@"^(?<week>上上|下下|上|本|这|下)?(?:周|星期|礼拜)(?<day>[一二三四五六日天])$");
     private const string ClockTimePattern =
         // Also "7pm", "7:30 p.m.", "19点一刻", "下午16： 00" (optional spaces around colon), and 清晨/早晨/午后/晚间/夜间/夜里.
-        @"(?:(?<period>凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚间|晚上|夜间|夜里)\s*)?(?:(?:(?<hour>[0-9０-９]{1,2})\s*(?<colon>[:：])\s*(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半)|(?<quarter>一刻|三刻))?)(?:\s*(?<meridiem>[aApP])\.?[mM]\.?)?|(?<hour>[0-9０-９]{1,2})\s*(?<meridiem>[aApP])\.?[mM]\.?)";
-    private static readonly Regex ClockTime = Pattern("^" + ClockTimePattern + "$");
-    private static readonly Regex TimeToken = Pattern(ClockTimePattern);
+        @"(?:(?<period>凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚间|晚上|夜间|夜里|(?<![最不更稍较太过今明后])晚)\s*)?(?:(?:(?<hour>[0-9０-９]{1,2})\s*(?<colon>[:：])\s*(?<minute>[0-9０-９]{2})|(?<hour>[0-9０-９]{1,2}|[零〇一二两三四五六七八九十]{1,3})[点时](?:(?<minute>[0-9０-９]{1,2})分?|(?<minute>[零〇一二两三四五六七八九十]{1,3})分|(?<half>半)|(?<quarter>一刻|三刻))?)(?:\s*(?<meridiem>[aApP])\.?[mM]\.?)?|(?<hour>[0-9０-９]{1,2})\s*(?<meridiem>[aApP])\.?[mM]\.?)";
+    // The single-character evening prefix has a boundary check so 最晚7:00 remains a deadline at 07:00.
+    private static readonly Regex ClockTime = new("^" + ClockTimePattern + "$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex TimeToken = new(ClockTimePattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private const string DayPeriodPattern = "凌晨|清晨|早上|上午|中午|下午|傍晚|晚上";
     private static readonly Regex DayPeriod = Pattern(DayPeriodPattern);
     private const string AllDayWordingPattern = "全天|整天|全日";
@@ -751,7 +752,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 var suggestions = new List<AcademicScheduleProposal>();
                 var sentDay = DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
-                var confirmed = ReadRegistration(signup, proposal, notice, context, sentDay, suggestions, sourceAlias);
+                var confirmed = ReadRegistration(signup, proposal, notice, context, sentDay, suggestions, advanced.EveningClock, sourceAlias);
                 proposal = proposal with
                 {
                     Registration = confirmed,
@@ -884,12 +885,13 @@ public sealed partial class AcademicNoticeExtractor
                 awaitsScheduleReview = true;
             }
         }
-        var time = date is null ? null : verifiedDayEnd ? inferred.Time : GroundedTime(item.Time, item.TimeQuote, newTiming,
+        var reviewEvening = advanced.EveningClock == AcademicEveningClock.Review && IsShortEvening(inferred.TimeSource);
+        var time = date is null || reviewEvening ? null : verifiedDayEnd ? inferred.Time : GroundedTime(item.Time, item.TimeQuote, newTiming,
             allowEndOfDay: inferred.Time == AcademicClockTime.EndOfDay);
         if ((change == AcademicChange.Create || update.Success || supplement) &&
             time is not null && date == inferred.Date && time != inferred.Time)
             time = null;
-        if (time is null && (!item.TimeWasLeftBlank || restated.Time is not null) && date is not null && date == inferred.Date)
+        if (!reviewEvening && time is null && (!item.TimeWasLeftBlank || restated.Time is not null) && date is not null && date == inferred.Date)
             time = contextClaimed ? inferred.Time : UseInferredTime(item.Time, item.TimeQuote, inferred.Time, inferred.TimeSource);
         var endTime = time is null ? null : GroundedTime(item.EndTime, item.EndTimeQuote, newTiming);
         if ((change == AcademicChange.Create || update.Success || supplement) &&
@@ -1087,7 +1089,7 @@ public sealed partial class AcademicNoticeExtractor
         if (advanced.NoonWording == AcademicNoonWording.Noon && candidate is { Date: not null, Time: null, ScheduleWording: { } noonWording } &&
             noonWording.Contains("中午", StringComparison.Ordinal))
             candidate = candidate with { Time = new TimeOnly(12, 0), ScheduleWording = null };
-        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule, sourceAlias);
+        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule, advanced.EveningClock, sourceAlias);
         if (candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule)
             candidate = candidate with { ExtractionClaim = OriginalClaim(item) };
         if (reviewedCancel)
@@ -1295,7 +1297,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             var proposals = new List<AcademicScheduleProposal>();
             var registration = ReadRegistration(ReadRegistrationReply(item, notice, context, sourceAlias), candidate, notice, context,
-                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals, sourceAlias);
+                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals, advanced.EveningClock, sourceAlias);
             candidate = candidate with { Registration = registration,
                 ScheduleProposals = proposals.Count == 0 ? null : proposals.ToImmutableArray() };
         }
@@ -2460,6 +2462,8 @@ public sealed partial class AcademicNoticeExtractor
         return false;
     }
 
+    private static bool IsShortEvening(string? clock) => clock is not null && ClockTime.Match(clock).Groups["period"].Value == "晚";
+
     private static TimeOnly? ParseTime(string source, bool allowEndOfDay = false)
     {
         var clock = ClockTime.Match(source);
@@ -2472,7 +2476,7 @@ public sealed partial class AcademicNoticeExtractor
         {
             "清晨" or "早晨" => "早上",
             "午后" => "下午",
-            "晚间" or "夜间" or "夜里" => "晚上",
+            "晚间" or "夜间" or "夜里" or "晚" => "晚上",
             var other => other
         };
         if (clock.Groups["meridiem"].Success)

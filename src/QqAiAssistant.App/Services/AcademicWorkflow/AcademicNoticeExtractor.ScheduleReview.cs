@@ -124,6 +124,8 @@ public sealed partial class AcademicNoticeExtractor
         "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n" +
         "带 readings 的事项，原文的日期或时刻有两种读法（读法一、读法二），各附所据原话，事项本身不另给日期和时刻。请对照原文判断哪一种符合原意：" +
         "确认其中一种时返回 consistent:true 并附 reading:\"读法一\" 或 \"读法二\"，不另给 schedule；两种都不符合或无法确定时返回 consistent:false 并说明。\n";
+    private const string AssignmentPartReviewRule =
+        "同一 source 的 assignment_parts 行需要一起核对：同一次作业的一组要求，其他行返回 same_assignment_as 指向合并后保留的第一行 id；各行仍返回 consistent。按原文判断是否同一次布置的作业。同一份作业的预习、练习、提交等要求可合并，即使只有其中一项要上传。不同作业、独立截止或无法确认时省略 same_assignment_as。\n";
     internal const string FirstReadingLabel = "读法一";
     internal const string SecondReadingLabel = "读法二";
 
@@ -163,9 +165,11 @@ public sealed partial class AcademicNoticeExtractor
             .DistinctBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
             .ToDictionary(notice => notice.Source.MessageId, StringComparer.Ordinal);
         var targets = new List<ReviewTarget>();
+        var assignmentMerges = new List<AssignmentPartMerge>();
         foreach (var (messageId, candidates) in result)
         {
             if (!byId.TryGetValue(messageId, out var notice) || result.Failures.ContainsKey(messageId)) continue;
+            var assignmentParts = reviewRoutineItems ? AssignmentPartsToReview(candidates) : [];
             for (var index = 0; index < candidates.Count; index++)
             {
                 var candidate = candidates[index];
@@ -173,6 +177,8 @@ public sealed partial class AcademicNoticeExtractor
                     candidate.UnresolvedRescheduledRegistrationSession ||
                     reviewRoutineItems && NeedsScheduleReview(candidate, notice, verifyWithProgram, advanced))
                     targets.Add(new(messageId, index));
+                else if (assignmentParts.Contains(index))
+                    targets.Add(new(messageId, index, AssignmentPart: true));
                 foreach (var sessionProposal in (candidate.ScheduleProposals ?? []).Where(proposal => proposal.IsRegistrationSession &&
                     proposal.Evidence.Source.GroupId == notice.Source.GroupId))
                     targets.Add(new(messageId, index, sessionProposal.Id));
@@ -186,26 +192,33 @@ public sealed partial class AcademicNoticeExtractor
             try
             {
                 await ReviewChunkAsync(result, byId, chunk, modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial,
-                    cancellationToken).ConfigureAwait(false);
+                    assignmentMerges, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception error) when (error is InvalidDataException or LocalAiException)
             {
                 result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, ReplyUsage(error));
-                if (!acceptPartial)
+                if (!acceptPartial && chunk.Any(target => !target.AssignmentPart))
                 {
                     if (result.TokenUsage is { } total) ReplyUsages.AddOrUpdate(error, total);
                     throw;
                 }
-                foreach (var messageId in chunk.Select(target => target.MessageId).Distinct(StringComparer.Ordinal))
+                foreach (var messageId in chunk.Where(target => !target.AssignmentPart).Select(target => target.MessageId).Distinct(StringComparer.Ordinal))
                 {
                     MarkScheduleReviewUnavailable(result, messageId);
                 }
             }
         }
+        foreach (var messageId in targets.Where(target => target.AssignmentPart).Select(target => target.MessageId).Distinct(StringComparer.Ordinal))
+        {
+            if (result.TryGetValue(messageId, out var candidates) && !result.Failures.ContainsKey(messageId))
+                result[messageId] = ApplyAssignmentPartReviews(candidates, byId[messageId],
+                    assignmentMerges.Where(merge => merge.MessageId == messageId));
+        }
     }
 
-    internal sealed record ReviewTarget(string MessageId, int CandidateIndex, string? SessionProposalId = null);
+    internal sealed record ReviewTarget(string MessageId, int CandidateIndex, string? SessionProposalId = null,
+        bool AssignmentPart = false);
 
     private static bool NeedsScheduleReview(AcademicCandidate candidate, AcademicNotice notice, bool verifyWithProgram,
         AcademicAdvancedOptions advanced) =>
@@ -261,7 +274,7 @@ public sealed partial class AcademicNoticeExtractor
     private async Task ReviewChunkAsync(AcademicExtractionResult result, IReadOnlyDictionary<string, AcademicNotice> byId,
         List<ReviewTarget> chunk, string? modelId, string? reasoningEffort,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>? linkedMaterials, AcademicAdvancedOptions advanced,
-        bool acceptPartial, CancellationToken cancellationToken)
+        bool acceptPartial, List<AssignmentPartMerge> assignmentMerges, CancellationToken cancellationToken)
     {
         chunk = chunk.Where(target => !result.Failures.ContainsKey(target.MessageId)).ToList();
         if (chunk.Count == 0) return;
@@ -326,18 +339,23 @@ public sealed partial class AcademicNoticeExtractor
             }
         }
         var rows = chunk.Select((target, index) => (Id: "r" + (index + 1).ToString(CultureInfo.InvariantCulture), target.MessageId,
-            target.CandidateIndex, target.SessionProposalId, Candidate: result[target.MessageId][target.CandidateIndex])).ToArray();
+            target.CandidateIndex, target.SessionProposalId, target.AssignmentPart, Candidate: result[target.MessageId][target.CandidateIndex])).ToArray();
         var claims = rows.Select(row => row.SessionProposalId is { } sessionId &&
             row.Candidate.ScheduleProposals?.FirstOrDefault(proposal => proposal.Id == sessionId) is { } sessionProposal
                 ? ReviewSessionClaim(row.Id, aliases[row.MessageId], sessionProposal)
-                : ReviewClaim(row.Id, aliases[row.MessageId], row.Candidate, byId[row.MessageId])).ToArray();
-        var question = ReviewQuestion(advanced) + JsonSerializer.Serialize(claims, ReviewWireOptions);
+                : ReviewClaim(row.Id, aliases[row.MessageId], row.Candidate, byId[row.MessageId]) with
+                { AssignmentParts = row.AssignmentPart ? true : null }).ToArray();
+        var assignmentInstructions = rows.Any(row => row.AssignmentPart) ? AssignmentPartReviewRule : "";
+        var sessionInstructions = claims.Any(claim => claim.VerifiedOccurrence == true)
+            ? "verified_occurrence 的原文可以核验场次。若判断有实质冲突，除 reason 外提供 conflict 对象，包含 source（消息编号）和 quote（指出冲突的原句）。计划语气本身不构成冲突。"
+            : "";
+        var question = ReviewQuestion(advanced) + assignmentInstructions + sessionInstructions + JsonSerializer.Serialize(claims, ReviewWireOptions);
 
         if (question.Length > LocalAiClient.MaximumQuestionCharacters && chunk.Count > 1)
         {
             var half = chunk.Count / 2;
-            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
-            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, assignmentMerges, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, assignmentMerges, cancellationToken).ConfigureAwait(false);
             return;
         }
         var totalReviewImageBytes = anchors.Values.SelectMany(notice => ReviewPictures(notice, linkedMaterials))
@@ -345,8 +363,8 @@ public sealed partial class AcademicNoticeExtractor
         if (totalReviewImageBytes > CodexCliAiClient.MaximumRequestImageBytes && anchors.Count > 1 && chunk.Count > 1)
         {
             var half = chunk.Count / 2;
-            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
-            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(0, half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, assignmentMerges, cancellationToken).ConfigureAwait(false);
+            await ReviewChunkAsync(result, byId, chunk.GetRange(half, chunk.Count - half), modelId, reasoningEffort, linkedMaterials, advanced, acceptPartial, assignmentMerges, cancellationToken).ConfigureAwait(false);
             return;
         }
         var reviewImages = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
@@ -396,25 +414,35 @@ public sealed partial class AcademicNoticeExtractor
                 continue;
             }
             var sources = sourcesByAnchor[aliases[row.MessageId]];
-            byRow[id] = ReadReviewVerdict(entry, sources, row.Candidate, row.SessionProposalId is not null);
+            var session = row.SessionProposalId is { } sessionId
+                ? row.Candidate.ScheduleProposals?.FirstOrDefault(proposal => proposal.Id == sessionId) : null;
+            byRow[id] = ReadReviewVerdict(entry, sources, row.Candidate, session);
         }
-        if (!acceptPartial && rows.Any(row => byRow.GetValueOrDefault(row.Id) is null)) throw Unusable();
+        if (!acceptPartial && rows.Any(row => !row.AssignmentPart && byRow.GetValueOrDefault(row.Id) is null)) throw Unusable();
 
         result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, usage);
         foreach (var group in rows.GroupBy(row => row.MessageId, StringComparer.Ordinal))
         {
-            if (group.Any(row => byRow.GetValueOrDefault(row.Id) is null))
+            if (group.Any(row => !row.AssignmentPart && byRow.GetValueOrDefault(row.Id) is null))
             {
                 MarkScheduleReviewUnavailable(result, group.Key);
                 continue;
             }
             var notice = byId[group.Key];
             var updated = result[group.Key].ToArray();
-            foreach (var row in group)
+            foreach (var row in group.Where(row => !row.AssignmentPart))
                 updated[row.CandidateIndex] = row.SessionProposalId is { } sessionId
                     ? ApplyRegistrationSessionVerdict(updated[row.CandidateIndex], sessionId, byRow[row.Id]!, advanced)
                     : ApplyScheduleVerdict(updated[row.CandidateIndex], notice, byRow[row.Id]!, linkedMaterials, advanced);
             result[group.Key] = updated;
+            foreach (var row in group.Where(row => row.AssignmentPart))
+            {
+                if (byRow.GetValueOrDefault(row.Id) is { Consistent: true, SameAssignmentAs: { } parentId } &&
+                    requested.TryGetValue(parentId, out var parent) && parent.AssignmentPart &&
+                    parent.MessageId == row.MessageId && parent.CandidateIndex < row.CandidateIndex &&
+                    byRow.GetValueOrDefault(parentId) is { Consistent: true, SameAssignmentAs: null })
+                    assignmentMerges.Add(new(row.MessageId, row.CandidateIndex, parent.CandidateIndex));
+            }
         }
     }
 
@@ -434,14 +462,23 @@ public sealed partial class AcademicNoticeExtractor
         obj.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString() : null;
 
     private static ReviewVerdict? ReadReviewVerdict(JsonElement entry, IReadOnlyDictionary<string, AcademicNotice> sources,
-        AcademicCandidate candidate, bool isSession)
+        AcademicCandidate candidate, AcademicScheduleProposal? session)
     {
+        var isSession = session is not null;
         ReviewVerdict? verdict;
         try { verdict = entry.Deserialize<ReviewVerdict>(ReviewReadOptions); }
         catch (JsonException) { return null; }
         if (verdict?.Consistent is null || entry.EnumerateObject().Count(property => property.NameEquals("consistent")) != 1)
             return null;
-        if (!verdict.Consistent.Value) return verdict;
+        if (!verdict.Consistent.Value)
+        {
+            if (session is { LocallyVerifiedSession: true } &&
+                (!entry.TryGetProperty("conflict", out var conflict) || conflict.ValueKind != JsonValueKind.Object ||
+                 ReviewCitation(sources, ReviewText(conflict, "source"), ReviewText(conflict, "quote")) is not { } citation ||
+                 citation.Source == session.Evidence.Source && session.Evidence.Quote.Contains(citation.Quote, StringComparison.Ordinal)))
+                return verdict with { Consistent = true };
+            return verdict;
+        }
 
         var fields = isSession ? null : ReadReviewedFields(entry, sources);
         var scheduleCount = entry.EnumerateObject().Count(property => property.NameEquals("schedule"));
@@ -505,7 +542,8 @@ public sealed partial class AcademicNoticeExtractor
         new(id, source, proposal.Title, "event", null, "start",
             proposal.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             FormatReviewClock(proposal.Time), FormatReviewClock(proposal.EndTime),
-            proposal.Evidence.Quote.Length <= 1200 ? proposal.Evidence.Quote : proposal.Evidence.Quote[..1200], null, proposal.Reason, Location: proposal.Location, OriginalTiming: proposal.UnparsedModelTiming);
+            proposal.Evidence.Quote.Length <= 1200 ? proposal.Evidence.Quote : proposal.Evidence.Quote[..1200], null, proposal.Reason, Location: proposal.Location, OriginalTiming: proposal.UnparsedModelTiming,
+            VerifiedOccurrence: proposal.LocallyVerifiedSession ? true : null);
 
     private static string? FormatReviewClock(TimeOnly? value) => value is null ? null :
         value == AcademicClockTime.EndOfDay ? AcademicClockTime.EndOfDayText : value.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -718,7 +756,8 @@ public sealed partial class AcademicNoticeExtractor
             var promoted = new AcademicRegistrationSession(day, proposal.Time, proposal.EndTime, proposal.Location, wording, proposal.Evidence)
             {
                 Title = string.Equals(proposal.Title, candidate.Registration.ActivityTitle, StringComparison.Ordinal)
-                    ? null : proposal.Title
+                    ? null : proposal.Title,
+                LocationEvidence = proposal.LocationEvidence
             };
             var activity = candidate.Registration.ActivityTitle;
             var merged = candidate.Registration.GetSessions().Append(promoted)
@@ -747,7 +786,7 @@ public sealed partial class AcademicNoticeExtractor
         string? Time, string? EndTime, string Evidence, PreviousWire? Previous, string? Concern,
         AcademicExtractionClaim? Original = null, string? Location = null, string? Summary = null, string? Audience = null,
         string? Course = null, string? OriginalTiming = null, string? ModelConcern = null, string? SignupActivity = null,
-        IReadOnlyList<ReviewReadingWire>? Readings = null, AuthorityCheckWire? AuthorityCheck = null);
+        IReadOnlyList<ReviewReadingWire>? Readings = null, AuthorityCheckWire? AuthorityCheck = null, bool? AssignmentParts = null, bool? VerifiedOccurrence = null);
 
     private sealed record ReviewReadingWire(string Reading, string Date, string? Time, string? EndTime, string? DateQuote,
         string? TimeQuote);
@@ -842,6 +881,7 @@ public sealed partial class AcademicNoticeExtractor
         public bool? Consistent { get; init; }
         public bool? ModelConcernResolved { get; init; }
         public bool? Supplement { get; init; }
+        public string? SameAssignmentAs { get; init; }
         public bool? ScheduleChangeAffectsPlans { get; init; }
         public string? RescheduledSession { get; init; }
         public string? Reason { get; init; }

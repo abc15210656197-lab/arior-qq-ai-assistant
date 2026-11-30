@@ -142,14 +142,20 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
         string EndTime, string Location, string Evidence, string? SourceOverride = null);
 
     [Theory]
-    [InlineData("")]
-    [InlineData("拟于")]
-    [InlineData("暂定于")]
-    public async Task SameNoticeWithRelativeDateAnnotationsAndCrossSentenceDeadlineVerifiesWithoutProposals(string planWording)
+    [InlineData("", "下午16：00", "17：30", "16:00", "17:30", null)]
+    [InlineData("拟于", "下午16：00", "17：30", "16:00", "17:30", null)]
+    [InlineData("暂定于", "下午16：00", "17：30", "16:00", "17:30", null)]
+    [InlineData("拟于", "晚7：00", "8：30", "19:00", "20:30", null)]
+    [InlineData("拟于", "晚7：00", "8：30", "19:00", "20:30", "拟于")]
+    [InlineData("拟于", "晚7：00", "8：30", "19:00", "20:30", "活动已取消，请勿前往。")]
+    public async Task SameNoticeWithRelativeDateAnnotationsAndCrossSentenceDeadlineVerifiesWithoutProposals(
+        string planWording, string startQuote, string endQuote, string start, string end, string? citedConflict)
     {
-        var sessionQuote = planWording + "11月25日（明天）下午16：00–17：30在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。";
+        var sessionQuote = planWording + $"11月25日（明天）{startQuote}-{endQuote}在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。";
         var noticeText = "各位同学，" + sessionQuote +
             "现面向新生学院各书院同学开放名额，欢迎感兴趣的同学报名参加！报名截止到11月24日（今天）下午16:00！";
+        const string cancellation = "活动已取消，请勿前往。";
+        if (citedConflict == cancellation) noticeText += cancellation;
         const string title = "星海科学馆揭牌捐赠仪式暨学术报告会";
         var source = new AcademicSource("notice-rel", "group-1", "书院通知群",
             new DateTimeOffset(2026, 11, 24, 2, 10, 0, TimeSpan.Zero));
@@ -179,10 +185,10 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
                                 title,
                                 date = "2026-11-25",
                                 date_quote = "11月25日（明天）",
-                                time = "16:00",
-                                time_quote = "下午16：00",
-                                end_time = "17:30",
-                                end_time_quote = "17：30",
+                                time = start,
+                                time_quote = startQuote,
+                                end_time = end,
+                                end_time_quote = endQuote,
                                 location = "鼓楼校区大礼堂",
                                 location_quote = "鼓楼校区大礼堂",
                                 schedule_evidence = sessionQuote
@@ -192,7 +198,17 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
                 }
             }
         });
-        var result = await new AcademicNoticeExtractor(new StaticReplyClient(reply)).ExtractAsync([new AcademicNotice(source, noticeText)]);
+        var verdicts = new List<object>();
+        if (citedConflict == cancellation) verdicts.Add(new { id = "r1", consistent = true });
+        if (citedConflict is not null)
+            verdicts.Add(new { id = citedConflict == cancellation ? "r2" : "r1", consistent = false,
+                reason = citedConflict, conflict = new { source = "m1", quote = citedConflict } });
+        var verdict = verdicts.Count == 0 ? null : JsonSerializer.Serialize(verdicts);
+        var extractor = new AcademicNoticeExtractor(new StaticReplyClient(reply, verdict), materials: null,
+            reviewSchedules: citedConflict is not null);
+        if (citedConflict is not null)
+            extractor.Options = AcademicAdvancedOptions.Default with { EveningClock = AcademicEveningClock.Review };
+        var result = await extractor.ExtractAsync([new AcademicNotice(source, noticeText)], verifyWithAi: false);
         var candidate = Assert.Single(result[source.MessageId]);
 
         Assert.False(candidate.NeedsReview);
@@ -200,11 +216,18 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
         Assert.Equal(AcademicDateRole.Deadline, candidate.DateRole);
         Assert.Equal(new DateOnly(2026, 11, 24), candidate.Date);
         Assert.Equal(new TimeOnly(16, 0), candidate.Time);
+        if (citedConflict == cancellation)
+        {
+            var proposal = Assert.Single(candidate.ScheduleProposals ?? []);
+            Assert.Contains(cancellation, proposal.Reason);
+            Assert.Empty(candidate.Registration!.GetSessions());
+            return;
+        }
         Assert.Empty(candidate.ScheduleProposals ?? []);
         var session = Assert.Single(Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions());
         Assert.Equal(new DateOnly(2026, 11, 25), session.Date);
-        Assert.Equal(new TimeOnly(16, 0), session.Time);
-        Assert.Equal(new TimeOnly(17, 30), session.EndTime);
+        Assert.Equal(TimeOnly.ParseExact(start, "HH:mm"), session.Time);
+        Assert.Equal(TimeOnly.ParseExact(end, "HH:mm"), session.EndTime);
         Assert.Equal("鼓楼校区大礼堂", session.Location);
     }
 
