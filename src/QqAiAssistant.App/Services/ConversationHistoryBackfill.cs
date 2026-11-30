@@ -18,6 +18,7 @@ public sealed record HistoryBackfillReadOptions(DateTimeOffset StoreStartUtcIncl
     DateTimeOffset StoreEndUtcExclusive, bool StartFromNewest = false, bool RetryFromCheckpoint = false)
 {
     internal bool IsQuestionPreflight { get; init; }
+    internal bool IsStartupBackfill { get; init; }
 }
 
 /// <summary>Resumable, page-persisted best-effort history. A completed request is never a completeness assertion.</summary>
@@ -143,22 +144,27 @@ public sealed class ConversationHistoryBackfill(
                         }
                         persisting = false;
                     }
-                    if (page.NewerMessagesMayRemain)
+                    if (page.ForwardContinuationCursor is { } forward)
                     {
-                        // Keep the recovered messages and restart at the newer
-                        // anchor next time, before claiming the window was checked.
-                        cursor = null;
-                        Save(false, "已保存从 QQ 补回的新消息，仍可能有更新的记录，下次补查继续从最新消息核对。",
-                            HistoryFailureCode.Incomplete);
-                        failed++;
-                        break;
+                        // Every forward page advances the saved cursor only after its rows are persisted.
+                        if (!seenCursors.Add(forward))
+                        {
+                            Save(false, "QQ 返回了相同的新消息断点，已保存记录和断点保留，可稍后继续。",
+                                HistoryFailureCode.Incomplete);
+                            failed++;
+                            break;
+                        }
+                        cursor = forward;
+                        mayRestartStaleCursor = false;
+                        Save(false, "正在继续补查 QQ 的新消息；本页已保存，可续传。");
+                        continue;
                     }
                     // The start boundary is inclusive: several pages can share
                     // the same second, so equality alone must not stop paging.
                     var reachedStart = page.Messages.Any(item => item.Message.ServerTimestampUtc < start);
                     // NapCat never returns an empty anchored page; it echoes only the
                     // anchor instead. Both mean the source has no older record.
-                    if (page.Messages.Count == 0 || reachedStart || page.SourceEarliestReached)
+                    if ((page.Messages.Count == 0 && page.OlderCursor is null) || reachedStart || page.SourceEarliestReached)
                     {
                         cursor = page.OlderCursor;
                         var reached = reachedStart

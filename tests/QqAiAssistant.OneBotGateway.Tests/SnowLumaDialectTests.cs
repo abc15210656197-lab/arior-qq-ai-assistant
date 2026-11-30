@@ -203,7 +203,36 @@ public sealed class SnowLumaDialectTests
         Assert.Equal("sl:10:101", page.OlderCursor);
         Assert.Equal(new[] { "0", "20" }, handler.Anchors);
         Assert.Equal(new[] { true, false }, handler.ReverseOrders);
-        Assert.Equal(newerMessagesMayRemain, page.NewerMessagesMayRemain);
+        Assert.Equal(newerMessagesMayRemain, page.ForwardContinuationCursor is not null);
+    }
+
+    [Fact]
+    public async Task AFullForwardPageContinuesFromTheLastRecoveredMessageWithoutRereadingTheLocalNewest()
+    {
+        var handler = new Handler(
+            Messages(GroupEvent("10", "101"), GroupEvent("20", "102")),
+            Messages(GroupEvent("20", "102"), GroupEvent("30", "103")),
+            Messages(GroupEvent("40", "104"), GroupEvent("30", "103")),
+            Messages(GroupEvent("40", "104")),
+            Messages(GroupEvent("10", "101"), GroupEvent("9", "100")));
+        using var client = Client(handler);
+        var group = Descriptor(ConversationKind.Group);
+        var first = await client.GetConversationHistoryPageAsync(group, count: 2);
+        Assert.True(client.AcceptsHistoryCursor(first.ForwardContinuationCursor!));
+        using var napCat = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), new Handler());
+        Assert.False(napCat.AcceptsHistoryCursor(first.ForwardContinuationCursor!));
+
+        var second = await client.GetConversationHistoryPageAsync(group, first.ForwardContinuationCursor, 2);
+        Assert.Equal("sl:40:104", Assert.Single(second.Messages).Observation.ExternalId);
+        Assert.NotEqual(first.ForwardContinuationCursor, second.ForwardContinuationCursor);
+        var tail = await client.GetConversationHistoryPageAsync(group, second.ForwardContinuationCursor, 2);
+        Assert.Empty(tail.Messages);
+        Assert.Null(tail.ForwardContinuationCursor);
+        Assert.Equal(first.OlderCursor, tail.OlderCursor);
+        var earlier = await client.GetConversationHistoryPageAsync(group, tail.OlderCursor, 2);
+        Assert.Equal("sl:9:100", earlier.OlderCursor);
+        Assert.Equal(new[] { "0", "20", "30", "40", "10" }, handler.Anchors);
+        Assert.Equal(new[] { true, false, false, false, true }, handler.ReverseOrders);
     }
 
     [Theory]

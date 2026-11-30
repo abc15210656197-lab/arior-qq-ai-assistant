@@ -168,29 +168,39 @@ public sealed class ConversationHistoryBackfillTests
     }
 
     [Fact]
-    public async Task FullForwardReadPersistsRecoveredMessagesWithoutClosingTheWindow()
+    public async Task ForwardPagingResumesAfterTheBudgetAndThenChecksOlderHistory()
     {
         var client = new Client();
         var recovered = Message(Group, "recovered", Start.AddHours(1));
-        client.Pages.Enqueue(new([Message(Group, "before", Start.AddSeconds(-1)), recovered], "older")
-            { NewerMessagesMayRemain = true });
-        client.Pages.Enqueue(new([Message(Group, "before", Start.AddSeconds(-1))], "older"));
+        var later = Message(Group, "later", Start.AddHours(2));
+        var older = Message(Group, "older", Start.AddMinutes(1));
+        client.Pages.Enqueue(new([recovered], "older") { ForwardContinuationCursor = "forward-1" });
+        client.Pages.Enqueue(new([later], "older") { ForwardContinuationCursor = "forward-2" });
+        client.Pages.Enqueue(new([], "older")); // The forward source echoed only its anchor.
+        client.Pages.Enqueue(new([older], "before-start"));
+        client.Pages.Enqueue(new([Message(Group, "before", Start.AddSeconds(-1))], "end"));
         var stored = new List<SourceMessageEnvelope>();
+        var progress = new List<ConversationBackfillProgress>();
         ConversationBackfillCheckpoint? checkpoint = null;
         var service = new ConversationHistoryBackfill(client, _ => checkpoint, (_, saved) => checkpoint = saved,
-            batch => stored.AddRange(batch));
+            batch => stored.AddRange(batch), progress.Add, maximumPages: 1);
 
         var first = await service.RunAsync([Group], Start, End, CancellationToken.None);
+        Assert.True(first.Paused);
         Assert.Same(recovered, Assert.Single(stored));
-        Assert.Equal(1, first.Failed);
         Assert.False(checkpoint!.Completed);
-        Assert.Null(checkpoint.OlderCursor);
+        Assert.Equal("forward-1", checkpoint.OlderCursor);
+        Assert.DoesNotContain(progress, row => row.RequestFinished || row.ErrorCode != HistoryFailureCode.None);
 
-        var second = await service.RunAsync([Group], Start, End, CancellationToken.None);
-        Assert.Null(client.Cursors[1]);
+        var second = await new ConversationHistoryBackfill(client, _ => checkpoint, (_, saved) => checkpoint = saved,
+            batch => stored.AddRange(batch), progress.Add).RunAsync([Group], Start, End, CancellationToken.None);
+        Assert.Equal(new string?[] { null, "forward-1", "forward-2", "older", "before-start" }, client.Cursors);
+        Assert.Equal(new[] { recovered, later, older }, stored);
         Assert.Equal(0, second.Failed);
         Assert.True(checkpoint.Completed);
+        Assert.Single(progress, row => row.RequestFinished);
     }
+
 
     [Fact]
     public async Task HalfOpenTimeFilterStoresStartButNotEndOrOlderMessages()

@@ -50,6 +50,7 @@ public sealed record DesktopHistoryProgress(DesktopHistoryPhase Phase, int Pages
     public string? ConversationScopeKey { get; init; }
     public long ProgressTimestamp { get; init; }
     public bool IsQuestionPreflight { get; init; }
+    internal bool IsStartupBackfill { get; init; }
 
     /// <summary>QQ refused the newest page of conversations that have no archived message.</summary>
     public bool EmptyConversationRejected { get; init; }

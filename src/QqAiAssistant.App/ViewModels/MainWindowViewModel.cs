@@ -183,6 +183,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (value.Phase == DesktopHistoryPhase.Completed) AddApplicationNotice($"补查结束 · {value.Processed} 条已处理");
             else if (value.Phase == DesktopHistoryPhase.Failed)
             {
+                // Startup reports the window in its summary after automatic continuation has stopped.
+                if (value.IsStartupBackfill && value.ErrorCode == HistoryFailureCode.Incomplete) return;
                 AddApplicationNotice(value.DisplayText);
                 // The question pipeline presents its own archive decision if the selected route needs it.
                 if (!value.IsSourceLimitation && !value.IsQuestionPreflight)

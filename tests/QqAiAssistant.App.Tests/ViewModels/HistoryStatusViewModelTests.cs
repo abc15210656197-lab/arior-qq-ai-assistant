@@ -33,15 +33,16 @@ public sealed class HistoryStatusViewModelTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void IncompleteHistoryKeepsItsProgressAndTheQuestionControlsItsOwnNotice(bool questionPreflight)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void IncompleteHistoryKeepsItsProgressAndStartupAndQuestionControlTheirOwnNotices(bool questionPreflight, bool startup)
     {
         var session = new Session();
         using var vm = Create(session);
         var history = new DesktopHistoryProgress(DesktopHistoryPhase.Failed, 19, 599, 1, HistoryFailureCode.Incomplete)
         {
-            IsQuestionPreflight = questionPreflight
+            IsQuestionPreflight = questionPreflight, IsStartupBackfill = startup
         };
 
         session.Emit(new(true, "历史任务状态", "收件继续", history));
@@ -50,7 +51,7 @@ public sealed class HistoryStatusViewModelTests
         Assert.Contains("历史补查未完成", vm.HistoryStatus);
         Assert.Contains("19 页 / 已处理 599 条", vm.HistoryStatus);
         Assert.Contains("Incomplete", vm.HistoryStatus);
-        if (questionPreflight) Assert.Empty(vm.WorkspaceNoticeMessage);
+        if (questionPreflight || startup) Assert.Empty(vm.WorkspaceNoticeMessage);
         else
         {
             Assert.Contains("可继续补查", vm.WorkspaceNoticeMessage);

@@ -497,7 +497,11 @@ public sealed partial class LiveDesktopSession : IArchiveFullRecheckSession, IAu
 
         void PublishHistory(DesktopHistoryProgress update) => Publish(new(_client is not null, update.DisplayText,
             _allInboxRequested ? "● 全部会话收件任务运行中" : "○ 历史补查任务",
-            update with { IsQuestionPreflight = readOptions?.IsQuestionPreflight == true }));
+            update with
+            {
+                IsQuestionPreflight = readOptions?.IsQuestionPreflight == true,
+                IsStartupBackfill = readOptions?.IsStartupBackfill == true
+            }));
 
         HistoryPageStoreResult StoreHistoryPageWithReport(IReadOnlyList<SourceMessageEnvelope> messages)
         {

@@ -64,7 +64,7 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         // A source page can also contain newly available messages in an older,
         // already-receipted part of this authorized startup window. Retain them
         // without changing the gap's paging boundary or its checkpoint identity.
-        var readOptions = new HistoryBackfillReadOptions(window.StartUtc, window.EndUtc);
+        var readOptions = new HistoryBackfillReadOptions(window.StartUtc, window.EndUtc) { IsStartupBackfill = true };
         var issues = new List<ArchiveSyncIssue>();
         var warnings = new List<ArchiveSyncIssue>();
         foreach (var gap in gaps)

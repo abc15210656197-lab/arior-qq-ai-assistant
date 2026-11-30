@@ -60,9 +60,13 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     private MessageSourceType BackfillSource => SnowLuma ? MessageSourceType.SnowLumaBackfill : MessageSourceType.NapCatBackfill;
     private MessageSourceType RealtimeSource => SnowLuma ? MessageSourceType.SnowLumaRealtime : MessageSourceType.NapCatRealtime;
 
+    private const string SnowLumaForwardCursorPrefix = "sl:forward:";
+
     /// <summary>A stored cursor from another kernel (e.g. a NapCat checkpoint) is not an anchor here.</summary>
     public bool AcceptsHistoryCursor(string cursor) =>
-        SnowLuma ? SourceNativeIdentity.TryParseSnowLuma(cursor, out _, out _) : !cursor.StartsWith(SourceNativeIdentity.SnowLumaPrefix, StringComparison.Ordinal);
+        SnowLuma
+            ? SourceNativeIdentity.TryParseSnowLuma(cursor, out _, out _) || ParseSnowLumaForwardCursor(cursor) is not null
+            : !cursor.StartsWith(SourceNativeIdentity.SnowLumaPrefix, StringComparison.Ordinal);
 
     public async Task<OneBotLoginInfo> GetLoginInfoAsync(CancellationToken cancellationToken = default)
     {
@@ -155,6 +159,8 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         ArgumentNullException.ThrowIfNull(conversation);
         if (conversation.Identity.Kind == ConversationKind.Group)
         {
+            if (SnowLuma && ParseSnowLumaForwardCursor(olderCursor) is { } continuation)
+                return await ReadNewerGroupPageAsync(conversation, continuation.Newest, continuation.Oldest, count, cancellationToken);
             var page = await GetGroupHistoryPageCoreAsync(conversation.Identity.PeerId, conversation.DisplayName,
                 olderCursor, count, conversation.Identity, cancellationToken);
             return SnowLuma && olderCursor is null
@@ -170,20 +176,42 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     private async Task<OneBotHistoryPage> CheckForNewerGroupMessagesAsync(ConversationDescriptor conversation,
         OneBotHistoryPage page, int count, CancellationToken cancellationToken)
     {
-        // SnowLuma starts an unanchored group read at its latest *locally known*
-        // sequence. After a disconnect, the server may have newer messages.
+        // SnowLuma starts at a locally known sequence. The server can have a
+        // backlog beyond it, and rereading by local recency can return the same batch.
         var newest = page.Messages.MaxBy(SnowLumaSequence)!;
-        var newestSequence = SnowLumaSequence(newest);
-        var forwardCount = Math.Max(2, count);
-        var forward = await ReadGroupHistoryMessagesAsync(conversation.Identity.PeerId, conversation.DisplayName,
-            newest.Observation.ExternalId, forwardCount, conversation.Identity, cancellationToken, reverseOrder: false);
-        var newer = forward.Where(item => SnowLumaSequence(item) > newestSequence).ToArray();
+        var forward = await ReadNewerGroupPageAsync(conversation, newest.Observation.ExternalId!,
+            page.OlderCursor!, count, cancellationToken);
         return page with
         {
-            Messages = page.Messages.Concat(newer).ToArray(),
-            NewerMessagesMayRemain = newer.Length != 0 && forward.Count == forwardCount
+            Messages = page.Messages.Concat(forward.Messages).ToArray(),
+            ForwardContinuationCursor = forward.ForwardContinuationCursor
         };
     }
+
+    private async Task<OneBotHistoryPage> ReadNewerGroupPageAsync(ConversationDescriptor conversation, string newest,
+        string oldest, int count, CancellationToken cancellationToken)
+    {
+        var forwardCount = Math.Max(2, count);
+        var forward = await ReadGroupHistoryMessagesAsync(conversation.Identity.PeerId, conversation.DisplayName,
+            newest, forwardCount, conversation.Identity, cancellationToken, reverseOrder: false);
+        var newestSequence = ParseSnowLumaGroupSequence(newest);
+        var newer = forward.Where(item => SnowLumaSequence(item) > newestSequence).ToArray();
+        var continuation = newer.Length != 0 && forward.Count == forwardCount
+            ? SnowLumaForwardCursorPrefix + newer.MaxBy(SnowLumaSequence)!.Observation.ExternalId + "|" + oldest
+            : null;
+        return new(newer, oldest) { ForwardContinuationCursor = continuation };
+    }
+
+    private static (string Newest, string Oldest)? ParseSnowLumaForwardCursor(string? cursor)
+    {
+        if (cursor is null || !cursor.StartsWith(SnowLumaForwardCursorPrefix, StringComparison.Ordinal)) return null;
+        var parts = cursor[SnowLumaForwardCursorPrefix.Length..].Split('|');
+        if (parts is not [var newest, var oldest] ||
+            !TryParseSnowLumaGroupSequence(newest, out var newestSequence) ||
+            !TryParseSnowLumaGroupSequence(oldest, out var oldestSequence) || newestSequence <= oldestSequence) return null;
+        return (newest, oldest);
+    }
+
 
     private async Task<IReadOnlyList<SourceMessageEnvelope>> ReadPrivateHistoryMessagesAsync(
         ConversationDescriptor conversation, string? olderCursor, int count, CancellationToken cancellationToken,
@@ -321,9 +349,18 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     }
 
     private static ulong SnowLumaSequence(SourceMessageEnvelope envelope) =>
-        SourceNativeIdentity.TryParseSnowLuma(envelope.Observation.ExternalId, out _, out var sequence) &&
-        ulong.TryParse(sequence, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value
+        ParseSnowLumaGroupSequence(envelope.Observation.ExternalId);
+
+    private static ulong ParseSnowLumaGroupSequence(string? externalId) =>
+        TryParseSnowLumaGroupSequence(externalId, out var value) ? value
             : throw new OneBotGatewayException("A group message has no QQ sequence.", OneBotGatewayFailure.InvalidShape);
+
+    private static bool TryParseSnowLumaGroupSequence(string? externalId, out ulong value)
+    {
+        value = 0;
+        return SourceNativeIdentity.TryParseSnowLuma(externalId, out _, out var sequence) &&
+            ulong.TryParse(sequence, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
 
     private static OneBotGatewayException AnchorUnavailable() => new(
         "The kernel has no stored paging anchor for this conversation yet.", OneBotGatewayFailure.HistoryAnchorUnavailable);
