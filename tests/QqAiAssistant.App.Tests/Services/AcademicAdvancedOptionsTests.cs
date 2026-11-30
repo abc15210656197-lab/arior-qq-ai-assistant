@@ -53,6 +53,56 @@ public sealed class AcademicAdvancedOptionsTests
     }
 
     [Fact]
+    public void The_expired_item_window_defaults_to_30_days_and_round_trips()
+    {
+        Assert.Equal(AcademicExpiredCatalogWindow.Days30, AcademicAdvancedOptions.Default.ExpiredCatalogWindow);
+        Assert.Equal(30, AcademicAdvancedOptions.Default.ExpiredCatalogDays);
+        // A state saved before this option existed has no such field; a damaged value reads as the default too.
+        Assert.Equal(30, JsonSerializer.Deserialize<AcademicAdvancedOptions>("""{"BatchRerun":"AddOnly"}""")!.ExpiredCatalogDays);
+        Assert.Equal(30, JsonSerializer.Deserialize<AcademicAdvancedOptions>("""{"ExpiredCatalogWindow":"Days45"}""")!.ExpiredCatalogDays);
+        Assert.Equal(AcademicExpiredCatalogWindow.Days180,
+            JsonSerializer.Deserialize<AcademicAdvancedOptions>("""{"ExpiredCatalogWindow":"Days180"}""")!.ExpiredCatalogWindow);
+        Assert.Equal([60, 90, 180], new[] { AcademicExpiredCatalogWindow.Days60, AcademicExpiredCatalogWindow.Days90,
+            AcademicExpiredCatalogWindow.Days180 }.Select(window => (AcademicAdvancedOptions.Default with { ExpiredCatalogWindow = window }).ExpiredCatalogDays));
+
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var chosen = AcademicAdvancedOptions.Default with { ExpiredCatalogWindow = AcademicExpiredCatalogWindow.Days90 };
+        store.SaveAdvancedOptions(chosen);
+        store = fixture.Reopen();
+        Assert.Equal(AcademicExpiredCatalogWindow.Days90, store.AdvancedOptions.ExpiredCatalogWindow);
+        Assert.Throws<ArgumentException>(() =>
+            store.SaveAdvancedOptions(chosen with { ExpiredCatalogWindow = (AcademicExpiredCatalogWindow)9 }));
+    }
+
+    [Theory]
+    [InlineData(null, new[] { "电路课程设计" })]
+    [InlineData((int)AcademicExpiredCatalogWindow.Days90, new[] { "电路课程设计", "力学实验报告" })]
+    public void The_catalog_lists_expired_items_within_the_chosen_window(int? window, string[] expected)
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        store.Enable([Official], BaseTime.AddDays(-200));
+        if (window is { } chosen)
+            store.SaveAdvancedOptions(AcademicAdvancedOptions.Default with { ExpiredCatalogWindow = (AcademicExpiredCatalogWindow)chosen });
+        void Seed(string title, int age)
+        {
+            var sent = BaseTime.AddDays(-age);
+            Process(store, title, sent, _ => new(title, AcademicItemKind.Event, title + "当天举行",
+                Date: DateOnly.FromDateTime(sent.Date), DateRole: AcademicDateRole.Start));
+        }
+        Seed("线代小测", 120);
+        Seed("力学实验报告", 60);
+        Seed("电路课程设计", 20);
+        Assert.Equal(3, store.Snapshot().Items.Count);
+
+        var notices = new List<AcademicNotice> { new(new AcademicSource("late", Official, "通知群", BaseTime), "之前那次安排有更正。") };
+        fixture.Reopen().AttachSavedItemComparisons(notices, new HashSet<string>(StringComparer.Ordinal) { Official }, BaseTime);
+        Assert.Equal(expected.Order(StringComparer.Ordinal),
+            notices[0].SavedItemsForComparison.Select(item => item.Title).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void A_rule_groups_checks_round_trip_and_damaged_checks_read_as_unset()
     {
         using var fixture = new TestArchive();

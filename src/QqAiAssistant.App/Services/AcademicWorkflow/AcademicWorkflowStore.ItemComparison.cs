@@ -4,8 +4,8 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
 {
-    /// <summary>Recently expired items kept in the compact catalog so late follow-ups, corrections, or reposts still match.</summary>
-    internal const int RecentlyExpiredCatalogDays = 30;
+    // Recently expired items stay in the compact catalog so late follow-ups, corrections, or reposts still match. How many
+    // days they stay is the advanced option ExpiredCatalogWindow (30 by default), read once per call under the store lock.
     private const int MaximumExpandedEvidenceLength = 1200;
     private const int MaximumExpandedSessions = 24;
 
@@ -36,7 +36,7 @@ public sealed partial class AcademicWorkflowStore
             if (authorized.Count == 0 || notices.Count == 0) return;
             AttachReplyWebExcerpts(notices, authorized);
             var referenceInstant = referenceUtc ?? notices.Max(notice => notice.Source.SentAtUtc);
-            var cutoffDate = BeijingDate(referenceInstant).AddDays(-RecentlyExpiredCatalogDays);
+            var cutoffDate = BeijingDate(referenceInstant).AddDays(-CurrentAdvancedOptions.ExpiredCatalogDays);
             var eligible = AuthorizedItemViews(authorized)
                 .Where(item => IsSavedComparisonItem(item, authorized) &&
                     IsWithinCatalogWindow(item, cutoffDate) &&
@@ -57,6 +57,7 @@ public sealed partial class AcademicWorkflowStore
                     .ToArray();
             }
             // Stable ItemId order and batch-independent group codes keep the prompt-cache prefix byte-identical across groups and rounds.
+            // Changing the expired-item window changes which items are listed, so the cached prefix is rebuilt once after a change.
             Array.Sort(eligible, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
             var wireIds = BuildCatalogWireIds(eligible);
             catalog = eligible.Select(item => CompactComparisonValue(item, wireIds.GetValueOrDefault(item.Id), authorized, autoUnrelatedIds)!)

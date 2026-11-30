@@ -205,6 +205,7 @@ public sealed partial class MainWindowViewModel
             options.HeldItemChange != defaults.HeldItemChange ||
             options.ChangePublisher != defaults.ChangePublisher ||
             options.CommunityOverOfficial != defaults.CommunityOverOfficial ||
+            options.ExpiredCatalogWindow != defaults.ExpiredCatalogWindow ||
             options.BatchRerun != defaults.BatchRerun;
     }
 
@@ -236,6 +237,7 @@ public sealed partial class MainWindowViewModel
             HeldItemChange = defaults.HeldItemChange,
             ChangePublisher = defaults.ChangePublisher,
             CommunityOverOfficial = defaults.CommunityOverOfficial,
+            ExpiredCatalogWindow = defaults.ExpiredCatalogWindow,
             BatchRerun = defaults.BatchRerun
         };
         RestoreAdvancedOptions(restored);
@@ -375,7 +377,15 @@ public sealed partial class MainWindowViewModel
                     (AcademicCommunityOverOfficial.SuggestOnly, "只给建议",
                         "官方事项不动，其他群聊的说法作为建议显示。"),
                     (AcademicCommunityOverOfficial.ApplyWhenReviewAgrees, "AI 复核同意时也可以改",
-                        "复核确认是同一件事的新时间时，直接改官方事项，旧值留在变更记录里。"))
+                        "复核确认是同一件事的新时间时，直接改官方事项，旧值留在变更记录里。")),
+                AdvancedOptionRows.Row("已过期的事项，多久以内仍拿来比对",
+                    "整理新消息时，已存事项会交给模型比对，判断是否为同一件事的补充、更正或改期。范围越大，很晚才发的更正越能对上原事项，但每次整理请求的内容也越多。",
+                    options => options.ExpiredCatalogWindow, (options, value) => options with { ExpiredCatalogWindow = value },
+                    (AcademicExpiredCatalogWindow.Days30, "30 天",
+                        "过期超过 30 天的事项不再比对；之后的更正可能记成新事项。"),
+                    (AcademicExpiredCatalogWindow.Days60, "60 天", "过期 60 天以内的事项仍参与比对。"),
+                    (AcademicExpiredCatalogWindow.Days90, "90 天", "过期 90 天以内的事项仍参与比对。"),
+                    (AcademicExpiredCatalogWindow.Days180, "180 天", "过期 180 天以内的事项仍参与比对。"))
             ]),
             new("流水重新整理",
                 "在整理流水里重新整理一批消息时，怎么处理上一次整理出的事项。",

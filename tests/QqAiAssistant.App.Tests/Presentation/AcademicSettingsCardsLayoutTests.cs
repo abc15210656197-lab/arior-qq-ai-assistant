@@ -235,7 +235,7 @@ public sealed class AcademicSettingsCardsLayoutTests
 
         // 高级策略 keeps only 改期与取消 and 流水重新整理 (no empty migration notice, no chat/display/cadence rows).
         Assert.Equal(["改期与取消", "流水重新整理"], vm.AdvancedOptionSections.Select(section => section.Title));
-        Assert.Equal(5, vm.AdvancedOptionSections.Sum(section => section.Rows.Count));
+        Assert.Equal(6, vm.AdvancedOptionSections.Sum(section => section.Rows.Count));
         Assert.Contains("静默窗口", vm.CadenceAdvancedOptionRow.Title, StringComparison.Ordinal);
         Assert.Equal(3, vm.ChatAdvancedOptionRows.Count);
         Assert.Single(vm.DisplayAdvancedOptionRows);

@@ -164,15 +164,36 @@ public sealed class AcademicNoticeMediaTests
     }
 
     [Fact]
-    public void ALongContextMessageIsExcerptedInsteadOfDropped()
+    public void AContextMessageOf3000CharactersIsSentWholeWhenTheBudgetAllows()
+    {
+        var anchor = Message("anchor", "星空观测活动报名开始。", Sent);
+        const string opening = "星空观测活动说明：星空观测活动于11月14日19:00在东区操场集合。";
+        var details = Message("details", opening + new string('介', 3_000 - opening.Length), Sent.AddMinutes(2));
+        Assert.Equal(3_000, AcademicNoticeContextSelector.PlainText(details).Length);
+
+        var context = Assert.Single(AcademicNoticeContextSelector.Select(anchor, "学业群", [details], 10_000));
+        Assert.False(context.IsExcerpt);
+        Assert.Equal(AcademicNoticeContextSelector.PlainText(details), context.Text);
+        var exact = Assert.Single(AcademicNoticeContextSelector.Select(anchor, "学业群", [details], 3_000));
+        Assert.False(exact.IsExcerpt);
+        Assert.Equal(3_000, exact.Text.Length);
+    }
+
+    [Fact]
+    public void ALongContextMessageIsExcerptedOnlyWhenTheRemainingBudgetCannotHoldIt()
     {
         var anchor = Message("anchor", "星空观测活动报名开始。", Sent);
         var filler = string.Concat(Enumerable.Repeat("这是一段很长的活动介绍，讲述了观测的意义与注意事项", 120));
         var schedule = "星空观测活动于11月14日19:00在东区操场集合。";
         var details = Message("details", "星空观测活动说明：" + filler + "。" + schedule + "其余" + filler + "。", Sent.AddMinutes(2));
-        Assert.True(AcademicNoticeContextSelector.PlainText(details).Length > 4_000);
+        var length = AcademicNoticeContextSelector.PlainText(details).Length;
+        Assert.True(length > 4_000);
 
-        var context = Assert.Single(AcademicNoticeContextSelector.Select(anchor, "学业群", [details], 10_000));
+        var whole = Assert.Single(AcademicNoticeContextSelector.Select(anchor, "学业群", [details], 10_000));
+        Assert.False(whole.IsExcerpt);
+        Assert.Equal(length, whole.Text.Length);
+
+        var context = Assert.Single(AcademicNoticeContextSelector.Select(anchor, "学业群", [details], 2_000));
         Assert.True(context.IsExcerpt);
         Assert.InRange(context.Text.Length, 120, 2_000);
         Assert.StartsWith("星空观测活动说明：", context.Text, StringComparison.Ordinal);

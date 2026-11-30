@@ -11,7 +11,6 @@ internal static class AcademicNoticeContextSelector
     internal const int MaximumBackgroundPerNotice = 2;
     internal static readonly TimeSpan NearbyWindow = TimeSpan.FromMinutes(15);
     internal static readonly TimeSpan BackgroundWindow = TimeSpan.FromHours(24);
-    private const int MaximumContextCharacters = 2_000;
     private const int ShortNoticeCharacters = 160;
     private static readonly TimeSpan ContinuationWindow = TimeSpan.FromMinutes(2);
     private const string TopicType =
@@ -77,8 +76,9 @@ internal static class AcademicNoticeContextSelector
             if (result.Count >= limits.MaxMessages || availableCharacters == 0) break;
             if (item.Rank >= ContextRank.PossibleQuestion && (hasLinkedContext || backgroundCount == MaximumBackgroundPerNotice))
                 continue;
-            // A long message is shortened to its opening and its schedule sentences instead of being left out.
-            if (Excerpt(item.Notice.Text, Math.Min(MaximumContextCharacters, availableCharacters), anchorTopics) is not { } text)
+            // Each message is sent whole. Only when the rest of the caller's budget cannot hold it is it shortened to its
+            // opening and its schedule sentences instead of being left out.
+            if (Excerpt(item.Notice.Text, availableCharacters, anchorTopics) is not { } text)
                 continue;
             result.Add(item.Notice with
             {

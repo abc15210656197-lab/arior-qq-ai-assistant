@@ -69,6 +69,10 @@ internal enum AcademicChatArchiveImport { SearchThenPreview, AnswerOnly }
 [JsonConverter(typeof(TolerantEnumConverter<AcademicChatContextCarry>))]
 internal enum AcademicChatContextCarry { Always, ClearOnScopeChange }
 
+/// <summary>How many days past its latest date a saved item stays in the catalog the summarizing model compares against.</summary>
+[JsonConverter(typeof(TolerantEnumConverter<AcademicExpiredCatalogWindow>))]
+internal enum AcademicExpiredCatalogWindow { Days30, Days60, Days90, Days180 }
+
 /// <summary>
 /// The user's choices from the alignment review, kept under the advanced options of the academic settings. Every
 /// default is the choice the user made; a saved state without these values reads as the defaults.
@@ -100,6 +104,16 @@ internal sealed record AcademicAdvancedOptions
     public AcademicChatImportDetection ChatImportDetection { get; init; } = AcademicChatImportDetection.Automatic;
     public AcademicChatArchiveImport ChatArchiveImport { get; init; } = AcademicChatArchiveImport.SearchThenPreview;
     public AcademicChatContextCarry ChatContextCarry { get; init; } = AcademicChatContextCarry.Always;
+    public AcademicExpiredCatalogWindow ExpiredCatalogWindow { get; init; } = AcademicExpiredCatalogWindow.Days30;
+
+    /// <summary>The days of <see cref="ExpiredCatalogWindow"/>: items whose latest date is older are left out of the catalog.</summary>
+    internal int ExpiredCatalogDays => ExpiredCatalogWindow switch
+    {
+        AcademicExpiredCatalogWindow.Days60 => 60,
+        AcademicExpiredCatalogWindow.Days90 => 90,
+        AcademicExpiredCatalogWindow.Days180 => 180,
+        _ => 30
+    };
 
     internal bool IsValid =>
         Enum.IsDefined(VerifiedDateReview) && Enum.IsDefined(ConflictResolution) && Enum.IsDefined(UnverifiedQuoteDisplay) &&
@@ -107,7 +121,7 @@ internal sealed record AcademicAdvancedOptions
         Enum.IsDefined(CommunityOverOfficial) && Enum.IsDefined(EveningClock) && Enum.IsDefined(NoonWording) &&
         Enum.IsDefined(PendingEndTime) && Enum.IsDefined(OfficialCadence) && Enum.IsDefined(BatchRerun) &&
         Enum.IsDefined(ChatImportDetection) && Enum.IsDefined(ChatArchiveImport) && Enum.IsDefined(ChatContextCarry) &&
-        Enum.IsDefined(ReviewModel) && AcademicRuleChecks.ValidModelId(ReviewModelId);
+        Enum.IsDefined(ExpiredCatalogWindow) && Enum.IsDefined(ReviewModel) && AcademicRuleChecks.ValidModelId(ReviewModelId);
 
     /// <summary>
     /// These options with the checks of one rule group in place of the account-wide ones, as one batch of that group is
