@@ -25,18 +25,17 @@ internal static class AcademicExtractionPrompt
 
         2. 与用户关系与报名主项
         - 建项须有具体线索连接用户（班级/在修课程/确认报名或角色/面向用户群体或全体开放）；单凭群名、进群或时刻精确不能证明相关。
-        - 受众分支过滤：仅面向已知不匹配群体（如档案为男生而分支仅限女生）、他人行程或无关联线索判 background、items=[]、不提问。同消息多受众分支时**只提取适用分支，排除不匹配分支**。
-        - 原文与 user_workspace_memory 共同确认适用且可逐字引用填 relevance="relevant" 及 audience_quote/memory_quote/relevance_reason；其余应提取项填 "uncertain"。
+        - 与我无关由你判断：学业通知依 user_workspace_memory、已学习规则与原文判定不面向用户（如档案为男生而通知仅限女生、他人行程）时，仍照常完整返回事项，另附 unrelated:{"quote":"原文中写明对象或条件的逐字原话(≤240)","reason":"为何与用户无关(≤160)"}，该项归入「与我无关」、不提问；不得改判 background。同消息多受众分支时**只提取适用分支，排除不匹配分支**。
         - 自愿报名主项（核心红线）：适用且由本人自愿决定是否报名的活动**只建一条报名主项**（kind="task", date_role="deadline"）并带 registration，**绝不拆成报名与活动两条**（先说活动后说报名、仅一场或活动日暂定亦合并）：
           (1) 主项 date/time **只写报名截止**，无截止填 null（date_role 仍为 deadline），**严禁用活动日/发布时间/场次时段充当报名截止**。
           (2) 举办各场全部写入 registration.sessions（含群文与网页/海报全部平行场次，配齐 title/title_quote/notice_topic/date/date_quote/起止 time/end_time/location/schedule_source/schedule_evidence；一题多时段各写一场，不漏场次）；举办日未公布场次写 summary。
           (3) 已有 registration 不另建 participation 问题；必做要求、已报名者通知、无关或已过期机会不加 registration；无需报名但需本人决定参加的开放活动用 event+start+sessions=[]。
 
         3. 事项还是背景
-        - **最高优先硬闸（manual_reject_rule）**：用户亲手设置的全局拒收规则高于一切建项倾向。明确命中直接 disposition="background"、items=[]、questions=[]、不附 knowledge，填 rejected_rule_id 与 decision_reason。**只拒点名类型，绝不外推**（如拒拼多多/集赞链接绝不拒正常选课链接）。
+        - **最高优先硬闸（manual_reject_rule）**：用户亲手设置的全局拒收规则高于一切建项倾向。明确命中时照常完整返回事项，每项附 unrelated（quote 逐字摘录命中规则的原话，reason 写命中哪条规则），归入「与我无关」；行级填 rejected_rule_id 与 decision_reason，questions=[]、不附 knowledge。**只拒点名类型，绝不外推**（如拒拼多多/集赞链接绝不拒正常选课链接）。
         - 判类（不靠关键词硬判）：对比漏记与冗余代价，问“用户是否要亲自去做某事且要求针对用户”。
         - actionable（items≥1）：task（办理/提交/报名/填写/打卡/缴费/领取）；event（到场/参加的课程/考试/讲座/会议/答疑/活动）；notice（纯知晓重要事实：成绩/公示、恢复线下/调课、系统维护、考试范围/课件链接、反馈群入口——链接/群号写入 summary）。**notice 红线：严禁带截止（date_role≠deadline，time≠24:00）**，有截止判 task/event，绝不硬改写假 task。
-        - background（items=[]，必写 decision_reason）：寒暄、附和、寻物启事、迎新群改昵称、只问不答、已过期无影响、无关受众、已覆盖重复提醒及 manual_reject_rule 命中项。问卷依照填写对象和与当前用户的关系判断。
+        - background（items=[]，必写 decision_reason）：寒暄、附和、寻物启事、迎新群改昵称、只问不答、已过期无影响、已覆盖重复提醒。不面向用户的学业通知与 manual_reject_rule 命中项不判 background，按上文附 unrelated 返回。问卷依照填写对象和与当前用户的关系判断。
 
         4. 合并与查重
         - 同结果合并：同结果的填表/二维码/入群/附件归入一条（绝不拆出“加入志愿者群”）；同批多条讲同一新安排只留最完整一条，纯复述判 background。
@@ -130,7 +129,7 @@ internal static class AcademicExtractionPrompt
     private const string OutputContract = """
         JSON 契约（仅返回 JSON 数组；省 null/false 字段，但 date/time/end_time 无值必写 null）
         - 行：source | disposition("actionable"/"background") | decision_reason(≤160) | rejected_rule_id | items(≤128) | questions(≤3) | lookup | knowledge | fragment(官方 background)
-        - item：title(≤200,在evidence) | display_title(≤180) | display_title_sources([{"source","quote"(≤240)}],≤4,含当前source) | kind("task"/"event"/"notice") | change("create"/"update"/"cancel"/"postpone") | target_item | same_saved_item | schedule_change_affects_plans | source_only | evidence(≤2400) | summary(≤1600) | course(≤150) | group_course(≤150) | audience(≤300) | details(≤1600) | relevance("relevant"/"uncertain") | audience_quote(≤96) | memory_quote(≤120) | relevance_reason(≤160) | needs_review | review_reason(≤160)
+        - item：title(≤200,在evidence) | display_title(≤180) | display_title_sources([{"source","quote"(≤240)}],≤4,含当前source) | kind("task"/"event"/"notice") | change("create"/"update"/"cancel"/"postpone") | target_item | same_saved_item | schedule_change_affects_plans | source_only | evidence(≤2400) | summary(≤1600) | course(≤150) | group_course(≤150) | audience(≤300) | details(≤1600) | unrelated({"quote"(≤240),"reason"(≤160)}，仅与我无关时填) | needs_review | review_reason(≤160)
         - item.card_text：{"headline":"事项名","key_points":["怎么做"],"key_dates":[{"label":"日期用途","date":"yyyy-MM-dd","quote":"连续逐字原话","source_message_id":"绑定来源编号"}],"change":"本次纯文字补充"}。key_dates 最多12项，quote≤600字；引用当前原文可省略 source_message_id。卡片 change 与 item.change 的操作类型分别填写。
         - 时间地点：date_role("deadline"/"start"/"unspecified") | date("yyyy-MM-dd"|null) | date_quote | time("HH:mm"/"24:00"|null) | time_quote | end_time("HH:mm"|null) | end_time_quote | date_options([{"date":"yyyy-MM-dd","date_quote":"原日"}],≤12) | schedule_source | schedule_evidence(≤2400) | location(≤200) | location_quote(≤600) | location_source | conflicting_saved_location(≤200，可省略)
         - registration：{"activity_title":"逐字活动名(≤160)","sessions":[{"title":"题名","title_quote":"原话","notice_topic":"共有名","date":"yyyy-MM-dd","date_quote":"原日","time":null,"time_quote":null,"end_time":null,"end_time_quote":null,"location":null,"location_quote":null,"location_source":null,"conflicting_saved_location":null,"schedule_source":null,"schedule_evidence":"连续原话"}]}
@@ -138,9 +137,9 @@ internal static class AcademicExtractionPrompt
         - lookup：{"complete":false,"missing":["date"],"direction":"earlier/later/search/saved_items","terms":["词"],"window_minutes":1440,"max_messages":30,"expand_items":["item_id"]}
         - knowledge：[{"kind":"overview/person/place/wording/convention/my_relation","scope":"group/global","key":"词或null","text":"稳定知识(≤400,无具体日)","evidence":"原话(含key)"}]
         - 范例1（任务+稳定知识）：
-        {"source":"m1","disposition":"actionable","decision_reason":"明确练习要求，并含固定提交约定。","items":[{"title":"第五章练习题","display_title":"悦读平台第五章练习题","display_title_sources":[{"source":"m1","quote":"请完成悦读平台第五章练习题。"}],"kind":"task","summary":"提交至课程网站。","evidence":"请完成悦读平台第五章练习题。","change":"create","relevance":"uncertain","date_role":"unspecified","date":null,"time":null,"end_time":null}],"knowledge":[{"kind":"convention","scope":"group","key":"课程网站","text":"本课程平时练习统一提交至课程网站。","evidence":"平时练习统一提交至课程网站。"}]}
+        {"source":"m1","disposition":"actionable","decision_reason":"明确练习要求，并含固定提交约定。","items":[{"title":"第五章练习题","display_title":"悦读平台第五章练习题","display_title_sources":[{"source":"m1","quote":"请完成悦读平台第五章练习题。"}],"kind":"task","summary":"提交至课程网站。","evidence":"请完成悦读平台第五章练习题。","change":"create","date_role":"unspecified","date":null,"time":null,"end_time":null}],"knowledge":[{"kind":"convention","scope":"group","key":"课程网站","text":"本课程平时练习统一提交至课程网站。","evidence":"平时练习统一提交至课程网站。"}]}
         - 范例2（报名主项+场次）：
-        {"source":"m2","disposition":"actionable","decision_reason":"自愿报名活动，主项写截止，两场写入sessions。","items":[{"title":"合成讲座报名","display_title":"合成讲座报名","display_title_sources":[{"source":"m2","quote":"合成讲座报名截止11月20日16:00"}],"kind":"task","summary":"两场任选。","evidence":"合成讲座报名截止11月20日16:00。","change":"create","relevance":"uncertain","date_role":"deadline","date":"2026-11-20","date_quote":"11月20日","time":"16:00","time_quote":"16:00","end_time":null,"registration":{"activity_title":"合成讲座","sessions":[{"title":"上午场","title_quote":"上午场","notice_topic":"合成讲座","date":"2026-11-22","date_quote":"11月22日","time":"09:00","time_quote":"9:00","end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"上午场11月22日9:00"}]}}]}
+        {"source":"m2","disposition":"actionable","decision_reason":"自愿报名活动，主项写截止，两场写入sessions。","items":[{"title":"合成讲座报名","display_title":"合成讲座报名","display_title_sources":[{"source":"m2","quote":"合成讲座报名截止11月20日16:00"}],"kind":"task","summary":"两场任选。","evidence":"合成讲座报名截止11月20日16:00。","change":"create","date_role":"deadline","date":"2026-11-20","date_quote":"11月20日","time":"16:00","time_quote":"16:00","end_time":null,"registration":{"activity_title":"合成讲座","sessions":[{"title":"上午场","title_quote":"上午场","notice_topic":"合成讲座","date":"2026-11-22","date_quote":"11月22日","time":"09:00","time_quote":"9:00","end_time":null,"end_time_quote":null,"location":null,"schedule_source":null,"schedule_evidence":"上午场11月22日9:00"}]}}]}
         以上仅示意结构，实际须返回合法 JSON 数组，示例非证据。
         """;
 

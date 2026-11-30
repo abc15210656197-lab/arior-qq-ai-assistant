@@ -217,7 +217,7 @@ public sealed class AcademicHarnessUpgradeTests : IDisposable
     [InlineData("科技文化节开幕式初定12月17日下午举行。", "2026-12-17", "12月17日")]
     [InlineData("班会暂定12月10日召开。", "2026-12-10", "12月10日")]
     [InlineData("答疑大约12月10日左右进行。", "2026-12-10", "12月10日")]
-    public async Task TentativeAndUncertainDatesRemainStrictlyHeldForReview(string text, string date, string dateQuote)
+    public async Task TentativeAndUncertainDatesAreTheModelsCall(string text, string date, string dateQuote)
     {
         var src = new AcademicSource("m-tent", "92001", "官方通知群", Bj(2026, 12, 7, 10, 0));
         var item = new Dictionary<string, object?>
@@ -234,8 +234,8 @@ public sealed class AcademicHarnessUpgradeTests : IDisposable
         var extractor = new AcademicNoticeExtractor(new CaptureClient(reply), materials: null, reviewSchedules: false);
         var candidate = Assert.Single((await extractor.ExtractAsync([new AcademicNotice(src, text)], verifyWithProgram: true, verifyWithAi: false))["m-tent"]);
 
-        Assert.True(candidate.NeedsReview);
-        Assert.Equal(AcademicNoticeExtractor.TentativeScheduleReviewReason, candidate.ReviewReason);
+        // The model did not flag the date; the program's doubt-word list no longer holds it.
+        Assert.NotEqual(AcademicNoticeExtractor.TentativeScheduleReviewReason, candidate.ReviewReason);
     }
 
     [Fact]

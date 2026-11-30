@@ -225,12 +225,12 @@ public sealed partial class AcademicWorkflowStore
             ReviewReason = candidate.ReviewReason,
             ReviewReasonOrigin = candidate.ReviewReasonOrigin,
             PendingModelReason = candidate.PendingModelReason,
-            MemoryRelevance = null
+            ModelUnrelated = null
         };
         return merged with
         {
-            MemoryRelevance = candidate.MemoryRelevance is { } hint &&
-                AcademicNoticeRelevance.IsValidMemoryHint(merged, hint) ? hint : null,
+            ModelUnrelated = candidate.ModelUnrelated is { } mark &&
+                AcademicNoticeRelevance.IsValidModelUnrelated(mark) ? mark : null,
             LearnedRelevance = AcademicNoticeRelevance.CarryLearnedHint(merged, original.LearnedRelevance)
         };
     }

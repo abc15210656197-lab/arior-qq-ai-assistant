@@ -522,8 +522,8 @@ public sealed partial class AcademicWorkflowStore
                 if (rangeNeedsReview && (original.IsManual || original.IsCompleted || original.IsAdopted || original.Disposition is not null ||
                     (_state.Feedback ?? []).Any(entry => entry.ItemId == original.Id &&
                         entry.Action is AcademicFeedbackAction.Accepted or AcademicFeedbackAction.Edited))) continue;
-                var safeValue = value.MemoryRelevance is { } hint && !AcademicNoticeRelevance.IsValidMemoryHint(value, hint)
-                    ? value with { MemoryRelevance = null } : value;
+                var safeValue = value.ModelUnrelated is { } mark && !AcademicNoticeRelevance.IsValidModelUnrelated(mark)
+                    ? value with { ModelUnrelated = null } : value;
                 ValidateCandidate(safeValue, requireEvidence: true);
                 var repaired = original with { Value = safeValue, CalendarPlacement = placement,
                     Status = rangeNeedsReview && original.Status == AcademicItemStatus.Active
@@ -790,7 +790,7 @@ public sealed partial class AcademicWorkflowStore
         }
         var updatedValue = value.Change == AcademicChange.Cancel
             ? target.Value.ClearReview() with { Evidence = value.Evidence, Details = value.Details ?? target.Value.Details,
-                MemoryRelevance = null, LearnedRelevance = null, ScheduleWording = null }
+                ModelUnrelated = null, LearnedRelevance = null, ScheduleWording = null }
             : ApplyUpdate(target.Value, value);
         if (target.Status == AcademicItemStatus.Review && value.Change != AcademicChange.Cancel)
             updatedValue = updatedValue.RequireReview("这条消息补充了原事项的信息，原事项仍需确认后采用。");
@@ -840,9 +840,9 @@ public sealed partial class AcademicWorkflowStore
         var existing = MergeProposalReview(retained, retained.Value, incoming);
         existing = existing with { Registration = MergeRegistration(existing.Registration, incoming.Registration),
             LocationEvidence = existing.LocationEvidence ?? (existing.Location == incoming.Location ? incoming.LocationEvidence : null) };
-        if (incoming.MemoryRelevance is not { } hint) return existing;
-        if (existing.Evidence == incoming.Evidence)
-            return WithoutConflictingExclusion(existing with { MemoryRelevance = hint }, existing);
+        // The same original read again replaces the model's earlier judgment; another reading that finds the card
+        // addressed to the user keeps it visible.
+        if (existing.Evidence == incoming.Evidence) return existing with { ModelUnrelated = incoming.ModelUnrelated };
         return WithoutConflictingExclusion(existing, incoming);
     }
 
@@ -863,12 +863,7 @@ public sealed partial class AcademicWorkflowStore
     }
 
     private static AcademicCandidate WithoutConflictingExclusion(AcademicCandidate value, AcademicCandidate alternative) =>
-        value.MemoryRelevance is { Kind: AcademicRelevanceKind.Unrelated } hint &&
-        alternative.MemoryRelevance is { Kind: not AcademicRelevanceKind.Unrelated } other &&
-        hint.MemoryFingerprint == other.MemoryFingerprint ? value with
-        {
-            MemoryRelevance = AcademicNoticeRelevance.IsValidMemoryHint(value, other) ? other : null
-        } : value;
+        value.ModelUnrelated is not null && alternative.ModelUnrelated is null ? value with { ModelUnrelated = null } : value;
 
     private static AcademicCandidate ApplyUpdate(AcademicCandidate previous, AcademicCandidate change) => change.ClearReview() with
     {
@@ -921,7 +916,7 @@ public sealed partial class AcademicWorkflowStore
     {
         var value = incoming.Value;
         if (value.Kind != AcademicItemKind.Event || value.Registration is not null || value.Date is not { } date ||
-            value.LearnedRelevance is not null || value.NeedsReview) return false;
+            value.LearnedRelevance is not null || value.ModelUnrelated is not null || value.NeedsReview) return false;
         var topic = Normalize(value.Title);
         var display = Normalize(value.DisplayTitle);
         var matches = items.Where(item => !item.RemovedFromUnrelated && !item.IsManual &&
@@ -1131,7 +1126,7 @@ public sealed partial class AcademicWorkflowStore
                 candidate.EndTime is not null || candidate.DateRole is not (null or AcademicDateRole.Unspecified) || candidate.DateOptions is not null ||
                 candidate.ScheduleWording is not null || range.EndsAtUtc is { } rangeEnd &&
                     (rangeEnd == default || rangeEnd.Offset != TimeSpan.Zero)) ||
-            candidate.MemoryRelevance is { } hint && (!requireEvidence || !AcademicNoticeRelevance.IsValidMemoryHint(candidate, hint)) ||
+            candidate.ModelUnrelated is { } mark && (!requireEvidence || !AcademicNoticeRelevance.IsValidModelUnrelated(mark)) ||
             candidate.LearnedRelevance is { } routing && (!requireEvidence || !AcademicNoticeRelevance.IsValidLearnedHint(candidate, routing)) ||
             (candidate.ReviewReason is null) != (candidate.ReviewReasonOrigin is null) ||
             candidate.ReviewReason is { } reviewReason && (!candidate.NeedsReview ||

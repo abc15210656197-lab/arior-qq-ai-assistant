@@ -1032,13 +1032,14 @@ public sealed class AcademicWorkflowStoreTests
         store.Enable([Group], Start);
         var notice = new AcademicCandidate("校内展览", AcademicItemKind.Event, "本活动仅面向志愿组。周三 15:00 开始展览",
             Date: new(2026, 11, 11), Time: new(15, 0), Audience: "志愿组");
-        Process(store, "exhibition", Start.AddDays(1),
-            autoUnrelated ? notice.RequireReview("需要核对活动对象。") : notice);
+        // The model, not the profile, marks a notice that is not addressed to the user.
+        Process(store, "exhibition", Start.AddDays(1), autoUnrelated
+            ? notice.RequireReview("需要核对活动对象。") with { ModelUnrelated = new("本活动仅面向志愿组", "通知仅面向志愿组。") }
+            : notice);
         var snapshot = store.Snapshot();
         var item = Assert.Single(snapshot.Items);
         var sourceFolder = autoUnrelated ? AcademicItemDisposition.Unrelated : AcademicItemDisposition.Pending;
-        var profile = new AcademicProfile(null, null, null, null, null, [],
-            ExcludedAudiences: autoUnrelated ? ["志愿组"] : []);
+        var profile = new AcademicProfile(null, null, null, null, null, []);
         var unrelatedReason = AcademicNoticeRelevance.Classify(snapshot, profile, new HashSet<string>()).GetValueOrDefault(item.Id);
 
         Assert.Null(item.Disposition);
@@ -2016,19 +2017,19 @@ public sealed class AcademicWorkflowStoreTests
         Assert.Equal(2, targets.Count);
         var grounded = Assert.Single(targets, target => target.Source.MessageId == "grounded");
         var newExcerpt = Assert.Single(targets, target => target.Source.MessageId == "new-excerpt");
-        const string memory = "我修读物理学3班。";
-        var hint = new AcademicMemoryRelevance(AcademicRelevanceKind.Unrelated, "2班同学", memory, "只面向2班",
-            AcademicNoticeRelevance.MemoryFingerprint(memory)!);
-        store.ApplyResummaryBatch([(grounded, original with { MemoryRelevance = hint }),
-            (newExcerpt, newExcerpt.Original.Value with { Evidence = "只面向2班同学，请填问卷。", MemoryRelevance = hint })], authorization);
+        var hint = new AcademicModelUnrelated("2班同学", "只面向2班");
+        store.ApplyResummaryBatch([(grounded, original with { ModelUnrelated = hint }),
+            (newExcerpt, newExcerpt.Original.Value with { Evidence = "只面向2班同学，请填问卷。", ModelUnrelated = hint with { Reason = "第一行\n第二行" } })],
+            authorization);
 
         store = fixture.Open();
         store.StartResummary(authorization);
         var updated = Assert.Single(store.Snapshot().Items, item => item.Id == grounded.Original.Id);
         Assert.Equal(original.Evidence, updated.Value.Evidence);
         Assert.Equal(grounded.Original.Status, updated.Status);
-        Assert.Equal(hint, updated.Value.MemoryRelevance);
-        Assert.Null(Assert.Single(store.Snapshot().Items, item => item.Id == newExcerpt.Original.Id).Value.MemoryRelevance);
+        Assert.Equal(hint, updated.Value.ModelUnrelated);
+        // A mark whose reason is not one clean line is not carried into the saved card.
+        Assert.Null(Assert.Single(store.Snapshot().Items, item => item.Id == newExcerpt.Original.Id).Value.ModelUnrelated);
         Assert.True(Assert.Single(store.Snapshot().Items, item => item.Id == completed.Id).IsCompleted);
         Assert.Empty(store.GetResummaryBatch(allowed, authorization, maximumSources: 6).Targets);
     }

@@ -75,12 +75,13 @@ public sealed class AcademicCurrentOccurrenceTests
     [InlineData("可能")]
     [InlineData("暂定")]
     [InlineData("已取消")]
-    public async Task SplittingASessionDoesNotDiscardTheWholeAnswersUncertaintyOrCancellation(string qualifier)
+    public async Task AnUncertainOrCancelledAnswerIsNoLongerHeldByWordListsOnceSplit(string qualifier)
     {
+        // Whether the answer is tentative is the model's call; the doubt-word list no longer holds it. ("已取消" is still
+        // marked as an unresolved change: see AcademicNoticeExtractor.ValidateCandidate.)
         var original = qualifier + Answer;
         var item = Assert.Single(await Extract(original, [Row(original, "周六", "东区", "2026-11-14")], community: false));
-        Assert.True(item.NeedsReview);
-        Assert.Equal(AcademicReviewReasonOrigin.Rule, item.ReviewReasonOrigin);
+        Assert.NotEqual(AcademicNoticeExtractor.TentativeScheduleReviewReason, item.ReviewReason);
     }
 
     [Fact]

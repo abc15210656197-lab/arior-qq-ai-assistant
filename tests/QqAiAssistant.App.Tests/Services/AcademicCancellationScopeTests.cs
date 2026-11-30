@@ -133,6 +133,59 @@ public sealed class AcademicCancellationScopeTests
         Assert.Empty(candidate.CancelledRegistrationSessionIds ?? []);
     }
 
+    private const string AuthoritativeWholeReview = """[{"id":"r1","consistent":true,"calendar_change":"cancel","calendar_change_quote":"古籍影印体验的全部场次取消。","cancellation_scope":"whole","authoritative":true}]""";
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AnotherSendersCommunityCancelOfACommunityCardCountsOnceTheReviewJudgesItAuthoritative(bool crossGroup,
+        bool chronological)
+    {
+        var (candidate, saved, review) = await Extract(true, true, Whole, AuthoritativeWholeReview, chronological,
+            crossGroup: crossGroup && !chronological, originalPublisher: false);
+
+        Assert.Equal(saved.Id, candidate.CalendarCancellationTargetId);
+        Assert.False(candidate.NeedsReview);
+        Assert.True(candidate.CancelsWholeSchedule);
+        Assert.True(candidate.ReviewedCommunityAuthority);
+        Assert.Contains("\"authority_check\":{", review, StringComparison.Ordinal);
+        Assert.Contains("authoritative:true", review, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""[{"id":"r1","consistent":true,"calendar_change":"cancel","calendar_change_quote":"古籍影印体验的全部场次取消。","cancellation_scope":"whole","authoritative":false}]""")]
+    [InlineData("""[{"id":"r1","consistent":false,"reason":"只是群友转述的传闻。"}]""")]
+    public async Task AnotherSendersCommunityCancelTheReviewDoesNotConfirmWaitsForTheUser(string verdict)
+    {
+        var (candidate, _, _) = await Extract(true, true, Whole, verdict, originalPublisher: false);
+
+        Assert.True(candidate.NeedsReview);
+        Assert.False(candidate.CancelsWholeSchedule);
+        Assert.False(candidate.ReviewedCommunityAuthority);
+    }
+
+    [Fact]
+    public async Task TheCardsOwnPublisherNeedsNoAuthorityCheck()
+    {
+        var (candidate, _, review) = await Extract(true, true, Whole, WholeReview);
+
+        Assert.True(candidate.CancelsWholeSchedule);
+        Assert.False(candidate.ReviewedCommunityAuthority);
+        Assert.DoesNotContain("\"authority_check\":{", review, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACommunityCancelOfAnOfficialCardWaitsForTheUserEvenWhenTheReviewCallsItAuthoritative()
+    {
+        var (candidate, _, review) = await Extract(true, true, Whole, AuthoritativeWholeReview, officialCard: true);
+
+        Assert.True(candidate.NeedsReview);
+        Assert.Equal(AcademicNoticeExtractor.UnverifiedCancellationPublisherReason, candidate.ReviewReason);
+        Assert.False(candidate.CancelsWholeSchedule);
+        Assert.DoesNotContain("\"authority_check\":{", review, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task MalformedReviewCannotReturnACancellation()
     {
@@ -141,11 +194,11 @@ public sealed class AcademicCancellationScopeTests
 
     private static async Task<(AcademicCandidate Candidate, AcademicItem Saved, string Review)> Extract(
         bool community, bool verifyWithProgram, string body, string verdict, bool chronological = false,
-        bool crossGroup = false, bool originalPublisher = true, string change = "cancel")
+        bool crossGroup = false, bool originalPublisher = true, string change = "cancel", bool officialCard = false)
     {
         var oldSource = new AcademicSource("old", "101", "古籍社", new DateTimeOffset(2026, 10, 10, 4, 0, 0, TimeSpan.Zero),
-            PublisherKey: new string('a', 64), IsCommunity: community);
-        var source = oldSource with { MessageId = "current", SentAtUtc = oldSource.SentAtUtc.AddDays(1),
+            PublisherKey: new string('a', 64), IsCommunity: community && !officialCard);
+        var source = oldSource with { MessageId = "current", SentAtUtc = oldSource.SentAtUtc.AddDays(1), IsCommunity = community,
             PublisherKey = originalPublisher ? oldSource.PublisherKey : new string('b', 64),
             GroupId = crossGroup ? "202" : oldSource.GroupId, GroupName = crossGroup ? "博物馆通知" : oldSource.GroupName };
         var supplement = oldSource with { MessageId = "supplement", PublisherKey = new string('b', 64),

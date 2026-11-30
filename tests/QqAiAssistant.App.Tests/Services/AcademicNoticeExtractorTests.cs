@@ -88,12 +88,11 @@ public sealed class AcademicNoticeExtractorTests
     [Theory]
     [InlineData("请于11月13日前提交实验报告，如果有问题请联系助教。", false)]
     [InlineData("请于11月13日前提交实验报告，是否需要纸质版另行通知。", false)]
-    [InlineData("实验报告暂定11月13日前提交。", true)]
-    [InlineData("不是11月13日前提交实验报告，大家不要误传。", true)]
-    public async Task ADoubtWordCountsOnlyWhereItQualifiesTheDate(string original, bool review)
+    [InlineData("实验报告暂定11月13日前提交。", false)]
+    [InlineData("不是11月13日前提交实验报告，大家不要误传。", false)]
+    public async Task ADoubtWordNoLongerHoldsTheDateOnItsOwn(string original, bool review)
     {
-        // Same sentence, different comma-delimited segment: the date stands and nothing needs confirming.
-        // Same segment as the date: the date itself is in doubt, whatever the model returned.
+        // Whether the date itself is in doubt is the model's call (needs_review); here the model did not flag it.
         var fake = new FakeClient(Completed(JsonSerializer.Serialize(new[]
         {
             new { source = "m1", items = new[] { new { title = "实验报告", kind = "task", evidence = original, change = "create",
@@ -137,7 +136,7 @@ public sealed class AcademicNoticeExtractorTests
     {
         const string original = "仅限线性代数1班提交线代作业4。";
         const string memory = "# 我的课程\n我修读线性代数2班。";
-        var fake = MemoryRelevanceReply(original, "仅限线性代数1班", "我修读线性代数2班");
+        var fake = new FakeClient(Completed(UnrelatedReply(original, "仅限线性代数1班")));
         var result = await new AcademicNoticeExtractor(fake).ExtractAsync(
             [Notice("private-original", original)], workspaceMemory: memory);
 
@@ -153,11 +152,10 @@ public sealed class AcademicNoticeExtractorTests
 
         var candidate = Assert.Single(result["private-original"]);
         Assert.Equal(original, candidate.Evidence);
-        var relevance = Assert.IsType<AcademicMemoryRelevance>(candidate.MemoryRelevance);
-        Assert.Equal(AcademicRelevanceKind.Unrelated, relevance.Kind);
-        Assert.Equal("仅限线性代数1班", relevance.AudienceQuote);
-        Assert.Equal("我修读线性代数2班", relevance.MemoryQuote);
-        Assert.Equal(AcademicNoticeRelevance.MemoryFingerprint(memory), relevance.MemoryFingerprint);
+        var mark = Assert.IsType<AcademicModelUnrelated>(candidate.ModelUnrelated);
+        Assert.Equal("仅限线性代数1班", mark.Quote);
+        Assert.Equal(UnrelatedReason, mark.Reason);
+        Assert.Null(mark.RejectRuleId);
     }
 
     [Fact]
@@ -254,34 +252,143 @@ public sealed class AcademicNoticeExtractorTests
         Assert.Equal(40, AcademicExtractionWire.CleanName(new string('名', 60), 40)!.Length);
     }
 
-    [Theory]
-    [InlineData(null, "仅限线性代数1班", "我修读线性代数2班", false)]
-    [InlineData("我修读线性代数3班。", "仅限线性代数1班", "我修读线性代数2班", false)]
-    [InlineData("我修读线性代数2班。", "仅限物理1班", "我修读线性代数2班", false)]
-    [InlineData("我修读线性代数2班。", "仅限线性代数1班", "我修读线性代数2班", true)]
-    public async Task UnverifiedOrNarrowedRelevanceLeavesTheActionableItem(string? memory, string audienceQuote,
-        string memoryQuote, bool broaderScope)
+    [Fact]
+    public async Task AnUnrelatedQuoteNotInTheOriginalIsSentBackOnceAndNeverHidesTheCard()
     {
         const string original = "仅限线性代数1班提交线代作业4。";
-        var fake = MemoryRelevanceReply(original, audienceQuote, memoryQuote);
-        var result = await new AcademicNoticeExtractor(fake).ExtractAsync(
-            [Notice("notice", broaderScope ? original + "全体同学也可报名。" : original)], workspaceMemory: memory);
+        var client = new SequenceClient(UnrelatedReply(original, "仅限物理1班"), UnrelatedReply(original, "仅限化学1班"));
+        var result = await new AcademicNoticeExtractor(client).ExtractAsync([Notice("notice", original)]);
 
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Contains("unrelated.quote", client.Requests[1].Evidence[0].AcademicRepairFeedback, StringComparison.Ordinal);
+        // The re-read still cites wording the original does not have: the card stays in the normal list.
         var candidate = Assert.Single(result["notice"]);
         Assert.Equal(original, candidate.Evidence);
-        Assert.Null(candidate.MemoryRelevance);
+        Assert.Null(candidate.ModelUnrelated);
     }
 
-    private static FakeClient MemoryRelevanceReply(string evidence, string audienceQuote, string memoryQuote) =>
-        new(Completed(JsonSerializer.Serialize(new[]
+    [Fact]
+    public async Task ARepairedUnrelatedQuoteIsKept()
+    {
+        const string original = "仅限线性代数1班提交线代作业4。";
+        var client = new SequenceClient(UnrelatedReply(original, "仅限物理1班"), UnrelatedReply(original, "仅限线性代数1班"));
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(client).ExtractAsync([Notice("notice", original)]))["notice"]);
+
+        Assert.Equal("仅限线性代数1班", Assert.IsType<AcademicModelUnrelated>(candidate.ModelUnrelated).Quote);
+    }
+
+    [Fact]
+    public async Task AnAnswerInTheRetiredRelevanceShapeIsStillReadAndHidesNothing()
+    {
+        const string original = "仅限线性代数1班提交线代作业4。";
+        var fake = new FakeClient(Completed(JsonSerializer.Serialize(new[]
         {
             new { source = "m1", items = new[]
             {
-                new { title = "线代作业4", kind = "task", evidence, change = "create", audience = "线性代数1班",
-                    relevance = "unrelated", audience_quote = audienceQuote, memory_quote = memoryQuote,
-                    relevance_reason = "通知只面向1班。记忆文档确认用户修读的是2班。" }
+                new { title = "线代作业4", kind = "task", evidence = original, change = "create", audience = "线性代数1班",
+                    relevance = "unrelated", audience_quote = "仅限线性代数1班", memory_quote = "我修读线性代数2班",
+                    relevance_reason = "通知只面向1班。" }
             } }
         })));
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(fake).ExtractAsync([Notice("notice", original)]))["notice"]);
+        Assert.Null(candidate.ModelUnrelated);
+    }
+
+    [Fact]
+    public async Task AManualRejectRuleHitBecomesACardNamingTheRuleWithoutQuestionsOrKnowledge()
+    {
+        const string original = "帮我砍一刀，拼多多链接在这里，周五前有效。";
+        const string rules = """{"kind":"manual_reject_rule","id":"reject-pdd","text":"别记拼多多链接"}""";
+        var fake = new FakeClient(Completed(JsonSerializer.Serialize(new object[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["source"] = "m1", ["disposition"] = "actionable", ["decision_reason"] = "命中拒收规则：拼多多链接。",
+                ["rejected_rule_id"] = "reject-pdd",
+                ["items"] = new[] { new Dictionary<string, object?>
+                {
+                    ["title"] = "砍一刀", ["kind"] = "task", ["evidence"] = original, ["change"] = "create",
+                    ["unrelated"] = new { quote = "拼多多链接", reason = "命中“别记拼多多链接”。" }
+                } },
+                ["questions"] = new[] { new { topic = "preference", subject = "self", question = "要帮忙吗？", reason = "原文请求。",
+                    evidence = original, options = new[] { "帮忙。", "不帮。" } } },
+                ["knowledge"] = new[] { new { kind = "convention", scope = "group", key = "拼多多", text = "本群常发拼多多链接。",
+                    evidence = "拼多多链接" } }
+            }
+        })));
+        var result = (AcademicExtractionResult)await new AcademicNoticeExtractor(fake).ExtractAsync(
+            [Notice("notice", original)], dynamicContextMemory: rules);
+
+        var candidate = Assert.Single(result["notice"]);
+        var mark = Assert.IsType<AcademicModelUnrelated>(candidate.ModelUnrelated);
+        Assert.Equal("reject-pdd", mark.RejectRuleId);
+        Assert.Equal("reject-pdd", result.RejectedRuleIds["notice"]);
+        Assert.Empty(result.Clarifications);
+        Assert.Empty(result.Knowledge);
+
+        var source = new AcademicSource("notice", "group", "课程群", DateTimeOffset.UtcNow);
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UtcNow, ["group"],
+            [new("item", candidate, AcademicItemStatus.Active, [source])], 0, 0, true, true, null, 1);
+        Assert.Equal(AcademicNoticeRelevance.RejectRuleReasonPrefix + "命中“别记拼多多链接”。", Assert.Single(
+            AcademicNoticeRelevance.Classify(workflow, new AcademicProfile(null, null, null, null, null, []),
+                new HashSet<string>())).Value);
+    }
+
+    [Fact]
+    public async Task ARejectRuleTheUserDoesNotHaveIsSentBackAndThenLeavesTheCardVisible()
+    {
+        const string original = "帮我砍一刀，拼多多链接在这里。";
+        string Reply() => JsonSerializer.Serialize(new object[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["source"] = "m1", ["disposition"] = "actionable", ["rejected_rule_id"] = "invented",
+                ["items"] = new[] { new Dictionary<string, object?>
+                {
+                    ["title"] = "砍一刀", ["kind"] = "task", ["evidence"] = original, ["change"] = "create",
+                    ["unrelated"] = new { quote = "拼多多链接", reason = "命中拒收规则。" }
+                } }
+            }
+        });
+        var client = new SequenceClient(Reply(), Reply());
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(client).ExtractAsync([Notice("notice", original)],
+            dynamicContextMemory: """{"kind":"manual_reject_rule","id":"reject-pdd","text":"别记拼多多链接"}"""))["notice"]);
+
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Null(candidate.ModelUnrelated);
+    }
+
+    [Fact]
+    public async Task ChitChatStillMakesNoCard()
+    {
+        var fake = new FakeClient(Completed("""
+            [{"source":"m1","disposition":"background","decision_reason":"寒暄。","items":[]}]
+            """));
+        Assert.Empty((await new AcademicNoticeExtractor(fake).ExtractAsync([Notice("notice", "谢谢老师！")]))["notice"]);
+    }
+
+    private const string UnrelatedReason = "通知只面向1班，你修读的是2班。";
+
+    private static string UnrelatedReply(string evidence, string quote) => JsonSerializer.Serialize(new[]
+    {
+        new { source = "m1", items = new[]
+        {
+            new { title = "线代作业4", kind = "task", evidence, change = "create", audience = "线性代数1班",
+                unrelated = new { quote, reason = UnrelatedReason } }
+        } }
+    });
+
+    private sealed class SequenceClient(params string[] answers) : ILocalAiClient
+    {
+        public List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(Completed(answers[Math.Min(Requests.Count, answers.Length) - 1]));
+        }
+    }
 
     [Fact]
     public async Task BatchUsesOnlyScopedTextAndAcceptsGroundedTasksAndEvents()
@@ -964,7 +1071,7 @@ public sealed class AcademicNoticeExtractorTests
 
     [Theory]
     [InlineData("时间：九点", null, true)]
-    [InlineData("时间：暂定9:00", 9, true)]
+    [InlineData("时间：暂定9:00", 9, false)]
     [InlineData("另：志愿者会议\n时间：9:00", null, false)]
     public async Task ADateDoesNotMakeAnAmbiguousOrUnrelatedClockConfirmed(string afterDate, int? hour, bool review)
     {
@@ -1325,15 +1432,20 @@ public sealed class AcademicNoticeExtractorTests
     [InlineData("不是11月13日线代考试，大家不要误传。", "11月13日线代考试", "create")]
     [InlineData("听说11月13日线代考试取消。", "11月13日线代考试取消", "cancel")]
     [InlineData("线代考试暂定11月13日。", "线代考试暂定11月13日", "create")]
-    public async Task EvenACorrectlyQuotedDayStaysInReviewWhenSourceIsDoubtful(
+    public async Task ADoubtfulSourceIsHeldWhenTheModelFlagsIt(
         string source, string quote, string change)
     {
-        var result = await ExtractOne(source, $$"""
+        string Answer(bool flagged) => $$"""
             {"title":"线代考试","kind":"event","evidence":"{{quote}}","change":"{{change}}",
-             "date":"2026-11-13","date_quote":"11月13日"}
-            """);
-        Assert.True(result.NeedsReview);
-        Assert.Equal(new DateOnly(2026, 11, 13), result.Date);
+             "date":"2026-11-13","date_quote":"11月13日"{{(flagged ? ",\"needs_review\":true,\"review_reason\":\"原文的说法不确定。\"" : "")}}}
+            """;
+        var flagged = await ExtractOne(source, Answer(true));
+        Assert.True(flagged.NeedsReview);
+        Assert.Equal("原文的说法不确定。", flagged.ReviewReason);
+        // Unflagged, the program's doubt words no longer hold it.
+        var unflagged = await ExtractOne(source, Answer(false));
+        Assert.NotEqual(AcademicNoticeExtractor.TentativeScheduleReviewReason, unflagged.ReviewReason);
+        Assert.NotEqual(AcademicCandidate.UnresolvedScheduleChangeReviewReason, unflagged.ReviewReason);
     }
 
     [Fact]
@@ -1349,13 +1461,17 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Fact]
-    public async Task RequestingCancellationDoesNotCancelTheExistingEvent()
+    public async Task ARequestToCancelIsHeldWhenTheModelFlagsIt()
     {
+        // Whether "请考虑取消" is a request rather than a cancellation is the model's call; the program no longer
+        // decides it from the word "考虑".
         const string evidence = "请考虑取消本次线代考试。";
         var result = await ExtractOne(evidence, $$"""
-            {"title":"线代考试","kind":"event","evidence":"{{evidence}}","change":"cancel"}
+            {"title":"线代考试","kind":"event","evidence":"{{evidence}}","change":"cancel",
+             "needs_review":true,"review_reason":"这只是提议取消，尚未确认。"}
             """);
         Assert.True(result.NeedsReview);
+        Assert.Equal("这只是提议取消，尚未确认。", result.ReviewReason);
     }
 
     [Theory]
@@ -1438,6 +1554,7 @@ public sealed class AcademicNoticeExtractorTests
              "date":"2026-11-13","date_quote":"11月13日"}
             """);
         Assert.True(result.NeedsReview);
+        Assert.True(result.HasUnresolvedScheduleChange);
     }
 
     [Theory]
@@ -1625,26 +1742,24 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Theory]
-    [InlineData("我修读线性代数2班。", true)]
-    [InlineData("我修读线性代数3班。", false)]
-    public async Task CommunityKeepsARelevanceHintOnlyWithMatchingMemory(string memory, bool expectedHint)
+    [InlineData("仅限线性代数1班", true)]
+    [InlineData("仅限物理1班", false)]
+    public async Task CommunityKeepsAnUnrelatedMarkOnlyWithAQuoteFromTheOriginal(string quote, bool expectedMark)
     {
         const string original = "仅限线性代数1班提交线代作业4。";
-        var fake = MemoryRelevanceReply(original, "仅限线性代数1班", "我修读线性代数2班");
+        const string memory = "我修读线性代数2班。";
+        var fake = new FakeClient(Completed(UnrelatedReply(original, quote)));
         var result = await new AcademicNoticeExtractor(fake).ExtractCommunityAsync(
             [CommunityNotice("notice", "community", "学习互助", original)], workspaceMemory: memory);
 
         var request = Assert.IsType<AiRequest>(fake.Request);
         Assert.Equal(memory, request.WorkspaceMemory);
         Assert.Equal(AcademicExtractionPrompt.CommunityQuestion, request.Question);
+        // A community read has no repair round: a mark that fails the check is dropped and the card stays visible.
+        Assert.Equal(1, fake.CallCount);
         var candidate = Assert.Single(result["notice"]);
         Assert.NotEqual(AcademicCandidate.CommunityReviewReason, candidate.ReviewReason);
-        Assert.Equal(expectedHint, candidate.MemoryRelevance is not null);
-        if (candidate.MemoryRelevance is { } relevance)
-        {
-            Assert.Equal(AcademicRelevanceKind.Unrelated, relevance.Kind);
-            Assert.Equal(AcademicNoticeRelevance.MemoryFingerprint(memory), relevance.MemoryFingerprint);
-        }
+        Assert.Equal(expectedMark, candidate.ModelUnrelated is not null);
     }
 
     [Fact]
@@ -1747,16 +1862,17 @@ public sealed class AcademicNoticeExtractorTests
     }
 
     [Fact]
-    public async Task ModelCannotTurnAnEventStartIntoADeadline()
+    public async Task TheModelsDeclaredRoleIsUsedForADatedEvent()
     {
+        // Start or cutoff is the model's call; the local wording rules only fill in a role the model left open.
         const string evidence = "线代讲座定于11月13日14:30开始。";
         var result = await ExtractOne(evidence, $$"""
             {"title":"线代讲座","kind":"event","evidence":"{{evidence}}","change":"create","date_role":"deadline",
              "date":"2026-11-13","date_quote":"11月13日","time":"14:30","time_quote":"14:30"}
             """);
 
-        Assert.Equal(AcademicDateRole.Start, result.DateRole);
-        Assert.True(result.NeedsReview);
+        Assert.Equal(AcademicDateRole.Deadline, result.DateRole);
+        Assert.DoesNotContain("时间用途与原文不符", result.ReviewReason ?? "", StringComparison.Ordinal);
     }
 
     [Theory]

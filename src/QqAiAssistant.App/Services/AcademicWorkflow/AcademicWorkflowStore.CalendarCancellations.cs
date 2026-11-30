@@ -26,9 +26,11 @@ public sealed partial class AcademicWorkflowStore
 
         var contentSources = target.ContentSources();
         var origin = contentSources.MinBy(prior => prior.SentAtUtc);
+        // A community message never changes a card with an official source. On a community-only card it counts when it
+        // comes from the card's own publisher, or when the independent review judged another sender's message authoritative.
         var authorized = source.IsCommunity
-            ? IsCommunityOnly(target) && origin?.GroupId == source.GroupId && source.PublisherKey is not null &&
-                  source.PublisherKey == origin.PublisherKey
+            ? IsCommunityOnly(target) && (value.ReviewedCommunityAuthority || origin?.GroupId == source.GroupId &&
+                  source.PublisherKey is not null && source.PublisherKey == origin.PublisherKey)
             : IsCommunityOnly(target) || HasMatchingPublisher(target, incoming);
         if (!authorized) return QueueCancellationReview("无法核实取消通知来自有权变更原安排的来源。");
         if (target.CalendarCancellations is { IsDefaultOrEmpty: false } history)

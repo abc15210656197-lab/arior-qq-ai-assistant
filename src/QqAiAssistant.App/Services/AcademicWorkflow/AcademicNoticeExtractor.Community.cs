@@ -54,8 +54,8 @@ public sealed partial class AcademicNoticeExtractor
                 if (context.Count > 0) materialContext.Add(id, context);
             }
             var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
-            var fingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
             var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+            var rejectRules = ReadManualRejectRuleIds(dynamicContextMemory);
             var academicImages = CollectAcademicImages(byAlias, materialContext.Values.SelectMany(items => items));
             var noticeByAlias = byAlias.Where(pair => result.ContainsKey(pair.Value.Source.MessageId))
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
@@ -107,9 +107,11 @@ public sealed partial class AcademicNoticeExtractor
                     result.DecisionReasons[notice.Source.MessageId] = cleanedReason;
                 }
                 var manuallyRejected = false;
+                string? rejectedRuleId = null;
                 if (IsText(row.RejectedRuleId, 160))
                 {
-                    result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                    rejectedRuleId = row.RejectedRuleId.Trim();
+                    result.RejectedRuleIds[notice.Source.MessageId] = rejectedRuleId;
                     manuallyRejected = row.Disposition == "background";
                 }
                 ReadLookup(result, row, notice);
@@ -125,16 +127,18 @@ public sealed partial class AcademicNoticeExtractor
                     if (materialContext.TryGetValue(row.Source, out var linked))
                         foreach (var (alias, material) in linked) context.Add(alias, material);
                     var candidate = verifyWithProgram
-                        ? ValidateCommunityCandidate(item, notice, context, memory, fingerprint, row.Source, relevanceRules, Options,
+                        ? ValidateCommunityCandidate(item, notice, context, row.Source, relevanceRules, Options,
                             completion.Answer)
-                        : ParseUnverifiedCandidate(item, notice, context, targets: null, memory, fingerprint, relevanceRules, communityOnly: true, Options, row.Source);
+                        : ParseUnverifiedCandidate(item, notice, context, targets: null, relevanceRules, communityOnly: true, Options, row.Source);
                     if (candidate is not null)
                     {
                         candidates.Add(candidate);
                         foreach (var (alias, source) in context) bindings.TryAdd(alias, source);
                     }
                 }
-                var distinct = RemoveRedundantRegistrationItems(candidates.Distinct());
+                var distinct = ApplyRejectRule(RemoveRedundantRegistrationItems(candidates.Distinct()), rejectedRuleId, rejectRules,
+                    repairable: false);
+                manuallyRejected |= distinct.Any(candidate => candidate.ModelUnrelated?.RejectRuleId is not null);
                 CaptureSingleMatchReason(distinct, row, result.DecisionReasons.GetValueOrDefault(notice.Source.MessageId));
                 result[notice.Source.MessageId] = distinct;
                 if (bindings.Count > 0)
@@ -155,6 +159,7 @@ public sealed partial class AcademicNoticeExtractor
             if (verifyWithAi == true || _reviewSchedules)
                 await ReviewSchedulesAsync(result, reviewNotices.Values, modelId, reasoningEffort, acceptPartial: false, token,
                     verifyWithProgram, materials, reviewRoutineItems: verifyWithAi ?? _reviewSchedules).ConfigureAwait(false);
+            SettleUnreviewedReadings(result, reviewNotices.Values);
             await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi ?? _reviewSchedules, token)
                 .ConfigureAwait(false);
             return result;
@@ -261,8 +266,8 @@ public sealed partial class AcademicNoticeExtractor
         }
 
         var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
-        var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+        var rejectRules = ReadManualRejectRuleIds(dynamicContextMemory);
         var academicImages = CollectAcademicImages(byAlias, contextByAnchor.Values.SelectMany(items => items));
         var extraRules = BuildBatchExtraRules(byAlias.Values, evidence, academicImages, relevanceRules,
             dynamicContextMemory, hasOpenFragments: false, recheckExisting: recheckExisting);
@@ -308,18 +313,22 @@ public sealed partial class AcademicNoticeExtractor
                 result.DecisionReasons[notice.Source.MessageId] = cleanedReason;
             }
             var manuallyRejected = false;
+            string? rejectedRuleId = null;
             if (IsText(row.RejectedRuleId, 160))
             {
-                result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                rejectedRuleId = row.RejectedRuleId.Trim();
+                result.RejectedRuleIds[notice.Source.MessageId] = rejectedRuleId;
                 manuallyRejected = row.Disposition == "background";
             }
             var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
                     ? ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
-                        memory, memoryFingerprint, row.Source, relevanceRules, Options)
+                        row.Source, relevanceRules, Options)
                     : ParseUnverifiedCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source), targets: null,
-                        memory, memoryFingerprint, relevanceRules, communityOnly: true, Options, row.Source))
+                        relevanceRules, communityOnly: true, Options, row.Source))
                 .OfType<AcademicCandidate>()
                 .Distinct());
+            candidates = ApplyRejectRule(candidates, rejectedRuleId, rejectRules, repairable: false);
+            manuallyRejected |= candidates.Any(candidate => candidate.ModelUnrelated?.RejectRuleId is not null);
             CaptureSingleMatchReason(candidates, row, result.DecisionReasons.GetValueOrDefault(notice.Source.MessageId));
             result[notice.Source.MessageId] = candidates;
             if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
@@ -335,12 +344,13 @@ public sealed partial class AcademicNoticeExtractor
         if (verifyWithAi || _reviewSchedules)
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
                 verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
+        SettleUnreviewedReadings(result, notices);
         await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, token).ConfigureAwait(false);
         return result;
     }
 
     private static AcademicCandidate? ValidateCommunityCandidate(ReplyItem? item, AcademicNotice notice,
-        IReadOnlyDictionary<string, AcademicNotice>? context, string? memory, string? memoryFingerprint, string sourceAlias,
+        IReadOnlyDictionary<string, AcademicNotice>? context, string sourceAlias,
         IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions advanced, string? rawOutput = null)
     {
         if (ReadCalendarCancellation(item, notice, targets: null, community: true) is { } cancellation)
@@ -350,6 +360,6 @@ public sealed partial class AcademicNoticeExtractor
             throw Rejected(DiagnosticFailure.ExtractionCommunityShape, rawOutput);
         // Not every lead is sent to review: its other-group origin is shown on the item itself.
         if (item.Change == "update") item = item with { Change = "create", ScheduleCorrection = true };
-        return ValidateCandidate(item, notice, context, targets: null, memory, memoryFingerprint, sourceAlias, relevanceRules, advanced);
+        return ValidateCandidate(item, notice, context, targets: null, sourceAlias, relevanceRules, advanced);
     }
 }

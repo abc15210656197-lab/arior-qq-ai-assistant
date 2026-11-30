@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Serialization;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
@@ -16,12 +17,51 @@ public sealed partial record AcademicCandidate
     internal ImmutableArray<string>? CancelledRegistrationSessionIds { get; init; }
     [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal bool IsUndatedPostponement { get; init; }
+
+    /// <summary>
+    /// A community message from another sender or group than the one that posted a community-only card, which the
+    /// independent review confirmed as an authoritative cancellation of that arrangement.
+    /// </summary>
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool ReviewedCommunityAuthority { get; init; }
 }
 
 public sealed partial class AcademicNoticeExtractor
 {
     private const string UnclearCancellationScope = "尚未核实这条通知取消的是整项安排还是其中哪些场次。";
     private const string UnclearPostponementScope = "尚未核实这条延期通知涉及整项安排还是其中哪些场次。";
+    internal const string UnverifiedCancellationPublisherReason = "这条取消消息无法核实为原发布方通知。";
+
+    private enum CommunityCancellationSource { NotCommunity, OfficialCard, SameSender, OtherSender }
+
+    /// <summary>How a community cancel or postponement relates to the publisher of the card it targets.</summary>
+    private static CommunityCancellationSource CommunityCancellationOrigin(AcademicNotice notice, AcademicItem target)
+    {
+        if (!notice.Source.IsCommunity) return CommunityCancellationSource.NotCommunity;
+        if (target.Sources.Any(saved => !saved.IsCommunity)) return CommunityCancellationSource.OfficialCard;
+        return notice.Source.PublisherKey is not null && target.ContentSources().MinBy(saved => saved.SentAtUtc) is { } owner &&
+            owner.PublisherKey == notice.Source.PublisherKey && owner.GroupId == notice.Source.GroupId
+                ? CommunityCancellationSource.SameSender : CommunityCancellationSource.OtherSender;
+    }
+
+    private sealed record AuthorityCheckWire(string? OriginalSender, string? OriginalSentAt, bool SameGroup);
+
+    /// <summary>
+    /// For a community cancel from another sender or group than the card's: what the review is told about the original
+    /// notice. Its sender's name is known only when that message is among the notice's context.
+    /// </summary>
+    private static AuthorityCheckWire? CancellationAuthorityCheck(AcademicCandidate candidate, AcademicNotice notice)
+    {
+        if (candidate.CalendarCancellationTargetId is not { } id ||
+            notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).FirstOrDefault(saved => saved.Id == id) is not { } target ||
+            CommunityCancellationOrigin(notice, target) != CommunityCancellationSource.OtherSender ||
+            target.ContentSources().MinBy(saved => saved.SentAtUtc) is not { } owner) return null;
+        var original = (notice.Context ?? []).FirstOrDefault(context => context.Source.GroupId == owner.GroupId &&
+            context.Source.MessageId == owner.MessageId);
+        return new(AcademicExtractionWire.CleanName(original?.SenderName, AcademicExtractionWire.MaximumSenderLength),
+            owner.SentAtUtc.ToOffset(BeijingOffset).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+            owner.GroupId == notice.Source.GroupId);
+    }
 
     private static AcademicCandidate? ReadCalendarCancellation(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, ExistingTarget>? targets, bool community)
@@ -92,11 +132,18 @@ public sealed partial class AcademicNoticeExtractor
         candidate = candidate with { Evidence = reviewedQuote, EvidenceUnverified = false,
             IsUndatedPostponement = postponed };
         // The store rechecks the configured publisher policy against the live card. A later ordinary-group
-        // repost cannot take the place of an authoritative announcement, even if the quoted text is accurate.
-        if (notice.Source.IsCommunity && (target.Sources.Any(saved => !saved.IsCommunity) ||
-                notice.Source.PublisherKey is null || target.ContentSources().MinBy(saved => saved.SentAtUtc) is not { } owner ||
-                owner.PublisherKey != notice.Source.PublisherKey || owner.GroupId != notice.Source.GroupId))
-            return candidate.RequireReview("这条取消消息无法核实为原发布方通知。");
+        // repost cannot take the place of an official announcement, even if the quoted text is accurate. On a card
+        // only ordinary groups posted, another sender's message counts once the review judged it authoritative.
+        switch (CommunityCancellationOrigin(notice, target))
+        {
+            case CommunityCancellationSource.OfficialCard:
+                return candidate.RequireReview(UnverifiedCancellationPublisherReason);
+            case CommunityCancellationSource.OtherSender when verdict.Authoritative != true:
+                return candidate.RequireReview(UnverifiedCancellationPublisherReason);
+            case CommunityCancellationSource.OtherSender:
+                candidate = candidate with { ReviewedCommunityAuthority = true };
+                break;
+        }
         if (verdict.CancellationScope == "whole" && verdict.CancelledSessions is not { Length: > 0 })
             return candidate.ClearReview() with { CancelsWholeSchedule = true };
         if (verdict.CancellationScope != "sessions" || verdict.CancelledSessions is not { Length: > 0 } chosen)

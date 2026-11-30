@@ -97,14 +97,13 @@ public sealed class AcademicSummaryContractTests
     }
 
     [Fact]
-    public async Task AVerifiedStartTimeStillRejectsAnOppositeDeclaredDeadline()
+    public async Task TheModelsDeclaredRoleIsUsedOverTheWordingRules()
     {
         const string response = """[{"source":"m1","items":[{"title":"说明会","kind":"event","evidence":"说明会于明天14:30开始。","change":"create","date_role":"deadline"}]}]""";
         var item = Assert.Single((await new AcademicNoticeExtractor(new Client(response))
             .ExtractAsync([Notice("notice", "说明会于明天14:30开始。")]))["notice"]);
-        Assert.Equal(AcademicDateRole.Start, item.DateRole);
-        Assert.True(item.NeedsReview);
-        Assert.Contains("时间用途与原文不符", item.ReviewReason);
+        Assert.Equal(AcademicDateRole.Deadline, item.DateRole);
+        Assert.DoesNotContain("时间用途与原文不符", item.ReviewReason ?? "", StringComparison.Ordinal);
     }
 
     private static AcademicNotice Notice(string id, string text) => new(

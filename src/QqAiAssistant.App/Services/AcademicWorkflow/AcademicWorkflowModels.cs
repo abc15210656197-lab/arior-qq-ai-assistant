@@ -25,12 +25,18 @@ public enum AcademicItemStatus { Preview, Active, Review, Dismissed, Cancelled }
 public enum AcademicItemDisposition { Pending, Unrelated, Read, Held }
 public enum AcademicParticipationDecision { Participating, Declined }
 
-public enum AcademicRelevanceKind { Relevant, Unrelated, Uncertain }
-
 public enum AcademicReviewReasonOrigin { Model, Rule }
 
-public sealed record AcademicMemoryRelevance(AcademicRelevanceKind Kind, string AudienceQuote, string MemoryQuote,
-    string Reason, string MemoryFingerprint);
+/// <summary>
+/// The extraction model judged that this notice is not addressed to the user (from the user's profile, learned rules and
+/// the original), or that it hits one of the user's manual reject rules. The quote is the original wording the judgment
+/// rests on; the program only checks that it is verbatim in the notice and that the reason is one clean line.
+/// </summary>
+public sealed record AcademicModelUnrelated(string Quote, string Reason)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RejectRuleId { get; init; }
+}
 
 public sealed record AcademicLearnedRelevance(string RuleId, string GroupId, string MessageId, string Quote, string Reason);
 
@@ -214,7 +220,8 @@ public sealed partial record AcademicCandidate(string Title, AcademicItemKind Ki
         (ScheduleEvidence is { IsUserCorrected: true } || !AcademicNoticeExtractor.HasProvisionalSchedule(this));
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public AcademicMemoryRelevance? MemoryRelevance { get; init; }
+    // Items saved before this mark may still carry the retired "MemoryRelevance" member; it is ignored on load.
+    public AcademicModelUnrelated? ModelUnrelated { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicLearnedRelevance? LearnedRelevance { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

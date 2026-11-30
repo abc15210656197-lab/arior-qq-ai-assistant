@@ -199,8 +199,8 @@ public sealed partial class AcademicWorkflowStore
         };
         return merged with
         {
-            MemoryRelevance = candidate.MemoryRelevance is { } hint &&
-                AcademicNoticeRelevance.IsValidMemoryHint(merged, hint) ? hint : null,
+            ModelUnrelated = candidate.ModelUnrelated is { } mark &&
+                AcademicNoticeRelevance.IsValidModelUnrelated(mark) ? mark : null,
             LearnedRelevance = AcademicNoticeRelevance.CarryLearnedHint(merged, original.LearnedRelevance)
         };
     }

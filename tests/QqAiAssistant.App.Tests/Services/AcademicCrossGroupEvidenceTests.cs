@@ -38,6 +38,44 @@ public sealed partial class AcademicSavedSourceIntegrationTests
     }
 
     [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    public void ACommunityCancelFromAnotherSenderIsRecordedOnlyOnceTheReviewJudgedItAuthoritative(bool reviewed, bool ownPublisher,
+        bool recorded)
+    {
+        using var fixture = new Fixture(community: true);
+        var original = fixture.AddFirst(communitySource: true);
+        // A cancellation is recorded against the calendar entry the user placed.
+        fixture.Store.SetItemDisposition(original.Id, AcademicItemDisposition.Held);
+        fixture.Store.PlaceHeldItem(original.Id, Day, new TimeOnly(18, 30));
+        var notice = fixture.Notice("班长转达：低碳建筑讲座取消。", publisher: ownPublisher ? Publisher : OtherPublisher);
+        fixture.Receive(notice, new(original.Value.Title, AcademicItemKind.Event, notice.Text, Change: AcademicChange.Cancel)
+        {
+            CalendarCancellationTargetId = original.Id, CancelsWholeSchedule = true, ReviewedCommunityAuthority = reviewed
+        });
+
+        var item = Assert.Single(fixture.Store.Snapshot().Items, entry => entry.Id == original.Id);
+        Assert.Equal(recorded, item.CalendarCancellations is { IsDefaultOrEmpty: false });
+    }
+
+    [Fact]
+    public void ACommunityCancelNeverRecordsOnACardWithAnOfficialSource()
+    {
+        using var fixture = new Fixture(community: true);
+        var original = fixture.AddFirst();
+        fixture.Store.SetItemDisposition(original.Id, AcademicItemDisposition.Held);
+        fixture.Store.PlaceHeldItem(original.Id, Day, new TimeOnly(18, 30));
+        var notice = fixture.Notice("低碳建筑讲座取消。", publisher: OtherPublisher);
+        fixture.Receive(notice, new(original.Value.Title, AcademicItemKind.Event, notice.Text, Change: AcademicChange.Cancel)
+        {
+            CalendarCancellationTargetId = original.Id, CancelsWholeSchedule = true, ReviewedCommunityAuthority = true
+        });
+
+        Assert.Null(Assert.Single(fixture.Store.Snapshot().Items, entry => entry.Id == original.Id).CalendarCancellations);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void AddedMediaKeepsItsOwnGroupAndRevokingEitherGroupScopesBothListAndCatalog(bool community)

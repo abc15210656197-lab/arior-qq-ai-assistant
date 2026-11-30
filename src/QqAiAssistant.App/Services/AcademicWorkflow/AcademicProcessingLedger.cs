@@ -199,29 +199,29 @@ internal static class AcademicProcessingLedgerBuilder
                 reason = $"这条通知仍待处理。原因是{DescribeNoticeFailure(failure)}。";
                 titles = [];
             }
-            else if (candidates.Count == 0)
+            else if (candidates.Count == 0 && rejectedRuleId is null)
             {
                 skipped++;
-                if (rejectedRuleId is not null)
+                outcome = AcademicProcessingEntryOutcome.Background;
+                reason ??= "评估后未产生变更（零变更合法，模型未填写具体原因）。";
+            }
+            // A manual reject rule hit: older answers return no card, current ones a card kept in 与我无关.
+            else if (rejectedRuleId is not null && (candidates.Count == 0 ||
+                candidates.All(c => c.ModelUnrelated?.RejectRuleId == rejectedRuleId)))
+            {
+                skipped++;
+                outcome = AcademicProcessingEntryOutcome.RejectedByRule;
+                if (manualRejectRuleTexts?.TryGetValue(rejectedRuleId, out var ruleText) == true)
                 {
-                    outcome = AcademicProcessingEntryOutcome.RejectedByRule;
-                    if (manualRejectRuleTexts?.TryGetValue(rejectedRuleId, out var ruleText) == true)
-                    {
-                        var prefix = $"命中手动拒收规则「{Truncate(ruleText, 60)}」";
-                        reason = string.IsNullOrWhiteSpace(reason) ? prefix : $"{prefix}：{reason}";
-                    }
-                }
-                else
-                {
-                    outcome = AcademicProcessingEntryOutcome.Background;
-                    reason ??= "评估后未产生变更（零变更合法，模型未填写具体原因）。";
+                    var prefix = $"命中手动拒收规则「{Truncate(ruleText, 60)}」";
+                    reason = string.IsNullOrWhiteSpace(reason) ? prefix : $"{prefix}：{reason}";
                 }
             }
-            else if (candidates.All(c => c.LearnedRelevance is not null))
+            else if (candidates.All(c => c.LearnedRelevance is not null || c.ModelUnrelated is not null))
             {
                 outcome = AcademicProcessingEntryOutcome.Unrelated;
                 skipped++;
-                reason ??= candidates[0].LearnedRelevance!.Reason;
+                reason ??= candidates[0].ModelUnrelated?.Reason ?? candidates[0].LearnedRelevance?.Reason;
             }
             else if (candidates.Any(c => c.Change == AcademicChange.Cancel))
             {

@@ -7,38 +7,50 @@ public sealed class AcademicNoticeRelevanceTests
     private static readonly AcademicProfile Profile = new("Brad", "南京大学", "健雄书院", "2026级", "技术科学9班",
         [new("线性代数", "第一层次 2班")], Gender: "男", ExcludedAudiences: ["体育舞蹈"]);
 
-    [Theory]
-    [InlineData("仅限2025级本科生，周五提交。", "2025级本科生", null, "2025")]
-    [InlineData("参加体育舞蹈的同学请填写名单。", "参加体育舞蹈的同学", null, "体育舞蹈")]
-    [InlineData("仅限女生，今日内报名。", "女生", null, "女生")]
-    [InlineData("线性代数：仅面向3班同学，提交作业。", "3班同学", "线性代数", "3班")]
-    public void Explicit_exclusive_audience_can_be_filtered(string evidence, string audience, string? course, string expected) =>
-        Assert.Contains(expected, AcademicNoticeRelevance.ExclusionReason(Item(evidence, audience, course), Profile));
+    private static readonly AcademicModelUnrelated OnlyGirls = new("仅限女生", "通知仅面向女生，你的资料是男生。");
 
     [Theory]
-    [InlineData("群里有2025级本科生负责组织，请同学们周五提交。", "2025级本科生")]
-    [InlineData("面向2025级及以后学生，周五提交。", "2025级及以后学生")]
-    [InlineData("仅限非2025级同学，周五提交。", "非2025级同学")]
-    [InlineData("面向2025级和2026级同学，周五提交。", "2025级")]
-    [InlineData("面向2025级同学，全校学生也可参加。", "2025级同学")]
-    [InlineData("所有同学在考试前查座位。", "女生")]
-    [InlineData("3班同学请提交材料。", "3班同学")]
-    public void Unclear_or_broad_scope_stays_visible(string evidence, string audience) =>
-        Assert.Null(AcademicNoticeRelevance.ExclusionReason(Item(evidence, audience), Profile));
+    [InlineData("仅限2025级本科生，周五提交。", "2025级本科生")]
+    [InlineData("参加体育舞蹈的同学请填写名单。", "参加体育舞蹈的同学")]
+    [InlineData("仅限女生，今日内报名。", "女生")]
+    [InlineData("线性代数：仅面向3班同学，提交作业。", "3班同学")]
+    [InlineData("仅限修读大学化学的同学，务必登记。", "修读大学化学的同学")]
+    public void The_program_no_longer_hides_a_card_by_comparing_its_audience_with_the_profile(string evidence, string audience) =>
+        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(Item(evidence, audience)), Profile, new HashSet<string>()));
 
     [Fact]
-    public void Unknown_courses_require_a_confirmed_complete_course_list()
+    public void A_card_the_model_marked_unrelated_lands_in_unrelated_with_the_model_reason()
     {
-        var item = Item("仅限修读大学化学的同学，务必登记。", "修读大学化学的同学", "大学化学");
-        Assert.Null(AcademicNoticeRelevance.ExclusionReason(item, Profile));
-        Assert.NotNull(AcademicNoticeRelevance.ExclusionReason(item, Profile with { IsCourseListComplete = true }));
+        var value = Item("仅限女生，今日内报名。", "女生") with { ModelUnrelated = OnlyGirls };
+        Assert.Equal(OnlyGirls.Reason,
+            Assert.Single(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), Profile, new HashSet<string>())).Value);
+        // The user keeping it, or adopting it, puts it back.
+        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), Profile, new HashSet<string> { "item" }));
+    }
+
+    [Fact]
+    public void A_manual_reject_rule_hit_names_the_rule()
+    {
+        var value = Item("拼多多砍一刀，帮忙点一下。", null) with
+        {
+            ModelUnrelated = new AcademicModelUnrelated("拼多多砍一刀", "命中“别记拼多多链接”。") { RejectRuleId = "reject-1" }
+        };
+        Assert.Equal(AcademicNoticeRelevance.RejectRuleReasonPrefix + "命中“别记拼多多链接”。",
+            Assert.Single(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), Profile, new HashSet<string>())).Value);
+    }
+
+    [Fact]
+    public void A_malformed_stored_mark_does_not_hide_the_card()
+    {
+        var value = Item("仅限女生，今日内报名。", "女生") with { ModelUnrelated = OnlyGirls with { Reason = "第一行\n第二行" } };
+        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), Profile, new HashSet<string>()));
     }
 
     [Fact]
     public void Manual_and_restored_items_remain_visible()
     {
         var source = new AcademicSource("message", "official", "通知", DateTimeOffset.UtcNow);
-        var value = Item("仅限2025级本科生，周五提交。", "2025级本科生");
+        var value = Item("仅限女生，周五提交。", "女生") with { ModelUnrelated = OnlyGirls };
         var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UtcNow, ["official"],
             [new("keep", value, AcademicItemStatus.Active, [source]), new("manual", value, AcademicItemStatus.Active, [source], IsManual: true),
              new("hide", value, AcademicItemStatus.Review, [source]), new("unverified", value, AcademicItemStatus.Active, [source with { GroupId = "other" }])],
@@ -53,7 +65,7 @@ public sealed class AcademicNoticeRelevanceTests
         var now = DateTimeOffset.UtcNow;
         var official = new AcademicSource("official-message", "official", "通知", now);
         var community = new AcademicSource("community-message", "community", "交流", now, IsCommunity: true);
-        var value = Item("仅限女生，今日内报名。", "女生");
+        var value = Item("仅限女生，今日内报名。", "女生") with { ModelUnrelated = OnlyGirls };
         var workflow = new AcademicWorkflowSnapshot(true, now, ["official"],
             [new("official-only", value, AcademicItemStatus.Review, [official]),
              new("mixed", value, AcademicItemStatus.Review, [official, community]),
@@ -66,94 +78,6 @@ public sealed class AcademicNoticeRelevanceTests
         Assert.Equal(["mixed", "official-only"], AcademicNoticeRelevance.Classify(workflow, Profile, kept).Keys.Order().ToArray());
         Assert.Equal(["community-only", "mixed", "official-only"], AcademicNoticeRelevance.Classify(workflow, Profile, kept,
             communityGroupIds: new HashSet<string> { "community" }).Keys.Order().ToArray());
-    }
-
-    [Theory]
-    [InlineData("请留意材料提交安排，女生同个时间交给值班老师。", "女生")]
-    [InlineData("女生可于12:45到办公室领取。", "女生")]
-    [InlineData("女生同学可在下午两点领取。", "女生同学")]
-    public void An_exclusive_gender_instruction_overrides_a_previous_model_match(string evidence, string audience)
-    {
-        const string memory = "我在技术科学9班。";
-        var value = Item(evidence, audience) with
-        {
-            MemoryRelevance = new(AcademicRelevanceKind.Relevant, audience, memory, "本班学业通知",
-                AcademicNoticeRelevance.MemoryFingerprint(memory)!)
-        };
-        Assert.Equal("通知仅面向女生", Assert.Single(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), Profile,
-            new HashSet<string>(), memory)).Value);
-    }
-
-    [Theory]
-    [InlineData("女生同个时间交给值班老师。男生请联系班长。", "女生")]
-    [InlineData("仅限女生，周五提交。男同学另外交给班长。", "女生")]
-    [InlineData("女生可于12:45领取，其余同学下午也可领取。", "女生")]
-    [InlineData("请联系女生。可于12:45到办公室领取。", "女生")]
-    [InlineData("女生可于12:45领取。", "男生")]
-    [InlineData("女生同个时间交给值班老师。", null)]
-    public void Gender_inference_does_not_hide_a_mixed_or_unbound_instruction(string evidence, string? audience) =>
-        Assert.Null(AcademicNoticeRelevance.ExclusionReason(Item(evidence, audience), Profile));
-
-    [Fact]
-    public void Gender_branches_are_separated_only_when_the_applicable_instruction_is_retained_from_the_same_source()
-    {
-        const string ownClause = "请男生于11.04（周三）中午12：45到13：15将承诺书（撕下只有半张）交到办公室给我";
-        var female = Item(ownClause + "，女生同个时间交给值班老师。", "女生");
-        var workflow = SingleItemWorkflow(female);
-        var kept = new HashSet<string>();
-        Assert.Empty(AcademicNoticeRelevance.Classify(workflow, Profile, kept));
-
-        var source = Assert.Single(workflow.Items[0].Sources);
-        var male = new AcademicItem("male", Item(ownClause, "男生"), AcademicItemStatus.Review, [source]);
-        var split = workflow with { Items = [workflow.Items[0], male] };
-        Assert.Equal("item", Assert.Single(AcademicNoticeRelevance.Classify(split, Profile, kept)).Key);
-        Assert.Equal("item", Assert.Single(AcademicNoticeRelevance.Classify(split, Profile, kept, onlyItemId: "item")).Key);
-        Assert.Empty(AcademicNoticeRelevance.Classify(split, Profile, kept, onlyItemId: "male"));
-        Assert.Empty(AcademicNoticeRelevance.Classify(split with
-        {
-            Items = [workflow.Items[0], male with { Sources = [source with { MessageId = "different" }] }]
-        }, Profile, kept));
-        Assert.Empty(AcademicNoticeRelevance.Classify(split with
-        {
-            Items = [workflow.Items[0], male with { Status = AcademicItemStatus.Dismissed }]
-        }, Profile, kept));
-    }
-
-    [Fact]
-    public void Memory_exclusion_requires_the_current_document_and_can_be_overridden()
-    {
-        const string memory = "我修读物理学 3 班。";
-        var value = WithHint(Item("物理学作业仅限2班同学，周五提交。", "2班同学", "物理学"), memory);
-        var workflow = SingleItemWorkflow(value);
-        Assert.Equal("仅适用物理学2班", Assert.Single(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string>(), memory)).Value);
-        Assert.Empty(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string>(), memory + "已调整班级。"));
-        Assert.Empty(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string> { "item" }, memory));
-        Assert.Empty(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string>(), ""));
-        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value with
-        {
-            MemoryRelevance = value.MemoryRelevance! with { MemoryQuote = "没写在记忆里的班级" }
-        }), Profile, new HashSet<string>(), memory));
-    }
-
-    [Theory]
-    [InlineData("物理学作业面向2班同学及3班同学，周五提交。")]
-    [InlineData("物理学作业仅限2班同学，周五提交。其他学生也可参加。")]
-    [InlineData("物理学作业仅限2班同学，或接受其他学生报名。")]
-    [InlineData("物理学2班同学负责收集资料，请大家周五提交。")]
-    public void Model_does_not_hide_a_notice_with_unconfirmed_or_broad_scope(string evidence)
-    {
-        const string memory = "我修读物理学 3 班。";
-        var value = WithHint(Item(evidence, "2班同学", "物理学"), memory);
-        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), Profile, new HashSet<string>(), memory));
-    }
-
-    [Fact]
-    public void Model_does_not_override_a_confirmed_course_section_match()
-    {
-        const string memory = "我修读物理学 3 班。";
-        var profile = Profile with { Courses = [new("物理学", "2班")] };
-        var value = WithHint(Item("物理学作业仅限2班同学，周五提交。", "2班同学", "物理学"), memory);
-        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value), profile, new HashSet<string>(), memory));
     }
 
     [Fact]
@@ -171,17 +95,31 @@ public sealed class AcademicNoticeRelevanceTests
             Assert.Single(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string>(), learnedRules: rules)).Value);
         Assert.Empty(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string>()));
         Assert.Empty(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string> { "item" }, learnedRules: rules));
+        // The quote must still be in the card's original.
         Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value with { Evidence = "周六有一个考试。" }),
-            Profile, new HashSet<string>(), learnedRules: rules));
-        Assert.Empty(AcademicNoticeRelevance.Classify(SingleItemWorkflow(value with { DateRole = AcademicDateRole.Deadline }),
             Profile, new HashSet<string>(), learnedRules: rules));
     }
 
-    private static AcademicCandidate WithHint(AcademicCandidate value, string memory) => value with
+    [Fact]
+    public void A_learned_rule_the_model_applied_to_a_deadline_or_a_revised_card_still_routes_it()
     {
-        MemoryRelevance = new(AcademicRelevanceKind.Unrelated, "2班同学", memory, "仅适用物理学2班",
-            AcademicNoticeRelevance.MemoryFingerprint(memory)!)
-    };
+        var value = Item("周六有个旧展回放，仅供参考。", null) with
+        {
+            LearnedRelevance = new("rule", "official", "message", "仅供参考", "你通常略过展览回放。"),
+            DateRole = AcademicDateRole.Deadline, Date = new DateOnly(2026, 12, 5), Change = AcademicChange.Update
+        };
+        var rule = new AcademicLearnedMemory("rule", "展览回放", "仅供参考的回放", "relevance_rule", [], ["official"], DateTimeOffset.UtcNow);
+        var rules = new Dictionary<string, AcademicLearnedMemory> { [rule.Id] = rule };
+        var workflow = SingleItemWorkflow(value);
+        var revised = workflow with
+        {
+            Items = [workflow.Items[0] with { PreviousValues = [new(value with { Date = new DateOnly(2026, 12, 4) },
+                workflow.Items[0].Sources[0], DateTimeOffset.UtcNow)] }]
+        };
+        Assert.StartsWith(AcademicNoticeRelevance.LearnedReasonPrefix,
+            Assert.Single(AcademicNoticeRelevance.Classify(workflow, Profile, new HashSet<string>(), learnedRules: rules)).Value);
+        Assert.Single(AcademicNoticeRelevance.Classify(revised, Profile, new HashSet<string>(), learnedRules: rules));
+    }
 
     private static AcademicWorkflowSnapshot SingleItemWorkflow(AcademicCandidate value)
     {

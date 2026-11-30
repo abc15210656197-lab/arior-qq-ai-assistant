@@ -27,24 +27,24 @@ public sealed class AcademicCompletionConditionTests
     [InlineData("如果尚未提交实验报告请于11月13日前补交是否可以？")]
     [InlineData("听说如果还没提交请于11月13日前补交实验报告。")]
     [InlineData("如果尚未提交实验报告请注意不是11月13日前截止。")]
-    public async Task AConditionalOrDisputedScheduleStillNeedsReview(string original)
+    public async Task AConditionalOrDisputedScheduleIsNoLongerHeldByDoubtWords(string original)
     {
+        // Whether a conditional or disputed date is tentative is the model's call (needs_review); the program's doubt-word
+        // list no longer holds it. Other fact checks (for example the cited date) still apply.
         var candidate = await Extract(original);
 
-        Assert.True(candidate.NeedsReview);
-        // Date-role validation may reject the candidate before the uncertainty rule.
-        // Either way, an ambiguous schedule must retain a concrete review reason.
-        Assert.False(string.IsNullOrWhiteSpace(candidate.ReviewReason));
+        Assert.NotEqual(AcademicNoticeExtractor.TentativeScheduleReviewReason, candidate.ReviewReason);
     }
 
     [Theory]
     [InlineData("如果已完成实验报告请取消11月13日的实验报告提交安排。", "cancel")]
     [InlineData("实验报告提交日期改为11月13日，如果已完成请忽略。", "update")]
-    public async Task ChangesKeepTheConservativeWholeSentencePolicy(string original, string change)
+    public async Task ChangesAreNoLongerHeldByDoubtWords(string original, string change)
     {
         var candidate = await Extract(original, change);
 
-        Assert.True(candidate.NeedsReview);
+        Assert.NotEqual(AcademicNoticeExtractor.TentativeScheduleReviewReason, candidate.ReviewReason);
+        Assert.NotEqual(AcademicCandidate.UnresolvedScheduleChangeReviewReason, candidate.ReviewReason);
     }
 
     private static async Task<AcademicCandidate> Extract(string original, string change = "create")

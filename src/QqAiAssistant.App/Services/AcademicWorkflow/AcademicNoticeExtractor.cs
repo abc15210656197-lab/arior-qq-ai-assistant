@@ -86,7 +86,6 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex Reschedule = Pattern(
         "(?:改(?:期)?|调(?:整)?|变更|更正|推迟|延期|顺延|提前)(?:为|至|到|在)|延至|(?:改期|时间调整)[：:]");
     private static readonly Regex Cancellation = Pattern("取消|撤销|作废|停办|不再(?:举行|进行|举办|组织|开课|开考)");
-    private static readonly Regex CancellationReversed = Pattern("原(?:计划|定)(?:要|将|拟)?取消|照常|恢复");
     private static readonly Regex ProposedChange = Pattern(
         "(?:请(?:求|问|考虑)?|建议|考虑|计划|申请|拟|提议|能否|能不能)(?:改期|改为|改至|调整|取消|撤销|推迟|延期|提前)");
     private static readonly Regex GenericTitle = Pattern("^(?:考试|期中考试|期末考试|作业|测验|讲座|活动|上课|课程|补课|会议|报名)$");
@@ -309,8 +308,8 @@ public sealed partial class AcademicNoticeExtractor
         }
 
         var memory = WorkspaceMemoryPrompt.Capture(workspaceMemory, _ => InvalidMemory());
-        var memoryFingerprint = AcademicNoticeRelevance.MemoryFingerprint(memory);
         var relevanceRules = ReadLearnedRelevanceRules(dynamicContextMemory);
+        var rejectRules = ReadManualRejectRuleIds(dynamicContextMemory);
         var academicImages = CollectAcademicImages(byId, contextByAnchor.Values.SelectMany(items => items));
         var fragments = OpenFragmentAliases(byId.Values);
         var batchGroupId = byId.Values.First().Source.GroupId;
@@ -382,18 +381,24 @@ public sealed partial class AcademicNoticeExtractor
                     result.DecisionReasons[notice.Source.MessageId] = cleanedReason;
                 }
                 var manuallyRejected = false;
+                string? rejectedRuleId = null;
                 if (IsText(row.RejectedRuleId, 160))
                 {
-                    result.RejectedRuleIds[notice.Source.MessageId] = row.RejectedRuleId.Trim();
+                    rejectedRuleId = row.RejectedRuleId.Trim();
+                    result.RejectedRuleIds[notice.Source.MessageId] = rejectedRuleId;
                     manuallyRejected = row.Disposition == "background";
                 }
                 var context = contextByAnchor.GetValueOrDefault(row.Source);
                 var targets = targetsByAnchor.GetValueOrDefault(row.Source);
                 var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
-                        ? ValidateCandidate(item, notice, context, targets, memory, memoryFingerprint, row.Source, relevanceRules, Options)
-                        : ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules, communityOnly: false, Options, row.Source))
+                        ? ValidateCandidate(item, notice, context, targets, row.Source, relevanceRules, Options)
+                        : ParseUnverifiedCandidate(item, notice, context, targets, relevanceRules, communityOnly: false, Options, row.Source))
                     .OfType<AcademicCandidate>()
                     .Distinct());
+                candidates = ApplyRejectRule(candidates, rejectedRuleId, rejectRules,
+                    repairable: verifyWithProgram && notice.RepairFeedback is null);
+                // D-107: a card kept in 与我无关 for a manual reject rule is still a rule hit.
+                manuallyRejected |= candidates.Any(candidate => candidate.ModelUnrelated?.RejectRuleId is not null);
                 CaptureSingleMatchReason(candidates, row, result.DecisionReasons.GetValueOrDefault(notice.Source.MessageId));
                 result[notice.Source.MessageId] = candidates;
                 if (recheckExisting) ReadBackgroundEvidence(result, row, notice);
@@ -438,6 +443,7 @@ public sealed partial class AcademicNoticeExtractor
         if (!repairRound && (verifyWithAi || _reviewSchedules))
             await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial, cancellationToken,
                 verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
+        if (!repairRound) SettleUnreviewedReadings(result, notices);
         // The repair round's cards are settled with the rest once its answers are taken in.
         if (!repairRound)
             await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, cancellationToken, acceptPartial).ConfigureAwait(false);
@@ -525,9 +531,9 @@ public sealed partial class AcademicNoticeExtractor
     /// <summary>The reason given to the model with a repair re-read. Names the rule only, never quotes its reply.</summary>
     internal static string RepairFeedbackFor(DiagnosticFailure rule) => rule switch
     {
-        DiagnosticFailure.ExtractionQuoteNotFound => "引文无法在原文中逐字找到。evidence 和各引文字段必须逐字复制原文片段，不得改写或拼接。",
+        DiagnosticFailure.ExtractionQuoteNotFound => "引文无法在原文中逐字找到。evidence、unrelated.quote 和各引文字段必须逐字复制原文片段，不得改写或拼接。",
         DiagnosticFailure.ExtractionItemText => "事项标题或文字字段为空、过长，或不是从原文得来的说法。",
-        DiagnosticFailure.ExtractionFieldValue => "有字段的取值不在允许范围内，例如 kind、change、date_role，或日期、时刻的格式。",
+        DiagnosticFailure.ExtractionFieldValue => "有字段的取值不在允许范围内，例如 kind、change、date_role，日期、时刻的格式，或 rejected_rule_id 不是本轮给出的拒收规则。",
         DiagnosticFailure.ExtractionTargetItem => "target_item 指向的已保存事项不存在，或不属于本群更早的未完成同源事项；跨群同一事项请用 change=create 并填写 same_saved_item。",
         DiagnosticFailure.ExtractionItemCount => "items 缺失，或事项数超过上限。",
         DiagnosticFailure.ExtractionDisposition => "disposition 与 items 不一致，或 decision_reason 过长。",
@@ -715,8 +721,7 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicCandidate? ValidateCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
-        string? memory, string? memoryFingerprint, string sourceAlias, IReadOnlyDictionary<string, string> relevanceRules,
-        AcademicAdvancedOptions? advanced = null)
+        string sourceAlias, IReadOnlyDictionary<string, string> relevanceRules, AcademicAdvancedOptions? advanced = null)
     {
         advanced ??= AcademicAdvancedOptions.Default;
         if (ReadCalendarCancellation(item, notice, targets, community: false) is { } cancellation)
@@ -735,7 +740,7 @@ public sealed partial class AcademicNoticeExtractor
             if (proposal is null && item.Change is "update" or "cancel" && item.TargetItem is { } id &&
                 targets?.ContainsKey(id) == true)
             {
-                proposal = ParseUnverifiedCandidate(item, notice, context, targets, memory, memoryFingerprint, relevanceRules,
+                proposal = ParseUnverifiedCandidate(item, notice, context, targets, relevanceRules,
                     communityOnly: false, advanced, sourceAlias);
                 proposal = proposal?.RequireReview(AnchorQuoteReviewReason(notice));
             }
@@ -852,17 +857,25 @@ public sealed partial class AcademicNoticeExtractor
             date ??= contextClaimed ? inferred.Date : UseInferredDate(item.Date, item.DateQuote, inferred);
         // Where the local reading finds no date at all, a date the model cites verbatim is accepted pending an independent
         // review of the claim: a wording the reader does not know ("周天，22号") is not a failed verification. Where the
-        // local reading finds a different date, the conflict still holds the model's date back as before.
+        // local reading finds a different date, a date the model cites verbatim goes to the same review, which is shown both
+        // readings; a date it does not cite verbatim is still held back as before.
         var awaitsScheduleReview = false;
         var onlyClockAwaitsReview = false;
+        AcademicScheduleReading? localReading = null;
         if (unrepresentableRange is not null || options is not null)
             date = null;
         else if (change == AcademicChange.Create || supplement)
         {
             if (date != inferred.Date)
             {
-                date = inferred.Date is null ? groundedDate : null;
+                var conflicting = inferred.Date is not null && groundedDate is not null;
+                date = inferred.Date is null || conflicting ? groundedDate : null;
                 awaitsScheduleReview = date is not null;
+                if (conflicting)
+                    localReading = new(inferred.Date!.Value, inferred.Time, inferred.EndTime, inferred.DateSource, inferred.TimeSource)
+                    {
+                        Evidence = inferred.Evidence ?? quote, Wording = inferred.Time is null ? inferred.Wording : null
+                    };
             }
             if (date is null && inferred.Date is null && !item.DateWasLeftBlank && !contextClaimed &&
                 QuotedUnparsedDate(item, timingEvidence, localDate) is { } spokenDate)
@@ -894,11 +907,17 @@ public sealed partial class AcademicNoticeExtractor
         if (time is null && date is not null && !item.TimeWasLeftBlank && advanced.EveningClock == AcademicEveningClock.ReadLocally &&
             EveningClock(item, timingEvidence) is { } evening)
             time = evening;
-        // Where the local reader did read a different clock for this date, that reading stands and the model's clock stays a
-        // suggestion, as before; only a clock it could not read at all goes to the review.
+        // A clock the local reader could not read at all goes to the review. For a new item or a supplement, so does a cited
+        // clock where the local reader read a different one for this date: the review is shown both readings.
         if (time is null && date is not null && !item.TimeWasLeftBlank && !contextClaimed && change != AcademicChange.Cancel &&
-            (inferred.Time is null || date != inferred.Date) && CitedClock(item, timingEvidence, kind) is { } citedClock)
+            (inferred.Time is null || date != inferred.Date || change == AcademicChange.Create || supplement) &&
+            CitedClock(item, timingEvidence, kind) is { } citedClock)
         {
+            if (date == inferred.Date && inferred.Time is { } localClock && localClock != citedClock)
+                localReading = new(date.Value, localClock, inferred.EndTime, inferred.DateSource, inferred.TimeSource)
+                {
+                    Evidence = inferred.Evidence ?? quote
+                };
             time = citedClock;
             endTime = advanced.PendingEndTime == AcademicPendingEndTime.Drop ? null : CitedEndClock(item, timingEvidence, time);
             onlyClockAwaitsReview = !awaitsScheduleReview;
@@ -951,43 +970,46 @@ public sealed partial class AcademicNoticeExtractor
             (item.DateRole == "deadline" || time == AcademicClockTime.EndOfDay);
         if (noticeHasForbiddenDeadline && time == AcademicClockTime.EndOfDay)
             time = null;
+        // Whether a date is a start or a cutoff is the model's call. The local wording rules only fill in a role the model
+        // left open, or one for an item without a date; 24:00 is always a cutoff.
         var role = kind == AcademicItemKind.Notice || unrepresentableRange is not null ? AcademicDateRole.Unspecified :
             time == AcademicClockTime.EndOfDay || kind == AcademicItemKind.Task && registration is not null && item.DateRole == "deadline"
-                ? AcademicDateRole.Deadline :
-            ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote);
+                ? AcademicDateRole.Deadline : (date is null ? null : item.DateRole) switch
+            {
+                "deadline" => AcademicDateRole.Deadline,
+                "start" => AcademicDateRole.Start,
+                _ => ReadDateRole(kind, change, date, source.Clause, contextEvidence?.Quote)
+            };
         if (restated.Date is not null && role == AcademicDateRole.Unspecified) role = AcademicDateRole.Start;
-        // Where the local wording rules see no cutoff or start word, the model's stated role goes to the review too.
-        if (awaitsScheduleReview && role == AcademicDateRole.Unspecified && kind != AcademicItemKind.Notice && date is not null)
-            role = item.DateRole switch { "deadline" => AcademicDateRole.Deadline, "start" => AcademicDateRole.Start, _ => role };
-        var roleMismatch = role != AcademicDateRole.Unspecified && item.DateRole is not null && item.DateRole != "unspecified" &&
-            item.DateRole != (role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => "unspecified" });
         var optionsMismatch = item.DateOptions is { Length: > 0 } &&
             (options is null || !DateOptionsMatch(item.DateOptions, options));
         // A new message whose cited schedule differs from the saved item the model matched it to is a change, whether or
         // not it says "改到" or "推迟". The cited date passed the local check; whether this message really moves that item
-        // is left to the independent review, which sees the saved item next to the message.
+        // (and is not a mere proposal) is left to the independent review, which sees the saved item next to the message.
         var reviewedChange = change == AcademicChange.Update && target is not null && !update.Success && titleGrounded &&
-            date is not null && (date != target.Item.Value.Date || time is not null && time != target.Item.Value.Time) &&
-            !ProposedChange.IsMatch(source.Clause) && !Cancellation.IsMatch(source.Clause);
+            date is not null && (date != target.Item.Value.Date || time is not null && time != target.Item.Value.Time);
         if (reviewedChange) { awaitsScheduleReview = true; onlyClockAwaitsReview = false; }
         // A cancellation the model reads without an explicit cancel word goes to the review with the saved item, unless the
-        // user requires the word. A reversal ("照常"), a reschedule or a mere proposal in the same sentence still holds it.
+        // user requires the word.
         var reviewedCancel = change == AcademicChange.Cancel && target is not null && titleGrounded &&
-            advanced.Cancellation == AcademicCancellationJudgement.ModelThenReview && !Cancellation.IsMatch(quote) &&
-            !CancellationReversed.IsMatch(source.Clause) && !Reschedule.IsMatch(source.Clause) && !ProposedChange.IsMatch(source.Clause);
+            advanced.Cancellation == AcademicCancellationJudgement.ModelThenReview && !Cancellation.IsMatch(quote);
         var resolvedSameSavedItemId = ResolveCatalogItemId(notice, item.SameSavedItem);
         var explicitCorrection = notice.Source.IsCommunity && item.ScheduleCorrection && date is not null &&
             resolvedSameSavedItemId is not null &&
             (contextEvidence is null || contextEvidence.Source == notice.Source);
+        // Whether a message is tentative, a proposal or a change is the model's call (needs_review). The program holds a
+        // change only where its new content cannot be checked against the original, and a cancellation without a cancel
+        // word that cannot go to the review (the user requires the word, or there is no saved item to show the review).
         var changeNeedsReview = !reviewedChange && !reviewedCancel && change switch
         {
-            AcademicChange.Update => ProposedChange.IsMatch(source.Clause) || (update.Success
+            AcademicChange.Update => update.Success
                 ? date is null || ScheduleDateTokens(newSchedule).Length != 1 ||
                     (time is null && TimeToken.IsMatch(source.Clause.AsSpan(0, newTiming.Offset)))
-                : !addsGroundedSupplement || restated.Date is null && Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause)),
-            AcademicChange.Cancel => !Cancellation.IsMatch(quote) || CancellationReversed.IsMatch(source.Clause) ||
-                Reschedule.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause),
-            _ => kind != AcademicItemKind.Notice && (Cancellation.IsMatch(source.Clause) || ProposedChange.IsMatch(source.Clause) ||
+                : !addsGroundedSupplement,
+            AcademicChange.Cancel => !Cancellation.IsMatch(quote),
+            // Kept: a change or cancellation returned as a new item is marked as an unresolved schedule change, which the
+            // store uses to attach it to the matched card instead of creating a second, active card with the new time.
+            _ => kind != AcademicItemKind.Notice && (Cancellation.IsMatch(source.Clause) ||
                 !explicitCorrection && (PriorSchedule.IsMatch(source.Clause) || Reschedule.IsMatch(source.Clause)))
         };
         string? reviewRule = null;
@@ -1008,34 +1030,16 @@ public sealed partial class AcademicNoticeExtractor
             {
                 AcademicChange.Update => UngroundedUpdateReviewReason,
                 AcademicChange.Cancel => "原文不足以确认这项安排已经取消。",
-                _ when PriorSchedule.IsMatch(source.Clause) || Reschedule.IsMatch(source.Clause) || Cancellation.IsMatch(source.Clause) =>
-                    AcademicCandidate.UnresolvedScheduleChangeReviewReason,
-                _ when details is not null && HasUnverifiedSummaryTiming(details, notice.Text, contextEvidence?.Quote, approximatePeriod) =>
-                    "模型摘要中的时间表述未能从引用的原文直接核实，请确认。",
-                _ => UngroundedDateReviewReason
+                _ => AcademicCandidate.UnresolvedScheduleChangeReviewReason
             };
         else if (contextNeedsReview)
             reviewRule = "日期或时刻来自关联消息，需要核对它是否适用于这项安排。";
-        else if (roleMismatch)
-            reviewRule = "模型给出的时间用途与原文不符，请核对是开始时间还是截止时间。";
         else if (optionsMismatch || item.Date is not null && date is null)
             reviewRule = "模型给出的日期或可选日期无法在原文中核实。";
         else if (InstructionLikeText.IsMatch(source.Clause))
             reviewRule = "原文含有类似指令的文字，请核对这项安排是否属实。";
-        // A new item is checked for doubt words only where they qualify a date or time (the same
-        // comma-delimited segment: "暂定11月13日", "不是11月13日考试"). Elsewhere in the sentence
-        // ("…，如果有问题请联系助教") they say nothing about the arrangement; whether the arrangement is
-        // tentative for other reasons is the model's call (needs_review with a concrete reason).
-        // A change or cancellation of an existing item keeps the whole-sentence check.
-        else if (change == AcademicChange.Create
-            ? IsDoubtfulScheduleQuote(quote, notice.Text) ||
-                options is not null && HasDoubtfulSchedule(options.Evidence) ||
-                date is not null && date == inferred.Date && inferred.Evidence is { } widened && HasDoubtfulSchedule(widened)
-            : IsUncertainQuote(quote, notice.Text) ||
-                date is not null && date == inferred.Date && inferred.Evidence is { } expanded && Uncertain.IsMatch(expanded))
-            reviewRule = TentativeScheduleReviewReason;
-        else if (change != AcademicChange.Cancel && date < localDate)
-            reviewRule = "事项日期早于这条通知的发送日期，需要核对。";
+        // Doubt words ("暂定", "如果") and a date before the message are no longer held by the program: whether the
+        // arrangement is tentative or misdated is the model's call (needs_review with a concrete reason).
         else if (item.EndTime is not null && endTime is null || time is null && (item.Time is not null ||
             !item.TimeWasLeftBlank && change != AcademicChange.Cancel && (TimeToken.IsMatch(newSchedule) ||
                 date is not null && date == inferred.Date && inferred.HasTimeClue)))
@@ -1069,7 +1073,8 @@ public sealed partial class AcademicNoticeExtractor
             ExplicitScheduleCorrection = explicitCorrection,
             ScheduleChangeAffectsPlans = item.ScheduleChangeAffectsPlans && date is not null &&
                 (explicitCorrection || change == AcademicChange.Update && target is not null),
-            MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
+            // A first reading whose mark fails the fact check is sent back once; the re-read keeps the card visible.
+            ModelUnrelated = ReadModelUnrelated(item, notice, repairable: !notice.Source.IsCommunity && notice.RepairFeedback is null),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             ScheduleWording = wording,
             UnrepresentableRange = unrepresentableRange,
@@ -1093,7 +1098,16 @@ public sealed partial class AcademicNoticeExtractor
         if (awaitsScheduleReview && candidate.Date is not null)
         {
             // Until the independent review answers, the claim is held for review; the review clears this reason only.
-            candidate = candidate with { AwaitsScheduleReview = true, OnlyClockAwaitsReview = onlyClockAwaitsReview };
+            candidate = candidate with
+            {
+                AwaitsScheduleReview = true, OnlyClockAwaitsReview = onlyClockAwaitsReview,
+                // Where the local reader read the date or clock differently, the review is shown both readings.
+                ScheduleReadings = localReading is null ? null : new(
+                    new(candidate.Date.Value, candidate.Time, candidate.EndTime,
+                        IsText(item.DateQuote, 48) ? item.DateQuote.Trim() : null,
+                        candidate.Time is not null && IsText(item.TimeQuote, 48) ? item.TimeQuote.Trim() : null),
+                    localReading)
+            };
             if (reviewRule is null && !item.NeedsReview) return candidate.RequireReview(PendingScheduleReviewReason);
         }
         if (ExtractionModelReason(item) is { } modelReason)
@@ -1126,7 +1140,7 @@ public sealed partial class AcademicNoticeExtractor
     /// </summary>
     private static AcademicCandidate? ParseUnverifiedCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
-        string? memory, string? memoryFingerprint, IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly,
+        IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly,
         AcademicAdvancedOptions? advanced = null, string? sourceAlias = null)
     {
         advanced ??= AcademicAdvancedOptions.Default;
@@ -1268,7 +1282,7 @@ public sealed partial class AcademicNoticeExtractor
             ScheduleChangeAffectsPlans = item.ScheduleChangeAffectsPlans && item.Change == "update" &&
                 date is not null && groundedEvidence is not null && (target is not null ||
                     communityOnly && item.TargetItem is null && ResolveCatalogItemId(notice, item.SameSavedItem) is not null),
-            MemoryRelevance = ReadMemoryRelevance(item, notice.Text, evidence, audience, memory, memoryFingerprint),
+            ModelUnrelated = ReadModelUnrelated(item, notice, repairable: false),
             GroupCourse = GroundGroupCourse(item.GroupCourse, notice),
             TargetItemId = target?.Item.Id,
             ReviewReason = reviewReason,
@@ -1298,29 +1312,38 @@ public sealed partial class AcademicNoticeExtractor
         }
     }
 
-    private static AcademicMemoryRelevance? ReadMemoryRelevance(ReplyItem item, string original, string evidence,
-        string? audience, string? memory, string? memoryFingerprint)
+    /// <summary>
+    /// The model's mark that this card is not addressed to the user. Whether it is, is the model's call; the program checks
+    /// only that the quote is in this notice's original and that the reason is one clean line. A mark that fails on a first
+    /// reading sends the notice back once (repairable); otherwise the mark is dropped and the card stays in the normal list.
+    /// </summary>
+    private static AcademicModelUnrelated? ReadModelUnrelated(ReplyItem item, AcademicNotice notice, bool repairable)
     {
-        if (memory is null || memoryFingerprint is null || !IsText(item.AudienceQuote, 96) ||
-            !IsText(item.MemoryQuote, 120) || !IsText(item.RelevanceReason, 160) ||
-            !item.Evidence.Contains(item.AudienceQuote, StringComparison.Ordinal) ||
-            !evidence.Contains(item.AudienceQuote, StringComparison.Ordinal) ||
-            !memory.Contains(item.MemoryQuote, StringComparison.Ordinal) ||
-            ContainsCitation(item.AudienceQuote) || ContainsCitation(item.MemoryQuote) || ContainsCitation(item.RelevanceReason))
-            return null;
-        var kind = item.Relevance switch
-        {
-            "relevant" => AcademicRelevanceKind.Relevant,
-            "unrelated" => AcademicRelevanceKind.Unrelated,
-            "uncertain" => AcademicRelevanceKind.Uncertain,
-            _ => (AcademicRelevanceKind?)null
-        };
-        if (kind == AcademicRelevanceKind.Unrelated && (audience is null ||
-            !item.AudienceQuote.Contains(audience, StringComparison.Ordinal) ||
-            !AcademicNoticeRelevance.AllowsUnrelatedFromOriginal(original))) return null;
-        return kind is { } accepted
-            ? new(accepted, item.AudienceQuote, item.MemoryQuote, item.RelevanceReason, memoryFingerprint)
+        if (item.Unrelated is not { } entry) return null;
+        var quote = IsText(entry.Quote, AcademicNoticeRelevance.MaximumUnrelatedQuoteLength, multiline: true)
+            ? AcademicQuoteGrounding.Find(notice.Text, entry.Quote.Trim(), AcademicNoticeRelevance.MaximumUnrelatedQuoteLength)
             : null;
+        var reason = IsText(entry.Reason, AcademicNoticeRelevance.MaximumUnrelatedReasonLength) && !ContainsCitation(entry.Reason)
+            ? entry.Reason.Trim() : null;
+        if (quote is not null && reason is not null) return new(quote, reason);
+        if (repairable) throw Rejected(quote is null ? DiagnosticFailure.ExtractionQuoteNotFound : DiagnosticFailure.ExtractionItemText);
+        return null;
+    }
+
+    /// <summary>
+    /// Cards the model put in 与我无关 for one of the user's manual reject rules name that rule. A rule id that is not
+    /// among the user's rules sends the notice back once; a re-read that still names no such rule keeps its cards visible.
+    /// </summary>
+    private static AcademicCandidate[] ApplyRejectRule(AcademicCandidate[] candidates, string? ruleId,
+        IReadOnlySet<string> rules, bool repairable)
+    {
+        if (ruleId is null || !candidates.Any(candidate => candidate.ModelUnrelated is not null)) return candidates;
+        if (rules.Contains(ruleId))
+            return candidates.Select(candidate => candidate.ModelUnrelated is { } mark
+                ? candidate with { ModelUnrelated = mark with { RejectRuleId = ruleId } } : candidate).ToArray();
+        if (repairable) throw Rejected(DiagnosticFailure.ExtractionFieldValue);
+        return candidates.Select(candidate => candidate.ModelUnrelated is null ? candidate
+            : candidate with { ModelUnrelated = null }).ToArray();
     }
 
     private static bool ContainsCitation(string text) => text.Contains("message_id:", StringComparison.OrdinalIgnoreCase);
@@ -2671,10 +2694,12 @@ public sealed partial class AcademicNoticeExtractor
         public string? Course { get; init; }
         public string? GroupCourse { get; init; }
         public string? Audience { get; init; }
-        public string? Relevance { get; init; }
-        public string? AudienceQuote { get; init; }
-        public string? MemoryQuote { get; init; }
-        public string? RelevanceReason { get; init; }
+        // Retired relevance marker. Still accepted on the wire so an answer in the earlier shape is not rejected; ignored.
+        public JsonElement? Relevance { get; init; }
+        public JsonElement? AudienceQuote { get; init; }
+        public JsonElement? MemoryQuote { get; init; }
+        public JsonElement? RelevanceReason { get; init; }
+        public UnrelatedReply? Unrelated { get; init; }
         public LearnedRelevanceReply? LearnedRelevance { get; init; }
         public string? Location { get; init; }
         public string? LocationSource { get; init; }

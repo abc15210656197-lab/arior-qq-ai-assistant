@@ -350,25 +350,174 @@ public sealed class AcademicScheduleReviewTests
     }
 
     [Theory]
-    [InlineData("11月20日交实验报告可能需要打印。", true)]
-    [InlineData("实验报告初定11月20日交。", false)]
-    public async Task A_doubt_word_beside_the_date_is_settled_by_the_review(string post, bool dateIsFirm)
+    [InlineData("11月20日交实验报告可能需要打印。")]
+    [InlineData("实验报告初定11月20日交。")]
+    [InlineData("11月20日前提交实验报告（如果已提交请忽略）。")]
+    public async Task Doubt_words_no_longer_hold_a_card_only_the_models_own_flag_does(string post)
+    {
+        string Answer(bool flagged) => JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "实验报告", kind = "task", evidence = post, change = "create",
+                date = "2026-11-20", date_quote = "11月20日", needs_review = flagged, review_reason = flagged ? "日期只是初定。" : null } } }
+        });
+
+        // Where the local reader cannot read the date, the cited date goes to the independent review, not to a doubt-word hold.
+        var plain = Assert.Single((await Extractor(new ScriptedClient(Reply(Answer(false)), Reply("""[{"id":"r1","consistent":true}]""")))
+            .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+        Assert.Equal(new DateOnly(2026, 11, 20), plain.Date);
+        Assert.Null(plain.ReviewReason);
+        Assert.False(plain.NeedsReview);
+
+        var flagged = Assert.Single((await new AcademicNoticeExtractor(new ScriptedClient(Reply(Answer(true))))
+            .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+        Assert.True(flagged.NeedsReview);
+        Assert.Equal("日期只是初定。", flagged.ReviewReason);
+    }
+
+    [Fact]
+    public async Task A_date_before_the_message_no_longer_forces_a_review()
+    {
+        const string post = "请于11月10日前提交报告。";
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "提交报告", kind = "task", evidence = post, change = "create",
+                date_role = "deadline", date = "2026-11-10", date_quote = "11月10日" } } }
+        });
+        // The local reader does not read dates before the message, so the cited date goes to the independent review like
+        // any date it cannot read; the program itself no longer holds it for being early.
+        var candidate = Assert.Single((await Extractor(new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":true}]""")))
+            .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, 10), candidate.Date);
+        Assert.False(candidate.NeedsReview);
+        var unreviewed = Assert.Single((await new AcademicNoticeExtractor(new ScriptedClient(Reply(reply)))
+            .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+        Assert.DoesNotContain("早于", unreviewed.ReviewReason ?? "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_models_start_or_cutoff_is_used_instead_of_the_wording_rules()
+    {
+        const string post = "11月22日到教101集合。";
+        var reply = JsonSerializer.Serialize(new[]
+        {
+            new { source = "m1", items = new[] { new { title = "到教101集合", kind = "task", evidence = post, change = "create",
+                date_role = "start", date = "2026-11-22", date_quote = "11月22日" } } }
+        });
+        var candidate = Assert.Single((await Extractor(new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":true}]""")))
+            .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+
+        Assert.Equal(AcademicDateRole.Start, candidate.DateRole);
+        Assert.Null(candidate.ReviewReason);
+        Assert.False(candidate.NeedsReview);
+    }
+
+    // The local reader takes the submission date; the model cites the other date in the same sentence.
+    private const string ConflictPost = "请于11月20日前提交实验报告，11月22日课上讲评。";
+    private static readonly string ConflictExtraction = JsonSerializer.Serialize(new[]
+    {
+        new { source = "m1", items = new[] { new { title = "实验报告", kind = "task", evidence = ConflictPost, change = "create",
+            date_role = "deadline", date = "2026-11-22", date_quote = "11月22日" } } }
+    });
+
+    [Theory]
+    [InlineData("读法二", 22)]
+    [InlineData("读法一", 20)]
+    public async Task A_date_read_differently_by_the_model_and_the_local_reader_is_settled_by_the_review_shown_both(
+        string reading, int day)
+    {
+        var client = new ScriptedClient(Reply(ConflictExtraction),
+            Reply($$"""[{"id":"r1","consistent":true,"reading":"{{reading}}"}]"""));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, ConflictPost)]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, day), candidate.Date);
+        Assert.False(candidate.NeedsReview);
+        Assert.Null(candidate.ReviewReason);
+        Assert.Null(candidate.ScheduleProposals);
+        var question = client.Requests[1].Question;
+        // Earlier reading first; neither is named as the extraction's own, and the item carries no date of its own.
+        Assert.Contains("\"readings\":[{\"reading\":\"读法一\",\"date\":\"2026-11-20\"", question, StringComparison.Ordinal);
+        Assert.Contains("{\"reading\":\"读法二\",\"date\":\"2026-11-22\",\"date_quote\":\"11月22日\"}", question, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"date\":\"2026-11-22\",\"evidence\"", question, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""[{"id":"r1","consistent":false,"reason":"两个日期分别是提交和讲评，无法确定事项指哪一个。"}]""")]
+    [InlineData("""[{"id":"r1","consistent":true}]""")]
+    [InlineData("""[{"id":"r1","consistent":true,"reading":"读法三"}]""")]
+    public async Task A_review_that_settles_neither_reading_leaves_the_date_conflict_for_the_user(string verdict)
+    {
+        var client = new ScriptedClient(Reply(ConflictExtraction), Reply(verdict));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, ConflictPost)]))["m-post"]);
+
+        Assert.Null(candidate.Date);
+        Assert.True(candidate.NeedsReview);
+        Assert.Equal(new DateOnly(2026, 11, 22), Assert.Single(candidate.ScheduleProposals ?? []).Date);
+    }
+
+    [Fact]
+    public async Task Without_the_review_a_date_conflict_is_held_as_before()
+    {
+        var candidate = Assert.Single((await new AcademicNoticeExtractor(new ScriptedClient(Reply(ConflictExtraction)))
+            .ExtractAsync([new AcademicNotice(Source, ConflictPost)]))["m-post"]);
+
+        Assert.Null(candidate.Date);
+        Assert.Equal("模型给出的日期或可选日期无法在原文中核实。", candidate.ReviewReason);
+        Assert.Equal(new DateOnly(2026, 11, 22), Assert.Single(candidate.ScheduleProposals ?? []).Date);
+        Assert.Null(candidate.ScheduleReadings);
+    }
+
+    [Fact]
+    public async Task A_conflicting_model_date_that_is_not_cited_verbatim_gets_no_second_reading()
     {
         var reply = JsonSerializer.Serialize(new[]
         {
-            new { source = "m1", items = new[] { new { title = "实验报告", kind = "task", evidence = post, change = "create",
-                date = "2026-11-20", date_quote = "11月20日" } } }
+            new { source = "m1", items = new[] { new { title = "实验报告", kind = "task", evidence = ConflictPost, change = "create",
+                date_role = "deadline", date = "2026-11-22", date_quote = "22号" } } }
         });
-        Assert.Equal(AcademicNoticeExtractor.TentativeScheduleReviewReason, Assert.Single((await new AcademicNoticeExtractor(
-            new ScriptedClient(Reply(reply))).ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]).ReviewReason);
-        var verdict = dateIsFirm ? """[{"id":"r1","consistent":true}]""" : """[{"id":"r1","consistent":false,"reason":"日期只是初定。"}]""";
+        var client = new ScriptedClient(Reply(reply), Reply("""[{"id":"r1","consistent":false,"reason":"无法核实。"}]"""));
 
-        var extractor = Extractor(new ScriptedClient(Reply(reply), Reply(verdict)));
-        extractor.Options = AcademicAdvancedOptions.Default with { EveningClock = AcademicEveningClock.Review };
-        var candidate = Assert.Single((await extractor
-            .ExtractAsync([new AcademicNotice(Source, post)]))["m-post"]);
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, ConflictPost)]))["m-post"]);
 
-        Assert.Equal(!dateIsFirm, candidate.NeedsReview);
+        Assert.Null(candidate.Date);
+        Assert.True(candidate.NeedsReview);
+        Assert.All(client.Requests.Skip(1), request => Assert.DoesNotContain("\"readings\"", request.Question, StringComparison.Ordinal));
+    }
+
+    // The local reader reads "下午2点" as 14:00; the model cites "2点" as 02:00.
+    private const string ClockPost = "讲座11月22日下午2点开始。";
+    private static readonly string ClockExtraction = JsonSerializer.Serialize(new[]
+    {
+        new { source = "m1", items = new[] { new { title = "讲座", kind = "event", evidence = ClockPost, change = "create",
+            date_role = "start", date = "2026-11-22", date_quote = "11月22日", time = "02:00", time_quote = "2点" } } }
+    });
+
+    [Theory]
+    [InlineData("""[{"id":"r1","consistent":true,"reading":"读法一"}]""", "02:00")]
+    [InlineData("""[{"id":"r1","consistent":true,"reading":"读法二"}]""", "14:00")]
+    [InlineData("""[{"id":"r1","consistent":false,"reason":"无法确定是上午还是下午。"}]""", null)]
+    public async Task A_clock_read_differently_by_the_model_and_the_local_reader_is_settled_by_the_review(string verdict, string? clock)
+    {
+        var client = new ScriptedClient(Reply(ClockExtraction), Reply(verdict));
+
+        var candidate = Assert.Single((await Extractor(client).ExtractAsync([new AcademicNotice(Source, ClockPost)]))["m-post"]);
+
+        Assert.Equal(new DateOnly(2026, 11, 22), candidate.Date);
+        Assert.Contains("\"readings\":[{\"reading\":\"读法一\",\"date\":\"2026-11-22\",\"time\":\"02:00\"", client.Requests[1].Question,
+            StringComparison.Ordinal);
+        if (clock is null)
+        {
+            Assert.Null(candidate.Time);
+            Assert.True(candidate.NeedsReview);
+            Assert.Equal(new TimeOnly(2, 0), Assert.Single(candidate.ScheduleProposals ?? []).Time);
+        }
+        else
+        {
+            Assert.Equal(TimeOnly.Parse(clock), candidate.Time);
+            Assert.False(candidate.NeedsReview);
+        }
     }
 
     [Theory]

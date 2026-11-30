@@ -41,6 +41,13 @@ public sealed partial record AcademicCandidate
     internal bool OnlyClockAwaitsReview { get; init; }
 
     /// <summary>
+    /// The model and the local reader read this item's date or clock differently, and the model cited its reading
+    /// verbatim. The independent review is shown both, neutrally labelled, and picks one. In memory only.
+    /// </summary>
+    [JsonIgnore]
+    internal AcademicScheduleReadings? ScheduleReadings { get; init; }
+
+    /// <summary>
     /// The evidence is the model's quote, which was not found in the message; set only when program verification is off and
     /// the user chose to mark such quotes. Saved with the item so the drawer can say so.
     /// </summary>
@@ -50,6 +57,22 @@ public sealed partial record AcademicCandidate
 
 internal sealed record AcademicExtractionClaim(string Title, string? Date, string? Time, string? EndTime,
     string? DateRole, string? Location, string? Course, string? Audience, string? Summary, string Evidence);
+
+/// <summary>One reading of an item's date and clock, with the original wording it rests on.</summary>
+internal sealed record AcademicScheduleReading(DateOnly Date, TimeOnly? Time, TimeOnly? EndTime, string? DateQuote, string? TimeQuote)
+{
+    /// <summary>The local reader's evidence and day-period wording, used when the review picks this reading.</summary>
+    internal string? Evidence { get; init; }
+    internal string? Wording { get; init; }
+}
+
+internal sealed record AcademicScheduleReadings(AcademicScheduleReading Model, AcademicScheduleReading Local)
+{
+    // The order shown to the review does not say which reading is whose: earlier date and clock first.
+    internal (AcademicScheduleReading First, AcademicScheduleReading Second) Ordered =>
+        (Model.Date, Model.Time ?? TimeOnly.MinValue).CompareTo((Local.Date, Local.Time ?? TimeOnly.MinValue)) <= 0
+            ? (Model, Local) : (Local, Model);
+}
 
 /// <summary>
 /// A second, separate model call checks each extracted date and time against the message it came from: whether the
@@ -98,14 +121,19 @@ public sealed partial class AcademicNoticeExtractor
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
-        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n";
+        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n" +
+        "带 readings 的事项，原文的日期或时刻有两种读法（读法一、读法二），各附所据原话，事项本身不另给日期和时刻。请对照原文判断哪一种符合原意：" +
+        "确认其中一种时返回 consistent:true 并附 reading:\"读法一\" 或 \"读法二\"，不另给 schedule；两种都不符合或无法确定时返回 consistent:false 并说明。\n";
+    internal const string FirstReadingLabel = "读法一";
+    internal const string SecondReadingLabel = "读法二";
 
     // The rules the user chose under 高级选项, written after the fixed head of the review question.
     internal const string TentativeRule = "原文表明这个日期或时刻只是初定、暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响。";
     internal const string SingleOptionRule = "原文给出几个可选日期或时刻（例如“周六或周日”），而事项只取了其中一个，算不一致。";
     internal const string SeparateOccurrenceRule = "判断 previous 时，不同章节、不同周次或不同场次的作业和活动是两件事，不算同一件事改期或取消。";
     internal const string NoGuessedMinutesRule = "原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，猜成具体几点几分算不一致。";
-    internal const string CancellationRule = "change 为 cancel 时，独立核对发布方的当前通知与旧卡。永久取消填 calendar_change:\"cancel\"；原时段延期且新时间未定填 calendar_change:\"postpone\"。calendar_change_quote 逐字摘录当前通知中能说明判断的原话。遇到转述、猜测、给出具体新时间的改期或其他安排，返回 consistent:false。整项给 cancellation_scope:\"whole\"；仅涉及部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions，使用 previous.sessions 中对应的 id。延期未定不填 schedule。材料无法确定类型或范围时返回 consistent:false 并说明。";
+    internal const string CancellationRule = "change 为 cancel 时，独立核对发布方的当前通知与旧卡。永久取消填 calendar_change:\"cancel\"；原时段延期且新时间未定填 calendar_change:\"postpone\"。calendar_change_quote 逐字摘录当前通知中能说明判断的原话。遇到转述、猜测、给出具体新时间的改期或其他安排，返回 consistent:false。整项给 cancellation_scope:\"whole\"；仅涉及部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions，使用 previous.sessions 中对应的 id。延期未定不填 schedule。材料无法确定类型或范围时返回 consistent:false 并说明。" +
+        "带 authority_check 的取消，发消息的人或所在群与原通知不同（original_sender 为原通知发送者，未知时为空）：结合原通知与这条消息各自的发送者和原话，判断它是否是对该安排的权威取消或延期。班委、助教等转达发布方的通知算；“听说取消了”之类的传闻、猜测或玩笑不算。算则附 authoritative:true，不算或无法判断附 authoritative:false。";
 
     internal static string ReviewQuestion(AcademicAdvancedOptions advanced)
     {
@@ -450,14 +478,28 @@ public sealed partial class AcademicNoticeExtractor
         var time = timedProposal ? proposal!.Time : (candidate.Date is not null ? candidate.Time : proposal?.Time);
         var end = timedProposal ? proposal!.EndTime : (candidate.Date is not null ? candidate.EndTime : proposal?.EndTime);
         var role = proposal?.DateRole ?? candidate.DateRole;
-        return new(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
+        var claim = new ReviewClaimWire(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
             candidate.Change switch { AcademicChange.Update => "update", AcademicChange.Cancel => "cancel", _ => null },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
             candidate.Evidence.Length <= 1200 ? candidate.Evidence : candidate.Evidence[..1200], PreviousOf(candidate, notice, includeMatching: true), candidate.ReviewReason, candidate.ExtractionClaim,
             proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course,
-            ModelConcern: candidate.ModelReason, SignupActivity: candidate.Kind == AcademicItemKind.Task ? candidate.Registration?.ActivityTitle : null);
+            ModelConcern: candidate.ModelReason, SignupActivity: candidate.Kind == AcademicItemKind.Task ? candidate.Registration?.ActivityTitle : null,
+            AuthorityCheck: CancellationAuthorityCheck(candidate, notice));
+        if (candidate.ScheduleReadings is not { } readings) return claim;
+        // Both readings, and neither marked as the item's own: the item's date, clock and original timing are left out.
+        var (first, second) = readings.Ordered;
+        return claim with
+        {
+            Date = null, Time = null, EndTime = null,
+            Original = claim.Original is { } original ? original with { Date = null, Time = null, EndTime = null } : null,
+            Readings = [ReadingWire(FirstReadingLabel, first), ReadingWire(SecondReadingLabel, second)]
+        };
     }
+
+    private static ReviewReadingWire ReadingWire(string label, AcademicScheduleReading reading) =>
+        new(label, reading.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(reading.Time),
+            FormatReviewClock(reading.EndTime), reading.DateQuote, reading.TimeQuote);
 
     private static ReviewClaimWire ReviewSessionClaim(string id, string source, AcademicScheduleProposal proposal) =>
         new(id, source, proposal.Title, "event", null, "start",
@@ -492,6 +534,25 @@ public sealed partial class AcademicNoticeExtractor
                 verdict.ScheduleChangeAffectsPlans == true && previous is not null && candidate.Change != AcademicChange.Cancel,
             ExplicitScheduleCorrection = candidate.ExplicitScheduleCorrection && verdict.Consistent == true && verdict.Supplement != true
         };
+        if (candidate.ScheduleReadings is { } readings)
+        {
+            // The review was shown the model's and the local reader's reading. The one it confirms stands; where it
+            // confirms neither, the card waits for the user with the model's reading as a suggestion, as before.
+            candidate = candidate with { ScheduleReadings = null };
+            var (first, second) = readings.Ordered;
+            var chosen = verdict.Consistent != true ? null : verdict.Reading?.Trim() switch
+            {
+                FirstReadingLabel => first,
+                SecondReadingLabel => second,
+                _ => null
+            };
+            if (chosen is null)
+                return HoldModelReading(candidate, notice, verdict.Consistent == true
+                    ? "独立复核没有判断哪种读法符合原文，请对照原文。"
+                    : ScheduleReviewDisagreement(verdict, "复核模型未给出具体疑点，请对照来源。"), onlyClock, byRule: false);
+            if (ReferenceEquals(chosen, readings.Local)) candidate = WithLocalReading(candidate, readings.Local, notice);
+            verdict = verdict with { Schedule = null };
+        }
         if (verdict.Consistent == true)
         {
             // Shown the saved item, the review agrees this message is its new schedule: the store may apply it.
@@ -538,21 +599,58 @@ public sealed partial class AcademicNoticeExtractor
         if (candidate.HasUnresolvedScheduleChange)
             return candidate with { PendingModelReason = reason };
         if (!waiting || candidate.Change != AcademicChange.Create) return candidate.RequireModelReview(reason);
-        // A claim resting only on the model's citation becomes a suggestion beside the original, not a scheduled date.
+        return HoldModelReading(candidate, notice, reason, onlyClock, byRule: false);
+    }
+
+    /// <summary>
+    /// A claim resting only on the model's citation becomes a suggestion beside the original, not a scheduled date. Where
+    /// only the clock was in question, the locally confirmed date stays and only the clock is set aside.
+    /// </summary>
+    private static AcademicCandidate HoldModelReading(AcademicCandidate candidate, AcademicNotice notice, string reason,
+        bool onlyClock, bool byRule)
+    {
         var suggestion = new AcademicScheduleProposal(false, candidate.DisplayTitle ?? candidate.Title, candidate.Date,
             candidate.Time, candidate.EndTime, candidate.Location,
             candidate.ScheduleEvidence ?? new AcademicScheduleEvidence(notice.Source, candidate.Evidence), reason)
         { DateRole = candidate.DateRole is AcademicDateRole.Start or AcademicDateRole.Deadline ? candidate.DateRole : null };
-        // Where only the clock was in question, the locally confirmed date stays and only the clock is set aside.
-        return (onlyClock ? candidate with
+        var proposals = (candidate.ScheduleProposals ?? ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion);
+        var held = onlyClock
+            ? candidate with { Time = null, EndTime = null, ScheduleProposals = proposals }
+            : candidate with { Date = null, Time = null, EndTime = null, DateRole = null, ScheduleEvidence = null, ScheduleProposals = proposals };
+        return byRule ? held.RequireReview(reason) : held.RequireModelReview(reason);
+    }
+
+    /// <summary>The local reader's reading, which the review confirmed, replaces the model's.</summary>
+    private static AcademicCandidate WithLocalReading(AcademicCandidate candidate, AcademicScheduleReading local, AcademicNotice notice)
+    {
+        var evidence = local.Evidence is { Length: > 0 } quote && notice.Text.Contains(quote, StringComparison.Ordinal)
+            ? new AcademicScheduleEvidence(notice.Source, quote) : candidate.ScheduleEvidence;
+        var wording = local.Time is null && local.Wording is { } spoken && (IsGroundedScheduleWording(spoken, candidate.Evidence) ||
+            evidence is not null && IsGroundedScheduleWording(spoken, evidence.Quote)) ? spoken : null;
+        return candidate with
         {
-            Time = null, EndTime = null,
-            ScheduleProposals = (candidate.ScheduleProposals ?? System.Collections.Immutable.ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion)
-        } : candidate with
+            Date = local.Date, Time = local.Time, EndTime = local.EndTime, ScheduleEvidence = evidence, ScheduleWording = wording
+        };
+    }
+
+    /// <summary>
+    /// Where no review answered (it is turned off), a conflict between the model's and the local reading is held as before
+    /// the review existed for it: the card waits in 待核对 and the model's reading stays a suggestion.
+    /// </summary>
+    private static void SettleUnreviewedReadings(AcademicExtractionResult result, IEnumerable<AcademicNotice> notices)
+    {
+        var byId = notices.DistinctBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
+            .ToDictionary(notice => notice.Source.MessageId, StringComparer.Ordinal);
+        foreach (var messageId in result.Keys.ToArray())
         {
-            Date = null, Time = null, EndTime = null, DateRole = null, ScheduleEvidence = null,
-            ScheduleProposals = (candidate.ScheduleProposals ?? System.Collections.Immutable.ImmutableArray<AcademicScheduleProposal>.Empty).Add(suggestion)
-        }).RequireModelReview(reason);
+            var candidates = result[messageId];
+            if (!candidates.Any(candidate => candidate.ScheduleReadings is not null) ||
+                !byId.TryGetValue(messageId, out var notice)) continue;
+            result[messageId] = candidates.Select(candidate => candidate.ScheduleReadings is null ? candidate : HoldModelReading(
+                candidate with { ScheduleReadings = null, AwaitsScheduleReview = false, OnlyClockAwaitsReview = false }, notice,
+                candidate.OnlyClockAwaitsReview ? AcademicCandidate.UngroundedTimeReviewReason : "模型给出的日期或可选日期无法在原文中核实。",
+                candidate.OnlyClockAwaitsReview, byRule: true)).ToArray();
+        }
     }
 
     private static AcademicCandidate ApplyReviewedFields(AcademicCandidate candidate, ReviewedFields fields) => candidate with
@@ -648,7 +746,11 @@ public sealed partial class AcademicNoticeExtractor
     private sealed record ReviewClaimWire(string Id, string Source, string Title, string Kind, string? Change, string? DateRole, string? Date,
         string? Time, string? EndTime, string Evidence, PreviousWire? Previous, string? Concern,
         AcademicExtractionClaim? Original = null, string? Location = null, string? Summary = null, string? Audience = null,
-        string? Course = null, string? OriginalTiming = null, string? ModelConcern = null, string? SignupActivity = null);
+        string? Course = null, string? OriginalTiming = null, string? ModelConcern = null, string? SignupActivity = null,
+        IReadOnlyList<ReviewReadingWire>? Readings = null, AuthorityCheckWire? AuthorityCheck = null);
+
+    private sealed record ReviewReadingWire(string Reading, string Date, string? Time, string? EndTime, string? DateQuote,
+        string? TimeQuote);
 
     private static AcademicExtractionClaim OriginalClaim(ReplyItem item) => new(item.DisplayTitle ?? item.Title,
         item.Date, item.Time, item.EndTime, item.DateRole, item.Location, item.Course, item.Audience,
@@ -743,6 +845,10 @@ public sealed partial class AcademicNoticeExtractor
         public bool? ScheduleChangeAffectsPlans { get; init; }
         public string? RescheduledSession { get; init; }
         public string? Reason { get; init; }
+        /// <summary>For an item shown with two readings: the one the review confirms ("读法一" or "读法二").</summary>
+        public string? Reading { get; init; }
+        /// <summary>For a cancel with authority_check: the review judged the message an authoritative cancellation.</summary>
+        public bool? Authoritative { get; init; }
         [JsonIgnore]
         public ReviewedSchedule? Schedule { get; init; }
         [JsonIgnore]

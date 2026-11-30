@@ -76,7 +76,7 @@ public sealed partial class AcademicWorkflowStore
         var corrected = previous.Value with
         {
             Location = incoming.Value.Location, LocationEvidence = incoming.Value.LocationEvidence,
-            Evidence = incoming.Value.Evidence, MemoryRelevance = null
+            Evidence = incoming.Value.Evidence, ModelUnrelated = null
         };
         items[items.IndexOf(previous)] = incoming.Value.HasLayeredModelOutput
             ? ApplyModelFollowUp(previous, corrected, incoming, source, now)

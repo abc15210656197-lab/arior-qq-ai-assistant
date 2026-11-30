@@ -542,7 +542,7 @@ public sealed partial class AcademicWorkflowStore
         var result = new StringBuilder(
             "【用户手动拒收规则——最高优先，来自用户本人设置】\n" +
             "以下 manual_reject_rule 是用户亲手写下的「不要」，属于可信用户规则，优先于其余任何「倾向建 / 宁误录入」取向：\n" +
-            "- 明确命中以下任一规则描述的消息：一律判为 disposition=background、items=[]、questions=[]（不建任务、不建日程、不建通知，也不新增提问/待确认），并在 decision_reason 说明命中哪条规则、在 rejected_rule_id 填入对应规则的 id。\n" +
+            "- 明确命中以下任一规则描述的消息：照常完整填写事项，但每个 item 都附 unrelated（quote 逐字摘录命中规则的原文，reason 写命中哪条规则），归入「与我无关」；行级 rejected_rule_id 填对应规则的 id，decision_reason 说明命中哪条规则；questions=[]，不附 knowledge，不新增提问或待确认。\n" +
             "- 只拒用户点名提及的类型，绝不外推：例如用户说「别记拼多多链接」绝不等于拒绝一切链接；未被点名的消息一律照常判断。\n");
         foreach (var rule in rules)
         {

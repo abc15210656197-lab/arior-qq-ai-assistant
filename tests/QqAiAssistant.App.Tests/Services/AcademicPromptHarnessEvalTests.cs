@@ -398,7 +398,7 @@ public sealed class AcademicPromptHarnessEvalTests(ITestOutputHelper output) : I
                 workspaceMemory: SharedWorkspaceMemory, dynamicContextMemory: AcademyGroupMemory, modelId: Model, reasoningEffort: Effort,
                 acceptPartialResults: true, verifyWithProgram: true, verifyWithAi: true);
             var items = res["e03-m1"];
-            var relevant = items.Where(i => i.MemoryRelevance?.Kind != AcademicRelevanceKind.Unrelated).ToArray();
+            var relevant = items.Where(i => i.ModelUnrelated is null).ToArray();
             var failures = new List<string>();
             if (relevant.Length != 1) failures.Add($"Expected 1 male-relevant item, got relevant={relevant.Length} total={items.Count}");
             if (relevant.Any(i => (i.Location ?? "").Contains("陶三", StringComparison.Ordinal) || (i.Title ?? "").Contains("女生", StringComparison.Ordinal)))
@@ -823,7 +823,7 @@ public sealed class AcademicPromptHarnessEvalTests(ITestOutputHelper output) : I
             var failures = new List<string>();
             if (res["e17-m1"].Count != 0) failures.Add($"Lost-and-found (m1) should produce 0 items, got {DescribeItems(res["e17-m1"], res)}");
             if (res["e17-m3"].Count != 0) failures.Add($"Unanswered question (m3) should produce 0 items, got {DescribeItems(res["e17-m3"], res)}");
-            if (res["e17-m2"].Any(i => i.Kind == AcademicItemKind.Task && i.MemoryRelevance?.Kind != AcademicRelevanceKind.Unrelated))
+            if (res["e17-m2"].Any(i => i.Kind == AcademicItemKind.Task && i.ModelUnrelated is null))
                 failures.Add($"Peer pre-survey favor (m2) should NOT create mandatory Task: {DescribeItems(res["e17-m2"], res)}");
             if (res["e17-m4"].Count != 0) failures.Add($"Welcome group nickname reminder (m4) should produce 0 items, got {DescribeItems(res["e17-m4"], res)}");
 
