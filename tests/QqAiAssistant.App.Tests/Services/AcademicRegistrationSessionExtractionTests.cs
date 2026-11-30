@@ -141,13 +141,15 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
     private sealed record Proposal(string Title, string? TitleQuote, string Date, string DateQuote, string Time,
         string EndTime, string Location, string Evidence, string? SourceOverride = null);
 
-    [Fact]
-    public async Task SameNoticeWithRelativeDateAnnotationsAndCrossSentenceDeadlineVerifiesWithoutProposals()
+    [Theory]
+    [InlineData("")]
+    [InlineData("拟于")]
+    [InlineData("暂定于")]
+    public async Task SameNoticeWithRelativeDateAnnotationsAndCrossSentenceDeadlineVerifiesWithoutProposals(string planWording)
     {
-        const string noticeText =
-            "各位同学，11月25日（明天）下午16：00在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。" +
+        var sessionQuote = planWording + "11月25日（明天）下午16：00–17：30在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。";
+        var noticeText = "各位同学，" + sessionQuote +
             "现面向新生学院各书院同学开放名额，欢迎感兴趣的同学报名参加！报名截止到11月24日（今天）下午16:00！";
-        const string sessionQuote = "11月25日（明天）下午16：00在鼓楼校区大礼堂将举行星海科学馆揭牌捐赠仪式暨学术报告会。";
         const string title = "星海科学馆揭牌捐赠仪式暨学术报告会";
         var source = new AcademicSource("notice-rel", "group-1", "书院通知群",
             new DateTimeOffset(2026, 11, 24, 2, 10, 0, TimeSpan.Zero));
@@ -179,6 +181,8 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
                                 date_quote = "11月25日（明天）",
                                 time = "16:00",
                                 time_quote = "下午16：00",
+                                end_time = "17:30",
+                                end_time_quote = "17：30",
                                 location = "鼓楼校区大礼堂",
                                 location_quote = "鼓楼校区大礼堂",
                                 schedule_evidence = sessionQuote
@@ -200,6 +204,7 @@ public sealed partial class AcademicRegistrationSessionExtractionTests
         var session = Assert.Single(Assert.IsType<AcademicRegistration>(candidate.Registration).GetSessions());
         Assert.Equal(new DateOnly(2026, 11, 25), session.Date);
         Assert.Equal(new TimeOnly(16, 0), session.Time);
+        Assert.Equal(new TimeOnly(17, 30), session.EndTime);
         Assert.Equal("鼓楼校区大礼堂", session.Location);
     }
 

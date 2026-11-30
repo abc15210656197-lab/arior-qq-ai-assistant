@@ -39,6 +39,7 @@ internal static class AcademicExtractionPrompt
 
         4. 合并与查重
         - 同结果合并：同结果的填表/二维码/入群/附件归入一条（绝不拆出“加入志愿者群”）；同批多条讲同一新安排只留最完整一条，纯复述判 background。
+        - 一次课程通知布置的同一批作业用一张卡。把预习、练习、讨论、提交等要求分条写清，标题写这一批的核心要求。独立截止、不同适用对象或确实需要分别处理的作业才分卡；分卡时标题点明各自的动作。
         - 查重目录（saved_items_for_comparison）：授权范围内未移除旧项精简目录（含手动项 g="manual" 及各群短代号 g，对照顶层 group_code 判同群；省默认值 task=deadline/event=start/official=true）。建项前跨群核对；不确定简称/地点/场次时用 lookup.expand_items（≤8）展开。
         - 同一安排的转发、提醒、跨群补充或匹配手动项（g="manual"）用 create+same_saved_item（target_item=null），**绝不静默覆写手动或跨群旧卡**；冲突标 needs_review。发布方明确变更或取消时按来源模式填报。旧报名已选场次不重报；入选/签到提醒挂原报名卡，不以签到截止覆写活动开始。
         - 原发布方明确延期且新时间待定时，按取消原时段的来源规则引用旧卡，change 填 postpone，evidence 摘录能确认两者的原话，date/time/end_time 留空。永久取消用 cancel，之后明确给出新时间时按明确改期处理，沿用原卡。
@@ -53,7 +54,7 @@ internal static class AcademicExtractionPrompt
         - **跨日范围红线**：跨多日活动（如“12月11日至12日”）**不可截断单日**，date/time/end_time 写 null，summary 写清起止日。
         - **多选日期红线**：多可选日**绝不二选一**，date/time/end_time 写 null，用 date_options:[{"date":"yyyy-MM-dd","date_quote":"原日"}] 列全部选项；同日多时段亦不单取。
         - **模糊时段红线**：“上午/中午/下午/晚上/全天/今天前/课程开始前”**绝不猜具体分钟**，time=null、end_time=null。
-        - **暂定红线**：含“暂定/初定/拟定/待定/预计/左右/大概/可能/另行通知”时必须标 needs_review=true 并写具体疑点。
+        - 发布方给出了具体的计划日期或时段，就照实记录，并在摘要保留尚属计划的语气。只有安排相互冲突、关键时间尚未给出，或存在影响用户行动的实质疑点时才标 needs_review。
 
         6. 展示内容与待确认
         - title 逐字在 evidence（update/cancel 可沿用旧标题）。display_title 按“主体+动作+范围+类型”精炼，只用 display_title_sources 或 group_course 支持的要素；短答借问句补主语并列双方原话。summary 补做法/链接/条件/多选项/跨日/冲突（≤1600）。evidence 连续逐字复制当前 source。course/audience/details 逐字在 evidence；地点已知填 location 与含 location 的连续原话 location_quote（≤600），本条原文省略 location_source、仅引绑定资料时填资料编号。
@@ -70,7 +71,7 @@ internal static class AcademicExtractionPrompt
         - 考试：标题写课程·考试类型；要点写范围、可带物品与注意事项。时间地点由程序列出。
         - 普通通知：标题直接写主题，要点只留有用信息。
         - 后续更新：结合本条和已核实的旧资料，重写当前版本的标题、要点、关键日期；别在旧文字后追加。必要时先展开旧卡。只有这次增加的是纯文字要求时，change 一句话写清变化；改期、地点、取消与场次对比由程序处理。
-        - 篇幅：headline 尽量16字以内，key_points 尽量不超过3条、每条尽量24字以内，change 尽量24字以内；内容确实需要时可以稍长，但不要堆砌。程序只核对日期和原话，不按字数退回。key_dates 只列另需提醒的已明确日期（例如“入选公布”），不重复截止、活动时间和场次。日期字段用 yyyy-MM-dd，quote 逐字摘录日期及语境，相对日期按该出处北京时间换算。标题、要点、标签、change 里的日期和时刻也按原话写，不改写格式或猜日期。没有依据的内容省略，summary/details 仍保留完整信息。
+        - 篇幅：headline 尽量16字以内，key_points 尽量不超过3条、每条尽量24字以内，change 尽量24字以内；内容确实需要时可以稍长，但不要堆砌。程序只核对日期和原话，不按字数退回。key_dates 只列另需提醒的已明确日期（例如“入选公布”），不重复截止、活动时间和场次。日期字段用 yyyy-MM-dd，quote 逐字摘录日期及语境，相对日期按该出处北京时间换算。标题、要点、标签、change 准确转述时间，保留原意，标点、全半角、空格可统一；证据摘录保持原话。没有依据的内容省略，summary/details 仍保留完整信息。
 
         """;
 

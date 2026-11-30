@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -17,6 +18,9 @@ public sealed partial class AcademicNoticeExtractor
         @"(?<![0-9０-９])[0-9０-９]{1,2}(?:日|号(?![楼门]|宿舍|教学楼|考场|机房|窗口))",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    private static readonly Regex ProseNumericSeparator = new(
+        @"(?<=\d)\s*([.:/·‐‑‒–—−-])\s*(?=\d)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
     internal static AcademicCardLayeredText? ValidateLayeredText(AcademicLayeredReply reply,
         IReadOnlyList<AcademicNotice> allowedSources) => ValidateLayeredText(reply, allowedSources,
         id => id is null ? allowedSources : allowedSources.Where(source => source.Source.MessageId == id));
@@ -26,7 +30,7 @@ public sealed partial class AcademicNoticeExtractor
         ValidateLayeredText(reply, allowedSources, resolveDateSources, problems: null);
 
     /// <summary>
-    /// Checks the facts of the card text: every date and time it writes must appear in the allowed sources as written, and
+    /// Checks the facts of the card text: every date and time it writes must appear in the allowed sources after normalizing presentation punctuation, and
     /// every key date must quote a message that names that date. The text is taken whole or not at all; when it is not,
     /// <paramref name="problems"/> receives one plain reason per failed check, to be sent back to the model.
     /// </summary>
@@ -84,7 +88,7 @@ public sealed partial class AcademicNoticeExtractor
             problems.Add("headline\u3001key_points\u3001key_dates \u90fd\u4e3a\u7a7a\u3002");
         var prose = points.Append(headline ?? "").Concat(dates.Select(date => date.Label));
         foreach (var mention in UnmatchedProseDates(prose, allowedSources))
-            problems.Add($"\u6587\u5b57\u4e2d\u7684\u300c{mention}\u300d\u5728\u539f\u6587\u91cc\u627e\u4e0d\u5230\u3002\u65e5\u671f\u3001\u65f6\u523b\u6309\u539f\u6587\u5199\u6cd5\u7167\u6284\uff0c\u539f\u6587\u6ca1\u6709\u7684\u4e0d\u5199\u3002");
+            problems.Add($"\u6587\u5b57\u4e2d\u7684\u300c{mention}\u300d\u5728\u539f\u6587\u91cc\u627e\u4e0d\u5230\u3002日期、时刻应与原文对应。");
         return problems.Count == before ? new(headline, points.ToImmutable(), dates.ToImmutable()) : null;
     }
 
@@ -101,7 +105,7 @@ public sealed partial class AcademicNoticeExtractor
 
     private static bool CanGroundLayeredText(AcademicNotice source) => !source.IsBackgroundOnlyContext && !source.LinkedMaterialUnread;
 
-    /// <summary>The dates and times written in the card text that none of the allowed sources writes the same way.</summary>
+    /// <summary>Dates and times in the card text with no matching value in the allowed sources.</summary>
     private static IEnumerable<string> UnmatchedProseDates(IEnumerable<string> prose, IReadOnlyList<AcademicNotice> allowedSources)
     {
         var mentions = new List<string>();
@@ -120,6 +124,8 @@ public sealed partial class AcademicNoticeExtractor
 
     private static IEnumerable<string> CardTimeMentions(string text)
     {
+        text = ProseNumericSeparator.Replace(text.Normalize(NormalizationForm.FormKC), match =>
+            match.Groups[1].Value is "." or ":" or "/" ? match.Groups[1].Value : "-");
         foreach (Match date in DateToken.Matches(text)) yield return date.Value;
         foreach (Match date in ApproximateCardDate.Matches(text)) yield return date.Value;
         foreach (Match date in BareCardDay.Matches(text)) yield return date.Value;

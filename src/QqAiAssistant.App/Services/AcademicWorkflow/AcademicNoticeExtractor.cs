@@ -2543,11 +2543,11 @@ public sealed partial class AcademicNoticeExtractor
         {
             if (!DateToken.IsMatch(segment) && !TimeToken.IsMatch(segment)) continue;
             // "如果还没提交请于周五前补交" limits the recipients; it does not make Friday tentative.
-            // Exempt only the completion-condition prefix, so a later "暂定"/question/negation
-            // remains doubtful. Conditions about the schedule itself ("如果周五有课") never match.
+            // A specific tentative plan can be cited. A condition on the schedule itself still needs review.
             var audienceConditions = AudienceCompletionCondition.Matches(segment).Select(match => match.Groups["condition"]).ToArray();
-            if (Uncertain.Matches(segment).Concat(TentativeWording.Matches(segment)).Any(doubt => !audienceConditions.Any(condition =>
-                doubt.Index >= condition.Index && doubt.Index + doubt.Length <= condition.Index + condition.Length)))
+            if (Uncertain.Matches(segment).Concat(OtherScheduleUncertainty.Matches(segment)).Any(doubt =>
+                doubt.Value != "暂定" && !audienceConditions.Any(condition =>
+                    doubt.Index >= condition.Index && doubt.Index + doubt.Length <= condition.Index + condition.Length)))
                 return true;
         }
         return false;

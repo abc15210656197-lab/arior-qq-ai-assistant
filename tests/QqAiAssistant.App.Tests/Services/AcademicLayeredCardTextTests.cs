@@ -70,6 +70,19 @@ public sealed partial class AcademicSavedSourceIntegrationTests
     }
 
     [Fact]
+    public void EquivalentNumericFormattingKeepsTheWholeCardText()
+    {
+        var notice = new AcademicNotice(new("layered", FirstGroup, "课程", Start),
+            "Preview Session 2 ． 4. Final presentation （6 · 8 min）。说明会从19：00开始。");
+        var text = AcademicNoticeExtractor.ValidateLayeredText(new("Session 2.4 预习与演讲稿",
+            ["最终展示 6–8 分钟", "说明会 19:00 开始"], null, null), [notice]);
+
+        Assert.NotNull(text);
+        Assert.Equal("Session 2.4 预习与演讲稿", text.Headline);
+        Assert.Equal(["最终展示 6–8 分钟", "说明会 19:00 开始"], text.KeyPoints.ToArray());
+    }
+
+    [Fact]
     public async Task RejectedTextIsSentBackOnceWithItsReasonsAndAPassingRewriteIsKept()
     {
         const string quote = "课程助教报名请在课程平台登记。11/20公布名单。";

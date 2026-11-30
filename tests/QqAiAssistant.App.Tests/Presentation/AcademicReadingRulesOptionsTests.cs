@@ -212,7 +212,7 @@ internal static class AcademicReadingRulesOptionsTests
         AssertCheckDetailsArePerRuleGroupDrafts();
     }
 
-    private const string TentativeRow = "复核规则：“暂定”算不一致";
+    private const string TentativeRow = "复核规则：核对影响行动的不确定性";
     private const string VerifiedDateRow = "程序已核实的日期，要不要再复核";
     private const string EveningRow = "“晚7点”这类写法";
     private const string NoonRow = "只写了“中午前”这类说法、没有具体时刻时";

@@ -88,9 +88,8 @@ public sealed partial class AcademicNoticeExtractor
     internal const string UnverifiedScheduleReferenceReviewReason = "模型引用的时间上下文无法与这条通知核对。";
     internal const string TentativeScheduleReviewReason = "原文中的安排仍带有暂定或不确定的表述。";
     private const string UnverifiedScheduleCorrectionReason = "复核给出的日程订正未能通过原文核验，请对照来源。";
-    // Words that may make a date tentative, beyond the shared doubt list. A hit only holds a new item for the review.
-    private static readonly System.Text.RegularExpressions.Regex TentativeWording = Pattern(
-        "初定|拟定|拟于|拟在|预计|估计|大约|左右|暂时|有可能|看情况|视情况|待确认|待公布|待安排|另行安排|以通知为准|时间未定|具体时间另");
+    private static readonly System.Text.RegularExpressions.Regex OtherScheduleUncertainty = Pattern(
+        "估计|大约|左右|看情况|视情况|待确认|待公布|待安排|以通知为准|时间未定|具体时间另");
     // A cited clock: digits or Chinese numerals with 点/时/a colon, or a twelve-hour "7pm".
     private static readonly System.Text.RegularExpressions.Regex ClockLike = Pattern(
         @"[0-9０-９零〇一二两三四五六七八九十]{1,3}\s*(?:[点时:：]|[aApP]\.?[mM])");
@@ -121,6 +120,7 @@ public sealed partial class AcademicNoticeExtractor
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
+        "按通知实际表达核对。发布方给出具体计划日程，日期、时段和用途相符就可返回 consistent:true；保留计划语气，不把计划理解成保证举行，也不要仅因这类措辞判不一致。若已有合理的计划标注且没有别的疑点，可附 model_concern_resolved:true。\n" +
         "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n" +
         "带 readings 的事项，原文的日期或时刻有两种读法（读法一、读法二），各附所据原话，事项本身不另给日期和时刻。请对照原文判断哪一种符合原意：" +
         "确认其中一种时返回 consistent:true 并附 reading:\"读法一\" 或 \"读法二\"，不另给 schedule；两种都不符合或无法确定时返回 consistent:false 并说明。\n";
@@ -128,7 +128,7 @@ public sealed partial class AcademicNoticeExtractor
     internal const string SecondReadingLabel = "读法二";
 
     // The rules the user chose under 高级选项, written after the fixed head of the review question.
-    internal const string TentativeRule = "原文表明这个日期或时刻只是初定、暂定、待通知或可能变化的，算不一致；只是别的事情不确定（例如是否需要打印），不影响。";
+    internal const string TentativeRule = "只有实质的不确定性影响用户行动时才提出疑点，并说明缺了哪一项安排或有哪些相互冲突的说法。";
     internal const string SingleOptionRule = "原文给出几个可选日期或时刻（例如“周六或周日”），而事项只取了其中一个，算不一致。";
     internal const string SeparateOccurrenceRule = "判断 previous 时，不同章节、不同周次或不同场次的作业和活动是两件事，不算同一件事改期或取消。";
     internal const string NoGuessedMinutesRule = "原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，猜成具体几点几分算不一致。";
