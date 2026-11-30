@@ -363,6 +363,30 @@ public sealed partial class FullReadMainWindowViewModelTests
         AssertNoQqOperations(test);
     }
 
+    [Theory]
+    [InlineData("""{"route":"search"}""")]
+    [InlineData("""{"route":"search","terms":["退款"]}""")]
+    public async Task ARouterSearchDecisionReadsTheWholeRangeWithoutAKeywordSearch(string decision)
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.AiQuestion = "这条通知有提到退款吗？";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult((request.IsChatRouting
+            ? new AiCompletion(decision, AiCompletionStatus.Completed, "stop") : CompletionFor(request))
+            with { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Equal(1, test.Store.FullReads);
+        // The keyword evidence builder reads through the bounded store; a full read never touches it.
+        Assert.Equal(0, test.Store.BoundedReads);
+        var turn = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.EndsWith("· 全量", turn.ModelLabel, StringComparison.Ordinal);
+        Assert.DoesNotContain(test.Client.Requests, request => request.Question.Contains("关键词检索片段", StringComparison.Ordinal));
+        AssertNoQqOperations(test);
+    }
+
     [Fact]
     public async Task DirectRoutingUsesLowReasoningEffortWhilePreservingUserEffortForFullRead()
     {

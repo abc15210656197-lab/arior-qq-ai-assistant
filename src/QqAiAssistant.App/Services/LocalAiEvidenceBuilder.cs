@@ -67,11 +67,7 @@ public sealed class LocalAiEvidenceBuilder(
         throw new ArgumentNullException(nameof(messageStore));
 
     public LocalAiEvidence Build(Guid scopeGeneration, string question,
-        CancellationToken cancellationToken = default, int maximumEvidenceBytes = DefaultEvidenceBytes) =>
-        Build(scopeGeneration, question, cancellationToken, maximumEvidenceBytes, requestedTerms: null);
-
-    internal LocalAiEvidence Build(Guid scopeGeneration, string question, CancellationToken cancellationToken,
-        int maximumEvidenceBytes, IReadOnlyList<string>? requestedTerms)
+        CancellationToken cancellationToken = default, int maximumEvidenceBytes = DefaultEvidenceBytes)
     {
         ValidateQuestion(question);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumEvidenceBytes);
@@ -81,7 +77,7 @@ public sealed class LocalAiEvidenceBuilder(
         {
             // The whole scope is searched at the storage boundary. Reading a leading slice first kept only the
             // oldest messages, so recent notices were never matched once a range held more than that slice.
-            var terms = requestedTerms?.ToArray() ?? ExtractSearchTerms(question);
+            var terms = ExtractSearchTerms(question);
             var summary = IsWholeRangeSummary(question, terms);
             if (!summary && terms.Length == 0)
             {
@@ -104,25 +100,19 @@ public sealed class LocalAiEvidenceBuilder(
         _scopeManager.GetActive(scopeGeneration);
         return BuildFromCandidates(scopeGeneration, question, candidates,
             candidatesTruncated: _messageStore is IBoundedMessageQueryStore && candidates.Count > MaximumCandidateMessages,
-            cancellationToken, maximumEvidenceBytes, requestedTerms);
+            cancellationToken, maximumEvidenceBytes);
     }
 
     public LocalAiEvidence BuildFromCandidates(Guid scopeGeneration, string question,
         IEnumerable<CanonicalMessage> candidates, bool candidatesTruncated = false,
-        CancellationToken cancellationToken = default, int maximumEvidenceBytes = DefaultEvidenceBytes) =>
-        BuildFromCandidates(scopeGeneration, question, candidates, candidatesTruncated, cancellationToken,
-            maximumEvidenceBytes, requestedTerms: null);
-
-    private LocalAiEvidence BuildFromCandidates(Guid scopeGeneration, string question, IEnumerable<CanonicalMessage> candidates,
-        bool candidatesTruncated, CancellationToken cancellationToken, int maximumEvidenceBytes,
-        IReadOnlyList<string>? requestedTerms)
+        CancellationToken cancellationToken = default, int maximumEvidenceBytes = DefaultEvidenceBytes)
     {
         ValidateQuestion(question);
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumEvidenceBytes);
         cancellationToken.ThrowIfCancellationRequested();
         var active = _scopeManager.GetActive(scopeGeneration);
-        var terms = requestedTerms?.ToArray() ?? ExtractSearchTerms(question);
+        var terms = ExtractSearchTerms(question);
         var summary = IsWholeRangeSummary(question, terms);
         var unique = new Dictionary<string, CanonicalMessage>(StringComparer.Ordinal);
         var scanned = 0;

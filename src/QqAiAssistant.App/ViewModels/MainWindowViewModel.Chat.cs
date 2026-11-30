@@ -300,7 +300,7 @@ public sealed partial class MainWindowViewModel
             _chatScopeManager!.GetActive(active.Generation);
             var groupNames = string.Join("、", Groups.Where(group => active.Scope.GroupIds.Contains(group.GroupId)).Select(group => group.DisplayName));
             var readingPath = _enableAutomaticChatRouting
-                ? $"一般问题可以用对话上下文直接回答。查群聊事实时，按问题定向检索或完整阅读；需要的授权原文会发给{AiRecipient}。明确的全量总结会通读所选归档文本，较长时分段处理。"
+                ? $"一般问题可以用对话上下文直接回答。查群聊事实时，通读所选范围的全部已归档文本，较长时分段处理；所选范围的授权原文会发给{AiRecipient}。"
                 : $"普通提问前会核对同步缺口，然后全量阅读这个范围的已归档文本，太长就分段全部处理；会发送所选范围全部文本给{AiRecipient}，历史仍可能缺失。";
             AiAnswer = $"归档提问参考左侧选定的本机归档。\n参考会话：{groupNames}\n时间：{TimeRange.StartLocalText} 至 {TimeRange.EndLocalText}（结束不含）。\n" +
                 (scopedCount.HasValue ? $"这个范围目前有 {scopedCount} 条已归档消息。\n" : "当前数量尚未核对。\n") +

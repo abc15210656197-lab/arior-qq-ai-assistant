@@ -2403,7 +2403,7 @@
                               IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" AutomationProperties.Name="发送前先补查"/>
                     <CheckBox Content="复核回答" Tag="{StaticResource ComposerReviewGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
                               IsChecked="{Binding EvidenceReviewEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}"
-                        ToolTip="全量阅读会逐段处理所选会话和时段内的全部已归档文本。开启复核后，每段多一次模型请求，用同批原文核对初稿。定向查找跳过这一步。" AutomationProperties.Name="复核回答"/>
+                        ToolTip="全量阅读会逐段处理所选会话和时段内的全部已归档文本。开启复核后，每段多一次模型请求，用同批原文核对初稿。" AutomationProperties.Name="复核回答"/>
                   </StackPanel>
                 </Border>
               </Popup>

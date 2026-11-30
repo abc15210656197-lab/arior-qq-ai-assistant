@@ -210,7 +210,6 @@ public sealed class StructuredOutputAndAppendOnlyTests
         var full = ChatQuestionRouting.Parse(new AiCompletion("""{"route":"full","terms":null,"answer":null}""",
             AiCompletionStatus.Completed, "stop"));
         Assert.Equal(ChatQuestionRoute.Full, full.Route);
-        Assert.True(full.SearchTerms is null or { Count: 0 });
         Assert.Null(full.Answer);
 
         var direct = ChatQuestionRouting.Parse(new AiCompletion("""{"route":"direct","terms":null,"answer":"直接回答"}""",
@@ -220,9 +219,9 @@ public sealed class StructuredOutputAndAppendOnlyTests
 
         var search = ChatQuestionRouting.Parse(new AiCompletion("""{"route":"search","terms":["实验报告"],"answer":null}""",
             AiCompletionStatus.Completed, "stop"));
-        // The targeted search is no longer offered; a reply that still asks for it reads the whole range.
+        // There is no targeted search; a reply that still asks for it reads the whole range.
         Assert.Equal(ChatQuestionRoute.Full, search.Route);
-        Assert.True(search.SearchTerms is null or { Count: 0 });
+        Assert.Null(search.Answer);
     }
 
     [Fact]

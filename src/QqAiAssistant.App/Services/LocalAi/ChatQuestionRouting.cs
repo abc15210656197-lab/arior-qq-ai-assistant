@@ -3,10 +3,9 @@ using System.Text.RegularExpressions;
 
 namespace QqAiAssistant.App.Services.LocalAi;
 
-internal enum ChatQuestionRoute { Full, Search, Direct, AcademicImport, Web, Remember }
+internal enum ChatQuestionRoute { Full, Direct, AcademicImport, Web, Remember }
 
-internal sealed record ChatRoutingDecision(ChatQuestionRoute Route, string? Answer = null,
-    IReadOnlyList<string>? SearchTerms = null, string? WebQuery = null,
+internal sealed record ChatRoutingDecision(ChatQuestionRoute Route, string? Answer = null, string? WebQuery = null,
     string? MemoryFact = null, string? MemoryKind = null, string? MemoryKey = null, string? MemoryScope = null);
 
 internal static class ChatQuestionRouting
@@ -375,7 +374,7 @@ internal static class ChatQuestionRouting
                     !webQuery.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
                     return new(ChatQuestionRoute.Web, WebQuery: webQuery);
             }
-            // The targeted keyword search is no longer offered: a reply that still asks for it reads the whole range.
+            // There is no targeted keyword search: a reply that still asks for "search" falls through to the full read.
             if (nonNullFields.Count == 2 && routeName == "direct" &&
                 root.TryGetProperty("answer", out var value) && value.ValueKind == JsonValueKind.String &&
                 value.GetString()?.Trim() is { Length: > 0 } answer && !answer.Any(character =>

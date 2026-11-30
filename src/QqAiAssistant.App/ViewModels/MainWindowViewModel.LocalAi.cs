@@ -15,8 +15,6 @@ namespace QqAiAssistant.App.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
-    /// <summary>Part of the whole-request budget kept for everything in a targeted request except the evidence.</summary>
-    private const int TargetedRequestNonEvidenceReserveBytes = 256 * 1024;
     private ILocalAiClient? _localAiClient;
     private LocalAiEvidenceBuilder? _localAiEvidence;
     private FullReadAiService? _fullReadAiService;
@@ -365,7 +363,6 @@ public sealed partial class MainWindowViewModel
         IReadOnlyList<AiConversationTurn>? harnessConversation = null;
         AiQuestionBudgetLedger? routingBudget = null;
         var route = ChatQuestionRoute.Full;
-        IReadOnlyList<string>? searchTerms = null;
         DateTimeOffset? fullReadStartedUtc = null;
         string? fullReadScopeTitle = null;
         string? fullReadScopeSummary = null;
@@ -537,12 +534,9 @@ public sealed partial class MainWindowViewModel
                     milliseconds: routingMs, tokens: routingResponse.Usage?.TotalTokens ?? 0);
                 var decision = ChatQuestionRouting.Parse(routingResponse, allowWeb: allowPublicWebRoute);
                 route = decision.Route;
-                searchTerms = decision.SearchTerms;
                 // Never answer without inspecting attached images/files even if the router returns direct.
                 if (route == ChatQuestionRoute.Direct && capturedAttachments.Length > 0)
                     route = ChatQuestionRoute.Full;
-                // Only the full-range path reads QQ images and files; a targeted search would silently drop them.
-                if (route == ChatQuestionRoute.Search && usesMedia) route = ChatQuestionRoute.Full;
                 // Recording what the group chats said needs them read first; the preview cards follow the answer.
                 if (archiveAcademicImport && route is ChatQuestionRoute.AcademicImport or ChatQuestionRoute.Direct or ChatQuestionRoute.Web or ChatQuestionRoute.Remember)
                     route = ChatQuestionRoute.Full;
@@ -677,7 +671,7 @@ public sealed partial class MainWindowViewModel
                         referencedAcademicItems: BuildReferencedAcademicChips());
                     return;
                 }
-                // Pure LLM decision returned Full/Search while no QQ chat is selected:
+                // Pure LLM decision returned Full while no QQ chat is selected:
                 // if the user attached images/files or @-mentioned items, answer directly from those;
                 // otherwise tell the user to pick QQ chats on the left rather than misrouting to public web.
                 if (unscopedAutoRoute)
@@ -716,12 +710,12 @@ public sealed partial class MainWindowViewModel
                     client = baseClient;
                     fullReadService = baseFullReadService;
                 }
-                AiLoadingDetail = route == ChatQuestionRoute.Search ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
-                CompleteAiLoadingStep("route",
-                    route == ChatQuestionRoute.Search ? "已确定路径：定向查找相关原文" : "已确定路径：全量通读所选范围",
+                // Questions that need the group chats read the whole selected range; there is no targeted search.
+                AiLoadingDetail = "阅读所选范围内的全部已归档文本";
+                CompleteAiLoadingStep("route", "已确定路径：全量通读所选范围",
                     elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
             }
-            else AiLoadingDetail = fullReadService is null ? "路径 · 定向查找" : "阅读所选范围内的全部已归档文本";
+            else AiLoadingDetail = fullReadService is null ? "路径 · 关键词检索" : "阅读所选范围内的全部已归档文本";
             var archiveSyncSw = System.Diagnostics.Stopwatch.StartNew();
             var initialArchiveCheck = SyncBeforeAsk && routingArchiveVersion == _readinessVersion ? routingArchiveCheck : null;
             if (initialArchiveCheck is null) routingArchiveCancellation?.Cancel();
@@ -782,36 +776,20 @@ public sealed partial class MainWindowViewModel
             }
             if (harnessQuestion is not null)
                 harnessConversation = await PrepareHarnessHistoryAsync(harnessQuestion, _chatScopeManager!.GetActive(generation).Scope,
-                    selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles, token, compactOlder: route != ChatQuestionRoute.Search, mediaGroups: mediaGroupIds);
+                    selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles, token, mediaGroups: mediaGroupIds);
             _chatScopeManager!.GetActive(generation);
-            LocalAiEvidence? targetedEvidence = null;
-            if (route == ChatQuestionRoute.Search || fullReadService is null)
+            LocalAiEvidence? keywordEvidence = null;
+            // The keyword search remains only for a window without any full-read service, which has no other path.
+            if (fullReadService is null)
             {
                 SetAiStage("查找相关原文");
                 EnterAiLoadingStep("search", AiLoadingStepKind.Read, "正在本机检索相关原文片段…", "已完成相关原文检索");
-                // InputByteBudget covers the whole request. Leave room for the instruction, workspace and dynamic
-                // memory and the conversation turns; evidence that does not fit falls back to the full read.
-                var evidenceBytes = fullReadService is null ? LocalAiEvidenceBuilder.DefaultEvidenceBytes :
-                    Math.Max(1, Math.Min(LocalAiEvidenceBuilder.DefaultEvidenceBytes,
-                        fullReadService.InputByteBudget - TargetedRequestNonEvidenceReserveBytes));
-                targetedEvidence = await Task.Run(() => _localAiEvidence.Build(generation, question, token, evidenceBytes, searchTerms), token);
-                targetedEvidence.EnsureScopeStillActive();
-                if ((targetedEvidence.HasNoMatches || targetedEvidence.ExceedsBudget) && fullReadService is not null)
-                {
-                    route = ChatQuestionRoute.Full;
-                    AiLoadingDetail = targetedEvidence.ExceedsBudget
-                        ? "相关原文较多，一次请求放不下；改为逐段读取所选范围内的全部归档文本。"
-                        : "未找到相关片段，改为逐段读取所选范围内的归档文本。";
-                    CompleteAiLoadingStep("search", targetedEvidence.ExceedsBudget
-                        ? "命中片段较多，自动转为全量通读"
-                        : "未命中关键词片段，自动转为全量通读");
-                }
-                else
-                {
-                    CompleteAiLoadingStep("search", $"已检索到 {targetedEvidence.Entries.Count} 条相关原文片段");
-                }
+                keywordEvidence = await Task.Run(() => _localAiEvidence.Build(generation, question, token,
+                    LocalAiEvidenceBuilder.DefaultEvidenceBytes), token);
+                keywordEvidence.EnsureScopeStillActive();
+                CompleteAiLoadingStep("search", $"已检索到 {keywordEvidence.Entries.Count} 条相关原文片段");
             }
-            if (fullReadService is not null && route != ChatQuestionRoute.Search)
+            if (fullReadService is not null)
             {
                 fullReadStartedUtc = questionStartedUtc;
                 fullReadTriggerReason = autoRoute ? "对话自动转全量总结" : "对话全量总结";
@@ -1137,7 +1115,7 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             AiRuntimeStatus = "正在本地筛选当前范围的证据…";
-            var evidence = targetedEvidence!;
+            var evidence = keywordEvidence!;
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             AiEvidenceNotice = evidence.Notice;
@@ -1160,7 +1138,7 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             _ = evidence.GetSourceContextForSend();
-            var request = new AiRequest(model, question + "\n只回答当前问题。以下是定向检索片段，不能据此断定群史完整。若证据不足，请指出缺少什么。\n检索限制：" + evidence.Notice,
+            var request = new AiRequest(model, question + "\n只回答当前问题。以下是关键词检索片段，不能据此断定群史完整。若证据不足，请指出缺少什么。\n检索限制：" + evidence.Notice,
                 evidence.Entries.Select(entry => new AiEvidence(entry.MessageId, entry.OriginalText, entry.Citation)).ToArray())
             {
                 QuestionAfterMaterial = questionAfterMaterial,
@@ -1175,7 +1153,7 @@ public sealed partial class MainWindowViewModel
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             AiRuntimeStatus = $"正在请求{recipient}回答；仅发送当前检索片段。";
-            SetAiStage("正在回答 · 定向查找");
+            SetAiStage("正在回答 · 关键词检索");
             AiLoadingDetail = $"已找到 {evidence.Entries.Count} 条参考片段 · 仅核对当前问题";
             EnterAiLoadingStep("answer", AiLoadingStepKind.Render,
                 "正在结合相关原文组织回答…", "已生成回答",
@@ -1205,7 +1183,7 @@ public sealed partial class MainWindowViewModel
                 _ => "模型未能完成回答，请根据原文核对或调整问题。"
             };
             if (response.Status != AiCompletionStatus.Completed) SetWorkspaceNotice(AiRuntimeStatus);
-            AddChatTurn(question, $"{model} · {effort} · 定向查找", generation, token, request.Evidence, mediaScope,
+            AddChatTurn(question, $"{model} · {effort} · 关键词检索", generation, token, request.Evidence, mediaScope,
                 CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope),
                 referencedAcademicItems: BuildReferencedAcademicChips());
             if (archiveAcademicImport)
