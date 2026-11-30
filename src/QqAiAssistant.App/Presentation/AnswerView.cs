@@ -630,7 +630,7 @@ public sealed class AnswerView : ContentControl
 
         var container = new StackPanel { Margin = new Thickness(0, 0, 7, 6) };
         open.Margin = new Thickness(0);
-        if (_openAttachmentFolder is not null)
+        if (kind != "图片" && _openAttachmentFolder is not null)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             row.Children.Add(open);

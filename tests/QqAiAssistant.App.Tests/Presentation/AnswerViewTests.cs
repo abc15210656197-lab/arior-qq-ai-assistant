@@ -390,7 +390,12 @@ public sealed class AnswerViewTests
     [Fact]
     public void Table_renders_as_a_grid_and_long_citation_and_resource_lists_are_folded() => InSta(() =>
     {
-        var view = new AnswerView(DenseDocument());
+        PresentationAttachment? opened = null;
+        var view = new AnswerView(DenseDocument(), streaming: false, openAttachment: attachment =>
+        {
+            opened = attachment;
+            return Task.FromResult<string?>(null);
+        }, openAttachmentFolder: _ => Task.FromResult<string?>(null));
         Layout(view);
         var rich = Descendants<RichTextBox>(view).Single();
         var table = Assert.Single(rich.Document.Blocks.OfType<Table>());
@@ -423,7 +428,12 @@ public sealed class AnswerViewTests
         imageToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(view);
         Assert.Equal(Visibility.Visible, imageLinks.Visibility);
-        Assert.Contains(Descendants<Button>(imageLinks), button => ButtonHasText(button, "图片 1"));
+        var imageButtons = Descendants<Button>(imageLinks).ToArray();
+        Assert.Equal(10, imageButtons.Length);
+        var imageButton = Assert.Single(imageButtons,
+            button => AutomationProperties.GetName(button) == "打开相关资料：图片 1");
+        imageButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(opened?.IsImage == true);
         Assert.Empty(Descendants<Image>(view));
         var more = Descendants<Button>(view).Single(button => Equals(button.Content, "+ 其余 2 项"));
         var hidden = Descendants<WrapPanel>(view).Single(panel => panel.Visibility == Visibility.Collapsed &&
