@@ -167,6 +167,32 @@ public sealed class AcademicCardStatusTests
     }
 
     [Fact]
+    public void Same_day_ranges_kept_in_the_summary_appear_on_the_left_without_selecting_one()
+    {
+        const string quote = "12月2日规定时间前往。8:30-9:00——甲书院10:10-12:00——没课的同学12:30-13:00——甲书院";
+        var source = Source with { SentAtUtc = new(2026, 12, 1, 1, 24, 0, TimeSpan.Zero) };
+        var value = new AcademicCandidate("到场投票", AcademicItemKind.Event, quote, Date: new(2026, 12, 2),
+            Details: "甲书院时段8:30–9:00或12:30–13:00。10:10–12:00没课的同学也可前往。");
+        var row = new AcademicDrawer.AcademicDrawerRow(new("event", value, AcademicItemStatus.Active, [source]), null);
+
+        Assert.Equal("08:30–09:00\n12:30–13:00\n10:10–12:00\n适用条件见摘要", row.CardEventSubLabel);
+        Assert.Equal("当天几点未注明", AcademicDrawer.ScheduleTimeLabel(value));
+        Assert.Null(row.Item.Value.Time);
+    }
+
+    [Theory]
+    [InlineData("12月2日安排9:00–10:00或11:00–12:00", "09:00–10:00或14:00–15:00")]
+    [InlineData("12月2日9:00–10:00，12月3日11:00–12:00", "09:00–10:00或11:00–12:00")]
+    public void Another_date_or_an_unconfirmed_range_does_not_relabel_the_card(string quote, string summary)
+    {
+        var source = Source with { SentAtUtc = new(2026, 12, 1, 1, 24, 0, TimeSpan.Zero) };
+        var value = new AcademicCandidate("到场办理", AcademicItemKind.Event, quote, Date: new(2026, 12, 2), Details: summary);
+        var row = new AcademicDrawer.AcademicDrawerRow(new("event", value, AcademicItemStatus.Active, [source]), null);
+
+        Assert.Equal("当天几点未注明", row.CardEventSubLabel);
+    }
+
+    [Fact]
     public void The_card_names_the_item_and_asks_whether_the_user_signed_up_after_the_deadline()
     {
         var today = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today;

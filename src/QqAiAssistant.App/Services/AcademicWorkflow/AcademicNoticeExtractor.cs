@@ -2048,6 +2048,51 @@ public sealed partial class AcademicNoticeExtractor
             DayPeriod.Match(wording).Value == wording ? wording : null;
     }
 
+    internal static (TimeOnly Start, TimeOnly End)[] ReadDisplayTimeRanges(AcademicCandidate candidate, AcademicSource? source)
+    {
+        if (candidate is not
+            {
+                Kind: AcademicItemKind.Event, Date: { } day, Time: null, EndTime: null, ScheduleWording: null,
+                DateOptions: null, UnrepresentableRange: null, NeedsReview: false, EvidenceUnverified: false,
+                Details: { Length: > 0 } details
+            } || candidate.DateRole is not (AcademicDateRole.Start or null))
+            return [];
+
+        if (candidate.ScheduleEvidence is { } scheduleEvidence)
+        {
+            var cited = ReadSameDayRanges(scheduleEvidence.Quote, scheduleEvidence.Source.SentAtUtc);
+            if (cited.Length >= 2) return cited;
+        }
+        return source is null ? [] : ReadSameDayRanges(candidate.Evidence, source.SentAtUtc);
+
+        (TimeOnly Start, TimeOnly End)[] ReadSameDayRanges(string quote, DateTimeOffset sentAt)
+        {
+            var localDay = DateOnly.FromDateTime(sentAt.ToOffset(BeijingOffset).DateTime);
+            var dates = ScheduleDateTokens(quote);
+            if (dates.Length == 0 || dates.Any(match => ParseDate(match.Value, localDay) != day)) return [];
+            var citedRanges = ReadClockRanges(quote).ToHashSet();
+            // Only surface ranges the saved summary kept and the same-day source confirms.
+            // They remain display text because the summary may limit a range to some attendees.
+            return ReadClockRanges(details).Distinct().Where(citedRanges.Contains).ToArray();
+        }
+    }
+
+    private static IEnumerable<(TimeOnly Start, TimeOnly End)> ReadClockRanges(string text)
+    {
+        var clocks = TimeToken.Matches(text);
+        for (var index = 1; index < clocks.Count; index++)
+        {
+            var start = clocks[index - 1];
+            var end = clocks[index];
+            var afterStart = start.Index + start.Length;
+            if (!TimeRange.IsMatch(text.AsSpan(afterStart, end.Index - afterStart)) ||
+                ParseTime(start.Value) is not { } startTime || ParseRangeEnd(start.Value, end.Value) is not { } endTime ||
+                endTime <= startTime) continue;
+            yield return (startTime, endTime);
+            index++;
+        }
+    }
+
     internal static TimeOnly? ReadSingleQuotedClock(string quote, bool allowEndOfDay)
     {
         var matches = TimeToken.Matches(quote);

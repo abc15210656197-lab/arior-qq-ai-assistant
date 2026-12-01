@@ -319,7 +319,7 @@ internal partial class AcademicDrawer
             {
                 if (Status.LeadTime is { } leadTime) return leadTime;
                 var hasDate = Item.Value.Date is not null || Item.Value.DateOptions is { IsDefaultOrEmpty: false };
-                var baseTime = hasDate ? ScheduleTimeLabel(Item.Value) : (CanPlaceInWeek ? "可排入周历" : "");
+                var baseTime = hasDate ? CardTimeRangesLabel ?? ScheduleTimeLabel(Item.Value) : (CanPlaceInWeek ? "可排入周历" : "");
                 var suffix = Item.Status == AcademicItemStatus.Cancelled || Item.Value.Change == AcademicChange.Cancel
                     ? "取消"
                     : Item.Value.Change == AcademicChange.Update
@@ -331,6 +331,20 @@ internal partial class AcademicDrawer
         }
 
         public bool HasCardEventSubLabel => !string.IsNullOrWhiteSpace(CardEventSubLabel);
+
+        private string? CardTimeRangesLabel
+        {
+            get
+            {
+                const int visibleRangeCount = 4;
+                var ranges = AcademicNoticeExtractor.ReadDisplayTimeRanges(Item.Value, PublicationSource(Item));
+                if (ranges.Length < 2) return null;
+                var lines = ranges.Take(visibleRangeCount)
+                    .Select(range => $"{FormatInputTime(range.Start)}–{FormatInputTime(range.End)}");
+                var hint = ranges.Length > visibleRangeCount ? "更多时段及条件见摘要" : "适用条件见摘要";
+                return string.Join("\n", lines.Append(hint));
+            }
+        }
 
         public string CardMessageTimeLabel
         {
