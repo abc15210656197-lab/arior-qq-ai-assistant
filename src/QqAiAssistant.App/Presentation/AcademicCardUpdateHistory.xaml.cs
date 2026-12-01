@@ -76,7 +76,13 @@ internal partial class AcademicCardUpdateHistory : UserControl
         else
         {
             host.ContentTemplate = null;
-            host.Content = new TextBlock { Text = "当时的卡片版本当前无法核对。", FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromRgb(0x74, 0x64, 0x4E)) };
+            host.Content = new TextBlock
+            {
+                Text = "当时的卡片版本当前无法核对。",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x74, 0x64, 0x4E)),
+                Margin = new Thickness(12, 0, 12, 7)
+            };
         }
     }
 

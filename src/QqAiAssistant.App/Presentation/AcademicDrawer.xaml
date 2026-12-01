@@ -1231,9 +1231,28 @@
                           Visibility="{Binding HasSectionHeading, Converter={StaticResource BooleanVisibility}}">
                     <TextBlock Text="{Binding SectionHeading}" FontSize="11" FontWeight="SemiBold" Foreground="#5B4523"/>
                   </Border>
-                  <Border x:Name="ChecklistRowSurface" Style="{StaticResource AcademicTwoZoneCardBorder}"
-                          IsEnabled="{Binding CanInteract}">
-                    <p:AcademicRoundedClipHost Radius="11">
+                  <Border x:Name="ChecklistRowSurface" IsEnabled="{Binding CanInteract}">
+                    <Border.Style>
+                      <Style TargetType="Border" BasedOn="{StaticResource AcademicTwoZoneCardBorder}">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsHistoricalActivity}" Value="True">
+                            <Setter Property="BorderThickness" Value="0"/>
+                            <Setter Property="CornerRadius" Value="0"/>
+                            <Setter Property="Margin" Value="0"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Border.Style>
+                    <p:AcademicRoundedClipHost>
+                      <p:AcademicRoundedClipHost.Style>
+                        <Style TargetType="p:AcademicRoundedClipHost">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsHistoricalActivity}" Value="True">
+                              <Setter Property="Radius" Value="0"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </p:AcademicRoundedClipHost.Style>
                       <Grid>
                         <Grid.RowDefinitions>
                           <RowDefinition Height="Auto"/>

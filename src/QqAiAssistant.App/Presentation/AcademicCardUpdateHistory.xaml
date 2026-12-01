@@ -107,43 +107,45 @@
                 </Grid.ColumnDefinitions>
                 <Border Width="2" Background="#E4D3B3" HorizontalAlignment="Center" Margin="0,16,0,-10"/>
                 <Ellipse Width="11" Height="11" VerticalAlignment="Top" Margin="0,4,0,0" Stroke="#D6BA86" StrokeThickness="2" Fill="#FFFDF8"/>
-                <!-- What this message changed and the card as it then stood share one frame. -->
-                <Border Grid.Column="1" Margin="8,0,0,0" CornerRadius="10" BorderBrush="#E4D3B3" BorderThickness="1" Background="#FBF4E6">
-                <StackPanel>
-                <StackPanel Margin="10,6,10,6">
-                  <WrapPanel>
-                    <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource HistoryMeta}"/>
-                    <Border Style="{StaticResource KindTag}"><TextBlock Text="{Binding KindLabel}" Style="{StaticResource KindText}"/></Border>
-                    <Border Margin="6,0,0,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1" VerticalAlignment="Center"
-                            Visibility="{Binding IsUnseen, Converter={StaticResource HistoryVisibility}}">
-                      <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
-                    </Border>
-                  </WrapPanel>
-                  <ItemsControl Focusable="False" Margin="0,3,0,0">
-                    <ItemsControl.Style>
-                      <Style TargetType="ItemsControl">
-                        <Setter Property="ItemsSource" Value="{Binding ElementName=SnapshotHost, Path=Tag}"/>
-                        <Style.Triggers>
-                          <DataTrigger Binding="{Binding ElementName=SnapshotHost, Path=Tag}" Value="{x:Null}">
-                            <Setter Property="ItemsSource" Value="{Binding ChangeLines}"/>
-                          </DataTrigger>
-                          <Trigger Property="HasItems" Value="False">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                          </Trigger>
-                        </Style.Triggers>
-                      </Style>
-                    </ItemsControl.Style>
-                    <ItemsControl.ItemTemplate>
-                      <DataTemplate><TextBlock p:LinkText.Text="{Binding}" Style="{StaticResource HistoryText}"/></DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                  </ItemsControl>
-                  <TextBlock Text="这一版就是上面的当前卡片。" Style="{StaticResource HistoryMeta}" Margin="0,3,0,0"
-                             Visibility="{Binding ShowsCurrentCardNote, Converter={StaticResource HistoryVisibility}}"/>
-                </StackPanel>
-                  <ContentControl x:Name="SnapshotHost" Margin="4,0,4,4" Focusable="False" HorizontalContentAlignment="Stretch"
-                                  Loaded="Snapshot_OnLoaded"
-                                  Visibility="{Binding ShowsSnapshot, Converter={StaticResource HistoryVisibility}}"/>
-                </StackPanel>
+                <Border x:Name="HistoryEntryFrame" Grid.Column="1" Margin="8,0,0,0" CornerRadius="10"
+                        BorderBrush="#E4D3B3" BorderThickness="1" Background="#FBF4E6">
+                  <p:AcademicRoundedClipHost Radius="9">
+                    <StackPanel>
+                      <StackPanel Margin="12,6,12,7">
+                        <WrapPanel>
+                          <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource HistoryMeta}"/>
+                          <Border Style="{StaticResource KindTag}"><TextBlock Text="{Binding KindLabel}" Style="{StaticResource KindText}"/></Border>
+                          <Border Margin="6,0,0,0" CornerRadius="5" Background="#E3EED3" Padding="6,0,6,1" VerticalAlignment="Center"
+                                  Visibility="{Binding IsUnseen, Converter={StaticResource HistoryVisibility}}">
+                            <TextBlock Text="新" FontSize="11" FontWeight="SemiBold" Foreground="#3B6420"/>
+                          </Border>
+                        </WrapPanel>
+                        <ItemsControl Focusable="False" Margin="0,3,0,0">
+                          <ItemsControl.Style>
+                            <Style TargetType="ItemsControl">
+                              <Setter Property="ItemsSource" Value="{Binding ElementName=SnapshotHost, Path=Tag}"/>
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding ElementName=SnapshotHost, Path=Tag}" Value="{x:Null}">
+                                  <Setter Property="ItemsSource" Value="{Binding ChangeLines}"/>
+                                </DataTrigger>
+                                <Trigger Property="HasItems" Value="False">
+                                  <Setter Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                              </Style.Triggers>
+                            </Style>
+                          </ItemsControl.Style>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate><TextBlock p:LinkText.Text="{Binding}" Style="{StaticResource HistoryText}"/></DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="这一版就是上面的当前卡片。" Style="{StaticResource HistoryMeta}" Margin="0,3,0,0"
+                                   Visibility="{Binding ShowsCurrentCardNote, Converter={StaticResource HistoryVisibility}}"/>
+                      </StackPanel>
+                      <ContentControl x:Name="SnapshotHost" Focusable="False" HorizontalContentAlignment="Stretch"
+                                      Loaded="Snapshot_OnLoaded"
+                                      Visibility="{Binding ShowsSnapshot, Converter={StaticResource HistoryVisibility}}"/>
+                    </StackPanel>
+                  </p:AcademicRoundedClipHost>
                 </Border>
               </Grid>
             </StackPanel>
