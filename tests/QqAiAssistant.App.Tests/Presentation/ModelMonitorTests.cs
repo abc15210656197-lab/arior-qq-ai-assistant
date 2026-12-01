@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -267,6 +268,7 @@ public sealed class ModelMonitorTests
             Assert.True(mainWindow.IsModelMonitorOpen);
 
             var monitor = Assert.IsType<ModelMonitorView>(mainWindow.FindName("ModelMonitorPanel"));
+            var monitorHost = Assert.IsType<Grid>(mainWindow.FindName("ModelMonitorHost"));
             var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
             Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
 
@@ -284,6 +286,33 @@ public sealed class ModelMonitorTests
             Assert.True(preview.IsVisible);
             Assert.Contains("已收到模型返回", preview.Text, StringComparison.Ordinal);
             Assert.StartsWith("【实时输出】", streamBody.Text, StringComparison.Ordinal);
+
+            var materialRows = Assert.IsType<StackPanel>(monitor.FindName("MaterialsListHost"));
+            var materialRow = Assert.IsType<Border>(materialRows.Children[0]);
+            var materialStack = Assert.IsType<StackPanel>(materialRow.Child);
+            var materialHeader = Assert.IsType<DockPanel>(materialStack.Children[0]);
+            var details = Assert.IsType<Border>(materialStack.Children[1]);
+            materialHeader.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            Assert.True(details.IsVisible);
+            var detailsBody = Assert.IsType<StackPanel>(details.Child);
+            var rawButton = Assert.IsType<Button>(detailsBody.Children[1]);
+            rawButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, rawButton));
+            var raw = Assert.IsType<Border>(detailsBody.Children[2]);
+            Assert.True(raw.IsVisible);
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            var scroll = Assert.IsType<ScrollViewer>(monitor.FindName("MonitorInspectorScroll"));
+            var offset = scroll.VerticalOffset;
+            l1.ReportProgress(new AiStreamingProgress(0, "") { Stage = "模型核对输出中", ReasoningDelta = "继续核对地点。" });
+            FlushDispatcher();
+            Assert.Same(materialRow, materialRows.Children[0]);
+            Assert.True(raw.IsVisible);
+            Assert.Equal(offset, scroll.VerticalOffset);
+            rawButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, rawButton));
+            materialHeader.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            Assert.False(details.IsVisible);
 
             l2.ReportProgress(new AiStreamingProgress(26, "已找到自习室的群聊背景。"));
             FlushDispatcher();
@@ -419,6 +448,7 @@ public sealed class ModelMonitorTests
             ledgerTabButton.IsChecked = true;
             mainWindow.UpdateLayout();
             var ledgerHost = Assert.IsType<ContentControl>(monitor.FindName("MonitorLedgerHost"));
+            if (SystemParameters.ClientAreaAnimation) Assert.IsType<TranslateTransform>(ledgerHost.RenderTransform);
             var legacyLedger = Assert.IsType<AcademicDrawer>(ledgerHost.Content);
             Assert.True(SpinWait.SpinUntil(() =>
             {
@@ -439,11 +469,14 @@ public sealed class ModelMonitorTests
             livePageButton.IsChecked = true;
             Assert.False(legacyLedger.IsVisible);
             Assert.True(canvas.IsVisible);
+            if (SystemParameters.ClientAreaAnimation)
+                Assert.IsType<TranslateTransform>(Assert.IsType<Grid>(monitor.FindName("LiveGalaxyPanel")).RenderTransform);
             ledgerTabButton.IsChecked = true;
             Assert.Same(legacyLedger, ledgerHost.Content);
             Assert.True(failedFilter.IsChecked == true);
             if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForLedger)
             {
+                WaitForMonitorMotion();
                 mainWindow.UpdateLayout();
                 FlushDispatcher();
                 SaveElementPng(rootForLedger, Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-legacy-ledger.png"));
@@ -451,12 +484,21 @@ public sealed class ModelMonitorTests
             var closeLedger = Assert.IsType<Button>(legacyLedger.FindName("CloseDrawerButton"));
             closeLedger.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeLedger));
             Assert.False(mainWindow.IsModelMonitorOpen);
+            if (SystemParameters.ClientAreaAnimation) Assert.False(monitorHost.IsHitTestVisible);
             mainWindow.OpenModelMonitor();
+            WaitForMonitorMotion();
+            Assert.True(mainWindow.IsModelMonitorOpen);
+            Assert.True(monitorHost.IsHitTestVisible);
+            Assert.Equal(1.0, monitorHost.Opacity);
+            Assert.Same(legacyLedger, ledgerHost.Content);
 
             // Close button returns cleanly to MainWindow workspace.
             var closeBtn = Assert.IsType<Button>(monitor.FindName("HeaderCloseButton"));
             closeBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeBtn));
             Assert.False(mainWindow.IsModelMonitorOpen);
+            WaitForMonitorMotion();
+            Assert.Equal(Visibility.Collapsed, monitorHost.Visibility);
+            Assert.Equal(1.0, monitorHost.Opacity);
         }
         finally
         {
@@ -483,6 +525,20 @@ public sealed class ModelMonitorTests
     {
         var frame = new DispatcherFrame();
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void WaitForMonitorMotion()
+    {
+        if (!SystemParameters.ClientAreaAnimation) return;
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(350) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            frame.Continue = false;
+        };
+        timer.Start();
         Dispatcher.PushFrame(frame);
     }
 

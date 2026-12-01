@@ -76,6 +76,12 @@ internal partial class ModelMonitorView : UserControl
     private string? _selectedCallId;
     private ModelMaterialKind? _expandedMaterial;
     private readonly HashSet<ModelMaterialKind> _expandedRawMaterials = [];
+    private readonly Dictionary<ModelMaterialKind, MaterialDisclosure> _materialDisclosures = [];
+    private IReadOnlyList<ModelActivityMaterial>? _renderedMaterials;
+    private HashSet<ModelMaterialKind> _renderedSharedKinds = [];
+    private (bool Active, bool Preparing) _renderedMaterialState;
+    private string[] _renderedStages = [];
+    private int _renderedStageIndex = -1;
     private string _historyFilter = "all";
     private readonly HashSet<string> _expandedHistoryKeys = new(StringComparer.Ordinal);
     private int _academicRefreshVersion;
@@ -85,6 +91,8 @@ internal partial class ModelMonitorView : UserControl
 
     internal bool IsDemoMode => _demoMode != "live";
     internal bool LedgerHasKeyboardFocus => MonitorLedgerHost.IsKeyboardFocusWithin;
+
+    private sealed record MaterialDisclosure(TextBlock Label, Border Details, Button RawToggle, Border RawContent);
 
     public ModelMonitorView()
     {
@@ -205,12 +213,13 @@ internal partial class ModelMonitorView : UserControl
 
     private void MonitorPage_OnChecked(object sender, RoutedEventArgs e)
     {
-        if (IsLoaded) ShowSelectedMonitorPage();
+        if (IsLoaded) ShowSelectedMonitorPage(animate: true);
     }
 
-    private void ShowSelectedMonitorPage()
+    private void ShowSelectedMonitorPage(bool animate = false)
     {
         var showLedger = _academicSource is not null && MonitorLedgerPageTab.IsChecked == true;
+        var pageChanged = showLedger != (MonitorLedgerHost.Visibility == Visibility.Visible);
         if (showLedger && MonitorLedgerHost.Content is null && _academicSource is { } source)
         {
             var drawer = new AcademicDrawer(source, readInitialSnapshotInBackground: true);
@@ -231,6 +240,8 @@ internal partial class ModelMonitorView : UserControl
             ShowNotice("");
         }
         RefreshView();
+        if (animate && pageChanged && IsVisible)
+            AcademicDrawer.Reveal(showLedger ? MonitorLedgerHost : LiveGalaxyPanel, offset: 5);
     }
 
     private void UnsubscribeSources()
@@ -1328,7 +1339,6 @@ internal partial class ModelMonitorView : UserControl
             ? isPreparing ? $"{materials.Count} 项" : $"{materials.Count} 项 · {ModelActivityHub.FormatBytes(totalBytes)}"
             : "暂无记录";
 
-        RenderRatioBar(materials, totalBytes);
         RenderMaterialsList(act, materials, planetIsLive, isPreparing);
 
         if (call is not null)
@@ -1533,6 +1543,9 @@ internal partial class ModelMonitorView : UserControl
 
     private void RenderStageTrail(string[] stages, int activeIndex)
     {
+        if (activeIndex == _renderedStageIndex && stages.SequenceEqual(_renderedStages)) return;
+        _renderedStageIndex = activeIndex;
+        _renderedStages = stages;
         StageTrailPanel.Children.Clear();
         for (var i = 0; i < stages.Length; i++)
         {
@@ -1597,6 +1610,29 @@ internal partial class ModelMonitorView : UserControl
 
     private void RenderMaterialsList(ModelActivitySnapshot act, IReadOnlyList<ModelActivityMaterial> materials, bool isActive, bool isPreparing)
     {
+        var sharedKinds = new HashSet<ModelMaterialKind>();
+        if (isActive && act.ActiveCalls.Count >= 2)
+        {
+            foreach (var material in materials)
+            {
+                if (act.ActiveCalls.Count(call => call.Materials.Any(m => m.Kind == material.Kind)) >= 2)
+                    sharedKinds.Add(material.Kind);
+            }
+        }
+
+        // Streaming and timer updates should leave the open disclosure and focused text box in the visual tree.
+        var materialState = (isActive, isPreparing);
+        if (_renderedMaterials is not null && materialState == _renderedMaterialState &&
+            sharedKinds.SetEquals(_renderedSharedKinds) && materials.SequenceEqual(_renderedMaterials))
+        {
+            ApplyMaterialDisclosureState();
+            return;
+        }
+        _renderedMaterials = materials;
+        _renderedSharedKinds = sharedKinds;
+        _renderedMaterialState = materialState;
+        _materialDisclosures.Clear();
+        RenderRatioBar(materials, materials.Sum(material => material.Bytes));
         MaterialsListHost.Children.Clear();
         if (materials.Count == 0)
         {
@@ -1611,27 +1647,10 @@ internal partial class ModelMonitorView : UserControl
             return;
         }
 
-        var sharedKinds = new HashSet<ModelMaterialKind>();
-        if (act.ActiveCalls.Count >= 2)
-        {
-            var byCall = act.ActiveCalls
-                .Select(c => c.Materials.Select(m => m.Kind).Distinct().ToArray())
-                .ToArray();
-            if (byCall.Length >= 2)
-            {
-                foreach (var kind in Enum.GetValues<ModelMaterialKind>())
-                {
-                    if (byCall.Count(arr => arr.Contains(kind)) >= 2) sharedKinds.Add(kind);
-                }
-            }
-        }
-
         for (var i = 0; i < materials.Count; i++)
         {
             var mat = materials[i];
-            var isExpanded = _expandedMaterial == mat.Kind;
-            var isRawOpen = _expandedRawMaterials.Contains(mat.Kind);
-            var isShared = isActive && sharedKinds.Contains(mat.Kind);
+            var isShared = sharedKinds.Contains(mat.Kind);
 
             var container = new StackPanel();
             var rowBorder = new Border
@@ -1665,15 +1684,14 @@ internal partial class ModelMonitorView : UserControl
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 7, 0)
             });
-            leftStack.Children.Add(new TextBlock
+            var label = new TextBlock
             {
                 Text = mat.ShortName,
                 FontSize = 12,
-                Foreground = isExpanded ? RailGoldBrush : RailInkBrush,
-                FontWeight = isExpanded ? FontWeights.SemiBold : FontWeights.Normal,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            };
+            leftStack.Children.Add(label);
             if (isShared)
             {
                 leftStack.Children.Add(new TextBlock
@@ -1690,70 +1708,82 @@ internal partial class ModelMonitorView : UserControl
             var kindCaptured = mat.Kind;
             rowPanel.MouseLeftButtonUp += (_, _) =>
             {
+                var top = rowPanel.TranslatePoint(new Point(), MonitorInspectorScroll).Y;
                 _expandedMaterial = _expandedMaterial == kindCaptured ? null : kindCaptured;
-                RefreshView();
+                ApplyMaterialDisclosureState();
+                MonitorInspectorScroll.UpdateLayout();
+                var delta = rowPanel.TranslatePoint(new Point(), MonitorInspectorScroll).Y - top;
+                if (Math.Abs(delta) > 0.5)
+                    MonitorInspectorScroll.ScrollToVerticalOffset(MonitorInspectorScroll.VerticalOffset + delta);
             };
             container.Children.Add(rowPanel);
 
-            if (isExpanded)
+            var detailBox = new StackPanel();
+            detailBox.Children.Add(new TextBlock
             {
-                var detailBox = new StackPanel();
-                detailBox.Children.Add(new TextBlock
+                Text = mat.EffectivePlainSummary,
+                FontSize = 11.5,
+                Foreground = RailInkBrush,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 18
+            });
+            var rawToggle = new Button
+            {
+                Style = (Style)FindResource("MonitorRailQuietAction"),
+                Foreground = RailMutedBrush,
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(-2, 5, 0, 0)
+            };
+            rawToggle.Click += (_, _) =>
+            {
+                if (!_expandedRawMaterials.Add(kindCaptured)) _expandedRawMaterials.Remove(kindCaptured);
+                ApplyMaterialDisclosureState();
+            };
+            detailBox.Children.Add(rawToggle);
+            var rawContent = new Border
+            {
+                BorderBrush = RailLineBrush,
+                BorderThickness = new Thickness(1, 0, 0, 0),
+                Margin = new Thickness(2, 4, 0, 2),
+                Padding = new Thickness(8, 2, 0, 2),
+                Child = new TextBox
                 {
-                    Text = mat.EffectivePlainSummary,
-                    FontSize = 11.5,
-                    Foreground = RailInkBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                    LineHeight = 18
-                });
-
-                var rawToggle = new Button
-                {
-                    Content = isRawOpen ? "收起原始送入内容 ▴" : "查看原始送入内容 ▾",
-                    Style = (Style)FindResource("MonitorRailQuietAction"),
-                    Foreground = RailMutedBrush,
-                    FontSize = 11,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Margin = new Thickness(-2, 5, 0, 0)
-                };
-                rawToggle.Click += (_, _) =>
-                {
-                    if (!_expandedRawMaterials.Add(kindCaptured)) _expandedRawMaterials.Remove(kindCaptured);
-                    RefreshView();
-                };
-                detailBox.Children.Add(rawToggle);
-
-                if (isRawOpen)
-                {
-                    detailBox.Children.Add(new Border
-                    {
-                        BorderBrush = RailLineBrush,
-                        BorderThickness = new Thickness(1, 0, 0, 0),
-                        Margin = new Thickness(2, 4, 0, 2),
-                        Padding = new Thickness(8, 2, 0, 2),
-                        Child = new TextBox
-                        {
-                            Text = mat.PreviewText,
-                            Style = (Style)FindResource("MonitorRailReadOnlyText"),
-                            FontFamily = new FontFamily("Cascadia Code, Consolas, Microsoft YaHei UI"),
-                            FontSize = 10.5
-                        }
-                    });
+                    Text = mat.PreviewText,
+                    Style = (Style)FindResource("MonitorRailReadOnlyText"),
+                    FontFamily = new FontFamily("Cascadia Code, Consolas, Microsoft YaHei UI"),
+                    FontSize = 10.5
                 }
-
-                container.Children.Add(new Border
-                {
-                    Background = RailGoldCardBgBrush,
-                    BorderBrush = RailGoldLineBrush,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6),
-                    Margin = new Thickness(0, 0, 0, 9),
-                    Padding = new Thickness(9, 7, 9, 7),
-                    Child = detailBox
-                });
-            }
-
+            };
+            detailBox.Children.Add(rawContent);
+            var details = new Border
+            {
+                Background = RailGoldCardBgBrush,
+                BorderBrush = RailGoldLineBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Margin = new Thickness(0, 0, 0, 9),
+                Padding = new Thickness(9, 7, 9, 7),
+                Child = detailBox
+            };
+            _materialDisclosures.Add(kindCaptured, new(label, details, rawToggle, rawContent));
+            container.Children.Add(details);
             MaterialsListHost.Children.Add(rowBorder);
+        }
+        ApplyMaterialDisclosureState();
+    }
+
+    private void ApplyMaterialDisclosureState()
+    {
+        foreach (var (kind, row) in _materialDisclosures)
+        {
+            var expanded = _expandedMaterial == kind;
+            var rawOpen = expanded && _expandedRawMaterials.Contains(kind);
+            row.Label.Foreground = expanded ? RailGoldBrush : RailInkBrush;
+            row.Label.FontWeight = expanded ? FontWeights.SemiBold : FontWeights.Normal;
+            row.Details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            row.RawToggle.Content = rawOpen ? "收起原始送入内容 ▴" : "查看原始送入内容 ▾";
+            row.RawContent.Visibility = rawOpen ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 

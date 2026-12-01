@@ -3,6 +3,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.ViewModels;
 
@@ -29,8 +30,10 @@ public partial class MainWindow
     private bool _modelMonitorLifecycleHooked;
     private int _monitorCapsuleRefreshQueued;
     private bool _monitorDotBreathing;
+    private bool _monitorClosing;
+    private int _monitorTransitionRevision;
 
-    internal bool IsModelMonitorOpen => ModelMonitorHost?.Visibility == Visibility.Visible;
+    internal bool IsModelMonitorOpen => ModelMonitorHost?.Visibility == Visibility.Visible && !_monitorClosing;
 
     internal void ConfigureModelMonitor(ModelActivityHub hub)
     {
@@ -71,14 +74,14 @@ public partial class MainWindow
             openModelUsage: () =>
             {
                 if (_closed) return;
-                CloseModelMonitor();
+                CloseModelMonitor(animate: false);
                 if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
                 if (DataContext is MainWindowViewModel vm) vm.OpenModelUsageCommand.Execute(null);
             },
             focusMainChat: () =>
             {
                 if (_closed) return;
-                CloseModelMonitor();
+                CloseModelMonitor(animate: false);
                 if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
                 if (DataContext is MainWindowViewModel vm) vm.ShowAiCommand.Execute(null);
             },
@@ -86,7 +89,7 @@ public partial class MainWindow
             openAcademicSettings: () =>
             {
                 if (_closed || DataContext is not MainWindowViewModel vm) return;
-                CloseModelMonitor();
+                CloseModelMonitor(animate: false);
                 vm.OpenAcademicSettings();
             });
     }
@@ -94,6 +97,14 @@ public partial class MainWindow
     internal void OpenModelMonitor()
     {
         if (_closed || ModelMonitorHost is null) return;
+        var opening = !IsModelMonitorOpen;
+        if (opening)
+        {
+            _monitorTransitionRevision++;
+            _monitorClosing = false;
+            ModelMonitorHost.BeginAnimation(OpacityProperty, null);
+            ModelMonitorHost.IsHitTestVisible = true;
+        }
         var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
         if (_modelActivityHub is null) ConfigureModelMonitor(hub);
         else ConfigureEmbeddedMonitorPanel(hub);
@@ -101,12 +112,39 @@ public partial class MainWindow
         if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
         ModelMonitorHost.Visibility = Visibility.Visible;
         ModelMonitorPanel?.RefreshWorkspaceClip();
+        if (opening) AcademicDrawer.Reveal(ModelMonitorHost, offset: 5);
         ModelMonitorPanel?.Focus();
     }
 
-    internal void CloseModelMonitor()
+    internal void CloseModelMonitor() => CloseModelMonitor(animate: true);
+
+    private void CloseModelMonitor(bool animate)
     {
-        if (ModelMonitorHost is not null) ModelMonitorHost.Visibility = Visibility.Collapsed;
+        if (ModelMonitorHost is not { Visibility: Visibility.Visible } host || (animate && _monitorClosing)) return;
+        var revision = ++_monitorTransitionRevision;
+        void Finish()
+        {
+            if (revision != _monitorTransitionRevision) return;
+            host.Visibility = Visibility.Collapsed;
+            host.BeginAnimation(OpacityProperty, null);
+            _monitorClosing = false;
+        }
+
+        if (!animate || !host.IsVisible || !SystemParameters.ClientAreaAnimation)
+        {
+            Finish();
+            return;
+        }
+
+        _monitorClosing = true;
+        host.IsHitTestVisible = false;
+        var fade = new DoubleAnimation(host.Opacity, 0, TimeSpan.FromMilliseconds(165))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.Stop
+        };
+        fade.Completed += (_, _) => Finish();
+        host.BeginAnimation(OpacityProperty, fade);
     }
 
     private void ModelMonitorCapsule_OnClick(object sender, RoutedEventArgs args)

@@ -401,7 +401,7 @@
                              Foreground="{StaticResource RailGold}"/>
                   <TextBlock x:Name="StreamPreviewText" FontSize="11.5" Foreground="{StaticResource RailInk}"
                              TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="17"
-                             LineStackingStrategy="BlockLineHeight" MaxHeight="51" Margin="0,4,0,0">
+                             LineStackingStrategy="BlockLineHeight" Height="34" Margin="0,4,0,0">
                     <TextBlock.Style>
                       <Style TargetType="TextBlock">
                         <Style.Triggers>
@@ -635,7 +635,8 @@
     </Grid>
 
     <!-- 右侧整块星系区：精确 16px 左上几何裁切（零白边），纯暖米黄与细金，零紫色 -->
-    <Grid x:Name="GalaxyClipHost" Grid.Column="1" ClipToBounds="True" SizeChanged="GalaxyClipHost_OnSizeChanged">
+    <Grid x:Name="GalaxyClipHost" Grid.Column="1" ClipToBounds="True" SizeChanged="GalaxyClipHost_OnSizeChanged"
+          Background="{StaticResource MonitorPaperCanvas}">
       <Grid.RowDefinitions>
         <RowDefinition Height="40"/>
         <RowDefinition Height="*"/>
