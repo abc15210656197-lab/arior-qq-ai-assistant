@@ -10,17 +10,16 @@ namespace QqAiAssistant.App.Presentation;
 internal partial class ModelMonitorView
 {
     private const double DetailGap = 12;
+    private const double AnchorGap = 8;
+    private const double QqMessagePaneHeight = 175;
     private static readonly Duration DetailMotion = TimeSpan.FromMilliseconds(190);
     private static readonly SolidColorBrush DetailSurface = FreezeBrush(255, 252, 245);
     private static readonly SolidColorBrush DetailFrame = FreezeBrush(205, 178, 135);
 
     private readonly List<DetailPane> _detailPanes = [];
-    private sealed record DetailPane(Border Surface, ModelMonitorDetails View, TranslateTransform Motion,
-        Point AnchorFraction, double AnchorRadius)
+    private sealed record DetailPane(Border Surface, ModelMonitorDetails View)
     {
         public Rect Bounds { get; set; } = Rect.Empty;
-
-        public Point AnchorAt(Size size) => new(AnchorFraction.X * size.Width, AnchorFraction.Y * size.Height);
     }
 
     internal bool HasAcademicSource => _academicSource is not null;
@@ -41,10 +40,6 @@ internal partial class ModelMonitorView
         }
 
         var view = new ModelMonitorDetails(this, selection, lastPlanet);
-        var (anchor, radius) = OrbitCanvas.GetSelectionAnchor(selection);
-        var anchorFraction = new Point(anchor.X / Math.Max(1, OrbitHost.ActualWidth),
-            anchor.Y / Math.Max(1, OrbitHost.ActualHeight));
-        var motion = new TranslateTransform();
         var surface = new Border
         {
             Background = DetailSurface,
@@ -52,21 +47,21 @@ internal partial class ModelMonitorView
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Child = view,
-            RenderTransform = motion,
+            Visibility = Visibility.Collapsed,
             SnapsToDevicePixels = true
         };
-        var detail = new DetailPane(surface, view, motion, anchorFraction, radius);
+        var detail = new DetailPane(surface, view);
         view.CloseRequested += () => CloseDetail(detail);
+        if (_detailPanes.Count == 0)
+        {
+            OrbitCanvas.OrbitLayoutChanged += LayoutDetailPanes;
+            OrbitCanvas.OrbitPositionsChanged += UpdateDetailClips;
+        }
         _detailPanes.Add(detail);
         OrbitDetailHost.Children.Add(surface);
-        LayoutDetailPanes(animate: true);
+        LayoutDetailPanes();
         if (AnimateDetailPanes && !detail.Bounds.IsEmpty)
-        {
-            var approach = MotionToward(detail.Bounds, anchor);
             Animate(surface, OpacityProperty, 0, 1);
-            Animate(motion, TranslateTransform.XProperty, approach.X, 0);
-            Animate(motion, TranslateTransform.YProperty, approach.Y, 0);
-        }
         RefreshView();
         return view;
     }
@@ -76,24 +71,19 @@ internal partial class ModelMonitorView
 
     private bool AnimateDetailPanes => IsVisible && SystemParameters.ClientAreaAnimation;
 
-    private void OrbitHost_OnSizeChanged(object sender, SizeChangedEventArgs e) => LayoutDetailPanes(animate: false);
+    private void OrbitHost_OnSizeChanged(object sender, SizeChangedEventArgs e) => LayoutDetailPanes();
 
-    private void LayoutDetailPanes(bool animate)
+    private void LayoutDetailPanes()
     {
-        if (_detailPanes.Count == 0)
-        {
-            OrbitCanvas.SetDetailPanels([]);
-            return;
-        }
+        if (_detailPanes.Count == 0) return;
         var size = OrbitHost.RenderSize;
         if (size.Width <= 40 || size.Height <= 40) return;
         var viewport = new Rect(DetailGap, DetailGap, size.Width - DetailGap * 2, size.Height - DetailGap * 2);
         var panelSize = new Size(Math.Min(viewport.Width, Math.Clamp(size.Width * 0.34, 260, 360)),
             Math.Min(viewport.Height, Math.Clamp(size.Height * 0.7, 214, 320)));
         Rect[] placements;
-        while (!TryLayoutPanes(size, viewport, panelSize, out placements)) RetireDetailPane(_detailPanes[0]);
+        while (!TryLayoutPanes(viewport, panelSize, out placements)) RetireDetailPane(_detailPanes[0]);
 
-        OrbitCanvas.SetDetailPanels(placements);
         for (var i = 0; i < _detailPanes.Count; i++)
         {
             var pane = _detailPanes[i];
@@ -101,75 +91,143 @@ internal partial class ModelMonitorView
             var bounds = placements[i];
             if (bounds == previous) continue;
             pane.Bounds = bounds;
+            pane.Surface.Visibility = bounds.IsEmpty ? Visibility.Collapsed : Visibility.Visible;
+            if (bounds.IsEmpty) continue;
             pane.Surface.Width = bounds.Width;
             pane.Surface.Height = bounds.Height;
             Canvas.SetLeft(pane.Surface, bounds.Left);
             Canvas.SetTop(pane.Surface, bounds.Top);
-            if (animate && AnimateDetailPanes && !previous.IsEmpty)
-            {
-                Animate(pane.Motion, TranslateTransform.XProperty, previous.Left + pane.Motion.X - bounds.Left, 0);
-                Animate(pane.Motion, TranslateTransform.YProperty, previous.Top + pane.Motion.Y - bounds.Top, 0);
-            }
         }
+        UpdateDetailClips();
     }
 
-    private bool TryLayoutPanes(Size size, Rect viewport, Size panelSize, out Rect[] placements)
+    private bool TryLayoutPanes(Rect viewport, Size panelSize, out Rect[] placements)
     {
-        placements = new Rect[_detailPanes.Count];
-        for (var i = 0; i < _detailPanes.Count; i++)
+        var anchors = _detailPanes.Select(pane => OrbitCanvas.GetDetailAnchor(pane.View.Selection)).ToArray();
+        var protectedAreas = anchors.Select(anchor => anchor.TravelBounds).ToArray();
+        return TryPlacePanes(keepPrevious: true, out placements) || TryPlacePanes(keepPrevious: false, out placements);
+
+        bool TryPlacePanes(bool keepPrevious, out Rect[] result)
         {
-            var pane = _detailPanes[i];
-            var anchor = pane.AnchorAt(size);
-            var bounds = FindNearbyBounds(anchor, pane.AnchorRadius, viewport, panelSize, placements.AsSpan(0, i));
-            if (bounds is null && _detailPanes.Count > 1) return false;
-            // On a very small canvas a single pane may need the ball's space. The ball still avoids the rectangle.
-            placements[i] = bounds ?? ClampToViewport(anchor.X - panelSize.Width / 2, anchor.Y - panelSize.Height / 2,
-                viewport, panelSize);
+            result = new Rect[_detailPanes.Count];
+            for (var i = 0; i < _detailPanes.Count; i++)
+            {
+                var pane = _detailPanes[i];
+                var selection = pane.View.Selection;
+                var size = selection is { Kind: MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages }
+                    ? new Size(panelSize.Width, Math.Min(panelSize.Height, QqMessagePaneHeight))
+                    : panelSize;
+                var previous = pane.Bounds;
+                var occupied = result.AsSpan(0, i);
+                if (keepPrevious && !previous.IsEmpty && previous.Size == size && viewport.Contains(previous) &&
+                    ClearsAreas(previous, protectedAreas, AnchorGap) && ClearsAreas(previous, occupied, DetailGap))
+                {
+                    result[i] = previous;
+                    continue;
+                }
+
+                var bounds = FindNearbyBounds(anchors[i].Center, viewport, size, occupied, protectedAreas);
+                if (bounds is null && _detailPanes.Count > 1) return false;
+                result[i] = bounds ?? FindCompactBounds(anchors[i].Center, viewport, size, protectedAreas[i]);
+            }
+            return true;
         }
-        return true;
     }
 
     internal static Rect? FindNearbyBounds(Point anchor, double radius, Rect viewport, Size size, ReadOnlySpan<Rect> occupied)
     {
-        var clearance = radius + DetailGap;
-        var anchorSpace = new Rect(anchor.X - clearance, anchor.Y - clearance, clearance * 2, clearance * 2);
-        var xs = new List<double> { anchor.X - size.Width / 2, anchorSpace.Left - size.Width, anchorSpace.Right,
-            viewport.Left, viewport.Right - size.Width };
-        var ys = new List<double> { anchor.Y - size.Height / 2, anchorSpace.Top - size.Height, anchorSpace.Bottom,
-            viewport.Top, viewport.Bottom - size.Height };
-        foreach (var other in occupied)
-        {
-            xs.Add(other.Left - DetailGap - size.Width);
-            xs.Add(other.Right + DetailGap);
-            ys.Add(other.Top - DetailGap - size.Height);
-            ys.Add(other.Bottom + DetailGap);
-        }
+        var anchorSpace = new Rect(anchor.X - radius, anchor.Y - radius, radius * 2, radius * 2);
+        return FindNearbyBounds(anchor, viewport, size, occupied, [anchorSpace]);
+    }
+
+    internal static Rect? FindNearbyBounds(Point anchor, Rect viewport, Size size, ReadOnlySpan<Rect> occupied,
+        ReadOnlySpan<Rect> protectedAreas)
+    {
+        var xs = new List<double> { anchor.X - size.Width / 2, viewport.Left, viewport.Right - size.Width };
+        var ys = new List<double> { anchor.Y - size.Height / 2, viewport.Top, viewport.Bottom - size.Height };
+        AddEdges(protectedAreas, AnchorGap);
+        AddEdges(occupied, DetailGap);
 
         Rect? best = null;
         var bestScore = double.PositiveInfinity;
-        var maxDistance = Math.Max(110, clearance + 65);
         foreach (var x in xs)
         foreach (var y in ys)
         {
             var bounds = ClampToViewport(x, y, viewport, size);
-            if (Overlaps(bounds, anchorSpace, gap: 0)) continue;
             var distance = (NearestPoint(bounds, anchor) - anchor).LengthSquared;
-            if (distance > maxDistance * maxDistance) continue;
             var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
             var score = distance + (center - anchor).LengthSquared * 0.25;
-            if (score >= bestScore) continue;
-            var overlaps = false;
-            foreach (var other in occupied)
-            {
-                if (!Overlaps(bounds, other, DetailGap)) continue;
-                overlaps = true;
-                break;
-            }
-            if (overlaps) continue;
+            if (score >= bestScore || !ClearsAreas(bounds, protectedAreas, AnchorGap) ||
+                !ClearsAreas(bounds, occupied, DetailGap)) continue;
             best = bounds;
             bestScore = score;
         }
         return best;
+
+        void AddEdges(ReadOnlySpan<Rect> areas, double gap)
+        {
+            foreach (var area in areas)
+            {
+                xs.Add(area.Left - gap - size.Width);
+                xs.Add(area.Right + gap);
+                ys.Add(area.Top - gap - size.Height);
+                ys.Add(area.Bottom + gap);
+            }
+        }
+    }
+
+    internal static Rect FindCompactBounds(Point anchor, Rect viewport, Size size, Rect protectedArea)
+    {
+        protectedArea.Inflate(AnchorGap, AnchorGap);
+        var left = Math.Clamp(protectedArea.Left, viewport.Left, viewport.Right);
+        var right = Math.Clamp(protectedArea.Right, viewport.Left, viewport.Right);
+        var top = Math.Clamp(protectedArea.Top, viewport.Top, viewport.Bottom);
+        var bottom = Math.Clamp(protectedArea.Bottom, viewport.Top, viewport.Bottom);
+        Rect[] slots = [
+            new(viewport.TopLeft, new Point(left, viewport.Bottom)),
+            new(new Point(right, viewport.Top), viewport.BottomRight),
+            new(viewport.TopLeft, new Point(viewport.Right, top)),
+            new(new Point(viewport.Left, bottom), viewport.BottomRight)
+        ];
+        var best = Rect.Empty;
+        var largest = 0.0;
+        foreach (var slot in slots)
+        {
+            var compact = new Size(Math.Min(size.Width, slot.Width), Math.Min(size.Height, slot.Height));
+            var area = compact.Width * compact.Height;
+            if (area <= largest) continue;
+            largest = area;
+            best = ClampToViewport(anchor.X - compact.Width / 2, anchor.Y - compact.Height / 2, slot, compact);
+        }
+        return best;
+    }
+
+    private void UpdateDetailClips()
+    {
+        var footprints = _detailPanes.Select(pane => OrbitCanvas.GetDetailAnchor(pane.View.Selection).Footprint).ToArray();
+        // Retiring panes stay in the host while they fade and must also clear the open anchors.
+        foreach (Border surface in OrbitDetailHost.Children)
+        {
+            if (surface.Visibility != Visibility.Visible) continue;
+            var bounds = new Rect(Canvas.GetLeft(surface), Canvas.GetTop(surface), surface.Width, surface.Height);
+            Geometry? remaining = null;
+            foreach (var footprint in footprints)
+            {
+                var obstruction = Rect.Intersect(bounds, footprint);
+                if (obstruction.IsEmpty || obstruction.Width == 0 || obstruction.Height == 0) continue;
+                obstruction.Offset(-bounds.Left, -bounds.Top);
+                remaining ??= new RectangleGeometry(new Rect(bounds.Size));
+                remaining = Geometry.Combine(remaining, new RectangleGeometry(obstruction), GeometryCombineMode.Exclude, null);
+            }
+            if (surface.Clip != remaining) surface.Clip = remaining;
+        }
+    }
+
+    private static bool ClearsAreas(Rect bounds, ReadOnlySpan<Rect> areas, double gap)
+    {
+        foreach (var area in areas)
+            if (Overlaps(bounds, area, gap)) return false;
+        return true;
     }
 
     private static bool Overlaps(Rect a, Rect b, double gap) => a.Left < b.Right + gap && a.Right > b.Left - gap &&
@@ -182,16 +240,10 @@ internal partial class ModelMonitorView
     private static Point NearestPoint(Rect bounds, Point anchor) => new(Math.Clamp(anchor.X, bounds.Left, bounds.Right),
         Math.Clamp(anchor.Y, bounds.Top, bounds.Bottom));
 
-    private static Vector MotionToward(Rect bounds, Point anchor)
-    {
-        var offset = anchor - NearestPoint(bounds, anchor);
-        return offset.Length > 24 ? offset * (24 / offset.Length) : offset;
-    }
-
     private void CloseDetail(DetailPane detail)
     {
         RetireDetailPane(detail);
-        LayoutDetailPanes(animate: true);
+        LayoutDetailPanes();
         RefreshView();
     }
 
@@ -200,6 +252,7 @@ internal partial class ModelMonitorView
         if (!_detailPanes.Remove(pane)) return;
         if (_selection == pane.View.Selection && _detailPanes.LastOrDefault() is { } remaining)
             _selection = remaining.View.Selection;
+        if (_detailPanes.Count == 0) DetachOrbitLayout();
         if (!AnimateDetailPanes || pane.Bounds.IsEmpty)
         {
             OrbitDetailHost.Children.Remove(pane.Surface);
@@ -208,21 +261,21 @@ internal partial class ModelMonitorView
 
         pane.Surface.IsHitTestVisible = false;
         Panel.SetZIndex(pane.Surface, -1);
-        var approach = MotionToward(pane.Bounds, pane.AnchorAt(OrbitHost.RenderSize));
-        Animate(pane.Motion, TranslateTransform.XProperty, pane.Motion.X, approach.X);
-        Animate(pane.Motion, TranslateTransform.YProperty, pane.Motion.Y, approach.Y);
         Animate(pane.Surface, OpacityProperty, pane.Surface.Opacity, 0, () => OrbitDetailHost.Children.Remove(pane.Surface));
     }
 
     private void ClearDetailPanes()
     {
         _detailPanes.Clear();
+        DetachOrbitLayout();
         OrbitDetailHost.Children.Clear();
-        OrbitCanvas.SetDetailPanels([]);
     }
 
-    private static void Animate(Animatable target, DependencyProperty property, double from, double to) =>
-        target.BeginAnimation(property, DetailAnimation(from, to));
+    private void DetachOrbitLayout()
+    {
+        OrbitCanvas.OrbitLayoutChanged -= LayoutDetailPanes;
+        OrbitCanvas.OrbitPositionsChanged -= UpdateDetailClips;
+    }
 
     private static void Animate(UIElement target, DependencyProperty property, double from, double to, Action? complete = null)
     {
