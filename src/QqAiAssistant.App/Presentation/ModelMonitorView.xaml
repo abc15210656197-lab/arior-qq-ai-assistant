@@ -493,12 +493,17 @@
 
       <Border Background="{StaticResource MonitorDemoBarPaper}"
               BorderBrush="{StaticResource MonitorGoldLine}" BorderThickness="0,0,0,1" Padding="22,0">
-        <StackPanel x:Name="MonitorPageTabs" Orientation="Horizontal" VerticalAlignment="Center">
-          <RadioButton x:Name="MonitorLivePageTab" Content="实时监控" GroupName="MonitorPage" IsChecked="True"
-                       Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-          <RadioButton x:Name="MonitorLedgerPageTab" Content="整理流水" GroupName="MonitorPage"
-                       Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-        </StackPanel>
+        <DockPanel>
+          <Button x:Name="TestModeButton" DockPanel.Dock="Right" Content="测试模式" Click="TestMode_OnClick"
+                  Style="{StaticResource MonitorRailHairlineAction}" Background="#F5EDF7" BorderBrush="#C9AFCE"
+                  Foreground="#67486D" VerticalAlignment="Center" ToolTip="打开模拟场景"/>
+          <StackPanel x:Name="MonitorPageTabs" Orientation="Horizontal" VerticalAlignment="Center">
+            <RadioButton x:Name="MonitorLivePageTab" Content="实时监控" GroupName="MonitorPage" IsChecked="True"
+                         Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
+            <RadioButton x:Name="MonitorLedgerPageTab" Content="整理流水" GroupName="MonitorPage"
+                         Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
+          </StackPanel>
+        </DockPanel>
       </Border>
 
       <Grid x:Name="LiveGalaxyPanel" Grid.Row="1" Background="{StaticResource MonitorPaperCanvas}">
@@ -506,32 +511,30 @@
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-      <!-- 调试构建中的演示状态 -->
-      <Border x:Name="DemoScenarioBar" Visibility="Collapsed" MinHeight="40" Background="{StaticResource MonitorDemoBarPaper}"
-              BorderBrush="{StaticResource MonitorGoldLine}" BorderThickness="0,0,0,1"
-              Padding="22,0">
-        <DockPanel LastChildFill="True">
-          <CheckBox x:Name="DemoAutoCycleToggle" DockPanel.Dock="Right" Content="自动轮播"
-                    Click="DemoAutoCycle_OnClick" VerticalAlignment="Center"
-                    Style="{StaticResource MonitorWarmCheckBox}" Margin="10,0,0,0"/>
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Text="调试状态" FontSize="11" Foreground="#8C7B65" VerticalAlignment="Center" Margin="0,0,14,0"/>
-            <RadioButton x:Name="DemoLiveRadio" Content="实时数据" Tag="live" GroupName="MonitorDemoMode" IsChecked="True"
+      <Border x:Name="DemoScenarioBar" Visibility="Collapsed" Background="#F1E8F4"
+              BorderBrush="#D6C1DD" BorderThickness="0,0,0,1" Padding="22,7,16,4">
+        <StackPanel>
+          <DockPanel>
+            <CheckBox x:Name="DemoAutoCycleToggle" DockPanel.Dock="Right" Content="自动轮播"
+                      Click="DemoAutoCycle_OnClick" VerticalAlignment="Center"
+                      Style="{StaticResource MonitorWarmCheckBox}" Margin="10,0,0,0"/>
+            <TextBlock Text="测试模式 · 仅模拟" Foreground="#603968" FontSize="12" FontWeight="SemiBold"/>
+          </DockPanel>
+          <WrapPanel>
+            <RadioButton x:Name="DemoIdleRadio" Content="待机" Tag="idle" GroupName="MonitorDemoMode"
                          Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-            <RadioButton x:Name="DemoSingleRadio" Content="演示 · 单路整理" Tag="single" GroupName="MonitorDemoMode"
+            <RadioButton x:Name="DemoSingleRadio" Content="单路整理" Tag="single" GroupName="MonitorDemoMode"
                          Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-            <RadioButton x:Name="DemoDualRadio" Content="演示 · 双路并发" Tag="dual" GroupName="MonitorDemoMode"
+            <RadioButton x:Name="DemoDualRadio" Content="双路并发" Tag="dual" GroupName="MonitorDemoMode"
                          Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-            <RadioButton x:Name="DemoTripleRadio" Content="演示 · 三路全开" Tag="triple" GroupName="MonitorDemoMode"
+            <RadioButton x:Name="DemoTripleRadio" Content="三路全开" Tag="triple" GroupName="MonitorDemoMode"
                          Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-            <RadioButton x:Name="DemoSplit3Radio" Content="演示 · 三路分裂" Tag="split3" GroupName="MonitorDemoMode"
+            <RadioButton x:Name="DemoSplit3Radio" Content="三路分裂" Tag="split3" GroupName="MonitorDemoMode"
                          Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-            <RadioButton x:Name="DemoRateLimitRadio" Content="演示 · 额度受限" Tag="ratelimit" GroupName="MonitorDemoMode"
+            <RadioButton x:Name="DemoRateLimitRadio" Content="额度受限" Tag="ratelimit" GroupName="MonitorDemoMode"
                          Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-            <RadioButton x:Name="DemoIdleRadio" Content="演示 · 待机" Tag="idle" GroupName="MonitorDemoMode"
-                         Checked="DemoScenario_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
-          </StackPanel>
-        </DockPanel>
+          </WrapPanel>
+        </StackPanel>
       </Border>
 
       <Grid x:Name="OrbitHost" Grid.Row="1" SizeChanged="OrbitHost_OnSizeChanged">

@@ -42,6 +42,19 @@ public sealed class ModelMonitorTests
         Assert.InRange(at60Hz.Position, 149.5, 150.0);
     }
 
+    [Theory]
+    [InlineData(120)]
+    [InlineData(880)]
+    public void Detail_stays_near_its_ball_on_either_side(int x)
+    {
+        var anchor = new Point(x, 300);
+        var viewport = new Rect(12, 12, 976, 676);
+        var bounds = Assert.IsType<Rect>(ModelMonitorView.FindNearbyBounds(anchor, 26, viewport, new Size(320, 270), []));
+        Assert.True(viewport.Contains(bounds));
+        AssertNearAnchor(bounds, anchor);
+        Assert.Equal(x < 500, bounds.Left + bounds.Width / 2 < 500);
+    }
+
     [Fact]
     public void ModelActivityHub_tracks_concurrent_calls_materials_streaming_abort_and_rate_limits()
     {
@@ -276,19 +289,30 @@ public sealed class ModelMonitorTests
 
             var pageTabs = Assert.IsType<StackPanel>(monitor.FindName("MonitorPageTabs"));
             Assert.Equal(new[] { "实时监控", "整理流水" }, pageTabs.Children.OfType<RadioButton>().Select(tab => (string)tab.Content));
-#if !DEBUG
-            Assert.False(Assert.IsType<Border>(monitor.FindName("DemoScenarioBar")).IsVisible);
-#endif
+            var simulationBar = Assert.IsType<Border>(monitor.FindName("DemoScenarioBar"));
+            var testMode = Assert.IsType<Button>(monitor.FindName("TestModeButton"));
+            Assert.False(simulationBar.IsVisible);
+            Assert.True(testMode.IsVisible);
+            Assert.Equal("测试模式", testMode.Content);
             var shortcut = Assert.IsType<Button>(monitor.FindName("HeaderActivityButton"));
             Assert.Empty(detailHost.Children);
             Assert.Null(monitor.FindName("FocusTitleText"));
             canvas.SettleLayoutForTest();
-            var originalPlanet = canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground).Planet;
-            var academic = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
-                Planet: ModelPlanetKind.Academic, CallId: l1.CallId));
+            var academicSelection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic, CallId: l1.CallId);
+            var memorySelection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory, CallId: l2.CallId);
+            var originalPlanet = canvas.GetSelectionAnchor(academicSelection).Center;
+            var distantPlanet = canvas.GetSelectionAnchor(memorySelection).Center;
+            canvas.SetDetailPanels([new Rect(originalPlanet.X - 75, originalPlanet.Y - 75, 150, 150)]);
+            canvas.SettleLayoutForTest();
+            Assert.True((canvas.GetSelectionAnchor(academicSelection).Center - originalPlanet).Length > 75);
+            Assert.Equal(distantPlanet, canvas.GetSelectionAnchor(memorySelection).Center);
+            canvas.SetDetailPanels([]);
+            canvas.SettleLayoutForTest();
+            var academic = monitor.OpenDetail(academicSelection);
             canvas.SettleLayoutForTest();
             mainWindow.UpdateLayout();
-            Assert.True(canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground).Planet.X < originalPlanet.X - 40);
+            AssertNearAnchor(DetailBounds(academic), originalPlanet);
+            Assert.Equal(originalPlanet, canvas.GetSelectionAnchor(academicSelection).Center);
             var stream = Assert.IsType<Expander>(academic.FindName("StreamExpander"));
             var preview = Assert.IsType<TextBlock>(academic.FindName("StreamPreviewText"));
             var streamBody = Assert.IsType<TextBox>(academic.FindName("StreamBodyText"));
@@ -328,9 +352,9 @@ public sealed class ModelMonitorTests
             l2.ReportProgress(new AiStreamingProgress(26, "已找到自习室的群聊背景。"));
             FlushDispatcher();
             Assert.Contains("群聊记忆 · 已有输出", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
+            var memoryAnchor = canvas.GetSelectionAnchor(memorySelection).Center;
             shortcut.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, shortcut));
-            var memory = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
-                Planet: ModelPlanetKind.Memory, CallId: l2.CallId));
+            var memory = monitor.OpenDetail(memorySelection);
             mainWindow.UpdateLayout();
             FlushDispatcher();
             Assert.Equal("群聊记忆", Assert.IsType<TextBlock>(memory.FindName("FocusTitleText")).Text);
@@ -344,31 +368,27 @@ public sealed class ModelMonitorTests
             Assert.True(preview.IsVisible);
             memoryStream.IsExpanded = false;
             Assert.Equal(2, detailHost.Children.Count);
+            AssertNearAnchor(DetailBounds(memory), memoryAnchor);
+            Assert.False(DetailBounds(academic).IntersectsWith(DetailBounds(memory)));
             var panelCapturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
             if (!string.IsNullOrWhiteSpace(panelCapturePath) && mainWindow.Content is FrameworkElement rootForPanels)
             {
                 WaitForMonitorMotion();
                 SaveElementPng(rootForPanels, Path.Combine(Path.GetDirectoryName(panelCapturePath)!, "wpf-monitor-overlay.png"));
             }
-            monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Star));
-            var latest = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages));
-            WaitForMonitorMotion();
-            Assert.Null(VisualTreeHelper.GetParent(Assert.IsType<Border>(academic.Parent)));
-            var newestSurface = Assert.IsType<Border>(latest.Parent);
-            Assert.Same(detailHost, VisualTreeHelper.GetParent(newestSurface));
-            Assert.InRange(detailHost.Children.Count, 1, 3);
-            var closeDetail = Assert.IsType<Button>(latest.FindName("CloseDetailButton"));
-            closeDetail.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeDetail));
-            WaitForMonitorMotion();
-            Assert.Null(VisualTreeHelper.GetParent(newestSurface));
-
-            var survivesResize = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.Rules));
             var orbitHost = Assert.IsType<Grid>(monitor.FindName("OrbitHost"));
-            orbitHost.Height = 420;
+            orbitHost.Width = 345;
+            orbitHost.Height = 370;
             mainWindow.UpdateLayout();
             FlushDispatcher();
             WaitForMonitorMotion();
-            Assert.Same(survivesResize.Parent, Assert.Single(detailHost.Children.Cast<UIElement>()));
+            Assert.Same(memory.Parent, Assert.Single(detailHost.Children.Cast<UIElement>()));
+            Assert.Null(VisualTreeHelper.GetParent(Assert.IsType<Border>(academic.Parent)));
+            var closeDetail = Assert.IsType<Button>(memory.FindName("CloseDetailButton"));
+            closeDetail.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeDetail));
+            WaitForMonitorMotion();
+            Assert.Empty(detailHost.Children);
+            orbitHost.ClearValue(FrameworkElement.WidthProperty);
             orbitHost.ClearValue(FrameworkElement.HeightProperty);
             mainWindow.UpdateLayout();
 
@@ -376,8 +396,13 @@ public sealed class ModelMonitorTests
             var galaxyClipHost = Assert.IsType<Grid>(monitor.FindName("GalaxyClipHost"));
             Assert.NotNull(galaxyClipHost.Clip);
 
-            // Switch through built-in debug demo scenarios without mutating live ModelActivityHub.
-            monitor.SelectDemoScenario("dual");
+            testMode.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, testMode));
+            Assert.True(simulationBar.IsVisible);
+            Assert.Equal("退出测试", testMode.Content);
+            Assert.Equal(0, canvas.ActivePlanetNodeCount);
+            monitor.ExecuteFocusAction(("refresh", "", ModelPlanetKind.Academic));
+            Assert.Equal(0, source.RefreshCalls);
+            Assert.IsType<RadioButton>(monitor.FindName("DemoDualRadio")).IsChecked = true;
             FlushDispatcher();
             monitor.UpdateLayout();
             FlushDispatcher();
@@ -458,9 +483,11 @@ public sealed class ModelMonitorTests
             Assert.DoesNotContain("恒星", focusTitle.Text, StringComparison.Ordinal);
 
             // Return to live data and test History/Control tabs + real abort.
-            monitor.SelectDemoScenario("live");
+            testMode.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, testMode));
             FlushDispatcher();
             Assert.False(monitor.IsDemoMode);
+            Assert.False(simulationBar.IsVisible);
+            Assert.Equal("测试模式", testMode.Content);
 
             var historyTab = Assert.IsType<RadioButton>(monitor.FindName("HistoryTabButton"));
             historyTab.IsChecked = true;
@@ -555,6 +582,18 @@ public sealed class ModelMonitorTests
         }
     }
 
+    private static Rect DetailBounds(ModelMonitorDetails detail)
+    {
+        var surface = Assert.IsType<Border>(detail.Parent);
+        return new Rect(Canvas.GetLeft(surface), Canvas.GetTop(surface), surface.Width, surface.Height);
+    }
+
+    private static void AssertNearAnchor(Rect bounds, Point anchor)
+    {
+        var nearest = new Point(Math.Clamp(anchor.X, bounds.Left, bounds.Right), Math.Clamp(anchor.Y, bounds.Top, bounds.Bottom));
+        Assert.InRange((nearest - anchor).Length, 0.1, 100);
+    }
+
     private static void SaveElementPng(FrameworkElement element, string path)
     {
         var dir = Path.GetDirectoryName(path);
@@ -594,13 +633,14 @@ public sealed class ModelMonitorTests
     private sealed class MonitorTestDrawerSource(AcademicDrawerSnapshot snapshot) : IAcademicDrawerSource
     {
         public event Action? Changed;
+        public int RefreshCalls { get; private set; }
         public AcademicDrawerSnapshot GetSnapshot() => snapshot;
         public Task EnableAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
         public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
         public Task SetPausedAsync(bool paused) { Changed?.Invoke(); return Task.CompletedTask; }
         public Task ImportPreviewAsync() => Task.CompletedTask;
         public Task RetryAsync() => Task.CompletedTask;
-        public Task RefreshAsync() => Task.CompletedTask;
+        public Task RefreshAsync() { RefreshCalls++; return Task.CompletedTask; }
         public Task RecheckItemAsync(string itemId) => Task.CompletedTask;
         public Task SaveAsync(AcademicDrawerDraft draft) => Task.CompletedTask;
         public Task SetCompletedAsync(string itemId, bool completed) => Task.CompletedTask;

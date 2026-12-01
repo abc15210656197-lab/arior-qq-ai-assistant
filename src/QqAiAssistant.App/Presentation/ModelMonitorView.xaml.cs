@@ -67,9 +67,6 @@ internal partial class ModelMonitorView : UserControl
     public ModelMonitorView()
     {
         InitializeComponent();
-#if DEBUG
-        DemoScenarioBar.Visibility = Visibility.Visible;
-#endif
 
         _tickTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _tickTimer.Tick += (_, _) =>
@@ -158,7 +155,7 @@ internal partial class ModelMonitorView : UserControl
         if (_academicSource is not null) _academicSource.Changed += QueueAcademicRefresh;
         if (_workspaceViewModel is not null) _workspaceViewModel.PropertyChanged += OnWorkspacePropertyChanged;
 
-        HeaderUsageButton.Visibility = _openModelUsage is not null ? Visibility.Visible : Visibility.Collapsed;
+        ApplyTestModeChrome();
         HeaderCloseButton.Visibility = _closeRequested is not null ? Visibility.Visible : Visibility.Collapsed;
         MonitorLedgerPageTab.IsEnabled = academicSource is not null;
         if (academicSource is null) MonitorLivePageTab.IsChecked = true;
@@ -202,13 +199,14 @@ internal partial class ModelMonitorView : UserControl
         }
 
         MonitorLedgerHost.Visibility = showLedger ? Visibility.Visible : Visibility.Collapsed;
+        TestModeButton.Visibility = showLedger ? Visibility.Collapsed : Visibility.Visible;
         LiveGalaxyPanel.Visibility = MonitorInspectorTabs.Visibility = MonitorInspectorScroll.Visibility =
             showLedger ? Visibility.Collapsed : Visibility.Visible;
         if (showLedger)
         {
             DemoAutoCycleToggle.IsChecked = false;
             _demoCycleTimer.Stop();
-            if (IsDemoMode) SelectDemoScenario("live");
+            ExitTestMode();
             ShowNotice("");
         }
         RefreshView();
@@ -277,7 +275,6 @@ internal partial class ModelMonitorView : UserControl
         _suppressDemoRadioEvent = true;
         try
         {
-            DemoLiveRadio.IsChecked = _demoMode == "live";
             DemoSingleRadio.IsChecked = _demoMode == "single";
             DemoDualRadio.IsChecked = _demoMode == "dual";
             DemoTripleRadio.IsChecked = _demoMode == "triple";
@@ -290,13 +287,26 @@ internal partial class ModelMonitorView : UserControl
             _suppressDemoRadioEvent = false;
         }
 
-        if (IsDemoMode)
-            ShowNotice("当前为本地调试演示数据（不消耗额度，不影响真实后台）；可点击资料星看大白话说明，或拖拽中心星测试中止与触发。");
-        else
-            ShowNotice("");
-
+        ApplyTestModeChrome();
+        ShowNotice("");
         RefreshView();
     }
+
+    private void ApplyTestModeChrome()
+    {
+        TestModeButton.Content = IsDemoMode ? "退出测试" : "测试模式";
+        TestModeButton.ToolTip = IsDemoMode ? "返回实时数据" : "打开模拟场景，测试操作仅使用模拟数据";
+        DemoScenarioBar.Visibility = IsDemoMode ? Visibility.Visible : Visibility.Collapsed;
+        HeaderUsageButton.Visibility = !IsDemoMode && _openModelUsage is not null ? Visibility.Visible : Visibility.Collapsed;
+        HeaderPauseButton.Visibility = IsDemoMode ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void ExitTestMode()
+    {
+        if (IsDemoMode) SelectDemoScenario("live");
+    }
+
+    private void TestMode_OnClick(object sender, RoutedEventArgs e) => SelectDemoScenario(IsDemoMode ? "live" : "idle");
 
     private void OnHubChanged()
     {
@@ -676,7 +686,7 @@ internal partial class ModelMonitorView : UserControl
         var paused = !IsDemoMode && (acad?.IsPaused == true || (workflow is { Enabled: false, EnabledAtUtc: not null }));
         HeaderPauseButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null && workflow?.EnabledAtUtc is not null;
         HeaderPauseButton.Content = paused ? "恢复后台" : "暂停后台";
-        var demoPrefix = IsDemoMode ? "演示 · " : "";
+        var demoPrefix = IsDemoMode ? "测试 · " : "";
 
         if (totalVisualActive > 0)
         {
@@ -1312,13 +1322,13 @@ internal partial class ModelMonitorView : UserControl
     // ===================== Event Handlers =====================
     private void DemoScenario_OnChecked(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded || _suppressDemoRadioEvent || sender is not RadioButton rb || rb.Tag is not string tag) return;
+        if (!IsLoaded || !IsDemoMode || _suppressDemoRadioEvent || sender is not RadioButton rb || rb.Tag is not string tag) return;
         SelectDemoScenario(tag);
     }
 
     private void DemoAutoCycle_OnClick(object sender, RoutedEventArgs e)
     {
-        if (DemoAutoCycleToggle.IsChecked == true)
+        if (IsDemoMode && DemoAutoCycleToggle.IsChecked == true)
         {
             _demoAutoCycleStep = 1;
             SelectDemoScenario(AutoCycleOrder[_demoAutoCycleStep], fromAutoCycle: true);
@@ -1368,22 +1378,22 @@ internal partial class ModelMonitorView : UserControl
             case "abort-all":
                 OnCanvasPlanetAbortRequested(tag.Planet, null);
                 break;
-            case "demo-run":
+            case "demo-run" when IsDemoMode:
                 _demoRateLimited = false;
                 _demoActivePlanets.Add(tag.Planet);
                 ShowNotice($"演示：已触发「{PlanetDisplayName(tag.Planet)}」。");
                 RefreshView();
                 break;
-            case "flush" when _academicSource is not null:
+            case "flush" when !IsDemoMode && _academicSource is not null:
                 _ = RunActionAsync("已立即封批开始整理。", () => _academicSource.FlushQuietWindowAsync());
                 break;
-            case "refresh" when _academicSource is not null:
+            case "refresh" when !IsDemoMode && _academicSource is not null:
                 _ = RunActionAsync("已触发学业全面刷新。", () => _academicSource.RefreshAsync());
                 break;
-            case "run-memory" when _academicSource is not null:
+            case "run-memory" when !IsDemoMode && _academicSource is not null:
                 _ = RunActionAsync("已开始群聊记忆增量更新。", () => _academicSource.BuildGroupBackgroundsAsync());
                 break;
-            case "pause-memory" when _academicSource is not null:
+            case "pause-memory" when !IsDemoMode && _academicSource is not null:
                 _ = RunActionAsync("已暂停群聊记忆更新。", () => _academicSource.PauseGroupBackgroundsAsync());
                 break;
         }

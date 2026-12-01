@@ -104,6 +104,7 @@ public partial class MainWindow
             _monitorClosing = false;
             ModelMonitorHost.BeginAnimation(OpacityProperty, null);
             ModelMonitorHost.IsHitTestVisible = true;
+            ModelMonitorPanel?.ExitTestMode();
         }
         var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
         if (_modelActivityHub is null) ConfigureModelMonitor(hub);
@@ -128,6 +129,7 @@ public partial class MainWindow
             host.Visibility = Visibility.Collapsed;
             host.BeginAnimation(OpacityProperty, null);
             _monitorClosing = false;
+            ModelMonitorPanel?.ExitTestMode();
         }
 
         if (!animate || !host.IsVisible || !SystemParameters.ClientAreaAnimation)
