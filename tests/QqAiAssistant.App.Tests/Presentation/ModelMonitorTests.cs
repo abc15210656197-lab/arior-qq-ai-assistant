@@ -19,6 +19,29 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class ModelMonitorTests
 {
     [Fact]
+    public void Planet_spring_settles_without_overshoot_at_different_frame_rates()
+    {
+        static (double Position, double Velocity) Travel(int frames)
+        {
+            var position = 0.0;
+            var velocity = 0.0;
+            for (var i = 0; i < frames; i++)
+            {
+                var next = ModelMonitorCanvas.AdvanceSpring(position, velocity, 150.0, 17.0, 0.5 / frames);
+                Assert.InRange(next.Position, position, 150.0);
+                (position, velocity) = next;
+            }
+            return (position, velocity);
+        }
+
+        var at60Hz = Travel(30);
+        var at120Hz = Travel(60);
+        Assert.Equal(at60Hz.Position, at120Hz.Position, 8);
+        Assert.Equal(at60Hz.Velocity, at120Hz.Velocity, 8);
+        Assert.InRange(at60Hz.Position, 149.5, 150.0);
+    }
+
+    [Fact]
     public void ModelActivityHub_tracks_concurrent_calls_materials_streaming_abort_and_rate_limits()
     {
         var hub = new ModelActivityHub();
@@ -246,6 +269,30 @@ public sealed class ModelMonitorTests
             var monitor = Assert.IsType<ModelMonitorView>(mainWindow.FindName("ModelMonitorPanel"));
             var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
             Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
+
+            var shortcut = Assert.IsType<Button>(monitor.FindName("HeaderActivityButton"));
+            var stream = Assert.IsType<Expander>(monitor.FindName("StreamExpander"));
+            var preview = Assert.IsType<TextBlock>(monitor.FindName("StreamPreviewText"));
+            var streamBody = Assert.IsType<TextBox>(monitor.FindName("StreamBodyText"));
+            Assert.Contains("群聊记忆 · 进行中", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
+            Assert.False(stream.IsExpanded);
+            Assert.True(preview.IsVisible);
+            Assert.Contains("已收到模型返回", preview.Text, StringComparison.Ordinal);
+            Assert.StartsWith("【实时输出】", streamBody.Text, StringComparison.Ordinal);
+
+            l2.ReportProgress(new AiStreamingProgress(26, "已找到自习室的群聊背景。"));
+            FlushDispatcher();
+            Assert.Contains("群聊记忆 · 已有输出", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
+            shortcut.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, shortcut));
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            Assert.Equal("群聊记忆", Assert.IsType<TextBlock>(monitor.FindName("FocusTitleText")).Text);
+            Assert.True(preview.IsVisible);
+            Assert.Equal("已找到自习室的群聊背景。", preview.Text);
+            stream.IsExpanded = true;
+            FlushDispatcher();
+            Assert.False(preview.IsVisible);
+            stream.IsExpanded = false;
 
             // Verify 16px top-left geometric clip is applied cleanly to the right galaxy host.
             var galaxyClipHost = Assert.IsType<Grid>(monitor.FindName("GalaxyClipHost"));

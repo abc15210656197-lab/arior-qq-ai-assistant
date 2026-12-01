@@ -152,9 +152,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private MonitorSelection? _hover;
     private PlanetNode? _dragPlanet;
     private Point _dragStart;
+    private Vector _dragOffset;
     private bool _dragMoved;
     private bool _hasLaidOut;
     private bool _renderingHooked;
+    private TimeSpan? _lastRenderTime;
 
     // Star glow horizon geometry
     private double _starDepth = 68;
@@ -232,6 +234,17 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                     node.X = prevSiblings.Average(p => p.X) + fanOffset;
                     node.Y = prevSiblings.Average(p => p.Y);
                 }
+                else if (_hasLaidOut)
+                {
+                    node.X = homeX * ActualWidth;
+                    node.Y = homeY * ActualHeight;
+                }
+            }
+            else if (ReferenceEquals(node, _dragPlanet) &&
+                     (node.IsActive != incoming.IsActive || node.CallId != incoming.CallId))
+            {
+                // The gesture belongs to the call that was under the pointer on mouse down.
+                ReleaseMouseCapture();
             }
             node.CallId = incoming.CallId;
             node.Name = incoming.Name;
@@ -307,6 +320,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         if (!_renderingHooked) return;
         CompositionTarget.Rendering -= OnCompositionRendering;
         _renderingHooked = false;
+        _lastRenderTime = null;
     }
 
     private bool ShouldAnimate()
@@ -315,13 +329,13 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         foreach (var p in _planets)
         {
             if (Math.Abs(p.TargetX - p.X) > 0.35 || Math.Abs(p.TargetY - p.Y) > 0.35 ||
-                Math.Abs(p.Vx) > 0.08 || Math.Abs(p.Vy) > 0.08)
+                Math.Abs(p.Vx) > 1.0 || Math.Abs(p.Vy) > 1.0)
                 return true;
         }
         foreach (var m in _materials)
         {
             if (Math.Abs(m.TargetX - m.X) > 0.35 || Math.Abs(m.TargetY - m.Y) > 0.35 ||
-                Math.Abs(m.Vx) > 0.08 || Math.Abs(m.Vy) > 0.08)
+                Math.Abs(m.Vx) > 1.0 || Math.Abs(m.Vy) > 1.0)
                 return true;
         }
         return false;
@@ -329,7 +343,14 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private void OnCompositionRendering(object? sender, EventArgs e)
     {
-        StepPhysics();
+        if (e is not RenderingEventArgs frame) return;
+        var seconds = _lastRenderTime is { } last
+            ? (frame.RenderingTime - last).TotalSeconds
+            : 1.0 / 60.0;
+        // Drawing every composition event duplicates work on high-refresh displays.
+        if (seconds < 0.012) return;
+        _lastRenderTime = frame.RenderingTime;
+        StepPhysics(Math.Min(seconds, 0.05));
         InvalidateVisual();
         if (!ShouldAnimate()) StopRendering();
     }
@@ -541,32 +562,52 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         }
     }
 
-    private void StepPhysics()
+    private void StepPhysics(double seconds)
     {
-        const double kPlanet = 0.14, dampPlanet = 0.76;
         foreach (var p in _planets)
         {
             if (p.Dragging)
             {
-                p.X += (p.DragX - p.X) * 0.42;
-                p.Y += (p.DragY - p.Y) * 0.42;
-                p.Vx = 0; p.Vy = 0;
+                var follow = 1.0 - Math.Exp(-48.0 * seconds);
+                p.X += (p.DragX - p.X) * follow;
+                p.Y += (p.DragY - p.Y) * follow;
+                p.Vx = 0;
+                p.Vy = 0;
             }
             else
             {
-                p.Vx = (p.Vx + (p.TargetX - p.X) * kPlanet) * dampPlanet;
-                p.Vy = (p.Vy + (p.TargetY - p.Y) * kPlanet) * dampPlanet;
-                p.X += p.Vx; p.Y += p.Vy;
+                (p.X, p.Vx) = AdvanceSpring(p.X, p.Vx, p.TargetX, 17.0, seconds);
+                (p.Y, p.Vy) = AdvanceSpring(p.Y, p.Vy, p.TargetY, 17.0, seconds);
             }
         }
 
-        const double kMat = 0.13, dampMat = 0.76;
         foreach (var m in _materials)
         {
-            m.Vx = (m.Vx + (m.TargetX - m.X) * kMat) * dampMat;
-            m.Vy = (m.Vy + (m.TargetY - m.Y) * kMat) * dampMat;
-            m.X += m.Vx; m.Y += m.Vy;
+            var x = m.TargetX;
+            var y = m.TargetY;
+            if (m.CapturedBy.Count > 0)
+            {
+                // Translate the dock with the moving host, or the midpoint of shared hosts.
+                x += m.CapturedBy.Average(host => host.X - host.TargetX);
+                y += m.CapturedBy.Average(host => host.Y - host.TargetY);
+                var minX = m.Radius + 16.0;
+                var minY = _starDepth + m.Radius + 24.0;
+                x = Math.Clamp(x, minX, Math.Max(minX, ActualWidth - m.Radius - 16.0));
+                y = Math.Clamp(y, minY, Math.Max(minY, ActualHeight - m.Radius - 34.0));
+            }
+            (m.X, m.Vx) = AdvanceSpring(m.X, m.Vx, x, 19.0, seconds);
+            (m.Y, m.Vy) = AdvanceSpring(m.Y, m.Vy, y, 19.0, seconds);
         }
+    }
+
+    internal static (double Position, double Velocity) AdvanceSpring(
+        double position, double velocity, double target, double response, double seconds)
+    {
+        var offset = position - target;
+        var slope = velocity + response * offset;
+        var decay = Math.Exp(-response * seconds);
+        return (target + (offset + slope * seconds) * decay,
+            (velocity - response * slope * seconds) * decay);
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -601,7 +642,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             dc.DrawEllipse(null, NearOrbitDashedPen, new Point(p.X, p.Y), p.Radius + 44.0, p.Radius + 44.0);
         }
 
-        // 5. Wide, natural pinched 9-strand gold filament bundles from Star glow to each active planet
+        // 5. Gold filament bundles from the star to each active planet
         foreach (var p in activePlanets)
         {
             DrawPinchedGoldBundle(dc, p, w, activePlanets.Length, timeSec);
@@ -610,13 +651,13 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         // 6. Drag escape ring feedback (only visible while dragging an active planet)
         if (_dragPlanet is { Dragging: true } dp && dp.IsActive)
         {
-            var dist = double.Hypot(dp.X - dp.TargetX, dp.Y - dp.TargetY);
-            var escaping = dist > EscapeDragRadius;
+            var escaping = IsBeyondEscapeRadius(dp);
+            var origin = _dragStart + _dragOffset;
             dc.DrawEllipse(null, escaping ? EscapeDangerPen : EscapeNormalPen,
-                new Point(dp.TargetX, dp.TargetY), EscapeDragRadius, EscapeDragRadius);
+                origin, EscapeDragRadius, EscapeDragRadius);
             DrawCenteredText(dc, escaping ? "松开以中止调用" : "拖出此圈可中止",
                 SerifRegular, 11.5, escaping ? InkAlertSub : InkGold,
-                dp.TargetX, dp.TargetY - EscapeDragRadius - 14, dpi);
+                origin.X, origin.Y - EscapeDragRadius - 14, dpi);
         }
 
         // 7. Feature Core Planets (Version 2 flat deep-beige + double fine gold rings)
@@ -822,7 +863,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             geo.Freeze();
             dc.DrawGeometry(null, strandPen, geo);
 
-            // Subtle crisp gold highlight needle travelling down the strand (emerges softly from Star glow)
+            // Keep the motion on three rays so the flow reads as a direction, with fewer paths to redraw.
+            if (i % 3 != 1) continue;
             var speed = 0.30 + (1.0 - absS) * 0.12;
             var phase = (timeSec * speed + i * 0.19) % 1.0;
             const double segLen = 0.14;
@@ -830,7 +872,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             var tailU = Math.Max(0.0, phase - segLen);
             if (headU > 0.08 && tailU < 0.98)
             {
-                var edgeFade = Math.Clamp(Math.Min((headU - 0.08) / 0.22, (1.0 - tailU) / 0.14), 0.0, 1.0);
+                var edgeFade = Math.Clamp(Math.Min((headU - 0.08) / 0.15, (1.0 - headU) / 0.18), 0.0, 1.0);
                 var ptTail = EvalBundle(p0, c1, c2, pw, c3, c4, p3, tailU);
                 var ptHead = EvalBundle(p0, c1, c2, pw, c3, c4, p3, headU);
 
@@ -946,8 +988,9 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             DrawCenteredText(dc, m.ShortName, SerifSemiBold, 10.5,
                 isSel ? InkSelected : InkMain, m.X, m.Y - 5.5, dpi);
-            var detail = shared ? "共享" : $"{m.SharePercent}%";
-            DrawCenteredText(dc, detail, shared ? SerifRegular : MonoRegular, shared ? 9.8 : 9.5,
+            var showShare = !shared && m.SharePercent > 0;
+            var detail = showShare ? $"{m.SharePercent}%" : shared ? "共享" : "准备中";
+            DrawCenteredText(dc, detail, showShare ? MonoRegular : SerifRegular, showShare ? 9.5 : 9.8,
                 InkGold, m.X, m.Y + 8.5, dpi);
         }
         else
@@ -990,11 +1033,16 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             _dragPlanet = planet;
             _dragStart = pt;
+            _dragOffset = new Point(planet.X, planet.Y) - pt;
             _dragMoved = false;
             planet.Dragging = true;
             planet.DragX = planet.X;
             planet.DragY = planet.Y;
-            CaptureMouse();
+            if (!CaptureMouse())
+            {
+                planet.Dragging = false;
+                _dragPlanet = null;
+            }
             UpdateRenderingSubscription();
         }
         else
@@ -1010,12 +1058,9 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     {
         base.OnMouseMove(e);
         var pt = e.GetPosition(this);
-        if (_dragPlanet is not null)
+        if (_dragPlanet is { } planet)
         {
-            if (double.Hypot(pt.X - _dragStart.X, pt.Y - _dragStart.Y) > 6.0)
-                _dragMoved = true;
-            _dragPlanet.DragX = Math.Clamp(pt.X, 54.0, Math.Max(54.0, ActualWidth - 54.0));
-            _dragPlanet.DragY = Math.Clamp(pt.Y, _starDepth + 44.0, Math.Max(_starDepth + 44.0, ActualHeight - 54.0));
+            SetDragTarget(planet, pt);
             InvalidateVisual();
             return;
         }
@@ -1035,19 +1080,19 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         if (_dragPlanet is null) return;
 
         var planet = _dragPlanet;
+        SetDragTarget(planet, e.GetPosition(this));
         planet.Dragging = false;
         _dragPlanet = null;
         if (IsMouseCaptured) ReleaseMouseCapture();
 
         if (_dragMoved)
         {
-            var distFromAnchor = double.Hypot(planet.X - planet.TargetX, planet.Y - planet.TargetY);
-            var distToStar = planet.Y - StarHorizonYAt(planet.X);
-            if (planet.IsActive && distFromAnchor > EscapeDragRadius)
+            var distToStar = planet.DragY - StarHorizonYAt(planet.DragX);
+            if (planet.IsActive && IsBeyondEscapeRadius(planet))
             {
                 PlanetAbortRequested?.Invoke(planet.Kind, planet.CallId);
             }
-            else if (!planet.IsActive && distToStar < 125.0)
+            else if (!planet.IsActive && planet.IsEnabled && distToStar < 125.0)
             {
                 PlanetTriggerRequested?.Invoke(planet.Kind);
             }
@@ -1059,6 +1104,28 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         InvalidateVisual();
         e.Handled = true;
     }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        if (_dragPlanet is not { } planet) return;
+        planet.Dragging = false;
+        _dragPlanet = null;
+        UpdateRenderingSubscription();
+        InvalidateVisual();
+    }
+
+    private void SetDragTarget(PlanetNode planet, Point pointer)
+    {
+        if ((pointer - _dragStart).Length <= 6.0 && !_dragMoved) return;
+        _dragMoved = true;
+        var desired = pointer + _dragOffset;
+        planet.DragX = Math.Clamp(desired.X, 54.0, Math.Max(54.0, ActualWidth - 54.0));
+        planet.DragY = Math.Clamp(desired.Y, _starDepth + 44.0, Math.Max(_starDepth + 44.0, ActualHeight - 54.0));
+    }
+
+    private bool IsBeyondEscapeRadius(PlanetNode planet) =>
+        (new Point(planet.DragX, planet.DragY) - (_dragStart + _dragOffset)).Length > EscapeDragRadius;
 
     protected override void OnMouseLeave(MouseEventArgs e)
     {

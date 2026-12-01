@@ -349,6 +349,10 @@
         <TextBlock x:Name="HeaderSummaryText" Text="空闲" FontSize="11.5"
                    Foreground="{StaticResource RailGold}" TextWrapping="Wrap" LineHeight="17"
                    Margin="0,9,0,0"/>
+        <Button x:Name="HeaderActivityButton" Visibility="Collapsed" Click="HeaderActivity_OnClick"
+                Style="{StaticResource MonitorRailHairlineAction}" HorizontalAlignment="Left"
+                Background="{StaticResource RailGoldCardBg}" BorderBrush="{StaticResource RailGoldLine}"
+                Foreground="{StaticResource RailGold}" FontWeight="SemiBold" Margin="0,7,0,2"/>
         <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
           <Button x:Name="HeaderPauseButton" Content="暂停后台" Click="HeaderPause_OnClick"
                   Style="{StaticResource MonitorRailQuietAction}" Margin="0,0,10,0"/>
@@ -388,6 +392,35 @@
                        TextWrapping="Wrap" LineHeight="17"/>
             <TextBlock x:Name="FocusMetaText" FontSize="11.5" Foreground="{StaticResource RailGold}"
                        TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+
+            <Expander x:Name="StreamExpander" Style="{StaticResource MonitorRailExpander}"
+                      IsExpanded="False" Visibility="Collapsed" Margin="0,9,0,0">
+              <Expander.Header>
+                <StackPanel>
+                  <TextBlock x:Name="StreamHintText" FontSize="12" FontWeight="SemiBold"
+                             Foreground="{StaticResource RailGold}"/>
+                  <TextBlock x:Name="StreamPreviewText" FontSize="11.5" Foreground="{StaticResource RailInk}"
+                             TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="17"
+                             LineStackingStrategy="BlockLineHeight" MaxHeight="51" Margin="0,4,0,0">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsExpanded, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                          </DataTrigger>
+                          <Trigger Property="Text" Value="">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                          </Trigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </StackPanel>
+              </Expander.Header>
+              <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,6" Padding="10,2,0,2">
+                <TextBox x:Name="StreamBodyText" Style="{StaticResource MonitorRailReadOnlyText}" FontSize="11.5"/>
+              </Border>
+            </Expander>
 
             <!-- 多路并发时，左侧栏目同步分裂为 N 个独立调用子栏（每路自带群名、阶段、材料入口与单独中止） -->
             <StackPanel x:Name="SplitCallsHost" Margin="0,9,0,0" Visibility="Collapsed"/>
@@ -468,23 +501,10 @@
               </StackPanel>
             </Border>
 
-            <!-- 行星视图：3 个默认折叠的透明检视项 -->
+            <!-- 行星视图：原始返回与核对信息 -->
             <Border x:Name="DetailsSection" BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,0"
                     Margin="0,12,0,0" Padding="0,10,0,0">
               <StackPanel>
-                <Expander x:Name="StreamExpander" Style="{StaticResource MonitorRailExpander}" IsExpanded="False" Margin="0,0,0,4">
-                  <Expander.Header>
-                    <DockPanel>
-                      <TextBlock x:Name="StreamHintText" DockPanel.Dock="Right" Text="默认折叠" FontSize="10.5"
-                                 Foreground="{StaticResource RailDim}" VerticalAlignment="Center"/>
-                      <TextBlock Text="实时输出与思考" FontSize="12" Foreground="{StaticResource RailInk}" VerticalAlignment="Center"/>
-                    </DockPanel>
-                  </Expander.Header>
-                  <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,6" Padding="10,2,0,2">
-                    <TextBox x:Name="StreamBodyText" Style="{StaticResource MonitorRailReadOnlyText}" FontSize="11.5"/>
-                  </Border>
-                </Expander>
-
                 <Expander x:Name="RawOutputExpander" Style="{StaticResource MonitorRailExpander}" IsExpanded="False" Margin="0,0,0,4">
                   <Expander.Header>
                     <DockPanel>
