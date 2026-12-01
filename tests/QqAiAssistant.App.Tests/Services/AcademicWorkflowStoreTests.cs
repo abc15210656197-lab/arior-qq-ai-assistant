@@ -2823,6 +2823,58 @@ public sealed class AcademicWorkflowStoreTests
 
     private static AcademicCandidate Assignment(string title) => new(title, AcademicItemKind.Task, "请" + title);
 
+    [Fact]
+    public void ConsecutiveRateLimitFailuresCollapseIntoOneLedgerRowWithoutEvictingValidRuns()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group], Start);
+
+        // Seed an earlier succeeded run that must NOT be evicted by repeated rate-limit retries.
+        var ok = new AcademicProcessingRunRecord(
+            "run-ok-1", Start, Start.AddSeconds(12), AcademicProcessingRunMode.Official,
+            Group, "通知群", "gpt-6.1-terra", AcademicProcessingRunStatus.Succeeded,
+            1, 1, 0, 0, 0, null,
+            [new AcademicProcessingRunEntry("m-ok", Start, "老师", "正常通知", AcademicProcessingEntryOutcome.Created, null, ["小测"])]);
+        store.RecordProcessingRun(ok);
+
+        // Record 5 consecutive identical rate-limit failures on the same pending batch.
+        var entries = new[]
+        {
+            new AcademicProcessingRunEntry("m-rl-1", Start.AddMinutes(5), "老师", "通知A", AcademicProcessingEntryOutcome.Failed, "模型请求频率或额度受限，稍后自动重试。", []),
+            new AcademicProcessingRunEntry("m-rl-2", Start.AddMinutes(6), "班长", "通知B", AcademicProcessingEntryOutcome.Failed, "模型请求频率或额度受限，稍后自动重试。", [])
+        };
+        for (var i = 1; i <= 5; i++)
+        {
+            var t = Start.AddMinutes(10 + i * 5);
+            store.RecordProcessingRun(new AcademicProcessingRunRecord(
+                $"run-rl-{i}", t, t.AddSeconds(30), AcademicProcessingRunMode.Official,
+                Group, "通知群", "gpt-6.1-terra", AcademicProcessingRunStatus.Failed,
+                2, 0, 0, 0, 0, "模型请求频率或额度受限，稍后自动重试。", entries));
+        }
+
+        // A non-rate-limit failure (e.g. timeout) stays distinct and is NOT collapsed into the rate-limit row.
+        var tTimeout = Start.AddMinutes(50);
+        store.RecordProcessingRun(new AcademicProcessingRunRecord(
+            "run-timeout", tTimeout, tTimeout.AddSeconds(40), AcademicProcessingRunMode.Official,
+            Group, "通知群", "gpt-6.1-terra", AcademicProcessingRunStatus.Failed,
+            2, 0, 0, 0, 0, "模型响应超时，本批已保留待重试。", entries));
+
+        var reopened = fixture.Open();
+        var runs = reopened.ReadProcessingLedger();
+        Assert.Equal(3, runs.Count);
+        Assert.Equal("run-timeout", runs[0].Id);
+        Assert.Equal(0, runs[0].ConsecutiveRepeatCount);
+
+        var merged = runs[1];
+        Assert.Equal("run-rl-5", merged.Id);
+        Assert.Equal(5, merged.ConsecutiveRepeatCount);
+        Assert.Equal(Start.AddMinutes(15), merged.StartedAtUtc);
+        Assert.Equal(Start.AddMinutes(35).AddSeconds(30), merged.FinishedAtUtc);
+
+        Assert.Equal("run-ok-1", runs[2].Id);
+    }
+
     private sealed class Fixture : IDisposable
     {
         private const string AccountId = "10001";

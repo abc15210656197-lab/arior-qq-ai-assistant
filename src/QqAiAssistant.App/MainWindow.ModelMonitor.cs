@@ -1,0 +1,190 @@
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services;
+using QqAiAssistant.App.ViewModels;
+
+namespace QqAiAssistant.App;
+
+public partial class MainWindow
+{
+    private static readonly SolidColorBrush MonitorCapsuleIdleBg = FreezeMonitorBrush(0xFA, 0xF6, 0xF0);
+    private static readonly SolidColorBrush MonitorCapsuleIdleBorder = FreezeMonitorBrush(0xDC, 0xCD, 0xB5);
+    private static readonly SolidColorBrush MonitorCapsuleIdleInk = FreezeMonitorBrush(0x5B, 0x4E, 0x3C);
+    private static readonly SolidColorBrush MonitorCapsuleIdleDot = FreezeMonitorBrush(0xA5, 0x97, 0x86);
+
+    private static readonly SolidColorBrush MonitorCapsuleActiveBg = FreezeMonitorBrush(0xF6, 0xED, 0xDB);
+    private static readonly SolidColorBrush MonitorCapsuleActiveBorder = FreezeMonitorBrush(0xA8, 0x83, 0x4A);
+    private static readonly SolidColorBrush MonitorCapsuleActiveInk = FreezeMonitorBrush(0x5B, 0x44, 0x20);
+    private static readonly SolidColorBrush MonitorCapsuleActiveDot = FreezeMonitorBrush(0xA8, 0x83, 0x4A);
+
+    private static readonly SolidColorBrush MonitorCapsuleAlertBg = FreezeMonitorBrush(0xF8, 0xEB, 0xE8);
+    private static readonly SolidColorBrush MonitorCapsuleAlertBorder = FreezeMonitorBrush(0xD4, 0x9A, 0x94);
+    private static readonly SolidColorBrush MonitorCapsuleAlertInk = FreezeMonitorBrush(0x96, 0x3F, 0x3A);
+    private static readonly SolidColorBrush MonitorCapsuleAlertDot = FreezeMonitorBrush(0xB4, 0x52, 0x4C);
+
+    private ModelActivityHub? _modelActivityHub;
+    private ModelMonitorWindow? _modelMonitorWindow;
+    private bool _modelMonitorLifecycleHooked;
+    private int _monitorCapsuleRefreshQueued;
+    private bool _monitorDotBreathing;
+
+    internal void ConfigureModelMonitor(ModelActivityHub hub)
+    {
+        ArgumentNullException.ThrowIfNull(hub);
+        if (ReferenceEquals(_modelActivityHub, hub))
+        {
+            RefreshModelMonitorCapsule();
+            return;
+        }
+        if (_modelActivityHub is not null) _modelActivityHub.Changed -= QueueModelMonitorCapsuleRefresh;
+        _modelActivityHub = hub;
+        _modelActivityHub.Changed += QueueModelMonitorCapsuleRefresh;
+        if (!_modelMonitorLifecycleHooked)
+        {
+            _modelMonitorLifecycleHooked = true;
+            Closed += (_, _) =>
+            {
+                if (_modelActivityHub is not null) _modelActivityHub.Changed -= QueueModelMonitorCapsuleRefresh;
+                _modelActivityHub = null;
+                SetMonitorCapsuleDotBreathing(false);
+                if (_modelMonitorWindow is { IsLoaded: true } monitor)
+                {
+                    try { monitor.Close(); } catch { /* Window already closing. */ }
+                }
+                _modelMonitorWindow = null;
+            };
+        }
+        RefreshModelMonitorCapsule();
+    }
+
+    internal void OpenModelMonitor()
+    {
+        if (_closed) return;
+        var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
+        if (_modelActivityHub is null) ConfigureModelMonitor(hub);
+
+        if (_modelMonitorWindow is { IsLoaded: true } existing)
+        {
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var monitor = new ModelMonitorWindow(
+            hub,
+            _academicDrawerSource,
+            DataContext as MainWindowViewModel,
+            openModelUsage: () =>
+            {
+                if (_closed) return;
+                if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
+                if (DataContext is MainWindowViewModel vm) vm.OpenModelUsageCommand.Execute(null);
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                Activate();
+            },
+            focusMainChat: () =>
+            {
+                if (_closed) return;
+                if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
+                if (DataContext is MainWindowViewModel vm) vm.ShowAiCommand.Execute(null);
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                Activate();
+            })
+        {
+            Owner = this
+        };
+        monitor.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_modelMonitorWindow, monitor)) _modelMonitorWindow = null;
+        };
+        _modelMonitorWindow = monitor;
+        monitor.Show();
+    }
+
+    private void ModelMonitorCapsule_OnClick(object sender, RoutedEventArgs args) => OpenModelMonitor();
+
+    private void QueueModelMonitorCapsuleRefresh()
+    {
+        if (_closed || Dispatcher.HasShutdownStarted) return;
+        if (Interlocked.Exchange(ref _monitorCapsuleRefreshQueued, 1) != 0) return;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            Interlocked.Exchange(ref _monitorCapsuleRefreshQueued, 0);
+            if (!_closed) RefreshModelMonitorCapsule();
+        }, DispatcherPriority.Background);
+    }
+
+    private void RefreshModelMonitorCapsule()
+    {
+        if (ModelMonitorCapsuleButton is null || ModelMonitorCapsuleDot is null || ModelMonitorCapsuleText is null)
+            return;
+
+        var snapshot = _modelActivityHub?.GetSnapshot();
+        var activeCount = snapshot?.ActiveCallCount ?? 0;
+        var rateLimited = snapshot?.IsRateLimited == true;
+
+        if (activeCount > 0)
+        {
+            ModelMonitorCapsuleButton.Background = MonitorCapsuleActiveBg;
+            ModelMonitorCapsuleButton.BorderBrush = MonitorCapsuleActiveBorder;
+            ModelMonitorCapsuleButton.Foreground = MonitorCapsuleActiveInk;
+            ModelMonitorCapsuleDot.Fill = MonitorCapsuleActiveDot;
+            ModelMonitorCapsuleText.Text = $"监控 · {activeCount}";
+            ModelMonitorCapsuleButton.ToolTip = $"当前有 {activeCount} 路模型调用进行中，点击打开独立模型监控看板";
+            SetMonitorCapsuleDotBreathing(true);
+        }
+        else if (rateLimited)
+        {
+            ModelMonitorCapsuleButton.Background = MonitorCapsuleAlertBg;
+            ModelMonitorCapsuleButton.BorderBrush = MonitorCapsuleAlertBorder;
+            ModelMonitorCapsuleButton.Foreground = MonitorCapsuleAlertInk;
+            ModelMonitorCapsuleDot.Fill = MonitorCapsuleAlertDot;
+            ModelMonitorCapsuleText.Text = "监控 · 受限";
+            ModelMonitorCapsuleButton.ToolTip = snapshot?.RateLimitMessage ?? "模型频率或额度受限，点击打开模型监控查看详情";
+            SetMonitorCapsuleDotBreathing(false);
+        }
+        else
+        {
+            ModelMonitorCapsuleButton.Background = MonitorCapsuleIdleBg;
+            ModelMonitorCapsuleButton.BorderBrush = MonitorCapsuleIdleBorder;
+            ModelMonitorCapsuleButton.Foreground = MonitorCapsuleIdleInk;
+            ModelMonitorCapsuleDot.Fill = MonitorCapsuleIdleDot;
+            ModelMonitorCapsuleText.Text = "监控";
+            ModelMonitorCapsuleButton.ToolTip = "打开独立模型监控看板，实时查看调用上下文与后台状态";
+            SetMonitorCapsuleDotBreathing(false);
+        }
+    }
+
+    private void SetMonitorCapsuleDotBreathing(bool active)
+    {
+        if (ModelMonitorCapsuleDot is null) return;
+        var shouldBreathe = active && IsVisible && SystemParameters.ClientAreaAnimation;
+        if (_monitorDotBreathing == shouldBreathe) return;
+        _monitorDotBreathing = shouldBreathe;
+        if (shouldBreathe)
+        {
+            var anim = new DoubleAnimation(1.0, 0.32, new Duration(TimeSpan.FromMilliseconds(1600)))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            ModelMonitorCapsuleDot.BeginAnimation(OpacityProperty, anim);
+        }
+        else
+        {
+            ModelMonitorCapsuleDot.BeginAnimation(OpacityProperty, null);
+            ModelMonitorCapsuleDot.Opacity = 1.0;
+        }
+    }
+
+    private static SolidColorBrush FreezeMonitorBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+}

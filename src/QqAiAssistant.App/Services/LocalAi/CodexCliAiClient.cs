@@ -217,11 +217,16 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         await RequireChatGptLoginAsync(executable.Path, work, cancellationToken, allowCached: true).ConfigureAwait(false);
         using var visualInputs = await StageImagesAsync(images, cancellationToken).ConfigureAwait(false);
         var stopwatch = Stopwatch.StartNew();
+        var wireBytes = Math.Max(0L, turn.InputBytes - 1024L);
         var audit = TokenAuditEvents.ShouldMeasure(request)
-            ? TokenAuditEvents.Measure(request, Math.Max(0L, turn.InputBytes - 1024L),
+            ? TokenAuditEvents.Measure(request, wireBytes,
                 turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
                 hasMaterialTools: materials is not null, streaming: progress is not null)
             : null;
+        using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.CodexCli, request, turn.ModelId, turn.Effort,
+            wireBytes, turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
+            hasMaterialTools: materials is not null, streaming: progress is not null, cancellationToken, out var effectiveToken);
+        var effectiveProgress = ModelActivityHub.CombineProgress(progress, activity);
         AiCompletion rawOutput;
         try
         {
@@ -230,22 +235,23 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                 try
                 {
                     rawOutput = await CodexCliAppServerPool.Shared.CompleteTurnAsync(
-                        executable.Path, work, turn, visualInputs?.Paths, progress, cancellationToken).ConfigureAwait(false);
+                        executable.Path, work, turn, visualInputs?.Paths, effectiveProgress, effectiveToken).ConfigureAwait(false);
                 }
-                catch (CodexCliAppServerPool.AppServerTransportException) when (!cancellationToken.IsCancellationRequested)
+                catch (CodexCliAppServerPool.AppServerTransportException) when (!effectiveToken.IsCancellationRequested)
                 {
                     rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                        progress, cancellationToken).ConfigureAwait(false);
+                        effectiveProgress, effectiveToken).ConfigureAwait(false);
                 }
             }
             else
             {
                 rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                    progress, cancellationToken).ConfigureAwait(false);
+                    effectiveProgress, effectiveToken).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested)
         {
+            activity?.CompleteCancelled();
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                     DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, null);
@@ -254,6 +260,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         catch (LocalAiException error) when (error.Code == "authentication_failed")
         {
             InvalidateLoginCache();
+            activity?.CompleteFailed(error);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
@@ -261,13 +268,16 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         catch (ExecProviderFailureException error)
         {
+            var providerError = Error("provider_error");
+            activity?.CompleteFailed(providerError, error.Usage);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                     DiagnosticOutcome.Failed, DiagnosticFailure.ModelProviderError, stopwatch.ElapsedMilliseconds, error.Usage);
-            throw Error("provider_error");
+            throw providerError;
         }
         catch (Exception error)
         {
+            activity?.CompleteFailed(error);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
@@ -283,11 +293,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         catch (Exception error)
         {
+            activity?.CompleteFailed(error, rawOutput?.Usage);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, rawOutput?.Usage);
             throw;
         }
+        activity?.CompleteSucceeded(completion);
         if (audit is not null)
             TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
                 DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, completion.Usage);
@@ -1119,7 +1131,18 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                             break;
                         }
                         if (itemType is not ("agent_message" or "reasoning")) throw Error("unsupported_response");
-                        if (itemType != "agent_message") break;
+                        if (itemType == "reasoning")
+                        {
+                            if (progress is ModelActivityHub.IMonitorStreamingProgress)
+                            {
+                                if (type == "item.started")
+                                    progress.Report(new(0, string.Empty) { Stage = "模型正在思考", IsMonitorOnly = true });
+                                else if (type == "item.completed" && item.TryGetProperty("text", out var reasoningText) &&
+                                    reasoningText.ValueKind == JsonValueKind.String && reasoningText.GetString() is { Length: > 0 } reasoning)
+                                    progress.Report(new(0, string.Empty) { Stage = "模型正在思考", ReasoningDelta = reasoning + "\n", IsMonitorOnly = true });
+                            }
+                            break;
+                        }
                         if (type == "item.completed") _finalText = item.GetProperty("text").GetString();
                         else if (progress is not null && type == "item.updated" && item.TryGetProperty("text", out var text) &&
                             text.ValueKind == JsonValueKind.String && text.GetString() is { Length: > 0 } draft)

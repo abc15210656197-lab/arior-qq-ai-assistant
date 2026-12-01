@@ -114,6 +114,9 @@ public sealed record AcademicProcessingRunRecord(
     /// <summary>What the batch's organizing requests sent, measured locally; null for runs recorded before this.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AcademicRequestComposition? InputComposition { get; init; }
+    /// <summary>Total merged attempts when consecutive identical rate-limit failures were collapsed into one ledger row.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int ConsecutiveRepeatCount { get; init; }
 }
 
 internal static class AcademicProcessingLedgerBuilder

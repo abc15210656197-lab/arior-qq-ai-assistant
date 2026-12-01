@@ -219,7 +219,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     status = archiveStatus;
             }
             if (workflow is { Enabled: true, ServiceRetryAtUtc: { } serviceRetry })
+            {
                 status = $"供应商额度暂不可用，预计 {serviceRetry.ToLocalTime():MM-dd HH:mm} 恢复。新消息继续收取。";
+                ModelActivityHub.Current?.ObserveProviderCooldown(serviceRetry, status);
+            }
             var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
                     workflow.GroupIds.Count + workflow.CommunityGroupIds.Count > 0, workflow?.PreviewFailures ?? 0, scopeChanged,

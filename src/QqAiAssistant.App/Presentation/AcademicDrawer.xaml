@@ -985,7 +985,7 @@
             <TextBlock Text="已读" VerticalAlignment="Center"/>
           </DockPanel>
         </ToggleButton>
-        <ToggleButton x:Name="LedgerTab" Style="{StaticResource AcademicNav}" Click="LedgerTab_OnClick"
+        <ToggleButton x:Name="LedgerTab" Visibility="Collapsed" Style="{StaticResource AcademicNav}" Click="LedgerTab_OnClick"
                       Tag="M2,2 H12 M2,6 H12 M2,10 H9 M2,13 H7">
           <DockPanel>
             <Border x:Name="LedgerBadge" Style="{StaticResource AcademicNavCount}"><TextBlock x:Name="LedgerCount"/></Border>

@@ -256,19 +256,24 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     ? TokenAuditEvents.Measure(captured, partsPayload.Length + systemBytes, systemBytes, systemText.Length,
                         selectedImages, hasMaterialTools: imageView is not null || fileView is not null, streaming: progress is not null)
                     : null;
+                using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.Harness, captured, options.ModelId, options.ReasoningEffort,
+                    partsPayload.Length + systemBytes, systemBytes, systemText.Length, selectedImages,
+                    hasMaterialTools: imageView is not null || fileView is not null, streaming: progress is not null,
+                    linked.Token, out var effectiveToken);
+                var effectiveProgress = ModelActivityHub.CombineProgress(progress, activity);
                 var before = BudgetStatus.ActualUsage;
                 try
                 {
                     var (answer, publicSources) = await ExecuteAsync(wire.Evidence, selectedImages.Count != 0, async (engine, session, message, token) =>
                         await engine.PromptAsync(session, message, owner._provider, options.ModelId, parts,
                             systemText,
-                            options.ReasoningEffort, progress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
+                            options.ReasoningEffort, effectiveProgress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
                             {
-                                if (value.Stage == "streaming") progress.Report(new(value.Text.Length, value.Text));
-                                else if (wire.EnablePublicWeb && value.Stage == "tool" && value.ToolName is WebSearchTool or WebReadTool)
-                                    progress.Report(new(0, "") { Stage = value.Text });
+                                if (value.Stage == "streaming") effectiveProgress.Report(new(value.Text.Length, value.Text));
+                                else if (value.Stage == "tool" && ((wire.EnablePublicWeb && value.ToolName is WebSearchTool or WebReadTool) || activity is not null))
+                                    effectiveProgress.Report(new(0, "") { Stage = value.Text });
                             }), token).ConfigureAwait(false),
-                        linked.Token, imageView, fileView, textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyVerification).ConfigureAwait(false);
+                        effectiveToken, imageView, fileView, textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyVerification).ConfigureAwait(false);
                     EnsureCurrent();
                     if (selectedImages.Count != 0)
                         _directImageSourceIds = _directImageSourceIds.Concat(selectedImages.Select(asset => asset.SourceEvidenceId))
@@ -276,23 +281,28 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     var completion = new AiCompletion(answer.Text, answer.FinishReason == "stop" ? AiCompletionStatus.Completed : AiCompletionStatus.Incomplete,
                         answer.FinishReason) { Usage = Difference(before, BudgetStatus.ActualUsage), PublicWebSources = publicSources };
                     var restored = citations?.Restore(completion) ?? completion;
+                    activity?.CompleteSucceeded(restored);
                     if (audit is not null)
                         TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
                             DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
                     return restored;
                 }
-                catch (OperationCanceledException) when (linked.Token.IsCancellationRequested)
+                catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested)
                 {
+                    var used = Difference(before, BudgetStatus.ActualUsage);
+                    activity?.CompleteCancelled(used);
                     if (audit is not null)
                         TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
-                            DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, Difference(before, BudgetStatus.ActualUsage));
+                            DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, used);
                     throw;
                 }
                 catch (Exception error)
                 {
+                    var used = Difference(before, BudgetStatus.ActualUsage);
+                    activity?.CompleteFailed(error, used);
                     if (audit is not null)
                         TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
-                            DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, Difference(before, BudgetStatus.ActualUsage));
+                            DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, used);
                     throw;
                 }
             }

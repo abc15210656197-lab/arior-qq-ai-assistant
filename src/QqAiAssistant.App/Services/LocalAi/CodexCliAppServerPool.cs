@@ -1263,6 +1263,21 @@ internal sealed class CodexCliAppServerPool
                                 }
                                 break;
 
+                            case "item/reasoning/summaryTextDelta":
+                            case "item/reasoning/textDelta":
+                                if (progress is ModelActivityHub.IMonitorStreamingProgress)
+                                {
+                                    var rDelta = OptionalText(parameters, "delta");
+                                    if (!string.IsNullOrEmpty(rDelta))
+                                        progressUpdate = new AiStreamingProgress(0, string.Empty)
+                                        {
+                                            Stage = "模型正在思考",
+                                            ReasoningDelta = rDelta,
+                                            IsMonitorOnly = true
+                                        };
+                                }
+                                break;
+
                             case "item/started":
                             case "item/completed":
                                 if (!parameters.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
@@ -1277,6 +1292,15 @@ internal sealed class CodexCliAppServerPool
                                     _settled = true;
                                     failure = CodexCliAiClient.Error("unsupported_response");
                                     break;
+                                }
+                                if (method == "item/started" && string.Equals(itemType, "reasoning", StringComparison.Ordinal) &&
+                                    progress is ModelActivityHub.IMonitorStreamingProgress)
+                                {
+                                    progressUpdate = new AiStreamingProgress(0, string.Empty)
+                                    {
+                                        Stage = "模型正在思考",
+                                        IsMonitorOnly = true
+                                    };
                                 }
                                 if (method == "item/completed" && IsAgentMessageType(itemType))
                                 {

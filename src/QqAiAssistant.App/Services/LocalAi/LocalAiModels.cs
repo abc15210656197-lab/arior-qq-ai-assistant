@@ -231,6 +231,8 @@ public sealed record AiStreamingProgress(int ReceivedCharacters, string Text)
 {
     public bool HasContent => ReceivedCharacters > 0;
     public string? Stage { get; init; }
+    public string? ReasoningDelta { get; init; }
+    internal bool IsMonitorOnly { get; init; }
 }
 
 public interface IStreamingLocalAiClient : ILocalAiClient

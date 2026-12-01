@@ -30,6 +30,7 @@ public partial class App : Application
     private LocalDiagnosticLog? _diagnostics;
     private LocalTokenAuditLog? _tokenAudit;
     private LocalModelUsageLedger? _modelUsageLedger;
+    private ModelActivityHub? _modelActivityHub;
     private UiStallMonitor? _uiStallMonitor;
     private readonly SemaphoreSlim _qqLoginOperation = new(1, 1);
     private CancellationTokenSource? _silentLogin;
@@ -128,6 +129,9 @@ public partial class App : Application
             startupCancellation.Token.ThrowIfCancellationRequested();
             var window = new MainWindow { DataContext = viewModel };
             if (_academicWorkflow is not null) window.ConfigureAcademicDrawer(_academicWorkflow, _clientPreferences);
+            _modelActivityHub ??= new ModelActivityHub();
+            ModelActivityHub.Current = _modelActivityHub;
+            window.ConfigureModelMonitor(_modelActivityHub);
             window.PrepareWorkspaceLandmark(workspaceLandmark);
             window.HoldWorkspaceEntrance();
             if (loading.WindowState == WindowState.Normal)
@@ -303,6 +307,8 @@ public partial class App : Application
                 "会话关闭提示", MessageBoxButton.OK, MessageBoxImage.Warning);
         TokenAuditEvents.Current = null;
         TokenAuditEvents.Ledger = null;
+        ModelActivityHub.Current = null;
+        _modelActivityHub = null;
         try { if (_tokenAudit is not null) await _tokenAudit.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)); }
         catch { /* Optional token audit never delays QQ/AI session cleanup. */ }
         try { if (_modelUsageLedger is not null) await _modelUsageLedger.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)); }
@@ -351,6 +357,8 @@ public partial class App : Application
         reportStage?.Invoke("正在打开加密归档与会话目录");
         _diagnostics = await Task.Run(() => new LocalDiagnosticLog(runtime), cancellationToken);
         DiagnosticEvents.Current = _diagnostics;
+        _modelActivityHub = new ModelActivityHub();
+        ModelActivityHub.Current = _modelActivityHub;
         _tokenAudit = await Task.Run(() => new LocalTokenAuditLog(runtime, () => _diagnostics?.Enabled ?? false), cancellationToken);
         TokenAuditEvents.Current = _tokenAudit;
         try

@@ -10,10 +10,28 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             var existing = _state.ProcessingLedger ?? [];
-            var next = new[] { CopyProcessingRun(run) }
-                .Concat(existing.Where(entry => entry.Id != run.Id))
-                .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
-                .ToArray();
+            AcademicProcessingRunRecord[] next;
+            if (existing.Length > 0 && CanMergeConsecutiveRateLimit(existing[0], run))
+            {
+                var prior = existing[0];
+                var mergedCount = Math.Min(10_000, Math.Max(1, prior.ConsecutiveRepeatCount) + Math.Max(1, run.ConsecutiveRepeatCount));
+                var merged = CopyProcessingRun(run) with
+                {
+                    StartedAtUtc = prior.StartedAtUtc <= run.StartedAtUtc ? prior.StartedAtUtc : run.StartedAtUtc,
+                    ConsecutiveRepeatCount = mergedCount
+                };
+                next = new[] { merged }
+                    .Concat(existing.Skip(1).Where(entry => entry.Id != run.Id))
+                    .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
+                    .ToArray();
+            }
+            else
+            {
+                next = new[] { CopyProcessingRun(run) }
+                    .Concat(existing.Where(entry => entry.Id != run.Id))
+                    .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
+                    .ToArray();
+            }
             var candidateState = _state with { ProcessingLedger = next };
             // Ledger history is diagnostic; trim oldest runs if needed so it never crowds out academic items.
             var limit = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.MaximumAcademicWorkflowBytes - 16 * 1024;
@@ -126,6 +144,40 @@ public sealed partial class AcademicWorkflowStore
         Entries = run.Entries.Select(entry => entry with { ItemTitles = entry.ItemTitles.ToArray() }).ToArray()
     };
 
+    internal static bool IsRateLimitSummary(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary)) return false;
+        return summary.Contains("频率或额度受限", StringComparison.Ordinal) ||
+            summary.Contains("额度受限", StringComparison.Ordinal) ||
+            summary.Contains("频率受限", StringComparison.Ordinal) ||
+            summary.Contains("额度暂不可用", StringComparison.Ordinal) ||
+            summary.Contains("限流", StringComparison.Ordinal) ||
+            summary.Contains("rate_limited", StringComparison.OrdinalIgnoreCase) ||
+            summary.Contains("429", StringComparison.Ordinal);
+    }
+
+    private static bool CanMergeConsecutiveRateLimit(AcademicProcessingRunRecord previous, AcademicProcessingRunRecord incoming)
+    {
+        if (previous.Status != AcademicProcessingRunStatus.Failed || incoming.Status != AcademicProcessingRunStatus.Failed)
+            return false;
+        if (!IsRateLimitSummary(previous.ErrorSummary) || !IsRateLimitSummary(incoming.ErrorSummary))
+            return false;
+        if (incoming.TokenUsage is not null)
+            return false;
+        if (previous.Mode != incoming.Mode ||
+            !string.Equals(previous.GroupId, incoming.GroupId, StringComparison.Ordinal) ||
+            !string.Equals(previous.ModelId, incoming.ModelId, StringComparison.Ordinal))
+            return false;
+        if (previous.Entries.Length != incoming.Entries.Length)
+            return false;
+        for (var i = 0; i < previous.Entries.Length; i++)
+        {
+            if (!string.Equals(previous.Entries[i].MessageId, incoming.Entries[i].MessageId, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
     private static bool ValidProcessingLedger(AcademicProcessingRunRecord[]? runs) => runs is null ||
         runs.Length <= AcademicProcessingLedgerBuilder.MaximumRuns &&
         runs.All(ValidProcessingRun) &&
@@ -152,6 +204,7 @@ public sealed partial class AcademicWorkflowStore
         run.LookupRounds is >= 0 and <= 32 &&
         (run.TokenUsage is null || run.TokenUsage.IsValid) &&
         (run.InputComposition is null || run.InputComposition.IsValid) &&
+        run.ConsecutiveRepeatCount is >= 0 and <= 10_000 &&
         run.RepairRequested is >= 0 and <= AcademicProcessingLedgerBuilder.MaximumEntriesPerRun * 4 &&
         run.RepairFixed >= 0 && run.RepairFixed <= run.RepairRequested &&
         run.Entries is { Length: <= AcademicProcessingLedgerBuilder.MaximumEntriesPerRun } &&

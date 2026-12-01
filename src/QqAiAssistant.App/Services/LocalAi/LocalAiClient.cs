@@ -126,20 +126,26 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         if (payload.Length > MaximumRequestBytes) throw Error("input_too_large");
         var stopwatch = Stopwatch.StartNew();
         var systemText = messages[0].content;
+        var systemBytes = Encoding.UTF8.GetByteCount(systemText);
         var audit = TokenAuditEvents.Current is { Enabled: true }
-            ? TokenAuditEvents.Measure(captured, payload.Length, Encoding.UTF8.GetByteCount(systemText), systemText.Length)
+            ? TokenAuditEvents.Measure(captured, payload.Length, systemBytes, systemText.Length)
             : null;
+        using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.LocalProxy, captured, captured.ModelId, captured.ReasoningEffort,
+            payload.Length, systemBytes, systemText.Length, null, hasMaterialTools: false, streaming: false,
+            cancellationToken, out var effectiveToken);
         try
         {
-            using var response = await SendAsync(CompletionEndpoint, payload, cancellationToken);
-            var completion = AiCompletionParser.Parse(response.RootElement, cancellationToken, Error);
+            using var response = await SendAsync(CompletionEndpoint, payload, effectiveToken);
+            var completion = AiCompletionParser.Parse(response.RootElement, effectiveToken, Error);
+            activity?.CompleteSucceeded(completion);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.LocalProxy, audit, captured.ModelId, captured.ReasoningEffort,
                     DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, completion.Usage);
             return completion;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested)
         {
+            activity?.CompleteCancelled();
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.LocalProxy, audit, captured.ModelId, captured.ReasoningEffort,
                     DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, null);
@@ -147,6 +153,7 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         }
         catch (Exception error)
         {
+            activity?.CompleteFailed(error);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.LocalProxy, audit, captured.ModelId, captured.ReasoningEffort,
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
