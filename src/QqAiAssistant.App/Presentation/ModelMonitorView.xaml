@@ -379,162 +379,11 @@
       <ScrollViewer x:Name="MonitorInspectorScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                     Padding="18,14,14,18">
         <Grid>
-          <!-- Tab 1: 实时状态 -->
-          <StackPanel x:Name="LivePanel" Visibility="Visible">
-            <DockPanel Margin="0,0,0,4">
-              <Button x:Name="FocusPrimaryActionButton" DockPanel.Dock="Right" Content="中止调用"
-                      Click="FocusPrimaryAction_OnClick" Style="{StaticResource MonitorRailQuietAction}"
-                      VerticalAlignment="Center" Margin="8,0,0,0"/>
-              <TextBlock x:Name="FocusTitleText" Text="学业整理" FontSize="16" FontWeight="SemiBold"
-                         Foreground="{StaticResource RailInk}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-            </DockPanel>
-            <TextBlock x:Name="FocusSubtitleText" FontSize="11.5" Foreground="{StaticResource RailMuted}"
-                       TextWrapping="Wrap" LineHeight="17"/>
-            <TextBlock x:Name="FocusMetaText" FontSize="11.5" Foreground="{StaticResource RailGold}"
-                       TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
-
-            <Expander x:Name="StreamExpander" Style="{StaticResource MonitorRailExpander}"
-                      IsExpanded="False" Visibility="Collapsed" Margin="0,9,0,0">
-              <Expander.Header>
-                <StackPanel>
-                  <TextBlock x:Name="StreamHintText" FontSize="12" FontWeight="SemiBold"
-                             Foreground="{StaticResource RailGold}"/>
-                  <TextBlock x:Name="StreamPreviewText" FontSize="11.5" Foreground="{StaticResource RailInk}"
-                             TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="17"
-                             LineStackingStrategy="BlockLineHeight" Height="34" Margin="0,4,0,0">
-                    <TextBlock.Style>
-                      <Style TargetType="TextBlock">
-                        <Style.Triggers>
-                          <DataTrigger Binding="{Binding IsExpanded, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                          </DataTrigger>
-                          <Trigger Property="Text" Value="">
-                            <Setter Property="Visibility" Value="Collapsed"/>
-                          </Trigger>
-                        </Style.Triggers>
-                      </Style>
-                    </TextBlock.Style>
-                  </TextBlock>
-                </StackPanel>
-              </Expander.Header>
-              <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,6" Padding="10,2,0,2">
-                <TextBox x:Name="StreamBodyText" Style="{StaticResource MonitorRailReadOnlyText}" FontSize="11.5"/>
-              </Border>
-            </Expander>
-
-            <!-- 多路并发时，左侧栏目同步分裂为 N 个独立调用子栏（每路自带群名、阶段、材料入口与单独中止） -->
-            <StackPanel x:Name="SplitCallsHost" Margin="0,9,0,0" Visibility="Collapsed"/>
-
-            <!-- 纯文字阶段轨迹（单路时显示） -->
-            <WrapPanel x:Name="StageTrailPanel" Margin="0,9,0,0"/>
-
-            <!-- 点击资料星球专属视图：先给大白话解读，再折叠原文 -->
-            <StackPanel x:Name="MaterialFocusPanel" Visibility="Collapsed" Margin="0,10,0,0">
-              <WrapPanel x:Name="MaterialAttributionPicker" Margin="0,0,0,8" Visibility="Collapsed"/>
-
-              <Border Background="{StaticResource RailGoldCardBg}" BorderBrush="{StaticResource RailGoldLine}"
-                      BorderThickness="1" CornerRadius="8" Padding="11,9">
-                <StackPanel>
-                  <TextBlock x:Name="MaterialPlainHeadingText" Text="本次送给模型的是什么" FontSize="11.5"
-                             FontWeight="SemiBold" Foreground="{StaticResource RailGold}"/>
-                  <TextBlock x:Name="MaterialPlainSummaryText" FontSize="12" Foreground="{StaticResource RailInk}"
-                             TextWrapping="Wrap" LineHeight="19" Margin="0,5,0,0"/>
-                </StackPanel>
-              </Border>
-
-              <Expander x:Name="MaterialRawExpander" Style="{StaticResource MonitorRailExpander}"
-                        IsExpanded="False" Margin="0,10,0,0">
-                <Expander.Header>
-                  <DockPanel>
-                    <TextBlock DockPanel.Dock="Right" Text="结构化原文" FontSize="10.5"
-                               Foreground="{StaticResource RailDim}" VerticalAlignment="Center"/>
-                    <TextBlock Text="查看原始送入内容" FontSize="12" Foreground="{StaticResource RailMuted}" VerticalAlignment="Center"/>
-                  </DockPanel>
-                </Expander.Header>
-                <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,4" Padding="10,2,0,2">
-                  <TextBox x:Name="MaterialRawBodyText" Style="{StaticResource MonitorRailReadOnlyText}"
-                           FontFamily="Cascadia Code, Consolas, Microsoft YaHei UI" FontSize="11"/>
-                </Border>
-              </Expander>
-
-              <Button x:Name="MaterialBackToPlanetButton" Content="← 返回查看所属星球"
-                      Click="MaterialBackToPlanet_OnClick" Style="{StaticResource MonitorRailQuietAction}"
-                      HorizontalAlignment="Left" Margin="0,10,0,0"/>
-            </StackPanel>
-
-            <!-- 顶部模型总览视图 -->
-            <StackPanel x:Name="StarOverviewPanel" Visibility="Collapsed" Margin="0,10,0,0">
-              <WrapPanel x:Name="StarAlertActions" Visibility="Collapsed" Margin="0,0,0,10">
-                <Button Content="立即重试" Click="ControlRetry_OnClick" Style="{StaticResource MonitorRailHairlineAction}" Margin="0,0,8,6"/>
-                <Button Content="清空待处理" Click="ControlClearQueue_OnClick" Style="{StaticResource MonitorRailQuietAction}"
-                        Foreground="{StaticResource RailDanger}"/>
-              </WrapPanel>
-              <Border BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,0" Padding="0,12,0,0">
-                <StackPanel>
-                  <DockPanel Margin="0,0,0,6">
-                    <TextBlock DockPanel.Dock="Right" Text="点击定位" FontSize="11" Foreground="{StaticResource RailDim}"/>
-                    <TextBlock Text="功能中心星" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource RailGold}"/>
-                  </DockPanel>
-                  <StackPanel x:Name="StarPlanetsList"/>
-                </StackPanel>
-              </Border>
-              <Border BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,12,0,0">
-                <StackPanel>
-                  <TextBlock Text="底层接收与同步" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource RailGold}" Margin="0,0,0,4"/>
-                  <TextBlock x:Name="StarReceptionStatusText" FontSize="11.5" Foreground="{StaticResource RailMuted}" TextWrapping="Wrap" LineHeight="18"/>
-                </StackPanel>
-              </Border>
-            </StackPanel>
-
-            <!-- 行星视图：本次/最近一次送入材料 -->
-            <Border x:Name="MaterialsSection" BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,0"
-                    Margin="0,13,0,0" Padding="0,13,0,0">
-              <StackPanel>
-                <DockPanel Margin="0,0,0,8">
-                  <TextBlock x:Name="MaterialsSummaryText" DockPanel.Dock="Right" Text="0 项" FontSize="11"
-                             Foreground="{StaticResource RailMuted}"/>
-                  <TextBlock x:Name="MaterialsHeadingText" Text="已贴靠材料" FontSize="11.5" FontWeight="SemiBold"
-                             Foreground="{StaticResource RailGold}"/>
-                </DockPanel>
-                <Grid x:Name="MaterialsRatioGrid" Height="3" Margin="0,0,0,9"/>
-                <StackPanel x:Name="MaterialsListHost"/>
-              </StackPanel>
-            </Border>
-
-            <!-- 行星视图：原始返回与核对信息 -->
-            <Border x:Name="DetailsSection" BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,0"
-                    Margin="0,12,0,0" Padding="0,10,0,0">
-              <StackPanel>
-                <Expander x:Name="RawOutputExpander" Style="{StaticResource MonitorRailExpander}" IsExpanded="False" Margin="0,0,0,4">
-                  <Expander.Header>
-                    <DockPanel>
-                      <TextBlock DockPanel.Dock="Right" Text="原文" FontSize="10.5"
-                                 Foreground="{StaticResource RailDim}" VerticalAlignment="Center"/>
-                      <TextBlock Text="模型原始返回" FontSize="12" Foreground="{StaticResource RailInk}" VerticalAlignment="Center"/>
-                    </DockPanel>
-                  </Expander.Header>
-                  <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,6" Padding="10,2,0,2">
-                    <TextBox x:Name="RawOutputBodyText" Style="{StaticResource MonitorRailReadOnlyText}"
-                             FontFamily="Cascadia Code, Consolas, Microsoft YaHei UI" FontSize="10.5"/>
-                  </Border>
-                </Expander>
-
-                <Expander x:Name="VerifyExpander" Style="{StaticResource MonitorRailExpander}" IsExpanded="False">
-                  <Expander.Header>
-                    <DockPanel>
-                      <TextBlock x:Name="VerifyHintText" DockPanel.Dock="Right" Text="用量与批次" FontSize="10.5"
-                                 Foreground="{StaticResource RailDim}" VerticalAlignment="Center"/>
-                      <TextBlock Text="核对与判定依据" FontSize="12" Foreground="{StaticResource RailInk}" VerticalAlignment="Center"/>
-                    </DockPanel>
-                  </Expander.Header>
-                  <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,6" Padding="10,2,0,2">
-                    <TextBox x:Name="VerifyBodyText" Style="{StaticResource MonitorRailReadOnlyText}" FontSize="11.5"/>
-                  </Border>
-                </Expander>
-              </StackPanel>
-            </Border>
+          <StackPanel x:Name="LivePanel">
+            <TextBlock x:Name="AcademicStatusSummary" FontSize="12" Foreground="{StaticResource RailInk}" Margin="0,0,0,9"/>
+            <TextBlock x:Name="MemoryStatusSummary" FontSize="12" Foreground="{StaticResource RailInk}" Margin="0,0,0,9"/>
+            <TextBlock x:Name="ChatStatusSummary" FontSize="12" Foreground="{StaticResource RailInk}"/>
           </StackPanel>
-
           <!-- Tab 2: 最近记录 -->
           <StackPanel x:Name="HistoryPanel" Visibility="Collapsed">
             <DockPanel Margin="0,0,0,8">
@@ -685,12 +534,13 @@
         </DockPanel>
       </Border>
 
-      <Grid Grid.Row="1">
+      <Grid x:Name="OrbitHost" Grid.Row="1" SizeChanged="OrbitHost_OnSizeChanged">
         <p:ModelMonitorCanvas x:Name="OrbitCanvas"/>
-        <TextBlock Text="点击顶部模型、功能星或资料星查看大白话明细 · 拖离活跃星可中止，拖近顶部可触发"
+        <TextBlock Text="点击星球查看详情 · 拖离活跃星可中止，拖近顶部可触发"
                    FontSize="11.5" Foreground="#8A7A63"
                    HorizontalAlignment="Left" VerticalAlignment="Bottom"
                    Margin="22,0,22,14" IsHitTestVisible="False"/>
+        <Canvas x:Name="OrbitDetailHost" ClipToBounds="True"/>
       </Grid>
       </Grid>
 

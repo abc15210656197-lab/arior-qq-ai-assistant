@@ -157,6 +157,10 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private bool _hasLaidOut;
     private bool _renderingHooked;
     private TimeSpan? _lastRenderTime;
+    private double _detailInset;
+    private double _visualGraphWidth;
+    private double _graphWidthVelocity;
+    private double GraphLayoutWidth => Math.Max(40, ActualWidth - _detailInset);
 
     // Star glow horizon geometry
     private double _starDepth = 68;
@@ -236,7 +240,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 }
                 else if (_hasLaidOut)
                 {
-                    node.X = homeX * ActualWidth;
+                    node.X = homeX * GraphLayoutWidth;
                     node.Y = homeY * ActualHeight;
                 }
             }
@@ -301,6 +305,15 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         InvalidateVisual();
     }
 
+    internal void SetDetailInset(double inset)
+    {
+        if (Math.Abs(_detailInset - inset) < 0.5) return;
+        _detailInset = inset;
+        SyncTargets(immediate: !_hasLaidOut || !SystemParameters.ClientAreaAnimation);
+        UpdateRenderingSubscription();
+        InvalidateVisual();
+    }
+
     private void UpdateRenderingSubscription()
     {
         var needFrames = IsLoaded && IsVisible && ShouldAnimate();
@@ -326,6 +339,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private bool ShouldAnimate()
     {
         if (_state.TotalActiveCalls > 0 || _dragPlanet is not null) return true;
+        if (Math.Abs(_visualGraphWidth - GraphLayoutWidth) > 0.35 || Math.Abs(_graphWidthVelocity) > 1.0) return true;
         foreach (var p in _planets)
         {
             if (Math.Abs(p.TargetX - p.X) > 0.35 || Math.Abs(p.TargetY - p.Y) > 0.35 ||
@@ -373,9 +387,14 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private void SyncTargets(bool immediate)
     {
-        var w = ActualWidth > 40 ? ActualWidth : 780;
+        var w = ActualWidth > 40 ? GraphLayoutWidth : 780;
         var h = ActualHeight > 40 ? ActualHeight : 600;
-        LayoutStarHorizon(w, h);
+        if (immediate || _visualGraphWidth <= 40)
+        {
+            _visualGraphWidth = w;
+            _graphWidthVelocity = 0;
+        }
+        LayoutStarHorizon(_visualGraphWidth, h);
 
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
         var idlePlanets = _planets.Where(p => !p.IsActive).ToArray();
@@ -564,6 +583,9 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private void StepPhysics(double seconds)
     {
+        (_visualGraphWidth, _graphWidthVelocity) = AdvanceSpring(_visualGraphWidth, _graphWidthVelocity,
+            GraphLayoutWidth, 17.0, seconds);
+        LayoutStarHorizon(_visualGraphWidth, ActualHeight);
         foreach (var p in _planets)
         {
             if (p.Dragging)
@@ -592,7 +614,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 y += m.CapturedBy.Average(host => host.Y - host.TargetY);
                 var minX = m.Radius + 16.0;
                 var minY = _starDepth + m.Radius + 24.0;
-                x = Math.Clamp(x, minX, Math.Max(minX, ActualWidth - m.Radius - 16.0));
+                x = Math.Clamp(x, minX, Math.Max(minX, _visualGraphWidth - m.Radius - 16.0));
                 y = Math.Clamp(y, minY, Math.Max(minY, ActualHeight - m.Radius - 34.0));
             }
             (m.X, m.Vx) = AdvanceSpring(m.X, m.Vx, x, 19.0, seconds);
@@ -612,9 +634,9 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        var w = ActualWidth;
+        var canvasWidth = ActualWidth;
         var h = ActualHeight;
-        if (w <= 40 || h <= 40) return;
+        if (canvasWidth <= 40 || h <= 40) return;
 
         if (!_hasLaidOut)
         {
@@ -623,11 +645,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         }
 
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var w = _visualGraphWidth;
         var timeSec = _clock.Elapsed.TotalSeconds;
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
 
         // 1. Flat pale-beige paper background
-        dc.DrawRectangle(PaperCanvasBrush, null, new Rect(0, 0, w, h));
+        dc.DrawRectangle(PaperCanvasBrush, null, new Rect(0, 0, canvasWidth, h));
 
         // 2. Version 2 subtle drafting crosshairs
         dc.DrawLine(AxisHairlinePen, new Point(w * 0.5, _starDepth * 0.8), new Point(w * 0.5, h - 32));
@@ -1004,7 +1027,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private MonitorSelection? HitTestTarget(Point pt, out PlanetNode? hitPlanet)
     {
         hitPlanet = null;
-        if (pt.Y <= StarHorizonYAt(pt.X) + 8.0)
+        if (pt.X <= _visualGraphWidth && pt.Y <= StarHorizonYAt(pt.X) + 8.0)
             return new MonitorSelection(MonitorSelectionKind.Star);
         foreach (var p in _planets)
         {
@@ -1098,8 +1121,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId);
-        SelectionChanged?.Invoke(_selection);
+        if (!_dragMoved)
+        {
+            _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId);
+            SelectionChanged?.Invoke(_selection);
+        }
         UpdateRenderingSubscription();
         InvalidateVisual();
         e.Handled = true;
@@ -1120,7 +1146,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         if ((pointer - _dragStart).Length <= 6.0 && !_dragMoved) return;
         _dragMoved = true;
         var desired = pointer + _dragOffset;
-        planet.DragX = Math.Clamp(desired.X, 54.0, Math.Max(54.0, ActualWidth - 54.0));
+        planet.DragX = Math.Clamp(desired.X, 54.0, Math.Max(54.0, _visualGraphWidth - 54.0));
         planet.DragY = Math.Clamp(desired.Y, _starDepth + 44.0, Math.Max(_starDepth + 44.0, ActualHeight - 54.0));
     }
 

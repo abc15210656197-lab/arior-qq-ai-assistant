@@ -269,6 +269,8 @@ public sealed class ModelMonitorTests
 
             var monitor = Assert.IsType<ModelMonitorView>(mainWindow.FindName("ModelMonitorPanel"));
             var monitorHost = Assert.IsType<Grid>(mainWindow.FindName("ModelMonitorHost"));
+            var canvas = Assert.IsType<ModelMonitorCanvas>(monitor.FindName("OrbitCanvas"));
+            var detailHost = Assert.IsType<Canvas>(monitor.FindName("OrbitDetailHost"));
             var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
             Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
 
@@ -278,16 +280,25 @@ public sealed class ModelMonitorTests
             Assert.False(Assert.IsType<Border>(monitor.FindName("DemoScenarioBar")).IsVisible);
 #endif
             var shortcut = Assert.IsType<Button>(monitor.FindName("HeaderActivityButton"));
-            var stream = Assert.IsType<Expander>(monitor.FindName("StreamExpander"));
-            var preview = Assert.IsType<TextBlock>(monitor.FindName("StreamPreviewText"));
-            var streamBody = Assert.IsType<TextBox>(monitor.FindName("StreamBodyText"));
+            Assert.Empty(detailHost.Children);
+            Assert.Null(monitor.FindName("FocusTitleText"));
+            canvas.SettleLayoutForTest();
+            var originalPlanet = canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground).Planet;
+            var academic = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
+                Planet: ModelPlanetKind.Academic, CallId: l1.CallId));
+            canvas.SettleLayoutForTest();
+            mainWindow.UpdateLayout();
+            Assert.True(canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground).Planet.X < originalPlanet.X - 40);
+            var stream = Assert.IsType<Expander>(academic.FindName("StreamExpander"));
+            var preview = Assert.IsType<TextBlock>(academic.FindName("StreamPreviewText"));
+            var streamBody = Assert.IsType<TextBox>(academic.FindName("StreamBodyText"));
             Assert.Contains("群聊记忆 · 进行中", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
             Assert.False(stream.IsExpanded);
             Assert.True(preview.IsVisible);
             Assert.Contains("已收到模型返回", preview.Text, StringComparison.Ordinal);
             Assert.StartsWith("【实时输出】", streamBody.Text, StringComparison.Ordinal);
 
-            var materialRows = Assert.IsType<StackPanel>(monitor.FindName("MaterialsListHost"));
+            var materialRows = Assert.IsType<StackPanel>(academic.FindName("MaterialsListHost"));
             var materialRow = Assert.IsType<Border>(materialRows.Children[0]);
             var materialStack = Assert.IsType<StackPanel>(materialRow.Child);
             var materialHeader = Assert.IsType<DockPanel>(materialStack.Children[0]);
@@ -302,7 +313,7 @@ public sealed class ModelMonitorTests
             Assert.True(raw.IsVisible);
             mainWindow.UpdateLayout();
             FlushDispatcher();
-            var scroll = Assert.IsType<ScrollViewer>(monitor.FindName("MonitorInspectorScroll"));
+            var scroll = Assert.IsType<ScrollViewer>(academic.FindName("MonitorInspectorScroll"));
             var offset = scroll.VerticalOffset;
             l1.ReportProgress(new AiStreamingProgress(0, "") { Stage = "模型核对输出中", ReasoningDelta = "继续核对地点。" });
             FlushDispatcher();
@@ -318,15 +329,48 @@ public sealed class ModelMonitorTests
             FlushDispatcher();
             Assert.Contains("群聊记忆 · 已有输出", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
             shortcut.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, shortcut));
+            var memory = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
+                Planet: ModelPlanetKind.Memory, CallId: l2.CallId));
             mainWindow.UpdateLayout();
             FlushDispatcher();
-            Assert.Equal("群聊记忆", Assert.IsType<TextBlock>(monitor.FindName("FocusTitleText")).Text);
-            Assert.True(preview.IsVisible);
-            Assert.Equal("已找到自习室的群聊背景。", preview.Text);
-            stream.IsExpanded = true;
+            Assert.Equal("群聊记忆", Assert.IsType<TextBlock>(memory.FindName("FocusTitleText")).Text);
+            var memoryPreview = Assert.IsType<TextBlock>(memory.FindName("StreamPreviewText"));
+            var memoryStream = Assert.IsType<Expander>(memory.FindName("StreamExpander"));
+            Assert.True(memoryPreview.IsVisible);
+            Assert.Equal("已找到自习室的群聊背景。", memoryPreview.Text);
+            memoryStream.IsExpanded = true;
             FlushDispatcher();
-            Assert.False(preview.IsVisible);
-            stream.IsExpanded = false;
+            Assert.False(memoryPreview.IsVisible);
+            Assert.True(preview.IsVisible);
+            memoryStream.IsExpanded = false;
+            Assert.Equal(2, detailHost.Children.Count);
+            var panelCapturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
+            if (!string.IsNullOrWhiteSpace(panelCapturePath) && mainWindow.Content is FrameworkElement rootForPanels)
+            {
+                WaitForMonitorMotion();
+                SaveElementPng(rootForPanels, Path.Combine(Path.GetDirectoryName(panelCapturePath)!, "wpf-monitor-overlay.png"));
+            }
+            monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Star));
+            var latest = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages));
+            WaitForMonitorMotion();
+            Assert.Null(VisualTreeHelper.GetParent(Assert.IsType<Border>(academic.Parent)));
+            var newestSurface = Assert.IsType<Border>(latest.Parent);
+            Assert.Same(detailHost, VisualTreeHelper.GetParent(newestSurface));
+            Assert.InRange(detailHost.Children.Count, 1, 3);
+            var closeDetail = Assert.IsType<Button>(latest.FindName("CloseDetailButton"));
+            closeDetail.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeDetail));
+            WaitForMonitorMotion();
+            Assert.Null(VisualTreeHelper.GetParent(newestSurface));
+
+            var survivesResize = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.Rules));
+            var orbitHost = Assert.IsType<Grid>(monitor.FindName("OrbitHost"));
+            orbitHost.Height = 420;
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            WaitForMonitorMotion();
+            Assert.Same(survivesResize.Parent, Assert.Single(detailHost.Children.Cast<UIElement>()));
+            orbitHost.ClearValue(FrameworkElement.HeightProperty);
+            mainWindow.UpdateLayout();
 
             // Verify 16px top-left geometric clip is applied cleanly to the right galaxy host.
             var galaxyClipHost = Assert.IsType<Grid>(monitor.FindName("GalaxyClipHost"));
@@ -341,7 +385,8 @@ public sealed class ModelMonitorTests
             Assert.Equal(2, hub.GetSnapshot().ActiveCallCount);
 
             // Verify window resize snaps planet/material positions immediately on the same layout pass (zero lag).
-            var canvas = Assert.IsType<ModelMonitorCanvas>(monitor.FindName("OrbitCanvas"));
+            // The demo change just closed the open panes. Start the resize check from the settled full width.
+            canvas.SettleLayoutForTest();
             var beforePos = canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground);
             mainWindow.Width = 1020;
             mainWindow.Height = 680;
@@ -363,13 +408,13 @@ public sealed class ModelMonitorTests
             }
 
             // Inspect a Material Planet directly: verifies plain-language Layer 1 card + collapsed Layer 2 raw expander.
-            monitor.SelectMaterialForInspection(ModelMaterialKind.GroupBackground);
+            var material = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.GroupBackground));
             FlushDispatcher();
             monitor.UpdateLayout();
             FlushDispatcher();
-            var matPanel = Assert.IsType<StackPanel>(monitor.FindName("MaterialFocusPanel"));
-            var matPlain = Assert.IsType<TextBlock>(monitor.FindName("MaterialPlainSummaryText"));
-            var matRawExpander = Assert.IsType<Expander>(monitor.FindName("MaterialRawExpander"));
+            var matPanel = Assert.IsType<StackPanel>(material.FindName("MaterialFocusPanel"));
+            var matPlain = Assert.IsType<TextBlock>(material.FindName("MaterialPlainSummaryText"));
+            var matRawExpander = Assert.IsType<Expander>(material.FindName("MaterialRawExpander"));
             Assert.Equal(Visibility.Visible, matPanel.Visibility);
             Assert.Contains("健雄书院", matPlain.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("derived_group_background", matPlain.Text, StringComparison.Ordinal);
@@ -392,7 +437,8 @@ public sealed class ModelMonitorTests
             Assert.Equal(3, splitCoords.Length);
             Assert.True(splitCoords[1].X - splitCoords[0].X > 140, "Split planets 1 & 2 should separate cleanly across the galaxy.");
             Assert.True(splitCoords[2].X - splitCoords[1].X > 140, "Split planets 2 & 3 should separate cleanly across the galaxy.");
-            var splitHost = Assert.IsType<StackPanel>(monitor.FindName("SplitCallsHost"));
+            var parallel = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory));
+            var splitHost = Assert.IsType<StackPanel>(parallel.FindName("SplitCallsHost"));
             Assert.Equal(Visibility.Visible, splitHost.Visibility);
             Assert.Equal(3, splitHost.Children.Count);
             if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForSplit)
@@ -407,7 +453,8 @@ public sealed class ModelMonitorTests
 
             monitor.SelectDemoScenario("ratelimit");
             FlushDispatcher();
-            var focusTitle = Assert.IsType<TextBlock>(monitor.FindName("FocusTitleText"));
+            var star = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Star));
+            var focusTitle = Assert.IsType<TextBlock>(star.FindName("FocusTitleText"));
             Assert.DoesNotContain("恒星", focusTitle.Text, StringComparison.Ordinal);
 
             // Return to live data and test History/Control tabs + real abort.
@@ -438,7 +485,9 @@ public sealed class ModelMonitorTests
             var liveTab = Assert.IsType<RadioButton>(monitor.FindName("LiveTabButton"));
             liveTab.IsChecked = true;
             FlushDispatcher();
-            var abortBtn = Assert.IsType<Button>(monitor.FindName("FocusPrimaryActionButton"));
+            var liveDetail = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
+                Planet: ModelPlanetKind.Academic, CallId: l1.CallId));
+            var abortBtn = Assert.IsType<Button>(liveDetail.FindName("FocusPrimaryActionButton"));
             Assert.Equal("中止调用", abortBtn.Content);
             abortBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, abortBtn));
             Assert.True(t1.IsCancellationRequested);
