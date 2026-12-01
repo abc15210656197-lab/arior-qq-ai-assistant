@@ -370,6 +370,14 @@ public sealed class ModelMonitorTests
             Assert.Equal(2, detailHost.Children.Count);
             AssertNearAnchor(DetailBounds(memory), memoryAnchor);
             Assert.False(DetailBounds(academic).IntersectsWith(DetailBounds(memory)));
+            canvas.SettleLayoutForTest();
+            var chatNode = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Chat));
+            foreach (var kind in Enum.GetValues<ModelMaterialKind>())
+            {
+                var materialNode = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Material, Material: kind));
+                Assert.True((chatNode.Center - materialNode.Center).Length >= chatNode.Radius + materialNode.Radius,
+                    $"The displaced chat planet overlaps {kind}.");
+            }
             var panelCapturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
             if (!string.IsNullOrWhiteSpace(panelCapturePath) && mainWindow.Content is FrameworkElement rootForPanels)
             {

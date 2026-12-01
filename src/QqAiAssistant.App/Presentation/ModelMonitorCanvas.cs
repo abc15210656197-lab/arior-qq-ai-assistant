@@ -441,8 +441,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
             var minPy = _starDepth + p.Radius + 30.0;
             var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
-            var target = FitAroundDetailPanels(hx, hy, p.Radius, minPx, maxPx, minPy, maxPy);
-            (p.TargetX, p.TargetY) = (target.X, target.Y);
+            p.TargetX = Math.Clamp(hx, minPx, maxPx);
+            p.TargetY = Math.Clamp(hy, minPy, maxPy);
             if (immediate && !p.Dragging)
             {
                 p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
@@ -466,8 +466,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
             var minPy = _starDepth + p.Radius + 30.0;
             var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
-            var target = FitAroundDetailPanels(hx, hy, p.Radius, minPx, maxPx, minPy, maxPy);
-            (p.TargetX, p.TargetY) = (target.X, target.Y);
+            p.TargetX = Math.Clamp(hx, minPx, maxPx);
+            p.TargetY = Math.Clamp(hy, minPy, maxPy);
             if (immediate && !p.Dragging)
             {
                 p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
@@ -504,8 +504,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 var maxMx = Math.Max(minMx, w - m.Radius - 16.0);
                 var minMy = _starDepth + m.Radius + 24.0;
                 var maxMy = Math.Max(minMy, h - m.Radius - 34.0);
-                var target = FitAroundDetailPanels(m.HomeX * w, m.HomeY * h, m.Radius, minMx, maxMx, minMy, maxMy);
-                (m.TargetX, m.TargetY) = (target.X, target.Y);
+                m.TargetX = Math.Clamp(m.HomeX * w, minMx, maxMx);
+                m.TargetY = Math.Clamp(m.HomeY * h, minMy, maxMy);
                 if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
             }
         }
@@ -544,9 +544,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 var maxMx = Math.Max(minMx, w - m.Radius - 12.0);
                 var minMy = _starDepth + m.Radius + 16.0;
                 var maxMy = Math.Max(minMy, h - m.Radius - 32.0);
-                var target = FitAroundDetailPanels(p.TargetX + Math.Cos(rad) * orbitR, p.TargetY + Math.Sin(rad) * orbitR,
-                    m.Radius, minMx, maxMx, minMy, maxMy);
-                (m.TargetX, m.TargetY) = (target.X, target.Y);
+                m.TargetX = Math.Clamp(p.TargetX + Math.Cos(rad) * orbitR, minMx, maxMx);
+                m.TargetY = Math.Clamp(p.TargetY + Math.Sin(rad) * orbitR, minMy, maxMy);
                 if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
             }
         }
@@ -584,19 +583,54 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                         desiredX = mx;
                         desiredY = my + dy + 8.0;
                     }
-                    var target = FitAroundDetailPanels(desiredX, desiredY, m.Radius, minMx, maxMx, minMy, maxMy);
-                    (m.TargetX, m.TargetY) = (target.X, target.Y);
+                    m.TargetX = Math.Clamp(desiredX, minMx, maxMx);
+                    m.TargetY = Math.Clamp(desiredY, minMy, maxMy);
                     if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
                 }
             }
         }
+        ResolvePanelDisplacement(w, h, immediate);
     }
 
-    private Point FitAroundDetailPanels(double x, double y, double radius, double minX, double maxX, double minY, double maxY)
+    private readonly record struct DiagramCircle(Point Center, double Radius);
+
+    private void ResolvePanelDisplacement(double width, double height, bool immediate)
+    {
+        if (_detailPanels.Length == 0) return;
+        var occupied = _planets.Select(p => new DiagramCircle(new(p.TargetX, p.TargetY), p.Radius))
+            .Concat(_materials.Select(m => new DiagramCircle(new(m.TargetX, m.TargetY), m.Radius)))
+            .Where(circle => ClearsDetailPanels(circle.Center, circle.Radius + 7)).ToList();
+
+        foreach (var planet in _planets)
+        {
+            if (ClearsDetailPanels(new(planet.TargetX, planet.TargetY), planet.Radius + 7)) continue;
+            var minX = planet.Radius + 24;
+            var minY = _starDepth + planet.Radius + 30;
+            var target = FitAroundDetailPanels(planet.TargetX, planet.TargetY, planet.Radius,
+                minX, Math.Max(minX, width - minX), minY, Math.Max(minY, height - planet.Radius - 36), occupied);
+            (planet.TargetX, planet.TargetY) = (target.X, target.Y);
+            if (immediate && !planet.Dragging) (planet.X, planet.Y) = (target.X, target.Y);
+            occupied.Add(new(target, planet.Radius));
+        }
+        foreach (var material in _materials)
+        {
+            if (ClearsDetailPanels(new(material.TargetX, material.TargetY), material.Radius + 7)) continue;
+            var minX = material.Radius + 16;
+            var minY = _starDepth + material.Radius + 16;
+            var target = FitAroundDetailPanels(material.TargetX, material.TargetY, material.Radius,
+                minX, Math.Max(minX, width - minX), minY, Math.Max(minY, height - material.Radius - 34), occupied);
+            (material.TargetX, material.TargetY) = (target.X, target.Y);
+            if (immediate) (material.X, material.Y) = (target.X, target.Y);
+            occupied.Add(new(target, material.Radius));
+        }
+    }
+
+    private Point FitAroundDetailPanels(double x, double y, double radius, double minX, double maxX, double minY, double maxY,
+        IReadOnlyList<DiagramCircle>? occupied = null)
     {
         var preferred = new Point(Math.Clamp(x, minX, maxX), Math.Clamp(y, minY, maxY));
         var clearance = radius + 7;
-        if (ClearsDetailPanels(preferred, clearance)) return preferred;
+        if (ClearsDetailPanels(preferred, clearance) && ClearsDiagramCircles(preferred, radius, occupied)) return preferred;
 
         // Candidate centers at obstacle edges also allow a node caught between two panels to move around their corner.
         var xs = new List<double> { preferred.X, minX, maxX };
@@ -608,6 +642,17 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             ys.Add(Math.Clamp(panel.Top - clearance, minY, maxY));
             ys.Add(Math.Clamp(panel.Bottom + clearance, minY, maxY));
         }
+        if (occupied is not null)
+        {
+            foreach (var node in occupied)
+            {
+                var distance = radius + node.Radius + 5;
+                xs.Add(Math.Clamp(node.Center.X - distance, minX, maxX));
+                xs.Add(Math.Clamp(node.Center.X + distance, minX, maxX));
+                ys.Add(Math.Clamp(node.Center.Y - distance, minY, maxY));
+                ys.Add(Math.Clamp(node.Center.Y + distance, minY, maxY));
+            }
+        }
 
         var best = preferred;
         var bestDistance = double.PositiveInfinity;
@@ -616,11 +661,25 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             var point = new Point(candidateX, candidateY);
             var distance = (point - preferred).LengthSquared;
-            if (distance >= bestDistance || !ClearsDetailPanels(point, clearance)) continue;
+            if (distance >= bestDistance || !ClearsDetailPanels(point, clearance) ||
+                !ClearsDiagramCircles(point, radius, occupied)) continue;
             best = point;
             bestDistance = distance;
         }
-        return best;
+        return double.IsPositiveInfinity(bestDistance) && occupied is { Count: > 0 }
+            ? FitAroundDetailPanels(x, y, radius, minX, maxX, minY, maxY)
+            : best;
+    }
+
+    private static bool ClearsDiagramCircles(Point point, double radius, IReadOnlyList<DiagramCircle>? occupied)
+    {
+        if (occupied is null) return true;
+        foreach (var other in occupied)
+        {
+            var separation = radius + other.Radius + 5;
+            if ((point - other.Center).LengthSquared < separation * separation - 0.01) return false;
+        }
+        return true;
     }
 
     private bool ClearsDetailPanels(Point position, double clearance)
