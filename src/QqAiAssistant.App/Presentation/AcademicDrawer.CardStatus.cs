@@ -54,13 +54,13 @@ internal partial class AcademicDrawer
         {
             get
             {
-                if (HasLayeredCardKeyPoints) return null;
-                if (CanUseLayeredCardText && Clean(Item.Value.OriginalDetails) is { } original)
-                    return CardTitle.Contains(original, StringComparison.Ordinal) ? null : original;
-                var details = Item.Value.Details?.Trim();
-                if (Item.Timetable is not null || string.IsNullOrEmpty(details) || CardTitle.Contains(details, StringComparison.Ordinal))
-                    return null;
-                return LatestVersionSummary?.Contains(details, StringComparison.Ordinal) == true ? null : details;
+                if (Item.Timetable is not null) return null;
+                var details = CanUseLayeredCardText ? Clean(Item.Value.OriginalDetails) : null;
+                details ??= Clean(Item.Value.Details);
+                if (details is null && HasLayeredCardKeyPoints)
+                    details = string.Join("\n", Item.Value.LayeredText!.KeyPoints);
+                return string.IsNullOrWhiteSpace(details) || CardTitle.Contains(details, StringComparison.Ordinal)
+                    ? null : details;
             }
         }
 

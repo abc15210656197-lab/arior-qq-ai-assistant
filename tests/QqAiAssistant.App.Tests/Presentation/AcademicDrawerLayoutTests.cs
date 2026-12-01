@@ -437,8 +437,13 @@ public sealed class AcademicDrawerLayoutTests
         var dividerColumn = Assert.Single(divider.Parent!.Elements(Ui + "Grid.ColumnDefinitions")).Elements().ElementAt(3);
         Assert.Equal("17", (string?)dividerColumn.Attribute("Width"));
         Assert.Equal("3", (string?)divider.Attribute("Grid.Column"));
+        var summary = Assert.Single(card.Descendants(Ui + "TextBlock"), element =>
+            (string?)element.Attribute(Presentation + "LinkText.Text") == "{Binding CardDetails}");
+        Assert.Equal("{Binding CardDetailsMaxHeight}", (string?)summary.Attribute("MaxHeight"));
+        Assert.Contains(summary.Parent!.Elements(Ui + "ToggleButton"), button =>
+            (string?)button.Attribute("IsChecked") == "{Binding IsDetailsTextExpanded, Mode=TwoWay}");
         Assert.DoesNotContain(card.Descendants().Attributes(), attribute =>
-            attribute.Value is "{Binding CardDetails}" or "{Binding LayeredCardKeyPoints}" or "{Binding LatestVersionSummary}");
+            attribute.Value is "{Binding LayeredCardKeyPoints}" or "{Binding LatestVersionSummary}");
         var history = Assert.Single(card.Descendants(Presentation + "AcademicCardUpdateHistory"));
         var clip = Assert.Single(history.Ancestors(Presentation + "AcademicRoundedClipHost"));
         var historyRow = Assert.IsType<XElement>(history.Parent);

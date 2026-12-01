@@ -10,10 +10,11 @@ public sealed class AcademicLayeredPresentationTests
     private static readonly AcademicSource Later = First with { MessageId = "update", SentAtUtc = Published.AddDays(1) };
 
     [Fact]
-    public void Compact_content_replaces_prose_and_preserves_each_visible_points_source()
+    public void Compact_content_keeps_the_saved_summary_and_each_evidence_source()
     {
         var original = new AcademicCandidate("讲座的完整名称", AcademicItemKind.Task, "举办研究经验讲座，请同学们在群里报名。",
-            Details: "先确认是否参加。") { SubjectEvidence = new(First, "举办研究经验讲座") };
+            Details: "可选 08:30–09:00 或 12:30–13:00，没课的同学也可在 10:10–12:00 到场。")
+            { SubjectEvidence = new(First, "举办研究经验讲座") };
         var current = original with
         {
             LayeredText = new("科研讲座报名", ["群里回复姓名", "现场带笔记本"], []),
@@ -23,13 +24,25 @@ public sealed class AcademicLayeredPresentationTests
 
         Assert.Equal("科研讲座报名", row.CardTitle);
         Assert.Equal(Later, Assert.Single(row.TitleEvidenceBadge!.Excerpts).Source);
-        Assert.False(row.HasCardDetails);
+        Assert.Equal(original.Details, row.CardDetails);
         Assert.Equal(new[] { "群里回复姓名", "现场带笔记本" }, row.LayeredCardKeyPoints.Select(point => point.Text));
         Assert.All(row.LayeredCardKeyPoints, point =>
         {
             Assert.Equal("参加要点依据", point.EvidenceBadge?.Label);
             Assert.Equal(Later, Assert.Single(point.EvidenceBadge!.Excerpts).Source);
         });
+    }
+
+    [Fact]
+    public void A_card_with_only_saved_key_points_uses_them_as_its_summary()
+    {
+        var value = new AcademicCandidate("办理证件", AcademicItemKind.Task, "领到后填写并保管。")
+        {
+            LayeredText = new("办理证件", ["领到后填写", "妥善保管"], [])
+        };
+        var row = new AcademicDrawer.AcademicDrawerRow(new("item", value, AcademicItemStatus.Active, [First]), null);
+
+        Assert.Equal("领到后填写\n妥善保管", row.CardDetails);
     }
 
     [Fact]

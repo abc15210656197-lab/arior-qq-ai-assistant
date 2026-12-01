@@ -1495,6 +1495,28 @@
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
+                                <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasCardDetails, Converter={StaticResource BooleanVisibility}}">
+                                  <TextBlock p:LinkText.Text="{Binding CardDetails}" p:LinkText.CompactProseLinks="True"
+                                             p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                             FontSize="12" LineHeight="19" LineStackingStrategy="BlockLineHeight"
+                                             MaxHeight="{Binding CardDetailsMaxHeight}" Foreground="#5A4426"
+                                             SizeChanged="CardDetails_OnSizeChanged"/>
+                                  <ToggleButton HorizontalAlignment="Left" Margin="0,1,0,0" Cursor="Hand"
+                                                IsChecked="{Binding IsDetailsTextExpanded, Mode=TwoWay}"
+                                                Visibility="{Binding CardDetailsCanExpand, Converter={StaticResource BooleanVisibility}}">
+                                    <ToggleButton.Template>
+                                      <ControlTemplate TargetType="ToggleButton">
+                                        <TextBlock x:Name="SummaryToggleLabel" Text="展开摘要" FontSize="11.5" Foreground="#8A602B"/>
+                                        <ControlTemplate.Triggers>
+                                          <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="SummaryToggleLabel" Property="Text" Value="收起摘要"/>
+                                          </Trigger>
+                                        </ControlTemplate.Triggers>
+                                      </ControlTemplate>
+                                    </ToggleButton.Template>
+                                  </ToggleButton>
+                                </StackPanel>
+
                                 <ItemsControl ItemsSource="{Binding ScheduleNotices}" ItemTemplate="{StaticResource ScheduleNoticeDetails}"
                                               Margin="-12,6,0,0"
                                               Visibility="{Binding HasScheduleNotices, Converter={StaticResource BooleanVisibility}}"/>
