@@ -270,6 +270,11 @@ public sealed class ModelMonitorTests
             var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
             Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
 
+            var pageTabs = Assert.IsType<StackPanel>(monitor.FindName("MonitorPageTabs"));
+            Assert.Equal(new[] { "实时监控", "整理流水" }, pageTabs.Children.OfType<RadioButton>().Select(tab => (string)tab.Content));
+#if !DEBUG
+            Assert.False(Assert.IsType<Border>(monitor.FindName("DemoScenarioBar")).IsVisible);
+#endif
             var shortcut = Assert.IsType<Button>(monitor.FindName("HeaderActivityButton"));
             var stream = Assert.IsType<Expander>(monitor.FindName("StreamExpander"));
             var preview = Assert.IsType<TextBlock>(monitor.FindName("StreamPreviewText"));
@@ -408,6 +413,45 @@ public sealed class ModelMonitorTests
             Assert.Equal("中止调用", abortBtn.Content);
             abortBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, abortBtn));
             Assert.True(t1.IsCancellationRequested);
+
+            var ledgerTabButton = Assert.IsType<RadioButton>(monitor.FindName("MonitorLedgerPageTab"));
+            var livePageButton = Assert.IsType<RadioButton>(monitor.FindName("MonitorLivePageTab"));
+            ledgerTabButton.IsChecked = true;
+            mainWindow.UpdateLayout();
+            var ledgerHost = Assert.IsType<ContentControl>(monitor.FindName("MonitorLedgerHost"));
+            var legacyLedger = Assert.IsType<AcademicDrawer>(ledgerHost.Content);
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                FlushDispatcher();
+                return legacyLedger.SnapshotRefreshTask.IsCompleted;
+            }, TimeSpan.FromSeconds(5)));
+            mainWindow.UpdateLayout();
+            Assert.True(legacyLedger.IsVisible);
+            Assert.False(canvas.IsVisible);
+            var ledgerList = Assert.IsAssignableFrom<ItemsControl>(legacyLedger.FindName("LedgerList"));
+            Assert.Single(ledgerList.Items.Cast<object>());
+            var memoryFilter = Assert.IsType<ToggleButton>(legacyLedger.FindName("LedgerFilterGroupMemoryButton"));
+            memoryFilter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, memoryFilter));
+            Assert.Empty(ledgerList.Items.Cast<object>());
+            var failedFilter = Assert.IsType<ToggleButton>(legacyLedger.FindName("LedgerFilterFailedButton"));
+            failedFilter.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, failedFilter));
+            Assert.Single(ledgerList.Items.Cast<object>());
+            livePageButton.IsChecked = true;
+            Assert.False(legacyLedger.IsVisible);
+            Assert.True(canvas.IsVisible);
+            ledgerTabButton.IsChecked = true;
+            Assert.Same(legacyLedger, ledgerHost.Content);
+            Assert.True(failedFilter.IsChecked == true);
+            if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForLedger)
+            {
+                mainWindow.UpdateLayout();
+                FlushDispatcher();
+                SaveElementPng(rootForLedger, Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-legacy-ledger.png"));
+            }
+            var closeLedger = Assert.IsType<Button>(legacyLedger.FindName("CloseDrawerButton"));
+            closeLedger.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeLedger));
+            Assert.False(mainWindow.IsModelMonitorOpen);
+            mainWindow.OpenModelMonitor();
 
             // Close button returns cleanly to MainWindow workspace.
             var closeBtn = Assert.IsType<Button>(monitor.FindName("HeaderCloseButton"));

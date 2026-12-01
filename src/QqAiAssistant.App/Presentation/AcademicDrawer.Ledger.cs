@@ -33,7 +33,9 @@ internal partial class AcademicDrawer
         return brush;
     }
 
-    private void LedgerTab_OnClick(object sender, RoutedEventArgs args) => SelectPage(DrawerPage.Ledger);
+    internal void OpenProcessingLedger() => SelectPage(DrawerPage.Ledger);
+
+    private void LedgerTab_OnClick(object sender, RoutedEventArgs args) => OpenProcessingLedger();
 
     private void LedgerFilterAll_OnClick(object sender, RoutedEventArgs args) => SetLedgerFilter(LedgerFilter.All);
     private void LedgerFilterChatSummary_OnClick(object sender, RoutedEventArgs args) => SetLedgerFilter(LedgerFilter.ChatSummary);

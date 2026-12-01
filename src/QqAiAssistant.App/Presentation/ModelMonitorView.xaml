@@ -364,7 +364,7 @@
       </StackPanel>
 
       <!-- 导轨三页签 -->
-      <Border Grid.Row="1" BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,1" Padding="18,0">
+      <Border x:Name="MonitorInspectorTabs" Grid.Row="1" BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,1" Padding="18,0">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Stretch">
           <RadioButton x:Name="LiveTabButton" Content="实时状态" GroupName="MonitorTabs" IsChecked="True"
                        Checked="InspectorTab_OnChecked" Style="{StaticResource MonitorRailTabButton}"/>
@@ -376,7 +376,7 @@
       </Border>
 
       <!-- 导轨滚动检视区 -->
-      <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+      <ScrollViewer x:Name="MonitorInspectorScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                     Padding="18,14,14,18">
         <Grid>
           <!-- Tab 1: 实时状态 -->
@@ -641,8 +641,23 @@
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <!-- 顶部临时调试/演示状态切换栏 -->
-      <Border Grid.Row="0" Background="{StaticResource MonitorDemoBarPaper}"
+      <Border Background="{StaticResource MonitorDemoBarPaper}"
+              BorderBrush="{StaticResource MonitorGoldLine}" BorderThickness="0,0,0,1" Padding="22,0">
+        <StackPanel x:Name="MonitorPageTabs" Orientation="Horizontal" VerticalAlignment="Center">
+          <RadioButton x:Name="MonitorLivePageTab" Content="实时监控" GroupName="MonitorPage" IsChecked="True"
+                       Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
+          <RadioButton x:Name="MonitorLedgerPageTab" Content="整理流水" GroupName="MonitorPage"
+                       Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
+        </StackPanel>
+      </Border>
+
+      <Grid x:Name="LiveGalaxyPanel" Grid.Row="1" Background="{StaticResource MonitorPaperCanvas}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+      <!-- 调试构建中的演示状态 -->
+      <Border x:Name="DemoScenarioBar" Visibility="Collapsed" MinHeight="40" Background="{StaticResource MonitorDemoBarPaper}"
               BorderBrush="{StaticResource MonitorGoldLine}" BorderThickness="0,0,0,1"
               Padding="22,0">
         <DockPanel LastChildFill="True">
@@ -669,14 +684,17 @@
         </DockPanel>
       </Border>
 
-      <!-- 整个右下方全留给平面星系画布 -->
-      <Grid Grid.Row="1" Background="{StaticResource MonitorPaperCanvas}">
+      <Grid Grid.Row="1">
         <p:ModelMonitorCanvas x:Name="OrbitCanvas"/>
         <TextBlock Text="点击顶部模型、功能星或资料星查看大白话明细 · 拖离活跃星可中止，拖近顶部可触发"
                    FontSize="11.5" Foreground="#8A7A63"
                    HorizontalAlignment="Left" VerticalAlignment="Bottom"
                    Margin="22,0,22,14" IsHitTestVisible="False"/>
       </Grid>
+      </Grid>
+
+      <ContentControl x:Name="MonitorLedgerHost" Grid.Row="1" Visibility="Collapsed"
+                      HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
     </Grid>
   </Grid>
 </UserControl>

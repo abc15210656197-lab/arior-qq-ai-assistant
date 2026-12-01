@@ -82,7 +82,13 @@ public partial class MainWindow
                 if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
                 if (DataContext is MainWindowViewModel vm) vm.ShowAiCommand.Execute(null);
             },
-            closeRequested: CloseModelMonitor);
+            closeRequested: CloseModelMonitor,
+            openAcademicSettings: () =>
+            {
+                if (_closed || DataContext is not MainWindowViewModel vm) return;
+                CloseModelMonitor();
+                vm.OpenAcademicSettings();
+            });
     }
 
     internal void OpenModelMonitor()
@@ -111,7 +117,7 @@ public partial class MainWindow
 
     private void MainWindow_OnModelMonitorPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && IsModelMonitorOpen)
+        if (!e.Handled && e.Key == Key.Escape && IsModelMonitorOpen && ModelMonitorPanel?.LedgerHasKeyboardFocus != true)
         {
             CloseModelMonitor();
             e.Handled = true;

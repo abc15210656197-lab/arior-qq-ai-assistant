@@ -54,6 +54,7 @@ internal partial class ModelMonitorView : UserControl
     private Action? _openModelUsage;
     private Action? _focusMainChat;
     private Action? _closeRequested;
+    private Action? _openAcademicSettings;
 
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _demoCycleTimer;
@@ -83,10 +84,14 @@ internal partial class ModelMonitorView : UserControl
     private bool _detached;
 
     internal bool IsDemoMode => _demoMode != "live";
+    internal bool LedgerHasKeyboardFocus => MonitorLedgerHost.IsKeyboardFocusWithin;
 
     public ModelMonitorView()
     {
         InitializeComponent();
+#if DEBUG
+        DemoScenarioBar.Visibility = Visibility.Visible;
+#endif
 
         _tickTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _tickTimer.Tick += (_, _) =>
@@ -151,9 +156,15 @@ internal partial class ModelMonitorView : UserControl
         MainWindowViewModel? workspaceViewModel,
         Action? openModelUsage = null,
         Action? focusMainChat = null,
-        Action? closeRequested = null)
+        Action? closeRequested = null,
+        Action? openAcademicSettings = null)
     {
         UnsubscribeSources();
+        if (!ReferenceEquals(_academicSource, academicSource))
+        {
+            DetachLedger();
+            _liveAcademicSnapshot = null;
+        }
         _detached = false;
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _academicSource = academicSource;
@@ -161,6 +172,7 @@ internal partial class ModelMonitorView : UserControl
         _openModelUsage = openModelUsage;
         _focusMainChat = focusMainChat;
         _closeRequested = closeRequested;
+        _openAcademicSettings = openAcademicSettings;
 
         _liveActivitySnapshot = _hub.GetSnapshot();
         _hub.Changed += OnHubChanged;
@@ -169,8 +181,10 @@ internal partial class ModelMonitorView : UserControl
 
         HeaderUsageButton.Visibility = _openModelUsage is not null ? Visibility.Visible : Visibility.Collapsed;
         HeaderCloseButton.Visibility = _closeRequested is not null ? Visibility.Visible : Visibility.Collapsed;
+        MonitorLedgerPageTab.IsEnabled = academicSource is not null;
+        if (academicSource is null) MonitorLivePageTab.IsChecked = true;
         QueueAcademicRefresh();
-        RefreshView();
+        ShowSelectedMonitorPage();
     }
 
     internal void Detach()
@@ -179,6 +193,44 @@ internal partial class ModelMonitorView : UserControl
         _tickTimer.Stop();
         _demoCycleTimer.Stop();
         UnsubscribeSources();
+        DetachLedger();
+    }
+
+    private void DetachLedger()
+    {
+        if (MonitorLedgerHost.Content is not AcademicDrawer drawer) return;
+        drawer.Detach();
+        MonitorLedgerHost.Content = null;
+    }
+
+    private void MonitorPage_OnChecked(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded) ShowSelectedMonitorPage();
+    }
+
+    private void ShowSelectedMonitorPage()
+    {
+        var showLedger = _academicSource is not null && MonitorLedgerPageTab.IsChecked == true;
+        if (showLedger && MonitorLedgerHost.Content is null && _academicSource is { } source)
+        {
+            var drawer = new AcademicDrawer(source, readInitialSnapshotInBackground: true);
+            drawer.CloseRequested += () => _closeRequested?.Invoke();
+            drawer.AcademicSettingsRequested += () => _openAcademicSettings?.Invoke();
+            drawer.OpenProcessingLedger();
+            MonitorLedgerHost.Content = drawer;
+        }
+
+        MonitorLedgerHost.Visibility = showLedger ? Visibility.Visible : Visibility.Collapsed;
+        LiveGalaxyPanel.Visibility = MonitorInspectorTabs.Visibility = MonitorInspectorScroll.Visibility =
+            showLedger ? Visibility.Collapsed : Visibility.Visible;
+        if (showLedger)
+        {
+            DemoAutoCycleToggle.IsChecked = false;
+            _demoCycleTimer.Stop();
+            if (IsDemoMode) SelectDemoScenario("live");
+            ShowNotice("");
+        }
+        RefreshView();
     }
 
     private void UnsubscribeSources()
@@ -705,6 +757,11 @@ internal partial class ModelMonitorView : UserControl
             HeaderSummaryText.Foreground = RailMutedBrush;
         }
         UpdateActivityShortcut(act, academicActive, memoryActive);
+        if (MonitorLedgerHost.Visibility == Visibility.Visible)
+        {
+            _tickTimer.Stop();
+            return;
+        }
 
         // 2. Top glow displays pure Model Name (NO "恒星" wording!) + concise status below
         var modelHeadline = activeModel;
@@ -792,7 +849,7 @@ internal partial class ModelMonitorView : UserControl
 
     private void UpdateActivityShortcut(ModelActivitySnapshot snapshot, bool academicActive, bool memoryActive)
     {
-        var focused = LiveTabButton.IsChecked == true && _selection.Kind == MonitorSelectionKind.Planet
+        var focused = MonitorLivePageTab.IsChecked == true && LiveTabButton.IsChecked == true && _selection.Kind == MonitorSelectionKind.Planet
             ? _selection.Planet
             : null;
         var otherActive = snapshot.ActiveCalls.Where(call => call.Planet != focused).ToArray();
@@ -839,6 +896,7 @@ internal partial class ModelMonitorView : UserControl
     private void HeaderActivity_OnClick(object sender, RoutedEventArgs e)
     {
         if (HeaderActivityButton.Tag is not MonitorSelection selection) return;
+        MonitorLivePageTab.IsChecked = true;
         OnCanvasSelectionChanged(selection);
         FocusTitleText.BringIntoView();
     }
