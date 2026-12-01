@@ -4,11 +4,15 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using System.Xml.Linq;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
 using QqAiAssistant.Search.Query;
@@ -176,7 +180,7 @@ public sealed class InboxQqStyleTests
                 new(1, MessageElementKind.Text, "好的，马上下载")
             ], groupConv);
         var row1 = new InboxMessageViewModel(m1, TimeZoneInfo.Utc);
-        var row2 = new InboxMessageViewModel(m2, TimeZoneInfo.Utc);
+        var row2 = new InboxMessageViewModel(m2, TimeZoneInfo.Utc) { IsMonitorBatchTarget = true };
         row1.SetDateDivider(true, "今天");
         row2.ResolveReplyQuote(new Dictionary<string, InboxMessageViewModel> { [row1.MessageId] = row1 });
 
@@ -189,6 +193,21 @@ public sealed class InboxQqStyleTests
         Assert.Equal(2, list.Items.Count);
         Assert.Same(row1, list.Items[0]);
         Assert.Same(row2, list.Items[1]);
+        Assert.Equal(Colors.Transparent, RowBackground(row1));
+        Assert.Equal(Color.FromRgb(0xFF, 0xF1, 0xAB), RowBackground(row2));
+        row2.IsMonitorBatchTarget = false;
+        root.Dispatcher.Invoke(() => { }, DispatcherPriority.DataBind);
+        Assert.Equal(Colors.Transparent, RowBackground(row2));
+        Color RowBackground(InboxMessageViewModel row)
+        {
+            list.ScrollIntoView(row);
+            root.UpdateLayout();
+            var container = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(row));
+            var surface = Assert.Single(VisualDescendants(container).OfType<Border>(), border => border.Name == "MessageRowSurface");
+            Assert.Same(row, surface.DataContext);
+            return Assert.IsType<SolidColorBrush>(surface.Background).Color;
+        }
+
         // Regression checks: no leading header initial circle, floating InboxOlderBar shares row 0 with InboxMessagesList,
         // and sender display name is explicitly left-aligned inside MessageColumn.
         var markupText = markup.ToString();
@@ -199,6 +218,132 @@ public sealed class InboxQqStyleTests
             .Single(tb => (string?)tb.Attribute("Text") == "{Binding SenderDisplayName}");
         Assert.Equal("Left", (string?)senderBlock.Attribute("HorizontalAlignment"));
     });
+
+    internal static void AssertMonitorInboxRoundTrip()
+    {
+        var group = new ConversationRef("10001", ConversationKind.Group, "20001");
+        var rows = new[] { "第一条批次原消息", "两条原消息之间的普通聊天", "第二条批次原消息" }
+            .Select((text, index) =>
+            {
+                var time = BaseUtc.AddMinutes(index);
+                return new CanonicalMessage(MessageIdentity.CreateStableNative(group.ScopeKey, $"roundtrip{index}"),
+                    group.ScopeKey, "合成课程通知群", "30002", "助教", time, time, time,
+                    [new(0, MessageElementKind.Text, text)], group);
+            }).ToArray();
+        string[] sources = [rows[0].MessageId, rows[2].MessageId];
+        var session = new StubInboxSession(group, rows, [])
+        {
+            BatchContext = (scope, ids, _) =>
+            {
+                Assert.Equal(group.ScopeKey, scope);
+                Assert.Equal(sources, ids);
+                return new DesktopInboxMessageContext(scope, new(rows, null))
+                {
+                    AnchorMessageId = sources[0],
+                    BatchMessageIds = sources
+                };
+            }
+        };
+        using var vm = new MainWindowViewModel(
+            new LocalMessageQueryService(new InMemoryMessageCatalog()),
+            session.GetCachedConversations().Select(descriptor => new GroupOptionViewModel(descriptor)),
+            new(BaseUtc.AddDays(-1), BaseUtc.AddDays(1), TimeZoneInfo.Utc, allowSampleFallback: false),
+            displayTimeZone: TimeZoneInfo.Utc, liveSession: session);
+        var hub = new ModelActivityHub();
+        var evidence = Enumerable.Range(1, 9).Select(index =>
+            new AiEvidence($"other{index}", "合成群消息")
+            {
+                QqMessageSources = [new($"21{index:D3}", $"合成群 {index}", $"other{index}")]
+            }).Concat(sources.Select(id => new AiEvidence(id, "合成课程群原消息")
+                { QqMessageSources = [new(group.ScopeKey, "合成课程通知群", id)] })).ToArray();
+        using var call = hub.BeginCall(TokenAuditProvider.CodexCli,
+            new AiRequest("gpt-6.1-terra", "整理合成群消息", evidence) { IsAcademicExtraction = true },
+            "gpt-6.1-terra", "medium", 1200, 560, 200, null, false, true, CancellationToken.None, out _);
+        var window = new MainWindow
+        {
+            DataContext = vm,
+            Width = 1280,
+            Height = 820,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000,
+            Top = -10000,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+        try
+        {
+            window.ConfigureModelMonitor(hub);
+            window.Show();
+            window.OpenModelMonitor();
+            SettleLayout();
+            var monitor = Assert.IsType<ModelMonitorView>(window.FindName("ModelMonitorPanel"));
+            var selection = new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages);
+            var detail = monitor.OpenDetail(selection);
+            SettleLayout();
+            var groupList = Assert.IsType<StackPanel>(detail.FindName("MaterialQqGroupsHost"));
+            var groupAction = Assert.Single(groupList.Children.OfType<Button>(),
+                button => button.Tag is ModelActivityQqMessageGroup source && source.GroupId == group.ScopeKey);
+            var inspector = Assert.IsType<ScrollViewer>(detail.FindName("MonitorInspectorScroll"));
+            inspector.ScrollToEnd();
+            SettleLayout();
+            var previousOffset = inspector.VerticalOffset;
+            Assert.True(previousOffset > 0);
+            ModelMonitorSourceRowsTests.AssertQqGroupRowIsReadable(groupAction);
+
+            groupAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, groupAction));
+            SettleLayout();
+            Assert.False(window.IsModelMonitorOpen);
+            Assert.True(vm.IsInboxMode);
+            Assert.Equal(group.ScopeKey, vm.ActiveConversation?.GroupId);
+            Assert.Equal(sources, vm.InboxTimelineMessages.Where(row => row.IsMonitorBatchTarget).Select(row => row.MessageId));
+            var back = Assert.IsType<Button>(window.FindName("InboxMonitorReturnButton"));
+            Assert.True(back.IsVisible);
+            SaveOptionalInboxCapture();
+
+            back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, back));
+            SettleLayout();
+            Assert.True(window.IsModelMonitorOpen);
+            Assert.False(window.CanReturnToModelMonitor);
+            Assert.True(detail.IsVisible);
+            Assert.Same(groupAction, Assert.Single(groupList.Children.OfType<Button>(),
+                button => button.Tag is ModelActivityQqMessageGroup source && source.GroupId == group.ScopeKey));
+            Assert.Equal(previousOffset, inspector.VerticalOffset, 2);
+
+            var usage = Assert.IsType<Button>(monitor.FindName("HeaderUsageButton"));
+            usage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, usage));
+            SettleLayout();
+            Assert.False(window.IsModelMonitorOpen);
+            Assert.True(vm.IsSettingsVisible);
+            Assert.True(window.ReturnToModelMonitor());
+            SettleLayout();
+            Assert.False(vm.IsSettingsVisible);
+            Assert.True(window.IsModelMonitorOpen);
+            Assert.True(detail.IsVisible);
+            Assert.Equal(previousOffset, inspector.VerticalOffset, 2);
+        }
+        finally { window.Close(); }
+
+        void SettleLayout()
+        {
+            window.UpdateLayout();
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        }
+
+        void SaveOptionalInboxCapture()
+        {
+            var capture = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
+            if (string.IsNullOrWhiteSpace(capture) || window.Content is not FrameworkElement root ||
+                Path.GetDirectoryName(capture) is not { Length: > 0 } directory) return;
+            Directory.CreateDirectory(directory);
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),
+                (int)Math.Ceiling(root.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var file = File.Create(Path.Combine(directory, "inbox.png"));
+            encoder.Save(file);
+        }
+    }
 
     [Fact]
     public void FormatInboxDateDivider_formats_today_yesterday_same_year_and_prior_year()
@@ -257,7 +402,7 @@ public sealed class InboxQqStyleTests
     }
 
     private sealed class StubInboxSession(ConversationRef conv, CanonicalMessage[] firstPage, CanonicalMessage[] olderPage)
-        : IConversationDesktopSession
+        : IConversationDesktopSession, IInboxBatchMessageContextSession
     {
         public ActiveQueryScopeManager ScopeManager { get; } = new();
         public event Action<DesktopSessionStatus>? StatusChanged { add { } remove { } }
@@ -274,6 +419,10 @@ public sealed class InboxQqStyleTests
             Task.FromResult(olderCursor is null
                 ? new DesktopInboxPage(firstPage, "older-1")
                 : new DesktopInboxPage(olderPage, null));
+        internal Func<string, IReadOnlyList<string>, string?, DesktopInboxMessageContext?>? BatchContext { get; init; }
+        public Task<DesktopInboxMessageContext?> ReadInboxBatchMessageContextAsync(string scopeKey,
+            IReadOnlyList<string> messageIds, string? requestedAnchor, CancellationToken cancellationToken) =>
+            Task.FromResult(BatchContext?.Invoke(scopeKey, messageIds, requestedAnchor));
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -282,6 +431,10 @@ public sealed class InboxQqStyleTests
         public bool IsInboxMode => true;
         public bool HasActiveConversation => true;
         public bool IsInboxMessageContext => false;
+        public bool HasInboxMonitorBatch => false;
+        public bool CanGoToPreviousInboxBatchMessage => false;
+        public bool CanGoToNextInboxBatchMessage => false;
+        public string InboxMonitorBatchPosition => string.Empty;
         public bool HasAttachmentNotice => false;
         public bool IsAttachmentBusy => false;
         public bool CanLoadOlderInbox => true;
@@ -307,5 +460,15 @@ public sealed class InboxQqStyleTests
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "Inbox QQ layout test timed out.");
         failure?.Throw();
+    }
+
+    private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject parent)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            yield return child;
+            foreach (var descendant in VisualDescendants(child)) yield return descendant;
+        }
     }
 }

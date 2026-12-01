@@ -1139,7 +1139,10 @@ public sealed partial class MainWindowViewModel
             }
             _ = evidence.GetSourceContextForSend();
             var request = new AiRequest(model, question + "\n只回答当前问题。以下是关键词检索片段，不能据此断定群史完整。若证据不足，请指出缺少什么。\n检索限制：" + evidence.Notice,
-                evidence.Entries.Select(entry => new AiEvidence(entry.MessageId, entry.OriginalText, entry.Citation)).ToArray())
+                evidence.Messages.Select(message => new AiEvidence(message.MessageId, message.OriginalText, message.Citation)
+                {
+                    QqMessageSources = [new(message.GroupId, message.GroupDisplayName, message.MessageId)]
+                }).ToArray())
             {
                 QuestionAfterMaterial = questionAfterMaterial,
                 ConversationTurns = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -46,7 +45,13 @@ public sealed record ModelActivityMaterial(
     string PreviewText,
     string PlainSummary = "")
 {
+    public IReadOnlyList<ModelActivityQqMessageGroup> QqMessageGroups { get; init; } = [];
     public string EffectivePlainSummary => string.IsNullOrWhiteSpace(PlainSummary) ? PreviewText : PlainSummary;
+}
+
+public sealed record ModelActivityQqMessageGroup(string GroupId, string GroupName, IReadOnlyList<string> MessageIds)
+{
+    public int MessageCount => MessageIds.Count;
 }
 
 public sealed record ModelActivityCallSnapshot(
@@ -627,27 +632,13 @@ public sealed class ModelActivityHub
         }
 
         // 4. 本批 QQ 原消息
-        var totalEvCount = m.EvidenceAnchorCount + m.EvidenceContextCount + m.EvidenceTranscriptCount + m.EvidenceLinkedMaterialCount;
-        if (m.EvidenceBytes > 0 || totalEvCount > 0)
+        var qqGroups = BuildQqMessageGroups(request);
+        if (qqGroups.Count > 0)
         {
-            var rawSb = new StringBuilder();
-            rawSb.AppendLine($"共 {totalEvCount} 条消息（锚点 {m.EvidenceAnchorCount} · 上下文 {m.EvidenceContextCount} · 关联材料 {m.EvidenceLinkedMaterialCount}）");
-            if (request.Evidence is { Count: > 0 })
-            {
-                var shown = 0;
-                foreach (var ev in request.Evidence)
-                {
-                    if (ev is null) continue;
-                    var src = string.IsNullOrWhiteSpace(ev.SourceLabel) ? ev.MessageId : ev.SourceLabel;
-                    rawSb.AppendLine($"· {src}：{TruncateSingleLine(ev.Text, 120)}");
-                    if (++shown >= 8) break;
-                }
-                if (request.Evidence.Count > shown)
-                    rawSb.AppendLine($"…其余 {request.Evidence.Count - shown} 条消息略");
-            }
-            var plain = BuildPlainQqMessagesSummary(request, m, totalEvCount);
-            raw.Add((ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", Math.Max(m.EvidenceBytes, 1), Math.Max(totalEvCount, 1),
-                TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
+            var totalMessages = qqGroups.Sum(group => group.MessageIds.Count);
+            var lines = string.Join("\n", qqGroups.Select(group => $"{group.GroupName} · {group.MessageIds.Count:N0} 条"));
+            raw.Add((ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", Math.Max(m.EvidenceBytes, 1), totalMessages,
+                lines, lines));
         }
 
         // 5. 图片与文件附件
@@ -715,7 +706,10 @@ public sealed class ModelActivityHub
                 x.Count,
                 Math.Max(1, (int)Math.Round(x.Bytes * 100.0 / sumBytes)),
                 string.IsNullOrWhiteSpace(x.RawPreview) ? "（无额外原始内容）" : x.RawPreview,
-                string.IsNullOrWhiteSpace(x.PlainSummary) ? x.RawPreview : x.PlainSummary))
+                string.IsNullOrWhiteSpace(x.PlainSummary) ? x.RawPreview : x.PlainSummary)
+            {
+                QqMessageGroups = x.Kind == ModelMaterialKind.QqMessages ? qqGroups : []
+            })
             .ToArray();
     }
 
@@ -928,146 +922,34 @@ public sealed class ModelActivityHub
         _ => key
     };
 
-    private static string BuildPlainQqMessagesSummary(AiRequest request, TokenAuditMeasurement m, int totalEvCount)
+    private static IReadOnlyList<ModelActivityQqMessageGroup> BuildQqMessageGroups(AiRequest request)
     {
-        var sb = new StringBuilder();
-        var groupNames = new HashSet<string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(request.AcademicGroupName))
-            groupNames.Add(request.AcademicGroupName!.Trim());
+        return Array.AsReadOnly(request.Evidence
+            .Where(evidence => evidence is not null && evidence.AcademicLinkedMaterial is null && evidence.LocalAttachment is null)
+            .SelectMany(Sources)
+            .Where(source => !string.IsNullOrWhiteSpace(source.GroupId) && !string.IsNullOrWhiteSpace(source.MessageId))
+            .GroupBy(source => source.GroupId, StringComparer.Ordinal)
+            .Select(group => new ModelActivityQqMessageGroup(group.Key,
+                group.Select(source => source.GroupName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? $"群 {group.Key}",
+                Array.AsReadOnly(group.Select(source => source.MessageId).Distinct(StringComparer.Ordinal).ToArray())))
+            .ToArray());
 
-        var currentCount = 0;
-        var contextCount = 0;
-        var prevMemoryCount = 0;
-        DateTimeOffset? minTime = null;
-        DateTimeOffset? maxTime = null;
-        var excerpts = new List<string>(6);
-
-        if (request.Evidence is { Count: > 0 })
+        IEnumerable<AiQqMessageSource> Sources(AiEvidence evidence)
         {
-            foreach (var ev in request.Evidence)
-            {
-                if (ev is null) continue;
-                var (scope, sender, group, sentAt) = ParseEvidenceMeta(ev);
-                if (!string.IsNullOrWhiteSpace(group)) groupNames.Add(group!);
-                if (sentAt is { } ts)
-                {
-                    if (minTime is null || ts < minTime) minTime = ts;
-                    if (maxTime is null || ts > maxTime) maxTime = ts;
-                }
-                if (scope == "previous_memory") prevMemoryCount++;
-                else if (scope == "preceding" || scope == "context") contextCount++;
-                else currentCount++;
-
-                if (excerpts.Count < 5 && scope != "previous_memory" && !string.IsNullOrWhiteSpace(ev.Text))
-                {
-                    var who = !string.IsNullOrWhiteSpace(sender) ? sender! : "群消息";
-                    var timeTag = sentAt is { } t ? $"（{t.ToOffset(BeijingOffset):MM-dd HH:mm}）" : "";
-                    excerpts.Add($"· {who}{timeTag}：{TruncateSingleLine(ev.Text, 64)}");
-                }
-            }
+            if (evidence.QqMessageSources.Count > 0) return evidence.QqMessageSources;
+            if (request.EvidenceKind == AiEvidenceKind.Original && evidence.Metadata?.GroupId is { } groupId)
+                return [new(groupId, evidence.Metadata.GroupDisplayName, evidence.MessageId)];
+            return [];
         }
-
-        var groupLabel = groupNames.Count switch
-        {
-            0 => "当前选中会话",
-            1 => $"「{groupNames.First()}」",
-            <= 3 => string.Join("、", groupNames.Select(g => $"「{g}」")),
-            _ => $"{string.Join("、", groupNames.Take(2).Select(g => $"「{g}」"))} 等 {groupNames.Count} 个会话"
-        };
-
-        var msgTotal = Math.Max(totalEvCount, currentCount + contextCount);
-        var timeSpanText = minTime is { } lo && maxTime is { } hi
-            ? (lo.ToOffset(BeijingOffset).Date == hi.ToOffset(BeijingOffset).Date
-                ? $"，时间 {lo.ToOffset(BeijingOffset):MM-dd HH:mm}～{hi.ToOffset(BeijingOffset):HH:mm}"
-                : $"，时间 {lo.ToOffset(BeijingOffset):MM-dd} 至 {hi.ToOffset(BeijingOffset):MM-dd}")
-            : "";
-
-        sb.AppendLine($"读取了来自{groupLabel}的 {msgTotal} 条聊天记录{timeSpanText}。");
-
-        if (prevMemoryCount > 0)
-            sb.AppendLine($"同时附带 {prevMemoryCount} 段此前已存的旧群记忆，方便模型做增量合并。");
-        else if (m.EvidenceAnchorCount > 0 && m.EvidenceContextCount > 0)
-            sb.AppendLine($"其中 {m.EvidenceAnchorCount} 条是本次要处理的新消息，{m.EvidenceContextCount} 条是用来补全前因后果的邻近上下文。");
-        else if (contextCount > 0 && currentCount > 0)
-            sb.AppendLine($"其中 {currentCount} 条是本轮重点阅读的新消息，{contextCount} 条是前文衔接上下文。");
-
-        if (excerpts.Count > 0)
-        {
-            sb.AppendLine("消息内容摘录：");
-            foreach (var ex in excerpts) sb.AppendLine(ex);
-            if (currentCount + contextCount > excerpts.Count)
-                sb.AppendLine($"…其余 {Math.Max(1, (currentCount + contextCount) - excerpts.Count)} 条略");
-        }
-        return sb.ToString().TrimEnd();
     }
 
-    private static (string Scope, string? Sender, string? Group, DateTimeOffset? SentAt) ParseEvidenceMeta(AiEvidence ev)
-    {
-        var scope = "current";
-        string? sender = null;
-        string? group = null;
-        DateTimeOffset? sentAt = null;
-
-        if (!string.IsNullOrWhiteSpace(ev.SourceLabel))
-        {
-            var label = ev.SourceLabel.Trim();
-            if (label.StartsWith('{'))
-            {
-                try
-                {
-                    using var doc = JsonDocument.Parse(label);
-                    var r = doc.RootElement;
-                    if (r.ValueKind == JsonValueKind.Object)
-                    {
-                        scope = TryReadStringProp(r, "record_scope") ?? scope;
-                        sentAt = TryReadDateProp(r, "sent_at");
-                        sender = TryReadStringProp(r, "sender");
-                    }
-                }
-                catch { }
-            }
-            else
-            {
-                var sep = label.IndexOf(" · ", StringComparison.Ordinal);
-                if (sep > 0)
-                {
-                    group = label[..sep].Trim();
-                    sender = label[(sep + 3)..].Trim();
-                }
-                else
-                {
-                    sender = label;
-                }
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(ev.AcademicLearningContext))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(ev.AcademicLearningContext);
-                var r = doc.RootElement;
-                if (r.ValueKind == JsonValueKind.Object)
-                {
-                    group ??= TryReadStringProp(r, "group_name");
-                    sentAt ??= TryReadDateProp(r, "source_sent_at");
-                    if (r.TryGetProperty("original_sources", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var el in arr.EnumerateArray())
-                        {
-                            if (el.ValueKind != JsonValueKind.Object) continue;
-                            group ??= TryReadStringProp(el, "group_name");
-                            sender ??= TryReadStringProp(el, "sender");
-                            sentAt ??= TryReadDateProp(el, "source_sent_at");
-                            break;
-                        }
-                    }
-                }
-            }
-            catch { }
-        }
-        return (scope, sender, group, sentAt);
-    }
+    internal static IReadOnlyList<ModelActivityQqMessageGroup> MergeQqMessageGroups(
+        IEnumerable<ModelActivityQqMessageGroup> groups) =>
+        Array.AsReadOnly(groups
+            .GroupBy(group => group.GroupId, StringComparer.Ordinal)
+            .Select(group => new ModelActivityQqMessageGroup(group.Key, group.First().GroupName,
+                Array.AsReadOnly(group.SelectMany(item => item.MessageIds).Distinct(StringComparer.Ordinal).ToArray())))
+            .ToArray());
 
     private static string BuildPlainImagesSummary(TokenAuditMeasurement m, IReadOnlyList<HarnessImageAsset>? images)
     {
@@ -1221,14 +1103,6 @@ public sealed class ModelActivityHub
         obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
             ? prop.GetString()?.Trim()
             : null;
-
-    private static DateTimeOffset? TryReadDateProp(JsonElement obj, string name)
-    {
-        if (!obj.TryGetProperty(name, out var prop) || prop.ValueKind != JsonValueKind.String) return null;
-        return DateTimeOffset.TryParse(prop.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
-            ? dt
-            : null;
-    }
 
     private static string ExtractGroupBackgroundPreview(string? dynamicMemory)
     {

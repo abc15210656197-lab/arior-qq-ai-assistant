@@ -265,6 +265,7 @@ public sealed partial class AcademicGroupBackgroundReader
             entry.Citation.Quote, JsonSerializer.Serialize(new { record_scope = "current", record_kind = "message",
                 sent_at = entry.Citation.SentAtUtc, batch_index = entry.Batch }, Options))
         {
+            QqMessageSources = [new(groupId, groupName, entry.Citation.MessageId)],
             AcademicLearningContext = JsonSerializer.Serialize(new { group_id = groupId, group_name = groupName,
                 background_group_id = AcademicExtractionWire.BackgroundGroupId(groupId),
                 derived_batch_notes = index == 0 ? context : "see first record", source_sent_at = entry.Citation.SentAtUtc,
@@ -386,6 +387,7 @@ public sealed partial class AcademicGroupBackgroundReader
         var evidence = readable.Select((item, index) => new AiEvidence(AcademicMemoryWire.RecordId(index + 1), item.Text,
             JsonSerializer.Serialize(new { record_kind = "message", record_scope = "current", sent_at = item.Source.SentAtUtc }, Options))
         {
+            QqMessageSources = [new(item.Source.GroupId, item.Source.GroupName, item.Source.MessageId)],
             AcademicLearningContext = JsonSerializer.Serialize(new { original_sources = new[] { new {
                 group_id = item.Source.GroupId, group_name = item.Source.GroupName, sender = item.SenderName,
                 background_group_id = AcademicExtractionWire.BackgroundGroupId(item.Source.GroupId),

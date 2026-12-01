@@ -703,6 +703,7 @@ public sealed partial class AcademicNoticeExtractor
         var sentAtLabel = FormattableString.Invariant($"发信时间（北京时间） {local:yyyy-MM-dd} 周{weekday} {local:HH:mm}");
         return new(alias, notice.Text, role + " · " + sentAtLabel)
         {
+            QqMessageSources = [new(notice.Source.GroupId, notice.Source.GroupName, notice.Source.MessageId)],
             // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
             AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
             AcademicLookupStatus = notice.LookupStatus,

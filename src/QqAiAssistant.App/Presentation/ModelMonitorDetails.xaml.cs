@@ -1,6 +1,8 @@
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -36,16 +38,25 @@ internal partial class ModelMonitorDetails : UserControl
     private ModelMaterialKind? _expandedMaterial;
     private readonly HashSet<ModelMaterialKind> _expandedRawMaterials = [];
     private readonly Dictionary<ModelMaterialKind, MaterialDisclosure> _materialDisclosures = [];
+    private readonly Dictionary<ModelPlanetKind, (TextBlock Status, Ellipse Dot)> _starPlanetRows = [];
+    private readonly Dictionary<string, SplitCallCard> _splitCallCards = new(StringComparer.Ordinal);
     private IReadOnlyList<ModelActivityMaterial>? _renderedMaterials;
     private HashSet<ModelMaterialKind> _renderedSharedKinds = [];
     private (bool Active, bool Preparing) _renderedMaterialState;
+    private IReadOnlyList<ModelActivityQqMessageGroup> _renderedQqMessageGroups = [];
+    private IReadOnlyList<ModelActivityQqMessageGroup>[] _renderedQqGroupSources = [];
+    private IReadOnlyList<ModelActivityQqMessageGroup> _mergedQqMessageGroups = [];
+    private string[] _renderedMaterialChoiceIds = [];
+    private string? _renderedMaterialChoiceSelection;
     private string[] _renderedStages = [];
     private int _renderedStageIndex = -1;
     private readonly ModelMonitorView _owner;
     private readonly MonitorSelection _selection;
     internal MonitorSelection Selection => _selection;
     internal event Action? CloseRequested;
-    private sealed record MaterialDisclosure(TextBlock Label, Border Details, Button RawToggle, Border RawContent);
+    private sealed record MaterialDisclosure(TextBlock Label, TextBlock Usage, Border Details, Button? RawToggle, Border? RawContent);
+    private sealed record SplitCallCard(Border Frame, TextBlock Title, TextBlock Status, Button Abort,
+        IReadOnlyList<TextBlock> Stages, IReadOnlyDictionary<ModelMaterialKind, (Border Frame, TextBlock Label)> Materials);
 
     internal ModelMonitorDetails(ModelMonitorView owner, MonitorSelection selection, ModelPlanetKind lastPlanet)
     {
@@ -114,10 +125,9 @@ internal partial class ModelMonitorDetails : UserControl
             StarOverviewPanel.Visibility = Visibility.Visible;
             StarAlertActions.Visibility = isRateLimited || pendingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            StarPlanetsList.Children.Clear();
-            AddStarPlanetRow(ModelPlanetKind.Academic, "学业整理", academicActive, academicSub);
-            AddStarPlanetRow(ModelPlanetKind.Memory, "群聊记忆", memoryActive, memorySub);
-            AddStarPlanetRow(ModelPlanetKind.Chat, "主对话", chatActive, chatSub);
+            RenderStarPlanetRow(ModelPlanetKind.Academic, academicActive, academicSub);
+            RenderStarPlanetRow(ModelPlanetKind.Memory, memoryActive, memorySub);
+            RenderStarPlanetRow(ModelPlanetKind.Chat, chatActive, chatSub);
 
             var reception = _owner.InspectorWorkspace is not null
                 ? (_owner.InspectorWorkspace.AutoReceiveEnabled
@@ -131,7 +141,7 @@ internal partial class ModelMonitorDetails : UserControl
         if (_selection.Kind == MonitorSelectionKind.Material && _selection.Material is { } focusedMatKind)
         {
             StreamExpander.Visibility = Visibility.Collapsed;
-            RenderMaterialFocusPanel(act, now, focusedMatKind, academicActive, memoryActive, academicMaterials, memoryMaterials);
+            RenderMaterialFocusPanel(act, focusedMatKind, academicActive, memoryActive, academicMaterials, memoryMaterials);
             return;
         }
 
@@ -205,134 +215,15 @@ internal partial class ModelMonitorDetails : UserControl
         }
 
         var stages = StagesForPlanet(planet);
-        SplitCallsHost.Children.Clear();
         if (isSplit)
         {
             SplitCallsHost.Visibility = Visibility.Visible;
             StageTrailPanel.Visibility = Visibility.Collapsed;
-            FocusSubtitleText.Text = $"当前已分裂为 {activeForPlanet.Length} 颗并行星球，下方同步列出每一路：";
-            FocusMetaText.Text = $"点击任一路可与右侧星球联动，点击材料标签直接查看该路大白话说明。";
+            FocusSubtitleText.Text = "";
+            FocusMetaText.Text = "";
             FocusMetaText.Foreground = RailMutedBrush;
 
-            for (var i = 0; i < activeForPlanet.Length; i++)
-            {
-                var item = activeForPlanet[i];
-                var isCur = call?.CallId == item.CallId;
-                var itemElapsed = Math.Max(0, (int)Math.Floor((now - item.StartedAtUtc).TotalSeconds));
-                var itemStageIdx = Math.Clamp(item.StageIndex, 0, stages.Length - 1);
-                var cardStack = new StackPanel();
-
-                var cardHeader = new DockPanel();
-                var abortOneBtn = new Button
-                {
-                    Content = "中止",
-                    Style = (Style)FindResource("MonitorRailQuietAction"),
-                    Foreground = RailDangerBrush,
-                    FontSize = 11,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0, 0, 0),
-                    IsEnabled = !_owner.InspectorBusy
-                };
-                var abortId = item.CallId;
-                var abortPlanet = item.Planet;
-                abortOneBtn.Click += (_, ev) =>
-                {
-                    ev.Handled = true;
-                    _owner.OnCanvasPlanetAbortRequested(abortPlanet, abortId);
-                };
-                DockPanel.SetDock(abortOneBtn, Dock.Right);
-                cardHeader.Children.Add(abortOneBtn);
-
-                cardHeader.Children.Add(new TextBlock
-                {
-                    Text = $"第 {i + 1} 路 · {item.Title}",
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = isCur ? RailGoldBrush : RailInkBrush,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                cardStack.Children.Add(cardHeader);
-
-                cardStack.Children.Add(new TextBlock
-                {
-                    Text = $"{item.Stage} · 已耗时 {itemElapsed}s · {item.ModelId}",
-                    FontSize = 10.5,
-                    Foreground = isCur ? RailInkBrush : RailMutedBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 3, 0, 0)
-                });
-
-                // Compact stage trail inside each split card
-                var miniTrail = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-                for (var sIdx = 0; sIdx < stages.Length; sIdx++)
-                {
-                    miniTrail.Children.Add(new TextBlock
-                    {
-                        Text = stages[sIdx],
-                        FontSize = 10.5,
-                        Foreground = sIdx == itemStageIdx ? RailGoldBrush : (sIdx < itemStageIdx ? RailInkBrush : RailDimBrush),
-                        FontWeight = sIdx == itemStageIdx ? FontWeights.SemiBold : FontWeights.Normal
-                    });
-                    if (sIdx < stages.Length - 1)
-                        miniTrail.Children.Add(new TextBlock { Text = "–", FontSize = 10, Foreground = RailDimBrush, Margin = new Thickness(3, 0, 3, 0) });
-                }
-                cardStack.Children.Add(miniTrail);
-
-                // Clickable material chips for THIS specific split call (opens Layer 1 plain-language card!)
-                if (item.Materials.Count > 0)
-                {
-                    var chipWrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-                    foreach (var mat in item.Materials)
-                    {
-                        var capturedCallId = item.CallId;
-                        var capturedMat = mat.Kind;
-                        var chipBorder = new Border
-                        {
-                            Background = RailChipBgBrush,
-                            BorderBrush = isCur ? RailGoldLineBrush : RailLineBrush,
-                            BorderThickness = new Thickness(1),
-                            CornerRadius = new CornerRadius(4),
-                            Padding = new Thickness(5, 1, 5, 1),
-                            Margin = new Thickness(0, 0, 4, 4),
-                            Cursor = Cursors.Hand,
-                            Child = new TextBlock
-                            {
-                                Text = $"{mat.ShortName} {mat.SharePercent}%",
-                                FontSize = 10,
-                                Foreground = isCur ? RailGoldBrush : RailMutedBrush
-                            }
-                        };
-                        chipBorder.MouseLeftButtonUp += (_, ev) =>
-                        {
-                            ev.Handled = true;
-                            _owner.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Planet: item.Planet,
-                                Material: capturedMat, CallId: capturedCallId));
-                        };
-                        chipWrap.Children.Add(chipBorder);
-                    }
-                    cardStack.Children.Add(chipWrap);
-                }
-
-                var splitCard = new Border
-                {
-                    Background = isCur ? RailGoldCardBgBrush : RailSiblingCardBgBrush,
-                    BorderBrush = isCur ? RailGoldBrush : RailSiblingBorderBrush,
-                    BorderThickness = new Thickness(isCur ? 1.2 : 1),
-                    CornerRadius = new CornerRadius(7),
-                    Padding = new Thickness(9, 7, 9, 7),
-                    Margin = new Thickness(0, 0, 0, 7),
-                    Cursor = Cursors.Hand,
-                    Child = cardStack
-                };
-                var focusId = item.CallId;
-                splitCard.MouseLeftButtonUp += (_, _) =>
-                {
-                    _selectedCallId = focusId;
-                    _owner.RefreshInspectors();
-                };
-                SplitCallsHost.Children.Add(splitCard);
-            }
+            RenderSplitCallCards(activeForPlanet, call?.CallId, stages, now);
         }
         else
         {
@@ -462,13 +353,12 @@ internal partial class ModelMonitorDetails : UserControl
         {
             StreamExpander.Visibility = Visibility.Collapsed;
             RawOutputBodyText.Text = "—";
-            VerifyBodyText.Text = "历史批次记录可在「最近记录」页签查看。";
+            VerifyBodyText.Text = "历史批次可在「整理流水」查看。";
         }
     }
 
     private void RenderMaterialFocusPanel(
         ModelActivitySnapshot act,
-        DateTimeOffset now,
         ModelMaterialKind matKind,
         bool academicActive,
         bool memoryActive,
@@ -482,21 +372,51 @@ internal partial class ModelMonitorDetails : UserControl
         DetailsSection.Visibility = Visibility.Collapsed;
         MaterialFocusPanel.Visibility = Visibility.Visible;
 
-        // Collect all active calls using this material
         var activeMatches = act.ActiveCalls
             .Select(c => (Call: c, Material: c.Materials.FirstOrDefault(m => m.Kind == matKind)))
             .Where(x => x.Material is not null)
             .Select(x => (x.Call, Material: x.Material!))
             .ToArray();
 
+        FocusTitleText.Text = MaterialFullName(matKind);
+        FocusPrimaryActionButton.Visibility = Visibility.Collapsed;
+        FocusPrimaryActionButton.Tag = null;
+
+        if (matKind == ModelMaterialKind.QqMessages && _selectedCallId is null)
+        {
+            var academicPreparing = academicActive && !act.ActiveCalls.Any(call => call.Planet == ModelPlanetKind.Academic);
+            var memoryPreparing = memoryActive && !act.ActiveCalls.Any(call => call.Planet == ModelPlanetKind.Memory);
+            var sources = activeMatches.Select(match => match.Material.QqMessageGroups)
+                .Concat(academicPreparing ? QqGroupLists(academicMaterials) : [])
+                .Concat(memoryPreparing ? QqGroupLists(memoryMaterials) : [])
+                .Where(groups => groups.Count != 0)
+                .ToArray();
+            if (sources.Length != _renderedQqGroupSources.Length ||
+                !sources.Zip(_renderedQqGroupSources).All(pair => HaveSameQqGroups(pair.First, pair.Second)))
+            {
+                _renderedQqGroupSources = sources;
+                _mergedQqMessageGroups = sources.Length == 1
+                    ? sources[0]
+                    : ModelActivityHub.MergeQqMessageGroups(sources.SelectMany(groups => groups));
+            }
+            RenderQqMessageFocus(_mergedQqMessageGroups, academicPreparing || memoryPreparing);
+            return;
+        }
+
         ModelActivityCallSnapshot? selectedCall = null;
         ModelActivityMaterial? selectedMat = null;
         ModelPlanetKind backPlanet = _lastPlanetBeforeMaterial;
 
-        if (activeMatches.Length > 0)
+        if (_selectedCallId is { } callId)
         {
-            var chosen = activeMatches.FirstOrDefault(x => x.Call.CallId == _selectedCallId);
-            if (chosen.Call is null) chosen = activeMatches[0];
+            selectedCall = act.ActiveCalls.FirstOrDefault(call => call.CallId == callId) ??
+                act.RecentCalls.FirstOrDefault(call => call.CallId == callId);
+            selectedMat = selectedCall?.Materials.FirstOrDefault(material => material.Kind == matKind);
+            backPlanet = selectedCall?.Planet ?? backPlanet;
+        }
+        else if (activeMatches.Length > 0)
+        {
+            var chosen = activeMatches[0];
             selectedCall = chosen.Call;
             selectedMat = chosen.Material;
             backPlanet = chosen.Call.Planet;
@@ -524,82 +444,335 @@ internal partial class ModelMonitorDetails : UserControl
             }
         }
 
-        FocusTitleText.Text = MaterialFullName(matKind);
-        FocusPrimaryActionButton.Visibility = Visibility.Collapsed;
-        FocusPrimaryActionButton.Tag = null;
+        if (selectedMat is not null && selectedCall is not null)
+            _selectedCallId = selectedCall.CallId;
+        if (matKind == ModelMaterialKind.QqMessages)
+        {
+            RenderQqMessageFocus(selectedMat?.QqMessageGroups ?? [], selectedMat is not null && selectedCall is null);
+            return;
+        }
 
-        MaterialAttributionPicker.Children.Clear();
-        if (activeMatches.Length >= 2)
-        {
-            MaterialAttributionPicker.Visibility = Visibility.Visible;
-            for (var i = 0; i < activeMatches.Length; i++)
-            {
-                var item = activeMatches[i];
-                var isCur = selectedCall?.CallId == item.Call.CallId;
-                var pill = new Button
-                {
-                    Content = $"#{i + 1} {PlanetDisplayName(item.Call.Planet)} · {Truncate(item.Call.Title, 8)} ({item.Material.SharePercent}%)",
-                    Style = (Style)FindResource("MonitorRailQuietAction"),
-                    Foreground = isCur ? RailGoldBrush : RailMutedBrush,
-                    FontWeight = isCur ? FontWeights.SemiBold : FontWeights.Normal,
-                    Margin = new Thickness(0, 0, 8, 2)
-                };
-                var cid = item.Call.CallId;
-                pill.Click += (_, _) => { _selectedCallId = cid; _owner.RefreshInspectors(); };
-                MaterialAttributionPicker.Children.Add(pill);
-            }
-        }
-        else
-        {
-            MaterialAttributionPicker.Visibility = Visibility.Collapsed;
-        }
+        var choices = selectedCall is { IsActive: false } && selectedMat is not null
+            ? activeMatches.Append((selectedCall, selectedMat)).ToArray()
+            : activeMatches;
+        RenderMaterialAttributionPicker(choices, selectedCall?.CallId);
+        SetMaterialBackTarget(backPlanet);
 
         if (selectedCall is { IsActive: true } && selectedMat is not null)
         {
-            var elapsedSec = Math.Max(0, (int)Math.Floor((now - selectedCall.StartedAtUtc).TotalSeconds));
-            FocusSubtitleText.Text = activeMatches.Length >= 2
-                ? $"正被 {activeMatches.Length} 路调用同时读取 · 当前查看「{PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}」"
-                : $"正被「{PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}」读取";
-            FocusMetaText.Text = $"占本轮输入 {selectedMat.SharePercent}%（{ModelActivityHub.FormatBytes(selectedMat.Bytes)}）· {selectedCall.Subtitle} · 已耗时 {elapsedSec}s";
+            FocusSubtitleText.Text = $"{PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}";
+            FocusMetaText.Text = $"占本轮输入 {selectedMat.SharePercent}% · {ModelActivityHub.FormatBytes(selectedMat.Bytes)}";
             FocusMetaText.Foreground = RailGoldBrush;
-            MaterialPlainHeadingText.Text = "本次送给模型的是什么";
-            MaterialPlainSummaryText.Text = selectedMat.EffectivePlainSummary;
-            MaterialRawExpander.Visibility = Visibility.Visible;
-            MaterialRawBodyText.Text = selectedMat.PreviewText;
         }
         else if (selectedMat is not null && selectedCall is null)
         {
             FocusSubtitleText.Text = $"正随「{PlanetDisplayName(backPlanet)}」准备发往模型";
-            FocusMetaText.Text = "材料准备中，发出请求后显示用量。";
+            FocusMetaText.Text = "";
             FocusMetaText.Foreground = RailGoldBrush;
-            MaterialPlainHeadingText.Text = "即将送给模型的是什么";
-            MaterialPlainSummaryText.Text = selectedMat.EffectivePlainSummary;
-            MaterialRawExpander.Visibility = Visibility.Visible;
-            MaterialRawBodyText.Text = selectedMat.PreviewText;
         }
         else if (selectedCall is not null && selectedMat is not null)
         {
-            FocusSubtitleText.Text = $"当前未被活跃调用读取 · 最近一次用于「{PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}」";
+            FocusSubtitleText.Text = $"已结束 · {PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}";
             FocusMetaText.Text = $"{selectedCall.StartedAtUtc.ToOffset(BeijingOffset):HH:mm:ss} · 占该轮输入 {selectedMat.SharePercent}%（{ModelActivityHub.FormatBytes(selectedMat.Bytes)}）";
             FocusMetaText.Foreground = RailMutedBrush;
-            MaterialPlainHeadingText.Text = "上次送给模型的是什么";
-            MaterialPlainSummaryText.Text = selectedMat.EffectivePlainSummary;
-            MaterialRawExpander.Visibility = Visibility.Visible;
-            MaterialRawBodyText.Text = selectedMat.PreviewText;
         }
         else
         {
-            FocusSubtitleText.Text = "当前待机，尚未被任何活跃调用读取";
-            FocusMetaText.Text = "发起模型调用后，这里会显示它收到的资料。";
+            FocusSubtitleText.Text = "";
+            FocusMetaText.Text = "";
             FocusMetaText.Foreground = RailMutedBrush;
-            MaterialPlainHeadingText.Text = "这份资料平时起什么作用";
-            MaterialPlainSummaryText.Text = MaterialDefaultDescription(matKind);
-            MaterialRawExpander.Visibility = Visibility.Collapsed;
-            MaterialRawBodyText.Text = string.Empty;
         }
 
-        MaterialBackToPlanetButton.Content = $"← 查看「{PlanetDisplayName(backPlanet)}」全部材料与输出";
-        MaterialBackToPlanetButton.Tag = backPlanet;
+        MaterialPlainSummaryText.Text = selectedMat?.EffectivePlainSummary ?? "暂无输入记录。";
+        MaterialRawExpander.Visibility = selectedMat is not null && selectedMat.PreviewText != selectedMat.EffectivePlainSummary
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        MaterialRawBodyText.Text = selectedMat?.PreviewText ?? "";
+    }
+
+    private static IEnumerable<IReadOnlyList<ModelActivityQqMessageGroup>> QqGroupLists(
+        IReadOnlyList<ModelActivityMaterial> materials) =>
+        materials.Where(material => material.Kind == ModelMaterialKind.QqMessages).Select(material => material.QqMessageGroups);
+
+    private void SetMaterialBackTarget(ModelPlanetKind planet)
+    {
+        MaterialBackToPlanetButton.Content = $"← 返回{PlanetDisplayName(planet)}";
+        MaterialBackToPlanetButton.Tag = planet;
+    }
+
+    private void RenderQqMessageFocus(IReadOnlyList<ModelActivityQqMessageGroup> groups, bool awaitingBatch)
+    {
+        FocusSubtitleText.Visibility = Visibility.Collapsed;
+        FocusMetaText.Visibility = Visibility.Collapsed;
+        MaterialBackToPlanetButton.Visibility = Visibility.Collapsed;
+        MaterialPlainCard.Visibility = Visibility.Collapsed;
+        MaterialRawExpander.Visibility = Visibility.Collapsed;
+        if (!HaveSameQqGroups(_renderedQqMessageGroups, groups))
+        {
+            _renderedQqMessageGroups = groups;
+            UpdateQqMessageRows(groups);
+        }
+        MaterialQqGroupsHost.Visibility = groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        MaterialQqEmptyText.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        MaterialQqEmptyText.Text = awaitingBatch ? "等待本批消息来源。" : "暂无可定位的 QQ 原消息。";
+    }
+
+    private void RenderMaterialAttributionPicker(
+        (ModelActivityCallSnapshot Call, ModelActivityMaterial Material)[] choices, string? selectedId)
+    {
+        var ids = choices.Select(choice => choice.Call.CallId).ToArray();
+        if (selectedId == _renderedMaterialChoiceSelection && ids.SequenceEqual(_renderedMaterialChoiceIds))
+            return;
+        _renderedMaterialChoiceIds = ids;
+        _renderedMaterialChoiceSelection = selectedId;
+        MaterialAttributionPicker.Children.Clear();
+        MaterialAttributionPicker.Visibility = choices.Length >= 2 ? Visibility.Visible : Visibility.Collapsed;
+        if (choices.Length < 2) return;
+
+        foreach (var (call, material) in choices)
+        {
+            var isSelected = selectedId == call.CallId;
+            var label = $"{PlanetDisplayName(call.Planet)} · {call.StartedAtUtc.ToOffset(BeijingOffset):HH:mm:ss}";
+            var pill = new Button
+            {
+                Content = $"{label} · {material.SharePercent}%",
+                Style = (Style)FindResource("MonitorRailQuietAction"),
+                Foreground = isSelected ? RailGoldBrush : RailMutedBrush,
+                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+                Margin = new Thickness(0, 0, 8, 2),
+                ToolTip = call.Title
+            };
+            pill.Click += (_, _) =>
+            {
+                _selectedCallId = call.CallId;
+                _owner.RefreshInspectors();
+            };
+            MaterialAttributionPicker.Children.Add(pill);
+        }
+    }
+
+    private static bool HaveSameQqGroups(IReadOnlyList<ModelActivityQqMessageGroup> previous,
+        IReadOnlyList<ModelActivityQqMessageGroup> current) =>
+        ReferenceEquals(previous, current) || previous.Count == current.Count &&
+        previous.Zip(current).All(pair => pair.First.GroupId == pair.Second.GroupId &&
+            pair.First.GroupName == pair.Second.GroupName && pair.First.MessageIds.SequenceEqual(pair.Second.MessageIds));
+
+    private void UpdateQqMessageRows(IReadOnlyList<ModelActivityQqMessageGroup> groups)
+    {
+        var incoming = groups.ToDictionary(group => group.GroupId, StringComparer.Ordinal);
+        for (var index = MaterialQqGroupsHost.Children.Count - 1; index >= 0; index--)
+        {
+            var row = (FrameworkElement)MaterialQqGroupsHost.Children[index];
+            if (row.Tag is ModelActivityQqMessageGroup old && incoming.Remove(old.GroupId, out var updated))
+                SetQqMessageRowData(row, updated);
+            else
+                MaterialQqGroupsHost.Children.RemoveAt(index);
+        }
+        AddQqMessageRows(MaterialQqGroupsHost, groups.Where(group => incoming.ContainsKey(group.GroupId)));
+    }
+
+    private void AddQqMessageRows(StackPanel host, IEnumerable<ModelActivityQqMessageGroup> groups)
+    {
+        foreach (var group in groups)
+        {
+            var content = new DockPanel();
+            var count = new TextBlock
+            {
+                Foreground = RailMutedBrush,
+                Margin = new Thickness(10, 0, 0, 0)
+            };
+            count.SetBinding(TextBlock.TextProperty,
+                new Binding(nameof(ModelActivityQqMessageGroup.MessageCount)) { StringFormat = "{0:N0} 条" });
+            DockPanel.SetDock(count, Dock.Right);
+            content.Children.Add(count);
+            var name = new TextBlock
+            {
+                Foreground = RailInkBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            name.SetBinding(TextBlock.TextProperty, new Binding(nameof(ModelActivityQqMessageGroup.GroupName)));
+            content.Children.Add(name);
+
+            if (_owner.IsDemoMode)
+            {
+                var preview = new Border { Child = content, Padding = new Thickness(10, 5, 10, 5) };
+                SetQqMessageRowData(preview, group);
+                host.Children.Add(preview);
+                continue;
+            }
+
+            var action = new Button
+            {
+                Content = content,
+                Style = (Style)FindResource("MonitorRailHairlineAction"),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            SetQqMessageRowData(action, group);
+            action.Click += (_, _) =>
+            {
+                if (!_owner.IsDemoMode && action.Tag is ModelActivityQqMessageGroup source)
+                    _owner.OpenInboxBatch(source.GroupId, source.MessageIds);
+            };
+            host.Children.Add(action);
+        }
+    }
+
+    private static void SetQqMessageRowData(FrameworkElement row, ModelActivityQqMessageGroup group)
+    {
+        row.Tag = group;
+        row.DataContext = group;
+        row.ToolTip = group.GroupName;
+        AutomationProperties.SetName(row, $"{group.GroupName}，{group.MessageIds.Count:N0} 条");
+    }
+
+    private void RenderSplitCallCards(ModelActivityCallSnapshot[] calls, string? selectedId, string[] stages, DateTimeOffset now)
+    {
+        if (calls.Length != _splitCallCards.Count || calls.Any(call => !_splitCallCards.ContainsKey(call.CallId)))
+        {
+            var activeIds = calls.Select(call => call.CallId).ToHashSet(StringComparer.Ordinal);
+            foreach (var id in _splitCallCards.Keys.Where(id => !activeIds.Contains(id)).ToArray())
+            {
+                SplitCallsHost.Children.Remove(_splitCallCards[id].Frame);
+                _splitCallCards.Remove(id);
+            }
+            foreach (var call in calls)
+            {
+                if (_splitCallCards.ContainsKey(call.CallId)) continue;
+                var card = CreateSplitCallCard(call, stages);
+                _splitCallCards.Add(call.CallId, card);
+                SplitCallsHost.Children.Add(card.Frame);
+            }
+        }
+
+        foreach (var call in calls)
+        {
+            var card = _splitCallCards[call.CallId];
+            var isSelected = call.CallId == selectedId;
+            var position = SplitCallsHost.Children.IndexOf(card.Frame) + 1;
+            var elapsed = Math.Max(0, (int)Math.Floor((now - call.StartedAtUtc).TotalSeconds));
+            card.Frame.Background = isSelected ? RailGoldCardBgBrush : RailSiblingCardBgBrush;
+            card.Frame.BorderBrush = isSelected ? RailGoldBrush : RailSiblingBorderBrush;
+            card.Title.Text = $"第 {position} 路 · {call.Title}";
+            card.Title.Foreground = isSelected ? RailGoldBrush : RailInkBrush;
+            card.Status.Text = $"{call.Stage} · {elapsed}s · {call.ModelId}";
+            card.Status.ToolTip = card.Status.Text;
+            card.Status.Foreground = isSelected ? RailInkBrush : RailMutedBrush;
+            card.Abort.IsEnabled = !_owner.InspectorBusy;
+            var stageIndex = Math.Clamp(call.StageIndex, 0, stages.Length - 1);
+            for (var index = 0; index < card.Stages.Count; index++)
+            {
+                var stage = card.Stages[index];
+                stage.Foreground = index == stageIndex ? RailGoldBrush : index < stageIndex ? RailInkBrush : RailDimBrush;
+                stage.FontWeight = index == stageIndex ? FontWeights.SemiBold : FontWeights.Normal;
+            }
+            foreach (var material in call.Materials)
+            {
+                if (!card.Materials.TryGetValue(material.Kind, out var chip)) continue;
+                chip.Frame.BorderBrush = isSelected ? RailGoldLineBrush : RailLineBrush;
+                chip.Label.Foreground = isSelected ? RailGoldBrush : RailMutedBrush;
+                chip.Label.Text = material.Kind == ModelMaterialKind.QqMessages
+                    ? $"{material.ShortName} {material.Count:N0} 条"
+                    : $"{material.ShortName} {material.SharePercent}%";
+            }
+        }
+    }
+
+    private SplitCallCard CreateSplitCallCard(ModelActivityCallSnapshot call, string[] stages)
+    {
+        var body = new StackPanel();
+        var header = new DockPanel();
+        var abort = new Button
+        {
+            Content = "中止",
+            Style = (Style)FindResource("MonitorRailQuietAction"),
+            Foreground = RailDangerBrush,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        abort.Click += (_, args) =>
+        {
+            args.Handled = true;
+            _owner.OnCanvasPlanetAbortRequested(call.Planet, call.CallId);
+        };
+        DockPanel.SetDock(abort, Dock.Right);
+        header.Children.Add(abort);
+        var title = new TextBlock
+        {
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        header.Children.Add(title);
+        body.Children.Add(header);
+
+        var status = new TextBlock
+        {
+            FontSize = 10.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 3, 0, 0)
+        };
+        body.Children.Add(status);
+
+        var trail = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var stageLabels = new List<TextBlock>(stages.Length);
+        foreach (var stage in stages)
+        {
+            if (stageLabels.Count > 0)
+                trail.Children.Add(new TextBlock { Text = "–", FontSize = 10, Foreground = RailDimBrush, Margin = new Thickness(3, 0, 3, 0) });
+            var label = new TextBlock { Text = stage, FontSize = 10.5 };
+            stageLabels.Add(label);
+            trail.Children.Add(label);
+        }
+        body.Children.Add(trail);
+
+        var chips = new Dictionary<ModelMaterialKind, (Border Frame, TextBlock Label)>();
+        if (call.Materials.Count > 0)
+        {
+            var wrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            foreach (var material in call.Materials)
+            {
+                var chipLabel = new TextBlock { FontSize = 10 };
+                var chip = new Border
+                {
+                    Background = RailChipBgBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    Margin = new Thickness(0, 0, 4, 4),
+                    Cursor = Cursors.Hand,
+                    Child = chipLabel
+                };
+                chip.MouseLeftButtonUp += (_, args) =>
+                {
+                    args.Handled = true;
+                    _owner.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Planet: call.Planet,
+                        Material: material.Kind, CallId: call.CallId));
+                };
+                wrap.Children.Add(chip);
+                chips.Add(material.Kind, (chip, chipLabel));
+            }
+            body.Children.Add(wrap);
+        }
+
+        var frame = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(9, 7, 9, 7),
+            Margin = new Thickness(0, 0, 0, 7),
+            Cursor = Cursors.Hand,
+            Child = body
+        };
+        frame.MouseLeftButtonUp += (_, _) =>
+        {
+            _selectedCallId = call.CallId;
+            _owner.RefreshInspectors();
+        };
+        return new(frame, title, status, abort, stageLabels, chips);
     }
 
     private void RenderStageTrail(string[] stages, int activeIndex)
@@ -684,8 +857,16 @@ internal partial class ModelMonitorDetails : UserControl
         // Streaming and timer updates should leave the open disclosure and focused text box in the visual tree.
         var materialState = (isActive, isPreparing);
         if (_renderedMaterials is not null && materialState == _renderedMaterialState &&
-            sharedKinds.SetEquals(_renderedSharedKinds) && materials.SequenceEqual(_renderedMaterials))
+            sharedKinds.SetEquals(_renderedSharedKinds) && HaveSameMaterialContents(_renderedMaterials, materials))
         {
+            if (!ReferenceEquals(_renderedMaterials, materials))
+            {
+                if (materials.Zip(_renderedMaterials).Any(pair => pair.First.Bytes != pair.Second.Bytes))
+                    RenderRatioBar(materials, materials.Sum(material => material.Bytes));
+                foreach (var material in materials)
+                    _materialDisclosures[material.Kind].Usage.Text = MaterialUsageLabel(material, isPreparing);
+                _renderedMaterials = materials;
+            }
             ApplyMaterialDisclosureState();
             return;
         }
@@ -724,7 +905,7 @@ internal partial class ModelMonitorDetails : UserControl
             var rowPanel = new DockPanel { Margin = new Thickness(0, 7, 0, 7), Cursor = Cursors.Hand, Background = Brushes.Transparent };
             var rightText = new TextBlock
             {
-                Text = isPreparing ? "" : $"{mat.SharePercent}% · {ModelActivityHub.FormatBytes(mat.Bytes)}",
+                Text = MaterialUsageLabel(mat, isPreparing),
                 FontFamily = new FontFamily("Cascadia Code, Consolas, Segoe UI"),
                 FontSize = 10.5,
                 Foreground = RailMutedBrush,
@@ -780,43 +961,54 @@ internal partial class ModelMonitorDetails : UserControl
             container.Children.Add(rowPanel);
 
             var detailBox = new StackPanel();
-            detailBox.Children.Add(new TextBlock
+            Button? rawToggle = null;
+            Border? rawContent = null;
+            if (kindCaptured == ModelMaterialKind.QqMessages)
             {
-                Text = mat.EffectivePlainSummary,
-                FontSize = 11.5,
-                Foreground = RailInkBrush,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 18
-            });
-            var rawToggle = new Button
+                AddQqMessageRows(detailBox, mat.QqMessageGroups);
+                if (mat.QqMessageGroups.Count == 0)
+                    detailBox.Children.Add(new TextBlock { Text = "等待本批消息来源。", Foreground = RailMutedBrush });
+            }
+            else
             {
-                Style = (Style)FindResource("MonitorRailQuietAction"),
-                Foreground = RailMutedBrush,
-                FontSize = 11,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(-2, 5, 0, 0)
-            };
-            rawToggle.Click += (_, _) =>
-            {
-                if (!_expandedRawMaterials.Add(kindCaptured)) _expandedRawMaterials.Remove(kindCaptured);
-                ApplyMaterialDisclosureState();
-            };
-            detailBox.Children.Add(rawToggle);
-            var rawContent = new Border
-            {
-                BorderBrush = RailLineBrush,
-                BorderThickness = new Thickness(1, 0, 0, 0),
-                Margin = new Thickness(2, 4, 0, 2),
-                Padding = new Thickness(8, 2, 0, 2),
-                Child = new TextBox
+                detailBox.Children.Add(new TextBlock
                 {
-                    Text = mat.PreviewText,
-                    Style = (Style)FindResource("MonitorRailReadOnlyText"),
-                    FontFamily = new FontFamily("Cascadia Code, Consolas, Microsoft YaHei UI"),
-                    FontSize = 10.5
-                }
-            };
-            detailBox.Children.Add(rawContent);
+                    Text = mat.EffectivePlainSummary,
+                    FontSize = 11.5,
+                    Foreground = RailInkBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                    LineHeight = 18
+                });
+                rawToggle = new Button
+                {
+                    Style = (Style)FindResource("MonitorRailQuietAction"),
+                    Foreground = RailMutedBrush,
+                    FontSize = 11,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(-2, 5, 0, 0)
+                };
+                rawToggle.Click += (_, _) =>
+                {
+                    if (!_expandedRawMaterials.Add(kindCaptured)) _expandedRawMaterials.Remove(kindCaptured);
+                    ApplyMaterialDisclosureState();
+                };
+                detailBox.Children.Add(rawToggle);
+                rawContent = new Border
+                {
+                    BorderBrush = RailLineBrush,
+                    BorderThickness = new Thickness(1, 0, 0, 0),
+                    Margin = new Thickness(2, 4, 0, 2),
+                    Padding = new Thickness(8, 2, 0, 2),
+                    Child = new TextBox
+                    {
+                        Text = mat.PreviewText,
+                        Style = (Style)FindResource("MonitorRailReadOnlyText"),
+                        FontFamily = new FontFamily("Cascadia Code, Consolas, Microsoft YaHei UI"),
+                        FontSize = 10.5
+                    }
+                };
+                detailBox.Children.Add(rawContent);
+            }
             var details = new Border
             {
                 Background = RailGoldCardBgBrush,
@@ -827,11 +1019,26 @@ internal partial class ModelMonitorDetails : UserControl
                 Padding = new Thickness(9, 7, 9, 7),
                 Child = detailBox
             };
-            _materialDisclosures.Add(kindCaptured, new(label, details, rawToggle, rawContent));
+            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent));
             container.Children.Add(details);
             MaterialsListHost.Children.Add(rowBorder);
         }
         ApplyMaterialDisclosureState();
+    }
+
+    private static bool HaveSameMaterialContents(IReadOnlyList<ModelActivityMaterial> previous,
+        IReadOnlyList<ModelActivityMaterial> current) =>
+        ReferenceEquals(previous, current) || previous.Count == current.Count &&
+        previous.Zip(current).All(pair =>
+            pair.First.Kind == pair.Second.Kind && pair.First.ShortName == pair.Second.ShortName &&
+            pair.First.PreviewText == pair.Second.PreviewText && pair.First.PlainSummary == pair.Second.PlainSummary &&
+            HaveSameQqGroups(pair.First.QqMessageGroups, pair.Second.QqMessageGroups));
+
+    private static string MaterialUsageLabel(ModelActivityMaterial material, bool isPreparing)
+    {
+        if (material.Kind == ModelMaterialKind.QqMessages)
+            return material.Count > 0 ? $"{material.Count:N0} 条" : "";
+        return isPreparing ? "" : $"{material.SharePercent}% · {ModelActivityHub.FormatBytes(material.Bytes)}";
     }
 
     private void ApplyMaterialDisclosureState()
@@ -843,13 +1050,24 @@ internal partial class ModelMonitorDetails : UserControl
             row.Label.Foreground = expanded ? RailGoldBrush : RailInkBrush;
             row.Label.FontWeight = expanded ? FontWeights.SemiBold : FontWeights.Normal;
             row.Details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            row.RawToggle.Content = rawOpen ? "收起原始送入内容 ▴" : "查看原始送入内容 ▾";
-            row.RawContent.Visibility = rawOpen ? Visibility.Visible : Visibility.Collapsed;
+            if (row.RawToggle is { } toggle)
+                toggle.Content = rawOpen ? "收起输入详情 ▴" : "查看输入详情 ▾";
+            if (row.RawContent is { } raw)
+                raw.Visibility = rawOpen ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
-    private void AddStarPlanetRow(ModelPlanetKind kind, string name, bool isActive, string status)
+    private void RenderStarPlanetRow(ModelPlanetKind kind, bool isActive, string status)
     {
+        if (_starPlanetRows.TryGetValue(kind, out var existing))
+        {
+            existing.Status.Text = status;
+            existing.Status.Foreground = isActive ? RailGoldBrush : RailMutedBrush;
+            existing.Dot.Stroke = isActive ? RailGoldBrush : RailIdleDotStrokeBrush;
+            existing.Dot.Fill = isActive ? RailActiveDotFillBrush : Brushes.Transparent;
+            return;
+        }
+
         var row = new DockPanel { Margin = new Thickness(0, 7, 0, 7), Cursor = Cursors.Hand, Background = Brushes.Transparent };
         var right = new TextBlock
         {
@@ -862,7 +1080,7 @@ internal partial class ModelMonitorDetails : UserControl
         row.Children.Add(right);
 
         var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(new Ellipse
+        var dot = new Ellipse
         {
             Width = 6,
             Height = 6,
@@ -870,8 +1088,9 @@ internal partial class ModelMonitorDetails : UserControl
             StrokeThickness = 1,
             Fill = isActive ? RailActiveDotFillBrush : Brushes.Transparent,
             Margin = new Thickness(0, 0, 8, 0)
-        });
-        left.Children.Add(new TextBlock { Text = name, FontSize = 12, Foreground = RailInkBrush });
+        };
+        left.Children.Add(dot);
+        left.Children.Add(new TextBlock { Text = PlanetDisplayName(kind), FontSize = 12, Foreground = RailInkBrush });
         row.Children.Add(left);
 
         row.MouseLeftButtonUp += (_, _) => _owner.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet, Planet: kind));
@@ -882,6 +1101,7 @@ internal partial class ModelMonitorDetails : UserControl
             BorderThickness = new Thickness(0, 0, 0, 1),
             Child = row
         });
+        _starPlanetRows.Add(kind, (right, dot));
     }
 
     private ModelPlanetKind ResolveFocusedPlanet(ModelActivitySnapshot act)
@@ -906,17 +1126,6 @@ internal partial class ModelMonitorDetails : UserControl
         ModelMaterialKind.Images => "图片与文件附件",
         ModelMaterialKind.Profile => "个人整体记忆",
         _ => "当前会话历史"
-    };
-
-    private static string MaterialDefaultDescription(ModelMaterialKind kind) => kind switch
-    {
-        ModelMaterialKind.Rules => "告诉模型本轮任务该如何筛选通知、避开闲聊并遵守你设置的阅读与拒收规则。",
-        ModelMaterialKind.Dedup => "把你已经保存的近期日程与待办发给模型对照，避免重复建卡或漏掉时间变更。",
-        ModelMaterialKind.GroupBackground => "提供该群已总结的用途简介、群内简称知识卡与你手动补充的备注，帮模型听懂群内黑话。",
-        ModelMaterialKind.QqMessages => "本次实际送入模型阅读的 QQ 群聊或私聊原消息，以及必要的邻近上下文。",
-        ModelMaterialKind.Images => "随消息附带的图片海报、通知截图或课表，供模型直接看图识字。",
-        ModelMaterialKind.Profile => "你的院系、年级、课程等个人整体档案，帮助模型判断某条通知是否与你本人有关。",
-        _ => "当前主对话窗口里前几轮的问答记录，方便模型衔接上下文。"
     };
 
     private static string[] StagesForPlanet(ModelPlanetKind kind) => kind switch

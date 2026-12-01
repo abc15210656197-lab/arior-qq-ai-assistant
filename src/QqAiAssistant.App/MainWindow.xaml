@@ -550,8 +550,22 @@
                               KeyboardNavigation.DirectionalNavigation="Cycle"/>
                 </ScrollViewer>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="20,16,0,0">
-                  <Button x:Name="SettingsBackButton" Content="‹  返回" Command="{Binding CloseSettingsCommand}" Style="{StaticResource QuietButton}" TabIndex="0"
-                          Foreground="White" Background="#1CFFFFFF" BorderBrush="#39FFFFFF" AutomationProperties.Name="返回" Margin="0,0,13,0"/>
+                  <Button x:Name="SettingsBackButton" Click="MonitorAwareSettingsBack_OnClick" TabIndex="0"
+                          Foreground="White" Background="#1CFFFFFF" BorderBrush="#39FFFFFF" Margin="0,0,13,0">
+                    <Button.Style>
+                      <Style TargetType="Button" BasedOn="{StaticResource QuietButton}">
+                        <Setter Property="Content" Value="‹  返回"/>
+                        <Setter Property="AutomationProperties.Name" Value="返回"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding CanReturnToModelMonitor, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                            <Setter Property="Content" Value="‹  返回监控"/>
+                            <Setter Property="AutomationProperties.Name" Value="返回监控"/>
+                            <Setter Property="ToolTip" Value="返回刚才的监控位置（Alt+←）"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Button.Style>
+                  </Button>
                   <TextBlock Text="设置" Foreground="White" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 </StackPanel>
               </Grid>
@@ -811,6 +825,23 @@
         </StackPanel>
         <TextBlock Grid.Column="1" Text="{Binding WorkspaceStatus}" Foreground="{StaticResource MutedInkBrush}" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20,0" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" ToolTip="{Binding ReceptionHealthExplanation}"/>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Content="返回监控" Click="ReturnToModelMonitor_OnClick" Height="29" MinHeight="29" Padding="11,0" Margin="0,0,8,0"
+                  ToolTip="返回刚才的监控位置（Alt+←）">
+            <Button.Style>
+              <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                      <Condition Binding="{Binding IsAiMode}" Value="True"/>
+                      <Condition Binding="{Binding CanReturnToModelMonitor, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </MultiDataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Button.Style>
+          </Button>
           <Button x:Name="ModelMonitorCapsuleButton" Click="ModelMonitorCapsule_OnClick"
                   AutomationProperties.AutomationId="ModelMonitorCapsuleButton"
                   AutomationProperties.Name="模型监控"
@@ -1524,6 +1555,21 @@
         <Border Grid.Row="0" Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="22,12,22,11">
           <DockPanel LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+              <Button x:Name="InboxMonitorReturnButton" Content="返回监控" Click="ReturnToModelMonitor_OnClick"
+                      Style="{StaticResource SecondaryButton}" MinHeight="30" Padding="12,4" FontSize="12" Margin="0,0,8,0"
+                      ToolTip="返回刚才的监控位置（Alt+←）"
+                      Visibility="{Binding CanReturnToModelMonitor, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BooleanVisibility}}"/>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
+                          Visibility="{Binding HasInboxMonitorBatch, Converter={StaticResource BooleanVisibility}}">
+                <TextBlock Text="{Binding InboxMonitorBatchPosition}" VerticalAlignment="Center" Margin="0,0,5,0"
+                           FontSize="11.5" Foreground="{StaticResource MutedInkBrush}" AutomationProperties.LiveSetting="Polite"/>
+                <Button Content="↑" Style="{StaticResource QuietButton}" MinHeight="30" Padding="8,4"
+                        AutomationProperties.Name="本批上一条原消息" ToolTip="本批上一条原消息"
+                        Click="InboxPreviousBatchMessage_OnClick" IsEnabled="{Binding CanGoToPreviousInboxBatchMessage}"/>
+                <Button Content="↓" Style="{StaticResource QuietButton}" MinHeight="30" Padding="8,4"
+                        AutomationProperties.Name="本批下一条原消息" ToolTip="本批下一条原消息"
+                        Click="InboxNextBatchMessage_OnClick" IsEnabled="{Binding CanGoToNextInboxBatchMessage}"/>
+              </StackPanel>
               <Button Content="回到最新" Command="{Binding RefreshInboxCommand}" Style="{StaticResource SecondaryButton}"
                       MinHeight="30" Padding="12,4" FontSize="12" Margin="0,0,6,0"
                       Visibility="{Binding IsInboxMessageContext, Converter={StaticResource BooleanVisibility}}"/>
@@ -1603,7 +1649,6 @@
                     <TextBlock Text="{Binding DateDividerText}" FontSize="11" Foreground="#7A707C"/>
                   </Border>
 
-                  <!-- Message row (warm gold highlight when jumped to from an AI citation) -->
                   <Border x:Name="MessageRowSurface" CornerRadius="10">
                     <Border.Style>
                       <Style TargetType="Border">
@@ -1614,6 +1659,12 @@
                           <DataTrigger Binding="{Binding IsReferenceTarget}" Value="True">
                             <Setter Property="Background" Value="#FCF4E2"/>
                             <Setter Property="BorderBrush" Value="#C49A52"/>
+                            <Setter Property="BorderThickness" Value="3,0,0,0"/>
+                            <Setter Property="Padding" Value="12,10,12,10"/>
+                          </DataTrigger>
+                          <DataTrigger Binding="{Binding IsMonitorBatchTarget}" Value="True">
+                            <Setter Property="Background" Value="#FFF1AB"/>
+                            <Setter Property="BorderBrush" Value="#B38322"/>
                             <Setter Property="BorderThickness" Value="3,0,0,0"/>
                             <Setter Property="Padding" Value="12,10,12,10"/>
                           </DataTrigger>

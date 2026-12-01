@@ -10,7 +10,7 @@ using QqAiAssistant.OneBotGateway;
 namespace QqAiAssistant.App.Services;
 
 public sealed partial class LiveDesktopSession : IArchiveFullRecheckSession, IAutomaticReceptionSession, IHistoryCollectionSession,
-    IInboxMessageContextSession
+    IInboxMessageContextSession, IInboxBatchMessageContextSession
 {
     private CancellationTokenSource? _historyCancellation;
     private bool _allInboxRequested;
@@ -325,21 +325,32 @@ public sealed partial class LiveDesktopSession : IArchiveFullRecheckSession, IAu
         return new(page.Messages, page.OlderCursor, notice);
     }
 
-    public async Task<DesktopInboxMessageContext?> ReadInboxMessageContextAsync(string? scopeKey, string messageId,
-        CancellationToken cancellationToken)
+    public Task<DesktopInboxMessageContext?> ReadInboxMessageContextAsync(string? scopeKey, string messageId,
+        CancellationToken cancellationToken) =>
+        ReadInboxContextAsync(account => _archive.ReadConversationMessageContext(account, scopeKey, messageId), cancellationToken);
+
+    public Task<DesktopInboxMessageContext?> ReadInboxBatchMessageContextAsync(string scopeKey,
+        IReadOnlyList<string> messageIds, string? requestedAnchor, CancellationToken cancellationToken) =>
+        ReadInboxContextAsync(account => _archive.ReadConversationMessageBatchContext(account, scopeKey, messageIds,
+            requestedAnchor, cancellationToken), cancellationToken);
+
+    private async Task<DesktopInboxMessageContext?> ReadInboxContextAsync(
+        Func<string, ArchiveConversationMessageContext?> readContext, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var read = await Task.Run(() =>
         {
             if (_archive.BoundAccountId is not { } account) return null;
-            var context = _archive.ReadConversationMessageContext(account, scopeKey, messageId);
+            var context = readContext(account);
             cancellationToken.ThrowIfCancellationRequested();
             if (context is null) return null;
             var notice = InboxPageNotice(context.ScopeKey, context.Page, cancellationToken);
             return new DesktopInboxMessageContext(context.ScopeKey,
                 new(context.Page.Messages, context.Page.OlderCursor, notice))
             {
-                ActivateImagePreviews = () => ImagePreviews.ReplacePage(context.ScopeKey, context.Page.Messages)
+                ActivateImagePreviews = () => ImagePreviews.ReplacePage(context.ScopeKey, context.Page.Messages),
+                AnchorMessageId = context.AnchorMessageId,
+                BatchMessageIds = context.BatchMessageIds
             };
         }, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();

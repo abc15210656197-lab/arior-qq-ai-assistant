@@ -154,6 +154,7 @@ public sealed class ModelMonitorTests
                 new AiEvidence("r1", "请问转专业笔试大纲什么时候发？",
                     "{\"record_kind\":\"message\",\"record_scope\":\"current\",\"sent_at\":\"2026-12-01T10:15:00Z\"}")
                 {
+                    QqMessageSources = [new("g9", "2026级转专业交流群", "m1")],
                     AcademicLearningContext = "{\"original_sources\":[{\"group_id\":\"g9\",\"group_name\":\"2026级转专业交流群\",\"sender\":\"张三\",\"source_sent_at\":\"2026-12-01T10:15:00Z\"}]}"
                 }
             ])
@@ -176,7 +177,7 @@ public sealed class ModelMonitorTests
 
         var msgMat = Assert.Single(active.Materials, m => m.Kind == ModelMaterialKind.QqMessages);
         Assert.Contains("2026级转专业交流群", msgMat.EffectivePlainSummary, StringComparison.Ordinal);
-        Assert.Contains("张三", msgMat.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.Equal(["m1"], Assert.Single(msgMat.QqMessageGroups).MessageIds);
         Assert.DoesNotContain("record_scope", msgMat.EffectivePlainSummary, StringComparison.Ordinal);
 
         var plainLive = ModelActivityHub.FormatPlainLiveOutput(
@@ -294,7 +295,8 @@ public sealed class ModelMonitorTests
             Assert.False(simulationBar.IsVisible);
             Assert.True(testMode.IsVisible);
             Assert.Equal("测试模式", testMode.Content);
-            var shortcut = Assert.IsType<Button>(monitor.FindName("HeaderActivityButton"));
+            var shortcut = Assert.IsType<Button>(monitor.FindName("MemoryLane"));
+            var memoryLaneStatus = Assert.IsType<TextBlock>(monitor.FindName("MemoryStatusSummary"));
             Assert.Empty(detailHost.Children);
             Assert.Null(monitor.FindName("FocusTitleText"));
             canvas.SettleLayoutForTest();
@@ -302,12 +304,6 @@ public sealed class ModelMonitorTests
             var memorySelection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory, CallId: l2.CallId);
             var originalPlanet = canvas.GetSelectionAnchor(academicSelection).Center;
             var distantPlanet = canvas.GetSelectionAnchor(memorySelection).Center;
-            canvas.SetDetailPanels([new Rect(originalPlanet.X - 75, originalPlanet.Y - 75, 150, 150)]);
-            canvas.SettleLayoutForTest();
-            Assert.True((canvas.GetSelectionAnchor(academicSelection).Center - originalPlanet).Length > 75);
-            Assert.Equal(distantPlanet, canvas.GetSelectionAnchor(memorySelection).Center);
-            canvas.SetDetailPanels([]);
-            canvas.SettleLayoutForTest();
             var academic = monitor.OpenDetail(academicSelection);
             canvas.SettleLayoutForTest();
             mainWindow.UpdateLayout();
@@ -316,7 +312,7 @@ public sealed class ModelMonitorTests
             var stream = Assert.IsType<Expander>(academic.FindName("StreamExpander"));
             var preview = Assert.IsType<TextBlock>(academic.FindName("StreamPreviewText"));
             var streamBody = Assert.IsType<TextBox>(academic.FindName("StreamBodyText"));
-            Assert.Contains("群聊记忆 · 进行中", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
+            Assert.NotEmpty(memoryLaneStatus.Text);
             Assert.False(stream.IsExpanded);
             Assert.True(preview.IsVisible);
             Assert.Contains("已收到模型返回", preview.Text, StringComparison.Ordinal);
@@ -351,7 +347,7 @@ public sealed class ModelMonitorTests
 
             l2.ReportProgress(new AiStreamingProgress(26, "已找到自习室的群聊背景。"));
             FlushDispatcher();
-            Assert.Contains("群聊记忆 · 已有输出", Assert.IsType<string>(shortcut.Content), StringComparison.Ordinal);
+            Assert.Equal("已有输出", memoryLaneStatus.Text);
             var memoryAnchor = canvas.GetSelectionAnchor(memorySelection).Center;
             shortcut.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, shortcut));
             var memory = monitor.OpenDetail(memorySelection);
@@ -371,12 +367,17 @@ public sealed class ModelMonitorTests
             AssertNearAnchor(DetailBounds(memory), memoryAnchor);
             Assert.False(DetailBounds(academic).IntersectsWith(DetailBounds(memory)));
             canvas.SettleLayoutForTest();
-            var chatNode = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Chat));
-            foreach (var kind in Enum.GetValues<ModelMaterialKind>())
+            Assert.Equal(originalPlanet, canvas.GetSelectionAnchor(academicSelection).Center);
+            Assert.Equal(distantPlanet, canvas.GetSelectionAnchor(memorySelection).Center);
+            foreach (var box in new[] { DetailBounds(academic), DetailBounds(memory) })
             {
-                var materialNode = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Material, Material: kind));
-                Assert.True((chatNode.Center - materialNode.Center).Length >= chatNode.Radius + materialNode.Radius,
-                    $"The displaced chat planet overlaps {kind}.");
+                foreach (var selection in new[] { academicSelection, memorySelection })
+                {
+                    var node = canvas.GetSelectionAnchor(selection);
+                    var nearestX = Math.Clamp(node.Center.X, box.Left, box.Right);
+                    var nearestY = Math.Clamp(node.Center.Y, box.Top, box.Bottom);
+                    Assert.True((node.Center - new Point(nearestX, nearestY)).Length >= node.Radius);
+                }
             }
             var panelCapturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
             if (!string.IsNullOrWhiteSpace(panelCapturePath) && mainWindow.Content is FrameworkElement rootForPanels)
@@ -474,11 +475,30 @@ public sealed class ModelMonitorTests
             var splitHost = Assert.IsType<StackPanel>(parallel.FindName("SplitCallsHost"));
             Assert.Equal(Visibility.Visible, splitHost.Visibility);
             Assert.Equal(3, splitHost.Children.Count);
+            var splitCard = splitHost.Children[0];
+            monitor.RefreshInspectors();
+            Assert.Same(splitCard, splitHost.Children[0]);
             if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForSplit)
             {
                 var splitCapturePath = Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-split3.png");
                 SaveElementPng(rootForSplit, splitCapturePath);
             }
+
+            var splitClose = Assert.IsType<Button>(parallel.FindName("CloseDetailButton"));
+            splitClose.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, splitClose));
+            WaitForMonitorMotion();
+            var qq = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages));
+            mainWindow.UpdateLayout();
+            WaitForMonitorMotion();
+            var qqRows = Assert.IsType<StackPanel>(qq.FindName("MaterialQqGroupsHost"));
+            Assert.Equal(3, qqRows.Children.Count);
+            Assert.All(qqRows.Children.Cast<FrameworkElement>(), row => Assert.False(row is Button));
+            Assert.All(qqRows.Children.Cast<FrameworkElement>(), ModelMonitorSourceRowsTests.AssertQqGroupRowIsReadable);
+            Assert.InRange(DetailBounds(qq).Height, 100, 185);
+            Assert.False(Assert.IsType<TextBlock>(qq.FindName("FocusMetaText")).IsVisible);
+            Assert.False(Assert.IsType<Button>(qq.FindName("MaterialBackToPlanetButton")).IsVisible);
+            if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForQq)
+                SaveElementPng(rootForQq, Path.Combine(Path.GetDirectoryName(capturePath)!, "monitor-qq-groups.png"));
 
             monitor.SelectDemoScenario("triple");
             FlushDispatcher();
@@ -489,6 +509,10 @@ public sealed class ModelMonitorTests
             var star = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Star));
             var focusTitle = Assert.IsType<TextBlock>(star.FindName("FocusTitleText"));
             Assert.DoesNotContain("恒星", focusTitle.Text, StringComparison.Ordinal);
+            var starRows = Assert.IsType<StackPanel>(star.FindName("StarPlanetsList"));
+            var firstStar = starRows.Children[0];
+            monitor.RefreshInspectors();
+            Assert.Same(firstStar, starRows.Children[0]);
 
             // Return to live data and test History/Control tabs + real abort.
             testMode.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, testMode));
@@ -497,16 +521,10 @@ public sealed class ModelMonitorTests
             Assert.False(simulationBar.IsVisible);
             Assert.Equal("测试模式", testMode.Content);
 
-            var historyTab = Assert.IsType<RadioButton>(monitor.FindName("HistoryTabButton"));
-            historyTab.IsChecked = true;
-            FlushDispatcher();
-            var historyHost = Assert.IsType<StackPanel>(monitor.FindName("HistoryListHost"));
-            Assert.NotEmpty(historyHost.Children);
-
-            var controlTab = Assert.IsType<RadioButton>(monitor.FindName("ControlTabButton"));
-            controlTab.IsChecked = true;
-            FlushDispatcher();
-            Assert.Equal(Visibility.Visible, Assert.IsType<StackPanel>(monitor.FindName("ControlPanel")).Visibility);
+            Assert.Null(monitor.FindName("HistoryTabButton"));
+            Assert.Null(monitor.FindName("ControlTabButton"));
+            Assert.True(Assert.IsType<StackPanel>(monitor.FindName("ControlPanel")).IsVisible);
+            Assert.True(shortcut.IsVisible);
             // Group memory must be an explicit action button, NOT a misleading persistent toggle switch.
             Assert.Null(monitor.FindName("GroupMemoryRunningToggle"));
             var memActionBtn = Assert.IsType<Button>(monitor.FindName("GroupMemoryActionButton"));
@@ -517,9 +535,6 @@ public sealed class ModelMonitorTests
                 SaveElementPng(rootForControl, ctrlCapturePath);
             }
 
-            var liveTab = Assert.IsType<RadioButton>(monitor.FindName("LiveTabButton"));
-            liveTab.IsChecked = true;
-            FlushDispatcher();
             var liveDetail = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
                 Planet: ModelPlanetKind.Academic, CallId: l1.CallId));
             var abortBtn = Assert.IsType<Button>(liveDetail.FindName("FocusPrimaryActionButton"));

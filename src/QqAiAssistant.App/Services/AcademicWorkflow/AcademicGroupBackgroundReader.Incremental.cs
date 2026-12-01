@@ -66,6 +66,7 @@ public sealed partial class AcademicGroupBackgroundReader
         preceding.Select((message, index) => new AiEvidence(AcademicMemoryWire.RecordId(newCount + index + 1), message.Text,
             JsonSerializer.Serialize(new { record_scope = "preceding_context", record_kind = "message", sent_at = message.Source.SentAtUtc }, Options))
         {
+            QqMessageSources = [new(message.Source.GroupId, message.Source.GroupName, message.Source.MessageId)],
             AcademicLearningContext = JsonSerializer.Serialize(new { sender = message.SenderName, source_sent_at = message.Source.SentAtUtc }, Options)
         });
 
@@ -180,6 +181,7 @@ public sealed partial class AcademicGroupBackgroundReader
             var evidence = sources.Select((source, index) => new AiEvidence(AcademicMemoryWire.RecordId(index + 1), source.Text,
                 JsonSerializer.Serialize(new { record_scope = "current", record_kind = "message", sent_at = source.Source.SentAtUtc }, Options))
             {
+                QqMessageSources = [new(source.Source.GroupId, source.Source.GroupName, source.Source.MessageId)],
                 AcademicLearningContext = JsonSerializer.Serialize(new
                 {
                     group_name = groupName, background_group_id = AcademicExtractionWire.BackgroundGroupId(groupId), summary_as_of = _asOfUtc,

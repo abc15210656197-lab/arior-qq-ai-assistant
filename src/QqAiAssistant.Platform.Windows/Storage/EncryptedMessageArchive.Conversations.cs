@@ -10,7 +10,11 @@ public sealed record ArchiveConversation(ConversationDescriptor Descriptor, long
     public long UnsummarizedMessages { get; init; }
 }
 public sealed record ArchiveConversationPage(IReadOnlyList<CanonicalMessage> Messages, string? OlderCursor);
-public sealed record ArchiveConversationMessageContext(string ScopeKey, ArchiveConversationPage Page);
+public sealed record ArchiveConversationMessageContext(string ScopeKey, ArchiveConversationPage Page)
+{
+    public string? AnchorMessageId { get; init; }
+    public IReadOnlyList<string> BatchMessageIds { get; init; } = [];
+}
 public sealed record ArchiveHistoryCheckpoint(string? OlderCursor, bool Completed, string Status);
 public sealed record ArchiveResumableHistoryWindow(string ScopeKey, DateTimeOffset StartUtc, DateTimeOffset EndUtc);
 
@@ -232,34 +236,93 @@ public sealed partial class EncryptedMessageArchive
         string messageId, int neighbors = 16)
     {
         if (neighbors is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(neighbors));
-        if (string.IsNullOrWhiteSpace(messageId) || messageId.Length > 160 || messageId.Any(char.IsControl))
-            return null;
+        if (!IsConversationContextMessageId(messageId)) return null;
         if (scopeKey is not null) ValidateScopeKey(scopeKey);
         lock (_sync)
         {
             var location = ReadStorageMessageLocation(accountId, messageId);
             if (location is null || scopeKey is not null && scopeKey != location.ScopeKey) return null;
-            scopeKey = location.ScopeKey;
-            EnsureScopeBelongsToAccount(scopeKey);
-            var ticks = location.SentUtc.UtcTicks;
-            var older = _connection.Query("SELECT id,length(CAST(payload AS BLOB)) FROM messages " +
-                "WHERE group_id=? AND (sent_ticks,id)<(?,?) ORDER BY sent_ticks DESC,id DESC LIMIT ?",
-                scopeKey, ticks, messageId, neighbors + 1);
-            var newer = _connection.Query("SELECT id,length(CAST(payload AS BLOB)) FROM messages " +
-                "WHERE group_id=? AND (sent_ticks,id)>=(?,?) ORDER BY sent_ticks,id LIMIT ?",
-                scopeKey, ticks, messageId, neighbors + 1);
-            var included = older.Take(neighbors).Concat(newer).ToArray();
-            if (included.Sum(row => ParseLong(row[1]!)) > MaximumFullReadPayloadBytes)
-                throw new FullScopeReadLimitException();
-            var placeholders = string.Join(",", Enumerable.Repeat("?", included.Length));
-            var messages = _connection.Query($"SELECT payload FROM messages WHERE id IN ({placeholders}) " +
-                "ORDER BY sent_ticks,id", included.Select(row => (object?)row[0]).ToArray())
-                .Select(row => StoredMessageCodec.Decode(row[0]!)).ToArray();
-            if (messages.Any(message => message.GroupId != scopeKey) ||
-                !messages.Any(message => message.MessageId == messageId))
-                throw new InvalidDataException("Archive payload does not match its conversation index.");
-            return new(scopeKey, new(messages, older.Count > neighbors ? messages[0].MessageId : null));
+            return ReadConversationContextLocked(location.ScopeKey, messageId, location.SentUtc.UtcTicks, neighbors);
         }
+    }
+
+    /// <summary>Locates exact batch sources in a single conversation without changing unread state.</summary>
+    public ArchiveConversationMessageContext? ReadConversationMessageBatchContext(string accountId, string scopeKey,
+        IReadOnlyList<string> messageIds, string? requestedAnchor = null, CancellationToken cancellationToken = default)
+    {
+        ValidateScopeKey(scopeKey);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            RequireBoundAccount(accountId);
+            EnsureScopeBelongsToAccount(scopeKey);
+            var sources = new List<(string Id, long Ticks)>();
+            foreach (var chunk in messageIds.Where(IsConversationContextMessageId).Distinct(StringComparer.Ordinal)
+                .Chunk(MaximumConversationPage))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var placeholders = string.Join(",", Enumerable.Repeat("?", chunk.Length));
+                var rows = _connection.Query($"SELECT id,sent_ticks FROM messages WHERE group_id=? AND id IN ({placeholders})",
+                    [scopeKey, .. chunk]);
+                foreach (var row in rows) sources.Add((row[0]!, ParseLong(row[1]!)));
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var ordered = sources.OrderBy(source => source.Ticks).ThenBy(source => source.Id, StringComparer.Ordinal).ToArray();
+            if (ordered.Length == 0) return null;
+
+            var requestedIndex = Array.FindIndex(ordered, source => source.Id == requestedAnchor);
+            var anchor = requestedIndex >= 0 ? ordered[requestedIndex] : ordered[^1];
+            var oldestSourceToInclude = requestedIndex < 0 && ordered.Length > 1 ? ordered[0].Id : null;
+            var context = ReadConversationContextLocked(scopeKey, anchor.Id, anchor.Ticks, 16, oldestSourceToInclude);
+            var orderedIds = ordered.Select(source => source.Id).ToArray();
+            var sourceIds = orderedIds.ToHashSet(StringComparer.Ordinal);
+            return context with
+            {
+                AnchorMessageId = requestedIndex >= 0 ? anchor.Id
+                    : context.Page.Messages.First(message => sourceIds.Contains(message.MessageId)).MessageId,
+                BatchMessageIds = orderedIds
+            };
+        }
+    }
+
+    private static bool IsConversationContextMessageId(string messageId) =>
+        !string.IsNullOrWhiteSpace(messageId) && messageId.Length <= 160 && !messageId.Any(char.IsControl);
+
+    private ArchiveConversationMessageContext ReadConversationContextLocked(string scopeKey, string messageId,
+        long ticks, int neighbors, string? oldestSourceToInclude = null)
+    {
+        EnsureScopeBelongsToAccount(scopeKey);
+        var olderLimit = oldestSourceToInclude is null ? neighbors : MaximumConversationPage - neighbors - 1;
+        var older = _connection.Query("SELECT id,length(CAST(payload AS BLOB)) FROM messages " +
+            "WHERE group_id=? AND (sent_ticks,id)<(?,?) ORDER BY sent_ticks DESC,id DESC LIMIT ?",
+            scopeKey, ticks, messageId, olderLimit + 1);
+        var newer = _connection.Query("SELECT id,length(CAST(payload AS BLOB)) FROM messages " +
+            "WHERE group_id=? AND (sent_ticks,id)>=(?,?) ORDER BY sent_ticks,id LIMIT ?",
+            scopeKey, ticks, messageId, neighbors + 1);
+        var olderCount = neighbors;
+        if (oldestSourceToInclude is not null)
+        {
+            olderCount = olderLimit;
+            for (var index = 0; index < older.Count; index++)
+            {
+                if (older[index][0] != oldestSourceToInclude) continue;
+                olderCount = Math.Min(olderLimit, index + 1 + neighbors);
+                break;
+            }
+            if (older.Take(olderCount).Concat(newer).Sum(row => ParseLong(row[1]!)) > MaximumFullReadPayloadBytes)
+                olderCount = neighbors;
+        }
+        var included = older.Take(olderCount).Concat(newer).ToArray();
+        if (included.Sum(row => ParseLong(row[1]!)) > MaximumFullReadPayloadBytes)
+            throw new FullScopeReadLimitException();
+        var placeholders = string.Join(",", Enumerable.Repeat("?", included.Length));
+        var messages = _connection.Query($"SELECT payload FROM messages WHERE id IN ({placeholders}) " +
+            "ORDER BY sent_ticks,id", included.Select(row => (object?)row[0]).ToArray())
+            .Select(row => StoredMessageCodec.Decode(row[0]!)).ToArray();
+        if (messages.Any(message => message.GroupId != scopeKey) ||
+            !messages.Any(message => message.MessageId == messageId))
+            throw new InvalidDataException("Archive payload does not match its conversation index.");
+        return new(scopeKey, new(messages, older.Count > olderCount ? messages[0].MessageId : null));
     }
 
     /// <summary>

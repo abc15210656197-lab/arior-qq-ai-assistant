@@ -889,6 +889,94 @@ public sealed class ConversationInboxViewModelTests
     }
 
     [Fact]
+    public async Task MonitorBatchHighlightsOnlyVerifiedGroupMessagesAcrossPagingAndExactJumps()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session, autoAuthorize: true);
+        vm.Groups[0].IsSelected = true;
+        var generation = session.ScopeManager.GetCurrent()!.Generation;
+        var group = session.Catalog[0].Conversation!.Identity;
+        var otherGroup = session.Catalog[1].Conversation!.Identity;
+        var early = Message(group, "same-native-id", Start);
+        var first = Message(group, "first", Start.AddMinutes(2));
+        var second = Message(group, "second", Start.AddMinutes(4));
+        var olderNeighbor = Message(group, "older-neighbor", Start.AddMinutes(1));
+        var neighbor = Message(group, "nearby", Start.AddMinutes(3));
+        var crossGroup = Message(otherGroup, "same-native-id", Start);
+        string[] requested = [first.MessageId, early.MessageId, second.MessageId, first.MessageId];
+        string[] orderedSources = [early.MessageId, first.MessageId, second.MessageId];
+        var exactReads = new List<string?>();
+        session.BatchContext = (scope, ids, anchor, _) =>
+        {
+            Assert.Equal(group.ScopeKey, scope);
+            Assert.Equal(requested.Distinct(), ids);
+            exactReads.Add(anchor);
+            var page = anchor is null ? new DesktopInboxPage([first, neighbor, second], first.MessageId) :
+                new DesktopInboxPage([early, olderNeighbor], null);
+            return Task.FromResult<DesktopInboxMessageContext?>(new(scope, page)
+            {
+                AnchorMessageId = anchor ?? first.MessageId,
+                BatchMessageIds = orderedSources
+            });
+        };
+        session.Page = (scope, cursor, _) => Task.FromResult(scope == otherGroup.ScopeKey
+            ? new DesktopInboxPage([crossGroup], null)
+            : new DesktopInboxPage([early, olderNeighbor], null));
+
+        var anchor = Assert.IsType<InboxMessageViewModel>(await vm.NavigateToInboxBatchAsync(group.ScopeKey, requested));
+        Assert.Equal(first.MessageId, anchor.MessageId);
+        Assert.Equal("本批原消息 2 / 3", vm.InboxMonitorBatchPosition);
+        Assert.Equal(new[] { first.MessageId, second.MessageId }, vm.InboxTimelineMessages
+            .Where(row => row.IsMonitorBatchTarget).Select(row => row.MessageId));
+        Assert.DoesNotContain(vm.InboxTimelineMessages, row => row.IsReferenceTarget);
+        Assert.Empty(session.PageRequests);
+
+        Assert.Equal(early.MessageId, (await vm.MoveInboxBatchAnchorAsync(-1))?.MessageId);
+        Assert.Equal("本批原消息 1 / 3", vm.InboxMonitorBatchPosition);
+        Assert.Equal(early.MessageId, Assert.Single(vm.InboxTimelineMessages, row => row.IsMonitorBatchTarget).MessageId);
+        Assert.Equal(new[] { null, early.MessageId }, exactReads);
+
+        await vm.NavigateToInboxBatchAsync(group.ScopeKey, requested);
+        vm.LoadOlderInboxCommand.Execute(null);
+        await vm.InboxRefreshTask;
+        Assert.Equal(orderedSources, vm.InboxTimelineMessages.Where(row => row.IsMonitorBatchTarget).Select(row => row.MessageId));
+        Assert.Equal(early.MessageId, (await vm.MoveInboxBatchAnchorAsync(-1))?.MessageId);
+        Assert.Equal(3, exactReads.Count);
+        vm.ActiveConversation = vm.Groups[1];
+        await vm.InboxRefreshTask;
+        Assert.False(vm.HasInboxMonitorBatch);
+        Assert.False(Assert.Single(vm.InboxTimelineMessages).IsMonitorBatchTarget);
+        Assert.Equal(crossGroup.MessageId, Assert.Single(vm.InboxTimelineMessages).MessageId);
+        Assert.Equal(generation, session.ScopeManager.GetCurrent()!.Generation);
+    }
+
+    [Fact]
+    public async Task ExplicitInboxNavigationSupersedesAnUnfinishedMonitorBatchEvenInTheSameGroup()
+    {
+        var session = new InboxSession();
+        using var vm = Create(session);
+        var group = session.Catalog[0].Conversation!.Identity;
+        var source = Message(group, "source", Start);
+        var newest = Message(group, "newest", Start.AddDays(1));
+        var pending = new TaskCompletionSource<DesktopInboxMessageContext?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.BatchContext = (_, _, _, _) => pending.Task;
+        session.Page = (_, _, _) => Task.FromResult(new DesktopInboxPage([newest], null));
+
+        var jump = vm.NavigateToInboxBatchAsync(group.ScopeKey, [source.MessageId]);
+        Assert.Equal(group.ScopeKey, vm.ActiveConversation?.GroupId);
+        vm.ActiveConversation = vm.Groups[0];
+        await vm.InboxRefreshTask;
+        pending.SetResult(new(group.ScopeKey, new([source], null))
+        {
+            AnchorMessageId = source.MessageId,
+            BatchMessageIds = [source.MessageId]
+        });
+        Assert.Null(await jump);
+        Assert.False(vm.HasInboxMonitorBatch);
+        Assert.Equal(newest.MessageId, Assert.Single(vm.InboxTimelineMessages).MessageId);
+    }
+
+    [Fact]
     public void Memory_sidebar_selection_does_not_open_inbox_or_change_reference_selection_and_authorization()
     {
         var session = new InboxSession();
@@ -1008,7 +1096,8 @@ public sealed class ConversationInboxViewModelTests
         Assert.Single(session.PageRequests);
     }
 
-    private sealed class InboxSession : IConversationDesktopSession, IInboxWindowCountSession, IInboxMessageContextSession
+    private sealed class InboxSession : IConversationDesktopSession, IInboxWindowCountSession, IInboxMessageContextSession,
+        IInboxBatchMessageContextSession
     {
         public IReadOnlyList<DesktopGroup> Catalog { get; } = Enumerable.Range(1, 6).Select(index =>
         {
@@ -1030,6 +1119,11 @@ public sealed class ConversationInboxViewModelTests
             (_, _, _) => Task.FromResult<DesktopInboxMessageContext?>(null);
         public Task<DesktopInboxMessageContext?> ReadInboxMessageContextAsync(string? scopeKey, string messageId,
             CancellationToken cancellationToken) => Context(scopeKey, messageId, cancellationToken);
+        public Func<string, IReadOnlyList<string>, string?, CancellationToken, Task<DesktopInboxMessageContext?>> BatchContext { get; set; } =
+            (_, _, _, _) => Task.FromResult<DesktopInboxMessageContext?>(null);
+        public Task<DesktopInboxMessageContext?> ReadInboxBatchMessageContextAsync(string scopeKey,
+            IReadOnlyList<string> messageIds, string? requestedAnchor, CancellationToken cancellationToken) =>
+            BatchContext(scopeKey, messageIds, requestedAnchor, cancellationToken);
         public void EmitCatalog(IReadOnlyList<DesktopGroup> catalog) => CatalogChanged?.Invoke(catalog);
         public Func<string, long?>? WindowCount { get; set; }
         public Task<long?> CountInboxWindowAsync(string scopeKey, string oldestShownMessageId, CancellationToken cancellationToken) =>

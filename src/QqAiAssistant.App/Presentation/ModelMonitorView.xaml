@@ -31,13 +31,6 @@
     <SolidColorBrush x:Key="RailDanger" Color="#FFB8B0"/>
     <SolidColorBrush x:Key="RailDangerBorder" Color="#66FFB8B0"/>
 
-    <Style x:Key="MonitorRailReadOnlyText" TargetType="TextBox" BasedOn="{StaticResource ReadOnlyMessage}">
-      <Setter Property="Foreground" Value="#F2E4F1"/>
-      <Setter Property="SelectionBrush" Value="#66F1DDA8"/>
-      <Setter Property="CaretBrush" Value="#F1DDA8"/>
-      <Setter Property="Background" Value="Transparent"/>
-    </Style>
-
     <Style x:Key="MonitorRailBackButton" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
       <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
@@ -138,56 +131,19 @@
       </Setter>
     </Style>
 
-    <Style x:Key="MonitorRailTabButton" TargetType="RadioButton">
+    <Style x:Key="MonitorStatusLane" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{StaticResource RailMuted}"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Padding" Value="1,0"/>
-      <Setter Property="Margin" Value="0,0,14,0"/>
       <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="TabBorder" Background="Transparent" BorderBrush="Transparent"
-                    BorderThickness="0,0,0,1.5" Padding="{TemplateBinding Padding}" VerticalAlignment="Stretch">
-              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
-              </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter Property="Foreground" Value="{StaticResource RailGold}"/>
-                <Setter Property="FontWeight" Value="SemiBold"/>
-                <Setter TargetName="TabBorder" Property="BorderBrush" Value="{StaticResource RailGold}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
-    <Style x:Key="MonitorRailFilterButton" TargetType="RadioButton">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Foreground" Value="{StaticResource RailMuted}"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="Margin" Value="0,0,10,4"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Line" BorderBrush="Transparent" BorderThickness="0,0,0,1" Padding="0,0,0,2">
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Lane" Background="Transparent" CornerRadius="6" Padding="6,4">
               <ContentPresenter/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
-              </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter Property="Foreground" Value="{StaticResource RailGold}"/>
-                <Setter Property="FontWeight" Value="SemiBold"/>
-                <Setter TargetName="Line" Property="BorderBrush" Value="{StaticResource RailGold}"/>
+                <Setter TargetName="Lane" Property="Background" Value="{StaticResource RailCardBg}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -215,46 +171,6 @@
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Track" Property="Opacity" Value="0.4"/>
                 <Setter Property="Cursor" Value="Arrow"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
-    <Style x:Key="MonitorRailExpander" TargetType="Expander">
-      <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Expander">
-            <StackPanel>
-              <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                            Cursor="Hand" Background="Transparent" BorderThickness="0" Padding="0,4"
-                            HorizontalContentAlignment="Stretch" FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}">
-                <ToggleButton.Template>
-                  <ControlTemplate TargetType="ToggleButton">
-                    <Border Background="Transparent" Padding="{TemplateBinding Padding}">
-                      <DockPanel LastChildFill="True">
-                        <TextBlock x:Name="Arrow" DockPanel.Dock="Left" Text="▸" FontSize="11"
-                                   Foreground="{StaticResource RailGold}" Width="14" VerticalAlignment="Center"/>
-                        <ContentPresenter VerticalAlignment="Center"/>
-                      </DockPanel>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                      <Trigger Property="IsChecked" Value="True">
-                        <Setter TargetName="Arrow" Property="Text" Value="▾"/>
-                      </Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>
-                </ToggleButton.Template>
-                <ContentPresenter ContentSource="Header"/>
-              </ToggleButton>
-              <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed"/>
-            </StackPanel>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsExpanded" Value="True">
-                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -328,113 +244,69 @@
       <ColumnDefinition Width="*"/>
     </Grid.ColumnDefinitions>
 
-    <!-- 左侧紫色导轨：全部检视面板、材料大白话解读、流水与开关（颜色完全适配紫色壳） -->
     <Grid Grid.Column="0" Background="Transparent">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
-        <RowDefinition Height="36"/>
         <RowDefinition Height="*"/>
         <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-
-      <!-- 导轨顶部：原生 Arior 返回 + 模型监控标题 + 状态摘要与快捷链接 -->
-      <StackPanel Grid.Row="0" Margin="18,12,16,10">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+      <StackPanel Margin="18,12,16,12">
+        <DockPanel>
           <Button x:Name="HeaderCloseButton" Content="‹  返回" Click="HeaderClose_OnClick"
-                  Style="{StaticResource MonitorRailBackButton}" Margin="0,0,11,0"
+                  Style="{StaticResource MonitorRailBackButton}" DockPanel.Dock="Left" Margin="0,0,11,0"
                   AutomationProperties.Name="关闭模型监控" ToolTip="返回主界面（Esc）"/>
-          <TextBlock Text="模型监控" FontSize="19" FontWeight="SemiBold"
-                     Foreground="{StaticResource RailInk}" VerticalAlignment="Center"/>
-        </StackPanel>
-        <TextBlock x:Name="HeaderSummaryText" Text="空闲" FontSize="11.5"
-                   Foreground="{StaticResource RailGold}" TextWrapping="Wrap" LineHeight="17"
-                   Margin="0,9,0,0"/>
-        <Button x:Name="HeaderActivityButton" Visibility="Collapsed" Click="HeaderActivity_OnClick"
-                Style="{StaticResource MonitorRailHairlineAction}" HorizontalAlignment="Left"
-                Background="{StaticResource RailGoldCardBg}" BorderBrush="{StaticResource RailGoldLine}"
-                Foreground="{StaticResource RailGold}" FontWeight="SemiBold" Margin="0,7,0,2"/>
-        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-          <Button x:Name="HeaderPauseButton" Content="暂停后台" Click="HeaderPause_OnClick"
-                  Style="{StaticResource MonitorRailQuietAction}" Margin="0,0,10,0"/>
-          <TextBlock Text="·" Foreground="{StaticResource RailDim}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-          <Button x:Name="HeaderUsageButton" Content="模型用量" Click="HeaderUsage_OnClick"
-                  Style="{StaticResource MonitorRailQuietAction}"
-                  ToolTip="前往「设置 → 模型用量」查看长期统计趋势"/>
-        </StackPanel>
+          <TextBlock Text="模型监控" FontSize="19" FontWeight="SemiBold" Foreground="{StaticResource RailInk}" VerticalAlignment="Center"/>
+        </DockPanel>
+        <DockPanel Margin="0,10,0,0">
+          <Button x:Name="HeaderUsageButton" Content="模型用量 ›" Click="HeaderUsage_OnClick" DockPanel.Dock="Right"
+                  Style="{StaticResource MonitorRailQuietAction}"/>
+          <TextBlock x:Name="HeaderSummaryText" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource RailGold}"/>
+        </DockPanel>
       </StackPanel>
-
-      <!-- 导轨三页签 -->
-      <Border x:Name="MonitorInspectorTabs" Grid.Row="1" BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,1" Padding="18,0">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Stretch">
-          <RadioButton x:Name="LiveTabButton" Content="实时状态" GroupName="MonitorTabs" IsChecked="True"
-                       Checked="InspectorTab_OnChecked" Style="{StaticResource MonitorRailTabButton}"/>
-          <RadioButton x:Name="HistoryTabButton" Content="最近记录" GroupName="MonitorTabs"
-                       Checked="InspectorTab_OnChecked" Style="{StaticResource MonitorRailTabButton}"/>
-          <RadioButton x:Name="ControlTabButton" Content="开关与队列" GroupName="MonitorTabs"
-                       Checked="InspectorTab_OnChecked" Style="{StaticResource MonitorRailTabButton}"/>
-        </StackPanel>
-      </Border>
-
-      <!-- 导轨滚动检视区 -->
-      <ScrollViewer x:Name="MonitorInspectorScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                    Padding="18,14,14,18">
-        <Grid>
-          <StackPanel x:Name="LivePanel">
-            <TextBlock x:Name="AcademicStatusSummary" FontSize="12" Foreground="{StaticResource RailInk}" Margin="0,0,0,9"/>
-            <TextBlock x:Name="MemoryStatusSummary" FontSize="12" Foreground="{StaticResource RailInk}" Margin="0,0,0,9"/>
-            <TextBlock x:Name="ChatStatusSummary" FontSize="12" Foreground="{StaticResource RailInk}"/>
-          </StackPanel>
-          <!-- Tab 2: 最近记录 -->
-          <StackPanel x:Name="HistoryPanel" Visibility="Collapsed">
-            <DockPanel Margin="0,0,0,8">
-              <Button x:Name="ClearLedgerButton" DockPanel.Dock="Right" Content="清空"
-                      Click="ClearLedger_OnClick" Style="{StaticResource MonitorRailQuietAction}"
-                      VerticalAlignment="Top"/>
-              <WrapPanel VerticalAlignment="Center">
-                <RadioButton Content="全部" Tag="all" GroupName="HistoryFilter" IsChecked="True"
-                             Checked="HistoryFilter_OnChecked" Style="{StaticResource MonitorRailFilterButton}"/>
-                <RadioButton Content="学业" Tag="academic" GroupName="HistoryFilter"
-                             Checked="HistoryFilter_OnChecked" Style="{StaticResource MonitorRailFilterButton}"/>
-                <RadioButton Content="群记忆" Tag="memory" GroupName="HistoryFilter"
-                             Checked="HistoryFilter_OnChecked" Style="{StaticResource MonitorRailFilterButton}"/>
-                <RadioButton Content="主对话" Tag="chat" GroupName="HistoryFilter"
-                             Checked="HistoryFilter_OnChecked" Style="{StaticResource MonitorRailFilterButton}"/>
-                <RadioButton Content="失败" Tag="failed" GroupName="HistoryFilter"
-                             Checked="HistoryFilter_OnChecked" Style="{StaticResource MonitorRailFilterButton}"/>
-              </WrapPanel>
-            </DockPanel>
-            <Border BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,0" Padding="0,8,0,8">
-              <TextBlock x:Name="HistorySummaryText" FontSize="11" Foreground="{StaticResource RailMuted}"
-                         TextWrapping="Wrap" LineHeight="17"/>
-            </Border>
-            <StackPanel x:Name="HistoryListHost"/>
-          </StackPanel>
-
-          <!-- Tab 3: 开关与队列 -->
-          <StackPanel x:Name="ControlPanel" Visibility="Collapsed">
-            <TextBlock Text="常驻后台开关" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource RailGold}" Margin="0,0,0,4"/>
-
+      <ScrollViewer x:Name="MonitorInspectorScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="18,0,14,14">
+        <StackPanel>
+          <Border BorderBrush="{StaticResource RailLine}" BorderThickness="0,1,0,1" Padding="0,7" Margin="0,0,0,6">
+            <StackPanel>
+              <Button x:Name="AcademicLane" Style="{StaticResource MonitorStatusLane}" Click="StatusLane_OnClick" MinHeight="32">
+                <DockPanel>
+                  <Ellipse x:Name="AcademicIndicator" Width="8" Height="8" Stroke="{StaticResource RailMuted}" DockPanel.Dock="Left" Margin="0,0,10,0"/>
+                  <TextBlock Text="›" DockPanel.Dock="Right" Foreground="{StaticResource RailMuted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="AcademicStatusSummary" DockPanel.Dock="Right" FontSize="11.5" VerticalAlignment="Center" Foreground="{StaticResource RailGold}"/>
+                  <TextBlock Text="学业整理" FontSize="12.5" VerticalAlignment="Center"/>
+                </DockPanel>
+              </Button>
+              <Button x:Name="MemoryLane" Style="{StaticResource MonitorStatusLane}" Click="StatusLane_OnClick" MinHeight="32">
+                <DockPanel>
+                  <Ellipse x:Name="MemoryIndicator" Width="8" Height="8" Stroke="{StaticResource RailMuted}" DockPanel.Dock="Left" Margin="0,0,10,0"/>
+                  <TextBlock Text="›" DockPanel.Dock="Right" Foreground="{StaticResource RailMuted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="MemoryStatusSummary" DockPanel.Dock="Right" FontSize="11.5" VerticalAlignment="Center" Foreground="{StaticResource RailGold}"/>
+                  <TextBlock Text="群聊记忆" FontSize="12.5" VerticalAlignment="Center"/>
+                </DockPanel>
+              </Button>
+              <Button x:Name="ChatLane" Style="{StaticResource MonitorStatusLane}" Click="StatusLane_OnClick" MinHeight="32">
+                <DockPanel>
+                  <Ellipse x:Name="ChatIndicator" Width="8" Height="8" Stroke="{StaticResource RailMuted}" DockPanel.Dock="Left" Margin="0,0,10,0"/>
+                  <TextBlock Text="›" DockPanel.Dock="Right" Foreground="{StaticResource RailMuted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="ChatStatusSummary" DockPanel.Dock="Right" FontSize="11.5" VerticalAlignment="Center" Foreground="{StaticResource RailGold}"/>
+                  <TextBlock Text="主对话" FontSize="12.5" VerticalAlignment="Center"/>
+                </DockPanel>
+              </Button>
+            </StackPanel>
+          </Border>
+          <StackPanel x:Name="ControlPanel">
             <Border BorderBrush="{StaticResource RailLine}" BorderThickness="0,0,0,1" Padding="0,10">
               <DockPanel>
                 <CheckBox x:Name="AcademicEnabledToggle" DockPanel.Dock="Right" VerticalAlignment="Center"
-                          Click="AcademicEnabledToggle_OnClick" Style="{StaticResource MonitorRailToggleSwitch}"/>
-                <StackPanel Margin="0,0,10,0">
-                  <TextBlock Text="后台学业整理" FontSize="12.5" Foreground="{StaticResource RailInk}"/>
-                  <TextBlock x:Name="AcademicToggleDesc" Text="新消息静默封批与自动整理" FontSize="11"
-                             Foreground="{StaticResource RailMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
+                          AutomationProperties.Name="后台学业整理" Click="AcademicEnabledToggle_OnClick" Style="{StaticResource MonitorRailToggleSwitch}"/>
+                <TextBlock Text="后台学业整理" FontSize="12.5" Foreground="{StaticResource RailInk}"/>
               </DockPanel>
             </Border>
 
             <Border BorderBrush="{StaticResource RailLine}" BorderThickness="0,0,0,1" Padding="0,10">
               <DockPanel>
                 <CheckBox x:Name="QqAutoReceiveToggle" DockPanel.Dock="Right" VerticalAlignment="Center"
-                          Click="QqAutoReceiveToggle_OnClick" Style="{StaticResource MonitorRailToggleSwitch}"/>
-                <StackPanel Margin="0,0,10,0">
-                  <TextBlock Text="QQ 自动收件与同步" FontSize="12.5" Foreground="{StaticResource RailInk}"/>
-                  <TextBlock x:Name="QqReceiveToggleDesc" Text="底层消息接收（不消耗模型额度）" FontSize="11"
-                             Foreground="{StaticResource RailMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
+                          AutomationProperties.Name="QQ 自动收件与同步" Click="QqAutoReceiveToggle_OnClick" Style="{StaticResource MonitorRailToggleSwitch}"/>
+                <TextBlock Text="QQ 自动收件与同步" FontSize="12.5" Foreground="{StaticResource RailInk}"/>
               </DockPanel>
             </Border>
 
@@ -442,10 +314,29 @@
               <DockPanel Margin="0,0,0,6">
                 <TextBlock x:Name="QueueCountText" DockPanel.Dock="Right" Text="待处理 0 条" FontSize="11"
                            Foreground="{StaticResource RailMuted}"/>
-                <TextBlock Text="队列与立即整理" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource RailGold}"/>
+                <TextBlock Text="待处理队列" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource RailGold}"/>
               </DockPanel>
               <TextBlock x:Name="QueueDetailText" FontSize="11.5" Foreground="{StaticResource RailMuted}"
                          TextWrapping="Wrap" LineHeight="18"/>
+              <ItemsControl x:Name="QuietQueueList" AutomationProperties.Name="正在缓冲的群聊">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid Margin="0,4">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="18"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <Path Data="M7,1 A6,6 0 1 1 6.99,1 M7,3.5 V7 L9.5,8.5"
+                            Stroke="{StaticResource RailGold}" StrokeThickness="1.3" VerticalAlignment="Center"/>
+                      <TextBlock Grid.Column="1" Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                 Foreground="{StaticResource RailInk}" VerticalAlignment="Center" FontSize="11.5"/>
+                      <TextBlock Grid.Column="2" Text="{Binding Status}" Margin="6,0,0,0" VerticalAlignment="Center"
+                                 Typography.NumeralAlignment="Tabular" Foreground="{StaticResource RailGold}" FontSize="11"/>
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
               <WrapPanel Margin="0,10,0,0">
                 <Button x:Name="FlushQuietButton" Content="立即封批整理" Click="ControlFlushQuiet_OnClick"
                         Style="{StaticResource MonitorRailHairlineAction}" Margin="0,0,6,7"/>
@@ -471,11 +362,11 @@
               </StackPanel>
             </Border>
           </StackPanel>
-        </Grid>
+        </StackPanel>
       </ScrollViewer>
 
       <!-- 导轨底部瞬时反馈条 -->
-      <Border x:Name="ActionNoticeBar" Grid.Row="3" Background="{StaticResource RailGoldCardBg}"
+      <Border x:Name="ActionNoticeBar" Grid.Row="2" Background="{StaticResource RailGoldCardBg}"
               BorderBrush="{StaticResource RailGoldLine}" BorderThickness="0,1,0,0"
               Padding="16,8" Visibility="Collapsed">
         <TextBlock x:Name="ActionNoticeText" FontSize="11" Foreground="{StaticResource RailGold}"

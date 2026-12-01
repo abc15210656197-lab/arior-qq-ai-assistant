@@ -19,6 +19,8 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     /// <summary>Local display-only reference to the explicitly selected original, never a model-supplied path.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AiLocalAttachmentSource? LocalAttachment { get; init; }
+    /// <summary>Local archive identities for evidence whose wire ID is an alias or whose quotes span messages.</summary>
+    internal IReadOnlyList<AiQqMessageSource> QqMessageSources { get; init; } = [];
     internal string? AcademicContextFor { get; init; }
     internal string? AcademicLookupStatus { get; init; }
     internal IReadOnlyList<AcademicCatalogScheduleEvidence> AcademicPriorScheduleEvidence { get; init; } = [];
@@ -46,6 +48,8 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
 }
 
 public sealed record AiLocalAttachmentSource(string DocumentId, string DisplayName, bool IsImage);
+
+internal sealed record AiQqMessageSource(string GroupId, string GroupName, string MessageId);
 
 internal sealed record AiAcademicCommunityGroup(string Alias, string DisplayName);
 

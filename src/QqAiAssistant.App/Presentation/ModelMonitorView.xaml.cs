@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -23,7 +22,6 @@ internal partial class ModelMonitorView : UserControl
     private static readonly SolidColorBrush RailGoldBrush = FreezeBrush(0xF1, 0xDD, 0xA8);
     private static readonly SolidColorBrush RailMutedBrush = FreezeBrush(0xDF, 0xCA, 0xDD);
     private static readonly SolidColorBrush RailLineBrush = FreezeBrush(0x26, 0xFF, 0xFF, 0xFF);
-    private static readonly SolidColorBrush RailGoldLineBrush = FreezeBrush(0x4A, 0xF1, 0xDD, 0xA8);
     private static readonly SolidColorBrush RailDangerBrush = FreezeBrush(0xFF, 0xB8, 0xB0);
     private static readonly SolidColorBrush RailDangerBorderBrush = FreezeBrush(0x66, 0xFF, 0xB8, 0xB0);
     private static readonly SolidColorBrush RailButtonBorderBrush = FreezeBrush(0x38, 0xFF, 0xFF, 0xFF);
@@ -37,6 +35,7 @@ internal partial class ModelMonitorView : UserControl
     private Action? _focusMainChat;
     private Action? _closeRequested;
     private Action? _openAcademicSettings;
+    private Action<string, IReadOnlyList<string>>? _openInboxBatch;
 
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _demoCycleTimer;
@@ -54,8 +53,9 @@ internal partial class ModelMonitorView : UserControl
     private bool _suppressDemoRadioEvent;
 
     private MonitorSelection _selection = new(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
-    private string _historyFilter = "all";
-    private readonly HashSet<string> _expandedHistoryKeys = new(StringComparer.Ordinal);
+    private IReadOnlyList<AcademicOpenFragment> _railFragments = [];
+    private IReadOnlyList<AcademicQuietWaitingGroup> _railWaitingGroups = [];
+    private sealed record QuietGroupRow(string Name, string Status);
     private int _academicRefreshVersion;
     private int _hubRefreshQueued;
     private bool _busy;
@@ -132,7 +132,8 @@ internal partial class ModelMonitorView : UserControl
         Action? openModelUsage = null,
         Action? focusMainChat = null,
         Action? closeRequested = null,
-        Action? openAcademicSettings = null)
+        Action? openAcademicSettings = null,
+        Action<string, IReadOnlyList<string>>? openInboxBatch = null)
     {
         UnsubscribeSources();
         if (!ReferenceEquals(_academicSource, academicSource))
@@ -149,6 +150,7 @@ internal partial class ModelMonitorView : UserControl
         _focusMainChat = focusMainChat;
         _closeRequested = closeRequested;
         _openAcademicSettings = openAcademicSettings;
+        _openInboxBatch = openInboxBatch;
 
         _liveActivitySnapshot = _hub.GetSnapshot();
         _hub.Changed += OnHubChanged;
@@ -200,7 +202,7 @@ internal partial class ModelMonitorView : UserControl
 
         MonitorLedgerHost.Visibility = showLedger ? Visibility.Visible : Visibility.Collapsed;
         TestModeButton.Visibility = showLedger ? Visibility.Collapsed : Visibility.Visible;
-        LiveGalaxyPanel.Visibility = MonitorInspectorTabs.Visibility = MonitorInspectorScroll.Visibility =
+        LiveGalaxyPanel.Visibility = MonitorInspectorScroll.Visibility =
             showLedger ? Visibility.Collapsed : Visibility.Visible;
         if (showLedger)
         {
@@ -298,7 +300,6 @@ internal partial class ModelMonitorView : UserControl
         TestModeButton.ToolTip = IsDemoMode ? "返回实时数据" : "打开模拟场景，测试操作仅使用模拟数据";
         DemoScenarioBar.Visibility = IsDemoMode ? Visibility.Visible : Visibility.Collapsed;
         HeaderUsageButton.Visibility = !IsDemoMode && _openModelUsage is not null ? Visibility.Visible : Visibility.Collapsed;
-        HeaderPauseButton.Visibility = IsDemoMode ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal void ExitTestMode()
@@ -527,9 +528,7 @@ internal partial class ModelMonitorView : UserControl
                     new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 13,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204；智c=智能计算C语言\",\"user_group_note\":null}",
                         "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡，用来理解群内简称与语境：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204；智c=智能计算C语言"),
-                    new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 5260, 2, 11,
-                        "共 2 条消息（锚点 2 · 上下文 0）\n· 赵老师：【健雄自习室预告】明晚 18:30-20:30 在新教202与204开放…\n· 杜元丰：以上同学成功报名秋游活动，请尽快加入活动QQ群…",
-                        "读取了来自「2026级健雄书院通知群」的 2 条新通知。\n消息内容摘录：\n· 赵老师：明晚 18:30–20:30 在新教 202/204 开放健雄自习室答疑（微积分/线代/智c/信物）\n· 杜元丰：秋游活动报名成功名单及进群提醒"),
+                    DemoQqMessages("demo-jx", "2026级健雄书院通知群", 5260, 2, 11),
                     new(ModelMaterialKind.Images, "图片附件", "图片与文件附件", 3400, 4, 8,
                         "共附带 4 张图片（编码后 3.3 KB，估算视觉 token 上界 1,280）",
                         "随消息附带了 4 张图片（秋游名单截图与自习室海报），交由模型直接看图识别文字。")
@@ -552,9 +551,7 @@ internal partial class ModelMonitorView : UserControl
                     new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 26,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204\",\"user_confirmed_clarifications\":null}",
                         "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡，用于增量比对冲突与重复：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204"),
-                    new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 4560, 18, 20,
-                        "共 18 条消息（近 24 小时增量采样）",
-                        "读取了来自「2026级健雄书院通知群」近 24 小时的 18 条增量聊天记录，已过滤纯表情与空白消息。"),
+                    DemoQqMessages("demo-jx", "2026级健雄书院通知群", 4560, 18, 20),
                     new(ModelMaterialKind.Profile, "整体记忆", "个人整体记忆", 3600, 1, 15,
                         "南京大学 2026 级技术科学试验班、健雄书院，大一修读微积分、线性代数、智c。",
                         "送入了你的个人整体背景，帮模型判断哪些通知与你本人有关：\n· 南京大学 2026 级技术科学试验班、健雄书院，大一修读微积分、线性代数、智c。")
@@ -588,6 +585,12 @@ internal partial class ModelMonitorView : UserControl
         };
     }
 
+    private static ModelActivityMaterial DemoQqMessages(string groupId, string name, int bytes, int count, int percent) =>
+        new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", bytes, count, percent, name)
+        {
+            QqMessageGroups = [new(groupId, name, Enumerable.Range(1, count).Select(index => $"{groupId}-{index}").ToArray())]
+        };
+
     private static ModelActivityCallSnapshot BuildDemoSplitMemoryCall(string callId, string modelId, DateTimeOffset anchorUtc) => callId switch
     {
         "demo-mem-1" => new ModelActivityCallSnapshot(
@@ -595,9 +598,7 @@ internal partial class ModelMonitorView : UserControl
             "2026级转专业交流群", "群聊记忆 · 阅读群消息", modelId, "medium",
             anchorUtc.AddSeconds(-24), null, ModelCallOutcome.Running, "模型提炼输出中", 2, 29400,
             [
-                new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 27900, 38, 95,
-                    "共 38 条消息\n· {\"record_scope\":\"current\",\"sent_at\":\"2026-12-01T10:10:00Z\"}：欢迎加入转专业交流群，提问前先查看群待办、群公告…",
-                    "读取了来自「2026级转专业交流群」的 38 条聊天记录（11-28 至 12-01）。\n消息内容摘录：\n· 管理员：提问前先查看群待办、群公告、群文件与群精华\n· 同学A：请问今年转专业笔试大纲预计何时公布？"),
+                DemoQqMessages("demo-transfer", "2026级转专业交流群", 27900, 38, 95),
                 new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 980, 1, 3,
                     "系统规则指令：980 B",
                     "告诉模型怎么总结这个群：提炼群用途、常见发布者与近期推进事项，不要把群友猜测当正式规定。"),
@@ -617,9 +618,7 @@ internal partial class ModelMonitorView : UserControl
             "2026级健雄书院通知群", "群聊记忆 · 增量更新", modelId, "low",
             anchorUtc.AddSeconds(-15), null, ModelCallOutcome.Running, "模型提炼中", 2, 22600,
             [
-                new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 16200, 18, 72,
-                    "共 18 条消息（近 24 小时增量采样）",
-                    "读取了来自「2026级健雄书院通知群」近 24 小时的 18 条新增通知消息，附带 4 段已有旧群记忆做增量合并。"),
+                DemoQqMessages("demo-jx", "2026级健雄书院通知群", 16200, 18, 72),
                 new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 4200, 4, 19,
                     "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204\"}",
                     "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204"),
@@ -639,9 +638,7 @@ internal partial class ModelMonitorView : UserControl
             "微积分答疑群", "群聊记忆 · 综合整理", modelId, "low",
             anchorUtc.AddSeconds(-8), null, ModelCallOutcome.Running, "综合整合中", 2, 17800,
             [
-                new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 14100, 26, 79,
-                    "共 26 条消息（多批次摘句整合）",
-                    "读取了来自「微积分答疑群」的 26 条重点讨论与助教答疑摘录，正在把多批笔记整合为一份简明群记忆。"),
+                DemoQqMessages("demo-calc", "微积分答疑群", 14100, 26, 79),
                 new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 2900, 1, 16,
                     "系统规则指令：2.9 KB",
                     "告诉模型如何把多个分批总结整合为 400–1200 字的简洁群记忆，并清除已被回答的旧疑问。"),
@@ -684,44 +681,13 @@ internal partial class ModelMonitorView : UserControl
 
         // 1. Update Left Rail Header Summary
         var paused = !IsDemoMode && (acad?.IsPaused == true || (workflow is { Enabled: false, EnabledAtUtc: not null }));
-        HeaderPauseButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null && workflow?.EnabledAtUtc is not null;
-        HeaderPauseButton.Content = paused ? "恢复后台" : "暂停后台";
         var demoPrefix = IsDemoMode ? "测试 · " : "";
-
-        if (totalVisualActive > 0)
-        {
-            var activeNames = new List<string>(3);
-            if (academicActive) activeNames.Add("学业整理");
-            if (memoryActive) activeNames.Add("群聊记忆");
-            if (chatActive) activeNames.Add("主对话");
-            var queuePart = pendingCount > 0 ? $" · 待处理 {pendingCount} 条" : quietWaitingCount > 0 ? $" · 静默 {quietWaitingCount} 条" : "";
-            HeaderSummaryText.Text = $"{demoPrefix}进行中 {totalVisualActive}（{string.Join(" / ", activeNames)}）· {activeModel}{queuePart}";
-            HeaderSummaryText.Foreground = RailGoldBrush;
-        }
-        else if (isRateLimited)
-        {
-            var retryText = effectiveRetryUtc is { } r
-                ? $" · 预计 {r.ToOffset(BeijingOffset):HH:mm} 恢复"
-                : " · 自动退避中";
-            HeaderSummaryText.Text = $"{demoPrefix}额度受限{retryText}" + (pendingCount > 0 ? $" · 排队 {pendingCount} 条" : "");
-            HeaderSummaryText.Foreground = RailDangerBrush;
-        }
-        else if (paused)
-        {
-            HeaderSummaryText.Text = $"后台整理已暂停 · {activeModel}" + (pendingCount > 0 ? $" · 保留 {pendingCount} 条" : "");
-            HeaderSummaryText.Foreground = RailMutedBrush;
-        }
-        else if (quietWaitingCount > 0)
-        {
-            HeaderSummaryText.Text = $"静默等待封批 {quietWaitingCount} 条 · {activeModel}";
-            HeaderSummaryText.Foreground = RailGoldBrush;
-        }
-        else
-        {
-            HeaderSummaryText.Text = $"{demoPrefix}空闲 · {activeModel}" + (pendingCount > 0 ? $" · 待处理 {pendingCount} 条" : "");
-            HeaderSummaryText.Foreground = RailMutedBrush;
-        }
-        UpdateActivityShortcut(act, academicActive, memoryActive);
+        var status = totalVisualActive > 0 ? $"进行中 {totalVisualActive}"
+            : isRateLimited ? "额度受限"
+            : paused ? "后台已暂停"
+            : quietWaitingCount > 0 ? $"缓冲中 · {quietWaitingCount} 条" : "空闲";
+        HeaderSummaryText.Text = demoPrefix + status;
+        HeaderSummaryText.Foreground = isRateLimited ? RailDangerBrush : totalVisualActive > 0 ? RailGoldBrush : RailMutedBrush;
         if (MonitorLedgerHost.Visibility == Visibility.Visible)
         {
             _tickTimer.Stop();
@@ -738,18 +704,11 @@ internal partial class ModelMonitorView : UserControl
                 ? $"调用中 {totalVisualActive}"
                 : "待机";
 
-        // Ensure real pre-call academic/memory prep ALSO attracts the corresponding material planets!
-        var academicMaterials = activeAcademicCalls.Length > 0
-            ? MergeMaterials(activeAcademicCalls)
-            : academicActive
-                ? BuildPrepAcademicMaterials(liveAcad)
-                : [];
-        var memoryMaterials = activeMemoryCalls.Length > 0
-            ? MergeMaterials(activeMemoryCalls)
-            : memoryActive
-                ? BuildPrepMemoryMaterials()
-                : [];
-        var chatMaterials = MergeMaterials(activeChatCalls);
+        // Active planets and their inspectors already read each call's immutable material list.
+        // Only pre-call activity needs a fallback while its request is being prepared.
+        var academicMaterials = academicActive && activeAcademicCalls.Length == 0
+            ? BuildPrepAcademicMaterials(liveAcad) : [];
+        var memoryMaterials = memoryActive && activeMemoryCalls.Length == 0 ? BuildPrepMemoryMaterials() : [];
 
         var academicSub = activeAcademicCalls.Length > 0
             ? $"{ShortStage(activeAcademicCalls[0].Stage)} · {activeAcademicCalls.Length}路"
@@ -773,9 +732,9 @@ internal partial class ModelMonitorView : UserControl
             ? $"{ShortStage(activeChatCalls[0].Stage)} · {activeChatCalls.Length}路"
             : "空闲";
 
-        AcademicStatusSummary.Text = $"学业整理 · {academicSub}";
-        MemoryStatusSummary.Text = $"群聊记忆 · {memorySub}";
-        ChatStatusSummary.Text = $"主对话 · {chatSub}";
+        UpdateStatusLane(AcademicLane, AcademicIndicator, AcademicStatusSummary, ModelPlanetKind.Academic, academicActive, academicSub, activeAcademicCalls);
+        UpdateStatusLane(MemoryLane, MemoryIndicator, MemoryStatusSummary, ModelPlanetKind.Memory, memoryActive, memorySub, activeMemoryCalls);
+        UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub, activeChatCalls);
 
         var visualPlanets = new List<MonitorPlanetVisualState>(6);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Academic, "学业整理", activeAcademicCalls,
@@ -783,7 +742,7 @@ internal partial class ModelMonitorView : UserControl
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Memory, "群聊记忆", activeMemoryCalls,
             memoryActive, true, false, memorySub, memoryMaterials);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", activeChatCalls,
-            chatActive, true, false, chatSub, chatMaterials);
+            chatActive, true, false, chatSub, []);
 
         OrbitCanvas.SelectedTarget = _selection;
         OrbitCanvas.UpdateState(new MonitorCanvasState(
@@ -799,10 +758,7 @@ internal partial class ModelMonitorView : UserControl
                 quietWaitingCount, paused, academicActive, memoryActive, chatActive, academicSub, memorySub, chatSub,
                 academicMaterials, memoryMaterials);
 
-        if (HistoryTabButton.IsChecked == true)
-            RenderHistoryPanel(act, acad);
-        else if (ControlTabButton.IsChecked == true)
-            RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, effectiveRetryUtc);
+        RenderControlPanel(acad, paused, pendingCount, quietWaitingCount, isRateLimited, effectiveRetryUtc);
 
         // 4. Manage 1-second timer only when live durations or countdowns need ticking
         var needsTick = totalVisualActive > 0 || quietWaitingCount > 0 || (isRateLimited && effectiveRetryUtc is not null);
@@ -816,57 +772,20 @@ internal partial class ModelMonitorView : UserControl
         }
     }
 
-    private void UpdateActivityShortcut(ModelActivitySnapshot snapshot, bool academicActive, bool memoryActive)
+    private static void UpdateStatusLane(Button lane, Ellipse indicator, TextBlock label, ModelPlanetKind kind,
+        bool active, string status, IReadOnlyList<ModelActivityCallSnapshot> calls)
     {
-        var focused = MonitorLivePageTab.IsChecked == true && LiveTabButton.IsChecked == true && _selection.Kind == MonitorSelectionKind.Planet
-            ? _selection.Planet
-            : null;
-        var otherActive = snapshot.ActiveCalls.Where(call => call.Planet != focused).ToArray();
-        var call = otherActive.LastOrDefault(c => !string.IsNullOrWhiteSpace(c.OutputText))
-            ?? otherActive.LastOrDefault();
-        string status;
-        ModelPlanetKind planet;
-        if (call is not null)
-        {
-            planet = call.Planet;
-            status = !string.IsNullOrWhiteSpace(call.OutputText) ? "已有输出" : "进行中";
-        }
-        else if (academicActive && focused != ModelPlanetKind.Academic)
-        {
-            planet = ModelPlanetKind.Academic;
-            status = "准备中";
-        }
-        else if (memoryActive && focused != ModelPlanetKind.Memory)
-        {
-            planet = ModelPlanetKind.Memory;
-            status = "准备中";
-        }
-        else if (snapshot.ActiveCalls.Count == 0 && !academicActive && !memoryActive
-                 && snapshot.RecentCalls.FirstOrDefault() is { } recent && recent.Planet != focused)
-        {
-            call = recent;
-            planet = call.Planet;
-            status = OutcomeLabel(call.Outcome);
-        }
-        else
-        {
-            HeaderActivityButton.Visibility = Visibility.Collapsed;
-            HeaderActivityButton.Tag = null;
-            return;
-        }
-
-        HeaderActivityButton.Content = $"{PlanetDisplayName(planet)} · {status}  ›";
-        HeaderActivityButton.Foreground = call?.Outcome is ModelCallOutcome.Failed or ModelCallOutcome.RateLimited
-            ? RailDangerBrush : RailGoldBrush;
-        HeaderActivityButton.Tag = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet, CallId: call?.CallId);
-        HeaderActivityButton.Visibility = Visibility.Visible;
+        var hasOutput = calls.Any(call => !string.IsNullOrWhiteSpace(call.OutputText));
+        label.Text = hasOutput ? (calls.Count > 1 ? $"已有输出 · {calls.Count} 路" : "已有输出") : status;
+        indicator.Fill = active ? RailGoldBrush : Brushes.Transparent;
+        indicator.Stroke = active ? RailGoldBrush : RailMutedBrush;
+        lane.Tag = new MonitorSelection(MonitorSelectionKind.Planet, Planet: kind, CallId: calls.Count == 1 ? calls[0].CallId : null);
+        System.Windows.Automation.AutomationProperties.SetName(lane, $"{PlanetDisplayName(kind)}，{label.Text}");
     }
 
-    private void HeaderActivity_OnClick(object sender, RoutedEventArgs e)
+    private void StatusLane_OnClick(object sender, RoutedEventArgs e)
     {
-        if (HeaderActivityButton.Tag is not MonitorSelection selection) return;
-        MonitorLivePageTab.IsChecked = true;
-        OnCanvasSelectionChanged(selection);
+        if (sender is Button { Tag: MonitorSelection selection }) OpenDetail(selection);
     }
 
     private static void AppendPlanetVisualNodes(
@@ -931,13 +850,17 @@ internal partial class ModelMonitorView : UserControl
                 $"正在读取{groupLabel}的已有背景简介与知识卡。")
         };
         var msgCount = Math.Max(live?.ActiveMessageTotalCount ?? 0, live?.ActiveMessages.Count ?? 0);
-        var msgPreview = live?.ActiveMessages is { Count: > 0 } msgs
-            ? string.Join("\n", msgs.Take(6).Select(m => $"· {m.SenderName ?? "成员"}：{Truncate(m.TextPreview, 80)}"))
-            : "正在装配本批待整理的 QQ 原消息…";
-        var msgPlain = live?.ActiveMessages is { Count: > 0 }
-            ? $"正在准备{groupLabel}的 {Math.Max(1, msgCount)} 条待整理 QQ 消息：\n{msgPreview}"
-            : $"正在读取{groupLabel}的本批新消息…";
-        list.Add(new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 0, msgCount, 0, msgPreview, msgPlain));
+        var groups = (live?.ActiveMessages ?? [])
+            .Where(message => !string.IsNullOrWhiteSpace(message.GroupId) && !string.IsNullOrWhiteSpace(message.MessageId))
+            .GroupBy(message => message.GroupId, StringComparer.Ordinal)
+            .Select(group => new ModelActivityQqMessageGroup(group.Key, group.First().GroupName,
+                group.Select(message => message.MessageId).Distinct(StringComparer.Ordinal).ToArray()))
+            .ToArray();
+        list.Add(new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 0, msgCount, 0, "")
+        {
+            // Previews can be capped before the call starts. Publish the set only when it is complete.
+            QqMessageGroups = live?.ActiveMessages.Count == msgCount ? groups : []
+        });
         if (live?.ActiveMessages.Any(m => m.MediaCount > 0) == true)
         {
             var imgCount = live.ActiveMessages.Sum(m => m.MediaCount);
@@ -964,245 +887,8 @@ internal partial class ModelMonitorView : UserControl
             "正在读取你的个人整体档案，帮助模型判断消息与你的关联度。")
     ];
 
-    private sealed record UnifiedHistoryRow(
-        string Key,
-        DateTimeOffset TimestampUtc,
-        ModelPlanetKind Planet,
-        string Title,
-        string StateLabel,
-        bool IsFailed,
-        string MetaLine,
-        string DetailText,
-        string? RetryLedgerRunId);
-
-    private void RenderHistoryPanel(ModelActivitySnapshot act, AcademicDrawerSnapshot? acad)
-    {
-        var rows = new List<UnifiedHistoryRow>();
-        var rawLedger = acad?.RecordedProcessingLedger ?? acad?.ProcessingLedger ?? [];
-        var visibleLedger = acad?.ProcessingLedger ?? [];
-
-        long totalUncached = 0, totalCached = 0, totalOutput = 0;
-        var usageRuns = 0;
-        foreach (var run in rawLedger)
-        {
-            if (run.TokenUsage is { } tu)
-            {
-                usageRuns++;
-                totalUncached += Math.Max(0, tu.InputTokens - tu.CachedInputTokens);
-                totalCached += tu.CachedInputTokens;
-                totalOutput += tu.OutputTokens;
-            }
-        }
-
-        foreach (var run in visibleLedger)
-        {
-            var planet = run.Mode switch
-            {
-                AcademicProcessingRunMode.GroupMemory => ModelPlanetKind.Memory,
-                AcademicProcessingRunMode.ChatSummary => ModelPlanetKind.Chat,
-                _ => ModelPlanetKind.Academic
-            };
-            var failed = run.Status != AcademicProcessingRunStatus.Succeeded;
-            var repeatSuffix = run.ConsecutiveRepeatCount >= 2 ? $"（合并 {run.ConsecutiveRepeatCount} 次）" : "";
-            var state = failed
-                ? (run.ConsecutiveRepeatCount >= 2 ? $"连续受限 {run.ConsecutiveRepeatCount} 次" : run.Status == AcademicProcessingRunStatus.Rejected ? "核验拒收" : "未完成")
-                : BuildSucceededStateLabel(run);
-
-            var duration = Math.Max(0.1, (run.FinishedAtUtc - run.StartedAtUtc).TotalSeconds);
-            var timeSpan = run.ConsecutiveRepeatCount >= 2
-                ? $"{run.StartedAtUtc.ToOffset(BeijingOffset):HH:mm} → {run.FinishedAtUtc.ToOffset(BeijingOffset):HH:mm}"
-                : $"{run.FinishedAtUtc.ToOffset(BeijingOffset):MM-dd HH:mm:ss} · {duration:0.1}s";
-            var tokenPart = run.TokenUsage is { } u
-                ? $" · 输入 {u.InputTokens:N0}（缓存 {u.CachedInputTokens:N0}）· 输出 {u.OutputTokens:N0}"
-                : "";
-            var meta = $"{timeSpan} · {run.ModelId ?? "默认模型"}{tokenPart}";
-
-            var detail = new StringBuilder();
-            if (!string.IsNullOrWhiteSpace(run.TriggerReason)) detail.AppendLine($"触发：{run.TriggerReason}");
-            if (!string.IsNullOrWhiteSpace(run.ErrorSummary)) detail.AppendLine($"原因：{run.ErrorSummary}");
-            if (run.InputComposition is { IsValid: true } comp && comp.TotalCharacters > 0)
-                detail.AppendLine(comp.Describe());
-            foreach (var entry in run.Entries.Take(6))
-            {
-                var titles = entry.ItemTitles.Length > 0 ? $" → {string.Join("、", entry.ItemTitles)}" : "";
-                var why = !string.IsNullOrWhiteSpace(entry.DecisionReason) ? $"（{Truncate(entry.DecisionReason, 54)}）" : "";
-                detail.AppendLine($"· [{entry.Outcome}] {Truncate(entry.TextPreview, 38)}{titles}{why}");
-            }
-            if (run.Entries.Length > 6) detail.AppendLine($"…共 {run.Entries.Length} 条消息记录");
-            if (!string.IsNullOrWhiteSpace(run.RawModelOutput))
-            {
-                var plainOut = ModelActivityHub.FormatPlainLiveOutput(run.RawModelOutput);
-                detail.AppendLine(!string.IsNullOrWhiteSpace(plainOut)
-                    ? "\n模型返回摘要：\n" + plainOut
-                    : "\n模型原始返回片段：\n" + Truncate(run.RawModelOutput, 700));
-            }
-
-            var canRetry = !IsDemoMode && run.Mode is AcademicProcessingRunMode.Official && run.Entries.Length > 0;
-            rows.Add(new UnifiedHistoryRow(
-                "ledger:" + run.Id,
-                run.FinishedAtUtc,
-                planet,
-                $"{run.GroupName}{repeatSuffix}",
-                state,
-                failed,
-                meta,
-                detail.ToString().TrimEnd(),
-                canRetry ? run.Id : null));
-        }
-
-        foreach (var call in act.RecentCalls)
-        {
-            if (call.Planet == ModelPlanetKind.Academic && visibleLedger.Any(r =>
-                Math.Abs((r.FinishedAtUtc - (call.FinishedAtUtc ?? call.StartedAtUtc)).TotalSeconds) < 4 &&
-                string.Equals(r.ModelId, call.ModelId, StringComparison.Ordinal)))
-                continue;
-
-            var dur = call.FinishedAtUtc is { } fin ? Math.Max(0.1, (fin - call.StartedAtUtc).TotalSeconds) : 0;
-            var usagePart = call.Usage is { } u ? $" · 输入 {u.InputTokens:N0} · 输出 {u.OutputTokens:N0}" : "";
-            var detail = new StringBuilder();
-            detail.AppendLine($"{call.Subtitle} · 输入材料 {ModelActivityHub.FormatBytes(call.TotalInputBytes)}");
-            if (call.Materials.Count > 0)
-                detail.AppendLine("材料构成：" + string.Join(" · ", call.Materials.Select(m => $"{m.ShortName} {m.SharePercent}%")));
-            if (!string.IsNullOrWhiteSpace(call.ErrorMessage))
-                detail.AppendLine("错误：" + call.ErrorMessage);
-            if (!string.IsNullOrWhiteSpace(call.OutputText))
-            {
-                var plainOut = ModelActivityHub.FormatPlainLiveOutput(call.OutputText);
-                detail.AppendLine(!string.IsNullOrWhiteSpace(plainOut)
-                    ? "\n返回结论：\n" + plainOut
-                    : "\n返回摘要：\n" + Truncate(call.OutputText, 700));
-            }
-
-            rows.Add(new UnifiedHistoryRow(
-                "mem:" + call.CallId,
-                call.FinishedAtUtc ?? call.StartedAtUtc,
-                call.Planet,
-                call.Title,
-                OutcomeLabel(call.Outcome),
-                call.Outcome is ModelCallOutcome.Failed or ModelCallOutcome.RateLimited,
-                $"{(call.FinishedAtUtc ?? call.StartedAtUtc).ToOffset(BeijingOffset):MM-dd HH:mm:ss} · {dur:0.1}s · {call.ModelId}{usagePart}",
-                detail.ToString().TrimEnd(),
-                null));
-        }
-
-        var filtered = rows
-            .OrderByDescending(r => r.TimestampUtc)
-            .Where(r => _historyFilter switch
-            {
-                "academic" => r.Planet == ModelPlanetKind.Academic,
-                "memory" => r.Planet == ModelPlanetKind.Memory,
-                "chat" => r.Planet == ModelPlanetKind.Chat,
-                "failed" => r.IsFailed,
-                _ => true
-            })
-            .Take(80)
-            .ToArray();
-
-        HistorySummaryText.Text = usageRuns > 0
-            ? $"持久流水 {visibleLedger.Count} 批 · 会话实时 {act.RecentCalls.Count} 次 · 累计未命中 {totalUncached:N0} / 缓存 {totalCached:N0} / 输出 {totalOutput:N0} token"
-            : $"持久流水 {visibleLedger.Count} 批 · 会话实时 {act.RecentCalls.Count} 次（连续限流自动合并，不挤出有效记录）";
-
-        ClearLedgerButton.IsEnabled = !_busy && !IsDemoMode && (rawLedger.Count > 0 || act.RecentCalls.Count > 0);
-        HistoryListHost.Children.Clear();
-
-        if (filtered.Length == 0)
-        {
-            HistoryListHost.Children.Add(new TextBlock
-            {
-                Text = "当前筛选下暂无记录。",
-                FontSize = 11.5,
-                Foreground = RailMutedBrush,
-                Margin = new Thickness(0, 12, 0, 0)
-            });
-            return;
-        }
-
-        foreach (var row in filtered)
-        {
-            var isOpen = _expandedHistoryKeys.Contains(row.Key);
-            var stack = new StackPanel { Margin = new Thickness(0, 8, 0, 8) };
-
-            var header = new DockPanel { Cursor = Cursors.Hand, Background = Brushes.Transparent };
-            var stateText = new TextBlock
-            {
-                Text = row.StateLabel,
-                FontSize = 11,
-                Foreground = row.IsFailed ? RailDangerBrush : RailGoldBrush,
-                Margin = new Thickness(8, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            DockPanel.SetDock(stateText, Dock.Right);
-            header.Children.Add(stateText);
-            header.Children.Add(new TextBlock
-            {
-                Text = row.Title,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = RailInkBrush,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            var rowKey = row.Key;
-            header.MouseLeftButtonUp += (_, _) =>
-            {
-                if (!_expandedHistoryKeys.Add(rowKey)) _expandedHistoryKeys.Remove(rowKey);
-                RefreshView();
-            };
-            stack.Children.Add(header);
-
-            stack.Children.Add(new TextBlock
-            {
-                Text = row.MetaLine,
-                FontSize = 11,
-                Foreground = RailMutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 3, 0, 0)
-            });
-
-            if (isOpen)
-            {
-                var detailStack = new StackPanel();
-                detailStack.Children.Add(new TextBox
-                {
-                    Text = row.DetailText,
-                    Style = (Style)FindResource("MonitorRailReadOnlyText"),
-                    FontSize = 11.5
-                });
-                if (row.RetryLedgerRunId is { } runId && _academicSource is not null)
-                {
-                    var rerunBtn = new Button
-                    {
-                        Content = "重新整理此批",
-                        Style = (Style)FindResource("MonitorRailQuietAction"),
-                        Foreground = RailGoldBrush,
-                        FontWeight = FontWeights.SemiBold,
-                        HorizontalAlignment = HorizontalAlignment.Left,
-                        Margin = new Thickness(-2, 6, 0, 0)
-                    };
-                    rerunBtn.Click += (_, _) => _ = RunActionAsync("已重新入队该批学业通知。", () => _academicSource.RetryLedgerRunAsync(runId));
-                    detailStack.Children.Add(rerunBtn);
-                }
-                stack.Children.Add(new Border
-                {
-                    BorderBrush = RailGoldLineBrush,
-                    BorderThickness = new Thickness(1, 0, 0, 0),
-                    Margin = new Thickness(2, 7, 0, 2),
-                    Padding = new Thickness(9, 2, 0, 2),
-                    Child = detailStack
-                });
-            }
-
-            HistoryListHost.Children.Add(new Border
-            {
-                BorderBrush = RailLineBrush,
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Child = stack
-            });
-        }
-    }
-
     private void RenderControlPanel(
         AcademicDrawerSnapshot? acad,
-        DateTimeOffset now,
         bool paused,
         int pendingCount,
         int quietWaitingCount,
@@ -1212,47 +898,26 @@ internal partial class ModelMonitorView : UserControl
         var workflow = acad?.Workflow;
         var hasWorkflow = !IsDemoMode && _academicSource is not null && workflow?.EnabledAtUtc is not null;
         AcademicEnabledToggle.IsEnabled = !_busy && hasWorkflow;
-        AcademicEnabledToggle.IsChecked = hasWorkflow && !paused;
-        AcademicToggleDesc.Text = IsDemoMode
-            ? "切回「实时数据」后可操作真实开关"
-            : !hasWorkflow
-                ? "尚未开启学业整理授权范围"
-                : paused
-                    ? "已暂停自动整理（已保存事项与原消息不受影响）"
-                    : "已开启，收到通知后按静默窗自动整理";
+        AcademicEnabledToggle.IsChecked = IsDemoMode ? workflow?.Enabled == true : hasWorkflow && !paused;
+        AcademicEnabledToggle.ToolTip = IsDemoMode ? "测试中" : !hasWorkflow ? "尚未授权学业整理" : paused ? "恢复自动整理" : "暂停自动整理";
 
         QqAutoReceiveToggle.IsEnabled = !_busy && !IsDemoMode && _workspaceViewModel is { CanManageWorkspace: true };
-        QqAutoReceiveToggle.IsChecked = _workspaceViewModel?.AutoReceiveEnabled == true;
-        QqReceiveToggleDesc.Text = _workspaceViewModel is not null
-            ? (_workspaceViewModel.AutoReceiveEnabled ? "已开启自动收件与后台补拉（不耗模型额度）" : "已暂停自动收件，仅读取本地已存归档")
-            : "当前不可管理收件开关";
+        QqAutoReceiveToggle.IsChecked = IsDemoMode || _workspaceViewModel?.AutoReceiveEnabled == true;
+        QqAutoReceiveToggle.ToolTip = IsDemoMode ? "测试中" : QqAutoReceiveToggle.IsChecked == true ? "暂停自动收件" : "开启自动收件";
 
         QueueCountText.Text = $"待处理 {pendingCount} 条" + (quietWaitingCount > 0 ? $" · 静默 {quietWaitingCount}" : "");
-        var queueDesc = new StringBuilder();
         var buildingMemory = acad?.IsBuildingGroupBackgrounds == true;
-        if (!string.IsNullOrWhiteSpace(acad?.GroupBackgroundStatus))
+        var waiting = acad?.ProcessingLiveState?.QuietWaitingGroups ?? [];
+        if (!_railWaitingGroups.SequenceEqual(waiting))
         {
-            queueDesc.AppendLine($"群记忆：{acad!.GroupBackgroundStatus}");
+            _railWaitingGroups = waiting.ToArray();
+            QuietQueueList.ItemsSource = waiting.Select(group => new QuietGroupRow(group.GroupName,
+                $"{group.MessageCount} 条 · {group.ReadyAtUtc.ToOffset(BeijingOffset):HH:mm} 封批")).ToArray();
         }
-        if (quietWaitingCount > 0 && acad?.ProcessingLiveState?.QuietWaitingGroups is { Count: > 0 } waiting)
-        {
-            var items = waiting.Take(3).Select(g =>
-            {
-                var rem = g.ReadyAtUtc - now;
-                var cd = rem <= TimeSpan.Zero ? "即将封批" : rem.TotalMinutes >= 1 ? $"约 {(int)rem.TotalMinutes} 分 {rem.Seconds:D2} 秒" : $"约 {Math.Max(1, (int)Math.Ceiling(rem.TotalSeconds))} 秒";
-                return $"{g.GroupName} {g.MessageCount} 条（{cd}）";
-            });
-            queueDesc.AppendLine("静默等待：" + string.Join("；", items));
-        }
-        if (isRateLimited)
-        {
-            queueDesc.AppendLine(retryUtc is { } rt
-                ? $"限流退避：预计 {rt.ToOffset(BeijingOffset):MM-dd HH:mm} 自动探活，也可点击下方立即重试。"
-                : "限流退避：正在等待上游恢复，可点击下方立即探活重试。");
-        }
-        if (queueDesc.Length == 0)
-            queueDesc.Append("可随时封批整理、全面刷新、手动发起群聊记忆增量更新、探活重试或清空队列。");
-        QueueDetailText.Text = queueDesc.ToString().TrimEnd();
+        QueueDetailText.Text = isRateLimited
+            ? (retryUtc is { } rt ? $"预计 {rt.ToOffset(BeijingOffset):HH:mm} 重试" : "等待额度恢复")
+            : buildingMemory ? acad?.GroupBackgroundStatus ?? "" : "";
+        QueueDetailText.Visibility = QueueDetailText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         FlushQuietButton.IsEnabled = !_busy && hasWorkflow && !paused;
         FullRefreshButton.IsEnabled = !_busy && hasWorkflow && !paused;
@@ -1266,11 +931,16 @@ internal partial class ModelMonitorView : UserControl
         ClearQueueButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null && (pendingCount > 0 || quietWaitingCount > 0);
 
         var fragments = acad?.OpenFragments ?? [];
+        if (!_railFragments.SequenceEqual(fragments))
+        {
+            _railFragments = fragments.ToArray();
+            OpenFragmentsListHost.Children.Clear();
+        }
         if (!IsDemoMode && fragments.Count > 0 && _academicSource is not null)
         {
             OpenFragmentsSection.Visibility = Visibility.Visible;
             OpenFragmentsHeader.Text = $"存疑碎片 · {fragments.Count} 条";
-            OpenFragmentsListHost.Children.Clear();
+            if (OpenFragmentsListHost.Children.Count > 0) return;
             foreach (var f in fragments.Take(15))
             {
                 var row = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
@@ -1340,28 +1010,9 @@ internal partial class ModelMonitorView : UserControl
         }
     }
 
-    private void InspectorTab_OnChecked(object sender, RoutedEventArgs e)
+    internal void OpenInboxBatch(string groupId, IReadOnlyList<string> messageIds)
     {
-        if (!IsLoaded) return;
-        LivePanel.Visibility = LiveTabButton.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        HistoryPanel.Visibility = HistoryTabButton.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ControlPanel.Visibility = ControlTabButton.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        RefreshView();
-    }
-
-    private void HistoryFilter_OnChecked(object sender, RoutedEventArgs e)
-    {
-        if (!IsLoaded || sender is not RadioButton rb || rb.Tag is not string filter) return;
-        _historyFilter = filter;
-        RefreshView();
-    }
-
-    private void HeaderPause_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (_academicSource is null || IsDemoMode) return;
-        var paused = _liveAcademicSnapshot?.IsPaused == true || _liveAcademicSnapshot?.Workflow?.Enabled == false;
-        _ = RunActionAsync(paused ? "已恢复后台学业整理。" : "已暂停后台学业整理。",
-            () => _academicSource.SetPausedAsync(!paused));
+        if (!IsDemoMode && messageIds.Count > 0) _openInboxBatch?.Invoke(groupId, messageIds);
     }
 
     private void HeaderUsage_OnClick(object sender, RoutedEventArgs e) => _openModelUsage?.Invoke();
@@ -1465,16 +1116,6 @@ internal partial class ModelMonitorView : UserControl
         _ = RunActionAsync("已清空待处理队列（已保存事项与原消息不受影响）。", () => _academicSource.ClearPendingQueueAsync());
     }
 
-    private void ClearLedger_OnClick(object sender, RoutedEventArgs e)
-    {
-        if (IsDemoMode) return;
-        _hub?.ClearRecentCalls();
-        if (_academicSource is not null)
-            _ = RunActionAsync("已清空整理流水与会话实时调用记录。", () => _academicSource.ClearProcessingLedgerAsync());
-        else
-            ShowNotice("已清空本次会话调用记录。");
-    }
-
     private async Task RunActionAsync(string successNotice, Func<Task> operation)
     {
         if (_busy) return;
@@ -1505,26 +1146,6 @@ internal partial class ModelMonitorView : UserControl
     }
 
     // ===================== Formatting Helpers =====================
-    private static IReadOnlyList<ModelActivityMaterial> MergeMaterials(ModelActivityCallSnapshot[] calls)
-    {
-        if (calls.Length == 0) return [];
-        if (calls.Length == 1) return calls[0].Materials;
-        var grouped = calls
-            .SelectMany(c => c.Materials)
-            .GroupBy(m => m.Kind)
-            .Select(g =>
-            {
-                var first = g.First();
-                return first with { Bytes = g.Sum(x => x.Bytes), Count = g.Sum(x => x.Count) };
-            })
-            .ToArray();
-        var sum = grouped.Sum(m => m.Bytes);
-        if (sum <= 0) return grouped;
-        return grouped
-            .Select(m => m with { SharePercent = Math.Max(1, (int)Math.Round(m.Bytes * 100.0 / sum)) })
-            .OrderByDescending(m => m.Bytes)
-            .ToArray();
-    }
 
     internal static string PlanetDisplayName(ModelPlanetKind kind) => kind switch
     {
@@ -1555,16 +1176,6 @@ internal partial class ModelMonitorView : UserControl
         ModelCallOutcome.RateLimited => "额度受限",
         _ => "失败"
     };
-
-    private static string BuildSucceededStateLabel(AcademicProcessingRunRecord run)
-    {
-        var parts = new List<string>(3);
-        if (run.CreatedCount > 0) parts.Add($"建项 {run.CreatedCount}");
-        if (run.UpdatedCount > 0) parts.Add($"更新 {run.UpdatedCount}");
-        if (run.NoticeCount > 0) parts.Add($"提醒 {run.NoticeCount}");
-        if (parts.Count == 0 && run.SkippedCount > 0) parts.Add($"跳过 {run.SkippedCount}");
-        return parts.Count > 0 ? string.Join(" · ", parts) : "已完成";
-    }
 
     internal static string Truncate(string? text, int max)
     {

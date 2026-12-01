@@ -33,9 +33,17 @@ public sealed partial class MainWindowViewModel
     private bool _inboxLoading;
     private bool _inboxRefreshPending;
     private bool _isInboxMessageContext;
+    private bool _inboxContextReadPending;
+    private bool _inboxBatchReadPending;
+    private InboxMonitorBatch? _inboxMonitorBatch;
     private readonly Dictionary<string, DateTimeOffset?> _catalogLastMessageUtc = new(StringComparer.Ordinal);
     private long _inboxPageVersion;
     private string _inboxStatus = "点左侧会话名称，浏览本机已保存的原文；不会上传 AI，也不会发送 QQ 已读回执。";
+
+    private sealed record InboxMonitorBatch(string GroupId, string[] RequestedIds, string[] AvailableIds, int AnchorIndex)
+    {
+        public IReadOnlySet<string> RequestedIdSet { get; } = RequestedIds.ToHashSet(StringComparer.Ordinal);
+    }
 
     public IReadOnlyList<string> ConversationFilters { get; } = ["全部", "群聊", "好友"];
     public ObservableCollection<InboxMessageViewModel> InboxMessages { get; } = [];
@@ -66,6 +74,7 @@ public sealed partial class MainWindowViewModel
                 CancelInboxPageRead();
                 _inboxLoading = false;
                 _inboxRefreshPending = false;
+                ClearInboxMonitorBatch();
                 LoadOlderInboxCommand?.NotifyCanExecuteChanged();
                 RefreshInboxCommand?.NotifyCanExecuteChanged();
             }
@@ -85,6 +94,13 @@ public sealed partial class MainWindowViewModel
     public bool CanLoadOlderInbox => !_disposed && !_inboxLoading && _inboxOlderCursor is not null;
     public bool ShowNoOlderInboxHint => InboxTimelineMessages.Count > 0 && _inboxOlderCursor is null && !_inboxLoading;
     public bool HasAttachmentNotice => IsAttachmentBusy || !string.IsNullOrWhiteSpace(AttachmentStatus);
+    public bool HasInboxMonitorBatch => _inboxMonitorBatch is not null;
+    public bool CanGoToPreviousInboxBatchMessage => !_inboxLoading && _inboxMonitorBatch is { AnchorIndex: > 0 };
+    public bool CanGoToNextInboxBatchMessage => !_inboxLoading && _inboxMonitorBatch is { } batch &&
+        batch.AnchorIndex + 1 < batch.AvailableIds.Length;
+    public string InboxMonitorBatchPosition => _inboxMonitorBatch is { } batch
+        ? $"本批原消息 {batch.AnchorIndex + 1} / {batch.AvailableIds.Length}" : string.Empty;
+    internal long InboxPageVersion => _inboxPageVersion;
     public string ConversationCatalogSummary => _liveSession is IConversationDesktopSession &&
         Groups.All(item => !item.HasVerifiedConversation)
         ? $"已缓存 {Groups.Count} 个归档群 · 尚未连接完整通讯录"
@@ -147,7 +163,7 @@ public sealed partial class MainWindowViewModel
         set
         {
             if (_disposed) return;
-            if (!SetActiveInboxConversation(value) && !IsInboxMessageContext) return;
+            if (!SetActiveInboxConversation(value) && !IsInboxMessageContext && !_inboxContextReadPending) return;
             _inboxRefreshPending = false;
             IsInboxMode = true;
             InboxRefreshTask = LoadInboxPageAsync(older: false);
@@ -177,7 +193,11 @@ public sealed partial class MainWindowViewModel
 
     private InboxMessageViewModel CreateInboxRow(CanonicalMessage message, bool isReferenceTarget = false) =>
         new(message, _displayTimeZone, isReferenceTarget, ResolveInboxSelfAccountId(),
-            ActiveConversation?.Kind == ConversationKind.Private || message.Conversation?.Kind == ConversationKind.Private);
+            ActiveConversation?.Kind == ConversationKind.Private || message.Conversation?.Kind == ConversationKind.Private)
+        {
+            IsMonitorBatchTarget = _inboxMonitorBatch is { } batch && batch.GroupId == message.GroupId &&
+                batch.RequestedIdSet.Contains(message.MessageId)
+        };
 
     private void NotifyInboxChromeState()
     {
@@ -185,6 +205,10 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(IsInboxEmpty));
         OnPropertyChanged(nameof(CanLoadOlderInbox));
         OnPropertyChanged(nameof(ShowNoOlderInboxHint));
+        OnPropertyChanged(nameof(HasInboxMonitorBatch));
+        OnPropertyChanged(nameof(CanGoToPreviousInboxBatchMessage));
+        OnPropertyChanged(nameof(CanGoToNextInboxBatchMessage));
+        OnPropertyChanged(nameof(InboxMonitorBatchPosition));
     }
 
     private void SyncInboxTimeline(InboxTimelineChangeKind kind)
@@ -271,7 +295,66 @@ public sealed partial class MainWindowViewModel
         return navigation;
     }
 
-    private async Task<InboxMessageViewModel?> ReadInboxMessageContextAsync(string? groupId, string messageId)
+    internal Task<InboxMessageViewModel?> NavigateToInboxBatchAsync(string groupId, IReadOnlyList<string> messageIds)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(groupId)) return Task.FromResult<InboxMessageViewModel?>(null);
+        var requestedIds = messageIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
+        if (requestedIds.Length == 0) return Task.FromResult<InboxMessageViewModel?>(null);
+
+        IsInboxMode = true;
+        ClearInboxMonitorBatch();
+        SetActiveInboxConversation(Groups.FirstOrDefault(item => item.GroupId == groupId));
+        ResetInboxPage();
+        IsInboxMessageContext = false;
+        InboxStatus = "正在定位本批次的本机原消息…";
+        var navigation = ReadInboxMessageContextAsync(groupId, null, requestedIds);
+        InboxRefreshTask = navigation;
+        return navigation;
+    }
+
+    internal Task<InboxMessageViewModel?> MoveInboxBatchAnchorAsync(int offset)
+    {
+        if (_disposed || _inboxLoading || _inboxMonitorBatch is not { } batch ||
+            ActiveConversation?.GroupId != batch.GroupId) return Task.FromResult<InboxMessageViewModel?>(null);
+        var index = batch.AnchorIndex + offset;
+        if (index < 0 || index >= batch.AvailableIds.Length) return Task.FromResult<InboxMessageViewModel?>(null);
+        var messageId = batch.AvailableIds[index];
+        var shown = InboxTimelineMessages.FirstOrDefault(row => row.IsMonitorBatchTarget && row.MessageId == messageId);
+        if (shown is not null)
+        {
+            _inboxMonitorBatch = batch with { AnchorIndex = index };
+            NotifyInboxChromeState();
+            return Task.FromResult<InboxMessageViewModel?>(shown);
+        }
+        var navigation = ReadInboxMessageContextAsync(batch.GroupId, messageId, batch.RequestedIds);
+        InboxRefreshTask = navigation;
+        return navigation;
+    }
+
+    internal void ClearInboxMonitorNavigation()
+    {
+        if (_inboxBatchReadPending)
+        {
+            _inboxPageVersion++;
+            CancelInboxPageRead();
+            _inboxLoading = false;
+            LoadOlderInboxCommand.NotifyCanExecuteChanged();
+            RefreshInboxCommand.NotifyCanExecuteChanged();
+        }
+        ClearInboxMonitorBatch();
+        NotifyInboxChromeState();
+    }
+
+    private void ClearInboxMonitorBatch()
+    {
+        if (_inboxMonitorBatch is null) return;
+        _inboxMonitorBatch = null;
+        foreach (var row in InboxMessages) row.IsMonitorBatchTarget = false;
+        NotifyInboxChromeState();
+    }
+
+    private async Task<InboxMessageViewModel?> ReadInboxMessageContextAsync(string? groupId, string? messageId,
+        string[]? batchMessageIds = null)
     {
         // An explicit citation can arrive just before its modal owner regains activation.
         // The exact-context read never changes unread state.
@@ -283,26 +366,50 @@ public sealed partial class MainWindowViewModel
         var token = cancellation.Token;
         _inboxLoading = true;
         _inboxRefreshPending = false;
+        _inboxContextReadPending = true;
+        _inboxBatchReadPending = batchMessageIds is not null;
         LoadOlderInboxCommand.NotifyCanExecuteChanged();
         RefreshInboxCommand.NotifyCanExecuteChanged();
+        NotifyInboxChromeState();
         try
         {
             DesktopInboxMessageContext? context = null;
             var readFailed = false;
-            if (_liveSession is IInboxMessageContextSession session)
+            try
             {
-                try { context = await session.ReadInboxMessageContextAsync(groupId, messageId, token); }
-                catch (Exception exception) when (exception is not OperationCanceledException) { readFailed = true; }
+                if (batchMessageIds is not null && groupId is not null && _liveSession is IInboxBatchMessageContextSession batchSession)
+                    context = await batchSession.ReadInboxBatchMessageContextAsync(groupId, batchMessageIds, messageId, token);
+                else if (batchMessageIds is null && messageId is not null && _liveSession is IInboxMessageContextSession session)
+                    context = await session.ReadInboxMessageContextAsync(groupId, messageId, token);
             }
+            catch (Exception exception) when (exception is not OperationCanceledException) { readFailed = true; }
             token.ThrowIfCancellationRequested();
             if (_disposed || version != _inboxPageVersion) return null;
             var scopeKey = groupId ?? context?.ScopeKey;
+            var anchorId = batchMessageIds is null ? messageId : context?.AnchorMessageId;
             var conversation = Groups.FirstOrDefault(item => item.GroupId == scopeKey);
-            var anchor = context?.ScopeKey == scopeKey
-                ? context?.Page.Messages.FirstOrDefault(item => item.MessageId == messageId && item.GroupId == scopeKey)
+            var availableBatchIds = batchMessageIds is not null && context is not null
+                ? context.BatchMessageIds.Intersect(batchMessageIds, StringComparer.Ordinal).ToArray() : [];
+            var anchorIndex = Array.IndexOf(availableBatchIds, anchorId);
+            var anchor = context?.ScopeKey == scopeKey && (batchMessageIds is null || anchorIndex >= 0)
+                ? context?.Page.Messages.FirstOrDefault(item => item.MessageId == anchorId && item.GroupId == scopeKey)
                 : null;
             if (context is null || anchor is null)
             {
+                if (batchMessageIds is not null)
+                {
+                    var notice = readFailed ? "本批原消息暂时无法读取。" : "本机归档中找不到本批原消息。";
+                    SetWorkspaceNotice(notice, isError: false);
+                    if (_inboxMonitorBatch is not null) return null;
+                    InboxStatus = notice;
+                    if (conversation is null) return null;
+                    var fallback = LoadInboxPageAsync(older: false);
+                    var fallbackVersion = _inboxPageVersion;
+                    await fallback;
+                    if (fallbackVersion == _inboxPageVersion && ActiveConversation?.GroupId == groupId)
+                        InboxStatus = notice + (HasInboxMessages ? " 已打开该会话的最近消息。" : string.Empty);
+                    return null;
+                }
                 if (conversation is null)
                 {
                     SetWorkspaceNotice(readFailed ? "这条引用的本地原文暂时无法读取。" :
@@ -326,6 +433,8 @@ public sealed partial class MainWindowViewModel
             SetActiveInboxConversation(conversation);
             IsInboxMessageContext = true;
             IsInboxMode = true;
+            _inboxMonitorBatch = batchMessageIds is null
+                ? null : new(conversation.GroupId, batchMessageIds, availableBatchIds, anchorIndex);
             InboxMessages.Clear();
             // The conversation change clears the old preview scope. Register only
             // the accepted context page, before its rows can request previews.
@@ -334,11 +443,13 @@ public sealed partial class MainWindowViewModel
             _inboxOlderPagesLoaded = false;
             _inboxOlderCursor = context.Page.OlderCursor;
             InboxMessageViewModel? target = null;
-            foreach (var message in context.Page.Messages.OrderByDescending(item => item.ServerTimestampUtc)
+            foreach (var message in context.Page.Messages.Where(item => item.GroupId == scopeKey)
+                .OrderByDescending(item => item.ServerTimestampUtc)
                 .ThenByDescending(item => item.MessageId, StringComparer.Ordinal))
             {
-                var row = CreateInboxRow(message, message.MessageId == messageId);
-                if (row.IsReferenceTarget) target = row;
+                var isAnchor = message.MessageId == anchorId;
+                var row = CreateInboxRow(message, batchMessageIds is null && isAnchor);
+                if (isAnchor) target = row;
                 InboxMessages.Add(row);
             }
             SyncInboxTimeline(InboxTimelineChangeKind.ContextJump);
@@ -352,6 +463,8 @@ public sealed partial class MainWindowViewModel
             if (version == _inboxPageVersion)
             {
                 _inboxLoading = false;
+                _inboxContextReadPending = false;
+                _inboxBatchReadPending = false;
                 LoadOlderInboxCommand.NotifyCanExecuteChanged();
                 RefreshInboxCommand.NotifyCanExecuteChanged();
                 NotifyInboxChromeState();
@@ -512,15 +625,14 @@ public sealed partial class MainWindowViewModel
         // merged without a hidden gap; otherwise it restarts from the newest page.
         var mergeNewest = !older && !IsInboxMessageContext && _inboxOlderPagesLoaded && InboxMessages.Count != 0 && IsInboxForeground &&
             ActiveConversation?.GroupId is { } listed && listed == _inboxListConversationId;
-        if (!older) IsInboxMessageContext = false;
+        if (!older)
+        {
+            IsInboxMessageContext = false;
+            ClearInboxMonitorBatch();
+        }
         if (!older && !mergeNewest)
         {
-            InboxMessages.Clear();
-            InboxTimelineMessages.Clear();
-            _inboxOlderCursor = null;
-            _inboxOlderPagesLoaded = false;
-            _inboxListConversationId = null;
-            NotifyInboxChromeState();
+            ResetInboxPage();
         }
         if (!IsInboxForeground)
         {
@@ -627,10 +739,22 @@ public sealed partial class MainWindowViewModel
         if (page.Notice is not null) InboxStatus += " " + page.Notice;
     }
 
+    private void ResetInboxPage()
+    {
+        InboxMessages.Clear();
+        InboxTimelineMessages.Clear();
+        _inboxOlderCursor = null;
+        _inboxOlderPagesLoaded = false;
+        _inboxListConversationId = null;
+        NotifyInboxChromeState();
+    }
+
     private void CancelInboxPageRead()
     {
         var cancellation = _inboxPageCancellation;
         _inboxPageCancellation = null;
+        _inboxContextReadPending = false;
+        _inboxBatchReadPending = false;
         cancellation?.Cancel();
     }
 
@@ -751,6 +875,7 @@ public sealed class InboxMessageViewModel : ObservableObject
     private readonly IReadOnlyList<InboxSpecialCardViewModel> _specialCards;
     private readonly IReadOnlyList<InboxTextRun> _bodyRuns;
     private bool _showDateDivider;
+    private bool _isMonitorBatchTarget;
     private string _dateDividerText = string.Empty;
 
     public InboxMessageViewModel(CanonicalMessage message, TimeZoneInfo displayTimeZone, bool isReferenceTarget = false,
@@ -928,6 +1053,11 @@ public sealed class InboxMessageViewModel : ObservableObject
     public string AvatarInitial { get; }
     public string AvatarColorHex { get; }
     public bool IsReferenceTarget { get; }
+    public bool IsMonitorBatchTarget
+    {
+        get => _isMonitorBatchTarget;
+        internal set => SetProperty(ref _isMonitorBatchTarget, value);
+    }
     public DateTimeOffset ServerTimestampUtc => _message.ServerTimestampUtc;
     public DateTimeOffset LocalTimestamp { get; }
     public string TimestampLabel { get; }

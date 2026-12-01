@@ -135,7 +135,13 @@ internal sealed class AcademicMemoryLearner(ILocalAiClient client)
                 // Corpus records preserve each source quote and user action once, which leaves room for joint analysis.
                 recorded_context_with_derived_summary = corpus ? null : record.Text
             }, JsonOptions);
-            evidence.Add(new(alias, record.EvidenceText, label) { AcademicLearningContext = context });
+            evidence.Add(new(alias, record.EvidenceText, label)
+            {
+                AcademicLearningContext = context,
+                QqMessageSources = record.Sources
+                    .Select(source => new AiQqMessageSource(source.GroupId, source.GroupName, source.MessageId))
+                    .ToArray()
+            });
         }
         var prior = BuildPriorContext(batch, groupsForModel, readGroupBackground?.Invoke(groupsForModel));
         var request = new AiRequest(batch.Settings.ModelId, corpus ? CorpusQuestion : Question, evidence)

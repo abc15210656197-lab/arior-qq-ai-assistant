@@ -199,6 +199,12 @@ public interface IInboxMessageContextSession
         CancellationToken cancellationToken);
 }
 
+public interface IInboxBatchMessageContextSession
+{
+    Task<DesktopInboxMessageContext?> ReadInboxBatchMessageContextAsync(string scopeKey,
+        IReadOnlyList<string> messageIds, string? requestedAnchor, CancellationToken cancellationToken);
+}
+
 /// <summary>Closed per-run completion state. It never reads prior coverage or source content.</summary>
 public sealed class ArchiveRefreshRunTracker
 {
@@ -262,4 +268,6 @@ public sealed record DesktopInboxPage(IReadOnlyList<CanonicalMessage> Messages, 
 public sealed record DesktopInboxMessageContext(string ScopeKey, DesktopInboxPage Page)
 {
     internal Action? ActivateImagePreviews { get; init; }
+    internal string? AnchorMessageId { get; init; }
+    internal IReadOnlyList<string> BatchMessageIds { get; init; } = [];
 }

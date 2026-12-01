@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -32,6 +33,18 @@ public partial class MainWindow
     private bool _monitorDotBreathing;
     private bool _monitorClosing;
     private int _monitorTransitionRevision;
+    private MonitorReturnRoute? _monitorReturnRoute;
+
+    private enum MonitorDestination { Inbox, Chat, Settings }
+    private sealed record MonitorReturnRoute(MainWindowViewModel Workspace, MonitorDestination Destination,
+        string? GroupId, int SettingsPage);
+
+    private static readonly DependencyPropertyKey CanReturnToModelMonitorPropertyKey =
+        DependencyProperty.RegisterReadOnly(nameof(CanReturnToModelMonitor), typeof(bool), typeof(MainWindow),
+            new PropertyMetadata(false));
+
+    public static readonly DependencyProperty CanReturnToModelMonitorProperty = CanReturnToModelMonitorPropertyKey.DependencyProperty;
+    public bool CanReturnToModelMonitor => (bool)GetValue(CanReturnToModelMonitorProperty);
 
     internal bool IsModelMonitorOpen => ModelMonitorHost?.Visibility == Visibility.Visible && !_monitorClosing;
 
@@ -51,9 +64,11 @@ public partial class MainWindow
         {
             _modelMonitorLifecycleHooked = true;
             PreviewKeyDown += MainWindow_OnModelMonitorPreviewKeyDown;
+            DataContextChanged += (_, _) => ClearMonitorReturnRoute();
             Closed += (_, _) =>
             {
                 PreviewKeyDown -= MainWindow_OnModelMonitorPreviewKeyDown;
+                ClearMonitorReturnRoute();
                 if (_modelActivityHub is not null) _modelActivityHub.Changed -= QueueModelMonitorCapsuleRefresh;
                 _modelActivityHub = null;
                 SetMonitorCapsuleDotBreathing(false);
@@ -71,32 +86,106 @@ public partial class MainWindow
             hub,
             _academicDrawerSource,
             DataContext as MainWindowViewModel,
-            openModelUsage: () =>
+            openModelUsage: () => OpenMonitorDestination(MonitorDestination.Settings,
+                vm => vm.OpenModelUsageCommand.Execute(null)),
+            focusMainChat: () => OpenMonitorDestination(MonitorDestination.Chat, vm =>
             {
-                if (_closed) return;
-                CloseModelMonitor(animate: false);
-                if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
-                if (DataContext is MainWindowViewModel vm) vm.OpenModelUsageCommand.Execute(null);
-            },
-            focusMainChat: () =>
-            {
-                if (_closed) return;
-                CloseModelMonitor(animate: false);
-                if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
-                if (DataContext is MainWindowViewModel vm) vm.ShowAiCommand.Execute(null);
-            },
+                PrepareInboxNavigation(vm);
+                vm.ShowAiCommand.Execute(null);
+            }),
             closeRequested: CloseModelMonitor,
-            openAcademicSettings: () =>
+            openAcademicSettings: () => OpenMonitorDestination(MonitorDestination.Settings, vm => vm.OpenAcademicSettings()),
+            openInboxBatch: (groupId, messageIds) => _ = OpenMonitorInboxBatchAsync(groupId, messageIds));
+    }
+
+    private void OpenMonitorDestination(MonitorDestination destination, Action<MainWindowViewModel> open)
+    {
+        if (_closed || !IsModelMonitorOpen || DataContext is not MainWindowViewModel viewModel) return;
+        CloseModelMonitor(animate: false);
+        CloseAcademicDrawer(animate: false, restoreFocus: false);
+        open(viewModel);
+        TrackMonitorReturnRoute(viewModel, destination);
+    }
+
+    internal async Task OpenMonitorInboxBatchAsync(string groupId, IReadOnlyList<string> messageIds)
+    {
+        if (_closed || !IsModelMonitorOpen || DataContext is not MainWindowViewModel viewModel ||
+            string.IsNullOrWhiteSpace(groupId) || messageIds.Count == 0) return;
+        CloseModelMonitor(animate: false);
+        PrepareInboxNavigation(viewModel);
+        var navigation = viewModel.NavigateToInboxBatchAsync(groupId, messageIds);
+        TrackMonitorReturnRoute(viewModel, MonitorDestination.Inbox, groupId);
+        await ScrollAfterInboxNavigationAsync(viewModel, navigation);
+    }
+
+    private void TrackMonitorReturnRoute(MainWindowViewModel viewModel, MonitorDestination destination, string? groupId = null)
+    {
+        ClearMonitorReturnRoute();
+        var route = new MonitorReturnRoute(viewModel, destination, groupId, viewModel.SettingsPageIndex);
+        if (!IsMonitorDestinationCurrent(route)) return;
+        _monitorReturnRoute = route;
+        viewModel.PropertyChanged += OnMonitorDestinationChanged;
+        SetValue(CanReturnToModelMonitorPropertyKey, true);
+    }
+
+    private bool IsMonitorDestinationCurrent(MonitorReturnRoute route) =>
+        !_closed && ReferenceEquals(route.Workspace, DataContext) && (route.Destination switch
+        {
+            MonitorDestination.Inbox => route.Workspace.IsWorkspaceVisible && route.Workspace.IsInboxMode &&
+                (route.Workspace.ActiveConversation is null || route.Workspace.ActiveConversation.GroupId == route.GroupId),
+            MonitorDestination.Chat => route.Workspace.IsWorkspaceVisible && route.Workspace.IsAiMode,
+            MonitorDestination.Settings => route.Workspace.IsSettingsVisible && route.Workspace.SettingsPageIndex == route.SettingsPage,
+            _ => false
+        });
+
+    private void OnMonitorDestinationChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (sender is MainWindowViewModel viewModel && args.PropertyName is nameof(MainWindowViewModel.IsInboxMode)
+            or nameof(MainWindowViewModel.IsAiMode) or nameof(MainWindowViewModel.IsSettingsVisible)
+            or nameof(MainWindowViewModel.IsHistoryVisible) or nameof(MainWindowViewModel.SettingsPageIndex)
+            or nameof(MainWindowViewModel.ActiveConversation))
+        {
+            ForActiveChat(viewModel, () =>
             {
-                if (_closed || DataContext is not MainWindowViewModel vm) return;
-                CloseModelMonitor(animate: false);
-                vm.OpenAcademicSettings();
+                if (_monitorReturnRoute is { } route && !IsMonitorDestinationCurrent(route)) ClearMonitorReturnRoute();
             });
+        }
+    }
+
+    private void ClearMonitorReturnRoute()
+    {
+        if (_monitorReturnRoute is not { } route) return;
+        _monitorReturnRoute = null;
+        route.Workspace.PropertyChanged -= OnMonitorDestinationChanged;
+        SetValue(CanReturnToModelMonitorPropertyKey, false);
+        if (route.Destination == MonitorDestination.Inbox)
+        {
+            _inboxNavigationVersion++;
+            route.Workspace.ClearInboxMonitorNavigation();
+        }
+    }
+
+    internal bool ReturnToModelMonitor()
+    {
+        if (_monitorReturnRoute is not { } route || !IsMonitorDestinationCurrent(route)) return false;
+        ClearMonitorReturnRoute();
+        if (route.Destination == MonitorDestination.Settings) route.Workspace.IsSettingsVisible = false;
+        OpenModelMonitor();
+        return true;
+    }
+
+    private void ReturnToModelMonitor_OnClick(object sender, RoutedEventArgs e) => ReturnToModelMonitor();
+
+    private void MonitorAwareSettingsBack_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (!ReturnToModelMonitor() && DataContext is MainWindowViewModel viewModel)
+            viewModel.CloseSettingsCommand.Execute(null);
     }
 
     internal void OpenModelMonitor()
     {
         if (_closed || ModelMonitorHost is null) return;
+        ClearMonitorReturnRoute();
         var opening = !IsModelMonitorOpen;
         if (opening)
         {
@@ -157,7 +246,11 @@ public partial class MainWindow
 
     private void MainWindow_OnModelMonitorPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (!e.Handled && e.Key == Key.Escape && IsModelMonitorOpen && ModelMonitorPanel?.LedgerHasKeyboardFocus != true)
+        if (e.Handled) return;
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key == Key.Left && Keyboard.Modifiers == ModifierKeys.Alt && ReturnToModelMonitor())
+            e.Handled = true;
+        else if (key == Key.Escape && IsModelMonitorOpen && ModelMonitorPanel?.LedgerHasKeyboardFocus != true)
         {
             CloseModelMonitor();
             e.Handled = true;

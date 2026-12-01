@@ -59,6 +59,7 @@
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="10,5"/>
       <Setter Property="MinHeight" Value="27"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
       <Setter Property="FontSize" Value="11.5"/>
       <Setter Property="FontWeight" Value="Normal"/>
       <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
@@ -70,7 +71,7 @@
                     BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}"
                     CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
@@ -189,23 +190,21 @@
         <StackPanel x:Name="MaterialFocusPanel" Visibility="Collapsed" Margin="0,10,0,0">
           <WrapPanel x:Name="MaterialAttributionPicker" Margin="0,0,0,8" Visibility="Collapsed"/>
 
-          <Border Background="{StaticResource RailGoldCardBg}" BorderBrush="{StaticResource RailGoldLine}"
+          <StackPanel x:Name="MaterialQqGroupsHost" Visibility="Collapsed"/>
+          <TextBlock x:Name="MaterialQqEmptyText" Visibility="Collapsed" FontSize="11.5"
+                     Foreground="{StaticResource RailMuted}" TextWrapping="Wrap"/>
+
+          <Border x:Name="MaterialPlainCard" Background="{StaticResource RailGoldCardBg}" BorderBrush="{StaticResource RailGoldLine}"
                   BorderThickness="1" CornerRadius="8" Padding="11,9">
-            <StackPanel>
-              <TextBlock x:Name="MaterialPlainHeadingText" Text="本次送给模型的是什么" FontSize="11.5"
-                         FontWeight="SemiBold" Foreground="{StaticResource RailGold}"/>
-              <TextBlock x:Name="MaterialPlainSummaryText" FontSize="12" Foreground="{StaticResource RailInk}"
-                         TextWrapping="Wrap" LineHeight="19" Margin="0,5,0,0"/>
-            </StackPanel>
+            <TextBlock x:Name="MaterialPlainSummaryText" FontSize="12" Foreground="{StaticResource RailInk}"
+                       TextWrapping="Wrap" LineHeight="19"/>
           </Border>
 
           <Expander x:Name="MaterialRawExpander" Style="{StaticResource MonitorRailExpander}"
                     IsExpanded="False" Margin="0,10,0,0">
             <Expander.Header>
               <DockPanel>
-                <TextBlock DockPanel.Dock="Right" Text="结构化原文" FontSize="10.5"
-                           Foreground="{StaticResource RailDim}" VerticalAlignment="Center"/>
-                <TextBlock Text="查看原始送入内容" FontSize="12" Foreground="{StaticResource RailMuted}" VerticalAlignment="Center"/>
+                <TextBlock Text="查看输入详情" FontSize="12" Foreground="{StaticResource RailMuted}" VerticalAlignment="Center"/>
               </DockPanel>
             </Expander.Header>
             <Border BorderBrush="{StaticResource RailGoldLine}" BorderThickness="1,0,0,0" Margin="6,4,0,4" Padding="10,2,0,2">

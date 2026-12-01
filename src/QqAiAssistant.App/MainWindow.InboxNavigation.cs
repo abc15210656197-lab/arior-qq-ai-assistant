@@ -18,24 +18,46 @@ public partial class MainWindow
     internal async Task NavigateToInboxMessageAsync(string? groupId, string messageId)
     {
         if (_closed || DataContext is not MainWindowViewModel viewModel) return;
-        var navigation = ++_inboxNavigationVersion;
+        ClearMonitorReturnRoute();
+        PrepareInboxNavigation(viewModel);
+        await ScrollAfterInboxNavigationAsync(viewModel, viewModel.NavigateToInboxMessageAsync(groupId, messageId), groupId);
+    }
+
+    private void PrepareInboxNavigation(MainWindowViewModel viewModel)
+    {
         CloseAcademicDrawer(animate: false, restoreFocus: false);
         if (viewModel.IsSettingsVisible) viewModel.IsSettingsVisible = false;
         if (viewModel.IsHistoryVisible) viewModel.IsHistoryVisible = false;
         if (viewModel.IsMemoryManagementVisible) viewModel.CloseMemoryManagementCommand.Execute(null);
-        var target = await viewModel.NavigateToInboxMessageAsync(groupId, messageId);
+    }
+
+    private async Task ScrollAfterInboxNavigationAsync(MainWindowViewModel viewModel,
+        Task<InboxMessageViewModel?> targetTask, string? fallbackGroupId = null)
+    {
+        var navigation = ++_inboxNavigationVersion;
+        var target = await targetTask;
         if (_closed || navigation != _inboxNavigationVersion) return;
+        var pageVersion = viewModel.InboxPageVersion;
 
         await Dispatcher.InvokeAsync(() =>
         {
             if (_closed || navigation != _inboxNavigationVersion || !ReferenceEquals(DataContext, viewModel) ||
-                !InboxMessagesList.IsVisible) return;
+                pageVersion != viewModel.InboxPageVersion || !InboxMessagesList.IsVisible || IsModelMonitorOpen) return;
             if (target is not null && viewModel.InboxTimelineMessages.Contains(target))
                 InboxMessagesList.ScrollIntoView(target);
-            else if (target is null && groupId is not null && viewModel.ActiveConversation?.GroupId == groupId &&
+            else if (target is null && fallbackGroupId is not null && viewModel.ActiveConversation?.GroupId == fallbackGroupId &&
                 !viewModel.IsInboxMessageContext && viewModel.InboxTimelineMessages.LastOrDefault() is { } newest)
                 ScrollInboxToBottom(newest);
         }, DispatcherPriority.Loaded);
+    }
+
+    private void InboxPreviousBatchMessage_OnClick(object sender, RoutedEventArgs args) => MoveInboxBatchAnchor(-1);
+    private void InboxNextBatchMessage_OnClick(object sender, RoutedEventArgs args) => MoveInboxBatchAnchor(1);
+
+    private void MoveInboxBatchAnchor(int offset)
+    {
+        if (_closed || _chatViewModel is not { } viewModel) return;
+        _ = ScrollAfterInboxNavigationAsync(viewModel, viewModel.MoveInboxBatchAnchorAsync(offset));
     }
 
     private void OnInboxTimelineWillPrepend()
@@ -62,18 +84,23 @@ public partial class MainWindow
         if (kind == InboxTimelineChangeKind.AppendNewer && FindInboxScrollViewer() is { } beforeScroll)
             wasNearBottom = beforeScroll.ScrollableHeight - beforeScroll.VerticalOffset <= 120;
 
+        var pageVersion = viewModel.InboxPageVersion;
+        var previousExtent = _inboxPrependPreviousExtent;
+        var previousOffset = _inboxPrependPreviousOffset;
+        var prependAnchor = _inboxPrependAnchorItem;
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (_closed || !ReferenceEquals(DataContext, viewModel) || !InboxMessagesList.IsVisible) return;
+            if (_closed || !ReferenceEquals(DataContext, viewModel) || !InboxMessagesList.IsVisible ||
+                pageVersion != viewModel.InboxPageVersion) return;
             if (kind == InboxTimelineChangeKind.PrependOlder)
             {
                 InboxMessagesList.UpdateLayout();
-                if (FindInboxScrollViewer() is { } scroll && scroll.ExtentHeight > _inboxPrependPreviousExtent + 1)
+                if (FindInboxScrollViewer() is { } scroll && scroll.ExtentHeight > previousExtent + 1)
                 {
-                    var delta = scroll.ExtentHeight - _inboxPrependPreviousExtent;
-                    scroll.ScrollToVerticalOffset(_inboxPrependPreviousOffset + delta);
+                    var delta = scroll.ExtentHeight - previousExtent;
+                    scroll.ScrollToVerticalOffset(previousOffset + delta);
                 }
-                else if (_inboxPrependAnchorItem is { } anchor && viewModel.InboxTimelineMessages.Contains(anchor))
+                else if (prependAnchor is { } anchor && viewModel.InboxTimelineMessages.Contains(anchor))
                 {
                     InboxMessagesList.ScrollIntoView(anchor);
                 }

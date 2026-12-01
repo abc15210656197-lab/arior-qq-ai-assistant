@@ -327,6 +327,39 @@ public sealed class ConversationArchiveTests
     }
 
     [Fact]
+    public void InboxBatchContextKeepsActualNeighborsAndFiltersCrossConversationSources()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        archive.BindAccount(Account);
+        var group = new ConversationRef(Account, ConversationKind.Group, Peer);
+        var other = new ConversationRef(Account, ConversationKind.Group, "20003");
+        var timeline = Enumerable.Range(0, 540)
+            .Select(index => Envelope(group, $"message{index}", at: Start.AddSeconds(index))).ToArray();
+        var foreign = Envelope(other, "message10", at: Start.AddSeconds(10));
+        archive.Ingest(timeline[..500]);
+        archive.Ingest([.. timeline[500..], foreign]);
+        var ids = timeline.Select(item => item.Message.MessageId).ToArray();
+
+        string[] requested = [ids[520], foreign.Message.MessageId, ids[480], ids[10], ids[520], "missing"];
+        var context = Assert.IsType<ArchiveConversationMessageContext>(
+            archive.ReadConversationMessageBatchContext(Account, group.ScopeKey, requested));
+        Assert.Equal(new[] { ids[10], ids[480], ids[520] }, context.BatchMessageIds);
+        Assert.Equal(ids[480], context.AnchorMessageId);
+        Assert.Equal(ids[37..537], context.Page.Messages.Select(message => message.MessageId));
+        Assert.Equal(ids[37], context.Page.OlderCursor);
+        Assert.Contains(archive.GetConversationPage(group.ScopeKey, context.Page.OlderCursor).Messages,
+            message => message.MessageId == ids[10]);
+
+        var earlier = Assert.IsType<ArchiveConversationMessageContext>(
+            archive.ReadConversationMessageBatchContext(Account, group.ScopeKey, requested, requestedAnchor: ids[10]));
+        Assert.Equal(ids[10], earlier.AnchorMessageId);
+        Assert.Equal(ids[..27], earlier.Page.Messages.Select(message => message.MessageId));
+        Assert.Equal(timeline.Length, archive.GetConversations().Single(item => item.Descriptor.Identity == group).UnreadMessages);
+        Assert.Null(archive.ReadConversationMessageBatchContext(Account, other.ScopeKey, [ids[10]]));
+    }
+
+    [Fact]
     public void PageByteGuardRunsBeforeInvalidPayloadDecode()
     {
         using var directory = new TestDirectory();
