@@ -222,6 +222,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 ReasoningEffort = reasoningEffort,
                 WorkspaceMemory = plan.WorkspaceMemory,
                 DynamicContextMemory = scopedDynamicMemory,
+                GroupBackgroundScope = plan.GroupBackgroundScope,
                 QuestionAfterMaterial = plan.QuestionAfterMaterial,
                 FullReadResponse = FullReadResponseKind.Findings,
                 IsStandaloneArchiveSummary = ChatQuestionRouting.IsStandaloneSummary(plan.Question),
@@ -1071,6 +1072,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             ReasoningEffort = reasoningEffort,
             WorkspaceMemory = plan.WorkspaceMemory,
             DynamicContextMemory = plan.DynamicContextMemory,
+            GroupBackgroundScope = plan.GroupBackgroundScope,
             QuestionAfterMaterial = plan.QuestionAfterMaterial,
             FullReadResponse = FullReadResponseKind.Arrangement
         }, ConversationFitByteBudget(model));

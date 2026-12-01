@@ -91,7 +91,7 @@
       </Setter>
     </Style>
 
-    <Style x:Key="MonitorRailQqGroupAction" TargetType="Button" BasedOn="{StaticResource MonitorRailHairlineAction}">
+    <Style x:Key="MonitorRailGroupAction" TargetType="Button" BasedOn="{StaticResource MonitorRailHairlineAction}">
       <Setter Property="Background" Value="#FFFAF0"/>
       <Setter Property="BorderBrush" Value="#CDAF77"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -155,7 +155,7 @@
                  Foreground="{StaticResource RailInk}" VerticalAlignment="Center" TextWrapping="Wrap"/>
     </DockPanel>
     <ScrollViewer x:Name="MonitorInspectorScroll" Grid.Row="1" Padding="12,0,9,12"
-                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
       <StackPanel>
         <TextBlock x:Name="FocusSubtitleText" FontSize="11.5" Foreground="{StaticResource RailMuted}"
                    TextWrapping="Wrap" LineHeight="17"/>
@@ -202,6 +202,7 @@
           <WrapPanel x:Name="MaterialAttributionPicker" Margin="0,0,0,8" Visibility="Collapsed"/>
 
           <StackPanel x:Name="MaterialQqGroupsHost" Visibility="Collapsed"/>
+          <StackPanel x:Name="MaterialGroupBackgroundHost" Visibility="Collapsed"/>
           <TextBlock x:Name="MaterialQqEmptyText" Visibility="Collapsed" FontSize="11.5"
                      Foreground="{StaticResource RailMuted}" TextWrapping="Wrap"/>
 

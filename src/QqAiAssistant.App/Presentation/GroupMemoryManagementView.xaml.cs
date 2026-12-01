@@ -82,6 +82,14 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
 
     internal void SelectGroup(string? groupId) => _state.SelectGroup(groupId);
 
+    internal void SetMonitorGroupHint(string? groupName)
+    {
+        GroupSelectionHint.Text = groupName is null ? "从左侧选择群聊，查看和校准它的记忆。" :
+            $"暂时无法显示「{groupName}」的群聊背景和知识卡。";
+    }
+
+    internal void ScrollToGroupStart() => GroupDetailsScroll.ScrollToTop();
+
     /// <summary>Shows the cards for every group in a list placed elsewhere (the 整体记忆 page), kept from the same snapshot.</summary>
     internal void AttachGlobalKnowledge(KnowledgeCardsView view)
     {

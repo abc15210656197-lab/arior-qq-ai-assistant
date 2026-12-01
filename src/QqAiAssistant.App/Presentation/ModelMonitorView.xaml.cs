@@ -37,6 +37,8 @@ internal partial class ModelMonitorView : UserControl
     private Action? _openAcademicSettings;
     private Action<string, IReadOnlyList<string>>? _openInboxBatch;
     private Action<ModelActivityQqMessageGroup>? _openDemoInboxBatch;
+    private Action<ModelMonitorGroupBackgroundTarget>? _openGroupBackground;
+    private Action<ModelMonitorGroupBackgroundTarget>? _openDemoGroupBackground;
 
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _demoCycleTimer;
@@ -52,6 +54,7 @@ internal partial class ModelMonitorView : UserControl
     private DateTimeOffset _demoScenarioStartedUtc = DateTimeOffset.UtcNow;
     private int _demoAutoCycleStep;
     private bool _suppressDemoRadioEvent;
+    private bool _demoDrilldownOpen;
 
     private MonitorSelection _selection = new(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
     private IReadOnlyList<AcademicOpenFragment> _railFragments = [];
@@ -63,7 +66,11 @@ internal partial class ModelMonitorView : UserControl
     private bool _detached;
 
     internal bool IsDemoMode => _demoMode != "live";
+    private bool CanAutoCycleDemo =>
+        !_detached && !_demoDrilldownOpen && IsVisible && IsDemoMode && DemoAutoCycleToggle.IsChecked == true;
     internal bool CanOpenInboxBatch => !_detached && (IsDemoMode ? _openDemoInboxBatch is not null : _openInboxBatch is not null);
+    internal bool CanOpenGroupBackground => !_detached &&
+        (IsDemoMode ? _openDemoGroupBackground is not null : _openGroupBackground is not null);
     internal bool LedgerHasKeyboardFocus => MonitorLedgerHost.IsKeyboardFocusWithin;
 
     public ModelMonitorView()
@@ -84,7 +91,7 @@ internal partial class ModelMonitorView : UserControl
         _demoCycleTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(4.5) };
         _demoCycleTimer.Tick += (_, _) =>
         {
-            if (_detached || !IsVisible || DemoAutoCycleToggle.IsChecked != true)
+            if (!CanAutoCycleDemo)
             {
                 _demoCycleTimer.Stop();
                 return;
@@ -104,7 +111,7 @@ internal partial class ModelMonitorView : UserControl
                 if (_hub is not null) _liveActivitySnapshot = _hub.GetSnapshot();
                 QueueAcademicRefresh();
                 RefreshView();
-                if (IsDemoMode && DemoAutoCycleToggle.IsChecked == true) _demoCycleTimer.Start();
+                if (CanAutoCycleDemo) _demoCycleTimer.Start();
             }
             else
             {
@@ -137,7 +144,9 @@ internal partial class ModelMonitorView : UserControl
         Action? closeRequested = null,
         Action? openAcademicSettings = null,
         Action<string, IReadOnlyList<string>>? openInboxBatch = null,
-        Action<ModelActivityQqMessageGroup>? openDemoInboxBatch = null)
+        Action<ModelActivityQqMessageGroup>? openDemoInboxBatch = null,
+        Action<ModelMonitorGroupBackgroundTarget>? openGroupBackground = null,
+        Action<ModelMonitorGroupBackgroundTarget>? openDemoGroupBackground = null)
     {
         UnsubscribeSources();
         if (!ReferenceEquals(_academicSource, academicSource))
@@ -156,6 +165,8 @@ internal partial class ModelMonitorView : UserControl
         _openAcademicSettings = openAcademicSettings;
         _openInboxBatch = openInboxBatch;
         _openDemoInboxBatch = openDemoInboxBatch;
+        _openGroupBackground = openGroupBackground;
+        _openDemoGroupBackground = openDemoGroupBackground;
 
         _liveActivitySnapshot = _hub.GetSnapshot();
         _hub.Changed += OnHubChanged;
@@ -218,7 +229,7 @@ internal partial class ModelMonitorView : UserControl
         }
         RefreshView();
         if (animate && pageChanged && IsVisible)
-            AcademicDrawer.Reveal(showLedger ? MonitorLedgerHost : LiveGalaxyPanel, offset: 5);
+            MotionReveal.Play(showLedger ? MonitorLedgerHost : LiveGalaxyPanel, offsetY: 0, durationMs: 170);
     }
 
     private void UnsubscribeSources()
@@ -530,7 +541,7 @@ internal partial class ModelMonitorView : UserControl
                     new(ModelMaterialKind.Dedup, "查重清单", "已建事项查重清单", 10800, 19, 23,
                         "已建事项查重条目：19 项（10.5 KB）\n· [Task] 微积分第六章习题\n· [Schedule] 线性代数期中测验",
                         "送入了 19 条你已经保存的近 14 天日程与待办，让模型核对新通知是不是重复提醒或变更通知。\n包含事项示例：\n1. 微积分第六章习题（待办）\n2. 线性代数期中测验（日程）"),
-                    new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 13,
+                    DemoGroupBackground("demo-jx", "2026级健雄书院通知群", 6040, 4, 13,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204；智c=智能计算C语言\",\"user_group_note\":null}",
                         "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡，用来理解群内简称与语境：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204；智c=智能计算C语言"),
                     DemoQqMessages("demo-jx", "2026级健雄书院通知群", 5260, 2, 11),
@@ -553,7 +564,7 @@ internal partial class ModelMonitorView : UserControl
                     new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 9200, 1, 39,
                         "系统规则指令：9.0 KB\n任务说明：群聊背景与术语知识卡提炼指令",
                         "告诉模型怎么总结这个群：通读本批群消息，提炼群用途、发布者角色和近期推进事项，不覆盖你已手动确认的内容。"),
-                    new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 26,
+                    DemoGroupBackground("demo-jx", "2026级健雄书院通知群", 6040, 4, 26,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204\",\"user_confirmed_clarifications\":null}",
                         "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡，用于增量比对冲突与重复：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204"),
                     DemoQqMessages("demo-jx", "2026级健雄书院通知群", 4560, 18, 20),
@@ -576,7 +587,7 @@ internal partial class ModelMonitorView : UserControl
                     new(ModelMaterialKind.ChatHistory, "对话历史", "当前会话历史", 7900, 6, 39,
                         "历史对话轮次：6 轮\n本轮提问：帮我查一下本周微积分和线代答疑时间地点",
                         "附带了当前对话之前的 6 轮问答记录，方便模型衔接上下文。\n本轮你的提问：帮我查一下本周微积分和线代答疑时间地点。"),
-                    new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 30,
+                    DemoGroupBackground("demo-jx", "2026级健雄书院通知群", 6040, 4, 30,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204\"}",
                         "向模型提供了「2026级健雄书院通知群」的背景简介与课程简称知识卡。"),
                     DemoQqMessages("demo-jx", "2026级健雄书院通知群", 1600, 2, 8),
@@ -595,6 +606,13 @@ internal partial class ModelMonitorView : UserControl
         new(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", bytes, count, percent, name)
         {
             QqMessageGroups = [new(groupId, name, Enumerable.Range(1, count).Select(index => $"{groupId}-{index}").ToArray())]
+        };
+
+    private static ModelActivityMaterial DemoGroupBackground(string groupId, string name, int bytes, int count,
+        int percent, string snapshot, string summary) =>
+        new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", bytes, count, percent, snapshot, summary)
+        {
+            GroupBackgroundTargets = [new(groupId, name, snapshot)]
         };
 
     private static ModelActivityCallSnapshot BuildDemoSplitMemoryCall(string callId, string modelId, DateTimeOffset anchorUtc) => callId switch
@@ -625,7 +643,7 @@ internal partial class ModelMonitorView : UserControl
             anchorUtc.AddSeconds(-15), null, ModelCallOutcome.Running, "模型提炼中", 2, 22600,
             [
                 DemoQqMessages("demo-jx", "2026级健雄书院通知群", 16200, 18, 72),
-                new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 4200, 4, 19,
+                DemoGroupBackground("demo-jx", "2026级健雄书院通知群", 4200, 4, 19,
                     "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204\"}",
                     "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204"),
                 new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 1800, 1, 8,
@@ -642,13 +660,16 @@ internal partial class ModelMonitorView : UserControl
         _ => new ModelActivityCallSnapshot(
             "demo-mem-3", ModelPlanetKind.Memory, TokenAuditProvider.CodexCli, TokenAuditCallKind.AcademicGroupBackground,
             "微积分答疑群", "群聊记忆 · 综合整理", modelId, "low",
-            anchorUtc.AddSeconds(-8), null, ModelCallOutcome.Running, "综合整合中", 2, 17800,
+            anchorUtc.AddSeconds(-8), null, ModelCallOutcome.Running, "综合整合中", 2, 19800,
             [
-                DemoQqMessages("demo-calc", "微积分答疑群", 14100, 26, 79),
-                new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 2900, 1, 16,
+                DemoQqMessages("demo-calc", "微积分答疑群", 14100, 26, 71),
+                DemoGroupBackground("demo-calc", "微积分答疑群", 2000, 1, 10,
+                    "{\"derived_group_background\":\"交流微积分习题、作业和助教答疑。\",\"knowledge_card\":\"助教在每周五晚前发布习题解答。\"}",
+                    "微积分习题、作业和助教答疑。助教在每周五晚前发布习题解答。"),
+                new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 2900, 1, 15,
                     "系统规则指令：2.9 KB",
                     "告诉模型如何把多个分批总结整合为 400–1200 字的简洁群记忆，并清除已被回答的旧疑问。"),
-                new(ModelMaterialKind.Profile, "整体记忆", "个人整体记忆", 800, 1, 5,
+                new(ModelMaterialKind.Profile, "整体记忆", "个人整体记忆", 800, 1, 4,
                     "南京大学 2026 级技术科学试验班，大一修读微积分、线性代数、智c。",
                     "送入了你的个人整体背景：\n· 南京大学 2026 级技术科学试验班，大一修读微积分、线性代数、智c。")
             ],
@@ -842,7 +863,6 @@ internal partial class ModelMonitorView : UserControl
 
     private static IReadOnlyList<ModelActivityMaterial> BuildPrepAcademicMaterials(AcademicProcessingLiveState? live)
     {
-        var groupLabel = !string.IsNullOrWhiteSpace(live?.ActiveGroupName) ? $"「{live!.ActiveGroupName}」" : "当前学业通知群";
         var list = new List<ModelActivityMaterial>
         {
             new(ModelMaterialKind.Rules, "整理说明", "整理说明与规则", 0, 0, 0,
@@ -853,7 +873,7 @@ internal partial class ModelMonitorView : UserControl
                 "正在汇总你已保存的日程与待办，马上发给模型核对查重。"),
             new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 0, 0, 0,
                 "正在读取该群背景摘要与生效知识卡…",
-                $"正在读取{groupLabel}的已有背景简介与知识卡。")
+                "等待本批群聊背景与知识卡。")
         };
         var msgCount = Math.Max(live?.ActiveMessageTotalCount ?? 0, live?.ActiveMessages.Count ?? 0);
         var groups = (live?.ActiveMessages ?? [])
@@ -1004,7 +1024,7 @@ internal partial class ModelMonitorView : UserControl
 
     private void DemoAutoCycle_OnClick(object sender, RoutedEventArgs e)
     {
-        if (IsDemoMode && DemoAutoCycleToggle.IsChecked == true)
+        if (CanAutoCycleDemo)
         {
             _demoAutoCycleStep = 1;
             SelectDemoScenario(AutoCycleOrder[_demoAutoCycleStep], fromAutoCycle: true);
@@ -1027,6 +1047,22 @@ internal partial class ModelMonitorView : UserControl
         if (IsDemoMode) _openDemoInboxBatch?.Invoke(group);
         else OpenInboxBatch(group.GroupId, group.MessageIds);
     }
+
+    internal void OpenGroupBackground(ModelMonitorGroupBackgroundTarget target)
+    {
+        if (!CanOpenGroupBackground) return;
+        if (IsDemoMode) _openDemoGroupBackground?.Invoke(target);
+        else _openGroupBackground?.Invoke(target);
+    }
+
+    internal void SetDemoDrilldownOpen(bool open)
+    {
+        _demoDrilldownOpen = open;
+        if (CanAutoCycleDemo) _demoCycleTimer.Start();
+        else _demoCycleTimer.Stop();
+    }
+
+    internal void ShowGroupBackgroundNavigationNotice(string text) => ShowNotice(text);
 
     private void HeaderUsage_OnClick(object sender, RoutedEventArgs e) => _openModelUsage?.Invoke();
 

@@ -188,13 +188,18 @@ public sealed partial class AcademicGroupBackgroundReader
                     derived_batch_notes = index == 0 ? findingsText : null
                 }, Options)
             }).Concat(oldParagraphs.Select((paragraph, index) => new AiEvidence(AcademicMemoryWire.RecordId(sources.Length + index + 1), paragraph.Text,
-                    JsonSerializer.Serialize(new { record_scope = "previous_memory", paragraph_id = ParagraphId(paragraph.Index) }, Options)))).ToArray();
+                JsonSerializer.Serialize(new { record_scope = "previous_memory", paragraph_id = ParagraphId(paragraph.Index) }, Options))
+            {
+                IsPriorGroupBackground = true
+            })).ToArray();
             var memory = CaptureMemoryInputs(profile);
             return new AiRequest(_modelId, IncrementalInstruction + IncrementalOutputRules +
                 (_generateQuestions ? AcademicQuestionPolicy.AnswerOptions : NoQuestionsInstruction), evidence)
             {
                 IsAcademicMemoryLearning = true, IsAcademicGroupBackground = true, ReasoningEffort = _reasoningEffort, MaximumOutputTokens = 8192,
-                WorkspaceMemory = memory.Workspace, DynamicContextMemory = memory.Context
+                WorkspaceMemory = memory.Workspace, DynamicContextMemory = memory.Context,
+                PriorGroupBackground = oldParagraphs.Length == 0 ? null :
+                    new(groupId, groupName, string.Join("\n\n", oldParagraphs.Select(paragraph => paragraph.Text)))
             };
         }
 

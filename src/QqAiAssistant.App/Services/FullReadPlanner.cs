@@ -50,6 +50,7 @@ public sealed class FullReadPlan
     public IReadOnlyList<AiConversationTurn> ConversationTurns { get; }
     internal string? WorkspaceMemory { get; }
     internal string? DynamicContextMemory { get; }
+    internal IReadOnlyDictionary<string, string>? GroupBackgroundScope { get; init; }
     public void EnsureScopeStillActive() => _scopeManager.GetActive(ScopeGeneration);
 }
 
@@ -350,9 +351,16 @@ public sealed class FullReadPlanner
             $"范围内全部已归档可见文本将发送至{_recipient}；这不代表完整QQ历史，未收录的历史和网页正文不可见。" +
             (attachments.Length > 0 ? "本次选定的附件文字单元也将发送至同一服务；这不表示已读取其他附件、图片或网页。" : "") +
             "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
+        var backgroundScope = activeGroupIds.ToDictionary(id => id, _ => "", StringComparer.Ordinal);
+        foreach (var message in unique.Values.DistinctBy(message => message.GroupId, StringComparer.Ordinal))
+            backgroundScope[message.GroupId] = message.GroupDisplayName;
         return new FullReadPlan(_scopeManager, generation, trimmedQuestion, unique.Count, textCount,
             batches.AsReadOnly(), new ReadOnlyDictionary<string, AiEvidence>(sources), notice, retainedContext,
-            attachments.Length, background, workspaceMemory, dynamicContextMemory) { QuestionAfterMaterial = questionAfterMaterial };
+            attachments.Length, background, workspaceMemory, dynamicContextMemory)
+        {
+            QuestionAfterMaterial = questionAfterMaterial,
+            GroupBackgroundScope = backgroundScope
+        };
 
         void AddOriginal(AiEvidence original)
         {

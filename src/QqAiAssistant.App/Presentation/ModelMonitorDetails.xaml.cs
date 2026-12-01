@@ -46,6 +46,9 @@ internal partial class ModelMonitorDetails : UserControl
     private IReadOnlyList<ModelActivityQqMessageGroup> _renderedQqMessageGroups = [];
     private IReadOnlyList<ModelActivityQqMessageGroup>[] _renderedQqGroupSources = [];
     private IReadOnlyList<ModelActivityQqMessageGroup> _mergedQqMessageGroups = [];
+    private IReadOnlyList<ModelMonitorGroupBackgroundTarget>[] _backgroundTargetSets = [];
+    private IReadOnlyList<ModelMonitorGroupBackgroundTarget> _mergedBackgroundTargets = [];
+    private IReadOnlyList<ModelMonitorGroupBackgroundTarget> _renderedBackgroundTargets = [];
     private string[] _renderedMaterialChoiceIds = [];
     private string? _renderedMaterialChoiceSelection;
     private string[] _renderedStages = [];
@@ -55,7 +58,7 @@ internal partial class ModelMonitorDetails : UserControl
     internal MonitorSelection Selection => _selection;
     internal event Action? CloseRequested;
     private sealed record MaterialDisclosure(TextBlock Label, TextBlock Usage, Border Details, Button? RawToggle, Border? RawContent,
-        StackPanel? QqGroups, TextBlock? QqEmpty);
+        StackPanel? QqGroups, TextBlock? QqEmpty, StackPanel? BackgroundGroups);
     private sealed record SplitCallCard(Border Frame, TextBlock Title, TextBlock Status, Button Abort,
         IReadOnlyList<TextBlock> Stages, IReadOnlyDictionary<ModelMaterialKind, (Border Frame, TextBlock Label)> Materials);
 
@@ -489,6 +492,47 @@ internal partial class ModelMonitorDetails : UserControl
             ? Visibility.Visible
             : Visibility.Collapsed;
         MaterialRawBodyText.Text = selectedMat?.PreviewText ?? "";
+
+        if (matKind == ModelMaterialKind.GroupBackground)
+        {
+            var targets = _selection.CallId is null && activeMatches.Length > 0
+                ? MergeActiveBackgroundTargets(activeMatches.Select(match => match.Material.GroupBackgroundTargets).ToArray())
+                : selectedMat?.GroupBackgroundTargets ?? [];
+            if (!targets.SequenceEqual(_renderedBackgroundTargets))
+            {
+                UpdateGroupBackgroundRows(MaterialGroupBackgroundHost, targets);
+                _renderedBackgroundTargets = targets;
+            }
+            MaterialGroupBackgroundHost.Visibility = targets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_selection.CallId is null && activeMatches.Length > 1 && targets.Count > 1)
+            {
+                // The global material view lists every participating group, while per-call previews stay scoped.
+                FocusSubtitleText.Visibility = Visibility.Collapsed;
+                FocusMetaText.Visibility = Visibility.Collapsed;
+                MaterialAttributionPicker.Visibility = Visibility.Collapsed;
+                MaterialPlainCard.Visibility = Visibility.Collapsed;
+                MaterialRawExpander.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                FocusSubtitleText.Visibility = Visibility.Visible;
+                FocusMetaText.Visibility = Visibility.Visible;
+                MaterialPlainCard.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private IReadOnlyList<ModelMonitorGroupBackgroundTarget> MergeActiveBackgroundTargets(
+        IReadOnlyList<ModelMonitorGroupBackgroundTarget>[] targetSets)
+    {
+        if (targetSets.Length != _backgroundTargetSets.Length ||
+            !targetSets.Zip(_backgroundTargetSets).All(pair => pair.First.SequenceEqual(pair.Second)))
+        {
+            _backgroundTargetSets = targetSets;
+            _mergedBackgroundTargets = targetSets.Length == 1 ? targetSets[0] :
+                ModelActivityHub.MergeGroupBackgroundTargets(targetSets.SelectMany(targets => targets));
+        }
+        return _mergedBackgroundTargets;
     }
 
     private static IEnumerable<IReadOnlyList<ModelActivityQqMessageGroup>> QqGroupLists(
@@ -577,14 +621,7 @@ internal partial class ModelMonitorDetails : UserControl
         foreach (var group in groups)
         {
             var content = new DockPanel { IsHitTestVisible = false };
-            var chevron = new TextBlock
-            {
-                Text = "›",
-                FontSize = 14,
-                Foreground = RailGoldBrush,
-                Margin = new Thickness(8, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            var chevron = GroupNavigationChevron();
             DockPanel.SetDock(chevron, Dock.Right);
             content.Children.Add(chevron);
             var count = new TextBlock
@@ -609,7 +646,7 @@ internal partial class ModelMonitorDetails : UserControl
             var action = new Button
             {
                 Content = content,
-                Style = (Style)FindResource("MonitorRailQqGroupAction")
+                Style = (Style)FindResource("MonitorRailGroupAction")
             };
             SetQqMessageRowData(action, group);
             var createdInDemoMode = _owner.IsDemoMode;
@@ -647,6 +684,64 @@ internal partial class ModelMonitorDetails : UserControl
         };
         row.LostMouseCapture += (_, _) => press = null;
     }
+
+    private void UpdateGroupBackgroundRows(StackPanel host, IReadOnlyList<ModelMonitorGroupBackgroundTarget> targets)
+    {
+        var incoming = targets.ToDictionary(target => target.GroupId, StringComparer.Ordinal);
+        for (var index = host.Children.Count - 1; index >= 0; index--)
+        {
+            var row = (Button)host.Children[index];
+            if (row.Tag is ModelMonitorGroupBackgroundTarget previous && incoming.Remove(previous.GroupId, out var next))
+                SetGroupBackgroundRowData(row, next);
+            else
+                host.Children.RemoveAt(index);
+        }
+
+        foreach (var target in targets.Where(target => incoming.ContainsKey(target.GroupId)))
+        {
+            var content = new DockPanel { IsHitTestVisible = false };
+            var chevron = GroupNavigationChevron();
+            DockPanel.SetDock(chevron, Dock.Right);
+            content.Children.Add(chevron);
+            var name = new TextBlock
+            {
+                Foreground = RailInkBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            name.SetBinding(TextBlock.TextProperty, new Binding(nameof(ModelMonitorGroupBackgroundTarget.GroupName)));
+            content.Children.Add(name);
+            var row = new Button { Content = content, Style = (Style)FindResource("MonitorRailGroupAction") };
+            SetGroupBackgroundRowData(row, target);
+            var createdInDemoMode = _owner.IsDemoMode;
+            row.Click += (_, args) =>
+            {
+                args.Handled = true;
+                if (_owner.IsDemoMode == createdInDemoMode && row.Tag is ModelMonitorGroupBackgroundTarget source)
+                    _owner.OpenGroupBackground(source);
+            };
+            CancelGroupClickOnDrag(row);
+            host.Children.Add(row);
+        }
+    }
+
+    private void SetGroupBackgroundRowData(Button row, ModelMonitorGroupBackgroundTarget target)
+    {
+        row.Tag = target;
+        row.DataContext = target;
+        row.IsEnabled = _owner.CanOpenGroupBackground;
+        row.ToolTip = $"打开群聊背景与知识卡 · {target.GroupName}";
+        AutomationProperties.SetName(row, $"打开群聊背景与知识卡，{target.GroupName}");
+    }
+
+    private static TextBlock GroupNavigationChevron() => new()
+    {
+        Text = "›",
+        FontSize = 14,
+        Foreground = RailGoldBrush,
+        Margin = new Thickness(8, 0, 0, 0),
+        VerticalAlignment = VerticalAlignment.Center
+    };
 
     private void RenderSplitCallCards(ModelActivityCallSnapshot[] calls, string? selectedId, string[] stages, DateTimeOffset now)
     {
@@ -895,6 +990,9 @@ internal partial class ModelMonitorDetails : UserControl
                         UpdateQqMessageRows(groups, material.QqMessageGroups);
                         empty.Visibility = material.QqMessageGroups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                     }
+                    if (disclosure.BackgroundGroups is { } backgroundGroups &&
+                        !_renderedMaterials[i].GroupBackgroundTargets.SequenceEqual(material.GroupBackgroundTargets))
+                        UpdateGroupBackgroundRows(backgroundGroups, material.GroupBackgroundTargets);
                 }
                 _renderedMaterials = materials;
             }
@@ -996,6 +1094,7 @@ internal partial class ModelMonitorDetails : UserControl
             Border? rawContent = null;
             StackPanel? qqGroups = null;
             TextBlock? qqEmpty = null;
+            StackPanel? backgroundGroups = null;
             if (kindCaptured == ModelMaterialKind.QqMessages)
             {
                 qqGroups = new StackPanel();
@@ -1011,6 +1110,12 @@ internal partial class ModelMonitorDetails : UserControl
             }
             else
             {
+                if (kindCaptured == ModelMaterialKind.GroupBackground)
+                {
+                    backgroundGroups = new StackPanel();
+                    UpdateGroupBackgroundRows(backgroundGroups, mat.GroupBackgroundTargets);
+                    detailBox.Children.Add(backgroundGroups);
+                }
                 detailBox.Children.Add(new TextBlock
                 {
                     Text = mat.EffectivePlainSummary,
@@ -1059,7 +1164,7 @@ internal partial class ModelMonitorDetails : UserControl
                 Padding = new Thickness(9, 7, 9, 7),
                 Child = detailBox
             };
-            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent, qqGroups, qqEmpty));
+            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent, qqGroups, qqEmpty, backgroundGroups));
             container.Children.Add(details);
             MaterialsListHost.Children.Add(rowBorder);
         }

@@ -191,6 +191,8 @@ internal static class AiRequestPolicy
             WorkspaceMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.Capture(request.WorkspaceMemory, error),
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(request.WorkspaceFeedback, error),
             DynamicContextMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.CaptureDynamic(request.DynamicContextMemory, error),
+            GroupBackgroundScope = isQuoteRepair ? null : request.GroupBackgroundScope,
+            PriorGroupBackground = isQuoteRepair ? null : request.PriorGroupBackground,
             ConversationTurns = conversationTurns, MaximumOutputTokens = request.MaximumOutputTokens, ReasoningEffort = request.ReasoningEffort,
             AppendSession = request.AppendSession
         };

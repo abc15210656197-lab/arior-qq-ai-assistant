@@ -21,6 +21,7 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     public AiLocalAttachmentSource? LocalAttachment { get; init; }
     /// <summary>Local archive identities for evidence whose wire ID is an alias or whose quotes span messages.</summary>
     internal IReadOnlyList<AiQqMessageSource> QqMessageSources { get; init; } = [];
+    internal bool IsPriorGroupBackground { get; init; }
     internal string? AcademicContextFor { get; init; }
     internal string? AcademicLookupStatus { get; init; }
     internal IReadOnlyList<AcademicCatalogScheduleEvidence> AcademicPriorScheduleEvidence { get; init; } = [];
@@ -201,6 +202,10 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     public string? WorkspaceMemory { get; init; }
     /// <summary>Account-scoped, model-derived background, never confirmed identity or source evidence.</summary>
     internal string? DynamicContextMemory { get; init; }
+    /// <summary>Exact local QQ identities that the per-group rows in dynamic context may refer to.</summary>
+    internal IReadOnlyDictionary<string, string>? GroupBackgroundScope { get; init; }
+    /// <summary>Previously saved group memory supplied as evidence during incremental memory synthesis.</summary>
+    internal ModelMonitorGroupBackgroundTarget? PriorGroupBackground { get; init; }
     public int? MaximumOutputTokens { get; init; }
     public string? ReasoningEffort { get; init; }
 }

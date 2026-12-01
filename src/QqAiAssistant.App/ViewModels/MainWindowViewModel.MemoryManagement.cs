@@ -4,6 +4,7 @@ public sealed partial class MainWindowViewModel
 {
     private bool _memoryManagementVisible;
     private string? _selectedMemoryGroupId;
+    private string? _monitorMemoryGroupId;
 
     public RelayCommand OpenMemoryManagementCommand { get; private set; } = null!;
     public RelayCommand CloseMemoryManagementCommand { get; private set; } = null!;
@@ -19,6 +20,7 @@ public sealed partial class MainWindowViewModel
                 IsHistoryVisible = false;
                 IsInboxMode = false; // Also cancels in-flight inbox reads before their unread writes.
             }
+            else _monitorMemoryGroupId = null;
             RefreshMemoryConversationSelection();
             OnPropertyChanged(nameof(IsAiMode));
             OnPropertyChanged(nameof(IsMemoryDataVisible));
@@ -37,9 +39,26 @@ public sealed partial class MainWindowViewModel
         ArgumentNullException.ThrowIfNull(conversation);
         if (_disposed || !IsMemoryManagementVisible || !Groups.Contains(conversation) ||
             !conversation.IsGroup || conversation.IsBulkSelectionIgnored) return;
+        if (_monitorMemoryGroupId != conversation.GroupId) _monitorMemoryGroupId = null;
         SelectedMemoryGroupId = conversation.GroupId;
         RefreshMemoryConversationSelection();
     }
+
+    internal bool OpenMonitorGroupMemory(string groupId)
+    {
+        if (_disposed || !CanManageWorkspace || !Groups.Any(group => group.GroupId == groupId &&
+            group.IsGroup && !group.IsBulkSelectionIgnored)) return false;
+
+        // Install the exact target before the window shows the memory page.
+        _monitorMemoryGroupId = groupId;
+        SelectedMemoryGroupId = groupId;
+        var alreadyOpen = IsMemoryManagementVisible;
+        IsMemoryManagementVisible = true;
+        if (alreadyOpen) RefreshMemoryConversationSelection();
+        return true;
+    }
+
+    internal void ClearMonitorGroupMemoryTarget() => _monitorMemoryGroupId = null;
 
     private void InitializeMemoryManagement()
     {
@@ -50,7 +69,9 @@ public sealed partial class MainWindowViewModel
     private void RefreshMemoryConversationSelection()
     {
         var eligible = Groups.Where(group => group.IsGroup && !group.IsBulkSelectionIgnored).ToArray();
-        if (!eligible.Any(group => group.GroupId == SelectedMemoryGroupId))
+        if (_monitorMemoryGroupId is { } requested)
+            SelectedMemoryGroupId = eligible.Any(group => group.GroupId == requested) ? requested : null;
+        else if (!eligible.Any(group => group.GroupId == SelectedMemoryGroupId))
             SelectedMemoryGroupId = IsMemoryManagementVisible
                 ? (eligible.FirstOrDefault(group => ReferenceEquals(group, ActiveConversation)) ?? eligible.FirstOrDefault())?.GroupId
                 : null;

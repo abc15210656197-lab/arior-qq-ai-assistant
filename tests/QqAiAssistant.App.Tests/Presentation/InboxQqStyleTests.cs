@@ -279,6 +279,8 @@ public sealed class InboxQqStyleTests
             window.OpenModelMonitor();
             SettleLayout();
             var monitor = Assert.IsType<ModelMonitorView>(window.FindName("ModelMonitorPanel"));
+            var monitorHost = Assert.IsType<Grid>(window.FindName("ModelMonitorHost"));
+            WaitUntil(() => monitorHost.IsHitTestVisible && monitorHost.Clip is null);
             var selection = new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages);
             var detail = monitor.OpenDetail(selection);
             SettleLayout();
@@ -345,6 +347,7 @@ public sealed class InboxQqStyleTests
                     ModelMonitorSourceRowsTests.ActivateAtLabel(window, button, source.GroupName);
                     SettleLayout();
                     var preview = Assert.IsType<ModelMonitorDemoInbox>(window.FindName("ModelMonitorDemoInboxPanel"));
+                    WaitUntil(() => !qq.IsVisible && preview.Opacity >= 0.999);
                     Assert.True(preview.IsVisible);
                     Assert.False(qq.IsVisible);
                     Assert.Equal("测试模式 · 模拟收件", Assert.IsType<TextBlock>(preview.FindName("DemoInboxModeLabel")).Text);
@@ -360,6 +363,7 @@ public sealed class InboxQqStyleTests
                     Assert.True(backToMonitor.IsVisible);
                     backToMonitor.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, backToMonitor));
                     SettleLayout();
+                    WaitUntil(() => !preview.IsVisible && qq.IsVisible);
                     Assert.True(monitor.IsDemoMode);
                     Assert.True(qq.IsVisible);
                     Assert.Contains(button, list.Children.Cast<UIElement>());
@@ -372,6 +376,14 @@ public sealed class InboxQqStyleTests
         {
             window.UpdateLayout();
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        }
+
+        void WaitUntil(Func<bool> ready)
+        {
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            while (!ready() && timeout.Elapsed < TimeSpan.FromSeconds(3))
+                window.Dispatcher.Invoke(() => Thread.Sleep(8), DispatcherPriority.ApplicationIdle);
+            Assert.True(ready(), "The monitor navigation did not settle.");
         }
 
         void SaveOptionalInboxCapture(string filename = "inbox.png")

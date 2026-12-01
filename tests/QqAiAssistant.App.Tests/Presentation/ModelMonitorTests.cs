@@ -453,6 +453,7 @@ public sealed class ModelMonitorTests
             Assert.Contains("健雄书院", matPlain.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("derived_group_background", matPlain.Text, StringComparison.Ordinal);
             Assert.False(matRawExpander.IsExpanded);
+            AssertInspectorKeepsTextWidth(material, matPlain, matRawExpander);
 
             if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForMaterial)
             {
@@ -547,7 +548,7 @@ public sealed class ModelMonitorTests
             ledgerTabButton.IsChecked = true;
             mainWindow.UpdateLayout();
             var ledgerHost = Assert.IsType<ContentControl>(monitor.FindName("MonitorLedgerHost"));
-            if (SystemParameters.ClientAreaAnimation) Assert.IsType<TranslateTransform>(ledgerHost.RenderTransform);
+            Assert.True(ledgerHost.RenderTransform.Value.IsIdentity);
             var legacyLedger = Assert.IsType<AcademicDrawer>(ledgerHost.Content);
             Assert.True(SpinWait.SpinUntil(() =>
             {
@@ -568,8 +569,7 @@ public sealed class ModelMonitorTests
             livePageButton.IsChecked = true;
             Assert.False(legacyLedger.IsVisible);
             Assert.True(canvas.IsVisible);
-            if (SystemParameters.ClientAreaAnimation)
-                Assert.IsType<TranslateTransform>(Assert.IsType<Grid>(monitor.FindName("LiveGalaxyPanel")).RenderTransform);
+            Assert.True(Assert.IsType<Grid>(monitor.FindName("LiveGalaxyPanel")).RenderTransform.Value.IsIdentity);
             ledgerTabButton.IsChecked = true;
             Assert.Same(legacyLedger, ledgerHost.Content);
             Assert.True(failedFilter.IsChecked == true);
@@ -602,6 +602,51 @@ public sealed class ModelMonitorTests
         finally
         {
             mainWindow.Close();
+        }
+    }
+
+    private static void AssertInspectorKeepsTextWidth(ModelMonitorDetails detail, TextBlock summary, Expander raw)
+    {
+        var scroll = Assert.IsType<ScrollViewer>(detail.FindName("MonitorInspectorScroll"));
+        var surface = Assert.IsType<Border>(detail.Parent);
+        var height = surface.Height;
+        var maxHeight = scroll.MaxHeight;
+        try
+        {
+            // Start with room for the summary, then cross the scrollbar threshold by opening the actual raw input.
+            surface.Height = 640;
+            surface.UpdateLayout();
+            scroll.MaxHeight = Math.Ceiling(scroll.ExtentHeight + scroll.Padding.Top + scroll.Padding.Bottom) + 2;
+            surface.UpdateLayout();
+            Assert.Equal(0, scroll.ScrollableHeight);
+            var textWidth = summary.ActualWidth;
+            var textHeight = summary.ActualHeight;
+            var viewportWidth = scroll.ViewportWidth;
+            Assert.True(textWidth > 0);
+            var bar = Assert.IsType<ScrollBar>(scroll.Template.FindName("PART_VerticalScrollBar", scroll));
+            Assert.False(bar.IsHitTestVisible);
+            raw.IsExpanded = true;
+            surface.UpdateLayout();
+            Assert.True(scroll.ScrollableHeight > 0);
+            Assert.True(bar.IsHitTestVisible);
+            Assert.Equal(viewportWidth, scroll.ViewportWidth, 2);
+            Assert.Equal(textWidth, summary.ActualWidth, 2);
+            Assert.Equal(textHeight, summary.ActualHeight, 2);
+            scroll.ScrollToEnd();
+            surface.UpdateLayout();
+            Assert.True(scroll.VerticalOffset > 0);
+            Assert.Equal(textWidth, summary.ActualWidth, 2);
+            raw.IsExpanded = false;
+            surface.UpdateLayout();
+            Assert.Equal(0, scroll.ScrollableHeight);
+            Assert.Equal(textWidth, summary.ActualWidth, 2);
+        }
+        finally
+        {
+            raw.IsExpanded = false;
+            scroll.MaxHeight = maxHeight;
+            surface.Height = height;
+            surface.UpdateLayout();
         }
     }
 
@@ -643,7 +688,7 @@ public sealed class ModelMonitorTests
     {
         if (!SystemParameters.ClientAreaAnimation) return;
         var frame = new DispatcherFrame();
-        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(350) };
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(520) };
         timer.Tick += (_, _) =>
         {
             timer.Stop();

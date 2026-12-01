@@ -31,12 +31,11 @@ public partial class MainWindow
     private bool _modelMonitorLifecycleHooked;
     private int _monitorCapsuleRefreshQueued;
     private bool _monitorDotBreathing;
-    private bool _monitorClosing;
-    private int _monitorTransitionRevision;
     private MonitorReturnRoute? _monitorReturnRoute;
-    private IInputElement? _demoInboxReturnFocus;
+    private FrameworkElement? _monitorDemoDestination;
+    private IInputElement? _monitorDemoReturnFocus;
 
-    private enum MonitorDestination { Inbox, Chat, Settings }
+    private enum MonitorDestination { Inbox, Chat, Settings, GroupMemory }
     private sealed record MonitorReturnRoute(MainWindowViewModel Workspace, MonitorDestination Destination,
         string? GroupId, int SettingsPage);
 
@@ -49,7 +48,7 @@ public partial class MainWindow
 
     internal bool IsModelMonitorOpen => ModelMonitorHost?.Visibility == Visibility.Visible && !_monitorClosing;
     internal bool IsModelMonitorDemoInboxOpen => IsModelMonitorOpen &&
-        ModelMonitorDemoInboxPanel?.Visibility == Visibility.Visible;
+        ReferenceEquals(_monitorDemoDestination, ModelMonitorDemoInboxPanel);
 
     internal void ConfigureModelMonitor(ModelActivityHub hub)
     {
@@ -99,7 +98,9 @@ public partial class MainWindow
             closeRequested: CloseModelMonitor,
             openAcademicSettings: () => OpenMonitorDestination(MonitorDestination.Settings, vm => vm.OpenAcademicSettings()),
             openInboxBatch: (groupId, messageIds) => _ = OpenMonitorInboxBatchAsync(groupId, messageIds),
-            openDemoInboxBatch: OpenDemoMonitorInbox);
+            openDemoInboxBatch: OpenDemoMonitorInbox,
+            openGroupBackground: OpenMonitorGroupBackground,
+            openDemoGroupBackground: OpenDemoMonitorGroupBackground);
     }
 
     private void OpenMonitorDestination(MonitorDestination destination, Action<MainWindowViewModel> open)
@@ -124,29 +125,65 @@ public partial class MainWindow
 
     private void OpenDemoMonitorInbox(ModelActivityQqMessageGroup group)
     {
-        if (_closed || !IsModelMonitorOpen || IsModelMonitorDemoInboxOpen || ModelMonitorPanel?.IsDemoMode != true ||
-            group.MessageIds.Count == 0) return;
+        if (!CanOpenMonitorDemoDestination || group.MessageIds.Count == 0) return;
 
-        _demoInboxReturnFocus = ModelMonitorPanel.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
         ModelMonitorDemoInboxPanel.ShowBatch(group);
-        ModelMonitorPanel.Visibility = Visibility.Hidden;
-        ModelMonitorDemoInboxPanel.Visibility = Visibility.Visible;
-        AcademicDrawer.Reveal(ModelMonitorDemoInboxPanel, offset: 5);
-        ModelMonitorDemoInboxPanel.FocusReturnButton();
+        ShowMonitorDemoDestination(ModelMonitorDemoInboxPanel, ModelMonitorDemoInboxPanel.FocusReturnButton);
     }
 
-    private bool ReturnFromDemoMonitorInbox()
+    internal void OpenMonitorGroupBackground(ModelMonitorGroupBackgroundTarget target)
     {
-        if (!IsModelMonitorDemoInboxOpen) return false;
+        if (_closed || !IsModelMonitorOpen || ModelMonitorPanel?.IsDemoMode != false ||
+            DataContext is not MainWindowViewModel viewModel) return;
+        RememberModelMonitorDestinationFocus();
+        if (!OpenMemoryManagementForMonitorGroup(viewModel, target))
+        {
+            ModelMonitorPanel.ShowGroupBackgroundNavigationNotice($"暂时无法打开「{target.GroupName}」的群聊背景和知识卡。");
+            return;
+        }
 
-        ModelMonitorDemoInboxPanel.Visibility = Visibility.Collapsed;
-        ModelMonitorDemoInboxPanel.ClearBatch();
-        ModelMonitorPanel.Visibility = Visibility.Visible;
-        if (_demoInboxReturnFocus is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } previous)
+        CloseModelMonitor(animate: false);
+        TrackMonitorReturnRoute(viewModel, MonitorDestination.GroupMemory, target.GroupId);
+    }
+
+    private void OpenDemoMonitorGroupBackground(ModelMonitorGroupBackgroundTarget target)
+    {
+        if (!CanOpenMonitorDemoDestination) return;
+
+        ModelMonitorDemoGroupBackgroundPanel.ShowGroup(target);
+        ShowMonitorDemoDestination(ModelMonitorDemoGroupBackgroundPanel,
+            ModelMonitorDemoGroupBackgroundPanel.FocusReturnButton);
+    }
+
+    private bool CanOpenMonitorDemoDestination => !_closed && IsModelMonitorOpen &&
+        _monitorDemoDestination is null && ModelMonitorPanel?.IsDemoMode == true;
+
+    private void ShowMonitorDemoDestination(FrameworkElement destination, Action focus)
+    {
+        _monitorDemoDestination = destination;
+        _monitorDemoReturnFocus = ModelMonitorPanel.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
+        ModelMonitorPanel.SetDemoDrilldownOpen(true);
+        SwapModelMonitorDemoPage(ModelMonitorPanel, destination, Visibility.Hidden);
+        focus();
+    }
+
+    private bool ReturnFromMonitorDemoDestination()
+    {
+        if (_monitorDemoDestination is not { } destination) return false;
+
+        _monitorDemoDestination = null;
+        ModelMonitorPanel.SetDemoDrilldownOpen(false);
+        SwapModelMonitorDemoPage(destination, ModelMonitorPanel, Visibility.Collapsed, () =>
+        {
+            if (ReferenceEquals(_monitorDemoDestination, destination)) return;
+            if (destination is ModelMonitorDemoInbox inbox) inbox.ClearBatch();
+            else if (destination is ModelMonitorDemoGroupBackground background) background.ClearGroup();
+        });
+        if (_monitorDemoReturnFocus is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } previous)
             previous.Focus();
         else
-            ModelMonitorPanel.Focus();
-        _demoInboxReturnFocus = null;
+            FocusModelMonitorPage();
+        _monitorDemoReturnFocus = null;
         return true;
     }
 
@@ -167,6 +204,8 @@ public partial class MainWindow
                 (route.Workspace.ActiveConversation is null || route.Workspace.ActiveConversation.GroupId == route.GroupId),
             MonitorDestination.Chat => route.Workspace.IsWorkspaceVisible && route.Workspace.IsAiMode,
             MonitorDestination.Settings => route.Workspace.IsSettingsVisible && route.Workspace.SettingsPageIndex == route.SettingsPage,
+            MonitorDestination.GroupMemory => route.Workspace.IsWorkspaceVisible && route.Workspace.IsMemoryManagementVisible &&
+                (route.Workspace.SelectedMemoryGroupId is null || route.Workspace.SelectedMemoryGroupId == route.GroupId),
             _ => false
         });
 
@@ -175,7 +214,8 @@ public partial class MainWindow
         if (sender is MainWindowViewModel viewModel && args.PropertyName is nameof(MainWindowViewModel.IsInboxMode)
             or nameof(MainWindowViewModel.IsAiMode) or nameof(MainWindowViewModel.IsSettingsVisible)
             or nameof(MainWindowViewModel.IsHistoryVisible) or nameof(MainWindowViewModel.SettingsPageIndex)
-            or nameof(MainWindowViewModel.ActiveConversation))
+            or nameof(MainWindowViewModel.ActiveConversation) or nameof(MainWindowViewModel.IsMemoryManagementVisible)
+            or nameof(MainWindowViewModel.SelectedMemoryGroupId))
         {
             ForActiveChat(viewModel, () =>
             {
@@ -195,15 +235,21 @@ public partial class MainWindow
             _inboxNavigationVersion++;
             route.Workspace.ClearInboxMonitorNavigation();
         }
+        else if (route.Destination == MonitorDestination.GroupMemory)
+        {
+            route.Workspace.ClearMonitorGroupMemoryTarget();
+            GroupMemoryManagement?.SetMonitorGroupHint(null);
+        }
     }
 
     internal bool ReturnToModelMonitor()
     {
-        if (ReturnFromDemoMonitorInbox()) return true;
+        if (ReturnFromMonitorDemoDestination()) return true;
         if (_monitorReturnRoute is not { } route || !IsMonitorDestinationCurrent(route)) return false;
+        if (route.Destination == MonitorDestination.GroupMemory) route.Workspace.IsMemoryManagementVisible = false;
         ClearMonitorReturnRoute();
         if (route.Destination == MonitorDestination.Settings) route.Workspace.IsSettingsVisible = false;
-        OpenModelMonitor();
+        OpenModelMonitor(fromDestination: true);
         return true;
     }
 
@@ -215,20 +261,15 @@ public partial class MainWindow
             viewModel.CloseSettingsCommand.Execute(null);
     }
 
-    internal void OpenModelMonitor()
+    internal void OpenModelMonitor(bool fromDestination = false)
     {
         if (_closed || ModelMonitorHost is null) return;
-        if (ReturnFromDemoMonitorInbox()) return;
+        if (ReturnFromMonitorDemoDestination()) return;
         ClearMonitorReturnRoute();
         var opening = !IsModelMonitorOpen;
+        var entranceOpacity = opening ? BeginModelMonitorEntrance() : 1;
         if (opening)
-        {
-            _monitorTransitionRevision++;
-            _monitorClosing = false;
-            ModelMonitorHost.BeginAnimation(OpacityProperty, null);
-            ModelMonitorHost.IsHitTestVisible = true;
             ModelMonitorPanel?.ExitTestMode();
-        }
         var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
         if (_modelActivityHub is null) ConfigureModelMonitor(hub);
         else ConfigureEmbeddedMonitorPanel(hub);
@@ -236,41 +277,17 @@ public partial class MainWindow
         if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
         ModelMonitorHost.Visibility = Visibility.Visible;
         ModelMonitorPanel?.RefreshWorkspaceClip();
-        if (opening) AcademicDrawer.Reveal(ModelMonitorHost, offset: 5);
-        ModelMonitorPanel?.Focus();
+        if (opening) RevealModelMonitorHost(entranceOpacity, fromDestination);
+        FocusModelMonitorPage(fromDestination);
     }
 
     internal void CloseModelMonitor() => CloseModelMonitor(animate: true);
 
     private void CloseModelMonitor(bool animate)
     {
-        if (ReturnFromDemoMonitorInbox()) return;
+        if (ReturnFromMonitorDemoDestination()) return;
         if (ModelMonitorHost is not { Visibility: Visibility.Visible } host || (animate && _monitorClosing)) return;
-        var revision = ++_monitorTransitionRevision;
-        void Finish()
-        {
-            if (revision != _monitorTransitionRevision) return;
-            host.Visibility = Visibility.Collapsed;
-            host.BeginAnimation(OpacityProperty, null);
-            _monitorClosing = false;
-            ModelMonitorPanel?.ExitTestMode();
-        }
-
-        if (!animate || !host.IsVisible || !SystemParameters.ClientAreaAnimation)
-        {
-            Finish();
-            return;
-        }
-
-        _monitorClosing = true;
-        host.IsHitTestVisible = false;
-        var fade = new DoubleAnimation(host.Opacity, 0, TimeSpan.FromMilliseconds(165))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-            FillBehavior = FillBehavior.Stop
-        };
-        fade.Completed += (_, _) => Finish();
-        host.BeginAnimation(OpacityProperty, fade);
+        DismissModelMonitorHost(host, animate);
     }
 
     private void ModelMonitorCapsule_OnClick(object sender, RoutedEventArgs args)
@@ -285,7 +302,7 @@ public partial class MainWindow
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Left && Keyboard.Modifiers == ModifierKeys.Alt && ReturnToModelMonitor())
             e.Handled = true;
-        else if (key == Key.Escape && ReturnFromDemoMonitorInbox())
+        else if (key == Key.Escape && ReturnFromMonitorDemoDestination())
             e.Handled = true;
         else if (key == Key.Escape && IsModelMonitorOpen && ModelMonitorPanel?.LedgerHasKeyboardFocus != true)
         {

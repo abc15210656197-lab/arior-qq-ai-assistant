@@ -1,0 +1,59 @@
+<UserControl x:Class="QqAiAssistant.App.Presentation.ModelMonitorDemoGroupBackground"
+             x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.AutomationId="ModelMonitorDemoGroupBackground"
+             KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
+  <Grid Background="#F4F2F6">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <Border Background="White" BorderBrush="#E6DFE8" BorderThickness="0,0,0,1" Padding="26,16">
+      <DockPanel MaxWidth="960">
+        <Button x:Name="DemoGroupBackgroundReturnButton" DockPanel.Dock="Right" Content="返回监控"
+                Click="ReturnButton_OnClick" Style="{StaticResource SecondaryButton}" MinHeight="34" Padding="14,6"
+                VerticalAlignment="Center" Margin="16,0,0,0" ToolTip="返回刚才的测试场景（Esc 或 Alt+←）"/>
+        <StackPanel>
+          <TextBlock x:Name="DemoGroupBackgroundModeLabel" Text="测试模式 · 模拟群记忆"
+                     FontSize="11.5" Foreground="#73501E" Margin="0,0,0,4"/>
+          <TextBlock x:Name="DemoGroupBackgroundGroupName" Foreground="#30271E" FontSize="21"
+                     FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <ScrollViewer x:Name="DemoGroupBackgroundScroll" Grid.Row="1" VerticalScrollBarVisibility="Visible"
+                  HorizontalScrollBarVisibility="Disabled" Padding="26,24,26,20">
+      <StackPanel MaxWidth="960">
+        <Border Background="White" BorderBrush="#E6DFE8" BorderThickness="1" CornerRadius="9" Padding="20,16">
+          <StackPanel>
+            <TextBlock Text="群聊背景" FontSize="16" FontWeight="SemiBold" Foreground="#30271E"
+                       Margin="0,0,0,9" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock x:Name="DemoGroupBackgroundText" TextWrapping="Wrap" FontSize="14" Foreground="#443A45"
+                       LineHeight="23"/>
+          </StackPanel>
+        </Border>
+        <Border Margin="0,12,0,0" Background="White" BorderBrush="#E6DFE8" BorderThickness="1" CornerRadius="9"
+                Padding="20,16">
+          <StackPanel>
+            <TextBlock Text="知识卡" FontSize="16" FontWeight="SemiBold" Foreground="#30271E"
+                       Margin="0,0,0,9" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock x:Name="DemoGroupCardsHint" Text="这组测试资料暂无知识卡。" Foreground="#695F6C"
+                       FontSize="13" TextWrapping="Wrap"/>
+            <ItemsControl x:Name="DemoGroupKnowledgeCards">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Background="#FFF7E8" BorderBrush="#EBD5A7" BorderThickness="1" CornerRadius="6" Padding="12,9"
+                          Margin="0,0,0,7">
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="#443A45" FontSize="13.5" LineHeight="21"/>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

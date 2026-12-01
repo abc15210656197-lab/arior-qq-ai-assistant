@@ -53,6 +53,17 @@ public partial class MainWindow
         if (DataContext is MainWindowViewModel memoryOwner) SynchronizeSelectedGroupMemory(memoryOwner);
     }
 
+    private bool OpenMemoryManagementForMonitorGroup(MainWindowViewModel viewModel, ModelMonitorGroupBackgroundTarget target)
+    {
+        if (_academicDrawerSource is null || !viewModel.OpenMonitorGroupMemory(target.GroupId)) return false;
+
+        MemoryManagementTabs.SelectedIndex = 1;
+        GroupMemoryManagement.SetMonitorGroupHint(target.GroupName);
+        SynchronizeSelectedGroupMemory(viewModel);
+        GroupMemoryManagement.ScrollToGroupStart();
+        return true;
+    }
+
     private void MemoryManagement_OnClick(object sender, RoutedEventArgs args) => OpenMemoryManagement();
 
     internal void EditLongTermPreference()

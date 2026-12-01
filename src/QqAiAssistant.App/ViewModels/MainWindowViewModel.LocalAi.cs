@@ -433,6 +433,10 @@ public sealed partial class MainWindowViewModel
             var dynamicContextMemory = capturedScope is null
                 ? null
                 : await Task.Run(() => _academicFeedback?.ReadDynamicMemoryPrompt(capturedScope.Scope, question), token);
+            var groupBackgroundScope = capturedScope is null ? null : Groups
+                .Where(group => capturedScope.Scope.GroupIds.Contains(group.GroupId))
+                .DistinctBy(group => group.GroupId, StringComparer.Ordinal)
+                .ToDictionary(group => group.GroupId, group => group.DisplayName, StringComparer.Ordinal);
             if (mentionContext.Length > 0)
                 dynamicContextMemory = string.IsNullOrWhiteSpace(dynamicContextMemory)
                     ? mentionContext
@@ -491,7 +495,8 @@ public sealed partial class MainWindowViewModel
                 {
                     IsChatRouting = true, AllowPublicWebRoute = allowPublicWebRoute, ReasoningEffort = routingEffort,
                     MaximumOutputTokens = questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
-                    ConversationTurns = context, WorkspaceMemory = workspaceMemory, DynamicContextMemory = routeDynamicContext
+                    ConversationTurns = context, WorkspaceMemory = workspaceMemory, DynamicContextMemory = routeDynamicContext,
+                    GroupBackgroundScope = groupBackgroundScope
                 };
                 SetAiStage("判断需要哪些材料");
                 AiLoadingDetail = "正在根据问题语义选择处理方式，尚未读取新的群聊原文。";
@@ -1148,7 +1153,7 @@ public sealed partial class MainWindowViewModel
                 ConversationTurns = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
                     selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles),
                 ReasoningEffort = reasoningEffort, WorkspaceMemory = workspaceMemory,
-                DynamicContextMemory = dynamicContextMemory
+                DynamicContextMemory = dynamicContextMemory, GroupBackgroundScope = groupBackgroundScope
             };
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();

@@ -46,6 +46,7 @@ public sealed record ModelActivityMaterial(
     string PlainSummary = "")
 {
     public IReadOnlyList<ModelActivityQqMessageGroup> QqMessageGroups { get; init; } = [];
+    public IReadOnlyList<ModelMonitorGroupBackgroundTarget> GroupBackgroundTargets { get; init; } = [];
     public string EffectivePlainSummary => string.IsNullOrWhiteSpace(PlainSummary) ? PreviewText : PlainSummary;
 }
 
@@ -53,6 +54,8 @@ public sealed record ModelActivityQqMessageGroup(string GroupId, string GroupNam
 {
     public int MessageCount => MessageIds.Count;
 }
+
+public sealed record ModelMonitorGroupBackgroundTarget(string GroupId, string GroupName, string InputSnapshot);
 
 public sealed record ModelActivityCallSnapshot(
     string CallId,
@@ -621,23 +624,32 @@ public sealed class ModelActivityHub
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
+        var qqGroups = BuildQqMessageGroups(request);
+        var backgroundTargets = BuildGroupBackgroundTargets(request, qqGroups);
+        var priorBackgroundBytes = request.Evidence.Where(evidence => evidence is { IsPriorGroupBackground: true })
+            .Sum(evidence => (long)Encoding.UTF8.GetByteCount(evidence.Text ?? "") +
+                Encoding.UTF8.GetByteCount(evidence.SourceLabel ?? "") +
+                Encoding.UTF8.GetByteCount(evidence.AcademicLearningContext ?? ""));
+
         // 3. 群聊背景与知识卡
-        var groupBgBytes = m.DynamicBreakdown.GroupBackgroundBytes + m.DynamicBreakdown.OtherBytes;
+        var groupBgBytes = m.DynamicBreakdown.GroupBackgroundBytes + m.DynamicBreakdown.OtherBytes + priorBackgroundBytes;
+        groupBgBytes = Math.Max(groupBgBytes, backgroundTargets.Count);
         if (groupBgBytes > 0)
         {
-            var rawSnippet = ExtractGroupBackgroundPreview(request.DynamicContextMemory);
-            var plain = BuildPlainGroupBackgroundSummary(request.DynamicContextMemory, ExtractGroupNameFromRequest(request) ?? request.AcademicGroupName);
-            raw.Add((ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", groupBgBytes, 1,
+            var rawSnippet = request.PriorGroupBackground?.InputSnapshot ?? ExtractGroupBackgroundPreview(request.DynamicContextMemory);
+            var plain = request.PriorGroupBackground is { } previous
+                ? TruncateBlock(previous.InputSnapshot, MaximumMaterialPreviewChars)
+                : BuildPlainGroupBackgroundSummary(request.DynamicContextMemory);
+            raw.Add((ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", groupBgBytes, Math.Max(1, backgroundTargets.Count),
                 TruncateBlock(rawSnippet, MaximumMaterialPreviewChars), plain));
         }
 
         // 4. 本批 QQ 原消息
-        var qqGroups = BuildQqMessageGroups(request);
         if (qqGroups.Count > 0)
         {
             var totalMessages = qqGroups.Sum(group => group.MessageIds.Count);
             var lines = string.Join("\n", qqGroups.Select(group => $"{group.GroupName} · {group.MessageIds.Count:N0} 条"));
-            raw.Add((ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", Math.Max(m.EvidenceBytes, 1), totalMessages,
+            raw.Add((ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", Math.Max(m.EvidenceBytes - priorBackgroundBytes, 1), totalMessages,
                 lines, lines));
         }
 
@@ -708,7 +720,8 @@ public sealed class ModelActivityHub
                 string.IsNullOrWhiteSpace(x.RawPreview) ? "（无额外原始内容）" : x.RawPreview,
                 string.IsNullOrWhiteSpace(x.PlainSummary) ? x.RawPreview : x.PlainSummary)
             {
-                QqMessageGroups = x.Kind == ModelMaterialKind.QqMessages ? qqGroups : []
+                QqMessageGroups = x.Kind == ModelMaterialKind.QqMessages ? qqGroups : [],
+                GroupBackgroundTargets = x.Kind == ModelMaterialKind.GroupBackground ? backgroundTargets : []
             })
             .ToArray();
     }
@@ -791,11 +804,10 @@ public sealed class ModelActivityHub
         return sb.ToString().TrimEnd();
     }
 
-    private static string BuildPlainGroupBackgroundSummary(string? dynamicMemory, string? groupName)
+    private static string BuildPlainGroupBackgroundSummary(string? dynamicMemory)
     {
-        var targetLabel = !string.IsNullOrWhiteSpace(groupName) ? $"「{groupName}」" : "这个群";
         if (string.IsNullOrWhiteSpace(dynamicMemory))
-            return $"{targetLabel}目前没有已保存的群聊背景或知识卡。";
+            return "本次没有已保存的群聊背景或知识卡。";
 
         var items = new List<string>(8);
         var sawStructuredJson = false;
@@ -846,19 +858,18 @@ public sealed class ModelActivityHub
 
         if (sawStructuredJson && !hasAnyNonEmptyJsonValue && items.Count == 0)
         {
-            return $"{targetLabel}目前还没有已保存的群聊简介、知识卡或你的手动备注。\n本轮只向模型送入了一个空模板（表示暂无旧背景可参考，请模型根据本批消息从头提炼）。";
+            return "本次群聊背景为空模板。";
         }
 
         if (items.Count > 0)
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"向模型提供了{targetLabel}的已有背景与备注，用来理解群内简称与语境：");
             foreach (var it in items.Take(6))
                 sb.AppendLine("· " + it);
             return sb.ToString().TrimEnd();
         }
 
-        return $"向模型提供了{targetLabel}的已有背景资料：\n{TruncateBlock(dynamicMemory, 240)}";
+        return TruncateBlock(dynamicMemory, 240);
     }
 
     private static void CollectPlainGroupBackgroundObject(JsonElement obj, List<string> items, ref bool hasAnyNonEmpty)
@@ -921,6 +932,109 @@ public sealed class ModelActivityHub
         "summary" => "摘要",
         _ => key
     };
+
+    private static IReadOnlyList<ModelMonitorGroupBackgroundTarget> BuildGroupBackgroundTargets(
+        AiRequest request, IReadOnlyList<ModelActivityQqMessageGroup> qqGroups)
+    {
+        if (string.IsNullOrWhiteSpace(request.DynamicContextMemory) && request.PriorGroupBackground is null)
+            return [];
+
+        // Group IDs in the model input are deliberately opaque. Match them to identities already
+        // known for this request, independent of any group names that appear in the text.
+        var scopeNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (request.GroupBackgroundScope is { } explicitScope)
+            foreach (var group in explicitScope)
+                if (!string.IsNullOrWhiteSpace(group.Key)) scopeNames[group.Key] = group.Value;
+        foreach (var group in qqGroups)
+            scopeNames.TryAdd(group.GroupId, group.GroupName);
+        var scopeIds = new Dictionary<string, string>(scopeNames.Count * 2, StringComparer.Ordinal);
+        foreach (var id in scopeNames.Keys)
+        {
+            scopeIds.TryAdd(id, id);
+            scopeIds.TryAdd(AcademicExtractionWire.BackgroundGroupId(id), id);
+        }
+
+        var targets = new List<ModelMonitorGroupBackgroundTarget>();
+        if (request.PriorGroupBackground is { } prior) targets.Add(prior);
+        var profileGroup = request.IsAcademicGroupBackground && qqGroups.Count == 1 ? qqGroups[0] : null;
+        ReadGroupBackgroundRows(request.DynamicContextMemory, root =>
+        {
+            if (TryReadStringProp(root, "group_background") is { Length: > 0 } learningContext)
+                ReadGroupBackgroundRows(learningContext, AddRow);
+            else
+                AddRow(root);
+        });
+        return MergeGroupBackgroundTargets(targets);
+
+        void AddRow(JsonElement root)
+        {
+            if (root.TryGetProperty("knowledge_card", out var card))
+            {
+                if (card.ValueKind == JsonValueKind.Object &&
+                    TryReadStringProp(card, "scope") == "group" &&
+                    TryReadStringProp(card, "text") is { Length: > 0 } &&
+                    TryReadStringProp(card, "group_id") is { } cardId && scopeIds.TryGetValue(cardId, out var groupId))
+                    AddTarget(groupId, TryReadStringProp(card, "group_name"), root);
+                return;
+            }
+
+            var hasRevision = root.TryGetProperty("user_group_memory_revision", out var revision) &&
+                revision.ValueKind == JsonValueKind.Object &&
+                (TryReadStringProp(revision, "text") ?? TryReadStringProp(revision, "Text")) is { Length: > 0 };
+            var hasNote = TryReadStringProp(root, "user_group_note") is { Length: > 0 };
+            var hasSummary = TryReadStringProp(root, "derived_group_background") is { Length: > 0 };
+            if (!hasRevision && !hasNote && !hasSummary) return;
+
+            if (TryReadStringProp(root, "group_id") is { Length: > 0 } wireId)
+            {
+                if (scopeIds.TryGetValue(wireId, out var groupId))
+                    AddTarget(groupId, TryReadStringProp(root, "group_name"), root);
+            }
+            else if (profileGroup is not null && (hasNote || hasRevision) && !hasSummary)
+            {
+                // The background reader applies this profile only to its validated single group.
+                AddTarget(profileGroup.GroupId, profileGroup.GroupName, root);
+            }
+        }
+
+        void AddTarget(string groupId, string? suppliedName, JsonElement row)
+        {
+            var name = suppliedName is { Length: > 0 } ? suppliedName : scopeNames.GetValueOrDefault(groupId);
+            targets.Add(new(groupId, string.IsNullOrWhiteSpace(name) ? $"群 {groupId}" : name, row.GetRawText()));
+        }
+    }
+
+    private static void ReadGroupBackgroundRows(string? text, Action<JsonElement> read)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (TryRead(text.Trim())) return;
+        foreach (var line in text.Split('\n'))
+            TryRead(line.Trim());
+
+        bool TryRead(string json)
+        {
+            if (!json.StartsWith('{') || !json.EndsWith('}')) return false;
+            try
+            {
+                using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 });
+                read(document.RootElement);
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
+
+    internal static IReadOnlyList<ModelMonitorGroupBackgroundTarget> MergeGroupBackgroundTargets(
+        IEnumerable<ModelMonitorGroupBackgroundTarget> targets) =>
+        Array.AsReadOnly(targets
+            .Where(target => !string.IsNullOrWhiteSpace(target.GroupId) && !string.IsNullOrWhiteSpace(target.InputSnapshot))
+            .GroupBy(target => target.GroupId, StringComparer.Ordinal)
+            .Select(group => new ModelMonitorGroupBackgroundTarget(group.Key, group.First().GroupName,
+                string.Join("\n", group.Select(target => target.InputSnapshot).Distinct(StringComparer.Ordinal))))
+            .ToArray());
 
     private static IReadOnlyList<ModelActivityQqMessageGroup> BuildQqMessageGroups(AiRequest request)
     {

@@ -32,6 +32,10 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
     private static readonly string Summary = "## 群聊用途\n\n" + string.Join("\n\n", Enumerable.Range(1, 10).Select(index =>
         $"合成事项 {index}：本群发布**课程安排**与学习交流。近期正在准备课程展示，已选课同学按任课教师通知准备材料，公开交流活动由本人选择参加。这里全部是测试资料。"));
 
+    [Fact]
+    public void Monitor_group_background_round_trips_through_exact_live_group_memory_and_demo() =>
+        host.Run(AssertMonitorGroupBackgroundRoundTrips);
+
     [Theory]
     [InlineData(420)]
     [InlineData(950)]
@@ -1423,6 +1427,7 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         public Func<string, string, bool, Task>? BeforeResolveProposal { get; init; }
         public (string ItemId, bool Participates) LastParticipation { get; private set; }
         public AcademicRegistration? RecheckedRegistration { get; init; }
+        public IReadOnlyList<AcademicKnowledgeCard> KnowledgeCards { get; init; } = [];
         public int ActiveGroupCount { get; set; } = 3;
         public int SnapshotReads { get; private set; }
         public event Action? Changed;
@@ -1440,6 +1445,7 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
                 GroupBackgrounds = [new("synthetic-0", GroupName, Summary, [], [], 100_000, 100_000,
                     time.AddMonths(-2), time, time, true) { ModelId = "gpt-6-astra", ReasoningEffort = "xhigh" }],
                 GroupBackgroundNotes = new Dictionary<string, string> { ["synthetic-0"] = "合成说明：我是普通同学，开放活动自行选择。" },
+                KnowledgeCards = KnowledgeCards,
                 GroupMemoryEntries = SavedAnswer is null ? [] : [new("answer:question", "synthetic-0", "question", "你报名了吗？", SavedAnswer, time)],
                 GroupBackgroundStatus = "合成数据 · 已读 100,000 条，支持在下方逐群校准。",
                 Clarifications = clarifications ?? [new("question", "participation", "activity", "合成活动", "你报名了吗？", "核对参加状态",

@@ -948,7 +948,14 @@
               </Style>
             </Grid.Resources>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-            <TextBlock Text="记忆管理" Style="{StaticResource SettingsHeading}" Foreground="{StaticResource InkBrush}" Margin="0,0,0,14" AutomationProperties.HeadingLevel="Level2"/>
+            <DockPanel Margin="0,0,0,14">
+              <Button x:Name="MemoryMonitorReturnButton" DockPanel.Dock="Right" Content="返回监控"
+                      Click="ReturnToModelMonitor_OnClick" Style="{StaticResource SecondaryButton}" MinHeight="31" Padding="13,4"
+                      VerticalAlignment="Center" Margin="14,0,0,0" ToolTip="返回刚才的监控位置（Alt+←）"
+                      Visibility="{Binding CanReturnToModelMonitor, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BooleanVisibility}}"/>
+              <TextBlock Text="记忆管理" Style="{StaticResource SettingsHeading}" Foreground="{StaticResource InkBrush}"
+                         VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+            </DockPanel>
             <TabControl x:Name="MemoryManagementTabs" Grid.Row="1" Style="{StaticResource MemorySections}" AutomationProperties.Name="记忆管理分区">
               <TabItem Header="整体记忆">
                 <Grid MaxWidth="960">
@@ -2651,9 +2658,11 @@
 
     <Grid x:Name="ModelMonitorHost" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="45"
           Background="{StaticResource WorkspaceShellTintBrush}" Visibility="Collapsed">
-      <p:ModelMonitorView x:Name="ModelMonitorPanel"/>
+      <p:ModelMonitorView x:Name="ModelMonitorPanel" Background="{StaticResource WorkspaceShellTintBrush}"/>
       <p:ModelMonitorDemoInbox x:Name="ModelMonitorDemoInboxPanel" Visibility="Collapsed"
                               ReturnRequested="ReturnToModelMonitor_OnClick"/>
+      <p:ModelMonitorDemoGroupBackground x:Name="ModelMonitorDemoGroupBackgroundPanel" Visibility="Collapsed"
+                                        ReturnRequested="ReturnToModelMonitor_OnClick"/>
     </Grid>
 
     <Grid x:Name="SettingsHost" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="10" Visibility="Hidden"

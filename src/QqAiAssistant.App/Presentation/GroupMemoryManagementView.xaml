@@ -230,7 +230,8 @@
       <StackPanel Margin="0,0,10,18">
         <Border VerticalAlignment="Top" Background="{StaticResource MemoryPaper}">
           <Border.Style><Style TargetType="Border" BasedOn="{StaticResource MemorySection}"><Style.Triggers><DataTrigger Binding="{Binding HasSelectedGroup}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Border.Style>
-          <TextBlock Text="从左侧选择群聊，查看和校准它的记忆。" Style="{StaticResource Caption}" Margin="0,6"/>
+          <TextBlock x:Name="GroupSelectionHint" Text="从左侧选择群聊，查看和校准它的记忆。"
+                     Style="{StaticResource Caption}" Margin="0,6" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </Border>
         <StackPanel Visibility="{Binding HasSelectedGroup, Converter={StaticResource MemoryBooleanVisibility}}">
           <TextBlock Text="{Binding SelectedGroup.GroupName}" Foreground="{StaticResource InkBrush}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="1,0,0,6"/>
