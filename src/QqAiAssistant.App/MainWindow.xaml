@@ -2652,6 +2652,8 @@
     <Grid x:Name="ModelMonitorHost" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="45"
           Background="{StaticResource WorkspaceShellTintBrush}" Visibility="Collapsed">
       <p:ModelMonitorView x:Name="ModelMonitorPanel"/>
+      <p:ModelMonitorDemoInbox x:Name="ModelMonitorDemoInboxPanel" Visibility="Collapsed"
+                              ReturnRequested="ReturnToModelMonitor_OnClick"/>
     </Grid>
 
     <Grid x:Name="SettingsHost" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="10" Visibility="Hidden"

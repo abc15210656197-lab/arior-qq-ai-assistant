@@ -34,6 +34,7 @@ public partial class MainWindow
     private bool _monitorClosing;
     private int _monitorTransitionRevision;
     private MonitorReturnRoute? _monitorReturnRoute;
+    private IInputElement? _demoInboxReturnFocus;
 
     private enum MonitorDestination { Inbox, Chat, Settings }
     private sealed record MonitorReturnRoute(MainWindowViewModel Workspace, MonitorDestination Destination,
@@ -47,6 +48,8 @@ public partial class MainWindow
     public bool CanReturnToModelMonitor => (bool)GetValue(CanReturnToModelMonitorProperty);
 
     internal bool IsModelMonitorOpen => ModelMonitorHost?.Visibility == Visibility.Visible && !_monitorClosing;
+    internal bool IsModelMonitorDemoInboxOpen => IsModelMonitorOpen &&
+        ModelMonitorDemoInboxPanel?.Visibility == Visibility.Visible;
 
     internal void ConfigureModelMonitor(ModelActivityHub hub)
     {
@@ -95,7 +98,8 @@ public partial class MainWindow
             }),
             closeRequested: CloseModelMonitor,
             openAcademicSettings: () => OpenMonitorDestination(MonitorDestination.Settings, vm => vm.OpenAcademicSettings()),
-            openInboxBatch: (groupId, messageIds) => _ = OpenMonitorInboxBatchAsync(groupId, messageIds));
+            openInboxBatch: (groupId, messageIds) => _ = OpenMonitorInboxBatchAsync(groupId, messageIds),
+            openDemoInboxBatch: OpenDemoMonitorInbox);
     }
 
     private void OpenMonitorDestination(MonitorDestination destination, Action<MainWindowViewModel> open)
@@ -110,12 +114,40 @@ public partial class MainWindow
     internal async Task OpenMonitorInboxBatchAsync(string groupId, IReadOnlyList<string> messageIds)
     {
         if (_closed || !IsModelMonitorOpen || DataContext is not MainWindowViewModel viewModel ||
-            string.IsNullOrWhiteSpace(groupId) || messageIds.Count == 0) return;
+            ModelMonitorPanel?.IsDemoMode != false || string.IsNullOrWhiteSpace(groupId) || messageIds.Count == 0) return;
         CloseModelMonitor(animate: false);
         PrepareInboxNavigation(viewModel);
         var navigation = viewModel.NavigateToInboxBatchAsync(groupId, messageIds);
         TrackMonitorReturnRoute(viewModel, MonitorDestination.Inbox, groupId);
         await ScrollAfterInboxNavigationAsync(viewModel, navigation);
+    }
+
+    private void OpenDemoMonitorInbox(ModelActivityQqMessageGroup group)
+    {
+        if (_closed || !IsModelMonitorOpen || IsModelMonitorDemoInboxOpen || ModelMonitorPanel?.IsDemoMode != true ||
+            group.MessageIds.Count == 0) return;
+
+        _demoInboxReturnFocus = ModelMonitorPanel.IsKeyboardFocusWithin ? Keyboard.FocusedElement : null;
+        ModelMonitorDemoInboxPanel.ShowBatch(group);
+        ModelMonitorPanel.Visibility = Visibility.Hidden;
+        ModelMonitorDemoInboxPanel.Visibility = Visibility.Visible;
+        AcademicDrawer.Reveal(ModelMonitorDemoInboxPanel, offset: 5);
+        ModelMonitorDemoInboxPanel.FocusReturnButton();
+    }
+
+    private bool ReturnFromDemoMonitorInbox()
+    {
+        if (!IsModelMonitorDemoInboxOpen) return false;
+
+        ModelMonitorDemoInboxPanel.Visibility = Visibility.Collapsed;
+        ModelMonitorDemoInboxPanel.ClearBatch();
+        ModelMonitorPanel.Visibility = Visibility.Visible;
+        if (_demoInboxReturnFocus is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } previous)
+            previous.Focus();
+        else
+            ModelMonitorPanel.Focus();
+        _demoInboxReturnFocus = null;
+        return true;
     }
 
     private void TrackMonitorReturnRoute(MainWindowViewModel viewModel, MonitorDestination destination, string? groupId = null)
@@ -167,6 +199,7 @@ public partial class MainWindow
 
     internal bool ReturnToModelMonitor()
     {
+        if (ReturnFromDemoMonitorInbox()) return true;
         if (_monitorReturnRoute is not { } route || !IsMonitorDestinationCurrent(route)) return false;
         ClearMonitorReturnRoute();
         if (route.Destination == MonitorDestination.Settings) route.Workspace.IsSettingsVisible = false;
@@ -185,6 +218,7 @@ public partial class MainWindow
     internal void OpenModelMonitor()
     {
         if (_closed || ModelMonitorHost is null) return;
+        if (ReturnFromDemoMonitorInbox()) return;
         ClearMonitorReturnRoute();
         var opening = !IsModelMonitorOpen;
         if (opening)
@@ -210,6 +244,7 @@ public partial class MainWindow
 
     private void CloseModelMonitor(bool animate)
     {
+        if (ReturnFromDemoMonitorInbox()) return;
         if (ModelMonitorHost is not { Visibility: Visibility.Visible } host || (animate && _monitorClosing)) return;
         var revision = ++_monitorTransitionRevision;
         void Finish()
@@ -249,6 +284,8 @@ public partial class MainWindow
         if (e.Handled) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Left && Keyboard.Modifiers == ModifierKeys.Alt && ReturnToModelMonitor())
+            e.Handled = true;
+        else if (key == Key.Escape && ReturnFromDemoMonitorInbox())
             e.Handled = true;
         else if (key == Key.Escape && IsModelMonitorOpen && ModelMonitorPanel?.LedgerHasKeyboardFocus != true)
         {

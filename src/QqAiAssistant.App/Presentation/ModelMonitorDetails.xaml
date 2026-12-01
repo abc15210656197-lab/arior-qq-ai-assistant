@@ -78,6 +78,9 @@
                 <Setter TargetName="Chrome" Property="Background" Value="#F1E4CE"/>
                 <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource RailGold}"/>
               </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Chrome" Property="Background" Value="#E9D6B2"/>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.38"/>
                 <Setter Property="Cursor" Value="Arrow"/>
@@ -86,6 +89,14 @@
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+
+    <Style x:Key="MonitorRailQqGroupAction" TargetType="Button" BasedOn="{StaticResource MonitorRailHairlineAction}">
+      <Setter Property="Background" Value="#FFFAF0"/>
+      <Setter Property="BorderBrush" Value="#CDAF77"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="Margin" Value="0,0,0,4"/>
     </Style>
 
     <Style x:Key="MonitorRailExpander" TargetType="Expander">

@@ -36,6 +36,7 @@ internal partial class ModelMonitorView : UserControl
     private Action? _closeRequested;
     private Action? _openAcademicSettings;
     private Action<string, IReadOnlyList<string>>? _openInboxBatch;
+    private Action<ModelActivityQqMessageGroup>? _openDemoInboxBatch;
 
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _demoCycleTimer;
@@ -62,6 +63,7 @@ internal partial class ModelMonitorView : UserControl
     private bool _detached;
 
     internal bool IsDemoMode => _demoMode != "live";
+    internal bool CanOpenInboxBatch => !_detached && (IsDemoMode ? _openDemoInboxBatch is not null : _openInboxBatch is not null);
     internal bool LedgerHasKeyboardFocus => MonitorLedgerHost.IsKeyboardFocusWithin;
 
     public ModelMonitorView()
@@ -102,6 +104,7 @@ internal partial class ModelMonitorView : UserControl
                 if (_hub is not null) _liveActivitySnapshot = _hub.GetSnapshot();
                 QueueAcademicRefresh();
                 RefreshView();
+                if (IsDemoMode && DemoAutoCycleToggle.IsChecked == true) _demoCycleTimer.Start();
             }
             else
             {
@@ -133,7 +136,8 @@ internal partial class ModelMonitorView : UserControl
         Action? focusMainChat = null,
         Action? closeRequested = null,
         Action? openAcademicSettings = null,
-        Action<string, IReadOnlyList<string>>? openInboxBatch = null)
+        Action<string, IReadOnlyList<string>>? openInboxBatch = null,
+        Action<ModelActivityQqMessageGroup>? openDemoInboxBatch = null)
     {
         UnsubscribeSources();
         if (!ReferenceEquals(_academicSource, academicSource))
@@ -151,6 +155,7 @@ internal partial class ModelMonitorView : UserControl
         _closeRequested = closeRequested;
         _openAcademicSettings = openAcademicSettings;
         _openInboxBatch = openInboxBatch;
+        _openDemoInboxBatch = openDemoInboxBatch;
 
         _liveActivitySnapshot = _hub.GetSnapshot();
         _hub.Changed += OnHubChanged;
@@ -566,15 +571,16 @@ internal partial class ModelMonitorView : UserControl
                 "本周微积分与线代答疑安排", "主对话 · 整理回答", modelId, "medium",
                 startedUtc, finished ? startedUtc.AddSeconds(6) : null,
                 finished ? ModelCallOutcome.Succeeded : ModelCallOutcome.Running,
-                finished ? "已完成" : "流式作答中", finished ? 3 : 2, 18540,
+                finished ? "已完成" : "流式作答中", finished ? 3 : 2, 20140,
                 [
-                    new(ModelMaterialKind.ChatHistory, "对话历史", "当前会话历史", 7900, 6, 43,
+                    new(ModelMaterialKind.ChatHistory, "对话历史", "当前会话历史", 7900, 6, 39,
                         "历史对话轮次：6 轮\n本轮提问：帮我查一下本周微积分和线代答疑时间地点",
                         "附带了当前对话之前的 6 轮问答记录，方便模型衔接上下文。\n本轮你的提问：帮我查一下本周微积分和线代答疑时间地点。"),
-                    new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 32,
+                    new(ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", 6040, 4, 30,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204\"}",
                         "向模型提供了「2026级健雄书院通知群」的背景简介与课程简称知识卡。"),
-                    new(ModelMaterialKind.Profile, "整体记忆", "个人整体记忆", 4600, 1, 25,
+                    DemoQqMessages("demo-jx", "2026级健雄书院通知群", 1600, 2, 8),
+                    new(ModelMaterialKind.Profile, "整体记忆", "个人整体记忆", 4600, 1, 23,
                         "南京大学 2026 级技术科学试验班，大一修读微积分、线性代数、智c。",
                         "送入了你的个人整体背景：\n· 南京大学 2026 级技术科学试验班，大一修读微积分、线性代数、智c。")
                 ],
@@ -1012,7 +1018,14 @@ internal partial class ModelMonitorView : UserControl
 
     internal void OpenInboxBatch(string groupId, IReadOnlyList<string> messageIds)
     {
-        if (!IsDemoMode && messageIds.Count > 0) _openInboxBatch?.Invoke(groupId, messageIds);
+        if (!_detached && !IsDemoMode && messageIds.Count > 0) _openInboxBatch?.Invoke(groupId, messageIds);
+    }
+
+    internal void OpenInboxBatch(ModelActivityQqMessageGroup group)
+    {
+        if (!CanOpenInboxBatch || group.MessageCount == 0) return;
+        if (IsDemoMode) _openDemoInboxBatch?.Invoke(group);
+        else OpenInboxBatch(group.GroupId, group.MessageIds);
     }
 
     private void HeaderUsage_OnClick(object sender, RoutedEventArgs e) => _openModelUsage?.Invoke();

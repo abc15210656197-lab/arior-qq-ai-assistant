@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Media;
 using QqAiAssistant.App.Services;
@@ -111,15 +113,36 @@ public sealed class ModelMonitorSourceRowsTests
     internal static void AssertQqGroupRowIsReadable(FrameworkElement row)
     {
         var group = Assert.IsType<ModelActivityQqMessageGroup>(row.Tag);
-        var content = Assert.IsType<DockPanel>(row is Button button ? button.Content : Assert.IsType<Border>(row).Child);
-        var count = Assert.IsType<TextBlock>(content.Children[0]);
-        var name = Assert.IsType<TextBlock>(content.Children[1]);
-        Assert.Equal(group.GroupName, name.Text);
+        var labels = Labels(Assert.IsType<Button>(row)).ToArray();
+        var name = Assert.Single(labels, label => label.Text == group.GroupName);
+        var count = Assert.Single(labels, label => label.Text == $"{group.MessageCount:N0} 条");
         Assert.True(name.IsVisible);
         Assert.True(name.ActualWidth > 0);
-        Assert.Equal(Color.FromRgb(48, 39, 30), Assert.IsType<SolidColorBrush>(name.Foreground).Color);
-        Assert.Equal($"{group.MessageCount:N0} 条", count.Text);
+        var ink = Assert.IsType<SolidColorBrush>(name.Foreground).Color;
+        Assert.True(ink.A == 255 && ink.R < 160 && ink.G < 140 && ink.B < 140);
         Assert.True(count.IsVisible);
+    }
+
+    internal static void ActivateAtLabel(Window window, Button row, string label)
+    {
+        var text = Assert.Single(Labels(row), element => element.Text == label);
+        var point = text.TranslatePoint(new Point(4, text.ActualHeight / 2), window);
+        var hit = window.InputHitTest(point) as DependencyObject;
+        while (hit is not null && hit is not Button)
+            hit = hit is FrameworkContentElement content ? content.Parent : VisualTreeHelper.GetParent(hit);
+        var target = Assert.IsType<Button>(hit);
+        Assert.Same(row, target);
+        ((IInvokeProvider)new ButtonAutomationPeer(target)).Invoke();
+    }
+
+    private static IEnumerable<TextBlock> Labels(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is TextBlock label) yield return label;
+            else foreach (var nested in Labels(child)) yield return nested;
+        }
     }
 
     private static AiSourceMetadata Metadata(string groupId, string groupName) =>

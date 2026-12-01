@@ -54,7 +54,8 @@ internal partial class ModelMonitorDetails : UserControl
     private readonly MonitorSelection _selection;
     internal MonitorSelection Selection => _selection;
     internal event Action? CloseRequested;
-    private sealed record MaterialDisclosure(TextBlock Label, TextBlock Usage, Border Details, Button? RawToggle, Border? RawContent);
+    private sealed record MaterialDisclosure(TextBlock Label, TextBlock Usage, Border Details, Button? RawToggle, Border? RawContent,
+        StackPanel? QqGroups, TextBlock? QqEmpty);
     private sealed record SplitCallCard(Border Frame, TextBlock Title, TextBlock Status, Button Abort,
         IReadOnlyList<TextBlock> Stages, IReadOnlyDictionary<ModelMaterialKind, (Border Frame, TextBlock Label)> Materials);
 
@@ -510,7 +511,7 @@ internal partial class ModelMonitorDetails : UserControl
         if (!HaveSameQqGroups(_renderedQqMessageGroups, groups))
         {
             _renderedQqMessageGroups = groups;
-            UpdateQqMessageRows(groups);
+            UpdateQqMessageRows(MaterialQqGroupsHost, groups);
         }
         MaterialQqGroupsHost.Visibility = groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         MaterialQqEmptyText.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -557,29 +558,40 @@ internal partial class ModelMonitorDetails : UserControl
         previous.Zip(current).All(pair => pair.First.GroupId == pair.Second.GroupId &&
             pair.First.GroupName == pair.Second.GroupName && pair.First.MessageIds.SequenceEqual(pair.Second.MessageIds));
 
-    private void UpdateQqMessageRows(IReadOnlyList<ModelActivityQqMessageGroup> groups)
+    private void UpdateQqMessageRows(StackPanel host, IReadOnlyList<ModelActivityQqMessageGroup> groups)
     {
         var incoming = groups.ToDictionary(group => group.GroupId, StringComparer.Ordinal);
-        for (var index = MaterialQqGroupsHost.Children.Count - 1; index >= 0; index--)
+        for (var index = host.Children.Count - 1; index >= 0; index--)
         {
-            var row = (FrameworkElement)MaterialQqGroupsHost.Children[index];
+            var row = (Button)host.Children[index];
             if (row.Tag is ModelActivityQqMessageGroup old && incoming.Remove(old.GroupId, out var updated))
                 SetQqMessageRowData(row, updated);
             else
-                MaterialQqGroupsHost.Children.RemoveAt(index);
+                host.Children.RemoveAt(index);
         }
-        AddQqMessageRows(MaterialQqGroupsHost, groups.Where(group => incoming.ContainsKey(group.GroupId)));
+        AddQqMessageRows(host, groups.Where(group => incoming.ContainsKey(group.GroupId)));
     }
 
     private void AddQqMessageRows(StackPanel host, IEnumerable<ModelActivityQqMessageGroup> groups)
     {
         foreach (var group in groups)
         {
-            var content = new DockPanel();
+            var content = new DockPanel { IsHitTestVisible = false };
+            var chevron = new TextBlock
+            {
+                Text = "›",
+                FontSize = 14,
+                Foreground = RailGoldBrush,
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(chevron, Dock.Right);
+            content.Children.Add(chevron);
             var count = new TextBlock
             {
                 Foreground = RailMutedBrush,
-                Margin = new Thickness(10, 0, 0, 0)
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
             };
             count.SetBinding(TextBlock.TextProperty,
                 new Binding(nameof(ModelActivityQqMessageGroup.MessageCount)) { StringFormat = "{0:N0} 条" });
@@ -588,43 +600,52 @@ internal partial class ModelMonitorDetails : UserControl
             var name = new TextBlock
             {
                 Foreground = RailInkBrush,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
             };
             name.SetBinding(TextBlock.TextProperty, new Binding(nameof(ModelActivityQqMessageGroup.GroupName)));
             content.Children.Add(name);
 
-            if (_owner.IsDemoMode)
-            {
-                var preview = new Border { Child = content, Padding = new Thickness(10, 5, 10, 5) };
-                SetQqMessageRowData(preview, group);
-                host.Children.Add(preview);
-                continue;
-            }
-
             var action = new Button
             {
                 Content = content,
-                Style = (Style)FindResource("MonitorRailHairlineAction"),
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 0, 4)
+                Style = (Style)FindResource("MonitorRailQqGroupAction")
             };
             SetQqMessageRowData(action, group);
-            action.Click += (_, _) =>
+            var createdInDemoMode = _owner.IsDemoMode;
+            action.Click += (_, args) =>
             {
-                if (!_owner.IsDemoMode && action.Tag is ModelActivityQqMessageGroup source)
-                    _owner.OpenInboxBatch(source.GroupId, source.MessageIds);
+                args.Handled = true;
+                if (createdInDemoMode == _owner.IsDemoMode && action.Tag is ModelActivityQqMessageGroup source)
+                    _owner.OpenInboxBatch(source);
             };
+            CancelGroupClickOnDrag(action);
             host.Children.Add(action);
         }
     }
 
-    private static void SetQqMessageRowData(FrameworkElement row, ModelActivityQqMessageGroup group)
+    private void SetQqMessageRowData(Button row, ModelActivityQqMessageGroup group)
     {
         row.Tag = group;
         row.DataContext = group;
-        row.ToolTip = group.GroupName;
-        AutomationProperties.SetName(row, $"{group.GroupName}，{group.MessageIds.Count:N0} 条");
+        row.IsEnabled = _owner.CanOpenInboxBatch && group.MessageCount > 0;
+        row.ToolTip = $"打开群消息 · {group.GroupName}";
+        AutomationProperties.SetName(row, $"{group.GroupName}，{group.MessageCount:N0} 条");
+    }
+
+    private void CancelGroupClickOnDrag(Button row)
+    {
+        Point? press = null;
+        row.PreviewMouseLeftButtonDown += (_, args) => press = args.GetPosition(_owner);
+        row.PreviewMouseMove += (_, args) =>
+        {
+            if (press is not { } start || args.LeftButton != MouseButtonState.Pressed || !row.IsMouseCaptured) return;
+            var delta = args.GetPosition(_owner) - start;
+            if (Math.Abs(delta.X) >= SystemParameters.MinimumHorizontalDragDistance ||
+                Math.Abs(delta.Y) >= SystemParameters.MinimumVerticalDragDistance)
+                row.ReleaseMouseCapture();
+        };
+        row.LostMouseCapture += (_, _) => press = null;
     }
 
     private void RenderSplitCallCards(ModelActivityCallSnapshot[] calls, string? selectedId, string[] stages, DateTimeOffset now)
@@ -863,8 +884,18 @@ internal partial class ModelMonitorDetails : UserControl
             {
                 if (materials.Zip(_renderedMaterials).Any(pair => pair.First.Bytes != pair.Second.Bytes))
                     RenderRatioBar(materials, materials.Sum(material => material.Bytes));
-                foreach (var material in materials)
-                    _materialDisclosures[material.Kind].Usage.Text = MaterialUsageLabel(material, isPreparing);
+                for (var i = 0; i < materials.Count; i++)
+                {
+                    var material = materials[i];
+                    var disclosure = _materialDisclosures[material.Kind];
+                    disclosure.Usage.Text = MaterialUsageLabel(material, isPreparing);
+                    if (disclosure.QqGroups is { } groups && disclosure.QqEmpty is { } empty &&
+                        !HaveSameQqGroups(_renderedMaterials[i].QqMessageGroups, material.QqMessageGroups))
+                    {
+                        UpdateQqMessageRows(groups, material.QqMessageGroups);
+                        empty.Visibility = material.QqMessageGroups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                    }
+                }
                 _renderedMaterials = materials;
             }
             ApplyMaterialDisclosureState();
@@ -963,11 +994,20 @@ internal partial class ModelMonitorDetails : UserControl
             var detailBox = new StackPanel();
             Button? rawToggle = null;
             Border? rawContent = null;
+            StackPanel? qqGroups = null;
+            TextBlock? qqEmpty = null;
             if (kindCaptured == ModelMaterialKind.QqMessages)
             {
-                AddQqMessageRows(detailBox, mat.QqMessageGroups);
-                if (mat.QqMessageGroups.Count == 0)
-                    detailBox.Children.Add(new TextBlock { Text = "等待本批消息来源。", Foreground = RailMutedBrush });
+                qqGroups = new StackPanel();
+                AddQqMessageRows(qqGroups, mat.QqMessageGroups);
+                detailBox.Children.Add(qqGroups);
+                qqEmpty = new TextBlock
+                {
+                    Text = "等待本批消息来源。",
+                    Foreground = RailMutedBrush,
+                    Visibility = mat.QqMessageGroups.Count == 0 ? Visibility.Visible : Visibility.Collapsed
+                };
+                detailBox.Children.Add(qqEmpty);
             }
             else
             {
@@ -1019,7 +1059,7 @@ internal partial class ModelMonitorDetails : UserControl
                 Padding = new Thickness(9, 7, 9, 7),
                 Child = detailBox
             };
-            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent));
+            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent, qqGroups, qqEmpty));
             container.Children.Add(details);
             MaterialsListHost.Children.Add(rowBorder);
         }
@@ -1031,8 +1071,8 @@ internal partial class ModelMonitorDetails : UserControl
         ReferenceEquals(previous, current) || previous.Count == current.Count &&
         previous.Zip(current).All(pair =>
             pair.First.Kind == pair.Second.Kind && pair.First.ShortName == pair.Second.ShortName &&
-            pair.First.PreviewText == pair.Second.PreviewText && pair.First.PlainSummary == pair.Second.PlainSummary &&
-            HaveSameQqGroups(pair.First.QqMessageGroups, pair.Second.QqMessageGroups));
+            (pair.First.Kind == ModelMaterialKind.QqMessages ||
+             pair.First.PreviewText == pair.Second.PreviewText && pair.First.PlainSummary == pair.Second.PlainSummary));
 
     private static string MaterialUsageLabel(ModelActivityMaterial material, bool isPreparing)
     {

@@ -231,10 +231,12 @@ public sealed class InboxQqStyleTests
                     [new(0, MessageElementKind.Text, text)], group);
             }).ToArray();
         string[] sources = [rows[0].MessageId, rows[2].MessageId];
+        var archiveBatchReads = 0;
         var session = new StubInboxSession(group, rows, [])
         {
             BatchContext = (scope, ids, _) =>
             {
+                archiveBatchReads++;
                 Assert.Equal(group.ScopeKey, scope);
                 Assert.Equal(sources, ids);
                 return new DesktopInboxMessageContext(scope, new(rows, null))
@@ -290,7 +292,7 @@ public sealed class InboxQqStyleTests
             Assert.True(previousOffset > 0);
             ModelMonitorSourceRowsTests.AssertQqGroupRowIsReadable(groupAction);
 
-            groupAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, groupAction));
+            ModelMonitorSourceRowsTests.ActivateAtLabel(window, groupAction, "合成课程通知群");
             SettleLayout();
             Assert.False(window.IsModelMonitorOpen);
             Assert.True(vm.IsInboxMode);
@@ -320,6 +322,49 @@ public sealed class InboxQqStyleTests
             Assert.True(window.IsModelMonitorOpen);
             Assert.True(detail.IsVisible);
             Assert.Equal(previousOffset, inspector.VerticalOffset, 2);
+
+            var realReads = archiveBatchReads;
+            Assert.True(realReads > 0);
+            VerifySimulatedGroups("single", 1);
+            VerifySimulatedGroups("split3", 3);
+            Assert.Equal(realReads, archiveBatchReads);
+
+            void VerifySimulatedGroups(string scenario, int expectedGroups)
+            {
+                monitor.SelectDemoScenario(scenario);
+                var qq = monitor.OpenDetail(selection);
+                SettleLayout();
+                var list = Assert.IsType<StackPanel>(qq.FindName("MaterialQqGroupsHost"));
+                var buttons = list.Children.OfType<Button>().ToArray();
+                Assert.Equal(expectedGroups, buttons.Length);
+                foreach (var button in buttons)
+                {
+                    var source = Assert.IsType<ModelActivityQqMessageGroup>(button.Tag);
+                    button.BringIntoView();
+                    SettleLayout();
+                    ModelMonitorSourceRowsTests.ActivateAtLabel(window, button, source.GroupName);
+                    SettleLayout();
+                    var preview = Assert.IsType<ModelMonitorDemoInbox>(window.FindName("ModelMonitorDemoInboxPanel"));
+                    Assert.True(preview.IsVisible);
+                    Assert.False(qq.IsVisible);
+                    Assert.Equal("测试模式 · 模拟收件", Assert.IsType<TextBlock>(preview.FindName("DemoInboxModeLabel")).Text);
+                    Assert.Equal(source.GroupName, Assert.IsType<TextBlock>(preview.FindName("DemoInboxGroupName")).Text);
+                    var messages = Assert.IsType<ListBox>(preview.FindName("DemoInboxMessagesList"));
+                    var targets = messages.Items.Cast<ModelMonitorDemoInbox.MessageRow>().Where(row => row.IsMonitorBatchTarget).ToArray();
+                    Assert.Equal(source.MessageIds, targets.Select(row => row.MessageId));
+                    var container = Assert.IsType<ListBoxItem>(messages.ItemContainerGenerator.ContainerFromItem(targets[0]));
+                    var background = Assert.Single(VisualDescendants(container).OfType<Border>(), part => part.Name == "DemoInboxMessageSurface").Background;
+                    Assert.Equal(Color.FromRgb(255, 241, 171), Assert.IsType<SolidColorBrush>(background).Color);
+                    if (scenario == "single") SaveOptionalInboxCapture("demo-group-inbox.png");
+                    var backToMonitor = Assert.IsType<Button>(preview.FindName("DemoInboxReturnButton"));
+                    Assert.True(backToMonitor.IsVisible);
+                    backToMonitor.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, backToMonitor));
+                    SettleLayout();
+                    Assert.True(monitor.IsDemoMode);
+                    Assert.True(qq.IsVisible);
+                    Assert.Contains(button, list.Children.Cast<UIElement>());
+                }
+            }
         }
         finally { window.Close(); }
 
@@ -329,7 +374,7 @@ public sealed class InboxQqStyleTests
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
         }
 
-        void SaveOptionalInboxCapture()
+        void SaveOptionalInboxCapture(string filename = "inbox.png")
         {
             var capture = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
             if (string.IsNullOrWhiteSpace(capture) || window.Content is not FrameworkElement root ||
@@ -340,7 +385,7 @@ public sealed class InboxQqStyleTests
             bitmap.Render(root);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using var file = File.Create(Path.Combine(directory, "inbox.png"));
+            using var file = File.Create(Path.Combine(directory, filename));
             encoder.Save(file);
         }
     }

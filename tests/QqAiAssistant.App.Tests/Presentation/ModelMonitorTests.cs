@@ -492,7 +492,7 @@ public sealed class ModelMonitorTests
             WaitForMonitorMotion();
             var qqRows = Assert.IsType<StackPanel>(qq.FindName("MaterialQqGroupsHost"));
             Assert.Equal(3, qqRows.Children.Count);
-            Assert.All(qqRows.Children.Cast<FrameworkElement>(), row => Assert.False(row is Button));
+            Assert.All(qqRows.Children.Cast<FrameworkElement>(), row => Assert.IsType<Button>(row));
             Assert.All(qqRows.Children.Cast<FrameworkElement>(), ModelMonitorSourceRowsTests.AssertQqGroupRowIsReadable);
             Assert.InRange(DetailBounds(qq).Height, 100, 185);
             Assert.False(Assert.IsType<TextBlock>(qq.FindName("FocusMetaText")).IsVisible);
