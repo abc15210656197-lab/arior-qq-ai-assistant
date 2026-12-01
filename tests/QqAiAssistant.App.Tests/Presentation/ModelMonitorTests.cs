@@ -159,16 +159,31 @@ public sealed class ModelMonitorTests
         Assert.Equal(Visibility.Collapsed, ledgerTab.Visibility);
         drawer.Detach();
 
-        // 2. MainWindow live status capsule reflects Idle -> Active -> RateLimited transitions.
+        // 2. MainWindow embeds ModelMonitorView directly inside the purple shell and updates capsule state.
         using var mainVm = new MainWindowViewModel(
             new LocalMessageQueryService(new InMemoryMessageCatalog()), [],
             new(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(7), TimeZoneInfo.Utc));
-        var mainWindow = new MainWindow { DataContext = mainVm };
+        var mainWindow = new MainWindow
+        {
+            DataContext = mainVm,
+            Width = 1280,
+            Height = 800,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000,
+            Top = -10000,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
         try
         {
+            mainWindow.ConfigureAcademicDrawer(source);
             mainWindow.ConfigureModelMonitor(hub);
+            mainWindow.Show();
+            FlushDispatcher();
+
             var capsuleText = Assert.IsType<TextBlock>(mainWindow.FindName("ModelMonitorCapsuleText"));
             Assert.Equal("监控", capsuleText.Text);
+            Assert.False(mainWindow.IsModelMonitorOpen);
 
             using var l1 = hub.BeginCall(TokenAuditProvider.CodexCli, acadReq, "gpt-6.1-terra", "medium",
                 12400, 6200, 2100, null, false, true, CancellationToken.None, out var t1);
@@ -179,76 +194,79 @@ public sealed class ModelMonitorTests
             FlushDispatcher();
             Assert.Equal("监控 · 2", capsuleText.Text);
 
-            // 3. Open standalone ModelMonitorWindow and verify rendering, tabs, history, and live abort.
-            var usageOpened = false;
-            var monitor = new ModelMonitorWindow(hub, source, mainVm, openModelUsage: () => usageOpened = true)
+            // 3. Open embedded ModelMonitorView inside MainWindow and verify rendering, demo scenarios, tabs, and live abort.
+            mainWindow.OpenModelMonitor();
+            FlushDispatcher();
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            Assert.True(mainWindow.IsModelMonitorOpen);
+
+            var monitor = Assert.IsType<ModelMonitorView>(mainWindow.FindName("ModelMonitorPanel"));
+            var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
+            Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
+
+            // Switch through built-in debug demo scenarios without mutating live ModelActivityHub.
+            monitor.SelectDemoScenario("dual");
+            FlushDispatcher();
+            monitor.UpdateLayout();
+            FlushDispatcher();
+            Assert.True(monitor.IsDemoMode);
+            Assert.Equal(2, hub.GetSnapshot().ActiveCallCount);
+
+            // Optional real WPF visual capture of MainWindow + embedded ModelMonitorView in dual mode.
+            var capturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
+            if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootElement)
             {
-                Width = 1180,
-                Height = 740,
-                WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = -10000,
-                Top = -10000,
-                ShowInTaskbar = false,
-                ShowActivated = false
-            };
-            try
-            {
-                monitor.Show();
-                FlushDispatcher();
-                monitor.UpdateLayout();
-                FlushDispatcher();
-
-                var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
-                Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
-
-                // Optional real WPF visual capture for human/agent visual audit.
-                var capturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
-                if (!string.IsNullOrWhiteSpace(capturePath) && monitor.Content is FrameworkElement rootElement)
-                {
-                    var dir = Path.GetDirectoryName(capturePath);
-                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                    var rtb = new RenderTargetBitmap(
-                        Math.Max(1, (int)Math.Ceiling(rootElement.ActualWidth)),
-                        Math.Max(1, (int)Math.Ceiling(rootElement.ActualHeight)),
-                        96, 96, PixelFormats.Pbgra32);
-                    rtb.Render(rootElement);
-                    var encoder = new PngBitmapEncoder();
-                    encoder.Frames.Add(BitmapFrame.Create(rtb));
-                    using var fs = File.Create(capturePath);
-                    encoder.Save(fs);
-                }
-
-                // Switch to History tab and verify merged rate-limit row displays.
-                var historyTab = Assert.IsType<RadioButton>(monitor.FindName("HistoryTabButton"));
-                historyTab.IsChecked = true;
-                FlushDispatcher();
-                var historyHost = Assert.IsType<StackPanel>(monitor.FindName("HistoryListHost"));
-                Assert.NotEmpty(historyHost.Children);
-
-                // Switch to Control tab and verify switches render cleanly.
-                var controlTab = Assert.IsType<RadioButton>(monitor.FindName("ControlTabButton"));
-                controlTab.IsChecked = true;
-                FlushDispatcher();
-                Assert.Equal(Visibility.Visible, Assert.IsType<StackPanel>(monitor.FindName("ControlPanel")).Visibility);
-
-                // Verify jump to Model Usage callback.
-                var usageBtn = Assert.IsType<Button>(monitor.FindName("HeaderUsageButton"));
-                usageBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, usageBtn));
-                Assert.True(usageOpened);
-
-                // Back to Live tab and trigger abort button on active academic call.
-                var liveTab = Assert.IsType<RadioButton>(monitor.FindName("LiveTabButton"));
-                liveTab.IsChecked = true;
-                FlushDispatcher();
-                var abortBtn = Assert.IsType<Button>(monitor.FindName("FocusPrimaryActionButton"));
-                Assert.Equal("中止调用", abortBtn.Content);
-                abortBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, abortBtn));
-                Assert.True(t1.IsCancellationRequested);
+                var dir = Path.GetDirectoryName(capturePath);
+                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                var rtb = new RenderTargetBitmap(
+                    Math.Max(1, (int)Math.Ceiling(rootElement.ActualWidth)),
+                    Math.Max(1, (int)Math.Ceiling(rootElement.ActualHeight)),
+                    96, 96, PixelFormats.Pbgra32);
+                rtb.Render(rootElement);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(rtb));
+                using var fs = File.Create(capturePath);
+                encoder.Save(fs);
             }
-            finally
-            {
-                monitor.Close();
-            }
+
+            monitor.SelectDemoScenario("triple");
+            FlushDispatcher();
+            Assert.Contains("进行中 3", headerSummary.Text, StringComparison.Ordinal);
+
+            monitor.SelectDemoScenario("ratelimit");
+            FlushDispatcher();
+            var focusTitle = Assert.IsType<TextBlock>(monitor.FindName("FocusTitleText"));
+            Assert.DoesNotContain("恒星", focusTitle.Text, StringComparison.Ordinal);
+
+            // Return to live data and test History/Control tabs + real abort.
+            monitor.SelectDemoScenario("live");
+            FlushDispatcher();
+            Assert.False(monitor.IsDemoMode);
+
+            var historyTab = Assert.IsType<RadioButton>(monitor.FindName("HistoryTabButton"));
+            historyTab.IsChecked = true;
+            FlushDispatcher();
+            var historyHost = Assert.IsType<StackPanel>(monitor.FindName("HistoryListHost"));
+            Assert.NotEmpty(historyHost.Children);
+
+            var controlTab = Assert.IsType<RadioButton>(monitor.FindName("ControlTabButton"));
+            controlTab.IsChecked = true;
+            FlushDispatcher();
+            Assert.Equal(Visibility.Visible, Assert.IsType<StackPanel>(monitor.FindName("ControlPanel")).Visibility);
+
+            var liveTab = Assert.IsType<RadioButton>(monitor.FindName("LiveTabButton"));
+            liveTab.IsChecked = true;
+            FlushDispatcher();
+            var abortBtn = Assert.IsType<Button>(monitor.FindName("FocusPrimaryActionButton"));
+            Assert.Equal("中止调用", abortBtn.Content);
+            abortBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, abortBtn));
+            Assert.True(t1.IsCancellationRequested);
+
+            // Close button returns cleanly to MainWindow workspace.
+            var closeBtn = Assert.IsType<Button>(monitor.FindName("HeaderCloseButton"));
+            closeBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeBtn));
+            Assert.False(mainWindow.IsModelMonitorOpen);
         }
         finally
         {

@@ -213,9 +213,6 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             EstimateTurnTokensUpperBound(turn, images) > GetInputTokenLimit(request))
             throw Error("input_too_large");
         var work = EnsureEmptyWorkDirectory();
-        using var executable = await FindVerifiedExecutableAsync(work, cancellationToken).ConfigureAwait(false);
-        await RequireChatGptLoginAsync(executable.Path, work, cancellationToken, allowCached: true).ConfigureAwait(false);
-        using var visualInputs = await StageImagesAsync(images, cancellationToken).ConfigureAwait(false);
         var stopwatch = Stopwatch.StartNew();
         var wireBytes = Math.Max(0L, turn.InputBytes - 1024L);
         var audit = TokenAuditEvents.ShouldMeasure(request)
@@ -230,6 +227,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         AiCompletion rawOutput;
         try
         {
+            using var executable = await FindVerifiedExecutableAsync(work, effectiveToken).ConfigureAwait(false);
+            await RequireChatGptLoginAsync(executable.Path, work, effectiveToken, allowCached: true).ConfigureAwait(false);
+            using var visualInputs = await StageImagesAsync(images, effectiveToken).ConfigureAwait(false);
             if (!turn.EnablePublicWeb && materials is null)
             {
                 try
@@ -248,6 +248,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                 rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
                     effectiveProgress, effectiveToken).ConfigureAwait(false);
             }
+            RecordLoginVerified(executable.Path);
         }
         catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested)
         {
@@ -283,7 +284,6 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
             throw;
         }
-        RecordLoginVerified(executable.Path);
         if (request.AppendSession is { } appendSession && rawOutput is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
             appendSession.RecordCompletedTurn(turn.SystemPrompt, turn.ContinuationPrompt ?? turn.Prompt, rawOutput.Answer, turn.Citations);
         AiCompletion completion;

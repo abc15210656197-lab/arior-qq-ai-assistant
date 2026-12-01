@@ -814,7 +814,7 @@
           <Button x:Name="ModelMonitorCapsuleButton" Click="ModelMonitorCapsule_OnClick"
                   AutomationProperties.AutomationId="ModelMonitorCapsuleButton"
                   AutomationProperties.Name="模型监控"
-                  ToolTip="打开独立模型监控看板，实时查看调用上下文与后台状态"
+                  ToolTip="打开模型监控看板，实时查看调用上下文与后台状态"
                   Height="29" MinHeight="29" Padding="11,0" Margin="0,0,8,0"
                   Background="#FAF6F0" BorderBrush="#DCCDB5" BorderThickness="1" Foreground="#5B4E3C"
                   VerticalAlignment="Center" Cursor="Hand">
@@ -2597,6 +2597,11 @@
                       HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
       <p:AcademicDrawerMotionView x:Name="AcademicDrawerEdge" IsHitTestVisible="False" Visibility="Collapsed"/>
     </Grid>
+
+    <Border x:Name="ModelMonitorHost" Grid.Column="1" Grid.RowSpan="2" Panel.ZIndex="45"
+            CornerRadius="16,0,0,0" Background="#FFFCF6" ClipToBounds="True" Visibility="Collapsed">
+      <p:ModelMonitorView x:Name="ModelMonitorPanel"/>
+    </Border>
 
     <Grid x:Name="SettingsHost" Grid.ColumnSpan="2" Grid.RowSpan="2" Panel.ZIndex="10" Visibility="Hidden"
           SizeChanged="SettingsHost_OnSizeChanged">

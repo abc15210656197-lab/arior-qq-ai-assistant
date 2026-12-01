@@ -123,18 +123,18 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private readonly PlanetNode[] _planets =
     [
-        new(ModelPlanetKind.Academic, "学业整理", 0.29, 0.49, 44),
-        new(ModelPlanetKind.Memory, "群聊记忆", 0.71, 0.49, 44),
-        new(ModelPlanetKind.Chat, "主对话", 0.50, 0.78, 39)
+        new(ModelPlanetKind.Academic, "学业整理", 0.28, 0.57, 44),
+        new(ModelPlanetKind.Memory, "群聊记忆", 0.72, 0.57, 44),
+        new(ModelPlanetKind.Chat, "主对话", 0.50, 0.79, 39)
     ];
 
     private readonly MaterialNode[] _materials =
     [
-        new(ModelMaterialKind.Rules, "整理说明", 0.13, 0.36, 27),
-        new(ModelMaterialKind.Dedup, "查重清单", 0.12, 0.72, 26),
-        new(ModelMaterialKind.GroupBackground, "群聊背景", 0.30, 0.86, 26),
-        new(ModelMaterialKind.QqMessages, "QQ消息", 0.70, 0.86, 25),
-        new(ModelMaterialKind.Images, "图片附件", 0.88, 0.76, 25),
+        new(ModelMaterialKind.Rules, "整理说明", 0.12, 0.36, 26),
+        new(ModelMaterialKind.Dedup, "查重清单", 0.12, 0.74, 25),
+        new(ModelMaterialKind.GroupBackground, "群聊背景", 0.29, 0.87, 25),
+        new(ModelMaterialKind.QqMessages, "QQ消息", 0.71, 0.87, 25),
+        new(ModelMaterialKind.Images, "图片附件", 0.88, 0.76, 24),
         new(ModelMaterialKind.Profile, "整体记忆", 0.88, 0.36, 25),
         new(ModelMaterialKind.ChatHistory, "对话历史", 0.88, 0.56, 25)
     ];
@@ -174,7 +174,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     {
         ClipToBounds = true;
         _state = new MonitorCanvasState(
-            "gpt-6.1-terra", 0, false, "模型恒星 · 待机", "gpt-6.1-terra",
+            "gpt-6.1-terra", 0, false, "gpt-6.1-terra", "待机",
             [
                 new(ModelPlanetKind.Academic, "学业整理", false, true, false, 0, "空闲", []),
                 new(ModelPlanetKind.Memory, "群聊记忆", false, true, false, 0, "空闲", []),
@@ -290,12 +290,27 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             var hy = p.HomeY * h;
             if (activePlanets.Length == 1 && p.IsActive)
             {
-                hx = p.Kind == ModelPlanetKind.Chat ? w * 0.5 : w * 0.5 + (hx - w * 0.5) * 0.50;
-                hy = Math.Max(_starDepth + 172, h * 0.45);
+                // Active planet visibly rises upward toward the top Model glow
+                hx = p.Kind == ModelPlanetKind.Chat ? w * 0.5 : w * 0.5 + (hx - w * 0.5) * 0.42;
+                hy = Math.Max(_starDepth + 136, h * 0.38);
             }
-            else if (activePlanets.Length >= 2 && p.IsActive)
+            else if (activePlanets.Length == 2 && p.IsActive)
             {
-                hy = Math.Max(_starDepth + 168, h * 0.46);
+                var idx = Array.IndexOf(activePlanets, p);
+                hx = idx == 0 ? w * 0.28 : w * 0.72;
+                hy = Math.Max(_starDepth + 142, h * 0.40);
+            }
+            else if (activePlanets.Length >= 3 && p.IsActive)
+            {
+                hx = p.Kind switch
+                {
+                    ModelPlanetKind.Academic => w * 0.22,
+                    ModelPlanetKind.Chat => w * 0.50,
+                    _ => w * 0.78
+                };
+                hy = p.Kind == ModelPlanetKind.Chat
+                    ? Math.Max(_starDepth + 168, h * 0.46)
+                    : Math.Max(_starDepth + 138, h * 0.39);
             }
             p.TargetX = hx;
             p.TargetY = hy;
@@ -375,21 +390,36 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        // Shared materials settle along the Lagrange midpoint between concurrent active planets
+        // Shared materials settle at the Lagrange equilibrium centroid of their capturing planets
         if (shared.Count > 0)
         {
-            var p1 = shared[0].CapturedBy[0];
-            var p2 = shared[0].CapturedBy[1];
-            var mx = (p1.TargetX + p2.TargetX) * 0.5;
-            var my = (p1.TargetY + p2.TargetY) * 0.5;
-            var step = shared.Count >= 4 ? 58.0 : 62.0;
-            for (var i = 0; i < shared.Count; i++)
+            var byPair = shared.GroupBy(m => string.Join(",", m.CapturedBy.Select(p => p.Kind).OrderBy(k => k)));
+            foreach (var group in byPair)
             {
-                var m = shared[i];
-                var offset = (i - (shared.Count - 1) / 2.0) * step;
-                m.TargetX = mx;
-                m.TargetY = my + offset + 6.0;
-                if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
+                var items = group.ToArray();
+                var hosts = items[0].CapturedBy;
+                var mx = hosts.Average(p => p.TargetX);
+                var my = hosts.Average(p => p.TargetY);
+                // If all 3 planets share a material, place slightly below the center planet so it never overlaps it
+                var baseOffsetY = hosts.Count >= 3 ? 86.0 : 8.0;
+                var step = items.Length >= 4 ? 54.0 : 58.0;
+                for (var i = 0; i < items.Length; i++)
+                {
+                    var m = items[i];
+                    if (hosts.Count >= 3)
+                    {
+                        var dx = (i - (items.Length - 1) / 2.0) * 62.0;
+                        m.TargetX = mx + dx;
+                        m.TargetY = my + baseOffsetY;
+                    }
+                    else
+                    {
+                        var dy = (i - (items.Length - 1) / 2.0) * step;
+                        m.TargetX = mx;
+                        m.TargetY = my + dy + baseOffsetY;
+                    }
+                    if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
+                }
             }
         }
     }
@@ -562,11 +592,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         innerGlow.Freeze();
         dc.DrawEllipse(innerGlow, null, new Point(w * 0.5, -_starDepth * 0.25), innerRx, innerRy);
 
-        // Star typography inside the luminous top horizon
+        // Model typography inside the luminous top horizon (Model Name on line 1, status on line 2)
         var textY = _starDepth * 0.46;
-        DrawCenteredText(dc, _state.StarHeadline, SerifSemiBold, 13.5,
+        DrawCenteredText(dc, _state.StarHeadline, SerifSemiBold, 14.0,
             alert ? InkAlert : InkMain, w * 0.5, textY - 8, dpi);
-        DrawCenteredText(dc, _state.StarSubtitle, MonoRegular, 10.5,
+        DrawCenteredText(dc, _state.StarSubtitle, SerifRegular, 11.2,
             alert ? InkAlertSub : InkStarSub, w * 0.5, textY + 10, dpi);
     }
 
@@ -576,7 +606,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         const double halfCount = (strandCount - 1) / 2.0;
 
         // Top anchor tracks planet horizontally so bundles flow organically from the luminous horizon without colliding
-        var trackFactor = activeCount >= 2 ? 0.72 : 0.54;
+        var trackFactor = activeCount >= 3 ? 0.78 : activeCount == 2 ? 0.72 : 0.54;
         var topCenterX = _starArcCx + (planet.X - _starArcCx) * trackFactor;
         var topCenterY = StarHorizonYAt(topCenterX) - 10.0;
 
@@ -597,10 +627,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         var waistCx = topCenterX + dxAxis * waistT;
         var waistCy = topCenterY + dyAxis * waistT;
 
-        // Brad's refinement #2: wider, more natural fan along the Star horizon without dual-bundle cross-over!
-        var topHalfSpread = activeCount >= 2
-            ? Math.Clamp(w * 0.135, 80.0, 122.0)
-            : Math.Clamp(w * 0.22, 116.0, 192.0);
+        // Wide, natural fan along the Star horizon without multi-bundle overlap
+        var topHalfSpread = activeCount >= 3
+            ? Math.Clamp(w * 0.095, 58.0, 92.0)
+            : activeCount == 2
+                ? Math.Clamp(w * 0.135, 80.0, 122.0)
+                : Math.Clamp(w * 0.22, 116.0, 192.0);
         const double botHalfAngle = 0.74;
         const double waistHalfWidth = 11.0;
 
@@ -673,15 +705,15 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             geo.Freeze();
             dc.DrawGeometry(null, strandPen, geo);
 
-            // Subtle crisp gold highlight needle travelling down the strand (zero fuzzy blobs)
+            // Subtle crisp gold highlight needle travelling down the strand (emerges softly from Star glow)
             var speed = 0.30 + (1.0 - absS) * 0.12;
             var phase = (timeSec * speed + i * 0.19) % 1.0;
             const double segLen = 0.14;
             var headU = phase;
             var tailU = Math.Max(0.0, phase - segLen);
-            if (headU > 0.04 && tailU < 0.98)
+            if (headU > 0.08 && tailU < 0.98)
             {
-                var edgeFade = Math.Min(Math.Min(headU / 0.16, (1.0 - tailU) / 0.12), 1.0);
+                var edgeFade = Math.Clamp(Math.Min((headU - 0.08) / 0.22, (1.0 - tailU) / 0.14), 0.0, 1.0);
                 var ptTail = EvalBundle(p0, c1, c2, pw, c3, c4, p3, tailU);
                 var ptHead = EvalBundle(p0, c1, c2, pw, c3, c4, p3, headU);
 

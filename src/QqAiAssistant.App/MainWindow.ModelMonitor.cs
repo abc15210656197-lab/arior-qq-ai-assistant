@@ -1,8 +1,8 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
-using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.ViewModels;
 
@@ -26,16 +26,18 @@ public partial class MainWindow
     private static readonly SolidColorBrush MonitorCapsuleAlertDot = FreezeMonitorBrush(0xB4, 0x52, 0x4C);
 
     private ModelActivityHub? _modelActivityHub;
-    private ModelMonitorWindow? _modelMonitorWindow;
     private bool _modelMonitorLifecycleHooked;
     private int _monitorCapsuleRefreshQueued;
     private bool _monitorDotBreathing;
+
+    internal bool IsModelMonitorOpen => ModelMonitorHost?.Visibility == Visibility.Visible;
 
     internal void ConfigureModelMonitor(ModelActivityHub hub)
     {
         ArgumentNullException.ThrowIfNull(hub);
         if (ReferenceEquals(_modelActivityHub, hub))
         {
+            ConfigureEmbeddedMonitorPanel(hub);
             RefreshModelMonitorCapsule();
             return;
         }
@@ -45,66 +47,75 @@ public partial class MainWindow
         if (!_modelMonitorLifecycleHooked)
         {
             _modelMonitorLifecycleHooked = true;
+            PreviewKeyDown += MainWindow_OnModelMonitorPreviewKeyDown;
             Closed += (_, _) =>
             {
+                PreviewKeyDown -= MainWindow_OnModelMonitorPreviewKeyDown;
                 if (_modelActivityHub is not null) _modelActivityHub.Changed -= QueueModelMonitorCapsuleRefresh;
                 _modelActivityHub = null;
                 SetMonitorCapsuleDotBreathing(false);
-                if (_modelMonitorWindow is { IsLoaded: true } monitor)
-                {
-                    try { monitor.Close(); } catch { /* Window already closing. */ }
-                }
-                _modelMonitorWindow = null;
+                ModelMonitorPanel?.Detach();
             };
         }
+        ConfigureEmbeddedMonitorPanel(hub);
         RefreshModelMonitorCapsule();
     }
 
-    internal void OpenModelMonitor()
+    private void ConfigureEmbeddedMonitorPanel(ModelActivityHub hub)
     {
-        if (_closed) return;
-        var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
-        if (_modelActivityHub is null) ConfigureModelMonitor(hub);
-
-        if (_modelMonitorWindow is { IsLoaded: true } existing)
-        {
-            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
-            existing.Activate();
-            return;
-        }
-
-        var monitor = new ModelMonitorWindow(
+        if (ModelMonitorPanel is null) return;
+        ModelMonitorPanel.Configure(
             hub,
             _academicDrawerSource,
             DataContext as MainWindowViewModel,
             openModelUsage: () =>
             {
                 if (_closed) return;
+                CloseModelMonitor();
                 if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
                 if (DataContext is MainWindowViewModel vm) vm.OpenModelUsageCommand.Execute(null);
-                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                Activate();
             },
             focusMainChat: () =>
             {
                 if (_closed) return;
+                CloseModelMonitor();
                 if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
                 if (DataContext is MainWindowViewModel vm) vm.ShowAiCommand.Execute(null);
-                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                Activate();
-            })
-        {
-            Owner = this
-        };
-        monitor.Closed += (_, _) =>
-        {
-            if (ReferenceEquals(_modelMonitorWindow, monitor)) _modelMonitorWindow = null;
-        };
-        _modelMonitorWindow = monitor;
-        monitor.Show();
+            },
+            closeRequested: CloseModelMonitor);
     }
 
-    private void ModelMonitorCapsule_OnClick(object sender, RoutedEventArgs args) => OpenModelMonitor();
+    internal void OpenModelMonitor()
+    {
+        if (_closed || ModelMonitorHost is null) return;
+        var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
+        if (_modelActivityHub is null) ConfigureModelMonitor(hub);
+        else ConfigureEmbeddedMonitorPanel(hub);
+
+        if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
+        ModelMonitorHost.Visibility = Visibility.Visible;
+        ModelMonitorPanel?.Focus();
+    }
+
+    internal void CloseModelMonitor()
+    {
+        if (ModelMonitorHost is not null) ModelMonitorHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void ModelMonitorCapsule_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (IsModelMonitorOpen) CloseModelMonitor();
+        else OpenModelMonitor();
+    }
+
+    private void MainWindow_OnModelMonitorPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && IsModelMonitorOpen)
+        {
+            CloseModelMonitor();
+            e.Handled = true;
+        }
+    }
 
     private void QueueModelMonitorCapsuleRefresh()
     {
@@ -133,7 +144,7 @@ public partial class MainWindow
             ModelMonitorCapsuleButton.Foreground = MonitorCapsuleActiveInk;
             ModelMonitorCapsuleDot.Fill = MonitorCapsuleActiveDot;
             ModelMonitorCapsuleText.Text = $"监控 · {activeCount}";
-            ModelMonitorCapsuleButton.ToolTip = $"当前有 {activeCount} 路模型调用进行中，点击打开独立模型监控看板";
+            ModelMonitorCapsuleButton.ToolTip = $"当前有 {activeCount} 路模型调用进行中，点击打开模型监控看板";
             SetMonitorCapsuleDotBreathing(true);
         }
         else if (rateLimited)
@@ -153,7 +164,7 @@ public partial class MainWindow
             ModelMonitorCapsuleButton.Foreground = MonitorCapsuleIdleInk;
             ModelMonitorCapsuleDot.Fill = MonitorCapsuleIdleDot;
             ModelMonitorCapsuleText.Text = "监控";
-            ModelMonitorCapsuleButton.ToolTip = "打开独立模型监控看板，实时查看调用上下文与后台状态";
+            ModelMonitorCapsuleButton.ToolTip = "打开模型监控看板，实时查看调用上下文与后台状态";
             SetMonitorCapsuleDotBreathing(false);
         }
     }
