@@ -94,6 +94,7 @@ public partial class MainWindow
 
         if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
         ModelMonitorHost.Visibility = Visibility.Visible;
+        ModelMonitorPanel?.RefreshWorkspaceClip();
         ModelMonitorPanel?.Focus();
     }
 

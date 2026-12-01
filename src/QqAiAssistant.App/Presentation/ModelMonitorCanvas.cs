@@ -12,10 +12,13 @@ public enum MonitorSelectionKind { Star, Planet, Material }
 public readonly record struct MonitorSelection(
     MonitorSelectionKind Kind,
     ModelPlanetKind? Planet = null,
-    ModelMaterialKind? Material = null);
+    ModelMaterialKind? Material = null,
+    string? CallId = null);
 
 public sealed record MonitorPlanetVisualState(
+    string NodeKey,
     ModelPlanetKind Kind,
+    string? CallId,
     string Name,
     bool IsActive,
     bool IsEnabled,
@@ -35,19 +38,22 @@ public sealed record MonitorCanvasState(
 /// <summary>
 /// Native WPF 60fps celestial gravity canvas ("版本二 · 双线金刻"):
 /// - Monumental top Model Star rendered as a soft sunlit parchment glow horizon (no harsh border stroke)
-/// - Wide, organically feathered 9-strand pinched gold filament bundles flowing from Star glow to active planets
+/// - Wide, organically feathered 9-strand pinched gold filament bundles flowing from Star glow to each active planet
+/// - Concurrent multi-way calls dynamically split into N sibling planets (mitosis) and re-merge when finished
 /// - Flat deep-beige double-ringed Feature Core Planets and zero-tether magnetically docked Material Planets
-/// - Spring-damper physics with Lagrange midpoint equilibrium for concurrently shared materials and drag-to-abort
+/// - Spring-damper physics with Lagrange midpoint equilibrium for shared materials and per-call drag-to-abort
 /// </summary>
 public sealed class ModelMonitorCanvas : FrameworkElement
 {
-    private sealed class PlanetNode(ModelPlanetKind kind, string name, double homeX, double homeY, double radius)
+    private sealed class PlanetNode(string nodeKey, ModelPlanetKind kind, string? callId, string name, double homeX, double homeY, double radius)
     {
+        public string NodeKey { get; } = nodeKey;
         public ModelPlanetKind Kind { get; } = kind;
+        public string? CallId { get; set; } = callId;
         public string Name { get; set; } = name;
         public double HomeX { get; } = homeX;
         public double HomeY { get; } = homeY;
-        public double Radius { get; } = radius;
+        public double Radius { get; set; } = radius;
         public double X { get; set; }
         public double Y { get; set; }
         public double TargetX { get; set; }
@@ -62,6 +68,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         public bool Dragging { get; set; }
         public double DragX { get; set; }
         public double DragY { get; set; }
+        public IReadOnlyList<ModelActivityMaterial> Materials { get; set; } = [];
     }
 
     private sealed class MaterialNode(ModelMaterialKind kind, string shortName, double homeX, double homeY, double radius)
@@ -100,7 +107,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private static readonly SolidColorBrush InkAlert = FreezeBrush(0x7A, 0x2D, 0x28);
     private static readonly SolidColorBrush InkGold = FreezeBrush(0x6E, 0x54, 0x30);
     private static readonly SolidColorBrush InkMuted = FreezeBrush(0x85, 0x77, 0x66);
-    private static readonly SolidColorBrush InkSelected = FreezeBrush(0x6A, 0x00, 0x5E);
+    private static readonly SolidColorBrush InkSelected = FreezeBrush(0x5E, 0x41, 0x16);
     private static readonly SolidColorBrush InkStarSub = FreezeBrush(0x78, 0x64, 0x4B);
     private static readonly SolidColorBrush InkAlertSub = FreezeBrush(0x98, 0x44, 0x3F);
 
@@ -121,11 +128,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private static readonly Pen MatIdleStroke = FreezePen(Color.FromRgb(0xD5, 0xC7, 0xAE), 0.8);
     private static readonly Pen MatHoverStroke = FreezePen(Color.FromRgb(0xB9, 0x9B, 0x69), 0.95);
 
-    private readonly PlanetNode[] _planets =
+    private readonly List<PlanetNode> _planets =
     [
-        new(ModelPlanetKind.Academic, "学业整理", 0.28, 0.57, 44),
-        new(ModelPlanetKind.Memory, "群聊记忆", 0.72, 0.57, 44),
-        new(ModelPlanetKind.Chat, "主对话", 0.50, 0.79, 39)
+        new("Academic", ModelPlanetKind.Academic, null, "学业整理", 0.28, 0.57, 44),
+        new("Memory", ModelPlanetKind.Memory, null, "群聊记忆", 0.72, 0.57, 44),
+        new("Chat", ModelPlanetKind.Chat, null, "主对话", 0.50, 0.79, 39)
     ];
 
     private readonly MaterialNode[] _materials =
@@ -156,8 +163,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private double _starArcR;
 
     public event Action<MonitorSelection>? SelectionChanged;
-    public event Action<ModelPlanetKind>? PlanetAbortRequested;
+    public event Action<ModelPlanetKind, string?>? PlanetAbortRequested;
     public event Action<ModelPlanetKind>? PlanetTriggerRequested;
+
+    internal int PlanetNodeCount => _planets.Count;
+    internal int ActivePlanetNodeCount => _planets.Count(p => p.IsActive);
 
     public MonitorSelection SelectedTarget
     {
@@ -176,29 +186,73 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         _state = new MonitorCanvasState(
             "gpt-6.1-terra", 0, false, "gpt-6.1-terra", "待机",
             [
-                new(ModelPlanetKind.Academic, "学业整理", false, true, false, 0, "空闲", []),
-                new(ModelPlanetKind.Memory, "群聊记忆", false, true, false, 0, "空闲", []),
-                new(ModelPlanetKind.Chat, "主对话", false, true, false, 0, "空闲", [])
+                new("Academic", ModelPlanetKind.Academic, null, "学业整理", false, true, false, 0, "空闲", []),
+                new("Memory", ModelPlanetKind.Memory, null, "群聊记忆", false, true, false, 0, "空闲", []),
+                new("Chat", ModelPlanetKind.Chat, null, "主对话", false, true, false, 0, "空闲", [])
             ]);
         Loaded += (_, _) => UpdateRenderingSubscription();
         Unloaded += (_, _) => StopRendering();
         IsVisibleChanged += (_, _) => UpdateRenderingSubscription();
     }
 
+    private static (double HomeX, double HomeY, double BaseRadius) DefaultHomeFor(ModelPlanetKind kind) => kind switch
+    {
+        ModelPlanetKind.Academic => (0.28, 0.57, 44.0),
+        ModelPlanetKind.Memory => (0.72, 0.57, 44.0),
+        _ => (0.50, 0.79, 39.0)
+    };
+
     public void UpdateState(MonitorCanvasState state)
     {
         _state = state ?? throw new ArgumentNullException(nameof(state));
-        foreach (var node in _planets)
+        var existingByKey = _planets.ToDictionary(p => p.NodeKey, StringComparer.Ordinal);
+        var prevByKind = _planets.GroupBy(p => p.Kind).ToDictionary(g => g.Key, g => g.ToArray());
+        var next = new List<PlanetNode>(state.Planets.Count);
+
+        var activeTotal = state.Planets.Count(p => p.IsActive);
+        var incomingByKindCount = state.Planets.GroupBy(p => p.Kind).ToDictionary(g => g.Key, g => g.Count());
+        var seenKindIndex = new Dictionary<ModelPlanetKind, int>();
+        foreach (var incoming in state.Planets)
         {
-            var incoming = state.Planets.FirstOrDefault(p => p.Kind == node.Kind);
-            if (incoming is null) continue;
+            var (homeX, homeY, baseR) = DefaultHomeFor(incoming.Kind);
+            var radius = incoming.IsActive && activeTotal >= 4 ? Math.Min(baseR, 38.0)
+                : incoming.IsActive && activeTotal == 3 ? Math.Min(baseR, 42.0)
+                : baseR;
+            seenKindIndex.TryGetValue(incoming.Kind, out var sibIdx);
+            seenKindIndex[incoming.Kind] = sibIdx + 1;
+            var sibTotal = incomingByKindCount[incoming.Kind];
+
+            if (!existingByKey.TryGetValue(incoming.NodeKey, out var node))
+            {
+                node = new PlanetNode(incoming.NodeKey, incoming.Kind, incoming.CallId, incoming.Name, homeX, homeY, radius);
+                // Mitosis / merge animation: spawn cleanly from parent/sibling centroid with a small initial fan so split buds separate cleanly from frame 1!
+                if (_hasLaidOut && prevByKind.TryGetValue(incoming.Kind, out var prevSiblings) && prevSiblings.Length > 0)
+                {
+                    var fanOffset = sibTotal >= 2 ? (sibIdx - (sibTotal - 1) / 2.0) * 34.0 : 0.0;
+                    node.X = prevSiblings.Average(p => p.X) + fanOffset;
+                    node.Y = prevSiblings.Average(p => p.Y);
+                }
+            }
+            node.CallId = incoming.CallId;
             node.Name = incoming.Name;
+            node.Radius = radius;
             node.IsActive = incoming.IsActive;
             node.IsEnabled = incoming.IsEnabled;
             node.IsAlert = incoming.IsAlert;
             node.ActiveCalls = incoming.ActiveCallCount;
             node.SubLabel = incoming.SubLabel;
+            node.Materials = incoming.Materials;
+            next.Add(node);
         }
+
+        if (_dragPlanet is not null && !next.Contains(_dragPlanet))
+        {
+            _dragPlanet = null;
+            if (IsMouseCaptured) ReleaseMouseCapture();
+        }
+        _planets.Clear();
+        _planets.AddRange(next);
+
         SyncTargets(immediate: !_hasLaidOut);
         UpdateRenderingSubscription();
         InvalidateVisual();
@@ -209,10 +263,29 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         base.OnRenderSizeChanged(sizeInfo);
         if (ActualWidth > 40 && ActualHeight > 40)
         {
-            SyncTargets(immediate: !_hasLaidOut);
+            // Snap immediately to the resized viewport on the same layout pass so planets and docked materials never lag behind window resizing.
+            SyncTargets(immediate: true);
             _hasLaidOut = true;
+            UpdateRenderingSubscription();
             InvalidateVisual();
         }
+    }
+
+    internal (Point Planet, Point Material) GetNodePositions(ModelPlanetKind planet, ModelMaterialKind material)
+    {
+        var p = _planets.First(x => x.Kind == planet);
+        var m = _materials.First(x => x.Kind == material);
+        return (new Point(p.X, p.Y), new Point(m.X, m.Y));
+    }
+
+    internal Point[] GetActivePlanetPositions() =>
+        _planets.Where(p => p.IsActive).Select(p => new Point(p.X, p.Y)).ToArray();
+
+    internal void SettleLayoutForTest()
+    {
+        SyncTargets(immediate: true);
+        _hasLaidOut = true;
+        InvalidateVisual();
     }
 
     private void UpdateRenderingSubscription()
@@ -284,52 +357,84 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         LayoutStarHorizon(w, h);
 
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
-        foreach (var p in _planets)
+        var idlePlanets = _planets.Where(p => !p.IsActive).ToArray();
+
+        for (var a = 0; a < activePlanets.Length; a++)
         {
-            var hx = p.HomeX * w;
-            var hy = p.HomeY * h;
-            if (activePlanets.Length == 1 && p.IsActive)
+            var p = activePlanets[a];
+            double hx, hy;
+            if (activePlanets.Length == 1)
             {
-                // Active planet visibly rises upward toward the top Model glow
-                hx = p.Kind == ModelPlanetKind.Chat ? w * 0.5 : w * 0.5 + (hx - w * 0.5) * 0.42;
+                hx = p.Kind == ModelPlanetKind.Chat ? w * 0.5 : w * 0.5 + (p.HomeX * w - w * 0.5) * 0.42;
                 hy = Math.Max(_starDepth + 136, h * 0.38);
             }
-            else if (activePlanets.Length == 2 && p.IsActive)
+            else if (activePlanets.Length == 2)
             {
-                var idx = Array.IndexOf(activePlanets, p);
-                hx = idx == 0 ? w * 0.28 : w * 0.72;
+                hx = a == 0 ? w * 0.30 : w * 0.70;
                 hy = Math.Max(_starDepth + 142, h * 0.40);
             }
-            else if (activePlanets.Length >= 3 && p.IsActive)
+            else if (activePlanets.Length == 3)
             {
-                hx = p.Kind switch
-                {
-                    ModelPlanetKind.Academic => w * 0.22,
-                    ModelPlanetKind.Chat => w * 0.50,
-                    _ => w * 0.78
-                };
-                hy = p.Kind == ModelPlanetKind.Chat
-                    ? Math.Max(_starDepth + 168, h * 0.46)
-                    : Math.Max(_starDepth + 138, h * 0.39);
+                // 3-way split or 3-planet concurrency: spacious shallow arc across the full galaxy
+                hx = a switch { 0 => w * 0.21, 1 => w * 0.50, _ => w * 0.79 };
+                hy = a == 1
+                    ? Math.Max(_starDepth + 164, h * 0.45)
+                    : Math.Max(_starDepth + 136, h * 0.38);
             }
-            p.TargetX = hx;
-            p.TargetY = hy;
-            if (immediate)
+            else
             {
-                p.X = hx; p.Y = hy; p.Vx = 0; p.Vy = 0;
+                var frac = activePlanets.Length <= 1 ? 0.5 : a / (double)(activePlanets.Length - 1);
+                hx = w * (0.15 + 0.70 * frac);
+                hy = a % 2 == 1
+                    ? Math.Max(_starDepth + 166, h * 0.45)
+                    : Math.Max(_starDepth + 134, h * 0.37);
+            }
+
+            var minPx = p.Radius + 24.0;
+            var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
+            var minPy = _starDepth + p.Radius + 30.0;
+            var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
+            p.TargetX = Math.Clamp(hx, minPx, maxPx);
+            p.TargetY = Math.Clamp(hy, minPy, maxPy);
+            if (immediate && !p.Dragging)
+            {
+                p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
             }
         }
 
-        // Determine captured materials per active planet
-        var materialsByPlanet = _state.Planets.ToDictionary(p => p.Kind, p => p.Materials);
+        for (var idx = 0; idx < idlePlanets.Length; idx++)
+        {
+            var p = idlePlanets[idx];
+            double hx = p.HomeX * w;
+            double hy = p.HomeY * h;
+            // When 3+ active planets occupy the upper-middle stage, idle planets gently step to the lower calm rim
+            if (activePlanets.Length >= 3)
+            {
+                hx = idlePlanets.Length == 1
+                    ? w * 0.50
+                    : w * (0.24 + 0.52 * (idx / (double)(idlePlanets.Length - 1)));
+                hy = Math.Max(h * 0.84, h - p.Radius - 48.0);
+            }
+            var minPx = p.Radius + 24.0;
+            var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
+            var minPy = _starDepth + p.Radius + 30.0;
+            var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
+            p.TargetX = Math.Clamp(hx, minPx, maxPx);
+            p.TargetY = Math.Clamp(hy, minPy, maxPy);
+            if (immediate && !p.Dragging)
+            {
+                p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
+            }
+        }
+
+        // Determine captured materials per active PlanetNode (supports N sibling split planets sharing the same Kind!)
         foreach (var m in _materials)
         {
             m.CapturedBy.Clear();
             m.SharePercent = 0;
             foreach (var p in activePlanets)
             {
-                if (!materialsByPlanet.TryGetValue(p.Kind, out var list)) continue;
-                var match = list.FirstOrDefault(x => x.Kind == m.Kind);
+                var match = p.Materials.FirstOrDefault(x => x.Kind == m.Kind);
                 if (match is not null)
                 {
                     m.CapturedBy.Add(p);
@@ -338,34 +443,38 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        var soloBuckets = activePlanets.ToDictionary(p => p.Kind, _ => new List<MaterialNode>());
+        var soloBuckets = activePlanets.ToDictionary(p => p.NodeKey, _ => new List<MaterialNode>(), StringComparer.Ordinal);
         var shared = new List<MaterialNode>();
         foreach (var m in _materials)
         {
             if (m.CapturedBy.Count == 1)
-                soloBuckets[m.CapturedBy[0].Kind].Add(m);
+                soloBuckets[m.CapturedBy[0].NodeKey].Add(m);
             else if (m.CapturedBy.Count >= 2)
                 shared.Add(m);
             else
             {
-                m.TargetX = m.HomeX * w;
-                m.TargetY = Math.Max(_starDepth + 64, m.HomeY * h);
+                var minMx = m.Radius + 16.0;
+                var maxMx = Math.Max(minMx, w - m.Radius - 16.0);
+                var minMy = _starDepth + m.Radius + 24.0;
+                var maxMy = Math.Max(minMy, h - m.Radius - 34.0);
+                m.TargetX = Math.Clamp(m.HomeX * w, minMx, maxMx);
+                m.TargetY = Math.Clamp(m.HomeY * h, minMy, maxMy);
                 if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
             }
         }
 
         // Version 2: dock onto the dashed near-orbit ring (r + 44 -> gap ≈ 18, zero connecting lines)
-        foreach (var (kind, list) in soloBuckets)
+        foreach (var (nodeKey, list) in soloBuckets)
         {
             if (list.Count == 0) continue;
-            var p = _planets.First(x => x.Kind == kind);
+            var p = activePlanets.First(x => string.Equals(x.NodeKey, nodeKey, StringComparison.Ordinal));
             double startDeg, endDeg;
-            if (shared.Count > 0 && p.TargetX < w * 0.5)
+            if (shared.Count > 0 && p.TargetX < w * 0.45)
             {
                 startDeg = list.Count == 1 ? 155 : 112;
                 endDeg = 205;
             }
-            else if (shared.Count > 0 && p.TargetX > w * 0.5)
+            else if (shared.Count > 0 && p.TargetX > w * 0.55)
             {
                 startDeg = list.Count == 1 ? 25 : -25;
                 endDeg = 68;
@@ -384,8 +493,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                     : startDeg + (endDeg - startDeg) * (i / (double)(list.Count - 1));
                 var rad = deg * Math.PI / 180.0;
                 var orbitR = p.Radius + 44.0;
-                m.TargetX = p.TargetX + Math.Cos(rad) * orbitR;
-                m.TargetY = p.TargetY + Math.Sin(rad) * orbitR;
+                var minMx = m.Radius + 12.0;
+                var maxMx = Math.Max(minMx, w - m.Radius - 12.0);
+                var minMy = _starDepth + m.Radius + 16.0;
+                var maxMy = Math.Max(minMy, h - m.Radius - 32.0);
+                m.TargetX = Math.Clamp(p.TargetX + Math.Cos(rad) * orbitR, minMx, maxMx);
+                m.TargetY = Math.Clamp(p.TargetY + Math.Sin(rad) * orbitR, minMy, maxMy);
                 if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
             }
         }
@@ -393,30 +506,34 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         // Shared materials settle at the Lagrange equilibrium centroid of their capturing planets
         if (shared.Count > 0)
         {
-            var byPair = shared.GroupBy(m => string.Join(",", m.CapturedBy.Select(p => p.Kind).OrderBy(k => k)));
-            foreach (var group in byPair)
+            var bySet = shared.GroupBy(m => string.Join("|", m.CapturedBy.Select(p => p.NodeKey).OrderBy(k => k, StringComparer.Ordinal)));
+            foreach (var group in bySet)
             {
                 var items = group.ToArray();
                 var hosts = items[0].CapturedBy;
                 var mx = hosts.Average(p => p.TargetX);
                 var my = hosts.Average(p => p.TargetY);
-                // If all 3 planets share a material, place slightly below the center planet so it never overlaps it
-                var baseOffsetY = hosts.Count >= 3 ? 86.0 : 8.0;
-                var step = items.Length >= 4 ? 54.0 : 58.0;
+                var maxHostY = hosts.Max(p => p.TargetY + p.Radius);
+                var step = items.Length >= 4 ? 64.0 : 62.0;
                 for (var i = 0; i < items.Length; i++)
                 {
                     var m = items[i];
+                    var minMx = m.Radius + 16.0;
+                    var maxMx = Math.Max(minMx, w - m.Radius - 16.0);
+                    var minMy = _starDepth + m.Radius + 16.0;
+                    var maxMy = Math.Max(minMy, h - m.Radius - 34.0);
                     if (hosts.Count >= 3)
                     {
-                        var dx = (i - (items.Length - 1) / 2.0) * 62.0;
-                        m.TargetX = mx + dx;
-                        m.TargetY = my + baseOffsetY;
+                        var dx = (i - (items.Length - 1) / 2.0) * step;
+                        var arcLift = Math.Abs(i - (items.Length - 1) / 2.0) * 6.0;
+                        m.TargetX = Math.Clamp(mx + dx, minMx, maxMx);
+                        m.TargetY = Math.Clamp(maxHostY + 62.0 - arcLift, minMy, maxMy);
                     }
                     else
                     {
-                        var dy = (i - (items.Length - 1) / 2.0) * step;
-                        m.TargetX = mx;
-                        m.TargetY = my + dy + baseOffsetY;
+                        var dy = (i - (items.Length - 1) / 2.0) * 56.0;
+                        m.TargetX = Math.Clamp(mx, minMx, maxMx);
+                        m.TargetY = Math.Clamp(my + dy + 8.0, minMy, maxMy);
                     }
                     if (immediate) { m.X = m.TargetX; m.Y = m.TargetY; m.Vx = 0; m.Vy = 0; }
                 }
@@ -426,7 +543,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private void StepPhysics()
     {
-        const double kPlanet = 0.09, dampPlanet = 0.78;
+        const double kPlanet = 0.14, dampPlanet = 0.76;
         foreach (var p in _planets)
         {
             if (p.Dragging)
@@ -443,7 +560,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        const double kMat = 0.08, dampMat = 0.77;
+        const double kMat = 0.13, dampMat = 0.76;
         foreach (var m in _materials)
         {
             m.Vx = (m.Vx + (m.TargetX - m.X) * kMat) * dampMat;
@@ -755,10 +872,15 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         }
     }
 
+    private static bool MatchesPlanetNode(MonitorSelection sel, PlanetNode p) =>
+        sel.Kind == MonitorSelectionKind.Planet &&
+        sel.Planet == p.Kind &&
+        (string.IsNullOrEmpty(sel.CallId) || string.IsNullOrEmpty(p.CallId) || string.Equals(sel.CallId, p.CallId, StringComparison.Ordinal));
+
     private void DrawPlanetNode(DrawingContext dc, PlanetNode p, double timeSec, double dpi)
     {
-        var isSel = _selection.Kind == MonitorSelectionKind.Planet && _selection.Planet == p.Kind;
-        var isHov = _hover is { Kind: MonitorSelectionKind.Planet } h && h.Planet == p.Kind;
+        var isSel = MatchesPlanetNode(_selection, p);
+        var isHov = _hover is { } h && MatchesPlanetNode(h, p);
 
         var fill = p.IsAlert ? PlanetAlertFill : p.IsActive ? PlanetActiveFill : PlanetIdleFill;
         var stroke = p.IsAlert
@@ -846,7 +968,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             if (double.Hypot(pt.X - p.X, pt.Y - p.Y) <= p.Radius + 4.0)
             {
                 hitPlanet = p;
-                return new MonitorSelection(MonitorSelectionKind.Planet, Planet: p.Kind);
+                return new MonitorSelection(MonitorSelectionKind.Planet, Planet: p.Kind, CallId: p.CallId);
             }
         }
         foreach (var m in _materials)
@@ -923,7 +1045,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             var distToStar = planet.Y - StarHorizonYAt(planet.X);
             if (planet.IsActive && distFromAnchor > EscapeDragRadius)
             {
-                PlanetAbortRequested?.Invoke(planet.Kind);
+                PlanetAbortRequested?.Invoke(planet.Kind, planet.CallId);
             }
             else if (!planet.IsActive && distToStar < 125.0)
             {
@@ -931,7 +1053,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind);
+        _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId);
         SelectionChanged?.Invoke(_selection);
         UpdateRenderingSubscription();
         InvalidateVisual();

@@ -106,6 +106,48 @@ public sealed class ModelMonitorTests
         Assert.Equal("ok-94", snap.RecentCalls[0].OutputText);
     }
 
+    [Fact]
+    public void ModelActivityHub_extracts_group_name_from_learning_context_and_builds_plain_summaries()
+    {
+        var hub = new ModelActivityHub();
+        var req = new AiRequest(
+            "gpt-6.1-terra",
+            "提炼群聊背景。",
+            [
+                new AiEvidence("r1", "请问转专业笔试大纲什么时候发？",
+                    "{\"record_kind\":\"message\",\"record_scope\":\"current\",\"sent_at\":\"2026-12-01T10:15:00Z\"}")
+                {
+                    AcademicLearningContext = "{\"original_sources\":[{\"group_id\":\"g9\",\"group_name\":\"2026级转专业交流群\",\"sender\":\"张三\",\"source_sent_at\":\"2026-12-01T10:15:00Z\"}]}"
+                }
+            ])
+        {
+            IsAcademicMemoryLearning = true,
+            IsAcademicGroupBackground = true,
+            DynamicContextMemory = "{\"user_confirmed_clarifications\":null,\"user_group_note\":null}"
+        };
+
+        using var lease = hub.BeginCall(TokenAuditProvider.CodexCli, req, "gpt-6.1-terra", "medium",
+            3200, 1200, 400, null, false, true, CancellationToken.None, out _);
+
+        var active = Assert.Single(hub.GetSnapshot().ActiveCalls);
+        Assert.Equal("2026级转专业交流群", active.Title);
+
+        var bgMat = Assert.Single(active.Materials, m => m.Kind == ModelMaterialKind.GroupBackground);
+        Assert.Contains("空模板", bgMat.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("user_confirmed_clarifications", bgMat.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.Contains("user_confirmed_clarifications", bgMat.PreviewText, StringComparison.Ordinal);
+
+        var msgMat = Assert.Single(active.Materials, m => m.Kind == ModelMaterialKind.QqMessages);
+        Assert.Contains("2026级转专业交流群", msgMat.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.Contains("张三", msgMat.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.DoesNotContain("record_scope", msgMat.EffectivePlainSummary, StringComparison.Ordinal);
+
+        var plainLive = ModelActivityHub.FormatPlainLiveOutput(
+            "[{\"topic\":\"用途\",\"summary\":\"群内交流转专业与大类分流\",\"kind\":\"context\"");
+        Assert.NotNull(plainLive);
+        Assert.Contains("【用途】群内交流转专业与大类分流", plainLive!, StringComparison.Ordinal);
+    }
+
     // Invoked inside GroupMemoryManagementRenderTests.WpfHost so Application resources are loaded.
     internal static void AssertModelMonitorWindowRendersAndControls()
     {
@@ -205,6 +247,10 @@ public sealed class ModelMonitorTests
             var headerSummary = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
             Assert.Contains("进行中 2", headerSummary.Text, StringComparison.Ordinal);
 
+            // Verify 16px top-left geometric clip is applied cleanly to the right galaxy host.
+            var galaxyClipHost = Assert.IsType<Grid>(monitor.FindName("GalaxyClipHost"));
+            Assert.NotNull(galaxyClipHost.Clip);
+
             // Switch through built-in debug demo scenarios without mutating live ModelActivityHub.
             monitor.SelectDemoScenario("dual");
             FlushDispatcher();
@@ -213,21 +259,65 @@ public sealed class ModelMonitorTests
             Assert.True(monitor.IsDemoMode);
             Assert.Equal(2, hub.GetSnapshot().ActiveCallCount);
 
+            // Verify window resize snaps planet/material positions immediately on the same layout pass (zero lag).
+            var canvas = Assert.IsType<ModelMonitorCanvas>(monitor.FindName("OrbitCanvas"));
+            var beforePos = canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground);
+            mainWindow.Width = 1020;
+            mainWindow.Height = 680;
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            var shrunkPos = canvas.GetNodePositions(ModelPlanetKind.Academic, ModelMaterialKind.GroupBackground);
+            Assert.NotEqual(beforePos.Planet.X, shrunkPos.Planet.X);
+            Assert.True(shrunkPos.Planet.X < beforePos.Planet.X, "Planet should immediately snap left when window narrows.");
+            mainWindow.Width = 1280;
+            mainWindow.Height = 800;
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+
             // Optional real WPF visual capture of MainWindow + embedded ModelMonitorView in dual mode.
             var capturePath = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG");
             if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootElement)
             {
-                var dir = Path.GetDirectoryName(capturePath);
-                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                var rtb = new RenderTargetBitmap(
-                    Math.Max(1, (int)Math.Ceiling(rootElement.ActualWidth)),
-                    Math.Max(1, (int)Math.Ceiling(rootElement.ActualHeight)),
-                    96, 96, PixelFormats.Pbgra32);
-                rtb.Render(rootElement);
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(rtb));
-                using var fs = File.Create(capturePath);
-                encoder.Save(fs);
+                SaveElementPng(rootElement, capturePath);
+            }
+
+            // Inspect a Material Planet directly: verifies plain-language Layer 1 card + collapsed Layer 2 raw expander.
+            monitor.SelectMaterialForInspection(ModelMaterialKind.GroupBackground);
+            FlushDispatcher();
+            monitor.UpdateLayout();
+            FlushDispatcher();
+            var matPanel = Assert.IsType<StackPanel>(monitor.FindName("MaterialFocusPanel"));
+            var matPlain = Assert.IsType<TextBlock>(monitor.FindName("MaterialPlainSummaryText"));
+            var matRawExpander = Assert.IsType<Expander>(monitor.FindName("MaterialRawExpander"));
+            Assert.Equal(Visibility.Visible, matPanel.Visibility);
+            Assert.Contains("健雄书院", matPlain.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("derived_group_background", matPlain.Text, StringComparison.Ordinal);
+            Assert.False(matRawExpander.IsExpanded);
+
+            if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForMaterial)
+            {
+                var matCapturePath = Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-material.png");
+                SaveElementPng(rootForMaterial, matCapturePath);
+            }
+
+            monitor.SelectDemoScenario("split3");
+            canvas.SettleLayoutForTest();
+            FlushDispatcher();
+            monitor.UpdateLayout();
+            FlushDispatcher();
+            Assert.Equal(3, canvas.ActivePlanetNodeCount);
+            Assert.Equal(5, canvas.PlanetNodeCount);
+            var splitCoords = canvas.GetActivePlanetPositions();
+            Assert.Equal(3, splitCoords.Length);
+            Assert.True(splitCoords[1].X - splitCoords[0].X > 140, "Split planets 1 & 2 should separate cleanly across the galaxy.");
+            Assert.True(splitCoords[2].X - splitCoords[1].X > 140, "Split planets 2 & 3 should separate cleanly across the galaxy.");
+            var splitHost = Assert.IsType<StackPanel>(monitor.FindName("SplitCallsHost"));
+            Assert.Equal(Visibility.Visible, splitHost.Visibility);
+            Assert.Equal(3, splitHost.Children.Count);
+            if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForSplit)
+            {
+                var splitCapturePath = Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-split3.png");
+                SaveElementPng(rootForSplit, splitCapturePath);
             }
 
             monitor.SelectDemoScenario("triple");
@@ -254,6 +344,15 @@ public sealed class ModelMonitorTests
             controlTab.IsChecked = true;
             FlushDispatcher();
             Assert.Equal(Visibility.Visible, Assert.IsType<StackPanel>(monitor.FindName("ControlPanel")).Visibility);
+            // Group memory must be an explicit action button, NOT a misleading persistent toggle switch.
+            Assert.Null(monitor.FindName("GroupMemoryRunningToggle"));
+            var memActionBtn = Assert.IsType<Button>(monitor.FindName("GroupMemoryActionButton"));
+            Assert.Equal("立即更新群记忆", memActionBtn.Content);
+            if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForControl)
+            {
+                var ctrlCapturePath = Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-control.png");
+                SaveElementPng(rootForControl, ctrlCapturePath);
+            }
 
             var liveTab = Assert.IsType<RadioButton>(monitor.FindName("LiveTabButton"));
             liveTab.IsChecked = true;
@@ -272,6 +371,21 @@ public sealed class ModelMonitorTests
         {
             mainWindow.Close();
         }
+    }
+
+    private static void SaveElementPng(FrameworkElement element, string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        var rtb = new RenderTargetBitmap(
+            Math.Max(1, (int)Math.Ceiling(element.ActualWidth)),
+            Math.Max(1, (int)Math.Ceiling(element.ActualHeight)),
+            96, 96, PixelFormats.Pbgra32);
+        rtb.Render(element);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
     }
 
     private static void FlushDispatcher()
