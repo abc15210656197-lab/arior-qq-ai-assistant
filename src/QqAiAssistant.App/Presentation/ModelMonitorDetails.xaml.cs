@@ -295,7 +295,7 @@ internal partial class ModelMonitorDetails : UserControl
             ?? (planet == ModelPlanetKind.Academic && academicActive ? academicMaterials
                 : planet == ModelPlanetKind.Memory && memoryActive ? memoryMaterials
                 : []);
-        var totalBytes = materials.Sum(m => m.Bytes);
+        var totalBytes = call?.TotalInputBytes ?? materials.Sum(m => m.Bytes);
         var planetIsLive = call is { IsActive: true } || isPreparing;
         MaterialsHeadingText.Text = isSplit
             ? $"第 {selectedSplitIndex + 1} 路材料（{Truncate(call?.Title, 8)}）"
