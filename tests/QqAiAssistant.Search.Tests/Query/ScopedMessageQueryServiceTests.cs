@@ -66,6 +66,32 @@ public sealed class ScopedMessageQueryServiceTests
             service.Search(active.Generation, "anything"));
     }
 
+    [Fact]
+    public void Search_ChecksTheGenerationBeforeAndAfterTheOptimizedRead()
+    {
+        var start = DateTimeOffset.Parse("2026-08-01T00:00:00Z");
+        var end = start.AddDays(1);
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(["group-a"], start, end));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var replacement = manager.Propose(new QueryScope(["group-b"], start, end));
+        var calls = 0;
+        var service = new ScopedMessageQueryService(manager, new OptimizedCallbackStore((scope, query, maximumResults) =>
+        {
+            calls++;
+            Assert.Same(active.Scope, scope);
+            Assert.Equal("校园卡", query);
+            Assert.Equal(2, maximumResults);
+            manager.Apply(replacement, manager.Confirm(replacement));
+        }));
+
+        Assert.Throws<StaleScopeException>(() => service.Search(Guid.Empty, "校园卡", 2));
+        Assert.Equal(0, calls);
+
+        Assert.Throws<StaleScopeException>(() => service.Search(active.Generation, "校园卡", 2));
+        Assert.Equal(1, calls);
+    }
+
     private static FixtureMessageSource CreateSource(string batchId) =>
         new(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "academic-group.ndjson"),
@@ -77,6 +103,18 @@ public sealed class ScopedMessageQueryServiceTests
         public IReadOnlyList<CanonicalMessage> SnapshotMessages()
         {
             callback();
+            return [];
+        }
+    }
+
+    private sealed class OptimizedCallbackStore(Action<QueryScope, string, int> callback) : IOptimizedMessageQueryStore
+    {
+        public IReadOnlyList<CanonicalMessage> SnapshotMessages() =>
+            throw new InvalidOperationException("Optimized search must use the candidate lookup.");
+
+        public IReadOnlyList<CanonicalMessage> SearchCandidates(QueryScope scope, string query, int maximumResults)
+        {
+            callback(scope, query, maximumResults);
             return [];
         }
     }
