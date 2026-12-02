@@ -58,7 +58,6 @@ internal partial class ModelMonitorView : UserControl
     private bool _suppressDemoRadioEvent;
     private bool _demoDrilldownOpen;
 
-    private MonitorSelection _selection = new(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
     private IReadOnlyList<AcademicOpenFragment> _railFragments = [];
     private IReadOnlyList<AcademicQuietWaitingGroup> _railWaitingGroups = [];
     private sealed record QuietGroupRow(string Name, string Status);
@@ -280,36 +279,36 @@ internal partial class ModelMonitorView : UserControl
         {
             case "single":
                 _demoActivePlanets.Add(ModelPlanetKind.Academic);
-                _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
                 break;
             case "dual":
                 _demoActivePlanets.Add(ModelPlanetKind.Academic);
                 _demoActivePlanets.Add(ModelPlanetKind.Memory);
-                _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
                 break;
             case "triple":
                 _demoActivePlanets.Add(ModelPlanetKind.Academic);
                 _demoActivePlanets.Add(ModelPlanetKind.Memory);
                 _demoActivePlanets.Add(ModelPlanetKind.Chat);
-                _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
                 break;
             case "split3":
                 _demoSplitMemoryIds.AddRange(["demo-mem-1", "demo-mem-2", "demo-mem-3"]);
-                _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory, CallId: "demo-mem-1");
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory, CallId: "demo-mem-1");
                 break;
             case "ratelimit":
                 _demoRateLimited = true;
-                _selection = new MonitorSelection(MonitorSelectionKind.Star);
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Star);
                 break;
             case "idle":
-                _selection = new MonitorSelection(MonitorSelectionKind.Star);
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Star);
                 break;
             default:
                 _demoMode = "live";
                 if (_hub is not null) _liveActivitySnapshot = _hub.GetSnapshot();
                 var liveFirst = _liveActivitySnapshot.ActiveCalls.FirstOrDefault();
                 var livePlanet = liveFirst?.Planet ?? ModelPlanetKind.Academic;
-                _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: livePlanet, CallId: liveFirst?.CallId);
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: livePlanet, CallId: liveFirst?.CallId);
                 break;
         }
 
@@ -457,7 +456,7 @@ internal partial class ModelMonitorView : UserControl
         {
             _demoRateLimited = false;
             _demoActivePlanets.Add(planet);
-            _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet);
+            _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet);
             ShowNotice($"演示：已拉近顶部模型点亮「{PlanetDisplayName(planet)}」，资料星自动贴靠。");
             RefreshView();
             return;
@@ -835,7 +834,6 @@ internal partial class ModelMonitorView : UserControl
             chatActive, true, false, chatSub, []);
 
         var recentKinds = act.RecentCalls.SelectMany(c => c.Materials).Select(m => m.Kind).ToHashSet();
-        OrbitCanvas.SelectedTarget = _selection;
         OrbitCanvas.UpdateState(new MonitorCanvasState(
             activeModel,
             totalVisualActive,

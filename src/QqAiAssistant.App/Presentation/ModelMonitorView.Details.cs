@@ -17,6 +17,10 @@ internal partial class ModelMonitorView
     private static readonly SolidColorBrush DetailFrame = FreezeBrush(205, 178, 135);
 
     private readonly List<DetailPane> _detailPanes = [];
+    private DetailPane? _activeDetailPane;
+    // Material details use the previous planet as a fallback for their return button.
+    private MonitorSelection _detailNavigationContext = new(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
+
     private sealed record DetailPane(Border Surface, ModelMonitorDetails View)
     {
         public Rect Bounds { get; set; } = Rect.Empty;
@@ -41,8 +45,8 @@ internal partial class ModelMonitorView
 
     internal bool TryCloseTopDetailPane()
     {
-        if (_detailPanes.Count == 0) return false;
-        CloseDetail(_detailPanes[^1]);
+        if (_activeDetailPane is not { } detail) return false;
+        CloseDetail(detail);
         return true;
     }
 
@@ -57,11 +61,12 @@ internal partial class ModelMonitorView
     internal ModelMonitorDetails OpenDetail(MonitorSelection selection)
     {
         if (MonitorLivePageTab.IsChecked != true) MonitorLivePageTab.IsChecked = true;
-        var lastPlanet = _selection.Planet ?? ModelPlanetKind.Academic;
-        _selection = selection;
+        var lastPlanet = _detailNavigationContext.Planet ?? ModelPlanetKind.Academic;
+        _detailNavigationContext = selection;
         var alreadyOpen = _detailPanes.FirstOrDefault(pane => IsSameDetail(pane.View.Selection, selection));
         if (alreadyOpen is not null)
         {
+            _activeDetailPane = alreadyOpen;
             RefreshView();
             return alreadyOpen.View;
         }
@@ -85,6 +90,8 @@ internal partial class ModelMonitorView
             OrbitCanvas.OrbitPositionsChanged += UpdateDetailClips;
         }
         _detailPanes.Add(detail);
+        _activeDetailPane = detail;
+        UpdateOpenDetailTargets();
         OrbitDetailHost.Children.Add(surface);
         LayoutDetailPanes();
         if (AnimateDetailPanes && !detail.Bounds.IsEmpty)
@@ -277,8 +284,10 @@ internal partial class ModelMonitorView
     private void RetireDetailPane(DetailPane pane)
     {
         if (!_detailPanes.Remove(pane)) return;
-        if (_selection == pane.View.Selection && _detailPanes.LastOrDefault() is { } remaining)
-            _selection = remaining.View.Selection;
+        if (_activeDetailPane == pane) _activeDetailPane = _detailPanes.LastOrDefault();
+        UpdateOpenDetailTargets();
+        if (_detailNavigationContext == pane.View.Selection && _detailPanes.LastOrDefault() is { } remaining)
+            _detailNavigationContext = remaining.View.Selection;
         if (_detailPanes.Count == 0) DetachOrbitLayout();
         if (!AnimateDetailPanes || pane.Bounds.IsEmpty)
         {
@@ -294,9 +303,14 @@ internal partial class ModelMonitorView
     private void ClearDetailPanes()
     {
         _detailPanes.Clear();
+        _activeDetailPane = null;
+        UpdateOpenDetailTargets();
         DetachOrbitLayout();
         OrbitDetailHost.Children.Clear();
     }
+
+    private void UpdateOpenDetailTargets() =>
+        OrbitCanvas.SetOpenDetailTargets(_detailPanes.Select(pane => pane.View.Selection).ToArray());
 
     private void DetachOrbitLayout()
     {

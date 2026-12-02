@@ -153,7 +153,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private MonitorCanvasState _state;
-    private MonitorSelection _selection = new(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
+    private MonitorSelection[] _openDetailTargets = [];
     private MonitorSelection? _hover;
     private PlanetNode? _dragPlanet;
     private Point _dragStart;
@@ -181,15 +181,10 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     internal int PlanetNodeCount => _planets.Count;
     internal int ActivePlanetNodeCount => _planets.Count(p => p.IsActive);
 
-    public MonitorSelection SelectedTarget
+    internal void SetOpenDetailTargets(MonitorSelection[] targets)
     {
-        get => _selection;
-        set
-        {
-            if (_selection == value) return;
-            _selection = value;
-            InvalidateVisual();
-        }
+        _openDetailTargets = targets;
+        InvalidateVisual();
     }
 
     public ModelMonitorCanvas()
@@ -1071,13 +1066,19 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private void DrawPlanetNode(DrawingContext dc, PlanetNode p, double timeSec, double dpi)
     {
-        var isSel = MatchesPlanetNode(_selection, p);
+        var hasOpenDetail = false;
+        foreach (var target in _openDetailTargets)
+        {
+            if (!MatchesPlanetNode(target, p)) continue;
+            hasOpenDetail = true;
+            break;
+        }
         var isHov = _hover is { } h && MatchesPlanetNode(h, p);
 
         var fill = p.IsAlert ? PlanetAlertFill : p.IsActive ? PlanetActiveFill : PlanetIdleFill;
         var stroke = p.IsAlert
             ? PlanetAlertStroke
-            : isSel
+            : hasOpenDetail
                 ? PlanetSelectedStroke
                 : p.IsActive
                     ? PlanetActiveStroke
@@ -1117,7 +1118,13 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     {
         var captured = m.CapturedBy.Count > 0;
         var shared = m.CapturedBy.Count >= 2;
-        var isSel = _selection.Kind == MonitorSelectionKind.Material && _selection.Material == m.Kind;
+        var hasOpenDetail = false;
+        foreach (var target in _openDetailTargets)
+        {
+            if (target.Kind != MonitorSelectionKind.Material || target.Material != m.Kind) continue;
+            hasOpenDetail = true;
+            break;
+        }
         var isHov = _hover is { Kind: MonitorSelectionKind.Material } h && h.Material == m.Kind;
 
         var center = new Point(m.X, m.Y);
@@ -1131,7 +1138,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         }
 
         var fill = captured ? MatCapturedFill : MatIdleFill;
-        var stroke = isSel
+        var stroke = hasOpenDetail
             ? MatSelectedStroke
             : captured
                 ? MatCapturedStroke
@@ -1141,7 +1148,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         if (captured)
         {
             DrawCenteredText(dc, m.ShortName, SerifSemiBold, 10.5,
-                isSel ? InkSelected : InkMain, m.X, m.Y - 5.5, dpi);
+                hasOpenDetail ? InkSelected : InkMain, m.X, m.Y - 5.5, dpi);
             string detail;
             bool isMono = false;
             if (m.Kind == ModelMaterialKind.Dedup && m.ExpandedDedupCount > 0)
@@ -1173,7 +1180,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             var hasRecent = _state.RecentMaterialKinds?.Contains(m.Kind) == true;
             DrawCenteredText(dc, m.ShortName, SerifRegular, 10.5,
-                isSel ? InkSelected : hasRecent ? InkMain : InkMuted, m.X, m.Y + (hasRecent ? -1.5 : 0.5), dpi);
+                hasOpenDetail ? InkSelected : hasRecent ? InkMain : InkMuted, m.X, m.Y + (hasRecent ? -1.5 : 0.5), dpi);
             if (hasRecent)
                 dc.DrawEllipse(InkGold, null, new Point(m.X, m.Y + 12.5), 1.9, 1.9);
         }
@@ -1230,9 +1237,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         }
         else
         {
-            _selection = hit.Value;
-            InvalidateVisual();
-            SelectionChanged?.Invoke(_selection);
+            SelectionChanged?.Invoke(hit.Value);
         }
         e.Handled = true;
     }
@@ -1285,8 +1290,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
         if (!wasDragged)
         {
-            _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId);
-            SelectionChanged?.Invoke(_selection);
+            SelectionChanged?.Invoke(new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId));
         }
         UpdateRenderingSubscription();
         InvalidateVisual();
