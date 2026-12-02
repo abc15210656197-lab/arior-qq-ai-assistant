@@ -30,10 +30,10 @@ public sealed class ModelActivityMaterialSemanticsTests
         Assert.Equal(ModelPlanetKind.Chat, snapshot.Planet);
         var schedule = Assert.Single(snapshot.Materials, material => material.Kind == ModelMaterialKind.Dedup);
         Assert.Equal(ModelMaterialPurpose.ScheduleBackground, schedule.Purpose);
-        Assert.Equal("日程背景", schedule.ShortName);
+        Assert.Equal("课表日程", schedule.ShortName);
         Assert.Empty(schedule.DedupItems);
         Assert.Equal(0, schedule.Count);
-        Assert.Contains("没有发送学业卡片查重目录", schedule.PlainSummary);
+        Assert.Contains("已有安排", schedule.PlainSummary);
         Assert.Equal(ModelMaterialPurpose.TaskInstructions,
             Assert.Single(snapshot.Materials, material => material.Kind == ModelMaterialKind.Rules).Purpose);
         Assert.Equal(12000, snapshot.TotalInputBytes);

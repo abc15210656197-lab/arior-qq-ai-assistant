@@ -677,7 +677,17 @@ public sealed class ModelActivityHub
                 rawSb.AppendLine("\n任务说明片段：\n" + TruncateBlock(request.Question, 600));
 
             var plain = BuildPlainRulesSummary(request, m);
-            raw.Add((ModelMaterialKind.Rules, isChat ? "任务说明" : "整理说明", isChat ? "本轮任务说明与输出要求" : "整理说明与规则", rulesBytes, 1,
+            var (shortName, fullName) = m.CallKind switch
+            {
+                TokenAuditCallKind.ChatFullReadExtraction or TokenAuditCallKind.ChatFullReadReview or
+                TokenAuditCallKind.ChatFullReadArrangement or TokenAuditCallKind.ChatFullReadQuoteRepair =>
+                    ("阅读要求", "群消息阅读与回答要求"),
+                TokenAuditCallKind.ChatDirect or TokenAuditCallKind.ChatPublicWeb =>
+                    ("回答要求", "本轮回答要求"),
+                TokenAuditCallKind.ChatRouting => ("任务说明", "本轮任务说明"),
+                _ => ("整理说明", "整理说明与规则")
+            };
+            raw.Add((ModelMaterialKind.Rules, shortName, fullName, rulesBytes, 1,
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
@@ -692,7 +702,8 @@ public sealed class ModelActivityHub
             if (request.AcademicExpandedSavedItems.Count > 0)
                 rawSb.AppendLine($"本轮已按模型请求展开详情：{request.AcademicExpandedSavedItems.Count} 项");
             if (m.OpenFragmentsCount > 0) rawSb.AppendLine($"未结存疑碎片：{m.OpenFragmentsCount} 条（{FormatBytes(m.OpenFragmentsBytes)}）");
-            if (m.DynamicBreakdown.ScheduleBytes > 0) rawSb.AppendLine($"课表与学业日程：{FormatBytes(m.DynamicBreakdown.ScheduleBytes)}");
+            if (m.DynamicBreakdown.ScheduleBytes > 0)
+                rawSb.AppendLine($"{(scheduleOnly ? "课表与日程" : "课表与学业日程")}：{FormatBytes(m.DynamicBreakdown.ScheduleBytes)}");
             foreach (var expanded in request.AcademicExpandedSavedItems.Take(8))
             {
                 var item = expanded.Item;
@@ -711,9 +722,11 @@ public sealed class ModelActivityHub
                 rawSb.AppendLine($"…其余 {dedupTargets.Count - 16} 项可直接在上方列表中点击定位");
 
             var plain = scheduleOnly
-                ? "附带了你的课表和本轮范围内已有安排，帮助理解课程、时间及个人参与情况。这些是本机整理的背景，不是这批QQ原文；本轮没有发送学业卡片查重目录，也不会因此创建或修改卡片。"
+                ? "附带了你的课表和相关日程，供模型参考课程、时间和已有安排。"
                 : BuildPlainDedupSummary(request, m, dedupTargets);
-            raw.Add((ModelMaterialKind.Dedup, scheduleOnly ? "日程背景" : "查重清单", scheduleOnly ? "课表与已有日程背景" : "已建事项查重清单", Math.Max(dedupBytes, 0), scheduleOnly ? 0 : Math.Max(dedupCount, 1),
+            raw.Add((ModelMaterialKind.Dedup,
+                scheduleOnly ? "课表日程" : "查重清单", scheduleOnly ? "课表与日程" : "已建事项查重清单",
+                Math.Max(dedupBytes, 0), scheduleOnly ? 0 : Math.Max(dedupCount, 1),
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 

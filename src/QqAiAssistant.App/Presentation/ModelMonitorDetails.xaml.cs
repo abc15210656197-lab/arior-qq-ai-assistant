@@ -584,7 +584,8 @@ internal partial class ModelMonitorDetails : UserControl
         }
         else if (matKind == ModelMaterialKind.Dedup)
         {
-            var dedupTargets = _selection.CallId is null && activeMatches.Length > 0
+            var dedupTargets = selectedMat?.Purpose != ModelMaterialPurpose.ScheduleBackground &&
+                _selection.CallId is null && activeMatches.Length > 0
                 ? MergeActiveDedupItems(activeMatches.Select(match => match.Material.DedupItems).ToArray())
                 : selectedMat?.DedupItems ?? [];
             ConfigureMaterialJumpAction(
@@ -875,6 +876,8 @@ internal partial class ModelMonitorDetails : UserControl
         {
             var isSelected = selectedId == call.CallId;
             var label = $"{PlanetDisplayName(call.Planet)} · {FormatBeijingStamp(call.StartedAtUtc, now, includeSeconds: true)}";
+            if (material.Kind is ModelMaterialKind.Rules or ModelMaterialKind.Dedup)
+                label = $"{material.ShortName} · {label}";
             var pill = new Button
             {
                 Content = $"{label} · {FormatShareText(material)}",
@@ -1615,8 +1618,8 @@ internal partial class ModelMonitorDetails : UserControl
 
     private static string MaterialFullName(ModelMaterialKind kind) => kind switch
     {
-        ModelMaterialKind.Rules => "整理说明与规则",
-        ModelMaterialKind.Dedup => "已建事项查重清单",
+        ModelMaterialKind.Rules => "任务说明与规则",
+        ModelMaterialKind.Dedup => "课表、日程与查重",
         ModelMaterialKind.GroupBackground => "群聊背景与知识卡",
         ModelMaterialKind.QqMessages => "本批 QQ 原消息",
         ModelMaterialKind.Images => "图片与文件附件",

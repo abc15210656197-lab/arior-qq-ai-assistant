@@ -1383,6 +1383,10 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
     }
 
+    [Fact]
+    public void ModelMonitor_shared_material_detail_uses_the_selected_calls_material_name() =>
+        host.Run(ModelMonitorInputLabelsTests.AssertSharedMaterialDetailUsesTheSelectedCallsMaterialName);
+
     public sealed class WpfHost : IDisposable
     {
         private readonly Dispatcher _dispatcher;

@@ -142,8 +142,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private readonly MaterialNode[] _materials =
     [
-        new(ModelMaterialKind.Rules, "整理说明", 0.12, 0.36, 26),
-        new(ModelMaterialKind.Dedup, "查重清单", 0.12, 0.74, 25),
+        new(ModelMaterialKind.Rules, "任务规则", 0.12, 0.36, 26),
+        new(ModelMaterialKind.Dedup, "日程/查重", 0.12, 0.74, 25),
         new(ModelMaterialKind.GroupBackground, "群聊背景", 0.29, 0.87, 25),
         new(ModelMaterialKind.QqMessages, "QQ消息", 0.71, 0.87, 25),
         new(ModelMaterialKind.Images, "图片附件", 0.88, 0.76, 24),
@@ -350,9 +350,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 }
             }
             if (expandedIds is not null) material.ExpandedDedupCount = expandedIds.Count;
-            material.ShortName = actualNames.Count == 1 ? actualNames.Single() : actualNames.Count > 1
-                ? material.Kind == ModelMaterialKind.Dedup ? "已有安排" : material.Kind == ModelMaterialKind.Rules ? "任务与规则" : material.DefaultShortName
-                : material.DefaultShortName;
+            material.ShortName = actualNames.Count == 1 ? actualNames.Single() : material.DefaultShortName;
         }
     }
 
