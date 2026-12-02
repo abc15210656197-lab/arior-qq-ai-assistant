@@ -67,8 +67,8 @@ public sealed partial class MainWindowViewModel
     public bool WorkspaceNoticeIsError { get => _workspaceNoticeIsError; private set => SetProperty(ref _workspaceNoticeIsError, value); }
     internal bool WorkspaceNoticeAutoDismiss { get; private set; }
     public bool HasWorkspaceNotice => !string.IsNullOrWhiteSpace(WorkspaceNoticeMessage);
-    public bool CanConnectFromNotice => IsLive && CanManageWorkspace && !_startupReceptionConnecting && (!_isConnected ||
-        ReceptionHealth.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused) && !_disposed &&
+    public bool CanConnectFromNotice => ConnectCommand?.CanExecute(null) == true && (!_isConnected ||
+        ReceptionHealth.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused) &&
         (WorkspaceNoticeMessage.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
          WorkspaceNoticeMessage.Contains("来源", StringComparison.Ordinal) ||
          WorkspaceNoticeMessage.Contains("补查", StringComparison.Ordinal));
@@ -264,13 +264,19 @@ public sealed partial class MainWindowViewModel
                 else _liveSession.StopCollection();
             }
         }
-        catch (OperationCanceledException) { }
-        catch
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException)
+        {
+            if (version != _receptionVersion || !AutoReceiveEnabled || _disposed) return;
+            SetReceptionHealth(new(ReceptionHealthState.Paused));
+            SetWorkspaceNotice("QQ 自动收件启动已取消，请重新连接；已有归档仍可查询。", isError: false);
+        }
+        catch (Exception error)
         {
             if (version != _receptionVersion || !AutoReceiveEnabled || _disposed) return;
             SetReceptionHealth(new(ReceptionHealthState.Failed));
             AddApplicationNotice("自动收件尚未启动；已有本地归档保留。");
-            SetWorkspaceNotice("自动收件尚未启动。请检查 QQ 连接；本次没有确认连接成功，已有本地归档保留。");
+            SetWorkspaceNotice(DescribeQqConnectionFailure(error));
         }
     }
     public async Task StartAutomaticReceptionAsync(Func<CancellationToken, Task<bool>> restoreLogin,

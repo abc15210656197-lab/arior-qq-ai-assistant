@@ -5,6 +5,7 @@ using QqAiAssistant.App.Services;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Query;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Core.Storage;
 
 namespace QqAiAssistant.App.ViewModels;
 
@@ -98,6 +99,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         DismissHelpCommand = new RelayCommand(() => IsHelpVisible = false);
         ConnectCommand = new AsyncRelayCommand(() => ConnectAsync(startInbox: true),
             () => IsLive && !IsAdditionalChatWindow && !_disposed && !_startupReceptionConnecting);
+        ConnectCommand.CanExecuteChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(ConnectButtonLabel));
+            OnPropertyChanged(nameof(CanConnectFromNotice));
+        };
         SynchronizeCommand = new AsyncRelayCommand(SynchronizeAsync, () => CanSynchronize);
         StopCollectionCommand = new RelayCommand(StopCollection, () => IsLive && !IsAdditionalChatWindow);
         AuthorizeCommand = new RelayCommand(Authorize, () => CanAuthorize);
@@ -169,7 +175,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // The statuses lead with ● (on) or ○ (off); settings show that as a coloured dot beside the plain text.
     public bool IsQqConnected => _connectionStatus.StartsWith('●');
     public string ConnectionStatusText => _connectionStatus.TrimStart('●', '○', ' ');
-    public string ConnectButtonLabel => IsQqConnected ? "重新连接" : "连接 QQ";
+    public string ConnectButtonLabel => ConnectCommand.IsRunning || _startupReceptionConnecting
+        ? "正在连接 QQ…" : IsQqConnected ? "重新连接" : "连接 QQ";
     public bool IsCollectorActive => _collectorStatus.StartsWith('●');
     public string CollectorStatusText => _collectorStatus.TrimStart('●', '○', ' ');
     public DesktopHistoryProgress HistoryProgress
@@ -440,6 +447,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             StatusMessage = "正在准备 QQ 登录并验证本机连接；不会发送 QQ 消息。已有归档不依赖此连接。";
+            if (!loginAlreadyReady) SetWorkspaceNotice(StatusMessage, isError: false);
             if (!loginAlreadyReady && _ensureQqLogin is not null) await _ensureQqLogin(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var groups = await _liveSession.ConnectAsync(cancellationToken);
@@ -449,17 +457,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _isConnected = true;
             OnPropertyChanged(nameof(SelectedCount));
             if (!loginAlreadyReady) ClearResults();
+            var receptionFailed = false;
             if (startInbox && AutoReceiveEnabled && _liveSession is IConversationDesktopSession)
             {
                 await ApplyReceptionPreferenceAsync(_receptionVersion, cancellationToken);
-                StatusMessage = AutoReceiveEnabled
-                    ? $"已加载 {groups.Count} 个群、好友和最近会话，并按开关启用自动收件。"
-                    : $"已加载 {groups.Count} 个会话；自动收件保持关闭。";
+                cancellationToken.ThrowIfCancellationRequested();
+                receptionFailed = ReceptionHealth.State is ReceptionHealthState.Failed or ReceptionHealthState.Paused;
+                StatusMessage = !AutoReceiveEnabled
+                    ? $"已加载 {groups.Count} 个会话；自动收件保持关闭。"
+                    : receptionFailed
+                        ? $"已加载 {groups.Count} 个群、好友和最近会话；自动收件尚未启动，请检查 QQ 连接。"
+                        : $"已加载 {groups.Count} 个群、好友和最近会话，并按开关启用自动收件。";
             }
             else StatusMessage = $"已加载 {groups.Count} 个群、好友和最近会话。目录刷新保留查询选择；点名称可浏览本地原文。";
-            if (WorkspaceNoticeMessage.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
-                WorkspaceNoticeMessage.Contains("来源", StringComparison.Ordinal) ||
-                WorkspaceNoticeMessage.Contains("补查", StringComparison.Ordinal))
+            if (!receptionFailed &&
+                (WorkspaceNoticeMessage.Contains("QQ", StringComparison.OrdinalIgnoreCase) ||
+                 WorkspaceNoticeMessage.Contains("来源", StringComparison.Ordinal) ||
+                 WorkspaceNoticeMessage.Contains("补查", StringComparison.Ordinal)))
                 SetWorkspaceNotice(string.Empty, isError: false);
         }
         catch (OperationCanceledException)
@@ -467,20 +481,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _isConnected = false;
             ConnectionStatus = "○ QQ 未连接";
             StatusMessage = "QQ 连接已取消；仍可查询已有归档。";
+            if (!_disposed) SetWorkspaceNotice(StatusMessage, isError: false, autoDismiss: true);
             ApplyAutomaticAuthorization();
         }
         catch (Exception exception)
         {
             _isConnected = false;
             ConnectionStatus = "○ QQ 未连接";
-            StatusMessage = exception is NapCatLoginException
-                ? exception.Message + " 已有归档仍可查询。"
-                : "QQ 连接未就绪，未开始新消息收录；仍可查询已有归档。需要同步时请重新连接。";
+            StatusMessage = DescribeQqConnectionFailure(exception);
             SetWorkspaceNotice(StatusMessage);
             ApplyAutomaticAuthorization();
         }
         finally { RefreshSearchAvailability(); RefreshWorkspaceStatus(); }
     }
+
+    private static string DescribeQqConnectionFailure(Exception error) => error switch
+    {
+        StorageWriteDeniedException { Authorization.Mode: StorageOperatingMode.ReadOnly } =>
+            "D 盘存储已进入只读保护，QQ 收件无法恢复。请清理空间并检查目录权限后重启 Arior；已有归档仍可查询。",
+        StorageWriteDeniedException =>
+            "D 盘当前不满足收件写入条件，QQ 收件尚未恢复。请检查存储空间后重试；已有归档仍可查询。",
+        UnauthorizedAccessException =>
+            "QQ 连接期间本机目录访问被拒绝。请检查 D 盘目录权限后重启 Arior；已有归档仍可查询。",
+        System.IO.IOException =>
+            "QQ 连接期间本机读写失败。请检查 D 盘空间和目录权限后重启 Arior；已有归档仍可查询。",
+        NapCatLoginException => error.Message + " 已有归档仍可查询。",
+        _ => "QQ 连接未就绪，未开始新消息收录；仍可查询已有归档。需要同步时请重新连接。"
+    };
 
     private async Task SynchronizeAsync()
     {
