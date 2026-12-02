@@ -1,8 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 
 namespace QqAiAssistant.App;
@@ -12,7 +12,7 @@ public partial class MainWindow
     private const int MonitorPageFadeMilliseconds = 185;
     private bool _monitorClosing;
     private int _monitorTransitionRevision;
-    private RectangleGeometry? _monitorOutline;
+    private SidebarSweep? _monitorSidebarSweep;
     private MonitorDemoPageSwap? _monitorDemoPageSwap;
     private WeakReference<UIElement>? _monitorDestinationReturnFocus;
 
@@ -20,88 +20,75 @@ public partial class MainWindow
         FrameworkElement Foreground, Visibility OutgoingRest, Action? AfterOutgoing,
         KeyboardNavigationMode OutgoingTabMode, KeyboardNavigationMode OutgoingControlTabMode);
 
-    private double BeginModelMonitorEntrance()
-    {
-        var host = ModelMonitorHost;
-        var opacity = _monitorClosing ? host.Opacity : 0;
-        _monitorTransitionRevision++;
-        _monitorClosing = false;
-        SetMonitorPageOpacity(host, opacity);
-        // A previously collapsed host needs a layout pass before its capsule can be transformed into page coordinates.
-        if (host.Visibility != Visibility.Visible) host.Clip = Geometry.Empty;
-        host.IsHitTestVisible = true;
-        return opacity;
-    }
-
-    private void RevealModelMonitorHost(double fromOpacity, bool fromDestination)
-    {
-        var host = ModelMonitorHost;
-        if (!host.IsVisible || !SystemParameters.ClientAreaAnimation)
-        {
-            ResetMonitorHostMotion(host);
-            return;
-        }
-
-        var revision = _monitorTransitionRevision;
-        void Finish()
-        {
-            if (revision == _monitorTransitionRevision) ResetMonitorHostMotion(host);
-        }
-
-        host.UpdateLayout();
-        if (revision != _monitorTransitionRevision) return;
-        if (!fromDestination && (fromOpacity < 0.001 || _monitorOutline is not null) &&
-            TryGetMonitorMotionBounds(host, out var workspace, out var capsule))
-        {
-            AnimateMonitorOutline(host, workspace, capsule, opening: true, Finish);
-            host.Opacity = 1;
-            return;
-        }
-
-        ClearMonitorOutline(host);
-        if (fromOpacity < 0.001)
-            MotionReveal.Play(host, offsetY: 0, durationMs: MonitorPageFadeMilliseconds);
-        else
-            AnimateMonitorOpacity(host, fromOpacity, 1, Finish);
-    }
-
-    private void DismissModelMonitorHost(FrameworkElement host, bool animate)
+    private void DismissModelMonitorHost(bool animate)
     {
         FinishMonitorDemoPageSwap();
-        if (!animate && host.IsKeyboardFocusWithin) RememberModelMonitorDestinationFocus();
+        if (!animate && ModelMonitorHost.IsKeyboardFocusWithin) RememberModelMonitorDestinationFocus();
         else if (animate)
         {
             _monitorDestinationReturnFocus = null;
-            if (host.IsKeyboardFocusWithin && ModelMonitorCapsuleButton.IsVisible) ModelMonitorCapsuleButton.Focus();
+            if (ModelMonitorHost.IsKeyboardFocusWithin && ModelMonitorCapsuleButton.IsVisible) ModelMonitorCapsuleButton.Focus();
         }
+        TransitionModelMonitorPage(open: false, animate);
+    }
+
+    private void TransitionModelMonitorPage(bool open, bool animate)
+    {
+        var host = ModelMonitorHost;
+        var rail = ModelMonitorPanel.MonitorSidebarRail;
+        var backdrop = ModelMonitorPanel.MonitorSidebarBackdrop;
+        var content = ModelMonitorPanel.GalaxyClipHost;
         var revision = ++_monitorTransitionRevision;
-        void Finish()
+        _monitorClosing = !open;
+        host.IsHitTestVisible = open;
+
+        void Settle()
         {
             if (revision != _monitorTransitionRevision) return;
-            host.Visibility = Visibility.Collapsed;
-            ResetMonitorHostMotion(host);
+            host.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            _monitorSidebarSweep?.Detach();
+            _monitorSidebarSweep = null;
+            SetMonitorPageOpacity(content, 1);
             _monitorClosing = false;
-            ModelMonitorPanel?.ExitTestMode();
+            if (!open) ModelMonitorPanel.ExitTestMode();
         }
 
-        if (!animate || !host.IsVisible || !SystemParameters.ClientAreaAnimation)
+        if (!animate || !SystemParameters.ClientAreaAnimation ||
+            !WorkspaceEntranceViewport.IsVisible || WorkspaceEntranceViewport.ActualHeight < 1)
         {
-            Finish();
+            Settle();
             return;
         }
 
-        _monitorClosing = true;
-        host.IsHitTestVisible = false;
-        if ((_monitorOutline is not null || host.Opacity >= 0.999) &&
-            TryGetMonitorMotionBounds(host, out var workspace, out var capsule))
+        var target = open ? (FrameworkElement)rail : backdrop;
+        var fresh = _monitorSidebarSweep is null;
+        var sweep = _monitorSidebarSweep ??= SidebarSweep.ForWorkspacePage(open ? backdrop : rail, target,
+            WorkspaceEntranceViewport.ActualHeight, backdrop);
+
+        // Stage both halves before making the overlay visible, then allow a full layout before starting the clocks.
+        var from = fresh ? (open ? 0 : 1) : content.Opacity;
+        SetMonitorPageOpacity(content, from);
+        host.Visibility = Visibility.Visible;
+        void Play()
         {
-            AnimateMonitorOutline(host, workspace, capsule, opening: false, Finish);
+            if (_closed || revision != _monitorTransitionRevision) return;
+            sweep.SetHeight(host.ActualHeight);
+            sweep.AnimateTo(target, Settle);
+            if (!ReferenceEquals(sweep, _monitorSidebarSweep)) return;
+            var fade = CreateWorkspacePanelFade(from, open);
+            // Keep the last painted opacity until the clock's first tick, including on a quick reversal.
+            fade.FillBehavior = FillBehavior.HoldEnd;
+            if (sweep.PlannedDuration < fade.Duration.TimeSpan) fade.Duration = sweep.PlannedDuration;
+            content.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
         }
-        else
-        {
-            ClearMonitorOutline(host);
-            AnimateMonitorOpacity(host, host.Opacity, 0, Finish);
-        }
+
+        if (fresh) _ = Dispatcher.InvokeAsync(Play, DispatcherPriority.Loaded);
+        else Play();
+    }
+
+    private void ModelMonitorHost_OnSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.HeightChanged) _monitorSidebarSweep?.SetHeight(args.NewSize.Height);
     }
 
     private void RememberModelMonitorDestinationFocus()
@@ -126,56 +113,6 @@ public partial class MainWindow
         tab?.Focus();
     }
 
-    private bool TryGetMonitorMotionBounds(FrameworkElement host, out Rect workspace, out Rect capsule)
-    {
-        workspace = new Rect(host.RenderSize);
-        capsule = Rect.Empty;
-        var button = ModelMonitorCapsuleButton;
-        if (!button.IsVisible || workspace.Width <= 1 || workspace.Height <= 1 ||
-            button.ActualWidth <= 1 || button.ActualHeight <= 1 || PresentationSource.FromVisual(host) is null)
-            return false;
-
-        capsule = button.TransformToVisual(host).TransformBounds(new Rect(button.RenderSize));
-        capsule.Intersect(workspace);
-        return !capsule.IsEmpty && capsule.Width > 1 && capsule.Height > 1;
-    }
-
-    private void AnimateMonitorOutline(FrameworkElement host, Rect workspace, Rect capsule, bool opening, Action finish)
-    {
-        var capsuleRadius = capsule.Height / 2;
-        var previous = _monitorOutline;
-        var from = previous?.Rect ?? (opening ? capsule : workspace);
-        var to = opening ? workspace : capsule;
-        var fromRadius = previous?.RadiusX ?? (opening ? capsuleRadius : 0);
-        var toRadius = opening ? 0 : capsuleRadius;
-        var duration = opening ? AcademicDrawerOpenMilliseconds : AcademicDrawerCloseMilliseconds;
-        // Animate only the visible outline of the already arranged page.
-        var reveal = new RectangleGeometry(from, fromRadius, fromRadius);
-        host.Clip = _monitorOutline = reveal;
-        var corner = AcademicDrawerFade(fromRadius, toRadius, 0, duration);
-        reveal.BeginAnimation(RectangleGeometry.RadiusXProperty, corner);
-        reveal.BeginAnimation(RectangleGeometry.RadiusYProperty, corner);
-        AnimationTimeline outline = previous is not null
-            ? new RectAnimation(from, to, TimeSpan.FromMilliseconds(duration))
-              { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } }
-            : opening ? AcademicDrawerPop(from, to) : AcademicDrawerContract(from, to);
-        outline.Completed += (_, _) => finish();
-        reveal.BeginAnimation(RectangleGeometry.RectProperty, outline);
-    }
-
-    private void ResetMonitorHostMotion(FrameworkElement host)
-    {
-        ClearMonitorOutline(host);
-        SetMonitorPageOpacity(host, 1);
-    }
-
-    private void ClearMonitorOutline(FrameworkElement host)
-    {
-        if (ReferenceEquals(host.Clip, Geometry.Empty) ||
-            (_monitorOutline is not null && ReferenceEquals(host.Clip, _monitorOutline)))
-            host.ClearValue(ClipProperty);
-        _monitorOutline = null;
-    }
 
     private void SwapModelMonitorDemoPage(FrameworkElement outgoing, FrameworkElement incoming,
         Visibility outgoingRest, Action? afterOutgoing = null)

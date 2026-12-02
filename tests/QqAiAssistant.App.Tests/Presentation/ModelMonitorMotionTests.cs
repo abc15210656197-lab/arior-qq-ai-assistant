@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -16,7 +17,7 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed partial class GroupMemoryManagementRenderTests
 {
     [Fact]
-    public void ModelMonitorMotion_expands_from_capsule_at_constant_page_size_and_can_reverse_close() => host.Run(() =>
+    public void ModelMonitorMotion_matches_settings_sidebar_and_content_transitions() => host.Run(() =>
     {
         using var viewModel = new MainWindowViewModel(new LocalMessageQueryService(new InMemoryMessageCatalog()), [],
             new(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(7), TimeZoneInfo.Utc));
@@ -32,6 +33,8 @@ public sealed partial class GroupMemoryManagementRenderTests
             ShowActivated = false
         };
 
+        var frames = new List<(string Path, BitmapSource Bitmap)>();
+        void Capture(string name) => CaptureMonitorMotionFrame(window, name, frames);
         try
         {
             window.ConfigureModelMonitor(new ModelActivityHub());
@@ -40,7 +43,15 @@ public sealed partial class GroupMemoryManagementRenderTests
             var capsule = Assert.IsType<Button>(window.FindName("ModelMonitorCapsuleButton"));
             Assert.True(capsule.IsVisible);
             var surface = Assert.IsType<Grid>(window.FindName("ModelMonitorHost"));
-            var content = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("ModelMonitorPanel"));
+            var monitor = Assert.IsType<ModelMonitorView>(window.FindName("ModelMonitorPanel"));
+            var sidebar = Assert.IsAssignableFrom<FrameworkElement>(monitor.FindName("MonitorSidebarRail"));
+            var backdrop = Assert.IsAssignableFrom<FrameworkElement>(monitor.FindName("MonitorSidebarBackdrop"));
+            var content = Assert.IsAssignableFrom<FrameworkElement>(monitor.FindName("GalaxyClipHost"));
+            var workspaceSidebar = Assert.IsAssignableFrom<FrameworkElement>(window.FindName("WorkspaceSidebarSurface"));
+
+            var settingsMask = SystemParameters.ClientAreaAnimation
+                ? CaptureSettingsReference(window, viewModel, workspaceSidebar, Capture)
+                : null;
 
             window.OpenModelMonitor();
             Assert.True(window.IsModelMonitorOpen);
@@ -48,72 +59,162 @@ public sealed partial class GroupMemoryManagementRenderTests
             if (!SystemParameters.ClientAreaAnimation)
             {
                 Assert.Null(surface.Clip);
-                Assert.Equal(1, surface.Opacity);
+                Assert.Null(sidebar.OpacityMask);
+                Assert.Null(backdrop.OpacityMask);
+                Assert.Null(content.OpacityMask);
+                Assert.Equal(1, content.Opacity);
                 window.CloseModelMonitor();
                 Assert.Equal(Visibility.Collapsed, surface.Visibility);
+                Assert.Null(workspaceSidebar.OpacityMask);
                 return;
             }
 
+            Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is not null && content.Opacity is > 0.01 and < 0.98),
+                "The sidebar sweep and the content fade should both be running during opening.");
             var pageSize = surface.RenderSize;
-            var contentSize = content.RenderSize;
-            var capsuleBounds = capsule.TransformToVisual(surface).TransformBounds(new Rect(capsule.RenderSize));
-            capsuleBounds.Intersect(new Rect(pageSize));
-            var opening = Assert.IsType<RectangleGeometry>(surface.Clip);
-            Assert.Equal(capsuleBounds, opening.Rect);
-            Assert.Equal(capsuleBounds.Height / 2, opening.RadiusX);
-            Assert.True(pageSize.Width > capsuleBounds.Width * 3);
-            Assert.True(contentSize.Width > capsuleBounds.Width * 3);
-            Assert.True(PumpMonitorMotionUntil(() => opening.Rect.Height > capsuleBounds.Height &&
-                opening.Rect.Width < pageSize.Width * 0.35));
-            var firstPaintedPixels = CountMonitorPaintedPixels(surface);
-            SaveMonitorMotionFrame(window, "monitor-entry-start.png");
-            Assert.True(PumpMonitorMotionUntil(() => opening.Rect.Width > pageSize.Width * 0.4 &&
-                opening.Rect.Width < pageSize.Width * 0.90));
-            Assert.Equal(pageSize, surface.RenderSize);
-            Assert.Equal(contentSize, content.RenderSize);
-            var middlePaintedPixels = CountMonitorPaintedPixels(surface);
-            SaveMonitorMotionFrame(window, "monitor-entry-mid.png");
-            Assert.True(PumpMonitorMotionUntil(() => surface.Clip is null));
-            Assert.Equal(pageSize, surface.RenderSize);
-            Assert.Equal(contentSize, content.RenderSize);
-            var completePaintedPixels = CountMonitorPaintedPixels(surface);
-            Assert.InRange(firstPaintedPixels, 1, completePaintedPixels / 6);
-            Assert.InRange(middlePaintedPixels, firstPaintedPixels * 2, completePaintedPixels * 9 / 10);
-            SaveMonitorMotionFrame(window, "monitor-entry-complete.png");
+            var sidebarBounds = sidebar.TransformToVisual(surface).TransformBounds(new Rect(sidebar.RenderSize));
+            var contentBounds = content.TransformToVisual(surface).TransformBounds(new Rect(content.RenderSize));
+            Assert.True(sidebarBounds.Width > 0 && contentBounds.Width > sidebarBounds.Width);
+            var mask = AssertSidebarSweep(sidebar, backdrop, complementaryBackdrop: true);
+            Assert.NotNull(settingsMask);
+            Assert.Equal(settingsMask.MappingMode, mask.MappingMode);
+            Assert.Equal(settingsMask.StartPoint, mask.StartPoint);
+            Assert.Equal(settingsMask.EndPoint, mask.EndPoint);
+            Assert.Equal(settingsMask.GradientStops.Select(stop => (stop.Offset, stop.Color.A)),
+                mask.GradientStops.Select(stop => (stop.Offset, stop.Color.A)));
+            Assert.Null(surface.Clip);
+            Assert.Null(surface.OpacityMask);
+            Assert.Equal(1, surface.Opacity);
+            Assert.NotNull(content.Clip);
+            Assert.Null(content.OpacityMask);
+            Assert.True(content.RenderTransform is MatrixTransform { Matrix.IsIdentity: true });
+            var fadedContent = SumMonitorAlpha(content);
+            Capture("monitor-entry-start.png");
+            Assert.True(PumpMonitorMotionUntil(() => content.Opacity >= 0.999 &&
+                SidebarTravel(sidebar) is > 1.1 and < 1.95),
+                "The right content should finish before the left sidebar has completed its downward reveal.");
+            AssertFixedBounds();
+            var sweptSidebar = SumMonitorAlpha(sidebar);
+            Capture("monitor-entry-mid.png");
+            Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is null && surface.IsHitTestVisible));
+            AssertFixedBounds();
+            Assert.Null(backdrop.OpacityMask);
+            Assert.Null(workspaceSidebar.OpacityMask);
+            Assert.InRange(fadedContent, 1L, SumMonitorAlpha(content) - 1);
+            Assert.InRange(sweptSidebar, 1L, SumMonitorAlpha(sidebar) - 1);
+            Capture("monitor-entry-complete.png");
 
             window.CloseModelMonitor();
             Assert.False(window.IsModelMonitorOpen);
             Assert.False(surface.IsHitTestVisible);
-            var closing = Assert.IsType<RectangleGeometry>(surface.Clip);
-            Assert.True(PumpMonitorMotionUntil(() => closing.Rect.Width < pageSize.Width * 0.8));
-            var closingFrame = closing.Rect;
+            Assert.True(PumpMonitorMotionUntil(() => content.Opacity is > 0.01 and < 0.98 &&
+                SidebarTravel(sidebar) is { }),
+                "The sidebar sweep and content fade should also run during dismissal.");
+            AssertFixedBounds();
+            var closingMask = Assert.IsType<LinearGradientBrush>(sidebar.OpacityMask);
+            Assert.Equal([0, 255], closingMask.GradientStops.Select(stop => (int)stop.Color.A));
+            Capture("monitor-exit-mid.png");
+            var closingFrame = SidebarTravel(sidebar)!.Value;
+            var closingOpacity = content.Opacity;
 
             window.OpenModelMonitor();
-            Assert.Equal(closingFrame, Assert.IsType<RectangleGeometry>(surface.Clip).Rect);
-            Assert.True(PumpMonitorMotionUntil(() => surface.Clip is null));
-            Assert.Equal(pageSize, surface.RenderSize);
+            Assert.Equal(closingFrame, SidebarTravel(sidebar)!.Value, 4);
+            Assert.Equal(closingOpacity, content.Opacity, 4);
+            Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is null && surface.IsHitTestVisible));
+            AssertFixedBounds();
             Assert.Equal(1, surface.Opacity);
-            Assert.True(surface.IsHitTestVisible);
+            Assert.Equal(1, content.Opacity);
 
             window.CloseModelMonitor();
+            Assert.True(PumpMonitorMotionUntil(() => content.Opacity <= 0.001 && sidebar.OpacityMask is not null && surface.IsVisible),
+                "The right fade-out should finish while the left sidebar is still sweeping back.");
             Assert.True(PumpMonitorMotionUntil(() => surface.Visibility == Visibility.Collapsed));
             Assert.Null(surface.Clip);
+            Assert.Null(backdrop.OpacityMask);
+            Assert.Null(workspaceSidebar.OpacityMask);
 
             window.OpenModelMonitor(fromDestination: true);
-            Assert.Null(surface.Clip);
-            Assert.True(surface.RenderTransform is MatrixTransform { Matrix.IsIdentity: true });
-            Assert.True(PumpMonitorMotionUntil(() => surface.Opacity == 1));
+            Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is not null && content.Opacity < 0.999),
+                "Returning from a destination should use the same split transition.");
+            AssertSidebarSweep(sidebar, backdrop, complementaryBackdrop: true);
+            Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is null && surface.IsHitTestVisible));
             Assert.True(window.IsModelMonitorOpen);
             AssertInterruptedMonitorDemoTransition(window);
+
+            void AssertFixedBounds()
+            {
+                Assert.Equal(pageSize, surface.RenderSize);
+                Assert.Equal(sidebarBounds, sidebar.TransformToVisual(surface).TransformBounds(new Rect(sidebar.RenderSize)));
+                Assert.Equal(contentBounds, content.TransformToVisual(surface).TransformBounds(new Rect(content.RenderSize)));
+            }
         }
-        finally { window.Close(); }
+        finally
+        {
+            window.Close();
+            // Encode after the observations so compression and disk writes cannot skip a frame under test.
+            foreach (var (path, bitmap) in frames)
+            {
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var output = File.Create(path);
+                encoder.Save(output);
+            }
+        }
     });
 
-    private static bool PumpMonitorMotionUntil(Func<bool> condition)
+    private static LinearGradientBrush CaptureSettingsReference(MainWindow window, MainWindowViewModel viewModel,
+        FrameworkElement workspaceSidebar, Action<string> Capture)
+    {
+        var entranceFinished = typeof(MainWindow).GetField("_shellEntranceFinished", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.True(PumpMonitorMotionUntil(() => entranceFinished.GetValue(window) is true, timeoutMilliseconds: 8000),
+            "The workspace did not finish opening.");
+        var settings = Assert.IsType<Grid>(window.FindName("SettingsHost"));
+        var tabs = Assert.IsType<TabControl>(window.FindName("SettingsTabs"));
+        tabs.ApplyTemplate();
+        var left = Assert.IsAssignableFrom<FrameworkElement>(tabs.Template.FindName("SettingsNavigationRail", tabs));
+        var right = Assert.IsAssignableFrom<FrameworkElement>(tabs.Template.FindName("SettingsContentPanel", tabs));
+
+        viewModel.OpenSettingsCommand.Execute(null);
+        Assert.True(PumpMonitorMotionUntil(() => left.OpacityMask is not null && right.Opacity is > 0.01 and < 0.98),
+            "The settings page should supply a native sidebar sweep and content fade for comparison.");
+        var mask = AssertSidebarSweep(left, workspaceSidebar);
+        Assert.Null(right.OpacityMask);
+        Capture("settings-entry-start.png");
+        Assert.True(PumpMonitorMotionUntil(() => right.Opacity >= 0.999 && SidebarTravel(left) is > 1.1 and < 1.95));
+        Capture("settings-entry-mid.png");
+        Assert.True(PumpMonitorMotionUntil(() => left.OpacityMask is null && settings.IsVisible));
+        Capture("settings-entry-complete.png");
+        viewModel.CloseSettingsCommand.Execute(null);
+        Assert.True(PumpMonitorMotionUntil(() => right.Opacity is > 0.01 and < 0.98 && SidebarTravel(left) is not null));
+        Capture("settings-exit-mid.png");
+        Assert.True(PumpMonitorMotionUntil(() => !settings.IsVisible && workspaceSidebar.OpacityMask is null));
+        return mask;
+    }
+
+    private static LinearGradientBrush AssertSidebarSweep(FrameworkElement incoming, FrameworkElement outgoing,
+        bool complementaryBackdrop = false)
+    {
+        var arrivingMask = Assert.IsType<LinearGradientBrush>(incoming.OpacityMask);
+        var departingMask = Assert.IsType<LinearGradientBrush>(outgoing.OpacityMask);
+        Assert.NotSame(arrivingMask, departingMask);
+        Assert.Same(arrivingMask.Transform, departingMask.Transform);
+        Assert.Equal(arrivingMask.StartPoint.X, arrivingMask.EndPoint.X);
+        Assert.True(arrivingMask.StartPoint.Y < arrivingMask.EndPoint.Y);
+        Assert.Equal([255, 0], arrivingMask.GradientStops.Select(stop => (int)stop.Color.A));
+        int[] expected = complementaryBackdrop ? [255, 0] : [0, 255];
+        Assert.Equal(expected, departingMask.GradientStops.Select(stop => (int)stop.Color.A));
+        return arrivingMask;
+    }
+
+    private static double? SidebarTravel(FrameworkElement sidebar) =>
+        sidebar.OpacityMask?.Transform is TransformGroup group && group.Children[0] is TranslateTransform travel
+            ? travel.Y : null;
+
+    private static bool PumpMonitorMotionUntil(Func<bool> condition, int timeoutMilliseconds = 2000)
     {
         if (condition()) return true;
         var frame = new DispatcherFrame();
-        var deadline = Environment.TickCount64 + 2000;
+        var deadline = Environment.TickCount64 + timeoutMilliseconds;
         var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(5) };
         timer.Tick += (_, _) =>
         {
@@ -161,19 +262,19 @@ public sealed partial class GroupMemoryManagementRenderTests
         Assert.True(monitor.IsHitTestVisible);
     }
 
-    private static int CountMonitorPaintedPixels(FrameworkElement surface)
+    private static long SumMonitorAlpha(FrameworkElement surface)
     {
         var bitmap = CaptureMonitorVisual(surface);
         var stride = bitmap.PixelWidth * 4;
         var pixels = new byte[stride * bitmap.PixelHeight];
         bitmap.CopyPixels(pixels, stride, 0);
-        var painted = 0;
+        var painted = 0L;
         for (var i = 3; i < pixels.Length; i += 4)
-            if (pixels[i] >= 128) painted++;
+            painted += pixels[i];
         return painted;
     }
 
-    private static void SaveMonitorMotionFrame(Window window, string name)
+    private static void CaptureMonitorMotionFrame(Window window, string name, List<(string Path, BitmapSource Bitmap)> frames)
     {
         if (Environment.GetEnvironmentVariable("ARIOR_CAPTURE_MONITOR_PNG") is not { Length: > 0 } path) return;
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -183,10 +284,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             if (directory.Exists) Assert.False(directory.Attributes.HasFlag(FileAttributes.ReparsePoint));
         Directory.CreateDirectory(folder);
         var frame = CaptureMonitorVisual(Assert.IsAssignableFrom<FrameworkElement>(window.Content));
-        var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(frame));
-        using var output = File.Create(Path.Combine(folder, name));
-        encoder.Save(output);
+        frames.Add((Path.Combine(folder, name), frame));
     }
 
     private static RenderTargetBitmap CaptureMonitorVisual(FrameworkElement visual)

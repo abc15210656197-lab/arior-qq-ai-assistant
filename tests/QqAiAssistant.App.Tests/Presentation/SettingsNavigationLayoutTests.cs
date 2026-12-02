@@ -30,8 +30,9 @@ public sealed class SettingsNavigationLayoutTests
         var railWidth = document.Descendants(Presentation + "ColumnDefinition")
             .Where(column => (string?)column.Attribute("Width") == "{StaticResource WorkspaceRailWidth}");
         Assert.Equal(2, railWidth.Count());
-        Assert.Contains(tabs.Descendants(Presentation + "Button"), button =>
-            (string?)button.Attribute("Command") == "{Binding SynchronizeCommand}");
+        var commands = tabs.Descendants(Presentation + "Button").Select(button => (string?)button.Attribute("Command"));
+        Assert.Contains("{Binding RefreshMessagesCommand}", commands);
+        Assert.Contains("{Binding RecheckMessagesCommand}", commands);
     }
 
     [Theory]
@@ -338,6 +339,10 @@ public sealed class SettingsNavigationLayoutTests
             windowResources.Elements(Presentation + "Style")
                 .Where(style => (string?)style.Attribute(Xaml + "Key") is "SettingsNavigationItem" or "SettingsNavigation")
                 .Select(style => new XElement(style)));
+        // The standalone template has no MainWindow code-behind. The compiled-window tests exercise its Back action.
+        var back = resources.Descendants(Presentation + "Button").Single(button =>
+            (string?)button.Attribute(Xaml + "Name") == "SettingsBackButton");
+        back.Attribute("Click")?.Remove();
         var dictionary = (ResourceDictionary)XamlReader.Parse(resources.ToString());
         var tabs = new TabControl
         {

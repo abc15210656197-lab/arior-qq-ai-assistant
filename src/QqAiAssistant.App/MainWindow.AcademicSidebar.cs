@@ -94,8 +94,12 @@ public partial class MainWindow
         private DispatcherTimer? _settleTimer;
         private int _motion;
 
+        internal static SidebarSweep ForWorkspacePage(FrameworkElement outgoing, FrameworkElement incoming, double height,
+            FrameworkElement? backdrop = null) =>
+            new(outgoing, incoming, height, sweepOutgoing: true, fullDurationMs: 540, backdrop: backdrop);
+
         internal SidebarSweep(FrameworkElement outgoing, FrameworkElement incoming, double height,
-            bool sweepOutgoing = false, double fullDurationMs = 720)
+            bool sweepOutgoing = false, double fullDurationMs = 720, FrameworkElement? backdrop = null)
         {
             _outgoing = outgoing;
             _incoming = incoming;
@@ -103,8 +107,14 @@ public partial class MainWindow
             _fullDurationMs = fullDurationMs;
             SetHeight(height);
             var transform = new TransformGroup { Children = { _travel, _height } };
-            outgoing.OpacityMask = CreateMask(0, Colors.Transparent, Colors.Black, transform);
-            incoming.OpacityMask = CreateMask(-1 - Feather, Colors.Black, Colors.Transparent, transform);
+            // A solid overlay over the original sidebar conceals it with the inverse of its content mask.
+            // This lets the monitor sweep over whichever page is underneath without changing that page's controls.
+            var outgoingIsBackdrop = ReferenceEquals(outgoing, backdrop);
+            var incomingIsBackdrop = ReferenceEquals(incoming, backdrop);
+            outgoing.OpacityMask = CreateMask(0, outgoingIsBackdrop ? Colors.Black : Colors.Transparent,
+                outgoingIsBackdrop ? Colors.Transparent : Colors.Black, transform);
+            incoming.OpacityMask = CreateMask(-1 - Feather, incomingIsBackdrop ? Colors.Transparent : Colors.Black,
+                incomingIsBackdrop ? Colors.Black : Colors.Transparent, transform);
             // Keep both sides arranged for the whole sweep. The fixed purple rail shows through the masks.
             incoming.Visibility = Visibility.Visible;
         }

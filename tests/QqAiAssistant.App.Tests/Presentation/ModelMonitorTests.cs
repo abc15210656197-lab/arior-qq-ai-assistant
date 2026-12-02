@@ -585,7 +585,7 @@ public sealed class ModelMonitorTests
             Assert.False(mainWindow.IsModelMonitorOpen);
             if (SystemParameters.ClientAreaAnimation) Assert.False(monitorHost.IsHitTestVisible);
             mainWindow.OpenModelMonitor();
-            WaitForMonitorMotion();
+            WaitForMonitorMotion(() => monitor.MonitorSidebarRail.OpacityMask is null);
             Assert.True(mainWindow.IsModelMonitorOpen);
             Assert.True(monitorHost.IsHitTestVisible);
             Assert.Equal(1.0, monitorHost.Opacity);
@@ -595,7 +595,7 @@ public sealed class ModelMonitorTests
             var closeBtn = Assert.IsType<Button>(monitor.FindName("HeaderCloseButton"));
             closeBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, closeBtn));
             Assert.False(mainWindow.IsModelMonitorOpen);
-            WaitForMonitorMotion();
+            WaitForMonitorMotion(() => monitorHost.Visibility == Visibility.Collapsed);
             Assert.Equal(Visibility.Collapsed, monitorHost.Visibility);
             Assert.Equal(1.0, monitorHost.Opacity);
         }
@@ -684,18 +684,21 @@ public sealed class ModelMonitorTests
         Dispatcher.PushFrame(frame);
     }
 
-    private static void WaitForMonitorMotion()
+    private static void WaitForMonitorMotion(Func<bool>? until = null)
     {
         if (!SystemParameters.ClientAreaAnimation) return;
         var frame = new DispatcherFrame();
-        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(520) };
+        var deadline = Environment.TickCount64 + 3000;
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(until is null ? 520 : 10) };
         timer.Tick += (_, _) =>
         {
+            if (until is not null && !until() && Environment.TickCount64 < deadline) return;
             timer.Stop();
             frame.Continue = false;
         };
         timer.Start();
         Dispatcher.PushFrame(frame);
+        if (until is not null) Assert.True(until(), "监控页面过渡未结束。");
     }
 
     private sealed class MonitorTestDrawerSource(AcademicDrawerSnapshot snapshot) : IAcademicDrawerSource

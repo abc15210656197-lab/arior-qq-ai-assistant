@@ -87,11 +87,7 @@ public partial class MainWindow
             return;
         }
         panel.Opacity = 1;
-        var fade = new DoubleAnimation(from, 1, TimeSpan.FromMilliseconds(210))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            FillBehavior = FillBehavior.Stop
-        };
+        var fade = CreateWorkspacePanelFade(from, opening: true);
         fade.Completed += (_, _) =>
         {
             if (version != _settingsContentFadeVersion) return;
@@ -121,11 +117,7 @@ public partial class MainWindow
         panel.Visibility = Visibility.Visible;
         panel.IsHitTestVisible = false;
         panel.Opacity = from;
-        var fade = new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(180))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-            FillBehavior = FillBehavior.HoldEnd
-        };
+        var fade = CreateWorkspacePanelFade(from, opening: false);
         fade.Completed += (_, _) =>
         {
             if (version != _settingsContentFadeVersion) return;
@@ -133,6 +125,13 @@ public partial class MainWindow
         };
         panel.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
     }
+
+    private static DoubleAnimation CreateWorkspacePanelFade(double from, bool opening) =>
+        new(from, opening ? 1 : 0, TimeSpan.FromMilliseconds(opening ? 210 : 180))
+        {
+            EasingFunction = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn },
+            FillBehavior = opening ? FillBehavior.Stop : FillBehavior.HoldEnd
+        };
 
     private void ResetSettingsContentPanel(FrameworkElement? panel = null)
     {
@@ -204,8 +203,7 @@ public partial class MainWindow
                 if (open) CloseSidebarSearch(animate: false);
                 SetAcademicSidebarInteraction(WorkspaceSidebarSurface, false);
                 SetAcademicSidebarInteraction(navigation, false);
-                _settingsSidebarSweep = new SidebarSweep(shown, target, WorkspaceEntranceViewport.ActualHeight,
-                    sweepOutgoing: true, fullDurationMs: 540);
+                _settingsSidebarSweep = SidebarSweep.ForWorkspacePage(shown, target, WorkspaceEntranceViewport.ActualHeight);
             }
 
             if (!open) PlaySettingsPanelFadeOut();

@@ -244,7 +244,9 @@
       <ColumnDefinition Width="*"/>
     </Grid.ColumnDefinitions>
 
-    <Grid Grid.Column="0" Background="Transparent">
+    <Border x:Name="MonitorSidebarBackdrop" Grid.Column="0" Background="{DynamicResource WorkspaceShellTintBrush}"
+            IsHitTestVisible="False"/>
+    <Grid x:Name="MonitorSidebarRail" Grid.Column="0" Background="Transparent">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>

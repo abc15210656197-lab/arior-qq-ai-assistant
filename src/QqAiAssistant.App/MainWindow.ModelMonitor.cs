@@ -267,7 +267,6 @@ public partial class MainWindow
         if (ReturnFromMonitorDemoDestination()) return;
         ClearMonitorReturnRoute();
         var opening = !IsModelMonitorOpen;
-        var entranceOpacity = opening ? BeginModelMonitorEntrance() : 1;
         if (opening)
             ModelMonitorPanel?.ExitTestMode();
         var hub = _modelActivityHub ?? (ModelActivityHub.Current ??= new ModelActivityHub());
@@ -275,9 +274,8 @@ public partial class MainWindow
         else ConfigureEmbeddedMonitorPanel(hub);
 
         if (_academicDrawerOpen) CloseAcademicDrawer(animate: false, restoreFocus: false);
-        ModelMonitorHost.Visibility = Visibility.Visible;
+        if (opening) TransitionModelMonitorPage(open: true, animate: true);
         ModelMonitorPanel?.RefreshWorkspaceClip();
-        if (opening) RevealModelMonitorHost(entranceOpacity, fromDestination);
         FocusModelMonitorPage(fromDestination);
     }
 
@@ -286,8 +284,8 @@ public partial class MainWindow
     private void CloseModelMonitor(bool animate)
     {
         if (ReturnFromMonitorDemoDestination()) return;
-        if (ModelMonitorHost is not { Visibility: Visibility.Visible } host || (animate && _monitorClosing)) return;
-        DismissModelMonitorHost(host, animate);
+        if (ModelMonitorHost.Visibility != Visibility.Visible || (animate && _monitorClosing)) return;
+        DismissModelMonitorHost(animate);
     }
 
     private void ModelMonitorCapsule_OnClick(object sender, RoutedEventArgs args)

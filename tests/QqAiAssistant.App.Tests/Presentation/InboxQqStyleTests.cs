@@ -280,7 +280,7 @@ public sealed class InboxQqStyleTests
             SettleLayout();
             var monitor = Assert.IsType<ModelMonitorView>(window.FindName("ModelMonitorPanel"));
             var monitorHost = Assert.IsType<Grid>(window.FindName("ModelMonitorHost"));
-            WaitUntil(() => monitorHost.IsHitTestVisible && monitorHost.Clip is null);
+            WaitUntil(() => monitorHost.IsHitTestVisible && monitor.MonitorSidebarRail.OpacityMask is null);
             var selection = new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.QqMessages);
             var detail = monitor.OpenDetail(selection);
             SettleLayout();
