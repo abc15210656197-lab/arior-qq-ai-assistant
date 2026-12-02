@@ -326,7 +326,7 @@ public static class TokenAuditEvents
         {
             FullReadResponseKind.Findings => TokenAuditCallKind.ChatFullReadExtraction,
             FullReadResponseKind.EvidenceReview => TokenAuditCallKind.ChatFullReadReview,
-            FullReadResponseKind.Arrangement => TokenAuditCallKind.ChatFullReadArrangement,
+            FullReadResponseKind.Arrangement or FullReadResponseKind.NoFindingsAnswer => TokenAuditCallKind.ChatFullReadArrangement,
             _ => request.Question.Contains("整理为结构化的学业事项预览卡片", StringComparison.Ordinal)
                 ? TokenAuditCallKind.ChatAcademicImport
                 : TokenAuditCallKind.ChatDirect

@@ -208,6 +208,9 @@ public sealed class CompactEvidencePackingContractTests
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request);
             if (request.IsEvidenceReview) return Task.FromResult(FullReadReviewTestReply.NoChanges(request));
+            if (request.IsNoFindingsAnswer)
+                return Task.FromResult(new AiCompletion("""{"answer":"所选聊天记录里没有可总结的发现。"}""",
+                    AiCompletionStatus.Completed, "stop"));
             Assert.True(FullReadReviewTestReply.IsExtraction(request));
             return Task.FromResult(new AiCompletion("{\"findings\":[]}", AiCompletionStatus.Completed, "stop"));
         }

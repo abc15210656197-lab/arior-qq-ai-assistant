@@ -205,6 +205,10 @@ internal static class StructuredOutputPolicy
         "capability_probe",
         """{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}""");
 
+    internal static readonly StructuredOutputSpec FullReadNoFindingsAnswerSpec = new(
+        "full_read_no_findings_answer",
+        """{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}""");
+
     internal static StructuredOutputSpec? SpecFor(AiRequest request)
     {
         if (request.EnablePublicWeb) return null;
@@ -212,6 +216,7 @@ internal static class StructuredOutputPolicy
         if (request.FullReadResponse == FullReadResponseKind.Findings) return FullReadFindingsSpec;
         if (request.FullReadResponse == FullReadResponseKind.Arrangement) return FullReadArrangementSpec;
         if (request.FullReadResponse == FullReadResponseKind.EvidenceReview) return FullReadEvidenceReviewSpec;
+        if (request.IsNoFindingsAnswer) return FullReadNoFindingsAnswerSpec;
         if (request.IsAcademicExtraction || request.IsAcademicMemoryLearning ||
             request.IsMemoryEditing || request.IsKnowledgeReading)
             return GenericJsonObjectSpec;

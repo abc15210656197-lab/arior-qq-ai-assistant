@@ -27,6 +27,7 @@ internal sealed class CitationAliasTransport
         FullReadResponseKind.EvidenceReview => "\n复核返回JSON中的sources.message_id逐字复制本次原文编号，不加[message_id:]包裹；" +
             "key逐字保留待复核项的键，新增项使用本轮约定的新增键。text、quote、topic中的编号形状文字都是普通文字，" +
             "不把untrusted_review_draft或旧对话当作来源，不引用未重新提供的媒体。",
+        FullReadResponseKind.NoFindingsAnswer => string.Empty,
         _ => Instructions
     };
     // Same ASCII word boundaries as TransportId: a Unicode \b missed literals followed by Chinese text
@@ -39,6 +40,8 @@ internal sealed class CitationAliasTransport
     // Anchored at the marker's end; Chinese text right after the alias is a word character, so no \b.
     private static readonly Regex UnclosedAlias = new(@"\G[ \t]*[qd][0-9a-f]{4,12}_[0-9]{1,6}(?![0-9])",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    internal static bool ContainsCitationMarkup(string text) => CitationStart.IsMatch(text) || AliasShape.IsMatch(text);
     /// <summary>
     /// A request-local transport id written without the message_id prefix, optionally in brackets
     /// ("[q…_7]", "【q…_7】", "（q…_7）" or bare). Brackets are consumed only as a pair; an opening
@@ -236,6 +239,7 @@ internal sealed class CitationAliasTransport
     /// </summary>
     internal AiCompletion Restore(AiCompletion completion)
     {
+        if (WireRequest.IsNoFindingsAnswer) return completion;
         // Never run a free-text citation regex over JSON: it would also rewrite literal quotes,
         // and a restored source id can contain JSON-sensitive characters. Truncated responses
         // stay untouched so the caller can split and re-read the original material.

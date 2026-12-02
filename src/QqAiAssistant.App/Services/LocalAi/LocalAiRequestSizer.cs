@@ -135,7 +135,7 @@ public static class LocalAiRequestSizer
                 (request.DynamicContextMemory is null ? "" : WorkspaceMemoryPrompt.DynamicInstructions);
         if (request.IsAcademicExtraction)
             return AcademicExtractionWire.InstructionsFor(request);
-        if (request.IsQuoteRepair) return FullReadPrompt.SystemInstructions(request);
+        if (request.IsQuoteRepair || request.IsNoFindingsAnswer) return FullReadPrompt.SystemInstructions(request);
         if (request.FullReadResponse != FullReadResponseKind.None)
             return FullReadPrompt.SystemInstructions(request) + ReplyEvidenceTransport.Instructions + WorkspaceMemoryPrompt.Guidance(request.WorkspaceMemory) +
                 (request.DynamicContextMemory is null ? "" : WorkspaceMemoryPrompt.DynamicInstructions) + BackgroundGroupBindingTransport.Guidance(request);
@@ -169,7 +169,7 @@ public static class LocalAiRequestSizer
 
     internal static string BuildUserContent(AiRequest request)
     {
-        if (request.IsKnowledgeReading) return request.Question;
+        if (request.IsKnowledgeReading || request.IsNoFindingsAnswer) return request.Question;
         if (request.IsAcademicMemoryLearning) return AcademicMemoryWire.BuildUserContent(request, Options);
         if (request.IsAcademicExtraction) return AcademicExtractionWire.BuildUserContent(request, Options);
         var body = CompactEvidenceTransport.UsesCompact(request)

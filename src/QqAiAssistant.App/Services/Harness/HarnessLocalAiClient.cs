@@ -87,10 +87,10 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         CancellationToken cancellationToken = default) => CompleteAsync(request, cancellationToken);
     public long GetInputUtf8ByteUpperBound(AiRequest request)
     {
-        var wire = request.IsMemoryEditing || request.EnablePublicWeb || request.IsAcademicScheduleReview
+        var wire = request.IsMemoryEditing || request.EnablePublicWeb || request.IsAcademicScheduleReview || request.IsNoFindingsAnswer
             ? request : CitationAliasTransport.Create(request).WireRequest;
         // Outside a question nothing is offered yet; size with the longest (all offered) instructions.
-        return TextInputBound(wire, null, request.IsMemoryEditing || request.IsTextOnlyVerification ? default : new(true, true, true));
+        return TextInputBound(wire, null, request.IsMemoryEditing || request.IsTextOnlyArchiveStage ? default : new(true, true, true));
     }
 
     public async Task<IHarnessQuestionSession> BeginQuestionAsync(HarnessQuestionOptions options,
@@ -198,7 +198,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             CompleteStreamingAsync(request, null, cancellationToken);
         public long GetInputUtf8ByteUpperBound(AiRequest request)
         {
-            if (request.IsMemoryEditing || request.EnablePublicWeb) return TextInputBound(request, null, default);
+            if (request.IsMemoryEditing || request.EnablePublicWeb || request.IsNoFindingsAnswer) return TextInputBound(request, null, default);
             var wire = request.IsAcademicScheduleReview ? request :
                 _citations.CreateCitations(request, request.IsTextOnlyVerification ? null : MediaSourceIds).WireRequest;
             return checked(TextInputBound(wire, _memory, request.IsTextOnlyVerification ? default : MediaOffer) + Images(request).Sum(asset =>
@@ -207,7 +207,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
 
         private long InputLimit => InputUtf8ByteLimit(owner._provider, options, MediaOffer);
 
-        public long GetInputUtf8ByteLimit(AiRequest request) => request.IsMemoryEditing || request.IsTextOnlyVerification
+        public long GetInputUtf8ByteLimit(AiRequest request) => request.IsMemoryEditing || request.IsTextOnlyArchiveStage
             ? InputUtf8ByteLimit(owner._provider, options, default) : InputLimit;
 
         public int GetPlanningInputByteBudget(int requestedBudget)
@@ -238,11 +238,12 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     throw Failure("harness_question_changed");
                 IReadOnlyList<HarnessImageAsset> selectedImages = captured.IsMemoryEditing || captured.IsKnowledgeReading ? [] : Images(captured);
                 // The review claims already refer to the academic wire's m1/m2 IDs and validate those same IDs in the reply.
-                var citations = captured.IsMemoryEditing || captured.IsKnowledgeReading || captured.EnablePublicWeb || captured.IsAcademicScheduleReview
+                var citations = captured.IsMemoryEditing || captured.IsKnowledgeReading || captured.EnablePublicWeb ||
+                    captured.IsAcademicScheduleReview || captured.IsNoFindingsAnswer
                     ? null : _citations.CreateCitations(captured, captured.IsTextOnlyVerification ? null : MediaSourceIds);
                 var wire = citations?.WireRequest ?? captured;
                 var textOnly = captured.IsChatRouting || captured.IsMemoryEditing || captured.IsKnowledgeReading ||
-                    captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyVerification ||
+                    captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyArchiveStage ||
                     captured.IsAcademicScheduleReview;
                 var imageView = !textOnly && _imageMaterials is not null ? new HarnessImageMaterialView(_imageMaterials, citations!.WireSourceId) : null;
                 // Without an offered page tool the file list must not advertise page images either.
@@ -261,7 +262,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 }
                 var partsPayload = JsonSerializer.SerializeToUtf8Bytes(parts);
                 if (partsPayload.Length > LocalAiClient.MaximumRequestBytes - 65536) throw Failure("input_too_large");
-                var systemText = SystemInstructions(wire, wire.IsMemoryEditing || wire.IsTextOnlyVerification ? default : MediaOffer);
+                var systemText = SystemInstructions(wire, wire.IsMemoryEditing || wire.IsTextOnlyArchiveStage ? default : MediaOffer);
                 var systemBytes = Encoding.UTF8.GetByteCount(systemText);
                 var stopwatch = Stopwatch.StartNew();
                 var audit = TokenAuditEvents.Current is { Enabled: true }
@@ -285,7 +286,13 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                                 else if (value.Stage == "tool" && ((wire.EnablePublicWeb && value.ToolName is WebSearchTool or WebReadTool) || activity is not null))
                                     effectiveProgress.Report(new(0, "") { Stage = value.Text });
                             }), token).ConfigureAwait(false),
-                        effectiveToken, imageView, fileView, textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyVerification).ConfigureAwait(false);
+                        effectiveToken, imageView, fileView,
+                        textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyArchiveStage,
+                        singleCallOutputTokens: captured.IsNoFindingsAnswer
+                            ? owner._provider == "qwen" && QwenAiDefaults.IsApprovedModel(options.ModelId)
+                                ? Math.Min(options.MaximumOutputTokens, captured.MaximumOutputTokens ?? FullReadPrompt.NoFindingsAnswerMaximumOutputTokens)
+                                : options.MaximumOutputTokens
+                            : null).ConfigureAwait(false);
                     EnsureCurrent();
                     if (selectedImages.Count != 0)
                         _directImageSourceIds = _directImageSourceIds.Concat(selectedImages.Select(asset => asset.SourceEvidenceId))
@@ -375,34 +382,36 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         private async Task<(HarnessEngineAnswer Answer, IReadOnlyList<AiPublicWebSource> PublicWebSources)> ExecuteAsync(
             IReadOnlyList<AiEvidence> evidence, bool images,
             Func<IHarnessEngineClient, string, string, CancellationToken, Task<HarnessEngineAnswer>> run, CancellationToken token,
-            HarnessImageMaterialView? imageView = null, HarnessFileMaterialView? fileView = null, bool textOnlyProviderOrigin = false)
+            HarnessImageMaterialView? imageView = null, HarnessFileMaterialView? fileView = null,
+            bool textOnlyProviderOrigin = false, int? singleCallOutputTokens = null)
         {
             EnsureCurrent();
+            var isolatedTextTurn = singleCallOutputTokens.HasValue;
             var material = options.EnablePublicWeb ? owner._materials.RegisterPublicWebSet(options.ScopeGeneration, token) :
-                options.ExplicitInputIds is not null ? owner._materials.RegisterEmptySet(options.ScopeGeneration, token) :
+                options.ExplicitInputIds is not null || isolatedTextTurn ? owner._materials.RegisterEmptySet(options.ScopeGeneration, token) :
                 owner._materials.RegisterMaterialSet(options.ScopeGeneration, evidence, imageView, fileView);
             owner._gateway.SetImageMaterials(lease, imageView);
             var checkpoint = Hash("checkpoint-v1|" + Fingerprint() + "|" + identity);
             try
             {
                 await using var engine = await owner._host.StartAsync(new(owner._provider, options.ModelId, options.ReasoningEffort!,
-                    options.MaximumOutputTokens, owner._gateway.QuestionBaseUri(lease), owner._dummy, material.Url, owner._materialToken,
+                    singleCallOutputTokens ?? options.MaximumOutputTokens, owner._gateway.QuestionBaseUri(lease), owner._dummy, material.Url, owner._materialToken,
                     images || imageView is not null && owner._supportsImages(options.ModelId), checkpoint)
                     // Engine permissions follow the same offer as the gateway tool binding.
                     { EnableImageTools = MediaOffer.Images && imageView is { Items.Count: > 0 }, EnableFileTools = MediaOffer.Files && fileView is not null,
                         EnableFilePageImageTool = MediaOffer.PageImages && fileView?.SupportsPageImages == true,
-                        EnablePublicWebTools = options.EnablePublicWeb }, token).ConfigureAwait(false);
+                        EnablePublicWebTools = options.EnablePublicWeb, IsolatedTextTurn = isolatedTextTurn }, token).ConfigureAwait(false);
                 EnsureCurrent();
                 var session = await engine.CreateSessionAsync("授权材料问答", token).ConfigureAwait(false);
                 var message = "msg_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Guid.NewGuid().ToString("N");
-                owner._gateway.RegisterAlias(lease, session, message, textOnlyProviderOrigin);
+                owner._gateway.RegisterAlias(lease, session, message, textOnlyProviderOrigin, singleCallOutputTokens);
                 var answer = await run(engine, session, message, token).ConfigureAwait(false);
                 EnsureCurrent();
                 var status = BudgetStatus;
                 if (status.State != HarnessBudgetState.Open || status.PendingReservationTokens != 0 || status.UncertainReservedTokens != 0)
                     throw Failure("harness_usage_unconfirmed");
                 if (options.EnablePublicWeb) return (answer, owner._materials.GetPublicWebSources(material));
-                if (options.ExplicitInputIds is not null) return (answer, []);
+                if (options.ExplicitInputIds is not null || isolatedTextTurn) return (answer, []);
                 await SaveOptionalAsync(() => owner._host.SaveCheckpointAsync(checkpoint, engine, token)).ConfigureAwait(false);
                 return (answer, []);
             }
@@ -417,7 +426,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         }
         private IReadOnlyList<HarnessImageAsset> Images(AiRequest request)
         {
-            if (request.EvidenceKind != AiEvidenceKind.Original || request.IsTextOnlyVerification) return [];
+            if (request.EvidenceKind != AiEvidenceKind.Original || request.IsTextOnlyArchiveStage) return [];
             var ids = request.Evidence.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
             return (options.Assets ?? []).Where(asset => ids.Contains(asset.SourceEvidenceId)).ToArray();
         }
@@ -452,7 +461,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
 
     internal static string BuildText(AiRequest request, string? memory)
     {
-        if (request.EnablePublicWeb) return request.Question;
+        if (request.EnablePublicWeb || request.IsNoFindingsAnswer) return request.Question;
         if (request.IsMemoryEditing || request.IsKnowledgeReading) return LocalAiRequestSizer.BuildUserContent(request);
         var body = JsonSerializer.Serialize(new
         {
@@ -500,7 +509,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         ? MemoryEditService.Instructions : request.IsKnowledgeReading
         ? LocalAiRequestSizer.KnowledgeReadingInstructions : request.IsAcademicScheduleReview
         ? AcademicExtractionWire.InstructionsFor(request) :
-        (request.FullReadResponse == FullReadResponseKind.Arrangement || request.IsTextOnlyVerification ? FullReadPrompt.SystemInstructions(request) :
+        (request.FullReadResponse == FullReadResponseKind.Arrangement || request.IsTextOnlyArchiveStage ? FullReadPrompt.SystemInstructions(request) :
             Instructions(request.EvidenceKind, offer, request.FullReadResponse != FullReadResponseKind.None) +
             (request.FullReadResponse == FullReadResponseKind.Findings ? FullReadPrompt.SystemInstructions(request) : string.Empty)) +
         CitationAliasTransport.InstructionsFor(request) +

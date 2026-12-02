@@ -37,8 +37,21 @@ public sealed class AttachmentFullReadTests
         var original = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(new[] { message.MessageId, attachment.MessageId }, original.Evidence.Select(item => item.MessageId));
-        Assert.Contains("1个本次选定的用户附件文字单元", result.Notice, StringComparison.Ordinal);
+        Assert.Contains("1个附加材料单元", result.Notice, StringComparison.Ordinal);
         Assert.Contains(attachment.SourceLabel!, result.Citations, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MediaPlaceholdersCountAsSupplementalMaterialsWithoutClaimingTextWasRead()
+    {
+        var fixture = Create([Message("notice", "请看群聊图片")]);
+        var photo = Attachment("visual_1", "[此 QQ 图片以画面提供；请从附带图像读取内容。]", "QQ 图片 · 合成群聊");
+        var plan = fixture.Planner.Build(fixture.Active.Generation, "总结", attachmentEvidence: [photo]);
+
+        Assert.Equal(1, plan.AttachmentUnitCount);
+        Assert.Contains("本次另含1个附加材料单元", plan.Notice, StringComparison.Ordinal);
+        Assert.Contains("媒体发送情况见“本轮材料”回执", plan.Notice, StringComparison.Ordinal);
+        Assert.DoesNotContain("附件文字单元", plan.Notice, StringComparison.Ordinal);
     }
 
     [Fact]

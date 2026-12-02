@@ -213,24 +213,35 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task NonemptyMessagesWithNoKeywordMatchStillReachTheModelAsAFullRead()
+    public async Task NonmatchingMessagesStillReachFullReadAndShowTheModelsContextualAnswer()
     {
+        const string answer = "这段聊天没有提到押金怎么退。你可以先看活动报名页上的退款规则。";
         using var test = new Fixture([Message("weather", "合成群讨论天气，没有问题中的字词", Start.AddHours(1))]);
         await PrepareAsync(test);
         test.ViewModel.AiQuestion = "押金退款";
-        test.Client.CompletionHandler = (request, _) => Task.FromResult(CompletionFor(request, text: null));
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(
+            request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer
+                ? new AiCompletion(JsonSerializer.Serialize(new { answer }), AiCompletionStatus.Completed, "stop")
+                : CompletionFor(request, text: null));
 
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
         Assert.Equal("合成群讨论天气，没有问题中的字词",
             Assert.Single(Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction).Evidence).Text);
         Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
-        Assert.Equal(2, test.Client.CompletionCalls);
+        Assert.Single(test.Client.Requests, request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer);
+        Assert.Equal(3, test.Client.CompletionCalls);
         Assert.Equal(0, test.Store.BoundedReads);
-        Assert.Contains("已通读", test.ViewModel.AiAnswer, StringComparison.Ordinal);
-        Assert.Contains("不代表", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+        Assert.Equal(answer, test.ViewModel.AiAnswer);
+        Assert.Empty(test.ViewModel.AiCitations);
         Assert.Contains("1/1", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-        Assert.Single(test.ViewModel.ChatTurns);
+        var turn = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Equal(answer, turn.Answer);
+        Assert.Equal(answer, turn.Presentation.CopyText);
+        Assert.Empty(turn.Sources ?? []);
+        Assert.Empty(turn.Presentation.Citations);
+        Assert.All(turn.Presentation.Sections, section => Assert.Empty(section.Resources));
+        Assert.Equal(3, turn.ModelRequests);
         AssertNoQqOperations(test);
     }
 

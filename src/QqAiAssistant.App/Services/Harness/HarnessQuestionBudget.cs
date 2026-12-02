@@ -141,11 +141,12 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
 
     internal Task<HarnessBudgetCall> BeginCallWithImagesAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
-        CancellationToken cancellationToken, bool textOnly = false) => BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken, textOnly);
+        CancellationToken cancellationToken, bool textOnly = false, int? maximumOutputTokens = null) =>
+        BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken, textOnly, maximumOutputTokens);
 
     private async Task<HarnessBudgetCall> BeginCallCoreAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
-        CancellationToken cancellationToken, bool textOnly)
+        CancellationToken cancellationToken, bool textOnly, int? maximumOutputTokens = null)
     {
         Own(lease);
         if (!HarnessQuestionBinding.Identifier(callId)) throw new ArgumentException("Invalid model call identifier.", nameof(callId));
@@ -163,7 +164,7 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
             var binding = lease.Binding;
             if (textOnly)
                 binding = new(binding.SessionId, binding.UserMessageId, binding.ScopeGeneration, binding.Provider,
-                    binding.Model, binding.ReasoningEffort, [], binding.TokenLimit, binding.MaximumOutputTokens);
+                    binding.Model, binding.ReasoningEffort, [], binding.TokenLimit, maximumOutputTokens ?? binding.MaximumOutputTokens);
             var request = HarnessScopedImageRequest.Capture(binding, kind, captured, textOnly ? [] : images);
             lock (lease.Sync)
             {

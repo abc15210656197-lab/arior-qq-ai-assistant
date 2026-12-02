@@ -125,9 +125,11 @@ public static class HarnessConversationHistory
                 // An answer that used a conversation's images or files stays out once that paperclip is off.
                 captured.MediaGroupIds is { Length: > 0 } groups && (mediaGroupIds is null || groups.Any(id => !mediaGroupIds.Contains(id)))))
             return false;
-        // Older turns only saved the final citations. A notice reporting attachment text
-        // cannot prove which uncited files were supplied, so keep that turn local.
+        // A notice that counts supplemental material cannot identify the uncited items.
+        // Keep the turn local when its media selection was not saved, including older notice formats.
         if (previous is null && (evidenceNotice.Contains("个用户附件文字单元", StringComparison.Ordinal) ||
+            evidenceNotice.Contains("个本次选定的用户附件文字单元", StringComparison.Ordinal) ||
+            evidenceNotice.Contains("个附加材料单元", StringComparison.Ordinal) ||
             !qqImages && evidenceNotice.Contains("QQ 图片：已向模型发送 ", StringComparison.Ordinal) ||
             // Older builds wrote "QQ 文件：目录"; newer notices say "文件材料：目录".
             !qqFiles && (evidenceNotice.Contains("文件材料：目录", StringComparison.Ordinal) ||

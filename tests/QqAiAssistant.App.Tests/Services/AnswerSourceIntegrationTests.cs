@@ -110,7 +110,7 @@ public sealed class AnswerSourceIntegrationTests
             Finding("重复核对活动网页。", second.MessageId, "活动时间以网页为准。")));
 
         var result = await new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Generation, Model, "总结通知");
+            .AnswerAsync(fixture.Generation, Model, "课程文件和活动通知在哪里？");
 
         Assert.Equal(3, Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence.Count);
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
@@ -124,19 +124,74 @@ public sealed class AnswerSourceIntegrationTests
             source => AssertSource(source, first, "课程安排.pdf", "https://files.example.test/course.pdf", "群文件"));
     }
 
-    [Fact]
-    public async Task FullServiceNoFindingsResultHasNoSourcesEvenThoughOriginalsWereRead()
+    [Theory]
+    [InlineData("通知是什么？", false)]
+    [InlineData("改到哪天了？", true)]
+    public async Task FullServiceNoFindingsUsesTheSearchContextWithoutPublishingSources(
+        string question, bool hasAuthorizedPreviousTurn)
     {
-        var fixture = Create([Message("not-relevant", new MessageElement(0, MessageElementKind.Text, "合成闲聊"))]);
-        var client = new SyntheticClient(_ => Findings());
+        var answer = hasAuthorizedPreviousTurn
+            ? "这段聊天没有确认说明会改到哪天，可以核对群公告。"
+            : "选定的聊天记录里没有通知，可以核对群公告。";
+        const string text = "合成闲聊";
+        const string attachmentText = "合成附件正文";
+        const string previousQuestion = "实习说明会的改期通知发了吗？";
+        const string previousAnswer = "先前回答中的独立内容";
+        const string workspaceMemory = "合成工作区记忆";
+        const string dynamicMemory = "合成群聊记忆";
+        var fixture = Create([Message("not-relevant", new MessageElement(0, MessageElementKind.Text, text),
+            Element(1, MessageElementKind.Image, "[合成图片]", "https://images.example.test/uncited.jpg"))]);
+        var attachmentId = "attachment_" + new string('a', 64) + "_p1";
+        AiConversationTurn[] turns = hasAuthorizedPreviousTurn ? [new(previousQuestion, previousAnswer)] : [];
+        var client = new SyntheticClient(request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer
+            ? Completed(JsonSerializer.Serialize(new { answer }))
+            : Findings());
 
         var result = await new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Generation, Model, "通知是什么？");
+            .AnswerAsync(fixture.Generation, Model, question,
+                conversationTurns: turns, workspaceMemory: workspaceMemory,
+                dynamicContextMemory: dynamicMemory,
+                attachmentEvidence: [new(attachmentId, attachmentText, "用户附件 · 合成资料.pdf · 第 1 页")]);
 
-        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        var extraction = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Contains(extraction.Evidence, item => item.Text.Contains(text, StringComparison.Ordinal));
+        Assert.Contains(extraction.Evidence, item => item.Text == attachmentText);
+        Assert.Equal(turns, extraction.ConversationTurns);
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
-        Assert.Equal(2, result.RequestCount);
-        Assert.Equal(1, result.ProcessedMessages);
+        var finalRequest = Assert.Single(client.Requests, request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer);
+        Assert.Same(finalRequest, client.Requests[^1]);
+        using var context = JsonDocument.Parse(finalRequest.Question);
+        Assert.Equal(question, context.RootElement.GetProperty("user_question").GetString());
+        Assert.Equal(hasAuthorizedPreviousTurn ? previousQuestion : null,
+            context.RootElement.GetProperty("previous_user_question").GetString());
+        var scope = context.RootElement.GetProperty("reading_scope").GetString();
+        Assert.Contains("2026年10月12日", scope, StringComparison.Ordinal);
+        Assert.Contains("2026年10月13日", scope, StringComparison.Ordinal);
+        Assert.Contains("合成课程群", scope, StringComparison.Ordinal);
+        var coverage = context.RootElement.GetProperty("coverage");
+        Assert.Equal(1, coverage.GetProperty("archived_messages").GetInt32());
+        Assert.Equal(1, coverage.GetProperty("archived_messages_with_text").GetInt32());
+        Assert.Equal(1, coverage.GetProperty("extra_material_units").GetInt32());
+        Assert.Equal(0, coverage.GetProperty("delivered_visual_sources").GetInt32());
+        Assert.Equal(0, coverage.GetProperty("read_file_text_sources").GetInt32());
+        Assert.Empty(finalRequest.Evidence);
+        Assert.Empty(finalRequest.SourceMessageIds ?? []);
+        Assert.Empty(finalRequest.ConversationTurns);
+        Assert.Null(finalRequest.WorkspaceMemory);
+        Assert.Null(finalRequest.DynamicContextMemory);
+        Assert.Null(finalRequest.AppendSession);
+        Assert.False(finalRequest.EnablePublicWeb);
+        Assert.False(finalRequest.AllowPublicWebRoute);
+        var input = LocalAiRequestSizer.BuildUserContent(finalRequest);
+        Assert.DoesNotContain(text, input, StringComparison.Ordinal);
+        Assert.DoesNotContain(attachmentText, input, StringComparison.Ordinal);
+        Assert.DoesNotContain("uncited.jpg", input, StringComparison.Ordinal);
+        Assert.DoesNotContain(previousAnswer, input, StringComparison.Ordinal);
+        Assert.DoesNotContain(workspaceMemory, input, StringComparison.Ordinal);
+        Assert.DoesNotContain(dynamicMemory, input, StringComparison.Ordinal);
+        Assert.Equal(3, result.RequestCount);
+        Assert.Equal(2, result.ProcessedMessages);
+        Assert.Equal(answer, result.Completion.Answer);
         Assert.Empty(result.SourceEvidence);
         Assert.Empty(result.Citations);
     }

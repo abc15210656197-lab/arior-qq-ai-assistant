@@ -12,6 +12,8 @@ internal static class AiRequestPolicy
         if (!Enum.IsDefined(request.EvidenceKind)) throw error("invalid_input");
         if (!Enum.IsDefined(request.FullReadResponse)) throw error("invalid_input");
         if (request.EnablePublicWeb && !IsIsolatedPublicWebRequest(request)) throw error("invalid_input");
+        if (request.IsNoFindingsAnswer && (request.EnablePublicWeb || !HasOnlyCurrentQuestionText(request)))
+            throw error("invalid_input");
         if (request.AllowPublicWebRoute && !request.IsChatRouting) throw error("invalid_input");
         if (request.IsChatRouting && (request.FullReadResponse != FullReadResponseKind.None ||
             request.IsAcademicExtraction || request.IsAcademicCommunityExtraction || request.IsAcademicMemoryLearning ||
@@ -216,11 +218,14 @@ internal static class AiRequestPolicy
     }
 
     internal static bool IsIsolatedPublicWebRequest(AiRequest request) =>
+        request.FullReadResponse == FullReadResponseKind.None && HasOnlyCurrentQuestionText(request);
+
+    private static bool HasOnlyCurrentQuestionText(AiRequest request) =>
         request.Evidence is { Count: 0 } && request.EvidenceKind == AiEvidenceKind.Original &&
         request.SourceMessageIds is null && request.ConversationTurns is { Count: 0 } &&
         request.WorkspaceMemory is null && request.DynamicContextMemory is null && request.WorkspaceFeedback is null &&
         request.GroupBackgroundScope is null && request.PriorGroupBackground is null && request.AppendSession is null &&
-        request.FullReadResponse == FullReadResponseKind.None && request.QuestionAfterMaterial is null &&
+        request.QuestionAfterMaterial is null &&
         !request.IsStandaloneArchiveSummary && !request.IsKnowledgeReading && !request.AllowPublicWebRoute &&
         request.QuoteRepairTargets is { Count: 0 } && request.ReviewFindings is { Count: 0 } &&
         request.AcademicExistingItems is { Count: 0 } && request.AcademicSavedItemComparisons is { Count: 0 } &&

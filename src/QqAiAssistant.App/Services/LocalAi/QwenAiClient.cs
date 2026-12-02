@@ -170,7 +170,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             try
             {
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                if ((int)response.StatusCode is 400 or 422 && prepared.Spec is not null &&
+                if ((int)response.StatusCode is 400 or 422 && !request.IsNoFindingsAnswer && prepared.Spec is not null &&
                     prepared.EffectiveTier != StructuredOutputTier.PromptOnly)
                 {
                     var downgraded = _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
@@ -284,7 +284,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             try
             {
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                if ((int)response.StatusCode is 400 or 422 && prepared.Spec is not null &&
+                if ((int)response.StatusCode is 400 or 422 && !request.IsNoFindingsAnswer && prepared.Spec is not null &&
                     prepared.EffectiveTier != StructuredOutputTier.PromptOnly)
                 {
                     var downgraded = _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
@@ -397,7 +397,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         // Academic extraction and learning validate their own m1 and r1 record IDs.
         CitationAliasTransport? citations = null;
         if (!captured.IsMemoryEditing && !captured.IsAcademicMemoryLearning && !captured.IsAcademicExtraction &&
-            !captured.IsChatRouting && !captured.IsKnowledgeReading)
+            !captured.IsChatRouting && !captured.IsKnowledgeReading && !captured.IsNoFindingsAnswer)
         {
             citations = captured.AppendSession is { HasPriorTurns: true, ActiveCitations: { } priorCitations }
                 ? priorCitations.TryReuseForContinuation(captured) ?? _wireCache.CreateCitations(captured)

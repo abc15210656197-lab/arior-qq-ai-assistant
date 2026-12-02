@@ -93,17 +93,21 @@ public sealed class HarnessConversationHistoryTests
         Assert.Equal(["问题0", "问题4"], withoutSelection.Select(turn => turn.Question));
     }
 
-    [Fact]
-    public async Task UncitedMediaRequiresTheRecordedSelectionAndLegacyUnprovenAttachmentStaysLocal()
+    [Theory]
+    [InlineData("已处理 2 个材料单元（1条已归档消息与1个用户附件文字单元）")]
+    [InlineData("另含1个本次选定的用户附件文字单元；")]
+    [InlineData("已处理 2 个材料单元（1条已归档消息与1个附加材料单元）")]
+    [InlineData("本次另含1个附加材料单元；")]
+    public async Task UncitedMediaRequiresTheRecordedSelectionAndUnprovenMaterialStaysLocal(string notice)
     {
         var document = new string('A', 64);
         var turns = new[]
         {
             Turn(0),
-            Turn(1) with { MediaScope = new([document], false, false) },
+            Turn(1) with { MediaScope = new([document], false, false), EvidenceNotice = notice },
             Turn(2) with { MediaScope = new([], true, false) },
             Turn(3) with { MediaScope = new([], false, true) },
-            Turn(4) with { EvidenceNotice = "已处理 2 个材料单元（1条已归档消息与1个用户附件文字单元）" }
+            Turn(4) with { EvidenceNotice = notice }
         };
         var store = new Store(turns);
         Assert.Equal(["问题0"], (await HarnessConversationHistory.ReadEligibleAsync(store, Session, Current))

@@ -342,14 +342,14 @@ public sealed class FullReadPlanner
         ObserveWorkForTests?.Invoke(membershipProbes, sizingOperations);
         Check(generation, token);
         var notice = $"全量模式：所选会话和时间内共{unique.Count}条去重本机归档消息，含可读文字{textCount}条；" +
-            (attachments.Length > 0 ? $"另含{attachments.Length}个本次选定的用户附件文字单元；" : "") +
-            $"完整可见文本分{batches.Count}批处理，不按关键词筛选、不抽样、不截断。" +
+            (attachments.Length > 0 ? $"本次另含{attachments.Length}个附加材料单元；" : "") +
+            $"所选材料分{batches.Count}批处理，不按关键词筛选、不抽样、不截断。" +
             (textCount < unique.Count ? attachments.Length == 0
                 ? $"其中{unique.Count - textCount}条仅含图片、文件等非文本占位；其内容只在提问时勾选关联、且模型实际读取后才会用到。"
                 : $"其中{unique.Count - textCount}条QQ消息仅含图片、文件等非文本占位；其内容只在提问时勾选关联、且模型实际读取后才会用到。" : "") +
             (unavailableCount > 0 ? $"其中{unavailableCount}条使用较早历史留存：后来来源未返回可用内容，最新状态未知，不能据此认定未撤回或仍有效。" : "") +
             $"范围内全部已归档可见文本将发送至{_recipient}；这不代表完整QQ历史，未收录的历史和网页正文不可见。" +
-            (attachments.Length > 0 ? "本次选定的附件文字单元也将发送至同一服务；这不表示已读取其他附件、图片或网页。" : "") +
+            (attachments.Length > 0 ? "附加材料中的可用正文也将发送至同一服务，媒体发送情况见“本轮材料”回执。" : "") +
             "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
         var backgroundScope = activeGroupIds.ToDictionary(id => id, _ => "", StringComparer.Ordinal);
         foreach (var message in unique.Values.DistinctBy(message => message.GroupId, StringComparer.Ordinal))
@@ -587,7 +587,7 @@ public sealed class FullReadPlanner
     }
 
     private static LocalAiException InvalidAttachment() => new("full_read_invalid_attachment",
-        "附件文字材料未通过标识、内容或来源校验；未上传该次材料，请重新选择附件。");
+        "附加材料未通过标识、内容或来源校验；未上传该次材料，请重新选择附件。");
 
     private void Check(Guid generation, CancellationToken token)
     {

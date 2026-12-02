@@ -68,6 +68,7 @@ public sealed record HarnessRuntimeConfiguration(string Provider, string ModelId
     public bool EnableFileTools { get; init; }
     public bool EnableFilePageImageTool { get; init; }
     public bool EnablePublicWebTools { get; init; }
+    internal bool IsolatedTextTurn { get; init; }
 }
 
 public interface IHarnessRuntimeHost

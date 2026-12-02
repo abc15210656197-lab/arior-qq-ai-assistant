@@ -34,7 +34,10 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         internal bool Canceled;
     }
     private readonly record struct Origin(string SessionId, string UserMessageId);
-    private readonly record struct RegisteredOrigin(RootQuestion Root, bool TextOnly);
+    private sealed record RegisteredOrigin(RootQuestion Root, bool TextOnly, int? SingleCallOutputTokens)
+    {
+        internal bool Used;
+    }
     private readonly Func<HarnessQuestionBinding, HarnessProviderRequestKind, HarnessProviderGatewayUpstream> _resolveUpstream;
     private readonly HttpClient _http;
     private readonly byte[] _sidecarToken;
@@ -109,14 +112,17 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         catch { Budget.Revoke(lease); throw; }
     }
     public void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId) => Register(sessionId, userMessageId, lease);
-    internal void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId, bool textOnly) =>
-        Register(sessionId, userMessageId, lease, textOnly);
+    internal void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId, bool textOnly,
+        int? singleCallOutputTokens = null) => Register(sessionId, userMessageId, lease, textOnly, singleCallOutputTokens);
     public void Register(string sessionId, string userMessageId, HarnessQuestionLease lease) =>
         Register(sessionId, userMessageId, lease, textOnly: false);
-    private void Register(string sessionId, string userMessageId, HarnessQuestionLease lease, bool textOnly)
+    private void Register(string sessionId, string userMessageId, HarnessQuestionLease lease, bool textOnly,
+        int? singleCallOutputTokens = null)
     {
         if (!HarnessQuestionBinding.Identifier(sessionId) || !HarnessQuestionBinding.Identifier(userMessageId))
             throw new ArgumentException("Invalid sidecar origin.");
+        if (singleCallOutputTokens is { } cap && (!textOnly || cap < 1 || cap > lease.Binding.MaximumOutputTokens))
+            throw new ArgumentOutOfRangeException(nameof(singleCallOutputTokens));
         lock (_lifecycle)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -125,7 +131,8 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             var origin = new Origin(sessionId, userMessageId);
             if (_origins.TryGetValue(origin, out var previous))
             {
-                if (!ReferenceEquals(previous.Root.Lease, lease) || previous.TextOnly != textOnly)
+                if (!ReferenceEquals(previous.Root.Lease, lease) || previous.TextOnly != textOnly ||
+                    previous.SingleCallOutputTokens != singleCallOutputTokens)
                     throw new InvalidOperationException("Sidecar origin is already registered.");
                 return;
             }
@@ -133,7 +140,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                 throw new InvalidOperationException("Provider gateway registration limit reached.");
             var root = _roots.GetOrAdd(lease.Id, _ => new RootQuestion(lease));
             root.Origins.Add(origin);
-            _origins[origin] = new(root, textOnly);
+            _origins[origin] = new(root, textOnly, singleCallOutputTokens);
         }
     }
     public HarnessQuestionBudgetStatus GetStatus(HarnessQuestionLease lease) => Budget.GetStatus(lease);
@@ -246,8 +253,13 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                 {
                     if (!_roots.TryGetValue(questionId, out root!) || root.Retiring)
                         throw new GatewayFailure("harness_question_closed", 422);
-                    if (!_origins.TryGetValue(new(session, message), out origin) || !ReferenceEquals(origin.Root, root))
+                    if (!_origins.TryGetValue(new(session, message), out origin!) || !ReferenceEquals(origin.Root, root))
                         throw new GatewayFailure("harness_origin_not_registered", 403);
+                    if (origin.SingleCallOutputTokens.HasValue)
+                    {
+                        if (origin.Used) throw new GatewayFailure("harness_duplicate_call", 422);
+                        origin.Used = true;
+                    }
                     root.ActiveRequests++;
                     activeRoot = root;
                 }
@@ -259,7 +271,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     var callId = request.Headers.TryGetValue("x-qqai-call-id", out var supplied) ? supplied : Guid.NewGuid().ToString("N");
                     var visual = origin.TextOnly ? null : root.Images;
                     await using var call = await Budget.BeginCallWithImagesAsync(root.Lease, callId, kind, request.Body,
-                        visual?.Capture() ?? [], token, origin.TextOnly).ConfigureAwait(false);
+                        visual?.Capture() ?? [], token, origin.TextOnly, origin.SingleCallOutputTokens).ConfigureAwait(false);
                     var upstream = Resolve(root.Lease.Binding, kind);
                     using var forward = new HttpRequestMessage(HttpMethod.Post, upstream.Endpoint)
                     {

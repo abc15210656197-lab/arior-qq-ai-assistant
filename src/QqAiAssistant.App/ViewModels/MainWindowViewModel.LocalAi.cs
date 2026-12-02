@@ -842,7 +842,7 @@ public sealed partial class MainWindowViewModel
                     DiagnosticEvents.Record(DiagnosticOperation.AskAiMediaPrep, DiagnosticOutcome.Succeeded,
                         milliseconds: mediaPrepMs, count: (scopedMedia?.Images.Count ?? imageAssets.Count) + (scopedMedia?.FileUnits ?? 0));
                 _chatScopeManager!.GetActive(generation);
-                var unitLabel = attachmentEvidence.Count > 0 ? "条消息/附件分段" : "条归档消息";
+                var unitLabel = attachmentEvidence.Count > 0 ? "个材料单元" : "条归档消息";
                 // What the model was actually given, not just the ticked boxes (vision, empty scope).
                 var offered = harnessQuestion?.MediaOffer ?? codexMaterials?.Tools.MediaOffer ?? default;
                 AiRuntimeStatus = (offered.Images, includeScopedFiles && offered.Files) switch
@@ -882,6 +882,7 @@ public sealed partial class MainWindowViewModel
                             "waiting_model" => $"等待模型响应：本段 {update.BatchIndex}/{update.BatchCount}，范围 {update.TotalMessages} 条。整段返回后才计入已完成，不是实时阅读百分比。",
                             "waiting_review" => $"正在对照同批原文复核遗漏、证据和主题：第 {update.BatchIndex}/{update.BatchCount} 段。复核完成后才显示回答。",
                             "review_streaming" => $"正在接收文字复核结果：已接收 {update.ReceivedCharacters} 字符，尚未完成。",
+                            "no_findings_answer" => "阅读已完成，正在根据本题和读取范围组织答复。",
                             "repairing_quote" => "正在重新核对引文是否与原文一致。",
                             "retrying_citation" => $"第 {update.BatchIndex}/{update.BatchCount} 段引用编号未通过校验，正在单段重试 1 次。",
                             "retrying_empty_summary" => $"第 {update.BatchIndex}/{update.BatchCount} 段返回了空结果，正在同一会话内追问 1 次。",
@@ -895,6 +896,7 @@ public sealed partial class MainWindowViewModel
                             "waiting_model" => $"等待模型响应 · 提取 {update.BatchIndex}/{update.BatchCount} 段",
                             "waiting_review" => $"复核原文与初稿 · {update.BatchIndex}/{update.BatchCount} 段",
                             "review_streaming" => $"正在复核 · 已接收 {update.ReceivedCharacters} 字符",
+                            "no_findings_answer" => "根据本题组织答复",
                             "repairing_quote" => $"核对逐字引文 · {update.BatchIndex}/{update.BatchCount} 段",
                             "retrying_citation" => $"单段重试引用校验 · {update.BatchIndex}/{update.BatchCount} 段",
                             "retrying_empty_summary" => $"追问空结果 · {update.BatchIndex}/{update.BatchCount} 段",
@@ -917,6 +919,11 @@ public sealed partial class MainWindowViewModel
                         {
                             EnterAiLoadingStep("render", AiLoadingStepKind.Render,
                                 "正在整理并核对最终回答…", "已完成最终回答整理");
+                        }
+                        else if (update.Stage == "no_findings_answer")
+                        {
+                            EnterAiLoadingStep("no_findings_answer", AiLoadingStepKind.Render,
+                                "正在根据本题和读取范围组织答复…", "已整理本次阅读结果");
                         }
                         else if (update.BatchCount > 1)
                         {
@@ -962,7 +969,7 @@ public sealed partial class MainWindowViewModel
                                     : $"范围 {update.TotalMessages:N0} {unitLabel}");
                         }
                         if (update.Stage is "waiting_model" or "waiting_review" or "review_streaming" or
-                            "repairing_quote" or "reducing") AiStreamingText = string.Empty;
+                            "repairing_quote" or "reducing" or "no_findings_answer") AiStreamingText = string.Empty;
                         else if (update.Stage == "streaming")
                             AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
                     }
@@ -1073,7 +1080,7 @@ public sealed partial class MainWindowViewModel
                 AiRuntimeStatus = full.RequestCount == 0 ? _answerModelRequests == 0 ? "未调用模型，不消耗模型额度。" :
                     "模型已选择路径；本机没有可总结的原文，未发起正文请求。" :
                     attachmentEvidence.Count > 0
-                        ? $"已完成 {full.ProcessedMessages} / {full.TotalMessages} {unitLabel}的全文处理；共 {_answerModelRequests} 次模型请求。请核对引用及未解析内容提示。"
+                        ? $"已处理 {full.ProcessedMessages} / {full.TotalMessages} {unitLabel}，共 {_answerModelRequests} 次模型请求。请核对引用与材料读取状态。"
                         : $"已完成所选归档 {full.ProcessedMessages} / {full.TotalMessages} 条的全量处理；共 {_answerModelRequests} 次模型请求。请核对引用，QQ 历史仍可能缺失。";
                 var attachedTextUnits = capturedAttachments.Where(item =>
                     !AttachmentWorkspace.IsImageFormat(item.Format) && !item.IsStatusOnly).Sum(item => item.UnitCount);
@@ -1288,6 +1295,7 @@ public sealed partial class MainWindowViewModel
                 parts.AddRange(inner);
             }
             if (fullTimings.ArrangementRequests > 0) parts.Add($"编排 {FormatMs(fullTimings.ArrangementMs)}");
+            if (fullTimings.NoFindingsAnswerRequests > 0) parts.Add($"组织答复 {FormatMs(fullTimings.NoFindingsAnswerMs)}");
         }
         return parts.Count == 0 ? null : string.Join(" · ", parts);
     }

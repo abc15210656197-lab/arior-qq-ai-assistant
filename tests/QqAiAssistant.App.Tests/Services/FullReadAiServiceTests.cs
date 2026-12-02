@@ -1,5 +1,6 @@
 using System.Text.Json;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
@@ -33,9 +34,9 @@ public sealed class FullReadAiServiceTests
     }
 
     [Theory]
-    [InlineData("总结内容", "模型返回了空结果")]
-    [InlineData("研讨室什么时候开放？", "未找到与问题相关")]
-    public async Task EmptyExtractionReportsTheResultWithoutSplitting(string question, string expectedMessage)
+    [InlineData("总结内容")]
+    [InlineData("请帮我梳理一下全部消息")]
+    public async Task EmptyStandaloneSummaryReportsTheResultWithoutSplittingOrAnotherCall(string question)
     {
         var arrivals = Message("arrival", "班车改到南门上车。");
         var schedule = Message("schedule", "今晚读书会照常进行。", 1);
@@ -43,13 +44,13 @@ public sealed class FullReadAiServiceTests
         var client = new RecordingClient(_ => Findings());
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model, question, evidenceReview: false);
-        prepared.EvidenceReview = false;
         var result = await service.ExecutePreparedAsync(prepared);
         var request = Assert.Single(client.Requests);
         Assert.True(FullReadReviewTestReply.IsExtraction(request));
         Assert.Equal(2, request.Evidence.Count);
         Assert.Equal(2, result.ProcessedMessages);
-        Assert.Contains(expectedMessage, result.Completion.Answer);
+        Assert.Equal(0, result.FindingCount);
+        Assert.False(string.IsNullOrWhiteSpace(result.Completion.Answer));
         Assert.Empty(result.SourceEvidence);
     }
 
@@ -299,24 +300,191 @@ public sealed class FullReadAiServiceTests
         Assert.Empty(result.Citations);
     }
 
-    [Fact]
-    public async Task EmptyFindingsCompleteLocallyWithoutAnyArrangementRequest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmptyFindingsAcrossAllBatchesLeadToOneFinalAnswerWithoutArrangement(bool reviewExcludesFindings)
     {
+        const string answer = "所选聊天记录里没找到课程的截止日期，可以再看看课程平台的作业栏。";
+        var readingUsage = new AiTokenUsage(10, 2, 12);
+        var finalUsage = new AiTokenUsage(5, 2, 7);
         var fixture = Create(Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray(), 26_000);
-        var client = new RecordingClient(_ => Findings());
+        var client = new RecordingClient(request =>
+        {
+            if (request.IsNoFindingsAnswer)
+                return Completed(JsonSerializer.Serialize(new { answer })) with { Usage = finalUsage };
+            if (request.IsEvidenceReview)
+                return Completed(JsonSerializer.Serialize(new
+                {
+                    findings = Array.Empty<object>(),
+                    exclude = request.ReviewFindings.Select(finding => new { key = finding.Key, reason = "outside_question" }),
+                    placements = Array.Empty<object>()
+                })) with { Usage = readingUsage };
+            var extraction = reviewExcludesFindings
+                ? Findings(Finding("没有说明截止日期的闲聊", request.Evidence[0]))
+                : Findings();
+            return extraction with { Usage = readingUsage };
+        }) { SupplyDefaultReview = !reviewExcludesFindings };
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "课程截止日期");
 
-        Assert.True(client.Requests.Count > 1);
-        Assert.All(client.Requests, request => Assert.True(
-            FullReadReviewTestReply.IsExtraction(request) || request.IsEvidenceReview));
-        Assert.Equal(client.Requests.Count(FullReadReviewTestReply.IsExtraction),
-            client.Requests.Count(request => request.IsEvidenceReview));
+        var extractionCount = client.Requests.Count(FullReadReviewTestReply.IsExtraction);
+        Assert.True(extractionCount > 1);
+        Assert.Equal(extractionCount, client.Requests.Count(request => request.IsEvidenceReview));
+        var finalRequest = Assert.Single(client.Requests, request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer);
+        Assert.Same(finalRequest, client.Requests[^1]);
+        using var context = JsonDocument.Parse(finalRequest.Question);
+        var coverage = context.RootElement.GetProperty("coverage");
+        Assert.Equal(extractionCount, coverage.GetProperty("completed_read_parts").GetInt32());
+        Assert.Equal(extractionCount, coverage.GetProperty("review_requests").GetInt32());
+        Assert.Equal(extractionCount * 2 + 1, result.RequestCount);
+        Assert.Equal(client.Requests.Count, result.RequestCount);
+        Assert.Equal(result.RequestCount, result.UsageReportedRequests);
+        Assert.Equal(extractionCount * 2 * readingUsage.TotalTokens + finalUsage.TotalTokens, result.TokenUsage!.TotalTokens);
         Assert.Equal(30, result.ProcessedMessages);
         Assert.Equal(0, result.FindingCount);
+        Assert.Equal(reviewExcludesFindings ? extractionCount : 0, result.ReviewExcludedFindings);
         Assert.Empty(result.Citations);
-        Assert.Contains("未找到与问题相关", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Equal(answer, result.Completion.Answer);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinalAnswerBudgetFailureCountsOnlyStartedGatewayCalls(bool finalCallSent)
+    {
+        var fixture = Create([Message("one", "今晚读书会照常进行。")]);
+        await using var session = new FinalAnswerBudgetSession(finalCallSent);
+        var service = new FullReadAiService(session, fixture.Planner);
+        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model, "研讨室什么时候开放？",
+            evidenceReview: false);
+        Assert.False(prepared.EvidenceReview);
+        Assert.Equal(0, prepared.Preview.KnownReviewRequests);
+
+        var result = await service.ExecutePreparedAsync(prepared);
+
+        Assert.Equal(finalCallSent ? 2 : 1, session.BudgetStatus.StartedRequests);
+        Assert.Equal(session.BudgetStatus.StartedRequests, result.RequestCount);
+        Assert.Equal(finalCallSent ? 1 : 0, result.StageTimings!.NoFindingsAnswerRequests);
+        Assert.Contains($"共 {result.RequestCount} 次模型请求", result.Notice, StringComparison.Ordinal);
+        Assert.Contains("预算限制", result.Notice, StringComparison.Ordinal);
+    }
+
+    private sealed class FinalAnswerBudgetSession(bool finalCallSent) : IHarnessQuestionSession
+    {
+        public HarnessQuestionBudgetStatus BudgetStatus { get; private set; } =
+            new(HarnessBudgetState.Open, 20_000, null, 0, 0, 0, 0, 0);
+        public string? DerivedConversationMemory => null;
+        public long GetInputUtf8ByteUpperBound(AiRequest request) => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request);
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new(Model)]);
+        public Task<string?> CompactHistoryAsync(IReadOnlyList<AiConversationTurn> olderHistory,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            CompleteStreamingAsync(request, null, cancellationToken);
+        public Task<AiCompletion> CompleteStreamingAsync(AiRequest request, IProgress<AiStreamingProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (FullReadReviewTestReply.IsExtraction(request))
+            {
+                var usage = new AiTokenUsage(10_000, 1_000, 11_000);
+                BudgetStatus = BudgetStatus with { StartedRequests = 1, ActualUsage = usage, UsageReportedRequests = 1 };
+                return Task.FromResult(Findings() with { Usage = usage });
+            }
+            Assert.True(request.IsNoFindingsAnswer);
+            BudgetStatus = BudgetStatus with { State = HarnessBudgetState.BudgetExceeded, StartedRequests = finalCallSent ? 2 : 1 };
+            throw new LocalAiException("harness_budget_exceeded", "本题模型用量受到限制。");
+        }
+    }
+
+    [Theory]
+    [InlineData("provider")]
+    [InlineData("citation")]
+    [InlineData("link")]
+    public async Task AnUnavailableOrUngroundedFinalAnswerPreservesTheVerifiedZeroFindings(string failure)
+    {
+        const string unvalidatedText = "研讨室每天早上八点开放";
+        var fixture = Create([Message("one", "今晚读书会照常进行。")]);
+        var client = new RecordingClient(request =>
+        {
+            if (FullReadReviewTestReply.IsExtraction(request)) return Findings();
+            Assert.Equal(FullReadResponseKind.NoFindingsAnswer, request.FullReadResponse);
+            if (failure == "provider") throw new LocalAiException("timeout", unvalidatedText);
+            var unvalidatedSource = failure == "citation" ? Cite("invented") : " https://example.test/invented";
+            return Completed(JsonSerializer.Serialize(new { answer = unvalidatedText + unvalidatedSource }));
+        });
+        var service = new FullReadAiService(client, fixture.Planner);
+        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model,
+            "研讨室什么时候开放？", evidenceReview: false);
+
+        var result = await service.ExecutePreparedAsync(prepared);
+
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Equal(2, result.RequestCount);
+        Assert.Equal(1, result.ProcessedMessages);
+        Assert.Equal(0, result.FindingCount);
+        Assert.False(string.IsNullOrWhiteSpace(result.Completion.Answer));
+        Assert.DoesNotContain(unvalidatedText, result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Contains("显示本地结论", result.Notice, StringComparison.Ordinal);
+        Assert.Empty(result.SourceEvidence);
+        Assert.Empty(result.Citations);
+    }
+
+    [Fact]
+    public async Task EmptyFindingsAnswerRespectsTheRemainingQuestionBudgetBeforeSending()
+    {
+        var fixture = Create([Message("one", "今晚读书会照常进行。")]);
+        var extractionUsage = new AiTokenUsage(19_000, 0, 19_000);
+        var client = new RecordingClient(request =>
+        {
+            Assert.True(FullReadReviewTestReply.IsExtraction(request));
+            return Findings() with { Usage = extractionUsage };
+        });
+        var service = new FullReadAiService(client, fixture.Planner);
+        var ledger = new AiQuestionBudgetLedger(new(20_000, 100), _ => 100);
+        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model,
+            "研讨室什么时候开放？", questionBudget: ledger, evidenceReview: false);
+
+        var result = await service.ExecutePreparedAsync(prepared);
+
+        Assert.Single(client.Requests);
+        Assert.Equal(1, result.RequestCount);
+        Assert.Equal(1, result.ProcessedMessages);
+        Assert.Equal(0, result.FindingCount);
+        Assert.False(string.IsNullOrWhiteSpace(result.Completion.Answer));
+        var budget = Assert.IsType<AiQuestionBudgetStatus>(result.BudgetStatus);
+        Assert.Equal(1, budget.StartedRequests);
+        Assert.Equal(extractionUsage, budget.ActualUsage);
+        Assert.Equal(0, budget.PendingReservationTokens);
+        Assert.False(budget.HasUncertainUsage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationOrRevocationDuringTheFinalAnswerPreventsPublishing(bool revokeScope)
+    {
+        var fixture = Create([Message("one", "今晚读书会照常进行。")]);
+        using var cancellation = new CancellationTokenSource();
+        var client = new RecordingClient(request =>
+        {
+            if (FullReadReviewTestReply.IsExtraction(request)) return Findings();
+            Assert.Equal(FullReadResponseKind.NoFindingsAnswer, request.FullReadResponse);
+            if (revokeScope) fixture.Manager.Revoke();
+            else cancellation.Cancel();
+            return Completed("""{"answer":"没有在所选聊天里找到研讨室的开放时间。"}""");
+        });
+        var progress = new List<FullReadProgress>();
+        var service = new FullReadAiService(client, fixture.Planner);
+        var task = service.AnswerAsync(fixture.Active.Generation, Model, "研讨室什么时候开放？",
+            new InlineProgress(progress.Add), cancellation.Token);
+
+        if (revokeScope) await Assert.ThrowsAsync<NoActiveScopeException>(() => task);
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        Assert.Single(client.Requests, request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer);
+        Assert.DoesNotContain(progress, update => update.Stage == "complete");
     }
 
     [Theory]
@@ -396,10 +564,11 @@ public sealed class FullReadAiServiceTests
         var progress = new List<FullReadProgress>();
 
         var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add)));
+            .AnswerAsync(fixture.Active.Generation, Model, "研讨室什么时候开放？", new InlineProgress(progress.Add)));
 
         Assert.Equal("full_read_request_failed", error.Code);
         Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+        Assert.True(FullReadReviewTestReply.IsExtraction(Assert.Single(client.Requests)));
         Assert.DoesNotContain(progress, item => item.Stage == "complete");
     }
 

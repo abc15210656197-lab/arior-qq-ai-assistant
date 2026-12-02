@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
@@ -460,15 +461,17 @@ public sealed partial class HarnessLocalAiClientTests
         internal HarnessProviderGateway Gateway { get; }
         internal HarnessMaterialMcpServer Materials { get; }
         internal HarnessLocalAiClient Client { get; }
+        internal Provider Upstream { get; } = new();
         internal Fixture()
         {
             Gateway = new(new(generation => Active && generation == Scope), (binding, kind) =>
-                new(HarnessProviderGateway.GetApprovedEndpoint(binding.Provider, kind), binding.Provider == "qwen" ? "synthetic-upstream-key" : new string('A', 64)), Dummy, new Provider());
+                new(HarnessProviderGateway.GetApprovedEndpoint(binding.Provider, kind), binding.Provider == "qwen" ? "synthetic-upstream-key" : new string('A', 64)), Dummy, Upstream);
             Materials = new(generation => Active && generation == Scope, Dummy);
             Client = CreateClient("qwen");
         }
-        internal HarnessLocalAiClient CreateClient(string provider) => new(provider, Catalog, Gateway, Materials, Host, Dummy, Dummy,
-            generation => Active && generation == Scope, () => true);
+        internal HarnessLocalAiClient CreateClient(string provider, Func<string, bool>? supportsNativeImages = null) =>
+            new(provider, Catalog, Gateway, Materials, Host, Dummy, Dummy,
+                generation => Active && generation == Scope, () => true, supportsNativeImages);
         internal async Task<IHarnessQuestionSession> Begin(string? chat = null, IReadOnlyList<HarnessImageAsset>? assets = null, string model = Model)
         { await Client.GetModelsAsync(); return await Client.BeginQuestionAsync(new(Scope, model, NativeChatId: chat, Assets: assets)); }
         public async ValueTask DisposeAsync() { await Gateway.DisposeAsync(); await Materials.DisposeAsync(); }
@@ -498,8 +501,13 @@ public sealed partial class HarnessLocalAiClientTests
             var snapshot = JsonSerializer.SerializeToElement(parts); host.Parts.Add(snapshot);
             var text = snapshot[0].GetProperty("text").GetString()!; host.Texts.Add(text); host.Instructions.Add(instructions);
             if (host.CancelGeneration) throw new OperationCanceledException(token);
-            await Charge(sessionId, messageId, provider, model, token);
+            await Charge(sessionId, messageId, provider, model, token, configuration.IsolatedTextTurn ? text : null);
             if (configuration.EnablePublicWebTools) return new("公开资料合成结果", "stop");
+            if (configuration.IsolatedTextTurn)
+            {
+                await Charge(sessionId, messageId, provider, model, token, text, expectDuplicate: true);
+                return new(NoFindingsAnswerProviderTests.ReplyJson, "stop");
+            }
             if (instructions.StartsWith(ChatQuestionRouting.Instructions, StringComparison.Ordinal))
                 return new("""{"route":"direct","answer":"合成路由回答"}""", "stop");
             using var parsed = JsonDocument.Parse(text);
@@ -533,18 +541,25 @@ public sealed partial class HarnessLocalAiClientTests
         public async Task<HarnessEngineAnswer> CompactAsync(string sessionId, string originMessageId, string provider, string model,
             IProgress<HarnessEngineProgress>? progress = null, CancellationToken token = default)
         { await Charge(sessionId, originMessageId, provider, model, token); return new("合成压缩记忆", "stop"); }
-        private async Task Charge(string session, string message, string provider, string model, CancellationToken token)
+        private async Task Charge(string session, string message, string provider, string model, CancellationToken token,
+            string? content = null, bool expectDuplicate = false)
         {
             using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = configuration.GatewayBaseUri };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Dummy);
-            object body = provider == "codex" ? new { model, input = "synthetic local engine accounting", stream = false } :
-                new { model, messages = new[] { new { role = "user", content = "synthetic local engine accounting" } }, stream = false };
+            content ??= "synthetic local engine accounting";
+            object body = provider == "codex" ? new { model, input = content, stream = false } :
+                new { model, messages = new[] { new { role = "user", content } }, stream = false };
             using var request = new HttpRequestMessage(HttpMethod.Post, provider == "codex" ? "responses" : "chat/completions")
             { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
             request.Headers.Add("x-opencode-session-id", session); request.Headers.Add("x-qqai-user-message-id", message);
             using var response = await http.SendAsync(request, token);
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            _ = await response.Content.ReadAsStringAsync(token);
+            Assert.Equal(expectDuplicate ? HttpStatusCode.UnprocessableEntity : HttpStatusCode.OK, response.StatusCode);
+            var responseBody = await response.Content.ReadAsStringAsync(token);
+            if (expectDuplicate)
+            {
+                using var error = JsonDocument.Parse(responseBody);
+                Assert.Equal("harness_duplicate_call", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+            }
         }
         public Task AbortAsync(string sessionId, CancellationToken token = default) => Task.CompletedTask;
         public Task<byte[]> CheckpointAsync(CancellationToken token = default) => Task.FromResult(Array.Empty<byte>());
@@ -552,10 +567,15 @@ public sealed partial class HarnessLocalAiClientTests
     }
     private sealed class Provider : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+        internal ConcurrentQueue<string> Bodies { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Enqueue(await request.Content!.ReadAsStringAsync(cancellationToken));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
                 request.RequestUri!.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal) ?
                     "{\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}" :
-                    "{\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}", Encoding.UTF8, "application/json") });
+                    "{\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}", Encoding.UTF8, "application/json") };
+        }
     }
 }

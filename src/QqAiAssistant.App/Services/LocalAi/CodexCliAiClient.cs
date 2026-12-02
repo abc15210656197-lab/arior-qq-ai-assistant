@@ -420,14 +420,14 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     // Material tools serve the same requests that carry attached images: reading the original messages of a question.
     private CodexCliMaterialTools? MaterialsFor(AiRequest request) =>
         _materials is null || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
-        request.IsTextOnlyVerification || request.IsChatRouting || request.IsAcademicExtraction ||
+        request.IsTextOnlyArchiveStage || request.IsChatRouting || request.IsAcademicExtraction ||
         request.IsAcademicMemoryLearning || request.IsMemoryEditing || request.IsKnowledgeReading ? null : _materials;
 
     private HarnessImageAsset[] ImagesFor(AiRequest request)
     {
         if (request.IsAcademicExtraction) return request.AcademicImages?.ToArray() ?? [];
         if (_images.Count == 0 || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
-            request.IsTextOnlyVerification || request.IsChatRouting || request.IsKnowledgeReading ||
+            request.IsTextOnlyArchiveStage || request.IsChatRouting || request.IsKnowledgeReading ||
             request.IsAcademicMemoryLearning || request.IsMemoryEditing) return [];
         var evidenceIds = request.Evidence.Where(item => item is not null)
             .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
@@ -503,6 +503,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         bool hasMaterialTools = false)
     {
         var validated = AiRequestPolicy.ValidateAndCapture(request, IsSupportedModelId, Error);
+        if (validated.IsNoFindingsAnswer && (images is { Count: > 0 } || hasMaterialTools)) throw Error("invalid_input");
         string effort;
         try { effort = ReasoningEffortPolicy.Resolve(false, validated.ModelId, validated.ReasoningEffort); }
         catch (ArgumentException) { throw Error("invalid_input"); }
@@ -525,7 +526,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         CitationAliasTransport? citations = null;
         if (!validated.IsMemoryEditing && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning &&
-            !validated.IsChatRouting && !validated.IsKnowledgeReading)
+            !validated.IsChatRouting && !validated.IsKnowledgeReading && !validated.IsNoFindingsAnswer)
         {
             citations = validated.AppendSession is { HasPriorTurns: true, ActiveCitations: { } priorCitations }
                 ? priorCitations.TryReuseForContinuation(validated) ?? CreateCitations(validated)
@@ -571,7 +572,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var keepAlive = validated.AppendSession is { } session &&
             (session.KeepAliveForFollowUps || validated.FullReadResponse == FullReadResponseKind.Findings && !validated.IsQuoteRepair);
         return new(input, checked(Utf8.GetByteCount(input) + 1024), effort, citations, validated.ModelId,
-            DetailedAnswer: !validated.IsChatRouting && !validated.IsMemoryEditing && !validated.IsKnowledgeReading && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning && !validated.IsTextOnlyVerification &&
+            DetailedAnswer: !validated.IsChatRouting && !validated.IsMemoryEditing && !validated.IsKnowledgeReading && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning && !validated.IsTextOnlyArchiveStage &&
                 validated.FullReadResponse != FullReadResponseKind.Arrangement,
             SystemInstructionBytes: Utf8.GetByteCount(systemText),
             SystemInstructionChars: systemText.Length,

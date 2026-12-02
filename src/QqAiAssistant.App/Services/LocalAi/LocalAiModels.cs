@@ -84,7 +84,7 @@ public sealed record AiPublicWebSource(string Url, string Title)
 public enum AiEvidenceKind { Original, DerivedSummary }
 
 /// <summary>Closed output contracts for full-range reading; separate from academic extraction.</summary>
-internal enum FullReadResponseKind { None, Findings, Arrangement, EvidenceReview }
+internal enum FullReadResponseKind { None, Findings, Arrangement, EvidenceReview, NoFindingsAnswer }
 
 internal sealed record AiQuoteRepairTarget(string Key, string MessageId, string FindingText, string InvalidQuote);
 
@@ -171,6 +171,8 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal IReadOnlyList<AiEvidenceReviewFinding> ReviewFindings { get; init; } = [];
     internal bool IsEvidenceReview => FullReadResponse == FullReadResponseKind.EvidenceReview;
     internal bool IsTextOnlyVerification => IsQuoteRepair || IsEvidenceReview;
+    internal bool IsNoFindingsAnswer => FullReadResponse == FullReadResponseKind.NoFindingsAnswer;
+    internal bool IsTextOnlyArchiveStage => IsTextOnlyVerification || IsNoFindingsAnswer;
     internal bool IsAcademicExtraction { get; init; }
     internal bool IsAcademicScheduleReview { get; init; }
     internal bool IsAcademicCommunityExtraction { get; init; }

@@ -36,6 +36,7 @@ public sealed record FullReadPreparationPreview(int MessageCount, int OriginalBa
     bool RequiresReduction, long? TokenLimit, int? MaximumOutputTokens)
 {
     public int KnownReviewRequests { get; init; }
+    internal bool MayComposeNoFindingsAnswer { get; init; }
     public long KnownReservationTokens => checked(InputReservationTokens + OutputReservationTokens);
     public bool MayExceedBudget => TokenLimit is > 0 and var limit && KnownReservationTokens > limit;
     public string Summary => KnownOriginalRequests == 0
@@ -44,6 +45,7 @@ public sealed record FullReadPreparationPreview(int MessageCount, int OriginalBa
           $"首轮已知输入保护量 {InputReservationTokens:N0}、输出预留 {OutputReservationTokens:N0}。" +
           (KnownReviewRequests == 0 ? "" : $"每段初稿后再做一次文字复核（当前预计 {KnownReviewRequests:N0} 次）；复核还需同批原文与初稿，额外输入和输出会在发送前计入同一题预算，不含在上述首轮保护量中。") +
           (RequiresReduction ? "后续汇总的输入和请求数尚未知，会在每次发送前计入同一题预算。" : "预计无需额外汇总请求；若某段输出超出空间，会自动拆小重读再汇总，这些请求同样计入本题预算。") +
+          (MayComposeNoFindingsAnswer ? "如果分段结束后没有发现，可能再调用一次模型组织答复，仍计入本题预算。" : "") +
           "某段仅有逐字引文不匹配时，最多再核对一次原文，同样计入本题预算。" +
           "符合原文出处漏填重试条件时，全题最多重做一次失败阶段。" +
           (TokenLimit is > 0 and var limit ? $"本题可选累计上限 {limit:N0} token。" : "本次未设置累计用量上限；仍按模型上下文分段与压缩。") +

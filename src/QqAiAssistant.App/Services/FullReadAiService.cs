@@ -23,10 +23,12 @@ public sealed record FullReadStageTimings
     public long TotalQuoteRepairMs { get; init; }
     public long TotalReviewMs { get; init; }
     public long ArrangementMs { get; init; }
+    public long NoFindingsAnswerMs { get; init; }
     public int ExtractionRequests { get; init; }
     public int QuoteRepairRequests { get; init; }
     public int ReviewRequests { get; init; }
     public int ArrangementRequests { get; init; }
+    public int NoFindingsAnswerRequests { get; init; }
     public bool UsedParallelBatches { get; init; }
 }
 
@@ -154,11 +156,14 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             }
         }
         EnsureCurrent(plan, cancellationToken);
-        var knownReviews = hasRequests ? plan.Batches.Count(batch => !IsPureVisualEvidence(batch.Evidence)) : 0;
+        var knownReviews = hasRequests && evidenceReview ? plan.Batches.Count(batch => !IsPureVisualEvidence(batch.Evidence)) : 0;
         return new PreparedFullReadAnswer(this, plan, model, new(plan.EvidenceUnitCount, plan.Batches.Count,
             hasRequests ? plan.Batches.Count : 0, inputs, outputs, hasRequests && plan.Batches.Count > 1,
             budget?.Settings.TokenLimit, budget?.Settings.MaximumOutputTokens)
-            { KnownReviewRequests = knownReviews }, meteredByHarness ? null : budget, reasoningEffort);
+            {
+                KnownReviewRequests = knownReviews,
+                MayComposeNoFindingsAnswer = hasRequests && !ChatQuestionRouting.IsStandaloneSummary(plan.Question)
+            }, meteredByHarness ? null : budget, reasoningEffort) { EvidenceReview = evidenceReview };
     }
 
     private bool IsPureVisualEvidence(IReadOnlyList<AiEvidence> batchEvidence) =>
@@ -254,6 +259,9 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         var droppedCitations = 0;
         var examDates = ExamScheduleEvidence.ForQuestion(plan.Question);
         var isStandaloneSummary = ChatQuestionRouting.IsStandaloneSummary(plan.Question);
+        string? previousUserQuestion = null;
+        string? noFindingsAnswer = null;
+        var noFindingsAnswerNotice = string.Empty;
         var maxConcurrency = _client is IConcurrentLocalAiClient concurrent && _beforeModelRequest is null
             ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
 
@@ -450,6 +458,16 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                     milliseconds: arrangementMs, count: findings.Count,
                     pages: arrangementRequests, tokens: arrangementTokens);
         }
+        var noFindingsAnswerMs = 0L;
+        var noFindingsAnswerRequests = 0;
+        if (findings.Count == 0 && !isStandaloneSummary)
+        {
+            var requestsBeforeAnswer = requestCount;
+            var answerTimer = Stopwatch.StartNew();
+            noFindingsAnswer = await ComposeNoFindingsAnswerAsync().ConfigureAwait(false);
+            noFindingsAnswerMs = answerTimer.ElapsedMilliseconds;
+            noFindingsAnswerRequests = requestCount - requestsBeforeAnswer;
+        }
         var stageTimings = new FullReadStageTimings
         {
             ReadPhaseMs = readPhaseSw.ElapsedMilliseconds,
@@ -460,13 +478,77 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
             TotalQuoteRepairMs = readTiming.TotalQuoteRepairMs,
             TotalReviewMs = readTiming.TotalReviewMs,
             ArrangementMs = arrangementMs,
+            NoFindingsAnswerMs = noFindingsAnswerMs,
             ExtractionRequests = readTiming.ExtractionRequests,
             QuoteRepairRequests = readTiming.QuoteRepairRequests,
             ReviewRequests = reviewRequests,
             ArrangementRequests = arrangementRequests,
+            NoFindingsAnswerRequests = noFindingsAnswerRequests,
             UsedParallelBatches = usedParallelBatches
         };
         return Finish(findings, sections, stageTimings);
+
+        async Task<string?> ComposeNoFindingsAnswerAsync()
+        {
+            EnsureCurrent(plan, cancellationToken);
+            var harnessSession = _client as IHarnessQuestionSession;
+            var harnessStatus = harnessSession?.BudgetStatus;
+            var requestsBeforeComposition = requestCount;
+            if (requestCount >= MaximumModelRequests || harnessStatus is { StartedRequests: >= HarnessQuestionBudget.MaximumCallsPerQuestion })
+            {
+                noFindingsAnswerNotice = "本题已达调用次数上限，已根据分段检查结果显示本地结论。";
+                return null;
+            }
+            if (harnessStatus is { State: not HarnessBudgetState.Open } ||
+                harnessStatus is { RemainingTokens: <= AiQuestionBudgetSettings.InputFramingReserve })
+            {
+                noFindingsAnswerNotice = "本题剩余用量不足以生成答复，已根据分段检查结果显示本地结论。";
+                return null;
+            }
+
+            (IReadOnlySet<string>? visuals, IReadOnlySet<string>? files) = _client switch
+            {
+                IHarnessQuestionSession harness => (harness.ReadVisualSourceIds, harness.ReadFileSourceIds),
+                CodexCliAiClient codex => (codex.ReadVisualSourceIds, codex.ReadFileSourceIds),
+                _ => (null, null)
+            };
+            var request = new AiRequest(model, FullReadPrompt.NoFindingsQuestion(plan, previousUserQuestion,
+                visuals?.Count(plan.Sources.ContainsKey) ?? 0, files?.Count(plan.Sources.ContainsKey) ?? 0,
+                originalReadParts, reviewRequests), [])
+            {
+                FullReadResponse = FullReadResponseKind.NoFindingsAnswer,
+                // The proxy and signed CLI do not send an output limit. Keep their usual reservation.
+                MaximumOutputTokens = _client is CodexCliAiClient or LocalAiClient
+                    ? null : FullReadPrompt.NoFindingsAnswerMaximumOutputTokens
+            };
+            string? answer = null;
+            try
+            {
+                var response = await CompleteCheckedAsync(request, 0, plan.Batches.Count, cancellationToken).ConfigureAwait(false);
+                if (response.PublicWebSources.Count == 0)
+                    answer = FullReadPrompt.ParseNoFindingsAnswer(response.Answer);
+            }
+            catch (AiQuestionBudgetException exception) when (exception.Code == "full_read_token_budget_exceeded")
+            {
+                noFindingsAnswerNotice = "本题剩余用量不足以生成答复，已根据分段检查结果显示本地结论。";
+                return null;
+            }
+            catch (Exception exception) when (exception is AiQuestionBudgetException or LocalAiException or CliProxyRuntimeException)
+            {
+                EnsureCurrent(plan, cancellationToken);
+                if (harnessStatus is not null && harnessSession?.BudgetStatus is { State: HarnessBudgetState.BudgetExceeded } after)
+                {
+                    // Composition runs after all reading tasks have joined. A rejected reservation never starts a gateway call.
+                    if (after.StartedRequests == harnessStatus.StartedRequests && requestCount == requestsBeforeComposition + 1)
+                        requestCount--;
+                    noFindingsAnswerNotice = "本题模型用量已达预算限制，已根据分段检查结果显示本地结论。";
+                    return null;
+                }
+            }
+            if (answer is null)
+                noFindingsAnswerNotice = "模型未能给出可用答复，已根据分段检查结果显示本地结论。";
+            return answer;
+        }
 
         async Task<(AiCompletion Completion, long ElapsedMs)> CompleteTimedAsync(AiRequest request, int batchIndex,
             int batchCount, CancellationToken localToken)
@@ -489,6 +571,10 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 try
                 {
                     var completion = await CompleteCheckedAsync(request, batchIndex, batchCount, localToken).ConfigureAwait(false);
+                    // Only an extraction request that completed may contribute a prior user question.
+                    if (!isStandaloneSummary && request.ConversationTurns.LastOrDefault()?.Question is { Length: <= 512 } priorQuestion &&
+                        !priorQuestion.Any(char.IsControl))
+                        Interlocked.CompareExchange(ref previousUserQuestion, priorQuestion, null);
                     sw.Stop();
                     return (completion, sw.ElapsedMilliseconds, attempt);
                 }
@@ -789,13 +875,11 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 .ToHashSet(StringComparer.Ordinal);
             if (allowedIds.Any(id => !plan.Sources.ContainsKey(id))) throw Error("citation_unknown");
             var answer = completeFindings.Count == 0
-                ? isStandaloneSummary
-                    ? "模型返回了空结果，未能生成所选消息的摘要。"
-                    : plan.AttachmentUnitCount == 0
-                    ? "已通读所选范围的全部已归档文本，未找到与问题相关的信息；这不代表群历史从未讨论。"
-                    : "已通读本次选定的全部已归档可见文本与附件文字单元，未找到与问题相关的信息；这不代表群历史或其他附件中没有相关内容。"
+                ? isStandaloneSummary ? "模型返回了空结果，未能生成所选消息的摘要。"
+                    : noFindingsAnswer ?? "我在本次选定并已处理的材料里，没找到能回答这个问题的依据。"
                 : FullReadFindings.Render(completeFindings, normalizedSections);
-            var hasUnverifiedDate = examDates?.HasUnverifiedDate(answer, plan.Sources, allowedIds, ReadMediaSourceIds()) == true;
+            var hasUnverifiedDate = completeFindings.Count > 0 &&
+                examDates?.HasUnverifiedDate(answer, plan.Sources, allowedIds, ReadMediaSourceIds()) == true;
             var (safeAnswer, sourceIds, dropped) = ReadCitations(answer, allowedIds, plan);
             answer = safeAnswer;
             droppedCitations += dropped;
@@ -803,11 +887,12 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 plan.Sources[id].SourceLabel ?? $"[message_id:{id}]"));
             var notice = plan.Notice + (plan.AttachmentUnitCount == 0
                     ? $"已处理 {processedMessages}/{plan.MessageCount} 条已归档消息，"
-                    : $"已处理 {processedMessages}/{totalUnits} 个材料单元（{plan.MessageCount}条已归档消息与{plan.AttachmentUnitCount}个用户附件文字单元），") +
+                    : $"已处理 {processedMessages}/{totalUnits} 个材料单元（{plan.MessageCount}条已归档消息与{plan.AttachmentUnitCount}个附加材料单元），") +
                 $"完成 {plan.Batches.Count} 个原文分段" +
                 (originalReadParts > plan.Batches.Count ? $"（超容拆分为 {originalReadParts} 个子段）" : "") +
                 $"，共 {requestCount} 次模型请求。" +
                 $"已提取 {completeFindings.Count} 项并列入回答。模型仍可能遗漏或误解信息。" +
+                noFindingsAnswerNotice +
                 (hasUnverifiedDate ? ExamScheduleEvidence.UnverifiedDateNotice : "") +
                 (reviewRequests == 0 ? "" : $"包含 {reviewRequests} 次同范围文字复核；未重新提供的媒体内容不属于文字复核范围。") +
                 (unreviewedSegments == 0 ? "" : $"另有 {unreviewedSegments} 段单条原文连同初稿超过单次请求容量，未做文字复核，保留已通过核对的初稿。") +
@@ -839,7 +924,11 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         {
             EnsureCurrent(plan, localToken);
             request = request with { ReasoningEffort = prepared.ReasoningEffort };
-            if (budget is not null) request = request with { MaximumOutputTokens = budget.Settings.MaximumOutputTokens };
+            if (budget is not null) request = request with
+            {
+                MaximumOutputTokens = Math.Min(request.MaximumOutputTokens ?? budget.Settings.MaximumOutputTokens,
+                    budget.Settings.MaximumOutputTokens)
+            };
             if (!Fits(request)) throw Error("input_too_large");
             int currentProcessed;
             lock (stateGate)
@@ -853,25 +942,25 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
                 await _beforeModelRequest(localToken).ConfigureAwait(false);
                 EnsureCurrent(plan, localToken);
             }
-            EnsureCurrent(plan, localToken);
-            lock (stateGate)
-            {
-                if (requestCount >= MaximumModelRequests) throw Error("resource_limit");
-                requestCount++;
-                currentProcessed = processedMessages;
-            }
             var (waitingStage, streamingStage) = (request.IsQuoteRepair, request.FullReadResponse) switch
             {
                 (true, _) => ("repairing_quote", "repairing_quote"),
                 (_, FullReadResponseKind.EvidenceReview) => ("waiting_review", "review_streaming"),
                 (_, FullReadResponseKind.Arrangement) => ("reducing", "reducing"),
+                (_, FullReadResponseKind.NoFindingsAnswer) => ("no_findings_answer", "no_findings_answer"),
                 _ => ("waiting_model", "streaming")
             };
             progress?.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, waitingStage));
             EnsureCurrent(plan, localToken);
             // This measures the full uncached request. Provider cache discounts
             // never reduce the per-question allowance or its input reservation.
-            var budgetHandle = budget?.ReserveHandle(request);
+            long? budgetHandle;
+            lock (stateGate)
+            {
+                if (requestCount >= MaximumModelRequests) throw Error("resource_limit");
+                budgetHandle = budget?.ReserveHandle(request);
+                requestCount++;
+            }
             AiCompletion completion;
             try
             {
