@@ -10,7 +10,7 @@ namespace QqAiAssistant.App.Services;
 
 /// <summary>Runs on the application dispatcher and only uses its existing account-scoped source.</summary>
 internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, string version,
-    Func<ArchiveRequestedInterval, CancellationToken, Task<GroupBackfillControlResult>>? retryGroupBackfill = null,
+    Func<ArchiveRequestedInterval, CancellationToken, CancellationToken, Task<GroupBackfillControlResult>>? retryGroupBackfill = null,
     CancellationToken lifetime = default,
     Func<IReadOnlyCollection<string>, IReadOnlyList<QqAiAssistant.Platform.Windows.Storage.ArchiveTimelineReceipt>>? listBackfillIssues = null)
 {
@@ -22,32 +22,35 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
     private AcademicRecheckCommand? _academicRecheck;
     private bool _resettingRules;
 
-    internal Task<JsonObject> HandleAsync(JsonObject request)
+    internal Task<JsonObject> HandleAsync(JsonObject request, CancellationToken requestToken = default)
     {
+        if (requestToken.IsCancellationRequested) return Task.FromResult(Failure(new OperationCanceledException(requestToken)));
         if (request["tool"] is JsonValue name && name.TryGetValue<string>(out var tool))
         {
-            if (AriorControlProtocol.IsLocalReviewOperation(tool)) return HandleStandaloneReviewAsync(source, tool, request);
-            if (tool == "arior_reset_review_rule_learning") return ResetReviewRuleLearningAsync(request);
+            if (AriorControlProtocol.IsLocalReviewOperation(tool)) return HandleStandaloneReviewAsync(source, tool, request, requestToken);
+            if (tool == "arior_reset_review_rule_learning") return ResetReviewRuleLearningAsync(request, requestToken);
         }
-        return HandleSnapshotRequestAsync(request);
+        return HandleSnapshotRequestAsync(request, requestToken);
     }
 
     // The service runs requests on the UI dispatcher. GetSnapshot waits on the academic workflow lock, which
     // background readers hold for seconds, so it is read on the thread pool; the reply is built and any action
     // is started back on the dispatcher, as before.
-    private async Task<JsonObject> HandleSnapshotRequestAsync(JsonObject request)
+    private async Task<JsonObject> HandleSnapshotRequestAsync(JsonObject request, CancellationToken requestToken)
     {
         try
         {
             if (ReadRequest(request) is not { } control) return InvalidRequest();
-            var payload = Payload(control.Tool, control.Arguments, await Task.Run(source.GetSnapshot));
-            if (payload.ReportStatusAfterStart) payload.Value["status"] = Status(await Task.Run(source.GetSnapshot));
+            var snapshot = await Task.Run(source.GetSnapshot, requestToken);
+            requestToken.ThrowIfCancellationRequested();
+            var payload = Payload(control.Tool, control.Arguments, snapshot, requestToken);
+            if (payload.ReportStatusAfterStart) payload.Value["status"] = Status(await Task.Run(source.GetSnapshot, requestToken));
             return Complete(payload.Value);
         }
         catch (Exception error) { return Failure(error); }
     }
 
-    private async Task<JsonObject> ResetReviewRuleLearningAsync(JsonObject request)
+    private async Task<JsonObject> ResetReviewRuleLearningAsync(JsonObject request, CancellationToken requestToken)
     {
         CommandState? command = null;
         try
@@ -55,7 +58,9 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             if (request.Count != 2 || request["arguments"] is not JsonObject arguments)
                 return AriorControlProtocol.Error("invalid_request", "Only tool and arguments are accepted.");
             AriorControlProtocol.ValidateArguments("arior_reset_review_rule_learning", JsonSerializer.SerializeToElement(arguments));
-            if ((await Task.Run(source.GetSnapshot)).Workflow is null)
+            var snapshot = await Task.Run(source.GetSnapshot, requestToken);
+            requestToken.ThrowIfCancellationRequested();
+            if (snapshot.Workflow is null)
                 return AriorControlProtocol.Error("not_connected", "Connect the current account before resetting review-rule learning.");
             lock (_jobGate)
             {
@@ -67,7 +72,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             }
             // The source owns cancellation, account/version fencing and the durable reset.
             // Await only that bounded local operation, never a model response, and keep the dispatcher free.
-            var result = await source.ResetReviewRuleLearningAsync();
+            var result = await source.ResetReviewRuleLearningAsync(requestToken);
             if (result.RemainingRules != 0 || result.RemainingPendingRecords != 0 || result.RemainingRecentRecords != 0)
             {
                 Finish("failed", result);
@@ -136,16 +141,17 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
 
     private static JsonObject InvalidRequest() => AriorControlProtocol.Error("invalid_request", "Only tool and arguments are accepted.");
 
-    private ControlPayload Payload(string tool, JsonObject arguments, AcademicDrawerSnapshot snapshot) => tool switch
+    private ControlPayload Payload(string tool, JsonObject arguments, AcademicDrawerSnapshot snapshot,
+        CancellationToken requestToken = default) => tool switch
     {
         "arior_status" => new ControlPayload(Status(snapshot)),
         "arior_list_group_memories" => new ControlPayload(ListGroups(snapshot)),
         "arior_get_group_memory" => new ControlPayload(Group(snapshot, arguments["group_id"]!.GetValue<string>())),
-        "arior_retry_failed_recent_week" => Start(snapshot, tool, source.RetryFailedGroupMemoriesRecentWeekAsync),
-        "arior_pause_memory" => Start(snapshot, tool, source.PauseGroupBackgroundsAsync),
-        "arior_retry_group_backfill" => new ControlPayload(StartGroupBackfill(snapshot, arguments)),
+        "arior_retry_failed_recent_week" => Start(snapshot, tool, () => source.RetryFailedGroupMemoriesRecentWeekAsync(requestToken)),
+        "arior_pause_memory" => Start(snapshot, tool, () => source.PauseGroupBackgroundsAsync(requestToken)),
+        "arior_retry_group_backfill" => new ControlPayload(StartGroupBackfill(snapshot, arguments, requestToken)),
         "arior_list_backfill_issues" => new ControlPayload(ListBackfillIssues(snapshot)),
-        AriorControlProtocol.RecheckAcademicItem => new ControlPayload(StartAcademicRecheck(snapshot, arguments["item_id"]!.GetValue<string>())),
+        AriorControlProtocol.RecheckAcademicItem => new ControlPayload(StartAcademicRecheck(snapshot, arguments["item_id"]!.GetValue<string>(), requestToken)),
         _ => throw new ArgumentException("Unknown control tool.")
     };
 
@@ -183,7 +189,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         return new() { ["available"] = true, ["account_scope"] = "current_account", ["count"] = array.Count, ["issues"] = array };
     }
 
-    private JsonObject StartGroupBackfill(AcademicDrawerSnapshot snapshot, JsonObject arguments)
+    private JsonObject StartGroupBackfill(AcademicDrawerSnapshot snapshot, JsonObject arguments, CancellationToken requestToken)
     {
         var key = arguments["group_id"]!.GetValue<string>();
         if (!Visible(snapshot).Contains(key)) throw new GroupUnavailableException();
@@ -206,7 +212,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         async Task ObserveAsync()
         {
             GroupBackfillControlResult result;
-            try { result = await action(window, lifetime).ConfigureAwait(false); }
+            try { result = await action(window, lifetime, requestToken).ConfigureAwait(false); }
             catch (OperationCanceledException) { result = new("cancelled"); }
             catch (Exception exception) { result = new("failed", Failure: HistoryFailureClassifier.Classify(exception)); }
             lock (_jobGate)
@@ -220,7 +226,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             snapshot.AllVisibleGroups.Any(group => group.Id == source.GroupId) &&
             (source.IsCommunity ? workflow.CommunityGroupIds : workflow.GroupIds).Contains(source.GroupId)));
 
-    private JsonObject StartAcademicRecheck(AcademicDrawerSnapshot snapshot, string itemId)
+    private JsonObject StartAcademicRecheck(AcademicDrawerSnapshot snapshot, string itemId, CancellationToken requestToken)
     {
         if (snapshot.Workflow is not { Enabled: true, RequiresProviderAuthorization: false } || !IsVisibleAcademicItem(snapshot, itemId))
             return new() { ["accepted"] = false, ["reason"] = "item_unavailable" };
@@ -237,7 +243,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
             AcademicRecheckCommand completed;
             try
             {
-                var result = await source.RecheckSingleItemWhenIdleAsync(itemId).ConfigureAwait(false);
+                var result = await source.RecheckSingleItemWhenIdleAsync(itemId, requestToken).ConfigureAwait(false);
                 completed = job with { State = "completed", Result = result };
             }
             catch (AcademicRecheckBusyException) { completed = job with { State = "busy" }; }

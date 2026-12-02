@@ -22,14 +22,16 @@ internal sealed class MemoryControlService : IAsyncDisposable
     private int _disposed;
 
     internal MemoryControlService(IAcademicDrawerSource source, Dispatcher dispatcher, string version,
-        Func<ArchiveRequestedInterval, CancellationToken, Task<GroupBackfillControlResult>> retryGroupBackfill,
-        Func<IReadOnlyCollection<string>, IReadOnlyList<QqAiAssistant.Platform.Windows.Storage.ArchiveTimelineReceipt>>? listBackfillIssues = null)
+        Func<ArchiveRequestedInterval, CancellationToken, CancellationToken, Task<GroupBackfillControlResult>> retryGroupBackfill,
+        Func<IReadOnlyCollection<string>, IReadOnlyList<QqAiAssistant.Platform.Windows.Storage.ArchiveTimelineReceipt>>? listBackfillIssues = null,
+        string? pipeName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(dispatcher);
         _dispatcher = dispatcher;
         _router = new(source, version, retryGroupBackfill, _lifetime.Token, listBackfillIssues);
-        _pipeName = AriorControlProtocol.PipeNameForCurrentUser();
+        _pipeName = pipeName ?? AriorControlProtocol.PipeNameForCurrentUser();
+        AriorControlProtocol.ValidatePipeName(_pipeName);
         _listener = Task.Run(ListenAsync);
     }
 
@@ -72,26 +74,73 @@ internal sealed class MemoryControlService : IAsyncDisposable
         finally { Volatile.Write(ref _listening, 0); }
     }
 
-    private async Task ServeAsync(Stream pipe, CancellationToken token)
+    private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
         JsonObject result;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var stopReading = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var disconnect = Task.CompletedTask;
         try
         {
-            var request = await AriorControlProtocol.ReadLineAsync(pipe,
-                AriorControlProtocol.MaximumRequestBytes, token).ConfigureAwait(false);
-            if (request is null) return;
-            // The router validates on the dispatcher, reads the current account/scope snapshot on the thread pool,
-            // then builds the reply and invokes any action back on the dispatcher.
-            // No request stores a snapshot that could later expose a previous account or hidden group.
-            result = await _dispatcher.InvokeAsync(() => _router.HandleAsync(request), DispatcherPriority.Background, token)
-                .Task.Unwrap().WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var request = await AriorControlProtocol.ReadLineAsync(pipe,
+                    AriorControlProtocol.MaximumRequestBytes, token).ConfigureAwait(false);
+                if (request is null) return;
+                if (request.TryGetPropertyValue(AriorControlProtocol.DeadlineField, out var deadline))
+                {
+                    request.Remove(AriorControlProtocol.DeadlineField);
+                    if (deadline is not JsonValue value || !value.TryGetValue<long>(out var ticks) ||
+                        ticks < 0 || ticks > DateTimeOffset.MaxValue.UtcTicks)
+                        throw new InvalidDataException("Invalid request deadline.");
+                    var remaining = TimeSpan.FromTicks(ticks - DateTimeOffset.UtcNow.UtcTicks);
+                    if (remaining <= TimeSpan.Zero) operation.Cancel();
+                    else if (remaining <= TimeSpan.FromSeconds(10)) operation.CancelAfter(remaining);
+                }
+                disconnect = ObserveDisconnectAsync(pipe, operation, stopReading.Token);
+                var active = operation.Token;
+                result = await _dispatcher.InvokeAsync(() => _router.HandleAsync(request, active), DispatcherPriority.Background, active)
+                    .Task.Unwrap().WaitAsync(active).ConfigureAwait(false);
+                active.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                result = AriorControlProtocol.Error("arior_timeout", "Arior control did not respond in time. Check status before retrying an action.");
+            }
+            catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
+            {
+                result = AriorControlProtocol.Error("invalid_request", "Arior control requires one bounded JSON request with known arguments.");
+            }
+            // A caller normally closes immediately after a successful reply. A failed write still cancels admission.
+            stopReading.Cancel();
+            await disconnect.ConfigureAwait(false);
+            await AriorControlProtocol.WriteLineAsync(pipe, result, AriorControlProtocol.MaximumResponseBytes, token).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
+        catch (IOException)
         {
-            result = AriorControlProtocol.Error("invalid_request", "Arior control requires one bounded JSON request with known arguments.");
+            operation.Cancel();
+            throw;
         }
-        await AriorControlProtocol.WriteLineAsync(pipe, result,
-            AriorControlProtocol.MaximumResponseBytes, token).ConfigureAwait(false);
+        catch (InvalidOperationException) when (!pipe.IsConnected)
+        {
+            operation.Cancel();
+        }
+        finally
+        {
+            stopReading.Cancel();
+            await disconnect.ConfigureAwait(false);
+        }
+    }
+
+    // A caller sends one frame and then only reads. EOF, a broken pipe or a second frame ends its request.
+    private static async Task ObserveDisconnectAsync(NamedPipeServerStream pipe, CancellationTokenSource operation, CancellationToken stop)
+    {
+        try { await pipe.ReadAsync(new byte[1], stop).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+        catch (ObjectDisposedException) { }
+        catch (IOException) { }
+        catch (InvalidOperationException) when (!pipe.IsConnected) { }
+        if (!stop.IsCancellationRequested) operation.Cancel();
     }
 
     public async ValueTask DisposeAsync()

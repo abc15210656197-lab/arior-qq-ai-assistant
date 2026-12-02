@@ -19,10 +19,12 @@ public sealed partial class LiveDesktopSession
         return keys.Length == 0 ? [] : _archive.ListUnfinishedHistoryRequests(keys, DateTimeOffset.UtcNow.AddDays(-14), 100);
     }
 
-    internal Task<GroupBackfillControlResult> RetryExactGroupBackfillAsync(ArchiveRequestedInterval window, CancellationToken token) =>
-        HistoryBackgroundWork.RunAsync(() => RetryExactGroupBackfillCoreAsync(window, token), token);
+    internal Task<GroupBackfillControlResult> RetryExactGroupBackfillAsync(ArchiveRequestedInterval window, CancellationToken token,
+        CancellationToken requestToken) =>
+        HistoryBackgroundWork.RunAsync(() => RetryExactGroupBackfillCoreAsync(window, token, requestToken), token);
 
-    private async Task<GroupBackfillControlResult> RetryExactGroupBackfillCoreAsync(ArchiveRequestedInterval window, CancellationToken token)
+    private async Task<GroupBackfillControlResult> RetryExactGroupBackfillCoreAsync(ArchiveRequestedInterval window, CancellationToken token,
+        CancellationToken requestToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
@@ -39,10 +41,8 @@ public sealed partial class LiveDesktopSession
                 return Finished("already_finished", receipt);
             if (receipt?.State is not (ArchiveTimelineReceiptState.Failed or ArchiveTimelineReceiptState.Paused))
                 return new("no_failed_receipt");
-            var login = await _client.GetLoginInfoAsync(lifetime.Token).ConfigureAwait(false);
-            if (login.UserId != account) return new("failed", Failure: HistoryFailureCode.SourceIdentityMismatch);
-
             // Use the normal serialized, checkpointed worker, including source and retry-circuit backoff.
+            requestToken.ThrowIfCancellationRequested();
             _historyCancellation?.Dispose();
             _historyCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             var readiness = await BackfillConversationsAsync([conversation], window.StartUtc, window.EndUtc,
@@ -50,6 +50,8 @@ public sealed partial class LiveDesktopSession
             var observed = ReadReceipt();
             if (readiness.RequestsFinished && observed?.State == ArchiveTimelineReceiptState.Finished)
                 return Finished("completed", observed, readiness.Warnings.Count);
+            if (readiness.Issues.Any(issue => issue.ErrorCode == HistoryFailureCode.SourceIdentityMismatch))
+                return new("failed", Failure: HistoryFailureCode.SourceIdentityMismatch);
             return new("unfinished", ReceiptObservedUtc: observed?.ObservedUtc,
                 Failure: readiness.Issues.FirstOrDefault()?.ErrorCode ?? HistoryFailureCode.Incomplete,
                 ConflictWarnings: readiness.Warnings.Count);

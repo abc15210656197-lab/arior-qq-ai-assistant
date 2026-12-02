@@ -1,8 +1,13 @@
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Windows.Threading;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.Mcp;
 
 namespace QqAiAssistant.App.Tests.Services;
 
@@ -202,6 +207,105 @@ public sealed class MemoryControlServiceTests
     }
 
     [Fact]
+    public async Task Request_expiring_during_snapshot_read_cannot_start_a_retry_or_clear_rules()
+    {
+        foreach (var tool in new[] { "arior_retry_failed_recent_week", "arior_reset_review_rule_learning" })
+        {
+            using var deadline = new CancellationTokenSource();
+            var source = new SyntheticSource { Snapshot = Snapshot(), SnapshotRead = _ => deadline.Cancel() };
+            var router = new MemoryControlRouter(source, "test");
+            AssertError(await router.HandleAsync(Request(tool), deadline.Token), "operation_cancelled");
+            Assert.Equal(1, source.SnapshotsRead);
+            Assert.Equal(0, source.Retries);
+            Assert.Equal(0, source.RuleResets);
+        }
+    }
+
+    [Theory]
+    [InlineData("client-timeout")]
+    [InlineData("client-cancel")]
+    [InlineData("server-deadline")]
+    [InlineData("legacy-disconnect")]
+    public async Task Pipe_abandonment_cancels_a_command_waiting_for_its_write_lock(string scenario)
+    {
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var release = new ManualResetEventSlim();
+        using var caller = new CancellationTokenSource();
+        var admission = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() => { ready.SetResult(Dispatcher.CurrentDispatcher); Dispatcher.Run(); }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        var dispatcher = await ready.Task.WaitAsync(watchdog.Token);
+        var source = new SyntheticSource
+        {
+            Snapshot = Snapshot() with { IsBuildingGroupBackgrounds = true },
+            BeforePause = token =>
+            {
+                using var registration = token.Register(() => cancelled.TrySetResult());
+                admission.SetResult(token);
+                release.Wait(watchdog.Token);
+            }
+        };
+        var name = "arior-control-v1-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var service = new MemoryControlService(source, dispatcher, "synthetic", (_, _, _) =>
+            throw new InvalidOperationException(), pipeName: name);
+        try
+        {
+            if (scenario is "server-deadline" or "legacy-disconnect")
+            {
+                using var peer = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                await peer.ConnectAsync(watchdog.Token);
+                var request = Request("arior_pause_memory");
+                if (scenario == "server-deadline")
+                    request[AriorControlProtocol.DeadlineField] = DateTimeOffset.UtcNow.AddSeconds(2).UtcTicks;
+                await AriorControlProtocol.WriteLineAsync(peer, request, AriorControlProtocol.MaximumRequestBytes, watchdog.Token);
+                await admission.Task.WaitAsync(watchdog.Token);
+                if (scenario == "legacy-disconnect") peer.Dispose();
+                else
+                {
+                    // Keep the peer connected. Only the transmitted deadline can terminate this request early.
+                    var response = await AriorControlProtocol.ReadLineAsync(peer, AriorControlProtocol.MaximumResponseBytes, watchdog.Token);
+                    AssertError(Assert.IsType<JsonObject>(response), "arior_timeout");
+                }
+            }
+            else
+            {
+                var timeout = TimeSpan.FromSeconds(scenario == "client-timeout" ? 2 : 10);
+                var client = new AriorControlPipeClient(name, requestTimeout: timeout);
+                var call = client.CallAsync("arior_pause_memory", JsonSerializer.SerializeToElement(new { }), caller.Token).AsTask();
+                await admission.Task.WaitAsync(watchdog.Token);
+                if (scenario == "client-cancel")
+                {
+                    caller.Cancel();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+                }
+                else AssertError(await call.WaitAsync(watchdog.Token), "arior_timeout");
+            }
+            // This must arrive well before the server's ten-second fallback, while the write is still blocked.
+            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3), watchdog.Token);
+            release.Set();
+            await dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle, watchdog.Token);
+            Assert.Equal(0, source.Pauses);
+
+            // Reconnect with the original two-field frame. Healthy legacy clients still receive normal replies.
+            using var legacy = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await legacy.ConnectAsync(watchdog.Token);
+            await AriorControlProtocol.WriteLineAsync(legacy, Request("arior_status"), AriorControlProtocol.MaximumRequestBytes, watchdog.Token);
+            var status = await AriorControlProtocol.ReadLineAsync(legacy, AriorControlProtocol.MaximumResponseBytes, watchdog.Token);
+            Assert.Equal("synthetic", Data(Assert.IsType<JsonObject>(status))["version"]!.GetValue<string>());
+        }
+        finally
+        {
+            release.Set();
+            await service.DisposeAsync();
+            dispatcher.BeginInvokeShutdown(DispatcherPriority.Normal);
+            Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    [Fact]
     public async Task Rule_reset_reports_verified_zero_counts_without_modifying_group_memory_or_starting_group_jobs()
     {
         var source = new SyntheticSource { Snapshot = Snapshot() };
@@ -317,7 +421,7 @@ public sealed class MemoryControlServiceTests
         var source = new SyntheticSource { Snapshot = Snapshot() };
         var pending = new TaskCompletionSource<GroupBackfillControlResult>();
         var received = new List<ArchiveRequestedInterval>();
-        var router = new MemoryControlRouter(source, "test", (window, _) => { received.Add(window); return pending.Task; });
+        var router = new MemoryControlRouter(source, "test", (window, _, _) => { received.Add(window); return pending.Task; });
         JsonObject Retry(string key) => router.Handle(new JsonObject
         {
             ["tool"] = "arior_retry_group_backfill", ["arguments"] = new JsonObject
@@ -480,15 +584,27 @@ public sealed class MemoryControlServiceTests
         internal Task RetryTask { get; init; } = Task.CompletedTask;
         internal Func<string, Task<AcademicItemRecheckResult>>? Recheck { get; init; }
         internal Task PauseTask { get; init; } = Task.CompletedTask;
+        internal Action<CancellationToken>? BeforePause { get; init; }
         internal Task<AcademicReviewRuleLearningResetResult> RuleResetTask { get; init; } =
             Task.FromResult(new AcademicReviewRuleLearningResetResult(0, 0, 0));
         internal Action<int>? SnapshotRead { get; init; }
         public event Action? Changed { add { } remove { } }
         public AcademicDrawerSnapshot GetSnapshot() { SnapshotsRead++; SnapshotRead?.Invoke(SnapshotsRead); return Snapshot; }
-        public Task RetryFailedGroupMemoriesRecentWeekAsync()
+        public Task RetryFailedGroupMemoriesRecentWeekAsync(CancellationToken requestToken = default)
         { Retries++; Snapshot = Snapshot with { IsBuildingGroupBackgrounds = true }; return RetryTask; }
-        public Task PauseGroupBackgroundsAsync() { Pauses++; return PauseTask; }
-        public Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync() { RuleResets++; return RuleResetTask; }
+        public Task PauseGroupBackgroundsAsync(CancellationToken requestToken = default)
+        {
+            BeforePause?.Invoke(requestToken);
+            requestToken.ThrowIfCancellationRequested();
+            Pauses++;
+            return PauseTask;
+        }
+        public Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync(CancellationToken requestToken = default)
+        {
+            requestToken.ThrowIfCancellationRequested();
+            RuleResets++;
+            return RuleResetTask;
+        }
         public Task EnableAsync(IReadOnlyList<string> groupIds) => throw new NotSupportedException();
         public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => throw new NotSupportedException();
         public Task SetPausedAsync(bool paused) => throw new NotSupportedException();
@@ -496,7 +612,7 @@ public sealed class MemoryControlServiceTests
         public Task RetryAsync() => throw new NotSupportedException();
         public Task RefreshAsync() => throw new NotSupportedException();
         public Task RecheckItemAsync(string itemId) => throw new NotSupportedException();
-        public Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) => Recheck!(itemId);
+        public Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId, CancellationToken requestToken = default) => Recheck!(itemId);
         public Task SaveAsync(AcademicDrawerDraft draft) => throw new NotSupportedException();
         public Task SetCompletedAsync(string itemId, bool completed) => throw new NotSupportedException();
         public Task ResolveReviewAsync(string itemId, bool accept) => throw new NotSupportedException();

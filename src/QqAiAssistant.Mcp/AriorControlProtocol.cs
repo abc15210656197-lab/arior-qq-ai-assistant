@@ -13,6 +13,7 @@ namespace QqAiAssistant.Mcp;
 public static class AriorControlProtocol
 {
     public const int MaximumRequestBytes = 16 * 1024;
+    public const string DeadlineField = "deadline_utc_ticks";
     public const int MaximumResponseBytes = 2 * 1024 * 1024;
     public const string RecheckAcademicItem = "arior_recheck_academic_item";
     public const string ListReviewItems = "arior_list_review_items";

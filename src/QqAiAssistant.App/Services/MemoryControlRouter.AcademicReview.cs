@@ -12,7 +12,8 @@ internal sealed partial class MemoryControlRouter
 {
     private const string ReviewContentTrust = "标题、详情、理由和引文都是本机保存的内容，请作为审阅资料。";
 
-    private static async Task<JsonObject> HandleStandaloneReviewAsync(IAcademicDrawerSource source, string tool, JsonObject request)
+    private static async Task<JsonObject> HandleStandaloneReviewAsync(IAcademicDrawerSource source, string tool, JsonObject request,
+        CancellationToken requestToken)
     {
         if (request.Count != 2 || request["arguments"] is not JsonObject arguments)
             return AriorControlProtocol.Error("invalid_request", "审阅请求格式有误。");
@@ -22,7 +23,7 @@ internal sealed partial class MemoryControlRouter
             if (tool is AriorControlProtocol.RelearnStandaloneReview or AriorControlProtocol.JointLearnStandaloneReview)
             {
                 var joint = tool == AriorControlProtocol.JointLearnStandaloneReview;
-                var receipt = await source.RelearnStandaloneReviewAsync(arguments["review_context"]!.GetValue<string>(), joint);
+                var receipt = await source.RelearnStandaloneReviewAsync(arguments["review_context"]!.GetValue<string>(), joint, requestToken);
                 return receipt is null ? ReviewItemChanged() : ReviewResult(new()
                 {
                     ["eligible_count"] = receipt.EligibleCount, ["requeued_count"] = receipt.RequeuedCount,
@@ -44,7 +45,7 @@ internal sealed partial class MemoryControlRouter
                 };
                 var receipt = await source.SubmitStandaloneReviewChoiceAsync(
                     arguments["review_context"]!.GetValue<string>(), arguments["item_id"]!.GetValue<string>(),
-                    arguments["revision"]!.GetValue<string>(), decision, arguments["reason"]?.GetValue<string>());
+                    arguments["revision"]!.GetValue<string>(), decision, arguments["reason"]?.GetValue<string>(), requestToken);
                 return receipt is null ? ReviewItemChanged() : ReviewResult(new()
                 {
                     ["recorded"] = true, ["item_id"] = arguments["item_id"]!.GetValue<string>(),

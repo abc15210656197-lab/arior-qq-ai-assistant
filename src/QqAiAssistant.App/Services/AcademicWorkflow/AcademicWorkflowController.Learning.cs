@@ -157,11 +157,12 @@ internal sealed partial class AcademicWorkflowController
         store.ClearLearnedMemory();
     });
 
-    public async Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync()
+    public async Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync(CancellationToken requestToken = default)
     {
         AcademicReviewRuleLearningResetResult? result = null;
         await ChangeLearningAsync(store =>
         {
+            requestToken.ThrowIfCancellationRequested();
             ResetLearningRun();
             store.ClearLearnedMemory();
             var state = store.ReadLearningSnapshot();

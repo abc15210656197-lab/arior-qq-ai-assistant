@@ -10,9 +10,9 @@ internal interface IAcademicDrawerSource
     AcademicDrawerSnapshot GetScheduleSnapshot() => GetSnapshot();
     AcademicStandaloneReviewSnapshot? ReadStandaloneReview() => null;
     Task<AcademicStandaloneReviewLabel?> SubmitStandaloneReviewChoiceAsync(string context, string itemId,
-        string revision, AcademicStandaloneReviewDecision decision, string? reason) =>
+        string revision, AcademicStandaloneReviewDecision decision, string? reason, CancellationToken requestToken = default) =>
         Task.FromException<AcademicStandaloneReviewLabel?>(new NotSupportedException("当前学业数据源不支持独立审阅。"));
-    Task<AcademicStandaloneRelearnResult?> RelearnStandaloneReviewAsync(string context, bool joint = false) =>
+    Task<AcademicStandaloneRelearnResult?> RelearnStandaloneReviewAsync(string context, bool joint = false, CancellationToken requestToken = default) =>
         Task.FromException<AcademicStandaloneRelearnResult?>(new NotSupportedException("当前学业数据源不支持重新学习独立审阅。"));
     Task EnableAsync(IReadOnlyList<string> groupIds);
     Task EnableCommunityAsync(IReadOnlyList<string> groupIds);
@@ -29,7 +29,7 @@ internal interface IAcademicDrawerSource
     /// <summary>Clears all pending extraction jobs and cancels any unfinished archive refresh or resummary without deleting saved items or ledger history.</summary>
     Task ClearPendingQueueAsync() => Task.CompletedTask;
     Task RecheckItemAsync(string itemId);
-    Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) =>
+    Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId, CancellationToken requestToken = default) =>
         Task.FromException<AcademicItemRecheckResult>(new NotSupportedException("此数据源不支持后台核对事项。"));
     Task SaveAsync(AcademicDrawerDraft draft);
     Task SetCompletedAsync(string itemId, bool completed);
@@ -88,7 +88,7 @@ internal interface IAcademicDrawerSource
         Task.FromException(new NotSupportedException("当前数据源不支持首次全量记忆整理。"));
     Task BuildGroupBackgroundAsync(string groupId) =>
         Task.FromException(new NotSupportedException("当前数据源不支持逐群更新记忆。"));
-    Task RetryFailedGroupMemoriesRecentWeekAsync() =>
+    Task RetryFailedGroupMemoriesRecentWeekAsync(CancellationToken requestToken = default) =>
         Task.FromException(new NotSupportedException("当前数据源不支持近一周重试。"));
     Task SaveGroupBackgroundSummaryAsync(string groupId, string text, string? expectedVersion) =>
         Task.FromException(new NotSupportedException("当前数据源不支持编辑记忆正文。"));
@@ -98,9 +98,9 @@ internal interface IAcademicDrawerSource
     Task<MemoryEditProposal> ProposeMemoryEditAsync(string target, string text, string instruction,
         CancellationToken cancellationToken) =>
         Task.FromException<MemoryEditProposal>(new NotSupportedException("当前数据源不支持 AI 帮改。"));
-    Task PauseGroupBackgroundsAsync() =>
+    Task PauseGroupBackgroundsAsync(CancellationToken requestToken = default) =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持暂停群聊背景阅读。"));
-    Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync() =>
+    Task<AcademicReviewRuleLearningResetResult> ResetReviewRuleLearningAsync(CancellationToken requestToken = default) =>
         Task.FromException<AcademicReviewRuleLearningResetResult>(new NotSupportedException("当前数据源不支持清空待确认规则。"));
     Task ClearGeneratedGroupBackgroundsAsync() =>
         Task.FromException(new NotSupportedException("当前学业数据源不支持清除自动整理的群背景。"));

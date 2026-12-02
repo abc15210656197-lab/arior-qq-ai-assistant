@@ -36,12 +36,14 @@ public sealed class AriorControlPipeClient
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { return AriorControlProtocol.Error("arior_unavailable", "Arior is not running or its control service is unavailable."); }
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var deadline = DateTimeOffset.UtcNow.Add(_requestTimeout);
         request.CancelAfter(_requestTimeout);
         try
         {
             await AriorControlProtocol.WriteLineAsync(pipe, new JsonObject
             {
-                ["tool"] = tool, ["arguments"] = JsonNode.Parse(arguments.GetRawText())
+                ["tool"] = tool, ["arguments"] = JsonNode.Parse(arguments.GetRawText()),
+                [AriorControlProtocol.DeadlineField] = deadline.UtcTicks
             }, AriorControlProtocol.MaximumRequestBytes, request.Token).ConfigureAwait(false);
             var result = await AriorControlProtocol.ReadLineAsync(pipe, AriorControlProtocol.MaximumResponseBytes, request.Token).ConfigureAwait(false)
                 ?? throw new InvalidDataException("Missing control response.");

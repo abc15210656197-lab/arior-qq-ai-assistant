@@ -213,14 +213,16 @@ public sealed class AriorControlTests
     }
 
     [Fact]
-    public async Task PipeClientSendsOnlyToolAndArgumentsAndPreservesUserText()
+    public async Task PipeClientSendsToolArgumentsAndItsOwnRequestDeadlineAndPreservesUserText()
     {
         var name = NewPipe();
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var requestedTimeout = TimeSpan.FromSeconds(3);
+        var earliestDeadline = DateTimeOffset.UtcNow.Add(requestedTimeout);
         var serverTask = ServeAsync();
-        var client = new AriorControlPipeClient(name);
+        var client = new AriorControlPipeClient(name, requestTimeout: requestedTimeout);
         var result = await client.CallAsync("arior_get_group_memory", JsonSerializer.SerializeToElement(new { group_id = "20001" }), lifetime.Token);
         await serverTask;
         Assert.Equal("用户修改的完整正文\n下一行", result["structuredContent"]!["text"]!.GetValue<string>());
@@ -230,7 +232,9 @@ public sealed class AriorControlTests
             await pipe.WaitForConnectionAsync(lifetime.Token);
             var request = Assert.IsType<JsonObject>(await AriorControlProtocol.ReadLineAsync(pipe,
                 AriorControlProtocol.MaximumRequestBytes, lifetime.Token));
-            Assert.Equal(new[] { "tool", "arguments" }, request.Select(pair => pair.Key).ToArray());
+            Assert.Equal(new[] { "tool", "arguments", AriorControlProtocol.DeadlineField }, request.Select(pair => pair.Key).ToArray());
+            Assert.InRange(request[AriorControlProtocol.DeadlineField]!.GetValue<long>(), earliestDeadline.UtcTicks,
+                DateTimeOffset.UtcNow.Add(requestedTimeout).UtcTicks);
             Assert.Equal("arior_get_group_memory", request["tool"]!.GetValue<string>());
             Assert.Equal("20001", request["arguments"]!["group_id"]!.GetValue<string>());
             await AriorControlProtocol.WriteLineAsync(pipe, AriorControlProtocol.Result(new JsonObject

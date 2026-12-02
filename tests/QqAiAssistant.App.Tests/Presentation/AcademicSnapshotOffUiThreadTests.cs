@@ -485,7 +485,7 @@ public sealed class AcademicSnapshotOffUiThreadTests
             return CaptureBeforeGate ? captured : _snapshot;
         }
 
-        public Task PauseGroupBackgroundsAsync()
+        public Task PauseGroupBackgroundsAsync(CancellationToken requestToken = default)
         {
             PauseThread = Environment.CurrentManagedThreadId;
             return Task.CompletedTask;

@@ -22,7 +22,8 @@ internal sealed partial class AcademicWorkflowController
 
     public Task InitializeGroupMemoriesAsync() => StartGroupMemories(initialize: true);
 
-    public Task RetryFailedGroupMemoriesRecentWeekAsync() => StartGroupMemories(initialize: false, retryRecentWeek: true);
+    public Task RetryFailedGroupMemoriesRecentWeekAsync(CancellationToken requestToken = default) =>
+        StartGroupMemories(initialize: false, retryRecentWeek: true, requestToken: requestToken);
 
     public Task BuildGroupBackgroundAsync(string groupId)
     {
@@ -30,12 +31,14 @@ internal sealed partial class AcademicWorkflowController
         return StartGroupMemories(initialize: false, groupId);
     }
 
-    private Task StartGroupMemories(bool initialize, string? groupId = null, bool retryRecentWeek = false)
+    private Task StartGroupMemories(bool initialize, string? groupId = null, bool retryRecentWeek = false,
+        CancellationToken requestToken = default)
     {
         var rebuildFromScratch = initialize;
         Task task;
         lock (_gate)
         {
+            requestToken.ThrowIfCancellationRequested();
             if (_clearingGroupBackgrounds) throw new InvalidOperationException("正在清除自动整理内容，请稍后再试。");
             if (_disposed || _store is not { } store || _account is not { } account)
                 throw new InvalidOperationException("请先连接 QQ 本机归档。");
@@ -59,6 +62,7 @@ internal sealed partial class AcademicWorkflowController
             var selection = CaptureProviderOverride() ?? (initialize || retryRecentWeek
                 ? AcademicGroupBackgroundModelSelection.InitialMemory(_client)
                 : _captureBackgroundModel?.Invoke() ?? throw new InvalidOperationException("请先选择模型，再整理群背景。"));
+            requestToken.ThrowIfCancellationRequested();
             _running?.Cancel();
             _itemRecheckRun?.Cancel();
             ResetCommunityRun();
@@ -82,10 +86,11 @@ internal sealed partial class AcademicWorkflowController
         return task;
     }
 
-    public Task PauseGroupBackgroundsAsync()
+    public Task PauseGroupBackgroundsAsync(CancellationToken requestToken = default)
     {
         lock (_gate)
         {
+            requestToken.ThrowIfCancellationRequested();
             if (_disposed || _groupBackgroundRun is not { IsCancellationRequested: false } operation) return Task.CompletedTask;
             operation.Cancel();
             FinishGroupBackgroundActivity();
