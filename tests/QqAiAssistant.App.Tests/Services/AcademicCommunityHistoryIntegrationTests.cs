@@ -303,6 +303,81 @@ public sealed class AcademicCommunityHistoryIntegrationTests
         AssertLedger(saved, successes: 3);
     }
 
+    [Fact]
+    public async Task ScheduledAndResumedReadingSendTheSameLookupSequenceAndSaveTheSameBoundEvidence()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var date = now.AddDays(2).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        const string anchorText = "这次还是照之前的安排，在东区集合。";
+        var historyText = $"观测活动在 {date} 19:00 于东区集合。";
+        var history = Message("parity-history", historyText, now.AddHours(-4));
+        var anchor = Message("parity-anchor", anchorText, now.AddMinutes(-5));
+
+        var scheduled = await ReadAsync(resume: false);
+        var resumed = await ReadAsync(resume: true);
+
+        Assert.Equal(scheduled.Prompts, resumed.Prompts);
+        Assert.Equal(scheduled.Evidence, resumed.Evidence);
+        Assert.Equal(history.MessageId, resumed.Evidence.Source.MessageId);
+        Assert.Equal(historyText, resumed.Evidence.Quote);
+
+        async Task<(string[] Prompts, AcademicScheduleEvidence Evidence)> ReadAsync(bool resume)
+        {
+            using var fixture = new ArchiveFixture();
+            var archive = fixture.Open();
+            archive.Ingest([Envelope(anchor), Envelope(history)]);
+            var store = new AcademicWorkflowStore(archive, "10001");
+            var enabled = now.AddHours(-4);
+            store.Enable(["10009"], enabled);
+            store.SetCommunityScope([anchor.GroupId], enabled);
+            var rules = AcademicReadingRule.Defaults();
+            rules[^1] = rules[^1] with { Reading = rules[^1].Options with { CommunityOverlapMessages = 0 } };
+            store.SaveReadingRules(rules, new HashSet<string> { "10009" }, new HashSet<string> { anchor.GroupId }, enabled);
+            var resumedThrough = now.AddMinutes(-1);
+            var snapshot = store.Snapshot();
+            var cursor = now.AddMinutes(-210);
+            Assert.True(store.TryApplyCommunityBatch(snapshot.CommunityAuthorizationVersion, snapshot.CommunityThroughUtc!.Value,
+                cursor, []));
+            if (resume)
+            {
+                var source = new AcademicSource(anchor.MessageId, anchor.GroupId, anchor.GroupDisplayName,
+                    anchor.ServerTimestampUtc, IsCommunity: true);
+                Assert.True(store.RegisterCommunityWindow(snapshot.CommunityAuthorizationVersion, cursor,
+                    resumedThrough, [source], advanceCursor: true));
+            }
+
+            var client = new LookupSequenceClient(date, anchorText, historyText);
+            await using (var controller = OpenController(archive, client))
+            {
+                if (resume) Assert.True(await (Task<bool>)RunController(controller, "ProcessCommunityRetryAsync"));
+                else await RunController(controller, "ProcessCommunityAsync");
+            }
+
+            Assert.Collection(client.Requests,
+                initial =>
+                {
+                    var notice = Assert.Single(initial.Evidence);
+                    Assert.False(notice.AcademicTranscriptOnly);
+                    Assert.Null(notice.AcademicLookupStatus);
+                },
+                reread =>
+                {
+                    Assert.True(reread.Evidence[0].AcademicTranscriptOnly);
+                    Assert.Equal(historyText, reread.Evidence[0].Text);
+                    Assert.Contains(reread.Evidence, item => item.AcademicLookupStatus?.Contains("1 条新的材料", StringComparison.Ordinal) == true);
+                });
+            store = new AcademicWorkflowStore(fixture.Open(), "10001");
+            AssertAttempt(store, anchor, succeeded: true, attempts: 1);
+            var run = Assert.Single(store.ReadProcessingLedger());
+            Assert.Equal(resume ? "继续已登记消息" : "定时周期触发", run.TriggerReason);
+            if (resume) Assert.Equal(resumedThrough, store.Snapshot().CommunityThroughUtc);
+            else Assert.True(store.Snapshot().CommunityThroughUtc > resumedThrough);
+            var item = Assert.Single(store.Snapshot().Items);
+            var evidence = Assert.IsType<AcademicScheduleEvidence>(item.Value.ScheduleEvidence);
+            return (client.Requests.Select(request => CodexCliAiClient.Prepare(request).Prompt).ToArray(), evidence);
+        }
+    }
+
     private static CanonicalMessage[] SeedScheduledRead(EncryptedMessageArchive archive)
     {
         var now = DateTimeOffset.UtcNow;
@@ -315,7 +390,7 @@ public sealed class AcademicCommunityHistoryIntegrationTests
         return rows;
     }
 
-    private static AcademicWorkflowController OpenController(EncryptedMessageArchive archive, SplittingClient client)
+    private static AcademicWorkflowController OpenController(EncryptedMessageArchive archive, ILocalAiClient client)
     {
         var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
         typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
@@ -371,6 +446,38 @@ public sealed class AcademicCommunityHistoryIntegrationTests
             if (code == "output_limit")
                 return Task.FromResult(new AiCompletion("[", AiCompletionStatus.Incomplete, "length"));
             throw new LocalAiException(code, "合成测试容量限制");
+        }
+    }
+
+    private sealed class LookupSequenceClient(string date, string anchorText, string historyText) : ILocalAiClient
+    {
+        internal List<AiRequest> Requests { get; } = [];
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            var anchor = Assert.Single(request.Evidence, item => !item.AcademicTranscriptOnly && item.Text == anchorText);
+            string reply;
+            if (Requests.Count == 1)
+            {
+                reply = """
+                    [{"source":"m1","items":[],"disposition":"background",
+                      "lookup":{"complete":false,"missing":["date"],"direction":"earlier"}}]
+                    """;
+            }
+            else
+            {
+                var history = Assert.Single(request.Evidence, item => item.AcademicTranscriptOnly && item.Text == historyText);
+                reply = JsonSerializer.Serialize(new[] { new { source = anchor.MessageId, disposition = "actionable", items = new[] { new
+                {
+                    title = "观测活动", kind = "event", change = "create", evidence = anchor.Text,
+                    date, time = "19:00", schedule_source = history.MessageId, schedule_evidence = historyText
+                } } } });
+            }
+            return Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
         }
     }
 
