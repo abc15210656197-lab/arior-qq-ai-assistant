@@ -112,6 +112,13 @@ public sealed record ModelActivitySnapshot(
     public bool IsAccountQuotaLimited { get; init; }
 }
 
+internal readonly record struct ModelActivityStatus(
+    int ActiveCallCount,
+    bool IsRateLimited,
+    DateTimeOffset? RateLimitRetryAtUtc,
+    string? RateLimitMessage,
+    bool IsAccountQuotaLimited);
+
 /// <summary>
 /// In-memory session telemetry and live-abort hub covering all AI model calls across the application.
 /// Full context previews, live streaming reasoning/output, and raw replies are kept strictly in memory
@@ -127,6 +134,7 @@ public sealed class ModelActivityHub
 
     public static ModelActivityHub? Current { get; set; }
 
+    private readonly TimeProvider _clock;
     private readonly Lock _gate = new();
     private readonly List<CallEntry> _active = [];
     private readonly LinkedList<ModelActivityCallSnapshot> _recent = new();
@@ -137,6 +145,10 @@ public sealed class ModelActivityHub
     private TokenAuditProvider? _rateLimitProvider;
     private DateTimeOffset? _rateLimitRetryAtUtc;
     private string? _rateLimitMessage;
+
+    public ModelActivityHub() : this(TimeProvider.System) { }
+
+    internal ModelActivityHub(TimeProvider clock) => _clock = clock;
 
     public event Action? Changed;
 
@@ -225,7 +237,7 @@ public sealed class ModelActivityHub
             subtitle,
             resolvedModel,
             string.IsNullOrWhiteSpace(reasoningEffort) ? request.ReasoningEffort : reasoningEffort,
-            DateTimeOffset.UtcNow,
+            _clock.GetUtcNow(),
             totalInputBytes,
             materials,
             messagePreviews,
@@ -243,13 +255,19 @@ public sealed class ModelActivityHub
         return new ModelActivityLease(this, entry);
     }
 
+    internal ModelActivityStatus GetStatus()
+    {
+        var now = _clock.GetUtcNow();
+        lock (_gate)
+            return ReadStatusLocked(now);
+    }
+
     public ModelActivitySnapshot GetSnapshot()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         lock (_gate)
         {
-            var effectiveRateLimited = _isRateLimited &&
-                (_rateLimitRetryAtUtc is null || _rateLimitRetryAtUtc > now);
+            var status = ReadStatusLocked(now);
             var active = _active.Select(e => e.ToSnapshot()).ToArray();
             var recent = _recent.ToArray();
             var model = active.Length > 0 ? active[^1].ModelId : (_lastModelId ?? string.Empty);
@@ -257,14 +275,26 @@ public sealed class ModelActivityHub
                 active,
                 recent,
                 model,
-                effectiveRateLimited,
-                effectiveRateLimited ? _rateLimitRetryAtUtc : null,
-                effectiveRateLimited ? _rateLimitMessage : null,
+                status.IsRateLimited,
+                status.RateLimitRetryAtUtc,
+                status.RateLimitMessage,
                 _version)
             {
-                IsAccountQuotaLimited = effectiveRateLimited && _rateLimitIsAccountQuota
+                IsAccountQuotaLimited = status.IsAccountQuotaLimited
             };
         }
+    }
+
+    private ModelActivityStatus ReadStatusLocked(DateTimeOffset now)
+    {
+        var effectiveRateLimited = _isRateLimited &&
+            (_rateLimitRetryAtUtc is null || _rateLimitRetryAtUtc > now);
+        return new ModelActivityStatus(
+            _active.Count,
+            effectiveRateLimited,
+            effectiveRateLimited ? _rateLimitRetryAtUtc : null,
+            effectiveRateLimited ? _rateLimitMessage : null,
+            effectiveRateLimited && _rateLimitIsAccountQuota);
     }
 
     public bool AbortCall(string callId)
@@ -337,7 +367,7 @@ public sealed class ModelActivityHub
     public void ObserveProviderCooldown(DateTimeOffset? retryAtUtc, string? message = null,
         bool isAccountQuota = true, TokenAuditProvider? provider = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         var changed = false;
         lock (_gate)
         {
@@ -464,7 +494,7 @@ public sealed class ModelActivityHub
         {
             if (!_active.Remove(entry)) return;
             entry.Outcome = outcome;
-            entry.FinishedAtUtc = DateTimeOffset.UtcNow;
+            entry.FinishedAtUtc = _clock.GetUtcNow();
             entry.Usage = usage;
             entry.ErrorCode = errorCode;
             entry.ErrorMessage = errorMessage;
@@ -496,7 +526,7 @@ public sealed class ModelActivityHub
                 _rateLimitIsAccountQuota = isAccountQuota;
                 _rateLimitProvider = entry.Provider;
                 // Never fabricate a cooldown timestamp when the upstream did not supply one.
-                _rateLimitRetryAtUtc = retryAtUtc is { } supplied && supplied > DateTimeOffset.UtcNow ? supplied : null;
+                _rateLimitRetryAtUtc = retryAtUtc is { } supplied && supplied > _clock.GetUtcNow() ? supplied : null;
                 _rateLimitMessage = string.IsNullOrWhiteSpace(errorMessage)
                     ? (isAccountQuota ? "上游回报账户额度受限。" : "上游回报请求频率受限。")
                     : errorMessage;

@@ -378,9 +378,8 @@ public partial class MainWindow
         if (ModelMonitorCapsuleButton is null || ModelMonitorCapsuleDot is null || ModelMonitorCapsuleText is null)
             return;
 
-        var snapshot = _modelActivityHub?.GetSnapshot();
-        var activeCount = snapshot?.ActiveCallCount ?? 0;
-        var rateLimited = snapshot?.IsRateLimited == true;
+        var status = _modelActivityHub?.GetStatus() ?? default;
+        var activeCount = status.ActiveCallCount;
 
         if (activeCount > 0)
         {
@@ -392,16 +391,16 @@ public partial class MainWindow
             ModelMonitorCapsuleButton.ToolTip = $"当前有 {activeCount} 路模型调用进行中，点击打开模型监控看板";
             SetMonitorCapsuleDotBreathing(true);
         }
-        else if (rateLimited)
+        else if (status.IsRateLimited)
         {
             ModelMonitorCapsuleButton.Background = MonitorCapsuleAlertBg;
             ModelMonitorCapsuleButton.BorderBrush = MonitorCapsuleAlertBorder;
             ModelMonitorCapsuleButton.Foreground = MonitorCapsuleAlertInk;
             ModelMonitorCapsuleDot.Fill = MonitorCapsuleAlertDot;
             ModelMonitorCapsuleText.Text = "监控 · 受限";
-            ModelMonitorCapsuleButton.ToolTip = snapshot?.RateLimitMessage ?? "模型频率或额度受限，点击打开模型监控查看详情";
+            ModelMonitorCapsuleButton.ToolTip = status.RateLimitMessage ?? "模型频率或额度受限，点击打开模型监控查看详情";
             SetMonitorCapsuleDotBreathing(false);
-            if (snapshot?.RateLimitRetryAtUtc is { } retryAtUtc)
+            if (status.RateLimitRetryAtUtc is { } retryAtUtc)
                 ScheduleMonitorCapsuleExpiry(retryAtUtc);
         }
         else
