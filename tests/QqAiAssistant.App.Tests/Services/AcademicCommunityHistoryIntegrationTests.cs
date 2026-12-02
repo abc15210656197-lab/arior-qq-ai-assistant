@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
@@ -214,6 +215,163 @@ public sealed class AcademicCommunityHistoryIntegrationTests
             Assert.InRange(batch.Anchors.Concat(batch.Transcript).Sum(row => row.Text.Length), 1,
                 AcademicCommunityReadBatch.MaximumCombinedCharacters);
         });
+    }
+
+    [Theory]
+    [InlineData("input_too_large")]
+    [InlineData("output_limit")]
+    [InlineData("response_too_large")]
+    public async Task ScheduledReadingSplitsSizeFailuresWithoutChargingOrLoggingTheParent(string code)
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var rows = SeedScheduledRead(archive);
+        var client = new SplittingClient(code, limit: 2);
+        await using var controller = OpenController(archive, client);
+        var progress = new List<string?>();
+        controller.Changed += () => progress.Add(controller.GetScheduleSnapshot().CommunityStatusText);
+
+        await RunController(controller, "ProcessCommunityAsync");
+
+        Assert.Equal(new[] { "甲乙丙丁", "甲乙", "丙丁" }, client.Dispatches);
+        if (code == "input_too_large")
+            Assert.Equal(new[] { 4, 2, 2 }, client.InputRowCounts);
+        Assert.Contains(progress, status => status?.Contains("已处理 0/2 批", StringComparison.Ordinal) == true);
+        Assert.Contains("已处理 2/2 批", controller.GetScheduleSnapshot().CommunityStatusText);
+        var saved = new AcademicWorkflowStore(fixture.Open(), "10001");
+        Assert.All(rows, row => AssertAttempt(saved, row, succeeded: true, attempts: 1));
+        AssertLedger(saved, successes: 2);
+    }
+
+    [Fact]
+    public async Task ScheduledReadingOnlyChargesAndLogsTheSingletonThatStillExceedsTheLimit()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var rows = SeedScheduledRead(archive);
+        var client = new SplittingClient("response_too_large", limit: 1, rejectedSingleton: "乙");
+        await using var controller = OpenController(archive, client);
+
+        await RunController(controller, "ProcessCommunityAsync");
+
+        Assert.Equal(new[] { "甲乙丙丁", "甲乙", "甲", "乙", "丙丁", "丙", "丁" }, client.Dispatches);
+        var status = controller.GetScheduleSnapshot().CommunityStatusText;
+        Assert.Contains("已处理 4/4 批", status);
+        Assert.Contains("成功 3 批", status);
+        Assert.Contains("1 批处理失败待重试", status);
+        var saved = new AcademicWorkflowStore(fixture.Open(), "10001");
+        foreach (var row in rows) AssertAttempt(saved, row, succeeded: row != rows[1], attempts: 1);
+        AssertLedger(saved, successes: 3, failedMessageId: rows[1].MessageId);
+        var allowed = new HashSet<string> { rows[1].GroupId };
+        Assert.Null(saved.ReadDueCommunityAttempt(DateTimeOffset.UtcNow, allowed));
+        Assert.Equal(rows[1].MessageId, saved.ReadDueCommunityAttempt(DateTimeOffset.UtcNow.AddHours(1), allowed)?.Source.MessageId);
+    }
+
+    [Fact]
+    public async Task ReopeningAfterTheFirstHalfKeepsItsResultsAndSplitsOnlyUnstartedMessages()
+    {
+        using var fixture = new ArchiveFixture();
+        using var stop = new CancellationTokenSource();
+        var archive = fixture.Open();
+        var rows = SeedScheduledRead(archive);
+        var initial = new SplittingClient("output_limit", limit: 2);
+        await using (var controller = OpenController(archive, initial))
+        {
+            controller.Changed += () =>
+            {
+                if (controller.GetScheduleSnapshot().CommunityStatusText?.Contains("已处理 1/2 批", StringComparison.Ordinal) == true)
+                    stop.Cancel();
+            };
+            await RunController(controller, "ProcessCommunityAsync", stop.Token);
+        }
+        Assert.Equal(new[] { "甲乙丙丁", "甲乙" }, initial.Dispatches);
+
+        archive = fixture.Open();
+        var reopened = new AcademicWorkflowStore(archive, "10001");
+        Assert.True(reopened.Snapshot().CommunityThroughUtc > rows[^1].ServerTimestampUtc);
+        AssertLedger(reopened, successes: 1);
+        foreach (var row in rows[..2]) AssertAttempt(reopened, row, succeeded: true, attempts: 1);
+        foreach (var row in rows[2..]) AssertAttempt(reopened, row, succeeded: false, attempts: 0);
+
+        var continued = new SplittingClient("output_limit", limit: 1);
+        await using (var controller = OpenController(archive, continued))
+            Assert.True(await (Task<bool>)RunController(controller, "ProcessCommunityRetryAsync"));
+
+        Assert.Equal(new[] { "丙丁", "丙", "丁" }, continued.Dispatches);
+        var saved = new AcademicWorkflowStore(fixture.Open(), "10001");
+        Assert.All(rows, row => AssertAttempt(saved, row, succeeded: true, attempts: 1));
+        AssertLedger(saved, successes: 3);
+    }
+
+    private static CanonicalMessage[] SeedScheduledRead(EncryptedMessageArchive archive)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var rows = new[] { "甲", "乙", "丙", "丁" }.Select((text, index) =>
+            Message("split-" + index, text, now.AddMinutes(-5).AddSeconds(index))).ToArray();
+        archive.Ingest(rows.Reverse().Select(Envelope).ToArray());
+        var store = new AcademicWorkflowStore(archive, "10001");
+        store.Enable(["10009"], now.AddHours(-4));
+        store.SetCommunityScope([rows[0].GroupId], now.AddHours(-4));
+        return rows;
+    }
+
+    private static AcademicWorkflowController OpenController(EncryptedMessageArchive archive, SplittingClient client)
+    {
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        // Archive readers still work; catalog publication belongs to the desktop runtime.
+        typeof(LiveDesktopSession).GetField("_disposed", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, true);
+        var background = new BackgroundLocalAiClient(client, _ => Task.CompletedTask);
+        var controller = new AcademicWorkflowController(session, background, _ => Task.CompletedTask, deferBackgroundWorkers: true);
+        controller.SetContext("10001", [new("10009", "合成通知群")], [new("10002", "合成社团群")]);
+        return controller;
+    }
+
+    private static Task RunController(AcademicWorkflowController controller, string method, CancellationToken token = default) =>
+        (Task)typeof(AcademicWorkflowController).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(controller, [token])!;
+
+    private static void AssertAttempt(AcademicWorkflowStore store, CanonicalMessage row, bool succeeded, int attempts)
+    {
+        var source = new AcademicSource(row.MessageId, row.GroupId, row.GroupDisplayName, row.ServerTimestampUtc, IsCommunity: true);
+        var tracked = Assert.IsType<AcademicCommunityAttempt>(store.ReadSourceAttemptState(source));
+        Assert.Equal(succeeded, tracked.Succeeded);
+        Assert.Equal(attempts, tracked.AutomaticAttempts);
+        Assert.Equal((long)attempts, tracked.TotalAttempts);
+        Assert.False(tracked.InFlight);
+        if (succeeded || attempts == 0) Assert.Null(tracked.RetryAtUtc);
+    }
+
+    private static void AssertLedger(AcademicWorkflowStore store, int successes, string? failedMessageId = null)
+    {
+        var runs = store.ReadProcessingLedger().Where(run => run.Mode == AcademicProcessingRunMode.Community).ToArray();
+        Assert.Equal(successes, runs.Count(run => run.Status == AcademicProcessingRunStatus.Succeeded));
+        var failures = runs.Where(run => run.Status == AcademicProcessingRunStatus.Failed).ToArray();
+        if (failedMessageId is null) Assert.Empty(failures);
+        else Assert.Equal(failedMessageId, Assert.Single(Assert.Single(failures).Entries).MessageId);
+    }
+
+    private sealed class SplittingClient(string code, int limit, string? rejectedSingleton = null) : ILocalAiClient
+    {
+        internal List<string> Dispatches { get; } = [];
+        internal List<int> InputRowCounts { get; } = [];
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            var anchors = request.Evidence.Where(item => !item.AcademicTranscriptOnly).Select(item => item.Text).ToArray();
+            var key = string.Concat(anchors);
+            Dispatches.Add(key);
+            InputRowCounts.Add(request.Evidence.Count);
+            var rowCount = code == "input_too_large" ? request.Evidence.Count : anchors.Length;
+            if (rowCount <= limit && key != rejectedSingleton)
+                return Task.FromResult(new AiCompletion("[]", AiCompletionStatus.Completed, "stop"));
+            if (code == "output_limit")
+                return Task.FromResult(new AiCompletion("[", AiCompletionStatus.Incomplete, "length"));
+            throw new LocalAiException(code, "合成测试容量限制");
+        }
     }
 
     private static AcademicNotice Notice(string id, int length, int offset, string group = "10002") =>

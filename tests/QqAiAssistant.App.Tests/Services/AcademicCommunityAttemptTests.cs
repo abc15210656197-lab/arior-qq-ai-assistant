@@ -107,6 +107,43 @@ public sealed class AcademicCommunityAttemptTests
     }
 
     [Fact]
+    public void RefundingAnOversizedBatchRestoresPreviousBudgetsRetryTimesAndConcurrentManualAction()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        var older = Source("older");
+        var queued = Source("queued");
+        Register(store, [older, queued], Sent.AddMinutes(1));
+        var authorization = store.Snapshot().CommunityAuthorizationVersion;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var failureTime = Sent.AddHours(attempt + 1);
+            Assert.True(store.TryBeginCommunityAttempt(authorization, [older], failureTime));
+            store.FailCommunityAttempt([older], failureTime);
+        }
+        var prior = store.ReadSourceAttemptState(older);
+        var splitTime = Sent.AddHours(3);
+        Assert.True(store.TryBeginCommunityAttempt(authorization, [older, queued], splitTime, out var previous));
+        Assert.Equal(1, store.QueueCommunityManualRetry(queued.GroupId, queued.GroupName, [(queued.MessageId, Sent)], splitTime));
+        store.RefundCommunityAttempts(previous);
+
+        store = fixture.Open();
+        Assert.Equal(prior, store.ReadSourceAttemptState(older));
+        var manual = Assert.IsType<AcademicCommunityAttempt>(store.ReadSourceAttemptState(queued));
+        Assert.True(manual.ManualQueued);
+        Assert.True(manual.AutomaticClosed);
+        Assert.False(manual.InFlight);
+        Assert.Equal(0, manual.AutomaticAttempts);
+        Assert.Equal(0L, manual.TotalAttempts);
+        Assert.Equal(splitTime, manual.RetryAtUtc);
+        Assert.True(store.TryBeginCommunityAttempt(authorization, [older, queued], splitTime, out previous));
+        store.RefundCommunityAttempts(previous);
+        store = fixture.Open();
+        Assert.Equal(manual, store.ReadSourceAttemptState(queued));
+        Assert.Equal(prior, store.ReadSourceAttemptState(older));
+    }
+
+    [Fact]
     public void ServiceHoldDoesNotConsumeQueuedManualTokenAndScopeStillApplies()
     {
         using var fixture = new Fixture();

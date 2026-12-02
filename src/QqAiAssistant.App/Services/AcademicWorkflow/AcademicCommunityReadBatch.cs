@@ -12,14 +12,18 @@ internal sealed class AcademicCommunityReadBatch
     private readonly GroupWindow _window;
     private readonly int[] _anchorIndexes;
     private readonly int _overlapLimit;
+    private readonly int _wireBudget;
+    private readonly int _transcriptWireBytes;
 
-    private AcademicCommunityReadBatch(GroupWindow window, int[] anchorIndexes, int overlapLimit = AcademicReadingOptions.Unlimited)
+    private AcademicCommunityReadBatch(GroupWindow window, int[] anchorIndexes, int overlapLimit,
+        int wireBudget = EstimatedWireBudget)
     {
         _window = window;
         _anchorIndexes = anchorIndexes;
         _overlapLimit = overlapLimit < 0 ? 0 : overlapLimit;
+        _wireBudget = wireBudget;
         Anchors = anchorIndexes.Select(index => window.Rows[index].Notice).ToArray();
-        Transcript = SelectTranscript(_overlapLimit);
+        Transcript = SelectTranscript(out _transcriptWireBytes);
     }
 
     internal IReadOnlyList<AcademicNotice> Anchors { get; }
@@ -62,20 +66,28 @@ internal sealed class AcademicCommunityReadBatch
             notice.Text.Length <= AcademicNoticeExtractor.MaximumCommunityBatchCharacters;
     }
 
-    internal (AcademicCommunityReadBatch First, AcademicCommunityReadBatch Second)? Split()
+    internal (AcademicCommunityReadBatch First, AcademicCommunityReadBatch Second)? Split(
+        IReadOnlyList<AcademicNotice>? attemptedAnchors = null, bool reduceTranscript = false)
     {
-        if (_anchorIndexes.Length < 2) return null;
-        var middle = _anchorIndexes.Length / 2;
-        return (new(_window, _anchorIndexes[..middle], _overlapLimit), new(_window, _anchorIndexes[middle..], _overlapLimit));
+        if ((attemptedAnchors?.Count ?? _anchorIndexes.Length) < 2) return null;
+        var indexes = attemptedAnchors is null ? _anchorIndexes :
+            attemptedAnchors.Select(notice => _window.Indexes[notice.Source.MessageId]).ToArray();
+        var middle = indexes.Length / 2;
+        // Moving anchors to read-only transcript alone can resend exactly the same input when overlap is unlimited.
+        var budget = reduceTranscript ? Math.Min(_wireBudget,
+            (indexes.Sum(index => _window.Rows[index].EstimatedWireBytes) + _transcriptWireBytes) / 2) : _wireBudget;
+        return (new(_window, indexes[..middle], _overlapLimit, budget), new(_window, indexes[middle..], _overlapLimit, budget));
     }
 
-    private IReadOnlyList<AcademicNotice> SelectTranscript(int overlapLimit)
+    private IReadOnlyList<AcademicNotice> SelectTranscript(out int transcriptWireBytes)
     {
-        if (overlapLimit <= 0) return [];
+        transcriptWireBytes = 0;
+        if (_overlapLimit <= 0) return [];
         var included = _anchorIndexes.ToHashSet();
         var transcript = new List<int>();
         var charactersLeft = MaximumCombinedCharacters - Anchors.Sum(notice => notice.Text.Length);
-        var bytesLeft = EstimatedWireBudget - _anchorIndexes.Sum(index => _window.Rows[index].EstimatedWireBytes);
+        var availableBytes = _wireBudget - _anchorIndexes.Sum(index => _window.Rows[index].EstimatedWireBytes);
+        var bytesLeft = availableBytes;
         // Verified QQ replies can span several hours. Retain their original questions before filling with nearby raw text.
         foreach (var target in Anchors.SelectMany(notice => notice.ArchiveReplyIds))
             if (_window.Indexes.TryGetValue(target, out var index)) TryAdd(index);
@@ -88,7 +100,7 @@ internal sealed class AcademicCommunityReadBatch
         var right = _anchorIndexes[^1] + 1;
         var earliestAnchor = _window.Rows[_anchorIndexes[0]].Notice.Source.SentAtUtc;
         var latestAnchor = _window.Rows[_anchorIndexes[^1]].Notice.Source.SentAtUtc;
-        while ((left >= 0 || right < _window.Rows.Length) && transcript.Count < overlapLimit && bytesLeft > MessageFramingBytes && charactersLeft > 0)
+        while ((left >= 0 || right < _window.Rows.Length) && transcript.Count < _overlapLimit && bytesLeft > MessageFramingBytes && charactersLeft > 0)
         {
             if (right == _window.Rows.Length || left >= 0 &&
                 earliestAnchor - _window.Rows[left].Notice.Source.SentAtUtc <=
@@ -99,11 +111,12 @@ internal sealed class AcademicCommunityReadBatch
         }
 
         transcript.Sort();
+        transcriptWireBytes = availableBytes - bytesLeft;
         return transcript.Select(index => _window.Rows[index].Notice).ToArray();
 
         void TryAdd(int index)
         {
-            if (transcript.Count >= overlapLimit) return;
+            if (transcript.Count >= _overlapLimit) return;
             var row = _window.Rows[index];
             if (row.Notice.Text.Length > charactersLeft || row.EstimatedWireBytes > bytesLeft || !included.Add(index)) return;
             charactersLeft -= row.Notice.Text.Length;

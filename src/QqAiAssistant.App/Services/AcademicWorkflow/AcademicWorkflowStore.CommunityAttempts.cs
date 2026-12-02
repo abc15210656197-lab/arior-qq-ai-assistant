@@ -222,8 +222,13 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    internal bool TryBeginCommunityAttempt(long authorization, IReadOnlyList<AcademicSource> sources, DateTimeOffset now)
+    internal bool TryBeginCommunityAttempt(long authorization, IReadOnlyList<AcademicSource> sources, DateTimeOffset now) =>
+        TryBeginCommunityAttempt(authorization, sources, now, out _);
+
+    internal bool TryBeginCommunityAttempt(long authorization, IReadOnlyList<AcademicSource> sources, DateTimeOffset now,
+        out AcademicCommunityAttempt[] previous)
     {
+        previous = [];
         lock (_sync)
         {
             if (_state.CommunityAuthorizationVersion != authorization || ReadAcademicServiceHoldUtc(now) is not null || sources.Count == 0)
@@ -236,6 +241,7 @@ public sealed partial class AcademicWorkflowStore
                 indexes.Any(index => !AuthorizedCommunityAttempt(rows[index].Source) || rows[index].InFlight ||
                     rows[index].RetryAtUtc > now || rows[index].NotBeforeUtc > now || !rows[index].ManualQueued &&
                     (rows[index].Succeeded || rows[index].AutomaticClosed || rows[index].AutomaticAttempts >= MaximumCommunityAutomaticAttempts))) return false;
+            var before = indexes.Select(index => rows[index]).ToArray();
             foreach (var index in indexes)
             {
                 var row = rows[index];
@@ -244,7 +250,33 @@ public sealed partial class AcademicWorkflowStore
                     RetryAtUtc = now.ToUniversalTime().AddMinutes(15) };
             }
             Persist(_state with { CommunityAttempts = rows });
+            previous = before;
             return true;
+        }
+    }
+
+    internal void RefundCommunityAttempts(IReadOnlyList<AcademicCommunityAttempt> previous)
+    {
+        lock (_sync)
+        {
+            var before = previous.ToDictionary(row => CommunityAttemptKey(row.Source));
+            var rows = CommunityAttempts().Select(row =>
+            {
+                if (!row.InFlight || row.InFlightAsOfficial || !before.TryGetValue(CommunityAttemptKey(row.Source), out var prior) ||
+                    row.TotalAttempts != prior.TotalAttempts + 1) return row;
+
+                // A manual action may have been queued while the automatic read was in flight.
+                return row with
+                {
+                    InFlight = false,
+                    AutomaticAttempts = prior.AutomaticAttempts,
+                    TotalAttempts = prior.TotalAttempts,
+                    Succeeded = prior.Succeeded,
+                    ManualQueued = row.ManualQueued || prior.ManualQueued,
+                    RetryAtUtc = row.ManualQueued ? row.RetryAtUtc : prior.RetryAtUtc
+                };
+            }).ToArray();
+            Persist(_state with { CommunityAttempts = rows });
         }
     }
 

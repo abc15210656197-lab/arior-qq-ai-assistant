@@ -116,7 +116,7 @@ internal sealed partial class AcademicWorkflowController
         Changed?.Invoke();
         var batchStartedUtc = DateTimeOffset.UtcNow;
         var preparedBatch = new List<AcademicNotice>();
-        var attemptStarted = false;
+        AcademicCommunityAttempt[] previousAttempts = [];
         string? dispatchedAccount = null;
         var triggerReason = retry.ManualQueued ? "手动重试一次" : retry.TotalAttempts == 0 ? "继续已登记消息" : "自动重试失败消息";
         AcademicSummaryModel? model = null;
@@ -163,7 +163,6 @@ internal sealed partial class AcademicWorkflowController
                     if (matched.Length == 0) return true;
                 }
             }
-            preparedBatch = matched.ToList();
             void UpdateRetryBatch(string stage)
             {
                 var previews = AcademicProcessingLedgerBuilder.BuildLiveMessages(preparedBatch);
@@ -178,9 +177,8 @@ internal sealed partial class AcademicWorkflowController
                 }
                 Changed?.Invoke();
             }
-            UpdateRetryBatch($"准备本批 {preparedBatch.Count:N0} 条消息和附件");
-            var firstAnchorTime = preparedBatch[0].Source.SentAtUtc;
-            var transcript = retryReading?.Transcript.ToArray() ?? messages
+            var firstAnchorTime = matched[0].Source.SentAtUtc;
+            var transcript = retryReading?.Transcript ?? messages
                 .Where(notice => !targetIds.Contains(notice.Source.MessageId) && notice.Source.SentAtUtc <= firstAnchorTime)
                 .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
                 .TakeLast(overlapLimit == AcademicReadingOptions.Unlimited ? 200 : overlapLimit)
@@ -188,76 +186,98 @@ internal sealed partial class AcademicWorkflowController
             var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
             await RefreshServiceIdentityAsync(store, token);
             model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
-            var dynamicMemory = BuildNoticeMemory(store, preparedBatch);
-            for (var index = 0; index < preparedBatch.Count; index++)
-                preparedBatch[index] = preparedBatch[index] with
-                    { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
-            await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
-            matched = matched.Take(preparedBatch.Count).ToArray();
-            if (retry.ReplacesEarlierResults && preparedBatch.Any(notice => string.IsNullOrWhiteSpace(notice.Text)))
-                throw new System.IO.InvalidDataException("未读到原消息中的可用材料，原事项已保留。");
-            var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
-            var originalTranscript = transcript.Concat(preparedBatch).ToArray();
-            var verification = VerificationOptionsFor(preparedBatch[0].Source);
-            using var checks = UseChecksOf(model, preparedBatch[0].Source);
-            UpdateRetryBatch($"模型正在重新通读本批 {preparedBatch.Count:N0} 条消息");
-            var candidates = await BackgroundLocalAiClient.OnDispatchAsync(model.Client, () =>
+            var pendingBatches = new Stack<AcademicCommunityReadBatch>();
+            var completedMessages = 0;
+            while (true)
             {
-                token.ThrowIfCancellationRequested();
-                lock (_gate)
+                batchStartedUtc = DateTimeOffset.UtcNow;
+                dispatchedAccount = null;
+                preparedBatch = matched.ToList();
+                UpdateRetryBatch($"准备本批 {preparedBatch.Count:N0} 条消息和附件");
+                try
                 {
-                    if (!ReferenceEquals(store, _store) || !store.TryBeginCommunityAttempt(authorizationVersion,
-                            matched.Select(item => item.Source).ToArray(), DateTimeOffset.UtcNow))
+                    var dynamicMemory = BuildNoticeMemory(store, preparedBatch);
+                    for (var index = 0; index < preparedBatch.Count; index++)
+                        preparedBatch[index] = preparedBatch[index] with
+                            { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
+                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
+                    matched = matched.Take(preparedBatch.Count).ToArray();
+                    if (retry.ReplacesEarlierResults && preparedBatch.Any(notice => string.IsNullOrWhiteSpace(notice.Text)))
+                        throw new System.IO.InvalidDataException("未读到原消息中的可用材料，原事项已保留。");
+                    var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
+                    var originalTranscript = transcript.Concat(preparedBatch).ToArray();
+                    var verification = VerificationOptionsFor(preparedBatch[0].Source);
+                    using var checks = UseChecksOf(model, preparedBatch[0].Source);
+                    UpdateRetryBatch($"模型正在重新通读本批 {preparedBatch.Count:N0} 条消息");
+                    var candidates = await BackgroundLocalAiClient.OnDispatchAsync(model.Client, () =>
                     {
-                        operation.Cancel();
                         token.ThrowIfCancellationRequested();
-                    }
-                    dispatchedAccount = store.CaptureAcademicAccount();
-                    attemptStarted = true;
-                }
-            }, () => ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
-                ExtractWithContextExpansionAsync(account, store, subBatch,
-                    part => model.Extractor.ExtractCommunityChronologicalAsync(part,
-                        part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
-                        token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
-                        (id, sources) =>
+                        lock (_gate)
                         {
-                            if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
-                            all.AddRange(sources);
-                        },
-                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
-                    token, includeRelatedGroups: false), token)).ConfigureAwait(false);
-            for (var index = 0; index < preparedBatch.Count; index++)
-            {
-                var notice = preparedBatch[index];
-                if (bound.TryGetValue(notice.Source.MessageId, out var sources))
-                    preparedBatch[index] = notice with { Context = sources.Concat(notice.Context ?? [])
-                        .OrderBy(item => item.IsBackgroundOnlyContext)
-                        .DistinctBy(item => (item.Source.MessageId, item.LinkedMaterial)).ToArray() };
-            }
-            var batchResults = matched.Select(notice => (notice.Source, candidates[notice.Source.MessageId])).ToArray();
-            lock (_gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityRetryBatch(
-                    authorizationVersion, group.Id, readEnd, batchResults, preparedBatch, retry.ReplacesEarlierResults)) return true;
-                SaveClarificationResults(store, candidates, matched.Select(notice => notice.Source).ToArray());
-                var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
-                var ledgerRun = AcademicProcessingLedgerBuilder.BuildSucceeded(
-                    AcademicProcessingRunMode.Community,
-                    batchStartedUtc,
-                    DateTimeOffset.UtcNow,
-                    group.Id,
-                    group.Name,
-                    model.ModelId,
-                    preparedBatch,
-                    candidates,
-                    ruleTexts,
-                    triggerReason: triggerReason,
-                    reasoningEffort: model.ReasoningEffort);
-                try { store.RecordProcessingRun(ledgerRun); } catch { }
-                SignalLearning();
-                _communityStatus = $"已重新整理 {group.Name} 的 {preparedBatch.Count:N0} 条原消息。";
+                            if (!ReferenceEquals(store, _store) || !store.TryBeginCommunityAttempt(authorizationVersion,
+                                    matched.Select(item => item.Source).ToArray(), DateTimeOffset.UtcNow, out previousAttempts))
+                            {
+                                operation.Cancel();
+                                token.ThrowIfCancellationRequested();
+                            }
+                            dispatchedAccount = store.CaptureAcademicAccount();
+                        }
+                    }, () => ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
+                        ExtractWithContextExpansionAsync(account, store, subBatch,
+                            part => model.Extractor.ExtractCommunityChronologicalAsync(part,
+                                part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
+                                token, memory.Text, dynamicMemory, model.ModelId, model.ReasoningEffort,
+                                (id, sources) =>
+                                {
+                                    if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
+                                    all.AddRange(sources);
+                                },
+                                verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
+                            token, includeRelatedGroups: false), token)).ConfigureAwait(false);
+                    for (var index = 0; index < preparedBatch.Count; index++)
+                    {
+                        var notice = preparedBatch[index];
+                        if (bound.TryGetValue(notice.Source.MessageId, out var sources))
+                            preparedBatch[index] = notice with { Context = sources.Concat(notice.Context ?? [])
+                                .OrderBy(item => item.IsBackgroundOnlyContext)
+                                .DistinctBy(item => (item.Source.MessageId, item.LinkedMaterial)).ToArray() };
+                    }
+                    var batchResults = matched.Select(notice => (notice.Source, candidates[notice.Source.MessageId])).ToArray();
+                    lock (_gate)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityRetryBatch(
+                            authorizationVersion, group.Id, readEnd, batchResults, preparedBatch, retry.ReplacesEarlierResults)) return true;
+                        SaveClarificationResults(store, candidates, matched.Select(notice => notice.Source).ToArray());
+                        var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
+                        var ledgerRun = AcademicProcessingLedgerBuilder.BuildSucceeded(
+                            AcademicProcessingRunMode.Community,
+                            batchStartedUtc,
+                            DateTimeOffset.UtcNow,
+                            group.Id,
+                            group.Name,
+                            model.ModelId,
+                            preparedBatch,
+                            candidates,
+                            ruleTexts,
+                            triggerReason: triggerReason,
+                            reasoningEffort: model.ReasoningEffort);
+                        try { store.RecordProcessingRun(ledgerRun); } catch { }
+                        SignalLearning();
+                        completedMessages += preparedBatch.Count;
+                        _communityStatus = $"已重新整理 {group.Name} 的 {completedMessages:N0} 条原消息。";
+                    }
+                    previousAttempts = [];
+                }
+                catch (LocalAiException error) when (!token.IsCancellationRequested)
+                {
+                    if (!TrySplitCommunityReading(retryReading, matched, error, store, previousAttempts, pendingBatches))
+                        throw;
+                    previousAttempts = [];
+                }
+                if (!pendingBatches.TryPop(out retryReading)) break;
+                matched = retryReading.Anchors.ToArray();
+                transcript = retryReading.Transcript;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested && !stop.IsCancellationRequested) { }
@@ -267,7 +287,8 @@ internal sealed partial class AcademicWorkflowController
             {
                 // A preparation failure delays this source without consuming an unstarted model attempt.
                 var held = await ObserveServiceQuotaAsync(store, error, token, dispatchedAccount);
-                store.FailCommunityAttempt(attemptStarted ? preparedBatch.Select(item => item.Source).ToArray() : [retry.Source],
+                store.FailCommunityAttempt(previousAttempts.Length > 0 ? preparedBatch.Select(item => item.Source).ToArray() :
+                    [preparedBatch.FirstOrDefault()?.Source ?? retry.Source],
                     DateTimeOffset.UtcNow, held ? null : (error as LocalAiException)?.RetryAtUtc, waitingForAccount: held);
             }
             catch
@@ -276,7 +297,7 @@ internal sealed partial class AcademicWorkflowController
                 lock (_gate) _communityRetryAfter = DateTimeOffset.UtcNow.AddMinutes(15);
             }
             if (IsCommunityOutageOrAuthFailure(error)) lock (_gate) _communityRetryAfter = DateTimeOffset.UtcNow.AddMinutes(15);
-            if (attemptStarted && preparedBatch.Count > 0)
+            if (previousAttempts.Length > 0 && preparedBatch.Count > 0)
                 RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc,
                     group.Id, group.Name, model?.ModelId, preparedBatch, error,
                     triggerReason: triggerReason, reasoningEffort: model?.ReasoningEffort);
@@ -285,7 +306,7 @@ internal sealed partial class AcademicWorkflowController
         }
         finally
         {
-            if (attemptStarted)
+            if (previousAttempts.Length > 0)
                 try { store.EndCommunityAttempts(preparedBatch.Select(item => item.Source).ToArray()); } catch { }
             if (operation is not null)
             {
@@ -395,7 +416,7 @@ internal sealed partial class AcademicWorkflowController
                 var batchStarted = Stopwatch.GetTimestamp();
                 var batchStartedUtc = DateTimeOffset.UtcNow;
                 var preparedBatch = batch.ToList();
-                var attemptStarted = false;
+                AcademicCommunityAttempt[] previousAttempts = [];
                 string? dispatchedAccount = null;
                 void UpdateActiveBatch(string stage)
                 {
@@ -434,13 +455,12 @@ internal sealed partial class AcademicWorkflowController
                         lock (_gate)
                         {
                             if (!ReferenceEquals(store, _store) || !store.TryBeginCommunityAttempt(authorizationVersion,
-                                    batch.Select(item => item.Source).ToArray(), DateTimeOffset.UtcNow))
+                                    batch.Select(item => item.Source).ToArray(), DateTimeOffset.UtcNow, out previousAttempts))
                             {
                                 operation.Cancel();
                                 token.ThrowIfCancellationRequested();
                             }
                             dispatchedAccount = store.CaptureAcademicAccount();
-                            attemptStarted = true;
                         }
                     }, () => ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
                         ExtractWithContextExpansionAsync(account, store, subBatch,
@@ -495,11 +515,18 @@ internal sealed partial class AcademicWorkflowController
 
                 catch (Exception error) when (!token.IsCancellationRequested && error is LocalAiException or System.IO.InvalidDataException)
                 {
+                    if (TrySplitCommunityReading(reading, batch, error, store, previousAttempts, pendingBatches))
+                    {
+                        previousAttempts = [];
+                        totalBatches++;
+                        ReportProgress();
+                        continue;
+                    }
                     var held = await ObserveServiceQuotaAsync(store, error, token, dispatchedAccount);
-                    if (attemptStarted)
+                    if (previousAttempts.Length > 0)
                         store.FailCommunityAttempt(batch.Select(item => item.Source).ToArray(), DateTimeOffset.UtcNow,
                             held ? null : (error as LocalAiException)?.RetryAtUtc, waitingForAccount: held);
-                    if (attemptStarted && preparedBatch.Count > 0)
+                    if (previousAttempts.Length > 0 && preparedBatch.Count > 0)
                     {
                         var firstSource = preparedBatch[0].Source;
                         RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc,
@@ -523,7 +550,7 @@ internal sealed partial class AcademicWorkflowController
                 }
                 finally
                 {
-                    if (attemptStarted)
+                    if (previousAttempts.Length > 0)
                         try { store.EndCommunityAttempts(batch.Select(item => item.Source).ToArray()); } catch { }
                 }
                 ReportProgress();
@@ -706,6 +733,20 @@ internal sealed partial class AcademicWorkflowController
 
     private static bool IsCommunityBatchSizeError(Exception error) =>
         error is LocalAiException { Code: "input_too_large" or "output_limit" or "response_too_large" };
+
+    private static bool TrySplitCommunityReading(AcademicCommunityReadBatch? reading, IReadOnlyList<AcademicNotice> anchors,
+        Exception error, AcademicWorkflowStore store, IReadOnlyList<AcademicCommunityAttempt> previousAttempts,
+        Stack<AcademicCommunityReadBatch> pendingBatches)
+    {
+        if (!IsCommunityBatchSizeError(error) ||
+            reading?.Split(anchors, reduceTranscript: error is LocalAiException { Code: "input_too_large" }) is not { } split)
+            return false;
+
+        if (previousAttempts.Count > 0) store.RefundCommunityAttempts(previousAttempts);
+        pendingBatches.Push(split.Second);
+        pendingBatches.Push(split.First);
+        return true;
+    }
 
     private static bool IsCommunityOutageOrAuthFailure(Exception error) =>
         error is LocalAiException local && (IsModelOutage(local.Code) ||
