@@ -20,6 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Build outputs can live outside the checkout, and CI can remap compiler source paths. -->
+    <AssemblyMetadata Include="ProjectDependencyTestRepositoryRoot" Value="$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'QqAiAssistant.sln'))" />
     <ProjectReference Include="..\..\src\QqAiAssistant.Core\QqAiAssistant.Core.csproj" />
   </ItemGroup>
 </Project>
