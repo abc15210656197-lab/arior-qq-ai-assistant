@@ -49,6 +49,7 @@ public sealed partial class MainWindowViewModel
     private Task _learningIntervalSave = Task.CompletedTask;
     private Task _learningApplicationSave = Task.CompletedTask;
     private string _learnedMemoryCount = "尚无已学规则";
+    private readonly Lock _learningSnapshotApplyGate = new();
     private long _learningReadVersion;
     private long _learningEditVersion;
     private bool _learningBusy;
@@ -425,15 +426,30 @@ public sealed partial class MainWindowViewModel
         Advanced = _advancedOptions
     };
 
-    private async Task RefreshLearningAsync(bool loadModels = false)
+    private async Task RefreshLearningAsync(bool loadModels = false, bool requireAppliedSnapshot = false)
     {
         if (_disposed || _academicFeedback is not { } workflow) return;
         var version = Interlocked.Increment(ref _learningReadVersion);
         try
         {
-            var snapshot = await Task.Run(workflow.ReadLearningSnapshot);
-            if (_disposed || version != Volatile.Read(ref _learningReadVersion) || !ReferenceEquals(_academicFeedback, workflow)) return;
-            ApplyLearningSnapshot(snapshot);
+            AcademicLearningSnapshot? snapshot;
+            while (true)
+            {
+                snapshot = await Task.Run(workflow.ReadLearningSnapshot);
+                lock (_learningSnapshotApplyGate)
+                {
+                    if (_disposed || !ReferenceEquals(_academicFeedback, workflow)) return;
+                    if (version == Volatile.Read(ref _learningReadVersion))
+                    {
+                        ApplyLearningSnapshot(snapshot);
+                        break;
+                    }
+                    if (!requireAppliedSnapshot) return;
+                    // A queued change can supersede the post-save read. A rule command must still
+                    // wait for a current snapshot to be displayed before it returns.
+                    version = Interlocked.Increment(ref _learningReadVersion);
+                }
+            }
             if (!loadModels || snapshot is null) return;
             try
             {
@@ -842,7 +858,7 @@ public sealed partial class MainWindowViewModel
                 1 => "已添加，将对后续整理立即生效。" + (firstError is null ? "" : $"（另有规则跳过：{firstError}）"),
                 _ => firstError ?? "未能添加规则，请检查输入。"
             };
-            await RefreshLearningAsync();
+            await RefreshLearningAsync(requireAppliedSnapshot: true);
         }
         catch (Exception error)
         {
@@ -862,7 +878,7 @@ public sealed partial class MainWindowViewModel
             await workflow.RemoveManualRejectRuleAsync(id, accountKey);
             if (!IsCurrentLearningScope(workflow, accountKey)) return;
             ManualRejectRuleStatus = "已移除这条手动拒收规则。";
-            await RefreshLearningAsync();
+            await RefreshLearningAsync(requireAppliedSnapshot: true);
         }
         catch (Exception)
         {
