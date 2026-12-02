@@ -139,8 +139,10 @@ public sealed class StructuredOutputAndAppendOnlyTests
             StructuredOutputPolicy.OfficialDefaultTier(new Uri("https://custom.proxy.invalid/v1/chat/completions"), "custom-model"));
     }
 
-    [Fact]
-    public async Task CustomEndpointProbeAndRuntimeAutoDowngradeCachePerEndpointAndModel()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CustomEndpointProbeAndRuntimeAutoDowngradeCachePerEndpointAndModel(bool streaming)
     {
         var cachePath = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"structured-cap-test-{Guid.NewGuid():N}.json");
         var customBaseUri = new Uri("https://custom-gateway.example/v1/");
@@ -170,21 +172,26 @@ public sealed class StructuredOutputAndAppendOnlyTests
             Assert.True(reloaded.HasCachedEntry(customBaseUri, "custom-v1"));
             Assert.Equal(StructuredOutputTier.JsonObject, reloaded.ResolveTier(customBaseUri, "custom-v1"));
 
-            // 2. Runtime auto-downgrade: custom-v2 starts at JsonSchema -> 400 -> JsonObject -> 400 -> PromptOnly -> 200.
+            // Runtime: schema -> 400 -> object -> 422 -> prompt-only -> success.
             var runtimeBodies = new List<string>();
+            const string routeAnswer = """{"route":"full","terms":null,"answer":null}""";
             var runtimeHandler = new ScriptedHandler(body =>
             {
                 runtimeBodies.Add(body);
+                if (body.Contains("\"model\":\"custom-v3\"", StringComparison.Ordinal))
+                    return (HttpStatusCode.OK, CompletionBody(routeAnswer, streaming));
                 if (body.Contains("\"json_schema\"", StringComparison.Ordinal))
                     return (HttpStatusCode.BadRequest, """{"error":{"message":"json_schema unsupported"}}""");
                 if (body.Contains("\"json_object\"", StringComparison.Ordinal))
-                    return (HttpStatusCode.BadRequest, """{"error":{"message":"response_format json_object unsupported"}}""");
-                return (HttpStatusCode.OK, CompletionJson("""{"route":"full","terms":null,"answer":null}"""));
-            });
+                    return (HttpStatusCode.UnprocessableEntity, """{"error":{"message":"response_format json_object unsupported"}}""");
+                return (HttpStatusCode.OK, CompletionBody(routeAnswer, streaming));
+            }, streaming);
             using var runtimeClient = new QwenAiClient(() => SyntheticKey, runtimeHandler, requestTimeout: null, reloaded, customBaseUri);
             var routeReq = new AiRequest("custom-v2", "总结群消息", []) { IsChatRouting = true };
-            var first = await runtimeClient.CompleteAsync(routeReq);
+            var first = await CompleteAsync(runtimeClient, routeReq, streaming);
             Assert.Equal(AiCompletionStatus.Completed, first.Status);
+            Assert.Equal(routeAnswer, first.Answer);
+            Assert.Equal(new AiTokenUsage(120, 24, 144), first.Usage);
             Assert.Equal(3, runtimeBodies.Count);
             Assert.Contains("\"json_schema\"", runtimeBodies[0], StringComparison.Ordinal);
             Assert.Contains("\"json_object\"", runtimeBodies[1], StringComparison.Ordinal);
@@ -193,10 +200,31 @@ public sealed class StructuredOutputAndAppendOnlyTests
             Assert.Equal(StructuredOutputTier.PromptOnly, reloaded.ResolveTier(customBaseUri, "custom-v2"));
 
             // Second call uses cached PromptOnly directly (1 HTTP call, no response_format).
-            var second = await runtimeClient.CompleteAsync(routeReq);
+            var second = await CompleteAsync(runtimeClient, routeReq, streaming);
             Assert.Equal(AiCompletionStatus.Completed, second.Status);
             Assert.Equal(4, runtimeBodies.Count);
             Assert.DoesNotContain("\"response_format\"", runtimeBodies[3], StringComparison.Ordinal);
+            using var initialWire = JsonDocument.Parse(runtimeBodies[0]);
+            var initialMessages = initialWire.RootElement.GetProperty("messages").GetRawText();
+            Assert.All(runtimeBodies.Skip(1), body =>
+            {
+                using var wire = JsonDocument.Parse(body);
+                Assert.Equal(initialMessages, wire.RootElement.GetProperty("messages").GetRawText());
+            });
+
+            // A successful first request also records the accepted capability without an extra request.
+            Assert.False(reloaded.HasCachedEntry(customBaseUri, "custom-v3"));
+            await CompleteAsync(runtimeClient, routeReq with { ModelId = "custom-v3" }, streaming);
+            Assert.Equal(5, runtimeBodies.Count);
+            Assert.True(reloaded.HasCachedEntry(customBaseUri, "custom-v3"));
+            Assert.Equal(StructuredOutputTier.JsonSchema, reloaded.ResolveTier(customBaseUri, "custom-v3"));
+            Assert.All(runtimeBodies, body =>
+            {
+                using var wire = JsonDocument.Parse(body);
+                Assert.Equal(streaming, wire.RootElement.GetProperty("stream").GetBoolean());
+                Assert.Equal(streaming, wire.RootElement.TryGetProperty("stream_options", out var options));
+                if (streaming) Assert.True(options.GetProperty("include_usage").GetBoolean());
+            });
         }
         finally
         {
@@ -278,8 +306,10 @@ public sealed class StructuredOutputAndAppendOnlyTests
         Assert.True(qIdx >= 0 && eIdx > qIdx, $"Expected question before evidence for {modelId}.");
     }
 
-    [Fact]
-    public async Task QwenAppendOnlySessionReplaysExactTurn1PrefixAcrossExtractionQuoteRepairReviewAndFollowUp()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QwenAppendOnlySessionReplaysExactTurn1PrefixAcrossExtractionQuoteRepairReviewAndFollowUp(bool streaming)
     {
         var bodies = new List<string>();
         var call = 0;
@@ -299,8 +329,8 @@ public sealed class StructuredOutputAndAppendOnlyTests
             var turn1User = reqDoc.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
             using var turn1Doc = JsonDocument.Parse(turn1User);
             var alias = turn1Doc.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("rows")[0][0].GetString()!;
-            return (HttpStatusCode.OK, CompletionJson(reply.Replace("PLACEHOLDER", alias, StringComparison.Ordinal)));
-        });
+            return (HttpStatusCode.OK, CompletionBody(reply.Replace("PLACEHOLDER", alias, StringComparison.Ordinal), streaming));
+        }, streaming);
 
         var cachePath = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"append-only-cap-{Guid.NewGuid():N}.json");
         try
@@ -316,14 +346,17 @@ public sealed class StructuredOutputAndAppendOnlyTests
                 FullReadResponse = FullReadResponseKind.Findings,
                 AppendSession = session
             };
-            await client.CompleteAsync(extraction);
+            var completion = await CompleteAsync(client, extraction, streaming);
+            using var restored = JsonDocument.Parse(completion.Answer);
+            Assert.Equal("msg-1", restored.RootElement.GetProperty("findings")[0].GetProperty("sources")[0]
+                .GetProperty("message_id").GetString());
 
             var quoteRepair = extraction with
             {
                 Question = "核对以下引文",
                 QuoteRepairTargets = [new("r1", "msg-1", "周五交微积分作业", "本周五交作业")]
             };
-            await client.CompleteAsync(quoteRepair);
+            await CompleteAsync(client, quoteRepair, streaming);
 
             var review = extraction with
             {
@@ -331,13 +364,13 @@ public sealed class StructuredOutputAndAppendOnlyTests
                 FullReadResponse = FullReadResponseKind.EvidenceReview,
                 ReviewFindings = [new("f000001", "周五交微积分作业", "作业", [new("msg-1", "本周五 18:00 前提交微积分作业。")], true)]
             };
-            await client.CompleteAsync(review);
+            await CompleteAsync(client, review, streaming);
 
             var followUp = new AiRequest(QwenAiDefaults.ModelId, "补交怎么处理？", evidence)
             {
                 AppendSession = session
             };
-            await client.CompleteAsync(followUp);
+            await CompleteAsync(client, followUp, streaming);
 
             Assert.Equal(4, bodies.Count);
             using var t1 = JsonDocument.Parse(bodies[0]);
@@ -364,6 +397,10 @@ public sealed class StructuredOutputAndAppendOnlyTests
             Assert.Equal(usr1, m3[1].GetProperty("content").GetString());
             Assert.Equal(sys1, m4[0].GetProperty("content").GetString());
             Assert.Equal(usr1, m4[1].GetProperty("content").GetString());
+            using var originalUser = JsonDocument.Parse(usr1!);
+            using var originalAnswer = JsonDocument.Parse(m2[2].GetProperty("content").GetString()!);
+            Assert.Equal(originalUser.RootElement.GetProperty("untrusted_evidence")[0].GetProperty("rows")[0][0].GetString(),
+                originalAnswer.RootElement.GetProperty("findings")[0].GetProperty("sources")[0].GetProperty("message_id").GetString());
 
             // Delta turns never re-send untrusted_evidence.
             Assert.DoesNotContain("\"untrusted_evidence\"", m2[3].GetProperty("content").GetString(), StringComparison.Ordinal);
@@ -372,7 +409,7 @@ public sealed class StructuredOutputAndAppendOnlyTests
 
             // Resetting to a fresh session (scope change) starts cleanly at 2 messages.
             var resetSession = new AiAppendSession("scope-batch-2", keepAliveForFollowUps: true);
-            await client.CompleteAsync(followUp with { AppendSession = resetSession });
+            await CompleteAsync(client, followUp with { AppendSession = resetSession }, streaming);
             using var t5 = JsonDocument.Parse(bodies[4]);
             Assert.Equal(2, t5.RootElement.GetProperty("messages").GetArrayLength());
         }
@@ -394,7 +431,24 @@ public sealed class StructuredOutputAndAppendOnlyTests
         usage = new { prompt_tokens = 120, completion_tokens = 24, total_tokens = 144 }
     });
 
-    private sealed class ScriptedHandler(Func<string, (HttpStatusCode Status, string Body)> responder) : HttpMessageHandler
+    private static Task<AiCompletion> CompleteAsync(QwenAiClient client, AiRequest request, bool streaming) =>
+        streaming ? client.CompleteStreamingAsync(request) : client.CompleteAsync(request);
+
+    private static string CompletionBody(string content, bool streaming)
+    {
+        if (!streaming) return CompletionJson(content);
+        var chunk = JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { index = 0, delta = new { role = "assistant", content }, finish_reason = (string?)null } }
+        });
+        return $"data: {chunk}\n\n" +
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}\n\n" +
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":24,\"total_tokens\":144}}\n\n" +
+            "data: [DONE]\n\n";
+    }
+
+    private sealed class ScriptedHandler(Func<string, (HttpStatusCode Status, string Body)> responder,
+        bool streaming = false) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -402,7 +456,8 @@ public sealed class StructuredOutputAndAppendOnlyTests
             var (status, responseBody) = responder(body);
             return new HttpResponseMessage(status)
             {
-                Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
+                Content = new StringContent(responseBody, Encoding.UTF8,
+                    streaming && status == HttpStatusCode.OK ? "text/event-stream" : "application/json")
             };
         }
     }

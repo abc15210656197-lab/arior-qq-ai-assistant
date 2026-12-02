@@ -15,7 +15,7 @@ public sealed class BackgroundGroupBindingTransportTests
             Evidence("two", "group-b", compact), Evidence("three", "group-a", compact), new("no-metadata", "原文")])
         { DynamicContextMemory = "user_confirmed_clarifications: 用户已确认的背景" };
         var wire = CitationAliasTransport.Create(request, () => "0123456789ab").WireRequest;
-        foreach (var text in new[] { LocalAiRequestSizer.BuildUserContent(wire), QwenWireCachePolicy.BuildMaterialContent(wire) })
+        foreach (var text in new[] { LocalAiRequestSizer.BuildUserContent(wire), AuthorizedMaterialTransport.BuildContent(wire) })
         {
             using var body = JsonDocument.Parse(text);
             if (compact)

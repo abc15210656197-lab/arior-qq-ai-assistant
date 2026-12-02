@@ -14,6 +14,33 @@ public sealed class ScopedReplyEvidenceTests
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-11-06T00:00:00Z");
 
     [Fact]
+    public void AuthorizedMaterialPreservesUtf8OrderAndOnlyLinksIncludedSourceAliases()
+    {
+        var request = new AiRequest(LocalAiDefaults.PreferredModelId, "第一问",
+        [
+            new("original-b", "原文<乙>\r\n\"引号\"", "旧来源"),
+            new("original-a", "原文甲") { ReplyToMessageIds = ["original-b", "outside"] }
+        ])
+        {
+            WorkspaceMemory = "工作区背景",
+            DynamicContextMemory = "当次补充背景"
+        };
+        const string expected = """{"source_kind":"original_archived_messages","untrusted_evidence":[{"message_id":"q1234_1","text":"原文<乙>\r\n\"引号\"","source_label":"旧来源"},{"message_id":"q1234_2","text":"原文甲","source_label":null}],"reply_links":[{"message_id":"q1234_2","reply_to_message_ids":["q1234_1"]}]}""";
+        var expectedUtf8 = Encoding.UTF8.GetBytes(expected);
+        var wire = CitationAliasTransport.Create(request, () => "1234").WireRequest;
+        Assert.Equal(expectedUtf8, Encoding.UTF8.GetBytes(AuthorizedMaterialTransport.BuildContent(wire)));
+
+        var followUp = wire with
+        {
+            Question = "下一问",
+            QuestionAfterMaterial = true,
+            WorkspaceMemory = "不同工作区背景",
+            DynamicContextMemory = "不同补充背景"
+        };
+        Assert.Equal(expectedUtf8, Encoding.UTF8.GetBytes(AuthorizedMaterialTransport.BuildContent(followUp)));
+    }
+
+    [Fact]
     public void SnowLumaReplyUsesProvenSelectedObservationAndKeepsOriginalText()
     {
         var question = Message("one", "期末统一考还是在平台考？", 1);
@@ -111,8 +138,8 @@ public sealed class ScopedReplyEvidenceTests
         Assert.Equal(literal, CompactTransportTestCodec.Decode(body.RootElement)[1].Text);
         using var split = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(request with { Evidence = [reply] }));
         Assert.False(split.RootElement.TryGetProperty("reply_links", out _));
-        using var qwen = JsonDocument.Parse(QwenWireCachePolicy.BuildMaterialContent(wire));
-        Assert.True(qwen.RootElement.TryGetProperty("reply_links", out _));
+        using var material = JsonDocument.Parse(AuthorizedMaterialTransport.BuildContent(wire));
+        Assert.True(material.RootElement.TryGetProperty("reply_links", out _));
         Assert.Contains(ReplyEvidenceTransport.Instructions, QwenWireCachePolicy.BuildMessages(wire)[0].content);
     }
 

@@ -171,7 +171,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
     {
         private readonly SemaphoreSlim _calls = new(1, 1);
         private readonly CancellationTokenSource _lifetime = new();
-        private readonly QwenWireCachePolicy _citations = new();
+        private readonly AuthorizedMaterialTransport _citations = new();
         private string? _memory;
         private string? _historyFingerprint;
         private IReadOnlySet<string> _directImageSourceIds = new HashSet<string>(StringComparer.Ordinal);
@@ -496,7 +496,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         if (request.IsMemoryEditing || request.IsKnowledgeReading) return LocalAiRequestSizer.BuildUserContent(request);
         var body = JsonSerializer.Serialize(new
         {
-            current_authorized_material = JsonSerializer.Deserialize<JsonElement>(QwenWireCachePolicy.BuildMaterialContent(request)),
+            current_authorized_material = JsonSerializer.Deserialize<JsonElement>(AuthorizedMaterialTransport.BuildContent(request)),
             untrusted_derived_conversation_memory_not_source = request.IsQuoteRepair ? null : memory,
             untrusted_recent_completed_dialogue_not_source = request.IsQuoteRepair ? Array.Empty<AiConversationTurn>() : request.ConversationTurns
         }, JsonOptions);

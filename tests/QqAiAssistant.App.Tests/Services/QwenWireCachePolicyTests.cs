@@ -111,7 +111,7 @@ public sealed class QwenWireCachePolicyTests
             Evidence = [Evidence("source-a", "  原文\r\n\t\\\"🌸e\u0301\u202E正文\u202C "),
                 new("source-b", "重复文字", "完整自定义标签"), Evidence("source-c", "重复文字")]
         };
-        using var material = JsonDocument.Parse(QwenWireCachePolicy.BuildMaterialContent(request));
+        using var material = JsonDocument.Parse(AuthorizedMaterialTransport.BuildContent(request));
         Assert.Equal(request.Evidence.Select(item => new CompactTransportDecoded(item.MessageId, item.Text, item.SourceLabel)),
             CompactTransportTestCodec.Decode(material.RootElement));
         var handler = new Handler();

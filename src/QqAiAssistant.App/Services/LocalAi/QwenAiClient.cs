@@ -25,7 +25,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     private readonly HttpClient _http;
     private readonly Func<string?> _readApiKey;
     private readonly TimeSpan _requestTimeout;
-    private readonly QwenWireCachePolicy _wireCache = new();
+    private readonly AuthorizedMaterialTransport _citations = new();
     private readonly StructuredOutputCapabilityCache _capabilityCache;
     private readonly Uri? _baseUriOverride;
     private bool _disposed;
@@ -176,15 +176,10 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             try
             {
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                if ((int)response.StatusCode is 400 or 422 && !request.IsNoFindingsAnswer && prepared.Spec is not null &&
-                    prepared.EffectiveTier != StructuredOutputTier.PromptOnly)
+                if (RecordRejectedStructuredOutput(response.StatusCode, request, prepared) is { } nextTier)
                 {
-                    var downgraded = _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
-                    if (downgraded is { } nextTier)
-                    {
-                        tierOverride = nextTier;
-                        continue;
-                    }
+                    tierOverride = nextTier;
+                    continue;
                 }
                 await ValidateResponseStatusAsync(response, timeout.Token);
                 if (response.Content.Headers.ContentLength > LocalAiClient.MaximumResponseBytes)
@@ -203,11 +198,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 var completion = AiCompletionParser.Parse(document.RootElement, effectiveToken, Error);
                 recordedUsage = completion.Usage;
                 effectiveToken.ThrowIfCancellationRequested();
-                if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
-                    _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
-                if (prepared.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
-                    session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
-                var restored = prepared.Citations?.Restore(completion) ?? completion;
+                var restored = RecordAndRestoreCompletion(request, prepared, completion);
                 activity?.CompleteSucceeded(restored);
                 if (audit is not null)
                     TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
@@ -296,15 +287,10 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             try
             {
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                if ((int)response.StatusCode is 400 or 422 && !request.IsNoFindingsAnswer && prepared.Spec is not null &&
-                    prepared.EffectiveTier != StructuredOutputTier.PromptOnly)
+                if (RecordRejectedStructuredOutput(response.StatusCode, request, prepared) is { } nextTier)
                 {
-                    var downgraded = _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
-                    if (downgraded is { } nextTier)
-                    {
-                        tierOverride = nextTier;
-                        continue;
-                    }
+                    tierOverride = nextTier;
+                    continue;
                 }
                 await ValidateResponseStatusAsync(response, timeout.Token);
                 if (response.Content.Headers.ContentLength > MaximumStreamingResponseBytes)
@@ -316,11 +302,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                     discardReasoning: ReasoningEffortPolicy.Resolve(true, request.ModelId, request.ReasoningEffort) != "none");
                 recordedUsage = completion.Usage;
                 effectiveToken.ThrowIfCancellationRequested();
-                if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
-                    _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
-                if (prepared.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
-                    session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
-                var restored = prepared.Citations?.Restore(completion) ?? completion;
+                var restored = RecordAndRestoreCompletion(request, prepared, completion);
                 activity?.CompleteSucceeded(restored);
                 if (audit is not null)
                     TokenAuditEvents.Record(TokenAuditProvider.QwenApi, audit, request.ModelId, prepared.ResolvedEffort,
@@ -373,6 +355,23 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         }
     }
 
+    private StructuredOutputTier? RecordRejectedStructuredOutput(HttpStatusCode status, AiRequest request,
+        PreparedApiRequest prepared) =>
+        (int)status is 400 or 422 && !request.IsNoFindingsAnswer && prepared.Spec is not null &&
+        prepared.EffectiveTier != StructuredOutputTier.PromptOnly
+            ? _capabilityCache.RecordFailureAndDowngrade(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier)
+            : null;
+
+    private AiCompletion RecordAndRestoreCompletion(AiRequest request, PreparedApiRequest prepared, AiCompletion completion)
+    {
+        if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
+            _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
+        // An append-only continuation needs the provider's original answer, including its wire aliases.
+        if (prepared.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
+            session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
+        return prepared.Citations?.Restore(completion) ?? completion;
+    }
+
     public long GetInputUtf8ByteUpperBound(AiRequest request)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -417,7 +416,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 citations = session.ActiveCitations?.TryReuseForContinuation(captured);
                 if (citations is null) captured = captured with { AppendSession = null };
             }
-            citations ??= _wireCache.CreateCitations(captured);
+            citations ??= _citations.CreateCitations(captured);
         }
         var wire = LocalAiRequestSizer.FitConversationTurns(AiRequestPolicy.ValidateAndCapture(citations?.WireRequest ?? captured,
             QwenAiDefaults.IsWorkspaceModel, Error),
@@ -514,7 +513,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     {
         if (_disposed) return;
         _disposed = true;
-        _wireCache.Dispose();
+        _citations.Dispose();
         _http.Dispose();
     }
 
