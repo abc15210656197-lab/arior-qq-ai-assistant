@@ -55,9 +55,17 @@ public sealed class ModelMonitorInputLabelsTests
             AcademicExistingItems = [new("m1", "item-1", "m0", "已有作业", "Task", "微积分", null, null)]
         });
         var monitor = new ModelMonitorView();
-        monitor.Configure(hub, null, null);
+        var window = new Window
+        {
+            Content = monitor, Width = 900, Height = 600, WindowStyle = WindowStyle.None,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -10000, Top = -10000,
+            ShowInTaskbar = false, ShowActivated = false
+        };
         try
         {
+            monitor.Configure(hub, null, null);
+            window.Show();
+            Assert.True(monitor.IsVisible);
             var detail = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.Dedup));
             var title = Assert.IsType<TextBlock>(detail.FindName("FocusTitleText"));
             var picker = Assert.IsType<WrapPanel>(detail.FindName("MaterialAttributionPicker"));
@@ -78,6 +86,7 @@ public sealed class ModelMonitorInputLabelsTests
         finally
         {
             monitor.Detach();
+            window.Close();
         }
     }
 

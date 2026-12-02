@@ -16,6 +16,8 @@ namespace QqAiAssistant.App.Presentation;
 internal partial class ModelMonitorView : UserControl
 {
     private static readonly TimeSpan BeijingOffset = TimeSpan.FromHours(8);
+    private static readonly ModelActivitySnapshot EmptyActivitySnapshot =
+        new([], [], LocalAiDefaults.PreferredModelId, false, null, null, 0);
 
     // Left purple-rail color palette (zero jarring colors, harmonious with #6A005E shell)
     private static readonly SolidColorBrush RailInkBrush = FreezeBrush(0xFF, 0xFD, 0xF9);
@@ -45,11 +47,12 @@ internal partial class ModelMonitorView : UserControl
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _demoCycleTimer;
 
-    private ModelActivitySnapshot _liveActivitySnapshot = new([], [], LocalAiDefaults.PreferredModelId, false, null, null, 0);
+    private ModelActivitySnapshot _liveActivitySnapshot = EmptyActivitySnapshot;
+    private bool _selectInitialLiveDetail;
     private AcademicDrawerSnapshot? _liveAcademicSnapshot;
 
     // Isolated demo-mode state (never mutates real ModelActivityHub or real stores)
-    private string _demoMode = "live"; // "live" | "single" | "dual" | "triple" | "split3" | "ratelimit" | "idle"
+    private volatile string _demoMode = "live"; // "live" | "single" | "dual" | "triple" | "split3" | "ratelimit" | "idle"
     private readonly HashSet<ModelPlanetKind> _demoActivePlanets = [];
     private readonly List<string> _demoSplitMemoryIds = [];
     private bool _demoRateLimited;
@@ -62,7 +65,11 @@ internal partial class ModelMonitorView : UserControl
     private IReadOnlyList<AcademicQuietWaitingGroup> _railWaitingGroups = [];
     private sealed record QuietGroupRow(string Name, string Status);
     private volatile bool _academicSnapshotVisible;
-    private int _academicRefreshVersion;
+    private int _academicRefreshQueued;
+    private int _academicSnapshotGeneration;
+    private bool _academicRefreshPending;
+    private bool _academicReadInProgress;
+    private bool _groupMemoryCompletionPending;
     private int _hubRefreshQueued;
     private bool _busy;
     private bool _groupMemoryStarting;
@@ -122,14 +129,14 @@ internal partial class ModelMonitorView : UserControl
             if (_academicSnapshotVisible)
             {
                 RefreshWorkspaceClip();
-                if (_hub is not null) _liveActivitySnapshot = _hub.GetSnapshot();
+                RefreshInitialLiveActivity();
                 QueueAcademicRefresh();
                 ShowSelectedMonitorPage();
                 if (CanAutoCycleDemo) _demoCycleTimer.Start();
             }
             else
             {
-                Interlocked.Increment(ref _academicRefreshVersion);
+                InvalidateAcademicRefresh();
                 _tickTimer.Stop();
                 _demoCycleTimer.Stop();
             }
@@ -165,17 +172,23 @@ internal partial class ModelMonitorView : UserControl
         Action<string?>? openAcademicDrawer = null,
         Action? openPersonalMemory = null)
     {
+        ArgumentNullException.ThrowIfNull(hub);
         UnsubscribeSources();
-        Interlocked.Increment(ref _academicRefreshVersion);
-        if (!ReferenceEquals(_academicSource, academicSource))
+        InvalidateAcademicRefresh();
+        var sourceChanged = !ReferenceEquals(_academicSource, academicSource);
+        if (sourceChanged || !ReferenceEquals(_hub, hub))
         {
             ClearDetailPanes();
+            _liveActivitySnapshot = EmptyActivitySnapshot;
+        }
+        if (sourceChanged)
+        {
             DetachLedger();
             _liveAcademicSnapshot = null;
         }
         _detached = false;
         _academicSnapshotVisible = IsVisible;
-        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
+        _hub = hub;
         _academicSource = academicSource;
         _workspaceViewModel = workspaceViewModel;
         _openModelUsage = openModelUsage;
@@ -189,7 +202,7 @@ internal partial class ModelMonitorView : UserControl
         _openAcademicDrawer = openAcademicDrawer;
         _openPersonalMemory = openPersonalMemory;
 
-        _liveActivitySnapshot = _hub.GetSnapshot();
+        RefreshInitialLiveActivity();
         _hub.Changed += OnHubChanged;
         if (_academicSource is not null) _academicSource.Changed += QueueAcademicRefresh;
         if (_workspaceViewModel is not null) _workspaceViewModel.PropertyChanged += OnWorkspacePropertyChanged;
@@ -206,6 +219,7 @@ internal partial class ModelMonitorView : UserControl
     {
         _detached = true;
         _academicSnapshotVisible = false;
+        InvalidateAcademicRefresh();
         _tickTimer.Stop();
         _demoCycleTimer.Stop();
         UnsubscribeSources();
@@ -305,10 +319,9 @@ internal partial class ModelMonitorView : UserControl
                 break;
             default:
                 _demoMode = "live";
-                if (_hub is not null) _liveActivitySnapshot = _hub.GetSnapshot();
-                var liveFirst = _liveActivitySnapshot.ActiveCalls.FirstOrDefault();
-                var livePlanet = liveFirst?.Planet ?? ModelPlanetKind.Academic;
-                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: livePlanet, CallId: liveFirst?.CallId);
+                _selectInitialLiveDetail = true;
+                _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
+                RefreshInitialLiveActivity();
                 break;
         }
 
@@ -347,16 +360,29 @@ internal partial class ModelMonitorView : UserControl
 
     private void TestMode_OnClick(object sender, RoutedEventArgs e) => SelectDemoScenario(IsDemoMode ? "live" : "idle");
 
+    private void RefreshInitialLiveActivity()
+    {
+        // Keep the existing detail rows intact during a hidden round trip to the same data sources.
+        if (!IsVisible || IsDemoMode || _hub is not { } hub) return;
+
+        _liveActivitySnapshot = hub.GetSnapshot();
+        if (!_selectInitialLiveDetail) return;
+        _selectInitialLiveDetail = false;
+        var first = _liveActivitySnapshot.ActiveCalls.FirstOrDefault();
+        _detailNavigationContext = new MonitorSelection(MonitorSelectionKind.Planet,
+            Planet: first?.Planet ?? ModelPlanetKind.Academic, CallId: first?.CallId);
+    }
+
     private void OnHubChanged()
     {
-        if (_detached || Dispatcher.HasShutdownStarted) return;
+        if (!_academicSnapshotVisible || IsDemoMode || Dispatcher.HasShutdownStarted) return;
         if (Interlocked.Exchange(ref _hubRefreshQueued, 1) != 0) return;
         _ = Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref _hubRefreshQueued, 0);
-            if (_detached || _hub is null) return;
+            if (_detached || !IsVisible || IsDemoMode || _hub is null) return;
             _liveActivitySnapshot = _hub.GetSnapshot();
-            if (!IsDemoMode && IsVisible) RefreshView();
+            RefreshView();
         }, DispatcherPriority.Background);
     }
 
@@ -379,34 +405,57 @@ internal partial class ModelMonitorView : UserControl
 
     private void QueueAcademicRefresh()
     {
-        if (!_academicSnapshotVisible || Dispatcher.HasShutdownStarted) return;
-        if (!Dispatcher.CheckAccess())
+        if (!_academicSnapshotVisible || Dispatcher.HasShutdownStarted ||
+            Interlocked.Exchange(ref _academicRefreshQueued, 1) != 0) return;
+        _ = Dispatcher.InvokeAsync(() =>
         {
-            _ = Dispatcher.InvokeAsync(QueueAcademicRefresh, DispatcherPriority.Background);
-            return;
-        }
-        if (_academicSource is not { } source) return;
-        var version = Interlocked.Increment(ref _academicRefreshVersion);
-        _ = Task.Run(() =>
+            Interlocked.Exchange(ref _academicRefreshQueued, 0);
+            RequestAcademicRefresh();
+        }, DispatcherPriority.Background);
+    }
+
+    private void InvalidateAcademicRefresh()
+    {
+        _academicSnapshotGeneration++;
+        _academicRefreshPending = false;
+        _groupMemoryCompletionPending = false;
+    }
+
+    private void RequestAcademicRefresh(bool showGroupMemoryCompletion = false)
+    {
+        if (!_academicSnapshotVisible || _academicSource is null) return;
+        _academicRefreshPending = true;
+        _groupMemoryCompletionPending |= showGroupMemoryCompletion;
+        if (!_academicReadInProgress) _ = ReadAcademicSnapshotsAsync();
+    }
+
+    private async Task ReadAcademicSnapshotsAsync()
+    {
+        _academicReadInProgress = true;
+        try
         {
-            if (!_academicSnapshotVisible || version != Volatile.Read(ref _academicRefreshVersion)) return null;
-            try { return source.GetSnapshot(); }
-            catch { return null; }
-        }).ContinueWith(task =>
-        {
-            if (!_academicSnapshotVisible || Dispatcher.HasShutdownStarted) return;
-            _ = Dispatcher.InvokeAsync(() =>
+            while (_academicRefreshPending && _academicSnapshotVisible && _academicSource is { } source)
             {
-                if (!_academicSnapshotVisible || version != Volatile.Read(ref _academicRefreshVersion)) return;
-                if (task.IsCompletedSuccessfully && task.Result is { } snapshot)
-                {
-                    _liveAcademicSnapshot = snapshot;
-                    if (snapshot.Workflow?.ServiceRetryAtUtc is { } retryUtc && retryUtc > DateTimeOffset.UtcNow)
-                        _hub?.ObserveProviderCooldown(retryUtc);
-                    RefreshView();
-                }
-            }, DispatcherPriority.Background);
-        }, TaskScheduler.Default);
+                _academicRefreshPending = false;
+                var generation = _academicSnapshotGeneration;
+                var showGroupMemoryCompletion = _groupMemoryCompletionPending;
+                _groupMemoryCompletionPending = false;
+                // The monitor needs progress and controls, without the stored group memories and knowledge cards.
+                var snapshot = await new OffDispatcherRead<AcademicDrawerSnapshot>(source.GetScheduleSnapshot, Dispatcher);
+                if (!_academicSnapshotVisible || generation != _academicSnapshotGeneration || snapshot is null)
+                    continue;
+                // Completion that arrived during this read needs a snapshot started after the operation finished.
+                if (_groupMemoryCompletionPending) continue;
+
+                _liveAcademicSnapshot = snapshot;
+                if (snapshot.Workflow?.ServiceRetryAtUtc is { } retryUtc && retryUtc > DateTimeOffset.UtcNow)
+                    _hub?.ObserveProviderCooldown(retryUtc);
+                if (showGroupMemoryCompletion && !IsDemoMode && !string.IsNullOrWhiteSpace(snapshot.GroupBackgroundStatus))
+                    ShowNotice(snapshot.GroupBackgroundStatus);
+                RefreshView();
+            }
+        }
+        finally { _academicReadInProgress = false; }
     }
 
     private void OnCanvasSelectionChanged(MonitorSelection selection) => ToggleDetail(selection);
@@ -1287,14 +1336,14 @@ internal partial class ModelMonitorView : UserControl
 
     private async Task StartGroupMemoryBuildAsync()
     {
-        if (_academicSource is null || _busy || _groupMemoryStarting || IsDemoMode) return;
+        if (_academicSource is not { } source || _busy || _groupMemoryStarting || IsDemoMode) return;
         _groupMemoryStarting = true;
         ShowNotice("已提交群聊记忆更新任务，运行期间可随时暂停。");
         RefreshView();
         Task buildTask;
         try
         {
-            buildTask = _academicSource.BuildGroupBackgroundsAsync();
+            buildTask = source.BuildGroupBackgroundsAsync();
         }
         catch (Exception error)
         {
@@ -1305,7 +1354,7 @@ internal partial class ModelMonitorView : UserControl
         }
         // Release the starting guard immediately so the Pause button stays clickable while the multi-minute run executes.
         _groupMemoryStarting = false;
-        QueueAcademicRefresh();
+        if (!buildTask.IsCompleted) QueueAcademicRefresh();
         RefreshView();
         try
         {
@@ -1313,14 +1362,11 @@ internal partial class ModelMonitorView : UserControl
         }
         catch (Exception error)
         {
-            if (!_detached) ShowNotice(error.Message, isError: true);
+            if (!_detached && ReferenceEquals(source, _academicSource)) ShowNotice(error.Message, isError: true);
             return;
         }
-        if (_detached || !IsVisible) return;
-        QueueAcademicRefresh();
-        var finalStatus = _academicSource.GetSnapshot().GroupBackgroundStatus;
-        if (!string.IsNullOrWhiteSpace(finalStatus)) ShowNotice(finalStatus);
-        RefreshView();
+        if (_detached || !ReferenceEquals(source, _academicSource)) return;
+        RequestAcademicRefresh(showGroupMemoryCompletion: true);
     }
 
     internal void ControlRetry_OnClick(object sender, RoutedEventArgs e)

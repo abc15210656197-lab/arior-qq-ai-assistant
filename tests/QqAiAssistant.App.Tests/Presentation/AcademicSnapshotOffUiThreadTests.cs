@@ -108,6 +108,140 @@ public sealed class AcademicSnapshotOffUiThreadTests
         Assert.DoesNotContain(source.ReadThreads, id => id == uiThread);
     });
 
+    internal static void AssertMonitorCoalescesLightweightSnapshotReads() => AsInApplication(() =>
+    {
+        var uiThread = Environment.CurrentManagedThreadId;
+        var source = new GatedSource(MonitorMemory("初始进度")) { CaptureBeforeGate = true };
+        var replacement = new GatedSource(MonitorMemory("新来源进度"));
+        var monitor = new ModelMonitorView { Visibility = Visibility.Collapsed };
+        var hub = new ModelActivityHub();
+        var window = new Window
+        {
+            Content = monitor, Width = 900, Height = 600, WindowStyle = WindowStyle.None,
+            ShowInTaskbar = false, ShowActivated = false, Left = -10000, Top = -10000
+        };
+        var progress = Assert.IsType<TextBlock>(monitor.FindName("QueueDetailText"));
+        var shown = new List<string>();
+        var text = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+        EventHandler record = (_, _) => shown.Add(progress.Text);
+        text.AddValueChanged(progress, record);
+        try
+        {
+            window.Show();
+            monitor.Configure(hub, source, null);
+            source.RaiseChanged();
+            Flush();
+            Assert.Equal(0, source.Reads);
+
+            monitor.Visibility = Visibility.Visible;
+            PumpUntil(() => progress.Text == "初始进度");
+            Assert.Equal(1, source.Reads);
+
+            source.Close();
+            source.RaiseChanged();
+            PumpUntil(() => source.Reads == 2);
+            for (var index = 0; index < 10; index++) source.RaiseChanged();
+            Flush();
+            AssertDispatcherResponds();
+            Assert.Equal(2, source.Reads);
+            source.Snapshot = MonitorMemory("尾随进度");
+            source.Open();
+            PumpUntil(() => progress.Text == "尾随进度");
+            Assert.Equal(3, source.Reads);
+
+            source.Snapshot = MonitorMemory("隐藏前旧进度");
+            source.Close();
+            source.RaiseChanged();
+            PumpUntil(() => source.Reads == 4);
+            monitor.Visibility = Visibility.Collapsed;
+            source.Snapshot = MonitorMemory("重显最新进度");
+            source.RaiseChanged();
+            Flush();
+            Assert.Equal(4, source.Reads);
+            monitor.Visibility = Visibility.Visible;
+            source.Open();
+            PumpUntil(() => progress.Text == "重显最新进度");
+            Assert.Equal(5, source.Reads);
+            Assert.DoesNotContain("隐藏前旧进度", shown);
+
+            source.Snapshot = MonitorMemory("旧来源迟到进度");
+            source.Close();
+            source.RaiseChanged();
+            PumpUntil(() => source.Reads == 6);
+            monitor.Configure(hub, replacement, null);
+            Flush();
+            Assert.Equal(0, replacement.Reads);
+            source.Open();
+            PumpUntil(() => progress.Text == "新来源进度");
+            Assert.Equal(1, replacement.Reads);
+            Assert.DoesNotContain("旧来源迟到进度", shown);
+            Assert.Equal(0, source.FullReads);
+            Assert.Equal(0, replacement.FullReads);
+            Assert.DoesNotContain(source.ReadThreads.Concat(replacement.ReadThreads), id => id == uiThread);
+        }
+        finally
+        {
+            text.RemoveValueChanged(progress, record);
+            monitor.Detach();
+            source.Open();
+            window.Close();
+        }
+    });
+
+    internal static void AssertMonitorReadsGroupMemoryStatusAfterCompletion() => AsInApplication(() =>
+    {
+        var uiThread = Environment.CurrentManagedThreadId;
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new GatedSource(Unconnected("上次更新结果") with
+        {
+            ProcessingLiveState = new(false, null, null, null, 1, [])
+        }) { CaptureBeforeGate = true };
+        source.BuildHandler = () =>
+        {
+            source.Snapshot = MonitorMemory("仍在运行");
+            return finished.Task;
+        };
+        var monitor = new ModelMonitorView();
+        var window = new Window
+        {
+            Content = monitor, Width = 900, Height = 600, WindowStyle = WindowStyle.None,
+            ShowInTaskbar = false, ShowActivated = false, Left = -10000, Top = -10000
+        };
+        try
+        {
+            window.Show();
+            monitor.Configure(new ModelActivityHub(), source, null);
+            var queueCount = Assert.IsType<TextBlock>(monitor.FindName("QueueCountText"));
+            PumpUntil(() => queueCount.Text == "待处理 1 条");
+            Assert.Equal(1, source.Reads);
+
+            var button = Assert.IsType<Button>(monitor.FindName("GroupMemoryActionButton"));
+            var notice = Assert.IsType<TextBlock>(monitor.FindName("ActionNoticeText"));
+            source.Close();
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(() => source.Reads == 2);
+            source.Snapshot = Unconnected("本次更新已完成");
+            finished.SetResult();
+            Flush();
+            AssertDispatcherResponds();
+            Assert.Equal(2, source.Reads);
+            Assert.Contains("已提交", notice.Text);
+
+            source.Open();
+            PumpUntil(() => notice.Text == "本次更新已完成");
+            Assert.Equal(3, source.Reads);
+            Assert.Equal(0, source.FullReads);
+            Assert.DoesNotContain(source.ReadThreads, id => id == uiThread);
+        }
+        finally
+        {
+            monitor.Detach();
+            finished.TrySetResult();
+            source.Open();
+            window.Close();
+        }
+    });
+
     // Run from GroupMemoryManagementRenderTests, which owns the one WPF Application and its resources.
     internal static void AssertMemoryViewReadsOffTheUiThreadAndOnlyWhileShown()
     {
@@ -395,6 +529,9 @@ public sealed class AcademicSnapshotOffUiThreadTests
     private static AcademicDrawerSnapshot Unconnected(string status) =>
         new(null, [], "合成", false) { GroupBackgroundStatus = status };
 
+    private static AcademicDrawerSnapshot MonitorMemory(string progress) =>
+        Unconnected(progress) with { IsBuildingGroupBackgrounds = true };
+
     private static AcademicItem TomorrowNotice()
     {
         var tomorrow = AcademicScheduleClock.BeijingNow(DateTimeOffset.UtcNow).Today.AddDays(1);
@@ -462,19 +599,30 @@ public sealed class AcademicSnapshotOffUiThreadTests
         private volatile AcademicDrawerSnapshot _snapshot = snapshot;
         private volatile bool _fail;
         private int _reads;
+        private int _fullReads;
 
         public event Action? Changed;
         internal AcademicDrawerSnapshot Snapshot { get => _snapshot; set => _snapshot = value; }
         internal bool CaptureBeforeGate { get; init; }
         internal bool Fail { get => _fail; set => _fail = value; }
         internal int Reads => Volatile.Read(ref _reads);
+        internal int FullReads => Volatile.Read(ref _fullReads);
         internal IReadOnlyCollection<int> ReadThreads => _readThreads;
         internal int? PauseThread { get; private set; }
+        internal Func<Task>? BuildHandler { get; set; }
         internal void Close() => _gate.Reset();
         internal void Open() => _gate.Set();
         internal void RaiseChanged() => Changed?.Invoke();
 
         public AcademicDrawerSnapshot GetSnapshot()
+        {
+            Interlocked.Increment(ref _fullReads);
+            return ReadSnapshot();
+        }
+
+        public AcademicDrawerSnapshot GetScheduleSnapshot() => ReadSnapshot();
+
+        private AcademicDrawerSnapshot ReadSnapshot()
         {
             var captured = _snapshot;
             _readThreads.Enqueue(Environment.CurrentManagedThreadId);
@@ -484,6 +632,8 @@ public sealed class AcademicSnapshotOffUiThreadTests
             if (_fail) throw new InvalidOperationException("Synthetic store failure.");
             return CaptureBeforeGate ? captured : _snapshot;
         }
+
+        public Task BuildGroupBackgroundsAsync() => BuildHandler?.Invoke() ?? throw new NotSupportedException();
 
         public Task PauseGroupBackgroundsAsync(CancellationToken requestToken = default)
         {
@@ -513,4 +663,12 @@ public sealed partial class GroupMemoryManagementRenderTests
     [Fact]
     public void AcademicDrawer_first_snapshot_does_not_block_or_restore_stale_state() =>
         host.Run(AcademicSnapshotOffUiThreadTests.AssertDrawerStartupReadsOffTheUiThread);
+
+    [Fact]
+    public void ModelMonitor_coalesces_lightweight_snapshot_reads_and_rejects_hidden_or_replaced_state() =>
+        host.Run(AcademicSnapshotOffUiThreadTests.AssertMonitorCoalescesLightweightSnapshotReads);
+
+    [Fact]
+    public void ModelMonitor_reads_group_memory_completion_after_the_operation_without_blocking_the_ui() =>
+        host.Run(AcademicSnapshotOffUiThreadTests.AssertMonitorReadsGroupMemoryStatusAfterCompletion);
 }
