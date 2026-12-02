@@ -6,6 +6,22 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class CatalogPublishCoalescerTests
 {
     [Fact]
+    public async Task ConnectReceivesTheSameSnapshotAsSubscribersWithoutASecondRead()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var dispatcher = new Dispatcher();
+        var shown = new ConcurrentQueue<int>();
+        var reads = 0;
+        var publisher = Create(() => Interlocked.Increment(ref reads), dispatcher, shown.Enqueue, lifetime, new Clock());
+        var returned = await publisher.RequestSnapshotAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+        dispatcher.Drain();
+        Assert.Equal(returned, Assert.Single(shown));
+        Assert.Equal(1, reads);
+        lifetime.Cancel();
+        await publisher.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
     public async Task BoundaryRequestsHaveOneTailInsteadOfAnOldTimerPublishingAgainAt501Milliseconds()
     {
         using var lifetime = new CancellationTokenSource();

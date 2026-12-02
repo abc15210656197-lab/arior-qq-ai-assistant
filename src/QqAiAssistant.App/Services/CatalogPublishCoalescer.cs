@@ -18,6 +18,7 @@ public sealed class CatalogPublishCoalescer<T>
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly TimeSpan _minimumInterval;
     private TaskCompletionSource<bool> _pulse = NewPulse();
+    private TaskCompletionSource<T>? _snapshotWaiter;
     private Task _completion = Task.CompletedTask;
     private bool _started;
     private long _requestedVersion;
@@ -65,6 +66,20 @@ public sealed class CatalogPublishCoalescer<T>
         pulse.TrySetResult(true);
     }
 
+    internal async Task<T> RequestSnapshotAsync(CancellationToken token)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime);
+        cancellation.Token.ThrowIfCancellationRequested();
+        Task<T> result;
+        lock (_sync)
+        {
+            _snapshotWaiter ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            result = _snapshotWaiter.Task;
+            Request();
+        }
+        return await result.WaitAsync(cancellation.Token).ConfigureAwait(false);
+    }
+
     private async Task PumpAsync()
     {
         while (true)
@@ -103,10 +118,13 @@ public sealed class CatalogPublishCoalescer<T>
 
                 long version;
                 TimeSpan started;
+                TaskCompletionSource<T>? waiter;
                 lock (_sync)
                 {
                     _lifetime.ThrowIfCancellationRequested();
                     version = _requestedVersion;
+                    waiter = _snapshotWaiter;
+                    _snapshotWaiter = null;
                     _hasRead = true;
                     started = _clock();
                 }
@@ -115,9 +133,19 @@ public sealed class CatalogPublishCoalescer<T>
                     var snapshot = _readSnapshot();
                     _lifetime.ThrowIfCancellationRequested();
                     QueueLatest(snapshot);
+                    waiter?.TrySetResult(snapshot);
                 }
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { throw; }
-                catch (Exception) { ReportError(); Request(); }
+                catch (Exception error)
+                {
+                    if (waiter is not null)
+                    {
+                        waiter.TrySetException(error);
+                        _ = waiter.Task.Exception;
+                    }
+                    ReportError();
+                    Request();
+                }
                 finally
                 {
                     lock (_sync)

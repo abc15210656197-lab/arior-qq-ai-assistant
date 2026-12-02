@@ -454,7 +454,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             var groups = await _liveSession.ConnectAsync(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             // A refresh merges in place. Only removing selected identities invalidates the scope.
-            OnSessionCatalogChanged(groups);
+            if (_liveSession is not IConversationDesktopSession { PublishesConnectedCatalog: true })
+                OnSessionCatalogChanged(groups);
             _isConnected = true;
             OnPropertyChanged(nameof(SelectedCount));
             if (!loginAlreadyReady) ClearResults();
@@ -506,6 +507,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             "QQ 连接期间本机目录访问被拒绝。请检查 D 盘目录权限后重启 Arior；已有归档仍可查询。",
         System.IO.IOException =>
             "QQ 连接期间本机读写失败。请检查 D 盘空间和目录权限后重启 Arior；已有归档仍可查询。",
+        QqAiAssistant.OneBotGateway.OneBotGatewayException { Failure: QqAiAssistant.OneBotGateway.OneBotGatewayFailure.IdentityMismatch } =>
+            "QQ 当前账号与本机归档不一致。请切回原账号并重新连接；已有归档仍可查询。",
         NapCatLoginException => error.Message + " 已有归档仍可查询。",
         _ => "QQ 连接未就绪，未开始新消息收录；仍可查询已有归档。需要同步时请重新连接。"
     };

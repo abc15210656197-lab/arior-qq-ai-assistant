@@ -39,6 +39,29 @@ public sealed class ConversationHistoryBackfillTests
         Assert.All(client.Requested, item => Assert.Equal(Private.Identity, item.Identity));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SwitchingAccountsDuringAPagePreservesOnlyThePreviousVerifiedCheckpoint(bool emptyPage)
+    {
+        var client = new Client();
+        client.Pages.Enqueue(new([Message(Group, "1", End.AddMinutes(-1))], "previous"));
+        client.Pages.Enqueue(emptyPage ? new([], null) : new([Message(Group, "2", End.AddMinutes(-2))], "next"));
+        client.Logins.Enqueue(new(Group.Identity.AccountId, "原账号"));
+        client.Logins.Enqueue(new("99999", "另一个账号"));
+        var writes = new List<SourceMessageEnvelope>();
+        var checkpoints = new List<ConversationBackfillCheckpoint>();
+        var backfill = new ConversationHistoryBackfill(client, _ => null, (_, checkpoint) => checkpoints.Add(checkpoint),
+            writes.AddRange, verifyPageAccount: (expected, token) => LiveDesktopSession.VerifySourceAccountAsync(client, expected, token));
+        var error = await Assert.ThrowsAsync<OneBotGatewayException>(() => backfill.RunAsync([Group, Private], Start, End, CancellationToken.None));
+        Assert.Equal(SourceValidationField.AccountId, error.ValidationField);
+        Assert.Equal(OneBotGatewayFailure.IdentityMismatch, error.Failure);
+        Assert.Single(writes);
+        Assert.Equal("previous", Assert.Single(checkpoints).OlderCursor);
+        Assert.False(checkpoints[0].Completed);
+        Assert.All(client.Requested, item => Assert.Equal(Group, item));
+    }
+
     [Fact]
     public async Task ResourcePauseSavesCursorAndNextRunResumesRatherThanTruncatingSilently()
     {
@@ -868,7 +891,9 @@ public sealed class ConversationHistoryBackfillTests
             if (AlwaysUnavailable || FailFirst && Requested.Count == 1) throw new OneBotGatewayException("source unavailable");
             return Task.FromResult(Pages.Dequeue());
         }
-        public Task<OneBotLoginInfo> GetLoginInfoAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Queue<OneBotLoginInfo> Logins { get; } = new();
+        public Task<OneBotLoginInfo> GetLoginInfoAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(Logins.Dequeue());
         public Task<IReadOnlyList<OneBotGroup>> GetGroupsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<OneBotHistoryPage> GetGroupHistoryPageAsync(string groupId, string groupName, string? olderCursor = null,
             int count = 50, CancellationToken cancellationToken = default) => throw new NotSupportedException();

@@ -51,6 +51,32 @@ public sealed class RecentContactMergeTests
         Assert.Equal(Now.AddMinutes(-5), added.LastActivityUtc);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FullCatalogKeepsVerifiedPrivatePeersButOnlyListedGroupsAreCurrent(bool recentAvailable)
+    {
+        const string account = "12345";
+        var stranger = new ConversationRef(account, ConversationKind.Private, "20001");
+        var departed = new ConversationRef(account, ConversationKind.Group, "20002");
+        ConversationDescriptor[] cached =
+        [
+            new(stranger, "已核验临时会话"),
+            new(departed, "已退群"),
+            new(new ConversationRef("99999", ConversationKind.Private, "20003"), "另一账号"),
+            new(new ConversationRef(account, ConversationKind.Private, "20004"), "历史私聊", isCurrent: false)
+        ];
+        OneBotRecentContact[] recent = recentAvailable
+            ? [new(ConversationKind.Group, departed.PeerId, "最近仍显示旧群", Now),
+               new(ConversationKind.Private, "20005", "新私聊", Now)] : [];
+        var result = LiveDesktopSession.MergeVerifiedCatalog(account, [new("20006", "当前群", 1, 20)], [], cached, recent);
+        Assert.Contains(result, item => item.Identity == stranger);
+        Assert.Contains(result, item => item.Identity.PeerId == "20006");
+        Assert.Equal(recentAvailable, result.Any(item => item.Identity.PeerId == "20005"));
+        Assert.DoesNotContain(result, item => item.Identity == departed ||
+            item.Identity.AccountId != account || item.Identity.PeerId == "20004");
+    }
+
     [Fact]
     public void FastGroupNameCheckOnlyRenamesCurrentGroupsById()
     {

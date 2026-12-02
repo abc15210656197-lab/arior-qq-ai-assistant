@@ -110,49 +110,46 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
                 try
                 {
                     var login = await candidate.GetLoginInfoAsync(cancellationToken);
-                    if (_archive.BoundAccountId != login.UserId) RevokeAllChatScopes();
-                    _archive.BindAccount(login.UserId);
+                    var boundAccount = _archive.BoundAccountId;
+                    if (boundAccount != login.UserId) RevokeAllChatScopes();
+                    if (boundAccount is not null) RequireSourceAccount(boundAccount, login.UserId);
                     var groups = await candidate.GetGroupsAsync(cancellationToken);
                     var friends = await candidate.GetFriendsAsync(cancellationToken);
-                    var descriptors = groups.Select(group => new ConversationDescriptor(
-                        new ConversationRef(login.UserId, ConversationKind.Group, group.GroupId), group.GroupName))
-                        .Concat(friends.Select(friend => new ConversationDescriptor(
-                            new ConversationRef(login.UserId, ConversationKind.Private, friend.UserId), friend.Nickname, friend.Remark)))
-                        .ToList();
-                    // Recent contacts supplement the authoritative lists (including stranger/private sessions).
-                    // Failure is disclosed; a failed optional API never wipes the persisted catalog.
-                    var recentAvailable = true;
-                    try
-                    {
-                        var recent = await candidate.GetRecentContactsAsync(200, cancellationToken);
-                        foreach (var contact in recent)
-                            MergeRecentContact(descriptors, new ConversationRef(login.UserId, contact.Kind, contact.PeerId), contact);
-                    }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception) { recentAvailable = false; }
-                    // Directory rows only: the counted catalog is not needed to keep known identities.
-                    if (!recentAvailable)
-                        descriptors.AddRange(_archive.GetConversationDescriptors().Where(item => item.Identity.AccountId == login.UserId &&
-                                descriptors.All(current => current.Identity.ScopeKey != item.Identity.ScopeKey)));
+                    var recent = await ReadOptionalRecentContactsAsync(candidate, cancellationToken);
+                    // Group and friend lists have no account field. A changed login must not bind even a new archive.
+                    await VerifySourceAccountAsync(candidate, login.UserId, cancellationToken);
+                    _archive.BindAccount(login.UserId);
+                    var descriptors = MergeVerifiedCatalog(login.UserId, groups, friends,
+                        _archive.GetConversationDescriptors(), recent ?? []);
                     _archive.UpsertConversations(login.UserId, descriptors, complete: true);
                     _lastCatalogRefreshUtc = DateTimeOffset.UtcNow;
                     // A (re)connect is a fresh start: it ends any back-off after repeated QQ timeouts.
                     _sourceBackoffUntil = null;
-                    await Task.Run(() => CaptureStartupBaseline(login.UserId, recentAvailable), cancellationToken);
+                    var snapshot = await CatalogPublication().RequestSnapshotAsync(cancellationToken);
+                    CaptureStartupBaseline(login.UserId, recent is not null, snapshot);
                     _client = candidate;
                     _attachmentDownloadClient = candidate;
                     WakeQqAttachmentDownloads();
-                    PublishCatalog();
                     if (resumeInbox) ResumeInboxIfRequested(cancellationToken);
                     Publish(new(true, $"已加载 {groups.Count} 个群、{friends.Count} 位好友及最近会话；只读接入，不发送消息。" +
-                        (recentAvailable ? string.Empty : _kernel == QqKernel.SnowLuma
+                        (recent is not null ? string.Empty : _kernel == QqKernel.SnowLuma
                             ? "当前内核不提供最近会话，已有目录已保留。" : "最近会话暂不可用，已有目录已保留。"),
                         resumeInbox ? "○ 全部会话收件连接中" : "○ 全部会话收件未开始"));
-                    return GetCachedConversations();
+                    return snapshot;
                 }
-                catch { candidate.Dispose(); throw; }
+                catch
+                {
+                    if (ReferenceEquals(_client, candidate))
+                    {
+                        _client = null;
+                        _attachmentDownloadClient = null;
+                        _collectionCancellation?.Cancel();
+                    }
+                    candidate.Dispose();
+                    throw;
+                }
             }
-            catch (Exception exception) when (resumeInbox && exception is not OperationCanceledException)
+            catch (Exception) when (resumeInbox)
             {
                 ReportReceptionStoppedByFailedConnect();
                 throw;

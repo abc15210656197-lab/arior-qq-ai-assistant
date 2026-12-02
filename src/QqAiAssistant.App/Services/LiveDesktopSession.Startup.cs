@@ -12,9 +12,8 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
 
     // Called under _operation after verified account/catalog binding and before
     // any new receiver starts. Realtime intake must never advance this baseline.
-    private void CaptureStartupBaseline(string accountId, bool recentActivityKnown)
+    private void CaptureStartupBaseline(string accountId, bool recentActivityKnown, IReadOnlyList<DesktopGroup> snapshot)
     {
-        var snapshot = GetCachedConversations();
         var captured = DateTimeOffset.UtcNow;
         var coverage = _archive.GetCoverage().Where(receipt =>
             receipt.Kind is ArchiveRangeReadinessPlanner.FinishedRequestKind or "napcat-conversation-backfill" or "coverage-timeline-outcome-v1")

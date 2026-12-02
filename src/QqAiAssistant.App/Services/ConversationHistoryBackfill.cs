@@ -33,7 +33,8 @@ public sealed class ConversationHistoryBackfill(
     Action? sourceBackoff = null,
     HistoryPageBudget? budget = null,
     HistoryBackfillReadOptions? readOptions = null,
-    Func<string, DateTimeOffset?>? readRetentionCutoff = null)
+    Func<string, DateTimeOffset?>? readRetentionCutoff = null,
+    Func<string, CancellationToken, Task>? verifyPageAccount = null)
 {
     // Consecutive QQ timeouts/transport failures across conversations before the run stops asking.
     internal const int SourceFailuresBeforeBackoff = HistoryPageBudget.SourceFailuresBeforeBackoff;
@@ -114,6 +115,10 @@ public sealed class ConversationHistoryBackfill(
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var page = await client.GetConversationHistoryPageAsync(conversation, cursor, pageSize, cancellationToken);
+                    // A history page may omit self_id, including an empty terminal page. Verify the source
+                    // after it replies and before writing any messages, cursor, or finished receipt.
+                    if (verifyPageAccount is not null)
+                        await verifyPageAccount(conversation.Identity.AccountId, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                     pages++;
                     budget?.ObserveSuccess();
@@ -229,6 +234,12 @@ public sealed class ConversationHistoryBackfill(
                 catch (OperationCanceledException)
                 {
                     Save(false, "用户暂停或会话关闭；已保存页可续传，尚未完成。");
+                    throw;
+                }
+                catch (OneBotGatewayException exception) when (exception.Failure == OneBotGatewayFailure.IdentityMismatch &&
+                    exception.ValidationField == SourceValidationField.AccountId)
+                {
+                    // The connection belongs to a different account. No subsequent conversation or checkpoint is safe.
                     throw;
                 }
                 catch (Exception exception) when (persisting || savingCheckpoint)

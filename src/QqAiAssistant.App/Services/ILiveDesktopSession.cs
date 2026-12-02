@@ -146,6 +146,7 @@ public interface ILiveDesktopSession
 public interface IConversationDesktopSession : ILiveDesktopSession
 {
     event Action<IReadOnlyList<DesktopGroup>>? CatalogChanged;
+    bool PublishesConnectedCatalog => false;
     IReadOnlyList<DesktopGroup> GetCachedConversations();
     Task StartAllCollectionAsync(CancellationToken cancellationToken);
     Task<DesktopInboxPage> ReadInboxPageAsync(string scopeKey, string? olderCursor,
