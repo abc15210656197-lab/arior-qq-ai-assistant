@@ -332,6 +332,8 @@ public sealed class ModelMonitorTests
     // Invoked inside GroupMemoryManagementRenderTests.WpfHost so Application resources are loaded.
     internal static void AssertModelMonitorWindowRendersAndControls()
     {
+        AssertSnapshotRefreshFollowsVisibilityAndCooldownExpiresInLedger();
+
         var now = DateTimeOffset.UtcNow;
         var hub = new ModelActivityHub();
         var acadReq = new AiRequest(
@@ -414,6 +416,10 @@ public sealed class ModelMonitorTests
             var capsuleText = Assert.IsType<TextBlock>(mainWindow.FindName("ModelMonitorCapsuleText"));
             Assert.Equal("监控", capsuleText.Text);
             Assert.False(mainWindow.IsModelMonitorOpen);
+            hub.ObserveProviderCooldown(DateTimeOffset.UtcNow.AddSeconds(2));
+            FlushDispatcher();
+            Assert.Equal("监控 · 受限", capsuleText.Text);
+            Assert.True(WaitForMonitorState(() => capsuleText.Text == "监控"));
 
             using var l1 = hub.BeginCall(TokenAuditProvider.CodexCli, acadReq, "gpt-6.1-terra", "medium",
                 12400, 6200, 2100, null, false, true, CancellationToken.None, out var t1);
@@ -848,6 +854,82 @@ public sealed class ModelMonitorTests
         }
     }
 
+    private static void AssertSnapshotRefreshFollowsVisibilityAndCooldownExpiresInLedger()
+    {
+        var hub = new ModelActivityHub();
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1"], [], 2, 0, true, true, null, 1);
+        var initial = new AcademicDrawerSnapshot(workflow, [new("g1", "测试群")], "", false);
+        var source = new MonitorTestDrawerSource(initial);
+        var monitor = new ModelMonitorView { Visibility = Visibility.Collapsed };
+        var window = new Window
+        {
+            Content = monitor,
+            Width = 1000,
+            Height = 650,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000,
+            Top = -10000,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+        try
+        {
+            monitor.Configure(hub, source, workspaceViewModel: null);
+            window.Show();
+            Assert.False(WaitForMonitorState(() => source.SnapshotReads > 0, 250));
+
+            var queue = Assert.IsType<TextBlock>(monitor.FindName("QueueCountText"));
+            monitor.Visibility = Visibility.Visible;
+            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 2 条"));
+
+            monitor.Visibility = Visibility.Collapsed;
+            var readsBeforeChange = source.SnapshotReads;
+            Task.Run(() => source.PublishSnapshot(initial with { Workflow = workflow with { Pending = 7 } }))
+                .GetAwaiter().GetResult();
+            Assert.False(WaitForMonitorState(() => source.SnapshotReads > readsBeforeChange, 250));
+
+            monitor.Visibility = Visibility.Visible;
+            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 7 条"));
+
+            var ledgerTab = Assert.IsType<RadioButton>(monitor.FindName("MonitorLedgerPageTab"));
+            ledgerTab.IsChecked = true;
+            var header = Assert.IsType<TextBlock>(monitor.FindName("HeaderSummaryText"));
+            hub.ObserveProviderCooldown(DateTimeOffset.UtcNow.AddSeconds(2), isAccountQuota: false);
+            FlushDispatcher();
+            Assert.Equal("频率受限", header.Text);
+            Assert.True(WaitForMonitorState(() => header.Text == "空闲"));
+
+            monitor.Visibility = Visibility.Collapsed;
+            var replacement = new MonitorTestDrawerSource(initial);
+            monitor.Configure(hub, replacement, workspaceViewModel: null);
+            Assert.False(WaitForMonitorState(() => replacement.SnapshotReads > 0, 250));
+            monitor.Visibility = Visibility.Visible;
+            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 2 条"));
+        }
+        finally
+        {
+            monitor.Detach();
+            window.Close();
+        }
+    }
+
+    private static bool WaitForMonitorState(Func<bool> until, int timeoutMs = 5000)
+    {
+        if (until()) return true;
+        var frame = new DispatcherFrame();
+        var deadline = Environment.TickCount64 + timeoutMs;
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) =>
+        {
+            if (!until() && Environment.TickCount64 < deadline) return;
+            timer.Stop();
+            frame.Continue = false;
+        };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+        return until();
+    }
+
     private static Rect DetailBounds(ModelMonitorDetails detail)
     {
         var surface = Assert.IsType<Border>(detail.Parent);
@@ -901,9 +983,21 @@ public sealed class ModelMonitorTests
 
     private sealed class MonitorTestDrawerSource(AcademicDrawerSnapshot snapshot) : IAcademicDrawerSource
     {
+        private AcademicDrawerSnapshot _snapshot = snapshot;
+        private int _snapshotReads;
         public event Action? Changed;
         public int RefreshCalls { get; private set; }
-        public AcademicDrawerSnapshot GetSnapshot() => snapshot;
+        public int SnapshotReads => Volatile.Read(ref _snapshotReads);
+        public AcademicDrawerSnapshot GetSnapshot()
+        {
+            Interlocked.Increment(ref _snapshotReads);
+            return Volatile.Read(ref _snapshot);
+        }
+        public void PublishSnapshot(AcademicDrawerSnapshot value)
+        {
+            Volatile.Write(ref _snapshot, value);
+            Changed?.Invoke();
+        }
         public Task EnableAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
         public Task EnableCommunityAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
         public Task SetPausedAsync(bool paused) { Changed?.Invoke(); return Task.CompletedTask; }

@@ -1389,9 +1389,13 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
 
     public sealed class WpfHost : IDisposable
     {
-        private readonly Dispatcher _dispatcher;
+        // WPF permits one Application per process. Later STA tests still need its pack resources.
+        private static readonly Lazy<Dispatcher> ApplicationDispatcher = new(StartApplicationDispatcher);
+        private readonly Dispatcher _dispatcher = ApplicationDispatcher.Value;
 
-        public WpfHost()
+        public WpfHost() => Run(() => Application.Current.Resources = LoadApplicationResources());
+
+        private static Dispatcher StartApplicationDispatcher()
         {
             var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
@@ -1401,7 +1405,6 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
                     // A plain WPF resource owner only. Do not start the live application.
                     Assert.Null(Application.Current);
                     var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                    application.Resources = LoadApplicationResources();
                     ready.SetResult(application.Dispatcher);
                     Dispatcher.Run();
                 }
@@ -1409,13 +1412,13 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             }) { IsBackground = true };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
-            _dispatcher = ready.Task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
+            return ready.Task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
         }
 
         internal void Run(Action action) =>
             _dispatcher.InvokeAsync(action).Task.WaitAsync(TimeSpan.FromSeconds(60)).GetAwaiter().GetResult();
 
-        public void Dispose() => Run(() => Application.Current.Shutdown());
+        public void Dispose() => Run(() => Application.Current.Resources = new ResourceDictionary());
     }
 
     private sealed class SyntheticSource(AcademicWorkflowSnapshot? workflow = null,

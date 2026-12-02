@@ -69,7 +69,9 @@ public sealed class SettingsColumnsLayoutTests
         Assert.True(scroll.ActualHeight > 120, "The category list keeps most of the page.");
         Assert.Equal(ScrollBarVisibility.Disabled, scroll.HorizontalScrollBarVisibility);
         // The backfill buttons stay on screen below the list.
-        var synchronize = Descendants(page).OfType<Button>().Single(button => button.Content as string == "补查所选时段");
+        var synchronize = Descendants(page).OfType<Button>().Single(button =>
+            button.GetBindingExpression(Button.CommandProperty)?.ParentBinding.Path.Path ==
+            nameof(QqAiAssistant.App.ViewModels.MainWindowViewModel.RefreshMessagesCommand));
         var bottom = synchronize.TranslatePoint(new Point(0, synchronize.ActualHeight), frame).Y;
         Assert.InRange(bottom, scroll.TranslatePoint(new Point(), frame).Y + scroll.ActualHeight, 660);
         if (Environment.GetEnvironmentVariable("QQAI_LAYOUT_CAPTURE_DIR") is { Length: > 0 } folder)
@@ -122,6 +124,10 @@ public sealed class SettingsColumnsLayoutTests
                     .Where(element => element.Name == Ui + "Style" || (string?)element.Attribute(Xaml + "Key") == "WorkspaceRailWidth")
                     .Select(element => new XElement(element)))), markup);
         wrapper.SetAttributeValue(XNamespace.Xmlns + "x", Xaml);
+        // The detached template has no MainWindow code-behind. This layout test does not click its back button.
+        var backButton = wrapper.Descendants(Ui + "Button").Single(button =>
+            (string?)button.Attribute(Xaml + "Name") == "SettingsBackButton");
+        backButton.Attribute("Click")?.Remove();
         var frame = (Border)XamlReader.Parse(wrapper.ToString());
         var navigation = Assert.IsType<TabControl>(frame.Child);
         var totalWidth = contentWidth + 280;

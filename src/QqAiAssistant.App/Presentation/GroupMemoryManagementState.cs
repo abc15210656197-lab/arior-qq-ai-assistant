@@ -141,6 +141,13 @@ internal sealed class GroupMemoryBackgroundEditor(string groupId) : INotifyPrope
     }
     public bool HasUnsavedChanges => !string.Equals(_draft, _saved, StringComparison.Ordinal);
     public bool HasExternalChanges => HasUnsavedChanges && (_latestVersion != ExpectedVersion || _latestOriginal != _expectedOriginal);
+
+    internal bool TryGetSaveVersion(Func<bool> confirmOverwrite, out string? version)
+    {
+        // The modal dialog pumps dispatcher events. Confirm only the revision known before it opened.
+        version = _latestVersion;
+        return !HasExternalChanges || confirmOverwrite();
+    }
     public string Status => _message ?? (HasExternalChanges ? "正文已在其他位置更新，你的草稿仍保留。请重载后合并。" : HasUnsavedChanges ? "尚未保存" : "");
     public string CoverageLabel { get; private set; } = "尚无阅读记录";
     public string OriginLabel { get; private set; } = "AI 整理的正文 · 可直接校准";

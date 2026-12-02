@@ -102,6 +102,27 @@ public sealed class GroupMemoryManagementTests
     }
 
     [Fact]
+    public void Confirmed_overwrite_targets_the_revision_seen_at_the_prompt_and_keeps_later_edits_protected()
+    {
+        var editor = new GroupMemoryBackgroundEditor("a");
+        editor.Update(null, new("a", "原文", "v1", Time));
+        editor.Draft = "我的修订";
+        Assert.True(editor.TryGetSaveVersion(() => throw new InvalidOperationException(), out var initial));
+        Assert.Equal("v1", initial);
+
+        editor.Update(null, new("a", "另一处的修订", "v2", Time.AddMinutes(1)));
+        Assert.False(editor.TryGetSaveVersion(() => false, out _));
+        Assert.Equal("我的修订", editor.Draft);
+        Assert.True(editor.TryGetSaveVersion(() =>
+        {
+            editor.Update(null, new("a", "确认期间的新修订", "v3", Time.AddMinutes(2)));
+            return true;
+        }, out var confirmed));
+        Assert.Equal("v2", confirmed);
+        Assert.Equal("我的修订", editor.Draft);
+    }
+
+    [Fact]
     public void Incomplete_ai_batch_notes_do_not_become_the_editable_background_and_recent_week_is_labelled()
     {
         var editor = new GroupMemoryBackgroundEditor("a");

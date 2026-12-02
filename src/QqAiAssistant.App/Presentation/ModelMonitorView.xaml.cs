@@ -62,6 +62,7 @@ internal partial class ModelMonitorView : UserControl
     private IReadOnlyList<AcademicOpenFragment> _railFragments = [];
     private IReadOnlyList<AcademicQuietWaitingGroup> _railWaitingGroups = [];
     private sealed record QuietGroupRow(string Name, string Status);
+    private volatile bool _academicSnapshotVisible;
     private int _academicRefreshVersion;
     private int _hubRefreshQueued;
     private bool _busy;
@@ -118,16 +119,18 @@ internal partial class ModelMonitorView : UserControl
         OrbitCanvas.PlanetTriggerRequested += OnCanvasPlanetTriggerRequested;
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible && !_detached)
+            _academicSnapshotVisible = IsVisible && !_detached;
+            if (_academicSnapshotVisible)
             {
                 RefreshWorkspaceClip();
                 if (_hub is not null) _liveActivitySnapshot = _hub.GetSnapshot();
                 QueueAcademicRefresh();
-                RefreshView();
+                ShowSelectedMonitorPage();
                 if (CanAutoCycleDemo) _demoCycleTimer.Start();
             }
             else
             {
+                Interlocked.Increment(ref _academicRefreshVersion);
                 _tickTimer.Stop();
                 _demoCycleTimer.Stop();
             }
@@ -164,6 +167,7 @@ internal partial class ModelMonitorView : UserControl
         Action? openPersonalMemory = null)
     {
         UnsubscribeSources();
+        Interlocked.Increment(ref _academicRefreshVersion);
         if (!ReferenceEquals(_academicSource, academicSource))
         {
             ClearDetailPanes();
@@ -171,6 +175,7 @@ internal partial class ModelMonitorView : UserControl
             _liveAcademicSnapshot = null;
         }
         _detached = false;
+        _academicSnapshotVisible = IsVisible;
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _academicSource = academicSource;
         _workspaceViewModel = workspaceViewModel;
@@ -201,6 +206,7 @@ internal partial class ModelMonitorView : UserControl
     internal void Detach()
     {
         _detached = true;
+        _academicSnapshotVisible = false;
         _tickTimer.Stop();
         _demoCycleTimer.Stop();
         UnsubscribeSources();
@@ -224,7 +230,7 @@ internal partial class ModelMonitorView : UserControl
     {
         var showLedger = _academicSource is not null && MonitorLedgerPageTab.IsChecked == true;
         var pageChanged = showLedger != (MonitorLedgerHost.Visibility == Visibility.Visible);
-        if (showLedger && MonitorLedgerHost.Content is null && _academicSource is { } source)
+        if (showLedger && IsVisible && MonitorLedgerHost.Content is null && _academicSource is { } source)
         {
             var drawer = new AcademicDrawer(source, readInitialSnapshotInBackground: true);
             drawer.CloseRequested += () => _closeRequested?.Invoke();
@@ -374,24 +380,31 @@ internal partial class ModelMonitorView : UserControl
 
     private void QueueAcademicRefresh()
     {
-        if (_detached || _academicSource is not { } source) return;
+        if (!_academicSnapshotVisible || Dispatcher.HasShutdownStarted) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.InvokeAsync(QueueAcademicRefresh, DispatcherPriority.Background);
+            return;
+        }
+        if (_academicSource is not { } source) return;
         var version = Interlocked.Increment(ref _academicRefreshVersion);
         _ = Task.Run(() =>
         {
+            if (!_academicSnapshotVisible || version != Volatile.Read(ref _academicRefreshVersion)) return null;
             try { return source.GetSnapshot(); }
             catch { return null; }
         }).ContinueWith(task =>
         {
-            if (_detached || Dispatcher.HasShutdownStarted) return;
+            if (!_academicSnapshotVisible || Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.InvokeAsync(() =>
             {
-                if (_detached || version != Volatile.Read(ref _academicRefreshVersion)) return;
+                if (!_academicSnapshotVisible || version != Volatile.Read(ref _academicRefreshVersion)) return;
                 if (task.IsCompletedSuccessfully && task.Result is { } snapshot)
                 {
                     _liveAcademicSnapshot = snapshot;
                     if (snapshot.Workflow?.ServiceRetryAtUtc is { } retryUtc && retryUtc > DateTimeOffset.UtcNow)
                         _hub?.ObserveProviderCooldown(retryUtc);
-                    if (IsVisible) RefreshView();
+                    RefreshView();
                 }
             }, DispatcherPriority.Background);
         }, TaskScheduler.Default);
@@ -472,7 +485,19 @@ internal partial class ModelMonitorView : UserControl
     private (ModelActivitySnapshot Activity, AcademicDrawerSnapshot? Academic) ResolveSnapshots(DateTimeOffset now)
     {
         if (!IsDemoMode)
+        {
+            if (_liveActivitySnapshot.RateLimitRetryAtUtc is { } retryAtUtc && retryAtUtc <= now)
+            {
+                _liveActivitySnapshot = _liveActivitySnapshot with
+                {
+                    IsRateLimited = false,
+                    IsAccountQuotaLimited = false,
+                    RateLimitRetryAtUtc = null,
+                    RateLimitMessage = null
+                };
+            }
             return (_liveActivitySnapshot, _liveAcademicSnapshot);
+        }
 
         var modelId = !string.IsNullOrWhiteSpace(_workspaceViewModel?.SelectedAiModel)
             ? _workspaceViewModel!.SelectedAiModel!
@@ -796,11 +821,10 @@ internal partial class ModelMonitorView : UserControl
         UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub, activeChatCalls);
         RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, isAccountQuota, effectiveRetryUtc);
 
-        if (MonitorLedgerHost.Visibility == Visibility.Visible)
-        {
-            _tickTimer.Stop();
-            return;
-        }
+        var showLedger = MonitorLedgerHost.Visibility == Visibility.Visible;
+        var needsSecondTick = !showLedger && (totalVisualActive > 0 || quietWaitingCount > 0 || (IsDemoMode && isRateLimited));
+        UpdateMonitorTimer(needsSecondTick, isRateLimited ? effectiveRetryUtc : null, now);
+        if (showLedger) return;
 
         var visualPlanets = new List<MonitorPlanetVisualState>(6);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Academic, "学业整理", activeAcademicCalls,
@@ -825,17 +849,23 @@ internal partial class ModelMonitorView : UserControl
             detail.View.Render(act, acad, now, activeModel, isRateLimited, isAccountQuota, effectiveRetryUtc, pendingCount,
                 quietWaitingCount, paused, academicActive, memoryActive, chatActive, academicSub, memorySub, chatSub,
                 academicMaterials, memoryMaterials);
+    }
 
-        // 4. Manage 1-second timer only when live durations or countdowns need ticking
-        var needsTick = totalVisualActive > 0 || quietWaitingCount > 0 || (isRateLimited && effectiveRetryUtc is not null);
-        if (needsTick && IsVisible)
-        {
-            if (!_tickTimer.IsEnabled) _tickTimer.Start();
-        }
-        else if (_tickTimer.IsEnabled)
+    private void UpdateMonitorTimer(bool needsSecondTick, DateTimeOffset? retryAtUtc, DateTimeOffset now)
+    {
+        if (!IsVisible || (!needsSecondTick && retryAtUtc is null))
         {
             _tickTimer.Stop();
+            return;
         }
+
+        var maximumDelayMs = needsSecondTick ? 1000 : int.MaxValue;
+        var delayMs = retryAtUtc is { } deadline
+            ? Math.Clamp(Math.Ceiling((deadline - now).TotalMilliseconds), 1, maximumDelayMs)
+            : maximumDelayMs;
+        var interval = TimeSpan.FromMilliseconds(delayMs);
+        if (_tickTimer.Interval != interval) _tickTimer.Interval = interval;
+        if (!_tickTimer.IsEnabled) _tickTimer.Start();
     }
 
     private static void UpdateStatusLane(Button lane, Ellipse indicator, TextBlock label, ModelPlanetKind kind,
@@ -1288,7 +1318,7 @@ internal partial class ModelMonitorView : UserControl
             if (!_detached) ShowNotice(error.Message, isError: true);
             return;
         }
-        if (_detached) return;
+        if (_detached || !IsVisible) return;
         QueueAcademicRefresh();
         var finalStatus = _academicSource.GetSnapshot().GroupBackgroundStatus;
         if (!string.IsNullOrWhiteSpace(finalStatus)) ShowNotice(finalStatus);

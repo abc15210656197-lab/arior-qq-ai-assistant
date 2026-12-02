@@ -30,6 +30,7 @@ public partial class MainWindow
     private ModelActivityHub? _modelActivityHub;
     private bool _modelMonitorLifecycleHooked;
     private int _monitorCapsuleRefreshQueued;
+    private DispatcherTimer? _monitorCapsuleExpiryTimer;
     private bool _monitorDotBreathing;
     private MonitorReturnRoute? _monitorReturnRoute;
     private FrameworkElement? _monitorDemoDestination;
@@ -73,6 +74,7 @@ public partial class MainWindow
                 ClearMonitorReturnRoute();
                 if (_modelActivityHub is not null) _modelActivityHub.Changed -= QueueModelMonitorCapsuleRefresh;
                 _modelActivityHub = null;
+                _monitorCapsuleExpiryTimer?.Stop();
                 SetMonitorCapsuleDotBreathing(false);
                 ModelMonitorPanel?.Detach();
             };
@@ -372,6 +374,7 @@ public partial class MainWindow
 
     private void RefreshModelMonitorCapsule()
     {
+        _monitorCapsuleExpiryTimer?.Stop();
         if (ModelMonitorCapsuleButton is null || ModelMonitorCapsuleDot is null || ModelMonitorCapsuleText is null)
             return;
 
@@ -398,6 +401,8 @@ public partial class MainWindow
             ModelMonitorCapsuleText.Text = "监控 · 受限";
             ModelMonitorCapsuleButton.ToolTip = snapshot?.RateLimitMessage ?? "模型频率或额度受限，点击打开模型监控查看详情";
             SetMonitorCapsuleDotBreathing(false);
+            if (snapshot?.RateLimitRetryAtUtc is { } retryAtUtc)
+                ScheduleMonitorCapsuleExpiry(retryAtUtc);
         }
         else
         {
@@ -409,6 +414,18 @@ public partial class MainWindow
             ModelMonitorCapsuleButton.ToolTip = "打开模型监控看板，实时查看调用上下文与后台状态";
             SetMonitorCapsuleDotBreathing(false);
         }
+    }
+
+    private void ScheduleMonitorCapsuleExpiry(DateTimeOffset retryAtUtc)
+    {
+        if (_monitorCapsuleExpiryTimer is null)
+        {
+            _monitorCapsuleExpiryTimer = new DispatcherTimer(DispatcherPriority.Background);
+            _monitorCapsuleExpiryTimer.Tick += (_, _) => RefreshModelMonitorCapsule();
+        }
+        var delayMs = Math.Ceiling((retryAtUtc - DateTimeOffset.UtcNow).TotalMilliseconds);
+        _monitorCapsuleExpiryTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(delayMs, 1, int.MaxValue));
+        _monitorCapsuleExpiryTimer.Start();
     }
 
     private void SetMonitorCapsuleDotBreathing(bool active)

@@ -464,10 +464,10 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
             return;
         }
         // The summary changed while this draft was open: saving would replace the newer one with an edit of the older.
-        if (row.HasExternalChanges && MessageBox.Show(Window.GetWindow(this),
+        if (!row.TryGetSaveVersion(() => MessageBox.Show(Window.GetWindow(this),
                 "编辑期间，这个群的总结已经更新。保存会用你基于旧版的编辑覆盖新版。\n\n点“确定”仍然保存；点“取消”可先点“重载已保存版本”查看新版再合并。",
-                "群记忆已更新", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
-        var version = row.ExpectedVersion;
+                "群记忆已更新", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK,
+                out var version)) return;
         if (await RunActionAsync(source => source.SaveGroupBackgroundSummaryAsync(row.GroupId, text, version),
             "背景正文未能保存，你的草稿仍保留。"))
             row.AcceptSaved(text, _snapshot?.GroupMemoryRevisions.GetValueOrDefault(row.GroupId)?.Version, draft);
