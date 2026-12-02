@@ -21,6 +21,9 @@ public sealed partial class AcademicNoticeExtractor
         {
             token.ThrowIfCancellationRequested();
             if (notices.Count == 0) return new AcademicExtractionResult();
+            var result = new AcademicExtractionResult();
+            foreach (var notice in notices) result.Add(notice.Source.MessageId, []);
+            if (notices.All(item => string.IsNullOrWhiteSpace(item.Text))) return result;
             var groupId = notices[0].Source.GroupId;
             var rows = notices.Concat(transcript).Where(item => !string.IsNullOrWhiteSpace(item.Text))
                 .DistinctBy(item => item.Source.MessageId, StringComparer.Ordinal)
@@ -33,8 +36,6 @@ public sealed partial class AcademicNoticeExtractor
             var aliases = rows.Select((item, index) => (item.Source.MessageId, Alias: AcademicExtractionWire.MessageId(index + 1)))
                 .ToDictionary(row => row.MessageId, row => row.Alias, StringComparer.Ordinal);
             var byAlias = rows.ToDictionary(item => aliases[item.Source.MessageId], StringComparer.Ordinal);
-            var result = new AcademicExtractionResult();
-            foreach (var notice in notices) result.Add(notice.Source.MessageId, []);
             var evidence = rows.Select(item => BuildEvidence(aliases[item.Source.MessageId], item, AnchorRole(item, "同群原文")) with
             {
                 AcademicCommunityGroup = group,

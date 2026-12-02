@@ -580,6 +580,9 @@ public sealed partial class AcademicNoticeExtractor
 
     private static string AnchorRole(AcademicNotice notice, string role)
     {
+        if (notice.IsFileText) return role + (notice.VisualImages.Count == 0
+            ? "（这条消息只有群文件，以下为本机读取的文件正文）"
+            : "（这条消息只有群文件，以下为读取的文件正文或状态。若本轮另附页面图像，可据页面核对）");
         if (!notice.IsImageText) return role;
         return role + (notice.VisualImages.Count == 0
             ? "（这条消息只有图片，以下仅为本机识别文字，可能有错字或缺漏）"

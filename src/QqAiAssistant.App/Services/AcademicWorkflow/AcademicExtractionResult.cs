@@ -166,6 +166,53 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.Knowledge.Where(proposal => proposal.Accepted).ToArray() : [];
 
+    internal void AddNoticeSegment(string messageId, IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> segment)
+    {
+        var candidates = (segment.GetValueOrDefault(messageId) ?? []).Select(candidate => candidate.ReviewReason is not null
+            ? candidate : candidate.RequireReview("原通知过长，已分段整理，请核对其他段落是否有补充条件。"));
+        this[messageId] = this[messageId].Concat(candidates).Distinct().ToArray();
+        Clarifications.AddRange(Questions(segment));
+        ClarificationResolutions.AddRange(Resolutions(segment));
+        Knowledge.AddRange(ProposedKnowledge(segment));
+        Composition = AcademicRequestComposition.Sum(Composition, InputComposition(segment));
+        TokenUsage = AcademicRunTokenUsage.Sum(TokenUsage, Usage(segment));
+        LookupRounds += TotalLookupRounds(segment);
+        ReviewRequestCount += TotalReviewRequests(segment);
+        var repairs = Repairs(segment);
+        RepairRequested += repairs.Requested;
+        RepairFixed += repairs.Fixed;
+        RawModelOutput = RawOutput(segment) ?? RawModelOutput;
+        if (RequestedLookup(segment, messageId) is { } lookup)
+            Lookups[messageId] = CombineSegmentLookups(Lookups.GetValueOrDefault(messageId), lookup);
+        if (LeftFragments(segment).TryGetValue(messageId, out var left)) NewFragments.TryAdd(messageId, left);
+        if (CompletedFragments(segment).TryGetValue(messageId, out var completed))
+            ResolvedFragments[messageId] = (ResolvedFragments.GetValueOrDefault(messageId) ?? [])
+                .Concat(completed).Distinct(StringComparer.Ordinal).ToArray();
+        if (FailedNotices(segment).TryGetValue(messageId, out var failure))
+            Failures[messageId] = failure;
+        if (Failures.ContainsKey(messageId)) Forget(messageId);
+    }
+
+    private static AcademicLookupRequest CombineSegmentLookups(AcademicLookupRequest? previous, AcademicLookupRequest next)
+    {
+        if (previous is null || previous.Complete) return next;
+        if (next.Complete) return previous;
+
+        // One lookup round can search in one direction. Prefer the first actionable request and carry
+        // forward compatible terms and item references from other sections of the same notice.
+        var first = previous.Direction is null && previous.Terms.Count == 0 ? next : previous;
+        var second = ReferenceEquals(first, previous) ? next : previous;
+        return first with
+        {
+            Missing = first.Missing | second.Missing,
+            Terms = first.Direction == second.Direction
+                ? first.Terms.Concat(second.Terms).Distinct(StringComparer.Ordinal).Take(AcademicLookupReply.MaximumTerms).ToArray()
+                : first.Terms,
+            ExpandItems = first.RequestedExpandItems.Concat(second.RequestedExpandItems)
+                .Distinct(StringComparer.Ordinal).Take(AcademicLookupReply.MaximumExpandItems).ToArray()
+        };
+    }
+
     /// <summary>A re-read replaces the candidates, questions and lookup request for each returned message.</summary>
     internal static AcademicExtractionResult Merge(
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> first,

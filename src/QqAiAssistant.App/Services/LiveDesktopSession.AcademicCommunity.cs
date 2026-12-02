@@ -21,12 +21,14 @@ public sealed partial class LiveDesktopSession
 
     internal IReadOnlyList<AcademicNotice> ReadCommunityAcademicMessages(string account,
         IReadOnlyList<AcademicDrawerGroup> groups, DateTimeOffset fromUtc, DateTimeOffset toUtc,
-        CancellationToken token, out int skippedGroups, DateTimeOffset? authorizedFromUtc = null) =>
-        ReadCommunityAcademicRows(account, groups, fromUtc, toUtc, null, authorizedFromUtc, token, out skippedGroups);
+        CancellationToken token, out int skippedGroups, DateTimeOffset? authorizedFromUtc = null,
+        Func<AcademicSource, bool>? readStandaloneImages = null) =>
+        ReadCommunityAcademicRows(account, groups, fromUtc, toUtc, null, authorizedFromUtc, token, out skippedGroups, readStandaloneImages);
 
     private IReadOnlyList<AcademicNotice> ReadCommunityAcademicRows(string account,
         IReadOnlyList<AcademicDrawerGroup> groups, DateTimeOffset fromUtc, DateTimeOffset toUtc,
-        DateTimeOffset? selectedContextStart, DateTimeOffset? authorizedFromUtc, CancellationToken token, out int skippedGroups)
+        DateTimeOffset? selectedContextStart, DateTimeOffset? authorizedFromUtc, CancellationToken token, out int skippedGroups,
+        Func<AcademicSource, bool>? readStandaloneImages = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(toUtc, fromUtc);
         token.ThrowIfCancellationRequested();
@@ -83,9 +85,11 @@ public sealed partial class LiveDesktopSession
             {
                 token.ThrowIfCancellationRequested();
                 var original = AcademicNoticeContextSelector.PlainText(message);
-                if (string.IsNullOrWhiteSpace(original)) continue;
                 var row = new AcademicArchiveMessageIndex(message.MessageId, message.GroupId,
                     message.ServerTimestampUtc, message.SenderId);
+                var source = ToAcademicSource(row, group.Name) with { IsCommunity = true };
+                if (string.IsNullOrWhiteSpace(original) && (readStandaloneImages is null ||
+                    !message.Elements.Any(element => element.Kind == MessageElementKind.Image) || !readStandaloneImages(source))) continue;
                 // Short answers and native replies need their question even without a historical-reference phrase.
                 var needsContext = selectedContextStart is not null && (original.Length <= 160 ||
                     AcademicHistoricalReference.NeedsLookup(original) ||
@@ -97,7 +101,6 @@ public sealed partial class LiveDesktopSession
                     ? SelectAcademicContext(account, message, group.Name,
                         ReadAcademicContextCandidates(account, message, selectedContextStart!.Value, toUtc, token),
                         selectedContextStart.Value, toUtc, AcademicNoticeExtractor.MaximumBatchCharacters, token) : [];
-                var source = ToAcademicSource(row, group.Name) with { IsCommunity = true };
                 results.Add(new(source, original, message.SenderDisplayName, Context: context.Count == 0 ? null : context)
                 {
                     ArchiveReplyIds = replies?.GetValueOrDefault(message.MessageId) ?? [],

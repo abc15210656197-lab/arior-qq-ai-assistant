@@ -105,6 +105,8 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal IReadOnlyList<AcademicNotice> AttachedMaterials { get; init; } = [];
     /// <summary>The message has no text of its own; <see cref="Text"/> is the local OCR of its image(s).</summary>
     internal bool IsImageText { get; init; }
+    /// <summary>The message has no text of its own; <see cref="Text"/> is from its locally read file(s).</summary>
+    internal bool IsFileText { get; init; }
     /// <summary>Visual image assets (QQ images or rendered PDF pages) sent alongside this notice or material.</summary>
     internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> VisualImages { get; init; } = [];
     /// <summary>A long context message shortened to its opening and its schedule sentences.</summary>

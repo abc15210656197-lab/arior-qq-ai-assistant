@@ -110,6 +110,42 @@ public sealed class AcademicCommunityHistoryIntegrationTests
         Assert.Same(rows[0], Assert.Single(batch.Transcript));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RawCommunityReadOnlyAdmitsStandalonePicturesWhenTheRuleEnablesPictures(bool readImages)
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var caption = Message("caption", "活动信息", Sent);
+        var picture = Attachment("picture", MessageElementKind.Image, "[图片]", Sent.AddMinutes(1));
+        var pdf = Attachment("pdf", MessageElementKind.File, "[文件 活动安排.pdf]", Sent.AddMinutes(2));
+        archive.Ingest([Envelope(caption), Envelope(picture), Envelope(pdf)]);
+
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        var rows = session.ReadCommunityAcademicMessages("10001", [new(caption.GroupId, "合成社团群")],
+            Sent.AddMinutes(-1), Sent.AddMinutes(3), default, out var skipped,
+            readStandaloneImages: source => source.GroupId == picture.GroupId && readImages);
+
+        Assert.Equal(0, skipped);
+        Assert.Equal(readImages ? new[] { caption.MessageId, picture.MessageId } : new[] { caption.MessageId },
+            rows.Select(row => row.Source.MessageId));
+        Assert.DoesNotContain(rows, row => row.Source.MessageId == pdf.MessageId);
+        if (readImages)
+        {
+            var batch = Assert.Single(AcademicCommunityReadBatch.Plan(rows, Sent.AddMinutes(1), new HashSet<string>()));
+            Assert.Equal(AcademicMediaKind.Image, Assert.Single(Assert.Single(batch.Anchors).MediaReferences).Kind);
+        }
+
+        static CanonicalMessage Attachment(string id, MessageElementKind kind, string marker, DateTimeOffset sent)
+        {
+            var group = new ConversationRef("10001", ConversationKind.Group, "10002");
+            return new CanonicalMessage(MessageIdentity.CreateStableNative(group.ScopeKey, "community-media:" + id),
+                group.ScopeKey, "合成社团群", "10008", "合成发布者", sent, sent, sent, [new(0, kind, marker)], group);
+        }
+    }
+
     [Fact]
     public void RawCommunityReadRecoversAnExactOlderCanonicalReplyButNeverWidensBeyondAuthorization()
     {

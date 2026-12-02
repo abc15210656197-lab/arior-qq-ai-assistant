@@ -134,6 +134,7 @@ internal sealed partial class AcademicWorkflowController
         if (!changed) return;
         _running?.Cancel();
         _itemRecheckRun?.Cancel();
+        ResetQuietWindow();
         ResetLearningRun();
         ResetCommunityRun();
         ClearFailureHold();

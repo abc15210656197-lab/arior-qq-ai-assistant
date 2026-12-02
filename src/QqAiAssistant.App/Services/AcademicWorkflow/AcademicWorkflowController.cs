@@ -43,7 +43,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private int _quietWindowMinutes;
     private IReadOnlyList<AcademicQuietWaitingGroup> _quietWaitingGroups = [];
     private IReadOnlyList<AcademicProcessingLiveMessage> _quietWaitingMessages = [];
-    private string[] _quietWaitingMessageIds = [];
+    private AcademicSource[] _quietWaitingSources = [];
+    private long _quietWindowRevision;
     private string? _activeRunGroupName;
     private string? _activeRunStage;
     private DateTimeOffset? _activeRunStartedUtc;
@@ -228,7 +229,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 status = $"供应商回报额度或频次受限，后台整理暂停至 {stamp} 后再试（以上游提示为准）。新消息继续收取。";
                 ModelActivityHub.Current?.ObserveProviderCooldown(serviceRetry, status);
             }
-            var canScheduleQuietWindow = workflow is { Enabled: true } &&
+            var canScheduleQuietWindow = workflow is { Enabled: true, RequiresProviderAuthorization: false } &&
                 !(workflow.ServiceRetryAtUtc is { } holdUntil && holdUntil > DateTimeOffset.UtcNow);
             var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
@@ -301,6 +302,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         if (groupIds.Count == 0 || !groupIds.ToHashSet(StringComparer.Ordinal).SetEquals(_groups.Select(item => item.Id)))
             throw new InvalidOperationException("通知群范围已变化，请重新确认授权。");
         store.Enable(groupIds.ToArray(), DateTimeOffset.UtcNow);
+        ResetQuietWindow();
     }, cancelCurrent: true);
 
     public Task SetPausedAsync(bool paused) => ChangeAsync(store =>
@@ -308,10 +310,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         if (paused)
         {
             store.Disable();
-            _quietWaitingGroups = [];
-            _quietWaitingMessages = [];
-            _quietWindowWaitingCount = 0;
-            _quietWindowWakeUtc = default;
+            ResetQuietWindow();
         }
         else
         {
@@ -371,11 +370,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _communityRefreshRequested = false;
         _officialNextSummaryUtc = default;
         _officialSummaryCycleActive = false;
-        _quietWindowWakeUtc = null;
-        _quietWindowWaitingCount = 0;
-        _quietWaitingGroups = [];
-        _quietWaitingMessages = [];
-        _quietWaitingMessageIds = [];
+        ResetQuietWindow();
         ClearFailureHold();
         store.ClearPendingQueue();
     }, cancelCurrent: true);
@@ -716,6 +711,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 }
                 if (!more)
                 {
+                    _batchMediaReadAhead.Clear();
                     bool changed;
                     TimeSpan wait = TimeSpan.FromSeconds(15);
                     lock (_gate)
@@ -735,6 +731,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { _batchMediaReadAhead.Clear(); }
     }
 
     /// <summary>Pause after the given number of consecutive unexpected failures: 30 s, doubling, at most 15 minutes.</summary>
@@ -758,6 +755,17 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _failureStreak = 0;
         _modelOutageStreak = 0;
         _retryAfterUtc = default;
+    }
+
+    // Together these describe one snapshot of authorized, still-buffered notices.
+    private void ResetQuietWindow()
+    {
+        _quietWindowWakeUtc = null;
+        _quietWindowWaitingCount = 0;
+        _quietWaitingGroups = [];
+        _quietWaitingMessages = [];
+        _quietWaitingSources = [];
+        _quietWindowRevision++;
     }
 
     /// <summary>
@@ -807,6 +815,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         CancellationTokenSource operation;
         IReadOnlySet<string> ignoredReadingGroups;
         AcademicGroupBackgroundModelSelection? selectedProvider;
+        long quietWindowRevision;
         lock (_gate)
         {
             if (_groupBackgroundRun is not null || _itemRecheckRun is not null || _store is not { } current || _account is not { } currentAccount ||
@@ -816,6 +825,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             account = currentAccount;
             snapshot = state;
             selectedProvider = CaptureProviderOverride();
+            quietWindowRevision = _quietWindowRevision;
             ignoredReadingGroups = _ignoredReadingGroups;
             var authorized = state.GroupIds.ToHashSet(StringComparer.Ordinal);
             allowed = _groups.Where(group => authorized.Contains(group.Id) && !ignoredReadingGroups.Contains(group.Id))
@@ -823,6 +833,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             operation = _running = CancellationTokenSource.CreateLinkedTokenSource(stop);
         }
         var token = operation.Token;
+        _batchMediaReadAhead.SetScopeVersion(quietWindowRevision);
         AcademicJob[] attempted = [];
         try
         {
@@ -883,16 +894,18 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 allowed.Keys.ToHashSet(StringComparer.Ordinal), TimeSpan.FromMinutes(quietMinutes),
                 TimeSpan.FromMinutes(maxAgeMinutes), bypassQuiet,
                 out var nextQuietWake, out var quietWaiting, out var waitingGroups, out var waitingJobs);
-            var waitingIds = waitingJobs.Take(AcademicProcessingLedgerBuilder.MaximumLivePreviewMessages)
-                .Select(job => job.Source.MessageId).ToArray();
+            var previewJobs = waitingJobs.Take(AcademicProcessingLedgerBuilder.MaximumLivePreviewMessages).ToArray();
+            var waitingSources = previewJobs.Select(job => job.Source).ToArray();
             IReadOnlyList<AcademicProcessingLiveMessage>? nextQuietMessages = null;
             bool needQuietMessageRefresh;
-            lock (_gate) needQuietMessageRefresh = !_quietWaitingMessageIds.SequenceEqual(waitingIds, StringComparer.Ordinal);
+            lock (_gate) needQuietMessageRefresh = !_quietWaitingSources.SequenceEqual(waitingSources);
             if (needQuietMessageRefresh)
-                nextQuietMessages = waitingJobs.Count == 0 ? [] : BuildQuietWaitingMessages(account, waitingJobs, token);
+                nextQuietMessages = BuildQuietWaitingMessages(account, previewJobs, token);
             var quietStatusChanged = false;
             lock (_gate)
             {
+                token.ThrowIfCancellationRequested();
+                if (quietWindowRevision != _quietWindowRevision) return false;
                 if (_quietWindowWakeUtc != nextQuietWake || _quietWindowWaitingCount != quietWaiting ||
                     _quietWindowMinutes != quietMinutes || !_quietWaitingGroups.SequenceEqual(waitingGroups) ||
                     nextQuietMessages is not null)
@@ -904,7 +917,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     if (nextQuietMessages is not null)
                     {
                         _quietWaitingMessages = nextQuietMessages;
-                        _quietWaitingMessageIds = waitingIds;
+                        _quietWaitingSources = waitingSources;
                     }
                     quietStatusChanged = true;
                 }
@@ -996,19 +1009,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 token.ThrowIfCancellationRequested();
                 var message = _session.ReadAcademicSource(account, job.Source);
-                var text = AcademicNoticeContextSelector.PlainText(message);
-                if (selected.Count != 0 && text.Length + characters > maximumAnchorCharacters) break;
+                var notice = CreateArchivedNotice(job.Source, message, ReadingOptionsFor(job.Source));
+                if (selected.Count != 0 && notice.Text.Length + characters > maximumAnchorCharacters) break;
                 selected.Add(job);
                 anchors.Add(message);
-                var reading = ReadingOptionsFor(job.Source);
-                notices.Add(new(job.Source, text, message?.SenderDisplayName)
-                {
-                    RepairFeedback = job.RetryFeedback,
-                    LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
-                    ReadsWebLinks = reading.ReadWebLinks,
-                    MediaReferences = AcademicNoticeContextSelector.MediaOf(message, job.Source)
-                });
-                characters += text.Length;
+                notices.Add(notice with { RepairFeedback = job.RetryFeedback });
+                characters += notice.Text.Length;
             }
             if (CaptureExactDuplicateCatalog(store, first.IsPreview, token) is { } catalog)
             {
@@ -1062,15 +1068,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 token.ThrowIfCancellationRequested();
                 await AttachContextAsync(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
                     AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token).ConfigureAwait(false);
-                await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token);
-                // Commit one image-budget batch at a time. Later batches have not been sent and keep their full budget.
-                var firstImageBatch = AcademicNoticeMediaReader.SplitByImageBudget(notices).FirstOrDefault();
-                if (firstImageBatch is not null && firstImageBatch.Count < notices.Count)
-                {
-                    var retainedIds = firstImageBatch.Select(notice => notice.Source.MessageId).ToHashSet(StringComparer.Ordinal);
-                    notices.RemoveAll(notice => !retainedIds.Contains(notice.Source.MessageId));
-                    selected.RemoveAll(job => !retainedIds.Contains(job.Source.MessageId));
-                }
+                await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token, _batchMediaReadAhead);
+                // Commit the dispatched batch only. The first deferred notice reuses its locally prepared media.
+                selected.RemoveRange(notices.Count, selected.Count - notices.Count);
                 // Fragments left on earlier messages of this group, so a new message can complete one.
                 var openFragments = store.ReadOpenFragments(batchGroupId, DateTimeOffset.UtcNow);
                 if (openFragments.Count > 0)
@@ -1093,11 +1093,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         sent = true;
                     }
                 }, () => part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
-                        ? ExtractLongNoticeAsync(longNotice, token, memory.Text, null, dynamicMemory, model,
-                            verification.VerifyWithProgram, verification.VerifyWithAi, useQueueForRepair: true)
-                        : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                            model.ModelId, model.ReasoningEffort, acceptPartialResults: true,
-                            verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi, useQueueForRepair: true)), token);
+                        ? ExtractNoticeSegmentsAsync(longNotice, segments => Extract(segments, acceptPartial: false), token)
+                        : Extract(part, acceptPartial: true)), token);
+
+                Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(
+                    IReadOnlyList<AcademicNotice> part, bool acceptPartial) =>
+                    model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
+                        model.ModelId, model.ReasoningEffort, acceptPartialResults: acceptPartial,
+                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi, useQueueForRepair: true);
             }
             catch (OfficialDispatchDeferredException) { return false; }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -1177,7 +1180,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     }
 
     private async Task AttachContextAsync(string account, DateTimeOffset enabledAtUtc, List<AcademicNotice> notices,
-        IReadOnlyList<CanonicalMessage?> anchors, IReadOnlyList<bool> preview, int budget, CancellationToken token)
+        IReadOnlyList<CanonicalMessage?> anchors, IReadOnlyList<bool> preview, int budget, CancellationToken token,
+        bool allowStandaloneFile = false)
     {
         var now = DateTimeOffset.UtcNow;
         var start = enabledAtUtc.AddDays(-7);
@@ -1185,10 +1189,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         for (var index = 0; index < notices.Count && budget > 0; index++)
         {
             token.ThrowIfCancellationRequested();
-            if (anchors[index] is not { } anchor || string.IsNullOrWhiteSpace(notices[index].Text)) continue;
+            if (anchors[index] is not { } anchor) continue;
+            var reading = ReadingOptionsFor(notices[index].Source);
+            if (!HasReadableSource(notices[index], reading, allowStandaloneFile)) continue;
             var end = preview[index] ? enabledAtUtc : now;
             if (anchor.ServerTimestampUtc < start || anchor.ServerTimestampUtc >= end) continue;
-            var reading = ReadingOptionsFor(notices[index].Source);
             var window = reading.Window;
             var candidates = _session.ReadAcademicContextCandidates(account, anchor, start, end, token, window);
             // A backlog batch can already contain an exact reply outside the
@@ -1211,18 +1216,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var share = budget / (notices.Count - index);
             var context = _session.SelectAcademicContext(account, anchor, notices[index].Source.GroupName,
                 candidates, start, end, share, token, window);
-            // Image- or file-only neighbors bound to the notice have no text to select; their media may still be read.
-            if (reading.ReadImages || reading.ReadFiles)
-            {
-                var carriers = AcademicNoticeContextSelector.MediaCarriers(anchor, candidates, window)
-                    .Where(message => message.ServerTimestampUtc >= start && message.ServerTimestampUtc < end)
-                    .SelectMany(message => AcademicNoticeContextSelector.MediaOf(message, LiveDesktopSession.ToAcademicSource(
-                        new(message.MessageId, message.GroupId, message.ServerTimestampUtc, message.SenderId),
-                        notices[index].Source.GroupName)));
-                notices[index] = notices[index] with { MediaReferences = notices[index].MediaReferences.Concat(carriers).ToArray() };
-            }
-            if (context.Count == 0) continue;
-            notices[index] = notices[index] with { Context = context };
+            notices[index] = AttachMediaCarriers(notices[index], anchor, candidates, start, end, reading);
+            if (context.Count != 0) notices[index] = notices[index] with { Context = context };
             budget -= context.Sum(notice => notice.Text.Length);
         }
     }
@@ -1297,43 +1292,21 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         return !complete;
     }
 
-    private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractLongNoticeAsync(
-        AcademicNotice notice, CancellationToken token, string? workspaceMemory, string? workspaceFeedback,
-        string? dynamicContextMemory, AcademicSummaryModel model, bool verifyWithProgram = true, bool? verifyWithAi = null, bool useQueueForRepair = false)
+    internal static async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractNoticeSegmentsAsync(
+        AcademicNotice notice, Func<IReadOnlyList<AcademicNotice>, Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>> extract,
+        CancellationToken token)
     {
-        var results = new List<AcademicCandidate>();
-        var questions = new List<AcademicClarificationProposal>();
-        var resolutions = new List<AcademicClarificationResolution>();
-        var knowledge = new List<AcademicKnowledgeProposal>();
-        AcademicRequestComposition? composition = null;
-        AcademicRunTokenUsage? usage = null;
-        var reviewRequests = 0;
+        var result = new AcademicExtractionResult { [notice.Source.MessageId] = [] };
         const int chunkLength = AcademicNoticeExtractor.MaximumBatchCharacters / 2;
         for (var start = 0; start < notice.Text.Length;)
         {
+            token.ThrowIfCancellationRequested();
             var length = Math.Min(chunkLength, notice.Text.Length - start);
             if (start + length < notice.Text.Length && char.IsHighSurrogate(notice.Text[start + length - 1])) length--;
-            var parts = await model.Extractor.ExtractAsync([notice with { Text = notice.Text.Substring(start, length) }], token,
-                workspaceMemory, workspaceFeedback, dynamicContextMemory, model.ModelId, model.ReasoningEffort,
-                verifyWithProgram: verifyWithProgram, verifyWithAi: verifyWithAi, useQueueForRepair: useQueueForRepair);
-            results.AddRange(parts[notice.Source.MessageId].Select(candidate => candidate.ReviewReason is not null
-                ? candidate : candidate.RequireReview("原通知过长，已分段整理，请核对其他段落是否有补充条件。")));
-            questions.AddRange(AcademicExtractionResult.Questions(parts));
-            resolutions.AddRange(AcademicExtractionResult.Resolutions(parts));
-            knowledge.AddRange(AcademicExtractionResult.ProposedKnowledge(parts));
-            composition = AcademicRequestComposition.Sum(composition, AcademicExtractionResult.InputComposition(parts));
-            usage = AcademicRunTokenUsage.Sum(usage, AcademicExtractionResult.Usage(parts));
-            reviewRequests += AcademicExtractionResult.TotalReviewRequests(parts);
+            var segment = await extract([notice with { Text = notice.Text.Substring(start, length) }]).ConfigureAwait(false);
+            result.AddNoticeSegment(notice.Source.MessageId, segment);
             start += length;
         }
-        var result = new AcademicExtractionResult
-        {
-            [notice.Source.MessageId] = results.Distinct().ToArray(), Composition = composition, TokenUsage = usage,
-            ReviewRequestCount = reviewRequests
-        };
-        result.Clarifications.AddRange(questions);
-        result.ClarificationResolutions.AddRange(resolutions);
-        result.Knowledge.AddRange(knowledge);
         return result;
     }
 
@@ -1422,7 +1395,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(store, _store)) return;
-                store.CloseFragments(completed.Values.SelectMany(ids => ids));
+                store.CloseFragments(completed.Where(pair => bySource.ContainsKey(pair.Key)).SelectMany(pair => pair.Value));
                 store.RecordFragments(left.Where(pair => bySource.ContainsKey(pair.Key))
                     .Select(pair => (bySource[pair.Key], pair.Value.Quote, pair.Value.Missing)).ToArray(), DateTimeOffset.UtcNow);
             }

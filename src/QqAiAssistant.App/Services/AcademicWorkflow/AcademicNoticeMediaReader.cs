@@ -17,18 +17,29 @@ internal sealed class AcademicNoticeMediaReader(
     internal const long MaximumBatchImageBytes = CodexCliAiClient.MaximumRequestImageBytes;
 
     internal async Task<List<AcademicNotice>> AttachAsync(IReadOnlyList<AcademicNotice> notices,
-        Func<AcademicNotice, AcademicReadingOptions> options, CancellationToken token, AcademicLookupCounters? counters = null)
+        Func<AcademicNotice, AcademicReadingOptions> options, CancellationToken token, AcademicLookupCounters? counters = null,
+        Action<AcademicNotice>? deferAtBatchBoundary = null, bool promoteFileOnly = false)
     {
         ArgumentNullException.ThrowIfNull(notices);
         ArgumentNullException.ThrowIfNull(options);
         var result = notices.ToList();
         var characters = MaximumBatchCharacters;
+        long batchImageBytes = 0;
+        long batchAnchorCharacters = 0;
         for (var index = 0; index < result.Count; index++)
         {
             token.ThrowIfCancellationRequested();
             var notice = result[index];
+            if (deferAtBatchBoundary is not null && index > 0 && batchAnchorCharacters + notice.Text.Length > MaximumBatchCharacters)
+            {
+                deferAtBatchBoundary(notice);
+                result.RemoveRange(index, result.Count - index);
+                break;
+            }
             var option = options(notice);
-            if (!option.ReadImages && !option.ReadFiles) continue;
+            if (!promoteFileOnly && string.IsNullOrWhiteSpace(notice.Text) &&
+                (!option.ReadImages || !notice.MediaReferences.Any(media => media.Kind == AcademicMediaKind.Image && media.Source == notice.Source)))
+                continue;
             // Keep each notice's own visual images intact (bounded only by a single request's visual cap).
             // If a multi-notice batch's combined images exceed MaximumBatchImageBytes, the workflow controller
             // automatically splits the notices across sub-batches instead of silently discarding pictures.
@@ -43,7 +54,21 @@ internal sealed class AcademicNoticeMediaReader(
                 .ToArray();
             var selected = references.Where(media => media.Kind == AcademicMediaKind.Image)
                 .Concat(references.Where(media => media.Kind == AcademicMediaKind.File)).ToArray();
-            if (selected.Length == 0) continue;
+            if (selected.Length == 0)
+            {
+                batchAnchorCharacters += notice.Text.Length;
+                continue;
+            }
+            if (deferAtBatchBoundary is not null && index > 0 && characters <= 0)
+            {
+                deferAtBatchBoundary(notice);
+                result.RemoveRange(index, result.Count - index);
+                break;
+            }
+            // With a boundary-aware caller, measure the whole notice's material against a fresh allowance.
+            // A notice that would fit on its own belongs in the next batch with all of that material.
+            var noticeBudget = deferAtBatchBoundary is null ? characters : MaximumBatchCharacters;
+            var remainingNoticeCharacters = noticeBudget;
             var materials = new List<AcademicNotice>(selected.Length);
             var imageNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var media in selected)
@@ -52,10 +77,11 @@ internal sealed class AcademicNoticeMediaReader(
                 if (media.Kind == AcademicMediaKind.Image)
                     imageNumbers[media.Source.MessageId] = number = imageNumbers.GetValueOrDefault(media.Source.MessageId) + 1;
                 AcademicMediaText text;
-                if (characters <= 0) text = AcademicMediaText.Failed("本批读取的附件总字数已达大小上限，未读取这一份。");
+                if (remainingNoticeCharacters <= 0) text = AcademicMediaText.Failed("本批读取的附件总字数已达大小上限，未读取这一份。");
                 else
                 {
-                    var limit = Math.Min(media.Kind == AcademicMediaKind.Image ? MaximumImageCharacters : MaximumFileCharacters, characters);
+                    var limit = Math.Min(media.Kind == AcademicMediaKind.Image ? MaximumImageCharacters : MaximumFileCharacters,
+                        remainingNoticeCharacters);
                     try { text = await read(media, limit, token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (Exception) { text = AcademicMediaText.Failed("这份资料未能读取。"); }
@@ -65,7 +91,7 @@ internal sealed class AcademicNoticeMediaReader(
                 IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> attachedImages = [];
                 if (readText is not null)
                 {
-                    characters -= readText.Length;
+                    remainingNoticeCharacters -= readText.Length;
                     if (text.Images is { Count: > 0 } candidates)
                     {
                         var kept = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>(candidates.Count);
@@ -94,23 +120,46 @@ internal sealed class AcademicNoticeMediaReader(
                 materials.Add(Material(media, notice, readText ?? text.Unread ?? "这份资料未能读取。", readText is null, number,
                     attachedImages));
             }
-            // A message that is only an image becomes readable through its own recognized text and visual attachment.
+            // A message with no caption is readable through its own recognized image text or parsed file text.
             if (string.IsNullOrWhiteSpace(notice.Text))
             {
-                var own = materials.Where(item => item.Source == notice.Source && item.LinkedMaterial!.IsImage &&
-                    !item.LinkedMaterialUnread).ToArray();
+                var readable = materials.Where(item => item.Source == notice.Source && !item.LinkedMaterialUnread).ToArray();
+                var own = readable.Where(item => item.LinkedMaterial!.IsImage).ToArray();
+                // Only a saved item already associated with this message can make a standalone file its anchor.
+                if (own.Length == 0 && promoteFileOnly) own = readable;
                 if (own.Length > 0)
                 {
+                    var text = string.Join('\n', own.Select(item => item.Text));
+                    var cut = Math.Min(text.Length, MaximumBatchCharacters);
+                    if (cut < text.Length && char.IsHighSurrogate(text[cut - 1])) cut--;
+                    var imageText = own[0].LinkedMaterial!.IsImage;
                     notice = notice with
                     {
-                        Text = string.Join('\n', own.Select(item => item.Text)),
-                        IsImageText = true,
+                        Text = text[..cut],
+                        IsImageText = imageText,
+                        IsFileText = !imageText,
                         VisualImages = own.SelectMany(item => item.VisualImages).ToArray()
                     };
                     materials.RemoveAll(item => Array.IndexOf(own, item) >= 0);
                 }
             }
-            result[index] = notice with { AttachedMaterials = notice.AttachedMaterials.Concat(materials).ToArray() };
+            var prepared = notice with { AttachedMaterials = notice.AttachedMaterials.Concat(materials).ToArray() };
+            var imageBytes = VisualImageBytes(prepared);
+            var materialCharacters = noticeBudget - remainingNoticeCharacters;
+            if (deferAtBatchBoundary is not null && index > 0 &&
+                (materialCharacters > characters || batchImageBytes + imageBytes > MaximumBatchImageBytes ||
+                    batchAnchorCharacters + prepared.Text.Length > MaximumBatchCharacters))
+            {
+                deferAtBatchBoundary(result[index]);
+                foreach (var image in prepared.VisualImages.Concat(prepared.AttachedMaterials.SelectMany(material => material.VisualImages)))
+                    image.Dispose();
+                result.RemoveRange(index, result.Count - index);
+                break;
+            }
+            characters -= materialCharacters;
+            batchImageBytes += imageBytes;
+            batchAnchorCharacters += prepared.Text.Length;
+            result[index] = prepared;
         }
         return result;
     }

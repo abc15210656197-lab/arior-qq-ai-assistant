@@ -32,20 +32,16 @@ internal sealed partial class AcademicWorkflowController
         {
             token.ThrowIfCancellationRequested();
             var message = _session.ReadAcademicSource(account, source);
-            var text = AcademicNoticeContextSelector.PlainText(message);
-            if (notices.Count != 0 && characters + text.Length > AcademicNoticeExtractor.MaximumBatchCharacters) break;
+            var reading = ReadingOptionsFor(source);
+            var notice = CreateArchivedNotice(source, message, reading);
+            if (notices.Count != 0 && characters + notice.Text.Length > AcademicNoticeExtractor.MaximumBatchCharacters / 2) break;
             included.Add(source.MessageId);
-            if (message is null || string.IsNullOrWhiteSpace(text)) continue;
-            notices.Add(new(source, text, message.SenderDisplayName)
-            {
-                LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
-                ReadsWebLinks = ReadingOptionsFor(source).ReadWebLinks
-            });
+            if (message is null || !HasReadableSource(notice, reading, allowStandaloneFile: true)) continue;
+            notices.Add(notice);
             anchors.Add(message);
-            characters += text.Length;
+            characters += notice.Text.Length;
         }
 
-        var targets = batch.Targets.Where(target => included.Contains(target.Source.MessageId)).ToArray();
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted =
             new Dictionary<string, IReadOnlyList<AcademicCandidate>>(StringComparer.Ordinal);
         var rejected = new HashSet<string>(StringComparer.Ordinal);
@@ -62,8 +58,15 @@ internal sealed partial class AcademicWorkflowController
             {
                 var enabled = snapshot.EnabledAtUtc!.Value;
                 await AttachContextAsync(account, enabled, notices, anchors, notices.Select(notice => notice.Source.SentAtUtc < enabled).ToArray(),
-                    AcademicNoticeExtractor.MaximumBatchCharacters - characters, token).ConfigureAwait(false);
-                extracted = await ExtractResummaryWithIsolationAsync(notices, Extract, rejected, token);
+                    AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, AcademicNoticeExtractor.MaximumBatchCharacters / 2),
+                    token, allowStandaloneFile: true).ConfigureAwait(false);
+                var sourceIds = notices.Select(notice => notice.Source.MessageId).ToArray();
+                await AttachMediaAsync(account, enabled.AddDays(-7), notices, token, _batchMediaReadAhead,
+                    promoteFileOnly: true).ConfigureAwait(false);
+                included.ExceptWith(sourceIds.Skip(notices.Count));
+                notices.RemoveAll(notice => string.IsNullOrWhiteSpace(notice.Text));
+                if (notices.Count > 0)
+                    extracted = await ExtractResummaryWithIsolationAsync(notices, Extract, rejected, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception error)
@@ -85,7 +88,8 @@ internal sealed partial class AcademicWorkflowController
             finally { SetBusy(false); }
         }
 
-        var matches = targets.Select(target => (Target: target, Candidate: FindResummaryCandidate(target,
+        var matches = batch.Targets.Where(target => included.Contains(target.Source.MessageId))
+            .Select(target => (Target: target, Candidate: FindResummaryCandidate(target,
             extracted.GetValueOrDefault(target.Source.MessageId) ?? []))).ToArray();
         var contested = matches.Where(result => result.Candidate is not null)
             .GroupBy(result => (result.Target.Source.MessageId, result.Candidate))
@@ -112,15 +116,8 @@ internal sealed partial class AcademicWorkflowController
             var prepared = part.ToList();
             var verification = VerificationOptionsFor(part[0].Source);
             using var checks = UseChecksOf(model, part[0].Source);
-            var result = await ExtractWithContextExpansionAsync(account, store, prepared, sources => part[0].Source.IsCommunity
-                ? model.Extractor.ExtractCommunityAsync(sources, token, workspaceMemory, null, dynamicMemory,
-                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
-                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi)
-                : sources is [var notice] && notice.Text.Length > AcademicNoticeExtractor.MaximumBatchCharacters
-                    ? ExtractLongNoticeAsync(notice, token, workspaceMemory, null, dynamicMemory, model, verification.VerifyWithProgram, verification.VerifyWithAi)
-                    : model.Extractor.ExtractAsync(sources, token, workspaceMemory, null, dynamicMemory,
-                        model.ModelId, model.ReasoningEffort, recheckExisting: true,
-                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token).ConfigureAwait(false);
+            var result = await ExtractWithContextExpansionAsync(account, store, prepared,
+                sources => ExtractSavedNoticesAsync(sources, token, workspaceMemory, dynamicMemory, model, verification), token).ConfigureAwait(false);
             foreach (var expanded in prepared)
             {
                 var index = notices.FindIndex(notice => notice.Source.MessageId == expanded.Source.MessageId);
@@ -128,6 +125,24 @@ internal sealed partial class AcademicWorkflowController
             }
             return result;
         }
+    }
+
+    private static Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractSavedNoticesAsync(
+        IReadOnlyList<AcademicNotice> notices, CancellationToken token, string? workspaceMemory, string? dynamicMemory,
+        AcademicSummaryModel model, (bool VerifyWithProgram, bool VerifyWithAi) verification)
+    {
+        return notices is [var large] && large.Text.Length > AcademicNoticeExtractor.MaximumBatchCharacters
+            ? ExtractNoticeSegmentsAsync(large, Extract, token)
+            : Extract(notices);
+
+        Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(IReadOnlyList<AcademicNotice> part) =>
+            part[0].Source.IsCommunity
+                ? model.Extractor.ExtractCommunityAsync(part, token, workspaceMemory, null, dynamicMemory,
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
+                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi)
+                : model.Extractor.ExtractAsync(part, token, workspaceMemory, null, dynamicMemory,
+                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
+                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi);
     }
 
     internal static async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractResummaryWithIsolationAsync(

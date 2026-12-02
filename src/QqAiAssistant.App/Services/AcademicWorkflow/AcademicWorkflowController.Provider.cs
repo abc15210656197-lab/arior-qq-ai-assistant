@@ -67,6 +67,7 @@ internal sealed partial class AcademicWorkflowController
             // Invalidates open group-authorization prompts for the previous recipient.
             // Running batches keep their original qualified client and scope.
             _readingRulesContext = Guid.NewGuid().ToString("N");
+            ResetQuietWindow();
             _modelPrepared = false;
             _resummaryBlocked = false;
             ClearFailureHold();

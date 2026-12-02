@@ -12,12 +12,13 @@ internal sealed partial class AcademicWorkflowController
 
     public Task RecheckItemAsync(string itemId) => RecheckItemAsync(itemId, afterParticipation: false);
 
-    public Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId) =>
-        RecheckItemAsync(itemId, afterParticipation: false, singleItemWhenIdle: true);
+    public Task<AcademicItemRecheckResult> RecheckSingleItemWhenIdleAsync(string itemId, CancellationToken requestToken = default) =>
+        RecheckItemAsync(itemId, afterParticipation: false, singleItemWhenIdle: true, requestToken: requestToken);
 
     /// <param name="afterParticipation">Started by "I will take part": re-reads the notice and its linked pages for the
     /// registration deadline and sessions, and never hides the item the user just chose.</param>
-    internal async Task<AcademicItemRecheckResult> RecheckItemAsync(string itemId, bool afterParticipation, bool singleItemWhenIdle = false)
+    internal async Task<AcademicItemRecheckResult> RecheckItemAsync(string itemId, bool afterParticipation,
+        bool singleItemWhenIdle = false, CancellationToken requestToken = default)
     {
         AcademicWorkflowStore store;
         AcademicItemRecheckBatch batch;
@@ -40,6 +41,7 @@ internal sealed partial class AcademicWorkflowController
             selectedProvider = CaptureProviderOverride();
             batch = selected;
             enabledAt = current.Snapshot(false).EnabledAtUtc!.Value;
+            requestToken.ThrowIfCancellationRequested();
             if (!singleItemWhenIdle)
             {
                 _running?.Cancel();
@@ -63,14 +65,14 @@ internal sealed partial class AcademicWorkflowController
         try
         {
             var reading = ReadingOptionsFor(batch.Source);
-            var (archived, text, neighbors, end) = await Task.Run(() =>
+            var (archived, notice, neighbors, end) = await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
                 var message = _session.ReadAcademicSource(account, batch.Source);
-                var original = AcademicNoticeContextSelector.PlainText(message);
-                if (message is null || string.IsNullOrWhiteSpace(original))
+                var original = CreateArchivedNotice(batch.Source, message, reading);
+                if (message is null || !HasReadableSource(original, reading, allowStandaloneFile: true))
                     throw new InvalidOperationException("本机尚未保存这条通知的完整原文。");
-                if (original.Length > AcademicNoticeExtractor.MaximumBatchCharacters / 2)
+                if (original.Text.Length > AcademicNoticeExtractor.MaximumBatchCharacters / 2)
                     throw new InvalidOperationException("这条通知过长，暂时无法单独核对；原事项已保留。");
                 var through = DateTimeOffset.UtcNow;
                 return (message, original, _session.ReadAcademicContextCandidates(account, message, enabledAt.AddDays(-7), through, token,
@@ -88,15 +90,20 @@ internal sealed partial class AcademicWorkflowController
                     SetNotice(shares.Recovered == 0 ? "QQ 分享卡片未返回可用网页，正在核对已读到的原文…" :
                         $"从 QQ 重新读到 {shares.Recovered} 条分享消息，正在核对正文与网页资料…", true);
             }
-            var notices = new List<AcademicNotice> { new(batch.Source, text, anchor.SenderDisplayName)
-            {
-                RecheckTarget = AcademicRecheckTarget.From(batch.Targets.Single(target => target.Original.Id == itemId).Original, batch.Source, text),
-                ReadsWebLinks = reading.ReadWebLinks,
-                LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(anchor)
-            } };
+            notice = CreateArchivedNotice(batch.Source, anchor, reading);
+            var start = enabledAt.AddDays(-7);
             var recheckContext = _session.SelectAcademicContext(account, anchor, batch.Source.GroupName, refreshedNeighbors,
-                enabledAt.AddDays(-7), end, AcademicNoticeExtractor.MaximumBatchCharacters - text.Length, token, reading.Window);
-            if (recheckContext.Count != 0) notices[0] = notices[0] with { Context = recheckContext };
+                start, end, AcademicNoticeExtractor.MaximumBatchCharacters - notice.Text.Length, token, reading.Window);
+            if (recheckContext.Count != 0) notice = notice with { Context = recheckContext };
+            var notices = new List<AcademicNotice> { AttachMediaCarriers(notice, anchor, refreshedNeighbors, start, end, reading) };
+            await AttachMediaAsync(account, start, notices, token, promoteFileOnly: true).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(notices[0].Text))
+                throw new InvalidOperationException("本机尚未读到这条通知的可用原文或附件。");
+            notices[0] = notices[0] with
+            {
+                RecheckTarget = AcademicRecheckTarget.From(batch.Targets.Single(target => target.Original.Id == itemId).Original,
+                    batch.Source, notices[0].Text)
+            };
             var recheckPreviews = AcademicProcessingLedgerBuilder.BuildLiveMessages(notices);
             lock (_gate)
             {
@@ -117,13 +124,8 @@ internal sealed partial class AcademicWorkflowController
             var dynamicMemory = BuildNoticeMemory(store, notices, groups);
             var verification = VerificationOptionsFor(batch.Source);
             using var checks = UseChecksOf(model, batch.Source);
-            var extracted = await ExtractWithContextExpansionAsync(account, store, notices, part => batch.Source.IsCommunity
-                ? model.Extractor.ExtractCommunityAsync(part, token, memory.Text, null, dynamicMemory,
-                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
-                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi)
-                : model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
-                    model.ModelId, model.ReasoningEffort, recheckExisting: true,
-                    verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi), token).ConfigureAwait(false);
+            var extracted = await ExtractWithContextExpansionAsync(account, store, notices,
+                part => ExtractSavedNoticesAsync(part, token, memory.Text, dynamicMemory, model, verification), token).ConfigureAwait(false);
             var (selectedBatch, match) = MatchSingleItemRecheck(batch, itemId, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
             lock (_gate)
             {

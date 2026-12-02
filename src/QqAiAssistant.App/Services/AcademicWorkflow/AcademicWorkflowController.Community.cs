@@ -9,6 +9,7 @@ internal sealed partial class AcademicWorkflowController
 {
     private readonly Task _communityWorker;
     private readonly SemaphoreSlim _communityWake = new(0, 1);
+    private readonly AcademicMediaReadAhead _communityMediaReadAhead = new(preserveEarlierDeferrals: true);
     private AcademicDrawerGroup[] _communityGroups = [];
     private CancellationTokenSource? _communityRun;
     private DateTimeOffset _communityRetryAfter;
@@ -62,12 +63,13 @@ internal sealed partial class AcademicWorkflowController
             await _backgroundWorkersReady.Task.WaitAsync(stop).ConfigureAwait(false);
             while (!stop.IsCancellationRequested)
             {
-                await ProcessCommunityRetryAsync(stop).ConfigureAwait(false);
+                if (!await ProcessCommunityRetryAsync(stop).ConfigureAwait(false)) _communityMediaReadAhead.Clear();
                 await ProcessCommunityAsync(stop).ConfigureAwait(false);
                 await _communityWake.WaitAsync(TimeSpan.FromSeconds(15), stop).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { _communityMediaReadAhead.Clear(); }
     }
 
     private async Task<bool> ProcessCommunityRetryAsync(CancellationToken stop)
@@ -98,6 +100,7 @@ internal sealed partial class AcademicWorkflowController
             account = active;
             group = matchedGroup;
             authorizationVersion = snapshot.CommunityAuthorizationVersion;
+            _communityMediaReadAhead.SetScopeVersion(_quietWindowRevision, authorizationVersion);
             authorizedFrom = snapshot.EnabledAtUtc.Value.AddDays(-7);
             selectedProvider = CaptureProviderOverride();
             operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -130,7 +133,7 @@ internal sealed partial class AcademicWorkflowController
             if (readEnd <= latestTarget) readEnd = latestTarget.AddTicks(1);
             var contextStart = CommunityTranscriptStart(earliestTarget, readEnd, authorizedFrom);
             var messages = _session.ReadCommunityAcademicMessages(account, [group], contextStart, readEnd, token,
-                out _, authorizedFromUtc: authorizedFrom);
+                out _, authorizedFromUtc: authorizedFrom, readStandaloneImages: source => ReadingOptionsFor(source).ReadImages);
             var matched = messages.Where(notice => targetIds.Contains(notice.Source.MessageId))
                 .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal).ToArray();
             if (matched.Length == 0)
@@ -189,14 +192,10 @@ internal sealed partial class AcademicWorkflowController
             for (var index = 0; index < preparedBatch.Count; index++)
                 preparedBatch[index] = preparedBatch[index] with
                     { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
-            await AttachMediaAsync(account, authorizedFrom, preparedBatch, token).ConfigureAwait(false);
-            var visualParts = AcademicNoticeMediaReader.SplitByImageBudget(preparedBatch);
-            if (visualParts.Count > 1)
-            {
-                preparedBatch = visualParts[0];
-                var firstIds = preparedBatch.Select(item => item.Source.MessageId).ToHashSet(StringComparer.Ordinal);
-                matched = matched.Where(item => firstIds.Contains(item.Source.MessageId)).ToArray();
-            }
+            await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
+            matched = matched.Take(preparedBatch.Count).ToArray();
+            if (retry.ReplacesEarlierResults && preparedBatch.Any(notice => string.IsNullOrWhiteSpace(notice.Text)))
+                throw new System.IO.InvalidDataException("未读到原消息中的可用材料，原事项已保留。");
             var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
             var originalTranscript = transcript.Concat(preparedBatch).ToArray();
             var verification = VerificationOptionsFor(preparedBatch[0].Source);
@@ -349,6 +348,7 @@ internal sealed partial class AcademicWorkflowController
                 authorizedFrom = snapshot.EnabledAtUtc!.Value.AddDays(-7);
                 contextStart = CommunityTranscriptStart(start, end, authorizedFrom);
                 authorizationVersion = snapshot.CommunityAuthorizationVersion;
+                _communityMediaReadAhead.SetScopeVersion(_quietWindowRevision, authorizationVersion);
                 if (!current.TryMarkCommunityStarted(authorizationVersion, cursor, end)) return;
                 nextScheduledStart = end.AddMinutes(schedule.IntervalMinutes);
                 wasManualCommunityRefresh = _communityRefreshRequested;
@@ -361,7 +361,7 @@ internal sealed partial class AcademicWorkflowController
             var token = operation.Token;
             Changed?.Invoke();
             var messages = _session.ReadCommunityAcademicMessages(account, groups, contextStart, end, token, out var skippedGroups,
-                authorizedFromUtc: authorizedFrom);
+                authorizedFromUtc: authorizedFrom, readStandaloneImages: source => ReadingOptionsFor(source).ReadImages);
             var notices = messages.Where(notice => notice.Source.SentAtUtc >= start).ToArray();
             // Persist the complete observed window before starting any model call. Failed and unstarted sources
             // remain individually resumable even when this coverage cursor advances or the application restarts.
@@ -419,16 +419,10 @@ internal sealed partial class AcademicWorkflowController
                     for (var index = 0; index < preparedBatch.Count; index++)
                         preparedBatch[index] = preparedBatch[index] with
                             { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
-                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token).ConfigureAwait(false);
+                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
                     // Only the first visual-budget part is started here. Every other source was durably
                     // registered above and remains uncharged for the next pass, even if this part fails.
-                    var visualParts = AcademicNoticeMediaReader.SplitByImageBudget(preparedBatch);
-                    if (visualParts.Count > 1)
-                    {
-                        preparedBatch = visualParts[0];
-                        var firstIds = preparedBatch.Select(item => item.Source.MessageId).ToHashSet(StringComparer.Ordinal);
-                        batch = batch.Where(item => firstIds.Contains(item.Source.MessageId)).ToArray();
-                    }
+                    batch = batch.Take(preparedBatch.Count).ToArray();
                     var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
                     var originalTranscript = reading.Transcript.Concat(reading.Anchors).ToArray();
                     var verification = VerificationOptionsFor(preparedBatch[0].Source);
