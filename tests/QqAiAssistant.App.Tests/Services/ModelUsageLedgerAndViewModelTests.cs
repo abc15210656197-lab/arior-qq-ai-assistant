@@ -33,6 +33,42 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task Clearing_history_survives_restart_and_still_imports_subsequent_usage()
+    {
+        var dbPath = Path.Combine(_tempDir, "usage.db");
+        var legacyDirectory = Path.Combine(_tempDir, "legacy");
+        Directory.CreateDirectory(legacyDirectory);
+        var log = Path.Combine(legacyDirectory, "token-audit-00.ndjson");
+        var oldStamp = DateTimeOffset.UtcNow.AddDays(-1);
+        static string EventLine(DateTimeOffset stamp, int tokens) => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            schema = "qq-ai-token-audit/v1", utc = stamp, OperationId = Guid.NewGuid(), Provider = "CodexCli",
+            CallKind = "ChatFullReadExtraction", Outcome = "Succeeded", Failure = "None", ModelId = "gpt-6-luna",
+            ReasoningEffort = "low", InputTokens = tokens, OutputTokens = 0, TotalTokens = tokens
+        }) + "\n";
+        File.WriteAllText(log, EventLine(oldStamp, 120));
+        await using (var ledger = LocalModelUsageLedger.OpenForTests(dbPath, _key, legacyDirectory))
+        {
+            Assert.Equal(1, ledger.ImportLegacyAuditLogs());
+            Assert.Equal(120, ledger.ReadSnapshot().TotalTokens);
+            ledger.ClearAll();
+            Assert.Equal(0, ledger.ReadSnapshot().TotalCalls);
+        }
+
+        await using var reopened = LocalModelUsageLedger.OpenForTests(dbPath, _key, legacyDirectory);
+        Assert.Equal(0, reopened.ImportLegacyAuditLogs());
+        var delayed = new LocalTokenAuditEvent(TokenAuditProvider.CodexCli, TokenAuditCallKind.ChatFullReadExtraction,
+            DiagnosticOutcome.Succeeded, DiagnosticFailure.None, "gpt-6-luna", "low", 50) { ObservedAtUtc = oldStamp };
+        Assert.True(reopened.TryRecord(delayed));
+        await reopened.FlushAsync();
+        Assert.Equal(0, reopened.ReadSnapshot().TotalCalls);
+        File.AppendAllText(log, EventLine(DateTimeOffset.UtcNow.AddSeconds(1), 15));
+        Assert.Equal(1, reopened.ImportLegacyAuditLogs());
+        Assert.Equal(15, reopened.ReadSnapshot().TotalTokens);
+        Assert.Equal(0, reopened.ImportLegacyAuditLogs());
+    }
+
+    [Fact]
     public async Task Ledger_persists_events_across_reopen_and_deduplicates_legacy_import()
     {
         var dbPath = Path.Combine(_tempDir, "model-usage.db");

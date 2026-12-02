@@ -117,7 +117,7 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
     private readonly VerifiedRuntimeLayout? _runtime;
     private readonly string? _legacyAuditDirectory;
     private readonly Channel<LocalTokenAuditEvent> _queue = Channel.CreateBounded<LocalTokenAuditEvent>(
-        new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+        new BoundedChannelOptions(512) { FullMode = BoundedChannelFullMode.Wait });
     private readonly Task _writer;
     private long _dropped;
     private long _importedLegacy;
@@ -294,13 +294,30 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
 
     public void ClearAll()
     {
-        if (_disposed) return;
-        while (_queue.Reader.TryRead(out _)) { }
         lock (_dbLock)
         {
             if (_disposed) return;
-            _connection.Execute("DELETE FROM model_usage_events");
+            _connection.Execute("BEGIN IMMEDIATE");
+            try
+            {
+                var cutoff = Math.Max(ReadClearCutoff(), DateTimeOffset.UtcNow.UtcTicks);
+                _connection.Execute("DELETE FROM model_usage_events");
+                _connection.Execute("INSERT OR REPLACE INTO ledger_meta(key, value) VALUES('cleared_through_utc_ticks', ?)",
+                    cutoff.ToString(CultureInfo.InvariantCulture));
+                _connection.Execute("COMMIT");
+            }
+            catch
+            {
+                _connection.Execute("ROLLBACK");
+                throw;
+            }
         }
+    }
+
+    private long ReadClearCutoff()
+    {
+        var marker = _connection.Query("SELECT value FROM ledger_meta WHERE key = 'cleared_through_utc_ticks'");
+        return marker.Count == 0 ? -1 : long.Parse(marker[0][0]!, CultureInfo.InvariantCulture);
     }
 
     public ModelUsageSnapshot ReadSnapshot(ModelUsageQuery? query = null)
@@ -694,9 +711,11 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
                 _connection.Execute("BEGIN IMMEDIATE");
                 try
                 {
+                    var cutoff = ReadClearCutoff();
                     foreach (var item in batch)
                     {
-                        if (!LocalTokenAuditLog.IsValid(item)) continue;
+                        // A startup import or writer batch may have read old events before ClearAll committed.
+                        if (!LocalTokenAuditLog.IsValid(item) || item.ObservedAtUtc.UtcTicks <= cutoff) continue;
                         var dedupKey = ComputeDedupKey(item);
                         var instructionBytes = item.SystemInstructionBytes + item.QuestionBytes;
                         var memoryBytes = item.WorkspaceMemoryBytes + item.WorkspaceFeedbackBytes + item.DynamicMemoryBytes;
