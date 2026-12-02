@@ -26,7 +26,8 @@
 仓库 `eng\` 下的策略脚本（如 `DDrivePolicy.psm1`、`Enter-DevEnvironment.ps1`、`Invoke-Build.ps1`、`Invoke-Test.ps1`）使用 .NET Core API，**需要 PowerShell 7（`pwsh.exe`）**，不可直接用 Windows PowerShell 5.1 裸跑，也不可在未生成 D 盘回执的情况下直接调用 `dotnet build` / `dotnet test`。
 
 - 全量构建：`eng\Invoke-Build.ps1 -Configuration Debug`（或 `Release`）
-- 全量测试：`eng\Invoke-Test.ps1 -Configuration Debug`
+- 全量测试：`eng\Invoke-Test.ps1 -Configuration Debug`（或 `Release`）。默认先调用同配置的构建入口还原依赖并构建当前源码，构建成功后才运行测试。
+- 仅重跑已经构建的同配置测试产物：`eng\Invoke-Test.ps1 -Configuration Debug -UseExistingBuild`。此模式不会构建当前源码，适合复跑刚验证过的产物。
 - 定向跑单个测试类（示例）：先通过 `eng\Enter-DevEnvironment.ps1` + `New-DDriveBuildReceipt` 生成回执，再执行 `D:\QQ-AI-Assistant\Toolchain\dotnet\dotnet.exe test ... --no-restore --filter "..."`，并在 `finally` 中调用 `Remove-DDriveBuildReceipt` 清理回执。
 - 安装新版客户端：`eng\Install-VersionedLive.ps1`（如客户端正在运行且不立即重启，可加 `-NextLaunch` 预置）。
 

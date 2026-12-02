@@ -1,13 +1,26 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Debug'
+    [string]$Configuration = 'Debug',
+
+    [switch]$UseExistingBuild
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-& (Join-Path $PSScriptRoot 'Bootstrap.ps1') | Out-Null
+if ($UseExistingBuild) {
+    & (Join-Path $PSScriptRoot 'Bootstrap.ps1') | Out-Null
+}
+else {
+    # Use the same preflight, restore, and build checks as the standalone build.
+    # A failed build must never proceed to the test binaries left by an earlier run.
+    & (Join-Path $PSScriptRoot 'Invoke-Build.ps1') -Configuration $Configuration
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
 $devEnvironment = & (Join-Path $PSScriptRoot 'Enter-DevEnvironment.ps1')
 Import-Module (Join-Path $PSScriptRoot 'DDrivePolicy.psm1') -Force
 $dotnetExe = Join-Path $devEnvironment.DotnetRoot 'dotnet.exe'
