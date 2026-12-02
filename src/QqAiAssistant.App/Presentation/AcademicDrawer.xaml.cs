@@ -811,7 +811,7 @@ internal partial class AcademicDrawer : UserControl
         return succeeded;
     }
 
-    private void SetActionError(string? text)
+    internal void SetActionError(string? text)
     {
         ActionError.Text = text ?? "";
         ActionError.Visibility = Visible(text is not null);

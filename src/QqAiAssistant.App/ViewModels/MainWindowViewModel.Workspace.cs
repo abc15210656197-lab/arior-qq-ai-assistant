@@ -466,6 +466,8 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(WorkspaceNoticeAutoDismiss));
     }
 
+    internal void ReportAcademicActionError(string message) => SetWorkspaceNotice(message);
+
     internal void DismissTransientWorkspaceNotice()
     {
         if (WorkspaceNoticeAutoDismiss) SetWorkspaceNotice(string.Empty);

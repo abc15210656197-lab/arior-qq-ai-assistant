@@ -159,16 +159,25 @@ public partial class MainWindow
         _shellUndoRedoBusy = true;
         ShellUndoButton.IsEnabled = false;
         ShellRedoButton.IsEnabled = false;
+        var applied = false;
         try
         {
-            if (isUndo) _ = await source.UndoAsync();
-            else _ = await source.RedoAsync();
+            var label = isUndo ? await source.UndoAsync() : await source.RedoAsync();
+            applied = label is not null;
             if (_closed) return;
             if (_academicDrawer is { } drawer)
                 await drawer.SyncAfterExternalUndoRedoAsync();
             RefreshAcademicSchedulePeek();
         }
-        catch { /* Controller surfaces status; never crash UI on undo/redo error. */ }
+        catch (Exception)
+        {
+            if (_closed) return;
+            var action = isUndo ? "撤回" : "重做";
+            var message = applied ? $"已{action}，列表暂时无法刷新。"
+                : $"{action}未完成。请刷新后核对卡片的最新内容。";
+            if (_academicDrawerOpen && _academicDrawer is { } drawer) drawer.SetActionError(message);
+            else if (DataContext is MainWindowViewModel viewModel) viewModel.ReportAcademicActionError(message);
+        }
         finally
         {
             if (!_closed)
