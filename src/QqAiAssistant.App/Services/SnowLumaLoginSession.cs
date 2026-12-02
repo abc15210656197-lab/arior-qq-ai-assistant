@@ -31,7 +31,6 @@ public sealed class SnowLumaLoginSession : IQqLoginSession
     private const string WebUiPasswordPath = Root + @"\Data\State\snowluma-webui-password.txt";
     internal const string WebUiAddress = "http://127.0.0.1:5099";
     private const string QqExe = @"D:\Program Files\Tencent\QQNT\QQ.exe";
-    private const int MaximumJson = 16 * 1024;
     private const long MinimumFree = StoragePressurePolicy.InstallationMinimumBytes;
 
     // Official SnowLuma-v2.3.2-win-x64.zip (SHA256 fa5357e3…1ada3f, 43,041,136 bytes).
@@ -358,14 +357,9 @@ public sealed class SnowLumaLoginSession : IQqLoginSession
         using var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestTimeout.Token);
-        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaximumJson) throw new InvalidDataException();
-        var bytes = await response.Content.ReadAsByteArrayAsync(requestTimeout.Token);
-        try
-        {
-            if (bytes.Length is <= 0 or > MaximumJson) throw new InvalidDataException();
-            return JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
-        }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
+        return await OneBotLoginResponseReader.ReadDocumentAsync(response,
+            static bytes => JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 16 }),
+            requestTimeout.Token);
     }
 
     private static JsonElement SuccessfulData(JsonElement root)

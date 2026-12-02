@@ -422,22 +422,7 @@ public sealed class NapCatLoginSession : IQqLoginSession
         using var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellation);
-        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaximumJson) throw new InvalidDataException();
-        await using var stream = await response.Content.ReadAsStreamAsync(requestCancellation);
-        var bytes = new byte[MaximumJson + 1];
-        try
-        {
-            var length = 0;
-            while (length < bytes.Length)
-            {
-                var read = await stream.ReadAsync(bytes.AsMemory(length), requestCancellation);
-                if (read == 0) break;
-                length += read;
-            }
-            if (length is <= 0 or > MaximumJson) throw new InvalidDataException();
-            return ParseUnique(bytes.AsMemory(0, length));
-        }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
+        return await OneBotLoginResponseReader.ReadDocumentAsync(response, ParseUnique, requestCancellation);
     }
 
     private static JsonElement SuccessfulData(JsonElement root)
