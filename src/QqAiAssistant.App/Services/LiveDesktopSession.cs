@@ -2,7 +2,6 @@ using System.IO;
 using System.Text.Json;
 using QqAiAssistant.App.Models;
 using QqAiAssistant.App.ViewModels;
-using QqAiAssistant.Contracts.Sources;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Mcp;
@@ -222,18 +221,6 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
         Publish(new(_client is not null, "全部会话收件和当前补查已暂停；本地归档仍可浏览、搜索、总结。", "○ 收件已暂停"));
     }
 
-    private async Task ObserveRealtimeAsync(OneBotCollectionCoordinator coordinator,
-        IReadOnlyDictionary<string, string> groups, CancellationToken cancellationToken)
-    {
-        try { await coordinator.RunRealtimeAsync(groups, cancellationToken); }
-        catch (OperationCanceledException) { }
-        catch (Exception)
-        {
-            StopCollection();
-            Publish(new(false, "持续采集因连接或安全存储错误停止；已有原文保留，期间可能有缺口。", "○ 持续采集已停止"));
-        }
-    }
-
     private async Task DrainRealtimeAsync()
     {
         try { await _realtimeTask; }
@@ -249,21 +236,6 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             ScopeManager.Revoke();
             Publish(new(false, "本地 Codex 查询通道未能启动，AI 授权已撤销；本地查询不受影响。", "○ AI 通道未就绪"));
         }
-    }
-
-    private void OnCollectionUpdate(OneBotCollectionUpdate update)
-    {
-        lock (_statusLock)
-        {
-            foreach (var groupId in update.GroupIds)
-                _syncStates[groupId] = new(groupId, update.ObservedAtUtc, update.Detail);
-        }
-        if (update.Activity == OneBotCollectionActivity.Realtime)
-            _realtimeReceiving = update.State == OneBotCollectionState.Receiving;
-        var active = update.State is not OneBotCollectionState.Failed and not OneBotCollectionState.RetryWaiting;
-        Publish(new(active, update.Detail, update.Activity == OneBotCollectionActivity.History
-            ? $"补查 · {update.PagesRead} 页" : update.State is OneBotCollectionState.Paused or OneBotCollectionState.Failed
-                ? "○ 持续采集已停止" : _realtimeReceiving ? "● 已收录实时消息" : "○ 连接 / 等待新消息"));
     }
 
     private void Publish(DesktopSessionStatus status) => _dispatch(() =>
@@ -371,15 +343,5 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
             _archive.Dispose();
         }
         finally { _operation.Release(); _lifetime.Dispose(); }
-    }
-
-    private sealed class ArchiveSink(EncryptedMessageArchive archive) : IOneBotArchiveSink
-    {
-        public ValueTask StoreAsync(IReadOnlyList<SourceMessageEnvelope> messages, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            archive.Ingest(messages);
-            return ValueTask.CompletedTask;
-        }
     }
 }
