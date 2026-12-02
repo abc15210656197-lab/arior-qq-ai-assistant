@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
@@ -212,6 +213,82 @@ public sealed class ModelActivityMaterialSemanticsTests
         Assert.Equal(before.TotalInputBytes, completed.TotalInputBytes);
         Assert.Equal(before.Materials, completed.Materials);
         Assert.Equal(ModelCallOutcome.Succeeded, completed.Outcome);
+    }
+
+    [Theory]
+    [InlineData("before write")]
+    [InlineData("write with no acknowledgement")]
+    [InlineData("turn started")]
+    [InlineData("streaming with reported usage")]
+    public async Task PooledTransportFallbackRequiresProofThatNoTurnWasSubmitted(string phase)
+    {
+        var session = new CodexCliAppServerPool.TurnSession(null);
+        var sent = phase != "before write";
+        if (sent) session.MarkTurnWriteStarted();
+        if (phase is "turn started" or "streaming with reported usage")
+        {
+            using var started = JsonDocument.Parse("""{"threadId":"synthetic","turn":{"id":"turn-1"}}""");
+            session.HandleNotification("turn/started", started.RootElement);
+        }
+        if (phase == "streaming with reported usage")
+        {
+            using var delta = JsonDocument.Parse("""{"itemId":"agent-1","delta":"未完成的合成正文"}""");
+            session.HandleNotification("item/agentMessage/delta", delta.RootElement);
+            using var usage = JsonDocument.Parse("""{"tokenUsage":{"last":{"inputTokens":80,"outputTokens":5}}}""");
+            session.HandleNotification("thread/tokenUsage/updated", usage.RootElement);
+        }
+
+        var failure = session.ClassifyTransportFailure(
+            new CodexCliAppServerPool.AppServerTransportException("Synthetic app-server disconnect."));
+        Assert.Equal(sent, failure.TurnMayHaveBeenSubmitted);
+
+        var fallbackAttempts = 0;
+        var restored = false;
+        var task = CodexCliAiClient.CompleteWithFullInputFallbackAsync(
+            () => Task.FromException<AiCompletion>(failure),
+            () =>
+            {
+                fallbackAttempts++;
+                Assert.True(restored);
+                return Task.FromResult(new AiCompletion("完成", AiCompletionStatus.Completed, "stop"));
+            },
+            () => restored = true,
+            CancellationToken.None);
+
+        if (!sent)
+        {
+            Assert.Equal("完成", (await task).Answer);
+            Assert.Equal(1, fallbackAttempts);
+            return;
+        }
+
+        Assert.Same(failure, await Assert.ThrowsAsync<CodexCliAppServerPool.AppServerTransportException>(() => task));
+        Assert.Equal(0, fallbackAttempts);
+        Assert.False(restored);
+        Assert.Equal(phase == "streaming with reported usage" ? 85L : null, failure.Usage?.TotalTokens);
+    }
+
+    [Theory]
+    [InlineData(-32602, false, true)]
+    [InlineData(-32602, true, false)]
+    [InlineData(-32000, false, false)]
+    [InlineData(null, false, false)]
+    public void SchemaDowngradeRequiresExplicitInvalidParamsWithNoTurnEvents(int? rpcErrorCode, bool observedTurn,
+        bool mayRetry)
+    {
+        var session = new CodexCliAppServerPool.TurnSession(null);
+        session.MarkTurnWriteStarted();
+        if (observedTurn)
+        {
+            using var started = JsonDocument.Parse("""{"turn":{"id":"turn-1"}}""");
+            session.HandleNotification("turn/started", started.RootElement);
+        }
+        var error = new CodexCliAppServerPool.AppServerTransportException("Unsupported outputSchema.")
+        {
+            RpcErrorCode = rpcErrorCode
+        };
+        Assert.Equal(mayRetry, session.TryResetAfterSchemaRejection(error));
+        Assert.Equal(!mayRetry, session.ClassifyTransportFailure(error).TurnMayHaveBeenSubmitted);
     }
 
     private static AiRequest Request() => new("gpt-6.1-terra", "完整总结所选消息", [new("m1", "合成通知正文", "合成群")

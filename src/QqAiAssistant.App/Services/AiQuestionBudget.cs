@@ -1,4 +1,5 @@
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.Services.Harness;
 
 namespace QqAiAssistant.App.Services;
 
@@ -119,6 +120,34 @@ public sealed class PreparedFullReadAnswer
 internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, Func<AiRequest, long> inputSizer)
 {
     private readonly Lock _sync = new();
+    // Harness usage includes lower-level tool rounds. Snapshot it directly; reserving the
+    // same completion in the application ledger would count it twice.
+    private readonly Dictionary<IHarnessQuestionSession, HarnessQuestionBudgetStatus?> _sessions = new(ReferenceEqualityComparer.Instance);
+    private Func<AiRequest, long> _inputSizer = inputSizer;
+    internal void SizeWith(ILocalAiClient client) => _inputSizer = client is ILocalAiRequestInputSizer sizer
+        ? sizer.GetInputUtf8ByteUpperBound : request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request);
+    internal long NextHarnessLimit()
+    {
+        lock (_sync)
+        {
+            var status = SnapshotCore();
+            if (status.HasUncertainUsage) throw UnknownUsage();
+            if (Settings.TokenLimit == 0) return 0;
+            // Every gateway request reserves at least 8192 input framing tokens.
+            if (status.RemainingTokens < AiQuestionBudgetSettings.MinimumTokenLimit) throw Exceeded();
+            return status.RemainingTokens;
+        }
+    }
+    internal void Track(IHarnessQuestionSession session)
+    {
+        lock (_sync) _sessions.Add(session, null);
+    }
+    internal void Seal(IHarnessQuestionSession session)
+    {
+        lock (_sync)
+            if (_sessions.TryGetValue(session, out var prior) && prior is null)
+                _sessions[session] = session.BudgetStatus;
+    }
     private readonly AiTokenUsageAccumulator _usage = new();
     private readonly Dictionary<long, long> _activeReservations = [];
     private long _nextReservationId;
@@ -131,7 +160,7 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
 
     internal long InputReservation(AiRequest request)
     {
-        var bytes = inputSizer(request);
+        var bytes = _inputSizer(request);
         if (bytes < 0) throw new InvalidOperationException("Provider input size cannot be negative.");
         return checked(bytes + AiQuestionBudgetSettings.InputFramingReserve);
     }
@@ -217,8 +246,36 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
         _activeReservation = 0;
         _activeReservations.Clear();
     }
-    private AiQuestionBudgetStatus SnapshotCore() => new(Settings.TokenLimit, _usage.Usage,
-        _startedRequests, _usage.ReportedRequests, _uncertainReservation, _activeReservation, _lastRequestedReservation);
+    private AiQuestionBudgetStatus SnapshotCore()
+    {
+        var usage = _usage.Usage;
+        var started = _startedRequests;
+        var reported = _usage.ReportedRequests;
+        var uncertain = _uncertainReservation;
+        var pending = _activeReservation;
+        var last = _lastRequestedReservation;
+        foreach (var entry in _sessions)
+        {
+            var observed = entry.Value ?? entry.Key.BudgetStatus;
+            started += observed.StartedRequests;
+            reported += observed.UsageReportedRequests;
+            uncertain += observed.UncertainReservedTokens;
+            pending += observed.PendingReservationTokens;
+            if (observed.LastRequestedReservationTokens != 0) last = observed.LastRequestedReservationTokens;
+            if (observed.ActualUsage is { } added)
+            {
+                if (usage is null) usage = added;
+                else usage = new(usage.InputTokens + added.InputTokens, usage.OutputTokens + added.OutputTokens,
+                    usage.TotalTokens + added.TotalTokens)
+                {
+                    CachedInputTokens = usage.CachedInputTokens is null && added.CachedInputTokens is null
+                        ? null : (usage.CachedInputTokens ?? 0) + (added.CachedInputTokens ?? 0),
+                    CachedInputReportedRequests = usage.CachedInputReportedRequests + added.CachedInputReportedRequests
+                };
+            }
+        }
+        return new(Settings.TokenLimit, usage, started, reported, uncertain, pending, last);
+    }
     private AiQuestionBudgetException Exceeded() => new("full_read_token_budget_exceeded",
         $"本题 token 预算不足，已停止发送下一次请求；已报告累计 {SnapshotCore().ActualTotalTokens:N0}，" +
         $"本次需预留 {_lastRequestedReservation:N0}，剩余额度 {SnapshotCore().RemainingTokens:N0}。" +

@@ -12,8 +12,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// Reuses warm <c>codex app-server</c> threads per <c>(model, verbosity)</c> lane so OpenAI server-side
 /// prefix prompt caching stays active across turns, while calling <c>thread/revert</c> immediately after every
 /// completed turn (zero cross-turn history leakage) and <c>thread/delete</c> on idle/error/exit (zero lingering
-/// rollout files on disk). Any transport or protocol failure throws <see cref="AppServerTransportException"/> so
-/// <see cref="CodexCliAiClient"/> can transparently fall back to <c>codex exec --ephemeral</c>.
+/// rollout files on disk). Transport failures identify whether the turn may already have been submitted.
 /// </summary>
 internal sealed class CodexCliAppServerPool
 {
@@ -142,6 +141,11 @@ internal sealed class CodexCliAppServerPool
         var keepThread = false;
         var promptToSend = useContinuation ? turn.ContinuationPrompt! : turn.Prompt;
         var outputSchema = turn.OutputSchema is { JsonObjectOnly: false } spec ? spec.ParseSchemaElement() : (JsonElement?)null;
+        void OnTurnWriteStarting()
+        {
+            session.MarkTurnWriteStarted();
+            if (useContinuation) onContinuationDispatch?.Invoke(promptToSend);
+        }
         lock (_stateGate)
         {
             session.SetAccountReset(_accountResetUtc);
@@ -152,16 +156,17 @@ internal sealed class CodexCliAppServerPool
         {
             try
             {
-                if (useContinuation) onContinuationDispatch?.Invoke(promptToSend);
-                turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, outputSchema, cancellationToken)
+                turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, outputSchema,
+                    OnTurnWriteStarting, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (AppServerTransportException error) when (outputSchema is not null &&
                 !cancellationToken.IsCancellationRequested &&
-                IsOutputSchemaRejection(error.Message))
+                session.TryResetAfterSchemaRejection(error))
             {
-                // Runtime downgrade: if this Codex build or model rejects outputSchema, retry without schema.
-                turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, null, cancellationToken)
+                // Invalid params rejected the start itself, before any turn was reported.
+                turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, null,
+                    OnTurnWriteStarting, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -201,12 +206,13 @@ internal sealed class CodexCliAppServerPool
 
             return completion;
         }
-        catch (AppServerTransportException)
+        catch (AppServerTransportException error)
         {
-            // If a reused thread failed before turn/start succeeded, drop it and let the caller fall back cleanly.
+            var failure = session.ClassifyTransportFailure(error);
             if (!createdFresh) await DeleteThreadBestEffortAsync(threadId).ConfigureAwait(false);
             MarkTransportCooldown();
             _ = ShutdownAsync();
+            if (!ReferenceEquals(error, failure)) throw failure;
             throw;
         }
         finally
@@ -412,7 +418,8 @@ internal sealed class CodexCliAppServerPool
     }
 
     private async Task<string?> StartTurnAsync(string threadId, string prompt, string effort,
-        IReadOnlyList<string>? imagePaths, JsonElement? outputSchema, CancellationToken cancellationToken)
+        IReadOnlyList<string>? imagePaths, JsonElement? outputSchema, Action onWriteStarting,
+        CancellationToken cancellationToken)
     {
         var input = new List<object>(1 + (imagePaths?.Count ?? 0))
         {
@@ -436,14 +443,15 @@ internal sealed class CodexCliAppServerPool
         JsonElement result;
         try
         {
-            result = await SendRpcAsync("turn/start", parameters, rpcTimeout.Token).ConfigureAwait(false);
+            result = await SendRpcAsync("turn/start", parameters, rpcTimeout.Token, onWriteStarting).ConfigureAwait(false);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
             throw new AppServerTransportException("Codex app-server turn/start RPC timed out.", error);
         }
 
-        if (result.TryGetProperty("turn", out var turn) &&
+        if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("turn", out var turn) &&
+            turn.ValueKind == JsonValueKind.Object &&
             turn.TryGetProperty("id", out var idElement) &&
             idElement.ValueKind == JsonValueKind.String)
             return idElement.GetString();
@@ -705,7 +713,8 @@ internal sealed class CodexCliAppServerPool
         finally { Interlocked.Exchange(ref _sweepRunning, 0); }
     }
 
-    private async Task<JsonElement> SendRpcAsync(string method, object parameters, CancellationToken cancellationToken)
+    private async Task<JsonElement> SendRpcAsync(string method, object parameters, CancellationToken cancellationToken,
+        Action? onWriteStarting = null)
     {
         var id = Interlocked.Increment(ref _nextRpcId);
         var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -719,7 +728,7 @@ internal sealed class CodexCliAppServerPool
                 method,
                 @params = parameters
             });
-            await WriteLineAsync(payload, cancellationToken).ConfigureAwait(false);
+            await WriteLineAsync(payload, cancellationToken, onWriteStarting).ConfigureAwait(false);
 
             using var registration = cancellationToken.Register(
                 static state => ((TaskCompletionSource<JsonElement>)state!).TrySetCanceled(), pending);
@@ -742,12 +751,15 @@ internal sealed class CodexCliAppServerPool
         return WriteLineAsync(payload, cancellationToken);
     }
 
-    private async Task WriteLineAsync(string jsonLine, CancellationToken cancellationToken)
+    private async Task WriteLineAsync(string jsonLine, CancellationToken cancellationToken, Action? onWriteStarting = null)
     {
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var stdin = _stdin ?? throw new AppServerTransportException("Codex app-server stdin is not open.");
+            cancellationToken.ThrowIfCancellationRequested();
+            // A failed write or flush can already have delivered the request to app-server.
+            onWriteStarting?.Invoke();
             await stdin.WriteLineAsync(jsonLine.AsMemory(), cancellationToken).ConfigureAwait(false);
             await stdin.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -863,8 +875,13 @@ internal sealed class CodexCliAppServerPool
                 pending.TrySetException(classified);
                 return;
             }
+            var errorCode = errorElement.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number &&
+                code.TryGetInt32(out var parsedCode) ? parsedCode : (int?)null;
             pending.TrySetException(new AppServerTransportException(
-                string.IsNullOrWhiteSpace(message) ? "JSON-RPC error from codex app-server." : message));
+                string.IsNullOrWhiteSpace(message) ? "JSON-RPC error from codex app-server." : message)
+            {
+                RpcErrorCode = errorCode
+            });
             return;
         }
 
@@ -1172,7 +1189,12 @@ internal sealed class CodexCliAppServerPool
     private readonly record struct PooledSessionThread(string ThreadId, ThreadLaneKey Lane, long LastUsedTimestamp);
 
     internal sealed class AppServerTransportException(string message, Exception? inner = null)
-        : Exception(message, inner);
+        : Exception(message, inner)
+    {
+        internal int? RpcErrorCode { get; init; }
+        internal bool TurnMayHaveBeenSubmitted { get; init; }
+        internal AiTokenUsage? Usage { get; init; }
+    }
 
     /// <summary>
     /// Stateful per-turn notification validator and accumulator for <c>codex app-server</c> v2 JSON-RPC events.
@@ -1190,10 +1212,41 @@ internal sealed class CodexCliAppServerPool
         private DateTimeOffset? _accountReset;
         private AiTokenUsage? _usage;
         private long _receivedEventChars;
+        private bool _turnWriteStarted;
         private bool _settled;
 
         public Task<AiCompletion> WaitAsync(CancellationToken cancellationToken) =>
             _completion.Task.WaitAsync(cancellationToken);
+
+        internal void MarkTurnWriteStarted()
+        {
+            lock (_gate) _turnWriteStarted = true;
+        }
+
+        internal bool TryResetAfterSchemaRejection(AppServerTransportException error)
+        {
+            lock (_gate)
+            {
+                if (error.RpcErrorCode != -32602 || !IsOutputSchemaRejection(error.Message) ||
+                    _settled || _receivedEventChars != 0)
+                    return false;
+                _turnWriteStarted = false;
+                return true;
+            }
+        }
+
+        internal AppServerTransportException ClassifyTransportFailure(AppServerTransportException error)
+        {
+            lock (_gate)
+            {
+                if (!_turnWriteStarted && _receivedEventChars == 0) return error;
+                return new AppServerTransportException(error.Message, error)
+                {
+                    TurnMayHaveBeenSubmitted = true,
+                    Usage = _usage
+                };
+            }
+        }
 
         public void SetAccountReset(DateTimeOffset? reset)
         {

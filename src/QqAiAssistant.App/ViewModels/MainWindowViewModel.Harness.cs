@@ -68,6 +68,16 @@ public sealed partial class MainWindowViewModel
         return recent;
     }
 
+    private void CaptureQuestionUsage(AiQuestionBudgetLedger? budget, IHarnessQuestionSession? session)
+    {
+        if (budget is null) CaptureHarnessUsage(session);
+        else
+        {
+            CaptureRoutingUsage(budget);
+            CaptureHarnessContextUsage(session);
+        }
+    }
+
     private void CaptureHarnessUsage(IHarnessQuestionSession? question)
     {
         if (question is null) return;
@@ -96,24 +106,25 @@ public sealed partial class MainWindowViewModel
 
     private static ChatHistoryMediaReceipt CaptureMediaReceipt(IHarnessQuestionSession? question,
         IReadOnlyList<HarnessImageAsset> imageAssets, ChatHistoryMediaScope selection, int attachedTextUnits = 0,
-        IReadOnlySet<string>? directVisualSources = null, CodexCliScopedMedia? directMedia = null)
+        IReadOnlySet<string>? directVisualSources = null, CodexCliScopedMedia? directMedia = null,
+        CodexCliMaterialSession? tools = null)
     {
-        var offer = question?.MediaOffer ?? default;
-        var images = question?.ImageReadStatus ?? HarnessImageReadStatus.Empty;
-        var files = question?.FileReadStatus ?? HarnessFileReadStatus.Empty;
+        var offer = question?.MediaOffer ?? tools?.Tools.MediaOffer ?? default;
+        var images = question?.ImageReadStatus ?? tools?.ImageStatus ?? HarnessImageReadStatus.Empty;
+        var files = question?.FileReadStatus ?? tools?.FileStatus ?? HarnessFileReadStatus.Empty;
         var readVisualSources = question?.ReadVisualSourceIds ?? directVisualSources;
         var sentAttachedImages = readVisualSources is null ? 0 : imageAssets.Count(asset =>
             readVisualSources.Contains(asset.SourceEvidenceId));
         var receivedPdfPages = directMedia is not null && readVisualSources is not null
-            ? directMedia.DeliveredPdfPages(readVisualSources) : images.DeliveredFilePages;
+            ? directMedia.DeliveredPdfPages(readVisualSources) + images.DeliveredFilePages : images.DeliveredFilePages;
         return new(selection.QqImages && offer.Images, offer.Files, offer.PageImages,
-            directMedia?.CandidateImages ?? images.CandidateImages,
-            directMedia is not null && readVisualSources is not null ? directMedia.DeliveredImages(readVisualSources) : images.DeliveredImages,
-            directMedia?.CandidateFiles ?? files.CandidateFiles, directMedia?.FileUnits ?? files.ReturnedPages,
+            (directMedia?.CandidateImages ?? 0) + images.CandidateImages,
+            directMedia is not null && readVisualSources is not null ? directMedia.DeliveredImages(readVisualSources) + images.DeliveredImages : images.DeliveredImages,
+            (directMedia?.CandidateFiles ?? 0) + files.CandidateFiles, (directMedia?.FileUnits ?? 0) + files.ReturnedPages,
             receivedPdfPages, sentAttachedImages, attachedTextUnits);
     }
 
-    private static AiQuestionBudgetException? CaptureHarnessBudgetFailure(IHarnessQuestionSession? question)
+    private static AiQuestionBudgetException? CaptureHarnessBudgetFailure(IHarnessQuestionSession? question, AiQuestionBudgetLedger? budget = null)
     {
         if (question is null) return null;
         var status = question.BudgetStatus;
@@ -130,7 +141,7 @@ public sealed partial class MainWindowViewModel
         return new AiQuestionBudgetException(providerMessage is not null ? status.ProviderFailureCode! :
             unknown ? "harness_usage_unknown" : "harness_budget_exceeded",
             providerMessage ?? (unknown ? "本题有模型消耗未能确认；已保留保护量并停止后续请求。" : "本题总预算不足；下一次模型请求没有发出。请缩小范围或调整预算后重试。"),
-            new(status.TokenLimit, status.ActualUsage, status.StartedRequests, status.UsageReportedRequests,
+            budget?.Snapshot ?? new(status.TokenLimit, status.ActualUsage, status.StartedRequests, status.UsageReportedRequests,
                 status.UncertainReservedTokens, status.PendingReservationTokens, status.LastRequestedReservationTokens));
     }
 }

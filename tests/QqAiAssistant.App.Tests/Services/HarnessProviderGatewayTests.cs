@@ -22,7 +22,7 @@ public sealed class HarnessProviderGatewayTests
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
         using var response = await Send(client);
         var text = await response.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -55,9 +55,9 @@ public sealed class HarnessProviderGatewayTests
             () => { workspaceReads++; return UpstreamKey; }, () => null, Dummy, handler,
             readQwenTokenPlanKey: () => { tokenPlanReads++; return tokenPlanKey; });
         var model = preview ? QwenAiDefaults.TokenPlanModelId : QwenAiDefaults.ModelId;
-        gateway.BeginRootQuestion(new("ses_root", "msg_root", Scope, "qwen", model, "low", [], maximumOutputTokens: 128), true);
+        var lease = gateway.BeginRootQuestion(new("ses_root", "msg_root", Scope, "qwen", model, "low", [], maximumOutputTokens: 128), true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
         using var response = await Send(client);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -81,10 +81,10 @@ public sealed class HarnessProviderGatewayTests
         var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
         await using var gateway = new HarnessProviderGateway(_ => true,
             () => { workspaceReads++; return UpstreamKey; }, () => null, Dummy, handler);
-        gateway.BeginRootQuestion(new("ses_root", "msg_root", Scope, "qwen", QwenAiDefaults.TokenPlanModelId,
+        var lease = gateway.BeginRootQuestion(new("ses_root", "msg_root", Scope, "qwen", QwenAiDefaults.TokenPlanModelId,
             "low", [], maximumOutputTokens: 128), true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
         using var response = await Send(client);
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -107,7 +107,7 @@ public sealed class HarnessProviderGatewayTests
         await using var gateway = Gateway(handler, provider: "codex");
         var lease = gateway.BeginRootQuestion(Binding(provider: "codex"), true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
         using var response = await Send(client, path: "responses", body: "{\"input\":\"question\"}");
         var text = await response.Content.ReadAsStringAsync();
         Assert.Contains("response.completed", text, StringComparison.Ordinal);
@@ -126,7 +126,7 @@ public sealed class HarnessProviderGatewayTests
         { Content = new StringContent(json, Encoding.UTF8, "application/json") }));
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         using var response = await Send(client, path: path, body: path == "responses" ? "{\"input\":\"question\"}" : null);
         Assert.Equal(json, await response.Content.ReadAsStringAsync());
         Assert.Equal(110, gateway.GetStatus(lease).ActualTotalTokens);
@@ -141,7 +141,7 @@ public sealed class HarnessProviderGatewayTests
         gateway.Register("ses_batch", "msg_batch", first);
         var second = gateway.BeginRootQuestion(Binding("ses_second", "msg_second"), true);
         Assert.Throws<InvalidOperationException>(() => gateway.Register("ses_batch", "msg_batch", second));
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, first);
         using var original = await Send(client);
         _ = await original.Content.ReadAsStringAsync();
         using var batch = await Send(client, "ses_batch", "msg_batch");
@@ -154,6 +154,30 @@ public sealed class HarnessProviderGatewayTests
         Assert.Equal(2, handler.Calls);
     }
 
+    [Fact]
+    public async Task ActiveCapacityIsBoundedAndClosedQuestionUrlsCannotUseRecycledOrigins()
+    {
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
+        await using var gateway = Gateway(handler);
+        await gateway.StartAsync();
+        var roots = Enumerable.Range(0, 4096).Select(i => gateway.BeginRootQuestion(Binding("s" + i, "m" + i), true)).ToArray();
+        Assert.Throws<InvalidOperationException>(() => gateway.BeginRootQuestion(Binding(), true));
+        using var oldClient = Client(gateway, roots[0]);
+        for (var i = 0; i < roots.Length; i++)
+        {
+            if (i % 2 == 0) gateway.CompleteQuestion(roots[i]);
+            else gateway.RevokeQuestion(roots[i]);
+        }
+        var next = gateway.BeginRootQuestion(Binding("s0", "m0"), true);
+        using var late = await Send(oldClient, "s0", "m0");
+        Assert.Equal((HttpStatusCode)422, late.StatusCode);
+        Assert.Equal(0, gateway.GetStatus(next).StartedRequests);
+        using var newClient = Client(gateway, next);
+        using var current = await Send(newClient, "s0", "m0");
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        Assert.Equal(1, handler.Calls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -164,7 +188,7 @@ public sealed class HarnessProviderGatewayTests
         var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(events)));
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         using var response = await Send(client);
         var text = await response.Content.ReadAsStringAsync();
         Assert.Contains("event: error", text, StringComparison.Ordinal);
@@ -184,7 +208,7 @@ public sealed class HarnessProviderGatewayTests
         { Content = new StringContent(secret), Headers = { Location = new Uri("https://synthetic.invalid/redirect") } }));
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         using var rejected = await Send(client);
         Assert.Equal(HttpStatusCode.BadGateway, rejected.StatusCode);
         Assert.DoesNotContain(secret, await rejected.Content.ReadAsStringAsync(), StringComparison.Ordinal);
@@ -201,7 +225,7 @@ public sealed class HarnessProviderGatewayTests
         var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse("data: {\"error\":{\"message\":\"" + privateText + "\"}}\n\n")));
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         using var response = await Send(client);
         var text = await response.Content.ReadAsStringAsync();
         Assert.Contains("event: error", text, StringComparison.Ordinal);
@@ -220,7 +244,7 @@ public sealed class HarnessProviderGatewayTests
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
         using var response = await Send(client);
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains(expected, body, StringComparison.Ordinal);
@@ -239,7 +263,7 @@ public sealed class HarnessProviderGatewayTests
         var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         using var unknown = await Send(client, message: "not_registered");
         Assert.Equal(HttpStatusCode.Forbidden, unknown.StatusCode);
         using var noHeader = new HttpRequestMessage(HttpMethod.Post, "chat/completions") { Content = new StringContent(Body) };
@@ -259,12 +283,42 @@ public sealed class HarnessProviderGatewayTests
         await using var gateway = new HarnessProviderGateway(new(_ => true), (_, _) =>
             new(new Uri("https://synthetic.invalid/not-approved"), UpstreamKey), Dummy, handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         using var response = await Send(client);
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal(0, handler.Calls);
         Assert.Equal(0, gateway.GetStatus(lease).StartedRequests);
         Assert.Equal(0, gateway.GetStatus(lease).PendingReservationTokens);
+    }
+
+    [Fact]
+    public async Task RevokedQuestionRetainsItsOriginsWhileAnUpstreamIsStillUnwinding()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new SyntheticHandler(async (_, _) =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            return Sse(ChatEvents());
+        });
+        await using var gateway = Gateway(handler);
+        var lease = gateway.BeginRootQuestion(Binding(), true);
+        await gateway.StartAsync();
+        using var client = Client(gateway, lease);
+        var pending = Send(client);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            gateway.RevokeQuestion(lease);
+            Assert.Throws<InvalidOperationException>(() => gateway.BeginRootQuestion(Binding(), true));
+            using var late = await Send(client);
+            Assert.Equal((HttpStatusCode)422, late.StatusCode);
+            Assert.Equal(1, handler.Calls);
+        }
+        finally { release.TrySetResult(); }
+        using var canceled = await pending;
+        Assert.NotEqual(HttpStatusCode.OK, canceled.StatusCode);
     }
 
     [Fact]
@@ -276,7 +330,7 @@ public sealed class HarnessProviderGatewayTests
         await using var gateway = Gateway(handler);
         var lease = gateway.BeginRootQuestion(Binding(), true);
         gateway.Register("ses_child", "msg_child", lease);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         var pending = Send(client);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var queued = Send(client, "ses_child", "msg_child");
@@ -295,8 +349,8 @@ public sealed class HarnessProviderGatewayTests
     {
         var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
         await using var gateway = Gateway(handler);
-        _ = gateway.BeginRootQuestion(Binding(), true);
-        await gateway.StartAsync(); using var client = Client(gateway);
+        var lease = gateway.BeginRootQuestion(Binding(), true);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
         var models = await client.GetStringAsync("models");
         Assert.Contains("qwen3.8-max", models, StringComparison.Ordinal);
         Assert.Equal(0, handler.Calls);
@@ -334,7 +388,7 @@ public sealed class HarnessProviderGatewayTests
         Assert.Throws<InvalidOperationException>(() => gateway.Register("ses_repair", "msg_repair", lease));
         gateway.RegisterAlias(lease, "ses_repair", "msg_repair", textOnly: true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
         var path = kind == HarnessProviderRequestKind.ChatCompletions ? "chat/completions" : "responses";
         var privilegedBody = RepairCapabilityBody(kind, image, imageBytes);
 
@@ -387,7 +441,7 @@ public sealed class HarnessProviderGatewayTests
         var lease = gateway.BeginRootQuestion(binding, true);
         gateway.RegisterAlias(lease, "ses_repair", "msg_repair", textOnly: true);
         await gateway.StartAsync();
-        using var client = Client(gateway);
+        using var client = Client(gateway, lease);
 
         using var original = await Send(client);
         _ = await original.Content.ReadAsStringAsync();
@@ -433,10 +487,10 @@ public sealed class HarnessProviderGatewayTests
         new(session, message, Scope, provider, provider == "qwen" ? "qwen3.8-max" : "gpt-6.1-sol", "low", [], maximumOutputTokens: 128);
     private static HarnessProviderGateway Gateway(SyntheticHandler handler, string provider = "qwen") => new(new(_ => true),
         (binding, kind) => new(HarnessProviderGateway.GetApprovedEndpoint(binding.Provider, kind), provider == "qwen" ? UpstreamKey : new string('A', 64)), Dummy, handler);
-    private static HttpClient Client(HarnessProviderGateway gateway)
+    private static HttpClient Client(HarnessProviderGateway gateway, HarnessQuestionLease lease)
     {
         var client = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
-        { BaseAddress = gateway.BaseUri, Timeout = TimeSpan.FromSeconds(15) };
+        { BaseAddress = gateway.QuestionBaseUri(lease), Timeout = TimeSpan.FromSeconds(15) };
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Dummy);
         return client;
     }

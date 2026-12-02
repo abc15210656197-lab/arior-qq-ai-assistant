@@ -79,8 +79,8 @@ public sealed record ChatHistoryMediaReceipt(bool OfferedQqImages, bool OfferedF
 
     // The direct Codex CLI has no reading tools; the host stages a bounded selection with the question.
     // Without a tool, anything sent of that kind was staged, so "tool not provided" would read as "nothing sent".
-    private bool AttachedWithoutTools => !OfferedQqImages && SentQqImages > 0 ||
-        !OfferedFileTool && ReturnedFileTextPages > 0 || !OfferedPdfPages && SentPdfPages > 0;
+    private bool AttachedWithoutTools => !OfferedQqImages && !OfferedFileTool && !OfferedPdfPages &&
+        (SentQqImages > 0 || ReturnedFileTextPages > 0 || SentPdfPages > 0);
 
     private static string Enabled(bool offered) => offered ? "可用" : "未提供";
 }

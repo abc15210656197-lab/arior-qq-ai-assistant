@@ -98,8 +98,15 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
     {
         ArgumentNullException.ThrowIfNull(options);
         cancellationToken.ThrowIfCancellationRequested();
-        CancellationToken? publicWebLifetime = options.EnablePublicWeb ? cancellationToken : null;
-        if (!ScopeIsActive(options, publicWebLifetime)) throw Failure("harness_scope_revoked");
+        if (options.ExplicitInputIds is { } allowed)
+        {
+            if (options.EnablePublicWeb || options.NativeChatId is not null || options.ImageMaterials is not null ||
+                options.FileMaterials is not null || options.Assets?.Any(asset => !allowed.Contains(asset.SourceEvidenceId)) == true)
+                throw Failure("invalid_input");
+            options = options with { ExplicitInputIds = allowed.ToHashSet(StringComparer.Ordinal) };
+        }
+        CancellationToken? independentLifetime = options.EnablePublicWeb || options.ExplicitInputIds is not null ? cancellationToken : null;
+        if (!ScopeIsActive(options, independentLifetime)) throw Failure("harness_scope_revoked");
         lock (_catalogLock) if (!_models.Contains(options.ModelId)) throw Failure("model_not_listed");
         var reasoning = ReasoningEffortPolicy.Resolve(_provider == "qwen", options.ModelId, options.ReasoningEffort);
         _ = new AiQuestionBudgetSettings(options.TokenLimit, options.MaximumOutputTokens);
@@ -122,7 +129,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             if (assets.Count != 0 && !_supportsImages(options.ModelId)) throw Failure("harness_vision_not_verified");
             await _gateway.StartAsync(cancellationToken).ConfigureAwait(false);
             await _materials.StartAsync(cancellationToken).ConfigureAwait(false);
-            if (!ScopeIsActive(options, publicWebLifetime)) throw Failure("harness_scope_revoked");
+            if (!ScopeIsActive(options, independentLifetime)) throw Failure("harness_scope_revoked");
             var identity = Guid.NewGuid().ToString("N");
             var images = assets.GroupBy(asset => asset.Sha256, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.Max(asset => asset.InputTokenUpperBound), StringComparer.OrdinalIgnoreCase);
@@ -135,16 +142,16 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             if (options.EnablePublicWeb) { tools.Add(WebSearchTool); tools.Add(WebReadTool); }
             var binding = new HarnessQuestionBinding("question_" + identity, "root_" + identity, options.ScopeGeneration,
                 _provider, options.ModelId, reasoning, tools, options.TokenLimit, options.MaximumOutputTokens, images)
-            { PublicWebLifetime = publicWebLifetime };
+            { IndependentLifetime = independentLifetime };
             var lease = _gateway.BeginRootQuestion(binding, _providerAllowed());
-            return new Question(this, options with { ReasoningEffort = reasoning, Assets = assets.AsReadOnly() }, lease, identity, publicWebLifetime);
+            return new Question(this, options with { ReasoningEffort = reasoning, Assets = assets.AsReadOnly() }, lease, identity, independentLifetime);
         }
         catch { foreach (var asset in assets) asset.Dispose(); throw; }
     }
 
-    private bool ScopeIsActive(HarnessQuestionOptions options, CancellationToken? publicWebLifetime) =>
-        options.ScopeGeneration != Guid.Empty && (publicWebLifetime is { } web
-            ? !web.IsCancellationRequested : _scopeIsActive(options.ScopeGeneration));
+    private bool ScopeIsActive(HarnessQuestionOptions options, CancellationToken? independentLifetime) =>
+        options.ScopeGeneration != Guid.Empty && (independentLifetime is { } lifetime
+            ? !lifetime.IsCancellationRequested : _scopeIsActive(options.ScopeGeneration));
 
     /// <summary>
     /// Image and PDF-page tools need a model with verified native vision; offering them to another
@@ -160,7 +167,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
     }
 
     private sealed class Question(HarnessLocalAiClient owner, HarnessQuestionOptions options,
-        HarnessQuestionLease lease, string identity, CancellationToken? publicWebLifetime) : IHarnessQuestionSession, ILocalAiRequestInputLimit
+        HarnessQuestionLease lease, string identity, CancellationToken? independentLifetime) : IHarnessQuestionSession, ILocalAiRequestInputLimit
     {
         private readonly SemaphoreSlim _calls = new(1, 1);
         private readonly CancellationTokenSource _lifetime = new();
@@ -215,12 +222,17 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         public async Task<AiCompletion> CompleteStreamingAsync(AiRequest request,
             IProgress<AiStreamingProgress>? progress = null, CancellationToken cancellationToken = default)
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token, independentLifetime.GetValueOrDefault());
             await _calls.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
                 EnsureCurrent();
                 var captured = AiRequestPolicy.ValidateAndCapture(request, model => model == options.ModelId, Failure);
+                if (options.ExplicitInputIds is { } allowed &&
+                    (allowed.Count == 0 && !captured.IsChatRouting || captured.Evidence.Any(item => !allowed.Contains(item.MessageId)) ||
+                     captured.EvidenceKind != AiEvidenceKind.Original || captured.FullReadResponse != FullReadResponseKind.None ||
+                     captured.AcademicImages.Count != 0 || captured.SourceMessageIds is { Count: > 0 }))
+                    throw Failure("invalid_input");
                 if (captured.EnablePublicWeb != options.EnablePublicWeb) throw Failure("harness_question_changed");
                 if (ReasoningEffortPolicy.Resolve(owner._provider == "qwen", captured.ModelId, captured.ReasoningEffort) != options.ReasoningEffort)
                     throw Failure("harness_question_changed");
@@ -314,8 +326,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(olderHistory);
-            if (options.EnablePublicWeb) throw Failure("invalid_input");
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            if (options.EnablePublicWeb || options.ExplicitInputIds is not null) throw Failure("invalid_input");
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token, independentLifetime.GetValueOrDefault());
             await _calls.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
@@ -367,13 +379,14 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         {
             EnsureCurrent();
             var material = options.EnablePublicWeb ? owner._materials.RegisterPublicWebSet(options.ScopeGeneration, token) :
+                options.ExplicitInputIds is not null ? owner._materials.RegisterEmptySet(options.ScopeGeneration, token) :
                 owner._materials.RegisterMaterialSet(options.ScopeGeneration, evidence, imageView, fileView);
             owner._gateway.SetImageMaterials(lease, imageView);
             var checkpoint = Hash("checkpoint-v1|" + Fingerprint() + "|" + identity);
             try
             {
                 await using var engine = await owner._host.StartAsync(new(owner._provider, options.ModelId, options.ReasoningEffort!,
-                    options.MaximumOutputTokens, owner._gateway.BaseUri, owner._dummy, material.Url, owner._materialToken,
+                    options.MaximumOutputTokens, owner._gateway.QuestionBaseUri(lease), owner._dummy, material.Url, owner._materialToken,
                     images || imageView is not null && owner._supportsImages(options.ModelId), checkpoint)
                     // Engine permissions follow the same offer as the gateway tool binding.
                     { EnableImageTools = MediaOffer.Images && imageView is { Items.Count: > 0 }, EnableFileTools = MediaOffer.Files && fileView is not null,
@@ -389,6 +402,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 if (status.State != HarnessBudgetState.Open || status.PendingReservationTokens != 0 || status.UncertainReservedTokens != 0)
                     throw Failure("harness_usage_unconfirmed");
                 if (options.EnablePublicWeb) return (answer, owner._materials.GetPublicWebSources(material));
+                if (options.ExplicitInputIds is not null) return (answer, []);
                 await SaveOptionalAsync(() => owner._host.SaveCheckpointAsync(checkpoint, engine, token)).ConfigureAwait(false);
                 return (answer, []);
             }
@@ -412,7 +426,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         private void EnsureCurrent()
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_failed || !owner.ScopeIsActive(options, publicWebLifetime)) throw Failure("harness_scope_revoked");
+            if (_failed || !owner.ScopeIsActive(options, independentLifetime)) throw Failure("harness_scope_revoked");
             _lifetime.Token.ThrowIfCancellationRequested();
         }
         private void FailQuestion() { _failed = true; owner._gateway.RevokeQuestion(lease); }
@@ -424,7 +438,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             try
             {
                 var status = BudgetStatus;
-                if (!_failed && owner.ScopeIsActive(options, publicWebLifetime) && status.State == HarnessBudgetState.Open && status.PendingReservationTokens == 0)
+                if (!_failed && owner.ScopeIsActive(options, independentLifetime) && status.State == HarnessBudgetState.Open && status.PendingReservationTokens == 0)
                     owner._gateway.CompleteQuestion(lease);
                 else owner._gateway.RevokeQuestion(lease);
                 foreach (var asset in options.Assets ?? []) asset.Dispose();
@@ -482,7 +496,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
     }
     private static string SystemInstructions(AiRequest request, HarnessMediaOffer offer) => request.EnablePublicWeb
         ? PublicWebInstructions : request.IsChatRouting
-        ? ChatQuestionRouting.Instructions : request.IsMemoryEditing
+        ? ChatQuestionRouting.GetInstructions(request.AllowPublicWebRoute) : request.IsMemoryEditing
         ? MemoryEditService.Instructions : request.IsKnowledgeReading
         ? LocalAiRequestSizer.KnowledgeReadingInstructions : request.IsAcademicScheduleReview
         ? AcademicExtractionWire.InstructionsFor(request) :

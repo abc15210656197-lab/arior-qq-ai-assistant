@@ -285,6 +285,16 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     DiagnosticOutcome.Failed, DiagnosticFailure.ModelProviderError, stopwatch.ElapsedMilliseconds, error.Usage);
             throw providerError;
         }
+        catch (CodexCliAppServerPool.AppServerTransportException error) when (error.TurnMayHaveBeenSubmitted)
+        {
+            var providerError = new LocalAiException("provider_transport_failed",
+                "Codex 连接在提交请求时或提交后中断，用量尚未最终确认。请检查网络和用量后手动重试。");
+            activity?.CompleteFailed(providerError, error.Usage);
+            if (audit is not null)
+                TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
+                    DiagnosticOutcome.Failed, DiagnosticFailure.ModelConnection, stopwatch.ElapsedMilliseconds, error.Usage);
+            throw providerError;
+        }
         catch (Exception error)
         {
             activity?.CompleteFailed(error);
@@ -327,7 +337,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         {
             return await completePooledTurn().ConfigureAwait(false);
         }
-        catch (CodexCliAppServerPool.AppServerTransportException) when (!cancellationToken.IsCancellationRequested)
+        catch (CodexCliAppServerPool.AppServerTransportException error) when
+            (!error.TurnMayHaveBeenSubmitted && !cancellationToken.IsCancellationRequested)
         {
             restoreFullInput();
             return await completeFullTurn().ConfigureAwait(false);

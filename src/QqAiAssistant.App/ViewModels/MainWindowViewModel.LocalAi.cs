@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
@@ -361,7 +360,17 @@ public sealed partial class MainWindowViewModel
         CodexCliScopedMedia? scopedMedia = null;
         CodexCliMaterialSession? codexMaterials = null;
         IReadOnlyList<AiConversationTurn>? harnessConversation = null;
-        AiQuestionBudgetLedger? routingBudget = null;
+        AiQuestionBudgetLedger? routingBudget = autoRoute || questionBudgetSettings is not null
+            ? new(questionBudgetSettings ?? new(), request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request))
+            : null;
+        async Task CloseHarnessAsync()
+        {
+            if (harnessQuestion is null) return;
+            routingBudget?.Seal(harnessQuestion);
+            try { await harnessQuestion.DisposeAsync(); }
+            catch { SetWorkspaceNotice("本次模型会话的结束清理未能确认。"); }
+            harnessQuestion = null;
+        }
         var route = ChatQuestionRoute.Full;
         DateTimeOffset? fullReadStartedUtc = null;
         string? fullReadScopeTitle = null;
@@ -415,12 +424,12 @@ public sealed partial class MainWindowViewModel
             {
                 await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
                     recentAcademicTurns, importClient, importEnsureRuntime, model, reasoningEffort, effort,
-                    capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope);
+                    capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope, budget: routingBudget);
                 return;
             }
             if (mentionedOnly)
             {
-                await AskMentionedItemsOnlyAsync(question, mentionedItems, capturedAttachments, token, questionImages);
+                await AskMentionedItemsOnlyAsync(question, mentionedItems, capturedAttachments, token, questionImages, routingBudget);
                 return;
             }
             var generation = capturedScope?.Generation ?? Guid.Empty;
@@ -471,11 +480,6 @@ public sealed partial class MainWindowViewModel
                     var fileCount = capturedAttachments.Length - imgCount;
                     routeNotes.Add($"【当前附带材料】用户本轮附加了 {imgCount} 张图片、{fileCount} 个文件（路由阶段未提供附件内容；严禁返回 direct 或 web，若用于新增/修改学业事项请返回 academic_import，若用于看图/看文件普通问答请返回 full）。");
                 }
-                var urlTurns = capturedScope is null ? GetCurrentEligibleHistoryTurns() :
-                    GetEligibleScopedHistoryTurns(capturedScope.Scope, selectedAttachmentIds, mediaScope.QqImages,
-                        mediaScope.QqFiles, includeWeb: true, mediaGroupIds);
-                if (allowPublicWebRoute && BuildRecentPublicUrlsNote(urlTurns, accountId: null) is { Length: > 0 } recentUrlsNote)
-                    routeNotes.Add(recentUrlsNote);
                 if (!string.IsNullOrWhiteSpace(dynamicContextMemory))
                     routeNotes.Add(dynamicContextMemory);
                 var routeDynamicContext = routeNotes.Count == 0
@@ -506,20 +510,20 @@ public sealed partial class MainWindowViewModel
                     if (ensureRuntime is not null) await ensureRuntime(token);
                     harnessQuestion = await routingLifecycle.BeginQuestionAsync(new(
                         unscopedAutoRoute ? Guid.NewGuid() : generation, routingModel, routingEffort,
-                        questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit,
-                        CurrentChatSessionId), token);
+                        routingBudget!.NextHarnessLimit(),
+                        unscopedAutoRoute ? null : CurrentChatSessionId)
+                        { ExplicitInputIds = unscopedAutoRoute ? new HashSet<string>(StringComparer.Ordinal) : null }, token);
+                    routingBudget.Track(harnessQuestion);
                     routingClient = harnessQuestion;
                     client = harnessQuestion;
                     fullReadService = fullReadService!.WithClient(harnessQuestion);
                 }
                 else
                 {
-                    var sizingClient = routingClient;
-                    routingBudget = new(questionBudgetSettings ?? new(), request => sizingClient is ILocalAiRequestInputSizer sizer
-                        ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
+                    routingBudget!.SizeWith(routingClient);
                 }
                 var routingSw = System.Diagnostics.Stopwatch.StartNew();
-                var routingTask = CompleteChatRouteRequestAsync(routingClient, routeRequest, routingBudget,
+                var routingTask = CompleteChatRouteRequestAsync(routingClient, routeRequest, harnessQuestion is null ? routingBudget : null,
                     unscopedAutoRoute ? null : generation, token);
                 if (!routingTask.IsCompleted && capturedScope is not null && SyncBeforeAsk &&
                     _liveSession is IArchiveReadinessSession readiness && IsCurrentGeneration(generation))
@@ -550,28 +554,13 @@ public sealed partial class MainWindowViewModel
                     routingArchiveCancellation?.Cancel();
                     CompleteAiLoadingStep("route", "已确定路径：按需联网检索公开网页",
                         elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
-                    AiTokenUsage? routingHarnessUsage = null;
-                    var routingHarnessRequests = 0;
-                    var routingHarnessUsageRequests = 0;
-                    if (harnessQuestion is not null)
-                    {
-                        var status = harnessQuestion.BudgetStatus;
-                        routingHarnessUsage = status.ActualUsage;
-                        routingHarnessRequests = status.StartedRequests;
-                        routingHarnessUsageRequests = status.UsageReportedRequests;
-                        try { await harnessQuestion.DisposeAsync(); }
-                        catch { SetWorkspaceNotice("本次路由会话的结束清理未能确认。"); }
-                        harnessQuestion = null;
-                    }
+                    await CloseHarnessAsync();
                     var webClient = !IsQwenProvider && _directCodexClient is not null ? _directCodexClient : baseClient;
                     var webEnsureRuntime = !IsQwenProvider && _directCodexClient is not null ? null : ensureRuntime;
-                    var (webSession, _) = await ExecuteIsolatedPublicWebCoreAsync(question, model, webClient, webEnsureRuntime,
+                    await ExecuteIsolatedPublicWebCoreAsync(question, model, webClient, webEnsureRuntime,
                         reasoningEffort, effort, questionBudgetSettings ?? new(), operationVersion, token,
-                        routedOnDemand: true, existingBudget: routingBudget,
-                        priorUsage: routingHarnessUsage, priorRequests: routingHarnessRequests,
-                        priorUsageRequests: routingHarnessUsageRequests,
-                        resolvedWebQuestion: decision.WebQuery, allowScopedHistory: mentionedItems.Count == 0);
-                    harnessQuestion = webSession;
+                        routedOnDemand: true, existingBudget: routingBudget!,
+                        allowScopedHistory: mentionedItems.Count == 0);
                     DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Succeeded,
                         milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
                     return;
@@ -583,17 +572,11 @@ public sealed partial class MainWindowViewModel
                         routingArchiveCancellation?.Cancel();
                         CompleteAiLoadingStep("route", "已确定路径：整理为学业事项预览卡片",
                             elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
-                        CaptureRoutingUsage(routingBudget);
-                        CaptureHarnessUsage(harnessQuestion);
-                        if (harnessQuestion is not null)
-                        {
-                            try { await harnessQuestion.DisposeAsync(); }
-                            catch { SetWorkspaceNotice("本次路由会话的结束清理未能确认。"); }
-                            harnessQuestion = null;
-                        }
+                        CaptureQuestionUsage(routingBudget, harnessQuestion);
+                        await CloseHarnessAsync();
                         await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
                             recentAcademicTurns, importClient, importEnsureRuntime, model, reasoningEffort, effort,
-                            capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope);
+                            capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope, budget: routingBudget);
                         return;
                     }
                     if (unscopedAutoRoute)
@@ -603,8 +586,7 @@ public sealed partial class MainWindowViewModel
                         AiAnswer = "当前窗口未启用学业日程录入功能，无法直接生成日程预览卡片。";
                         AiEvidenceNotice = "未发送至联网检索。";
                         AiRuntimeStatus = "学业日程录入尚未就绪。";
-                        CaptureRoutingUsage(routingBudget);
-                        CaptureHarnessUsage(harnessQuestion);
+                        CaptureQuestionUsage(routingBudget, harnessQuestion);
                         AddChatTurn(question, $"{model} · {effort} · 提示", null, token, includeInModelContext: false);
                         return;
                     }
@@ -617,14 +599,8 @@ public sealed partial class MainWindowViewModel
                         routingArchiveCancellation?.Cancel();
                         CompleteAiLoadingStep("route", "已确定路径：生成记忆预览卡片",
                             elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
-                        CaptureRoutingUsage(routingBudget);
-                        CaptureHarnessUsage(harnessQuestion);
-                        if (harnessQuestion is not null)
-                        {
-                            try { await harnessQuestion.DisposeAsync(); }
-                            catch { SetWorkspaceNotice("本次路由会话的结束清理未能确认。"); }
-                            harnessQuestion = null;
-                        }
+                        CaptureQuestionUsage(routingBudget, harnessQuestion);
+                        await CloseHarnessAsync();
                         AnswerRememberRequest(
                             question,
                             string.IsNullOrWhiteSpace(decision.MemoryFact) ? question : decision.MemoryFact,
@@ -634,7 +610,7 @@ public sealed partial class MainWindowViewModel
                             decision.MemoryKey,
                             decision.MemoryScope,
                             routedByModel: true,
-                            modelLabel: $"{model} · {effort} · 记忆预览");
+                            modelLabel: $"{routingModel} · {resolvedRoute.EffortLabel} · 记忆预览");
                         return;
                     }
                     if (unscopedAutoRoute)
@@ -644,8 +620,7 @@ public sealed partial class MainWindowViewModel
                         AiAnswer = "当前窗口未启用记忆保存功能，无法生成记忆预览卡片。";
                         AiEvidenceNotice = "未发送至联网检索。";
                         AiRuntimeStatus = "记忆保存功能尚未就绪。";
-                        CaptureRoutingUsage(routingBudget);
-                        CaptureHarnessUsage(harnessQuestion);
+                        CaptureQuestionUsage(routingBudget, harnessQuestion);
                         AddChatTurn(question, $"{model} · {effort} · 提示", null, token, includeInModelContext: false);
                         return;
                     }
@@ -661,12 +636,11 @@ public sealed partial class MainWindowViewModel
                         ? "直接回答 · 本轮未读取 QQ 归档，也未联网检索。"
                         : "直接回答 · 本轮未读取新的 QQ 归档和附件。";
                     AiRuntimeStatus = "已直接回答。";
-                    CaptureRoutingUsage(routingBudget);
-                    CaptureHarnessUsage(harnessQuestion);
+                    CaptureQuestionUsage(routingBudget, harnessQuestion);
                     var directSources = mentionedItems.Count > 0
                         ? BuildMentionedItemEvidence(mentionedItems, mentionedSourceDetails, capturedScope?.Scope)
                         : null;
-                    AddChatTurn(question, $"{model} · {effort} · 直接回答",
+                    AddChatTurn(question, $"{routingModel} · {resolvedRoute.EffortLabel} · 直接回答",
                         unscopedAutoRoute ? null : generation, token,
                         sources: directSources,
                         includeInModelContext: !unscopedAutoRoute,
@@ -685,15 +659,9 @@ public sealed partial class MainWindowViewModel
                     {
                         CompleteAiLoadingStep("route", "已确定路径：结合所附材料与提及事项回答",
                             elapsedOverride: TimeSpan.FromMilliseconds(routingMs));
-                        CaptureRoutingUsage(routingBudget);
-                        CaptureHarnessUsage(harnessQuestion);
-                        if (harnessQuestion is not null)
-                        {
-                            try { await harnessQuestion.DisposeAsync(); }
-                            catch { SetWorkspaceNotice("本次路由会话的结束清理未能确认。"); }
-                            harnessQuestion = null;
-                        }
-                        await AskMentionedItemsOnlyAsync(question, mentionedItems, capturedAttachments, token, questionImages);
+                        CaptureQuestionUsage(routingBudget, harnessQuestion);
+                        await CloseHarnessAsync();
+                        await AskMentionedItemsOnlyAsync(question, mentionedItems, capturedAttachments, token, questionImages, routingBudget);
                         return;
                     }
                     CompleteAiLoadingStep("route", "需要查阅本地 QQ 群聊归档",
@@ -701,17 +669,14 @@ public sealed partial class MainWindowViewModel
                     AiAnswer = "这个问题需要查阅本地 QQ 群聊归档。当前尚未勾选任何会话，请先在左侧选择要查阅的群聊或联系人及时间范围，再发送一次。";
                     AiEvidenceNotice = "未选择本地会话，未发送至联网检索。";
                     AiRuntimeStatus = "请先选择本地会话后再提问。";
-                    CaptureRoutingUsage(routingBudget);
-                    CaptureHarnessUsage(harnessQuestion);
+                    CaptureQuestionUsage(routingBudget, harnessQuestion);
                     AddChatTurn(question, $"{model} · {effort} · 需选择会话", null, token, includeInModelContext: false);
                     return;
                 }
                 if (harnessQuestion is not null && usesMedia)
                 {
                     // Reopen a media-equipped harness session when full-range reading needs QQ images/files.
-                    try { await harnessQuestion.DisposeAsync(); }
-                    catch { SetWorkspaceNotice("本次路由会话的结束清理未能确认。"); }
-                    harnessQuestion = null;
+                    await CloseHarnessAsync();
                     client = baseClient;
                     fullReadService = baseFullReadService;
                 }
@@ -773,9 +738,10 @@ public sealed partial class MainWindowViewModel
                 var fileMaterials = (includeScopedFiles || selectedPdfs.Length > 0) && _prepareHarnessFileMaterials is not null
                     ? await _prepareHarnessFileMaterials(generation, mediaGroupIds, selectedPdfs, token) : null;
                 harnessQuestion = await lifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
-                    questionBudgetSettings?.TokenLimit ?? AiQuestionBudgetSettings.DefaultTokenLimit, CurrentChatSessionId, imageAssets,
+                    routingBudget?.NextHarnessLimit() ?? AiQuestionBudgetSettings.DefaultTokenLimit, CurrentChatSessionId, imageAssets,
                     questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens)
                     { ImageMaterials = scopedImages, FileMaterials = fileMaterials }, token);
+                routingBudget?.Track(harnessQuestion);
                 client = harnessQuestion;
                 fullReadService = fullReadService?.WithClient(harnessQuestion);
             }
@@ -878,7 +844,7 @@ public sealed partial class MainWindowViewModel
                 _chatScopeManager!.GetActive(generation);
                 var unitLabel = attachmentEvidence.Count > 0 ? "条消息/附件分段" : "条归档消息";
                 // What the model was actually given, not just the ticked boxes (vision, empty scope).
-                var offered = harnessQuestion?.MediaOffer ?? default;
+                var offered = harnessQuestion?.MediaOffer ?? codexMaterials?.Tools.MediaOffer ?? default;
                 AiRuntimeStatus = (offered.Images, includeScopedFiles && offered.Files) switch
                 {
                     (true, true) => "正在准备所选范围的完整归档文本与图片、文件目录；媒体内容由模型按需读取。",
@@ -1006,9 +972,11 @@ public sealed partial class MainWindowViewModel
                 var planningSw = System.Diagnostics.Stopwatch.StartNew();
                 EnterAiLoadingStep("plan", AiLoadingStepKind.Plan,
                     "正在整理所选范围的归档与分段…", "已完成原文分段规划");
+                if (harnessQuestion is null) routingBudget?.SizeWith(directImageClient ?? client);
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
-                    questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, routingBudget,
-                    evidenceReview: evidenceReview, questionAfterMaterial: questionAfterMaterial);
+                    questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory,
+                    harnessQuestion is null ? routingBudget : null, evidenceReview: evidenceReview,
+                    questionAfterMaterial: questionAfterMaterial, meteredByHarness: harnessQuestion is not null);
                 planningSw.Stop();
                 planningMs = planningSw.ElapsedMilliseconds;
                 CompleteAiLoadingStep("plan",
@@ -1101,7 +1069,7 @@ public sealed partial class MainWindowViewModel
                     AiEvidenceNotice += "\n附加 PDF 提供可提取的文字，图片和排版仅以已发送的页面画面为准。";
                 if (QuestionUsedArchivedOnly) AiEvidenceNotice += "\n本题按已有归档回答；部分历史未核对，不能代表截至此刻的完整情况。";
                 AiCitations = full.Citations;
-                CaptureHarnessUsage(harnessQuestion);
+                CaptureQuestionUsage(routingBudget, harnessQuestion);
                 AiRuntimeStatus = full.RequestCount == 0 ? _answerModelRequests == 0 ? "未调用模型，不消耗模型额度。" :
                     "模型已选择路径；本机没有可总结的原文，未发起正文请求。" :
                     attachmentEvidence.Count > 0
@@ -1112,11 +1080,11 @@ public sealed partial class MainWindowViewModel
                 AddChatTurn(question, full.RequestCount == 0 ? "本地范围检查" : $"{model} · {effort} · 全量",
                     generation, token, sourceEvidence, mediaScope,
                     full.RequestCount > 0 ? CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope, attachedTextUnits,
-                        directImageClient?.ReadVisualSourceIds, scopedMedia) : null,
+                        directImageClient?.ReadVisualSourceIds, scopedMedia, codexMaterials) : null,
                     referencedAcademicItems: BuildReferencedAcademicChips(), questionImages: questionImages);
                 if (archiveAcademicImport)
                     await RecordFromArchiveAnswerAsync(question, sourceEvidence, mentionedItems, recentAcademicTurns, importClient,
-                        importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope);
+                        importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope, routingBudget);
                 return;
             }
             AiRuntimeStatus = "正在本地筛选当前范围的证据…";
@@ -1166,7 +1134,7 @@ public sealed partial class MainWindowViewModel
             EnterAiLoadingStep("answer", AiLoadingStepKind.Render,
                 "正在结合相关原文组织回答…", "已生成回答",
                 $"参考 {evidence.Entries.Count} 条命中片段");
-            var response = await CompleteChatRouteRequestAsync(client, request, routingBudget, generation, token);
+            var response = await CompleteChatRouteRequestAsync(client, request, harnessQuestion is null ? routingBudget : null, generation, token);
             token.ThrowIfCancellationRequested();
             evidence.EnsureScopeStillActive();
             if (response.Status != AiCompletionStatus.Completed)
@@ -1178,8 +1146,7 @@ public sealed partial class MainWindowViewModel
             _answerTokenUsage = response.Usage;
             _answerModelRequests = 1;
             _answerUsageRequests = response.Usage is null ? 0 : 1;
-            CaptureRoutingUsage(routingBudget);
-            CaptureHarnessUsage(harnessQuestion);
+            CaptureQuestionUsage(routingBudget, harnessQuestion);
             AppendHarnessPersistenceNotice(harnessQuestion);
             AppendHarnessImageNotices(imageAssets);
             AiEvidenceNotice += FullReadAiService.DroppedCitationNotice(response.DroppedCitations);
@@ -1196,9 +1163,9 @@ public sealed partial class MainWindowViewModel
                 referencedAcademicItems: BuildReferencedAcademicChips());
             if (archiveAcademicImport)
                 await RecordFromArchiveAnswerAsync(question, request.Evidence, mentionedItems, recentAcademicTurns, importClient,
-                    importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope);
+                    importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope, routingBudget);
         }
-        catch (OperationCanceledException exception) { var budgetFailure = (IAiQuestionBudgetFailure?)CaptureHarnessBudgetFailure(harnessQuestion) ?? exception as IAiQuestionBudgetFailure;
+        catch (OperationCanceledException exception) { var budgetFailure = (IAiQuestionBudgetFailure?)CaptureHarnessBudgetFailure(harnessQuestion, routingBudget) ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);
             if (!fullReadRecorded && fullReadStartedUtc is { } canceledStart &&
                 (budgetFailure?.BudgetStatus.StartedRequests > 0 || routingBudget?.Snapshot.StartedRequests > 0 || fullReadBatchCount > 0))
@@ -1222,7 +1189,7 @@ public sealed partial class MainWindowViewModel
         { PreserveAiDraft(question); RestoreMentionedAcademicChips(capturedMentionChips); RestoreDetachedAttachments(detachedAttachments); attachmentsHandled = true; AiRuntimeStatus = "授权范围已变化，请按当前群和时间重新提问，可恢复草稿。"; RecordAiFailure(question, AiRuntimeStatus, cancelled: true); }
         catch (Exception exception)
         {
-            var harnessFailure = CaptureHarnessBudgetFailure(harnessQuestion);
+            var harnessFailure = CaptureHarnessBudgetFailure(harnessQuestion, routingBudget);
             var budgetFailure = (IAiQuestionBudgetFailure?)harnessFailure ?? exception as IAiQuestionBudgetFailure;
             if (budgetFailure is not null) ReportAiBudgetFailure(budgetFailure);
             PreserveAiDraft(question);
@@ -1273,13 +1240,8 @@ public sealed partial class MainWindowViewModel
                 }
                 finally { routingArchiveCancellation.Dispose(); }
             }
-            CaptureRoutingUsage(routingBudget);
-            CaptureHarnessUsage(harnessQuestion);
-            if (harnessQuestion is not null)
-            {
-                try { await harnessQuestion.DisposeAsync(); }
-                catch { SetWorkspaceNotice("本次模型任务的结束清理未能确认；回答和本机历史保留，请重试连接模型。"); }
-            }
+            CaptureQuestionUsage(routingBudget, harnessQuestion);
+            await CloseHarnessAsync();
             scopedMedia?.Dispose();
             codexMaterials?.Dispose();
             foreach (var image in imageAssets) image.Dispose();
@@ -1330,11 +1292,6 @@ public sealed partial class MainWindowViewModel
         return parts.Count == 0 ? null : string.Join(" · ", parts);
     }
 
-    private static readonly Regex RecentPublicUrlPattern = new(
-        "https?://[^\\s<>\"'\\[\\]{}。．，；：！？、（）《》〈〉【】「」『』“”‘’]+",
-        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(100));
-
     internal static string? ClampDynamicMemoryForRequest(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
@@ -1354,129 +1311,6 @@ public sealed partial class MainWindowViewModel
         }
         if (low > 0 && char.IsHighSurrogate(text[low - 1])) low--;
         return text[..low] + suffix;
-    }
-
-    internal static string? BuildRecentPublicUrlsNote(IEnumerable<ChatTurnViewModel> turns, string? accountId)
-    {
-        var recentTurns = turns.Where(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed &&
-            (turn.ScopeSnapshot is not { } saved || accountId is null ||
-             string.Equals(saved.AccountId, accountId, StringComparison.Ordinal)))
-            .TakeLast(2)
-            .ToArray();
-        if (recentTurns.Length == 0) return null;
-
-        var ordered = new List<(string Identity, string Url, string? Title)>();
-        foreach (var turn in recentTurns)
-        {
-            var turnEntries = new List<(string Identity, string Url, string? Title)>();
-            var turnSeen = new HashSet<string>(StringComparer.Ordinal);
-            void AddCandidate(string? raw, string? title = null)
-            {
-                if (string.IsNullOrWhiteSpace(raw)) return;
-                var trimmed = raw.Trim().TrimEnd('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '、', ')', '）');
-                if (!AnswerLinkPolicy.TryGetWebUri(trimmed, out var uri) || uri is null || AnswerLinkPolicy.IsQqAttachmentHost(uri))
-                    return;
-                var absolute = uri.AbsoluteUri;
-                var identity = AnswerLinkPolicy.PublicSourceIdentity(absolute);
-                if (!turnSeen.Add(identity)) return;
-                var cleanTitle = string.IsNullOrWhiteSpace(title) ? null
-                    : string.Concat(title.Where(ch => !char.IsControl(ch))).Trim();
-                if (cleanTitle is { Length: > 48 })
-                    cleanTitle = cleanTitle[..(char.IsHighSurrogate(cleanTitle[47]) ? 47 : 48)] + "…";
-                if (string.Equals(cleanTitle, uri.IdnHost, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(cleanTitle, absolute, StringComparison.OrdinalIgnoreCase))
-                    cleanTitle = null;
-                turnEntries.Add((identity, absolute, cleanTitle));
-            }
-
-            void AddUrlsFromText(string? text)
-            {
-                if (string.IsNullOrWhiteSpace(text)) return;
-                try
-                {
-                    foreach (Match match in RecentPublicUrlPattern.Matches(text))
-                        AddCandidate(match.Value);
-                }
-                catch (RegexMatchTimeoutException) { }
-            }
-
-            AddUrlsFromText(turn.Question);
-            var presentation = turn.Presentation;
-            foreach (var section in presentation.Sections)
-            {
-                if (section.HeadingInlines is { } headingInlines)
-                    foreach (var inline in headingInlines) AddCandidate(inline.Url, inline.Text);
-                foreach (var block in section.Blocks)
-                {
-                    foreach (var inline in block.Inlines) AddCandidate(inline.Url, inline.Text);
-                    if (block.TableRows is { } rows)
-                        foreach (var row in rows)
-                            foreach (var cell in row)
-                                foreach (var inline in cell) AddCandidate(inline.Url, inline.Text);
-                }
-                foreach (var resource in section.Resources)
-                    if (resource.Attachment is null) AddCandidate(resource.Url, resource.Title);
-            }
-            AddUrlsFromText(turn.Answer);
-            if (turn.PublicWebSources is { Length: > 0 } webSources)
-                foreach (var source in webSources) AddCandidate(source.Url, source.Title);
-            // If a very large answer hit the per-section card cap, also recover URLs from cited sources in citation order.
-            if (turn.Sources is { Count: > 0 } && presentation.Sections.Any(section => section.ResourceNotice.Length > 0))
-            {
-                var sourceById = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
-                foreach (var source in turn.Sources)
-                    if (source is not null && !string.IsNullOrEmpty(source.MessageId))
-                        sourceById.TryAdd(source.MessageId, source);
-                foreach (var citation in presentation.Citations)
-                {
-                    if (!sourceById.TryGetValue(citation.MessageId, out var source)) continue;
-                    if (source.Metadata?.Resources is { } resources)
-                        foreach (var resource in resources)
-                            if (resource is not null && resource.Kind?.ToLowerInvariant() is not ("file" or "文件" or "群文件" or "image" or "图片"))
-                                AddCandidate(resource.Url, resource.Title);
-                    AddUrlsFromText(source.Text);
-                }
-            }
-
-            // A URL appearing again in a newer turn moves to the newer turn's position so "最后那个网页" stays accurate.
-            if (turnEntries.Count > 0)
-            {
-                for (var i = ordered.Count - 1; i >= 0; i--)
-                {
-                    if (turnSeen.Contains(ordered[i].Identity))
-                        ordered.RemoveAt(i);
-                }
-                ordered.AddRange(turnEntries);
-            }
-        }
-
-        if (ordered.Count == 0) return null;
-        var sb = new StringBuilder();
-        sb.AppendLine("【最近回答中出现的公开网页链接（按页面从上到下顺序；若用户指代「最后那个网页」「刚才那个链接」「第N个链接」等，请在 route=\"web\" 时把对应完整网址写入 web_query）】");
-        if (ordered.Count <= 24)
-        {
-            for (var i = 0; i < ordered.Count; i++)
-                AppendEntry(sb, i + 1, ordered[i]);
-        }
-        else
-        {
-            // Keep both the earliest links ("第一个") and the latest 20 links ("最后那个").
-            for (var i = 0; i < 4; i++)
-                AppendEntry(sb, i + 1, ordered[i]);
-            var omitted = ordered.Count - 24;
-            sb.AppendLine($"…（中间省略 {omitted} 个链接）…");
-            for (var i = ordered.Count - 20; i < ordered.Count; i++)
-                AppendEntry(sb, i + 1, ordered[i]);
-        }
-        return sb.ToString().TrimEnd();
-
-        static void AppendEntry(StringBuilder target, int index, (string Identity, string Url, string? Title) item)
-        {
-            target.Append(index).Append(". ").Append(item.Url);
-            if (!string.IsNullOrWhiteSpace(item.Title))
-                target.Append("（").Append(item.Title).Append('）');
-            target.AppendLine();
-        }
     }
 
     private static string? ReadWorkspaceMemory(Func<string?> readMemory)

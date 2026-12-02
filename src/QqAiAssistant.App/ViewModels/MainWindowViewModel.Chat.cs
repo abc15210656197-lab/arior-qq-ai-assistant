@@ -290,7 +290,7 @@ public sealed partial class MainWindowViewModel
         var active = _chatScopeManager!.GetCurrent();
         if (active is null)
         {
-            AiAnswer = "归档提问可按选定会话和时间查找本机原文、回答并给出处。当前没有已授权范围，不能读取消息。请在左侧勾选参考会话和时间。\n\n输入框旁的「联网」可以单独搜索和读取公开网页，只发送当轮输入的问题。";
+            AiAnswer = "归档提问可按选定会话和时间查找本机原文、回答并给出处。当前没有已授权范围，不能读取消息。请在左侧勾选参考会话和时间。\n\n输入框旁的「联网」可以搜索和读取公开网页。" + PublicWebInputDescription;
         }
         else
         {
@@ -306,7 +306,8 @@ public sealed partial class MainWindowViewModel
                 (scopedCount.HasValue ? $"这个范围目前有 {scopedCount} 条已归档消息。\n" : "当前数量尚未核对。\n") +
                 (scopedCount == 0 ? "需要归档回答的问题可在发送前补查所选区段。\n" : readingPath + "\n") +
                 "左侧会话名旁的回形针决定这个会话的 QQ 图片和文件怎样交给模型，点击在三档间切换：灰色不给；金色线条按需读取，模型需要时再取（按单题 5 MiB 视觉大小上限读取图片或 PDF 页）；金底全部附上，提问时把范围内的图片、文件全文和扫描版 PDF 一起发送。官方群默认全部附上，其他会话默认不给。\n" +
-                "输入框旁的「联网」可搜索和读取公开网页，单独发送当轮输入的问题。归档提问按授权会话和时间读取，旧对话不作为额外证据。";
+                "输入框旁的「联网」可搜索和读取公开网页。" + PublicWebInputDescription +
+                "归档提问按授权会话和时间读取，旧对话不作为额外证据。";
         }
         cancellationToken.ThrowIfCancellationRequested();
         AiEvidenceNotice = "本地能力与范围说明；未读取或上传消息正文。";
@@ -319,7 +320,7 @@ public sealed partial class MainWindowViewModel
         token.ThrowIfCancellationRequested();
         var available = TryReadPreviousMediaReceipt(out var receipt, out var publicWeb);
         AiAnswer = publicWeb
-            ? "上一条完成的 AI 回答是联网回答：只发送了当轮问题，读取的是公开网页，没有读取 QQ 群聊的图片或文件。"
+            ? "上一条完成的 AI 回答使用了公开联网通道，没有读取 QQ 群聊的图片或文件。"
             : receipt is not null
             ? $"上一条完成的 AI 回答有以下材料记录。\n\n{receipt.Describe()}\n\n{receipt.ToolAvailability()}" +
               "候选数量只代表目录。文件分段和 PDF 页面只统计实际提供的部分。"

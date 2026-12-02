@@ -157,6 +157,10 @@ public sealed class CodexCliAiClientTests
             request with { WorkspaceMemory = "fixture" },
             request with { DynamicContextMemory = "fixture" },
             request with { ConversationTurns = [new("先前的问题", "fixture")] },
+            request with { GroupBackgroundScope = new Dictionary<string, string> { ["123456"] = "合成测试群" } },
+            request with { AcademicGroupCode = "ARCHIVE_GROUP_SENTINEL" },
+            request with { AcademicBatchExtraRules = "ARCHIVE_WORKFLOW_SENTINEL" },
+            request with { AppendSession = new AiAppendSession("prior-session") },
             request with { FullReadResponse = FullReadResponseKind.Findings },
             request with { IsChatRouting = true }
         })

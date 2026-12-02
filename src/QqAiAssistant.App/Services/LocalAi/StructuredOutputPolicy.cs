@@ -186,13 +186,12 @@ internal static class StructuredOutputPolicy
           "properties": {
             "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import", "remember"] },
             "answer": { "type": ["string", "null"] },
-            "web_query": { "type": ["string", "null"] },
             "memory_fact": { "type": ["string", "null"] },
             "memory_kind": { "type": ["string", "null"] },
             "memory_key": { "type": ["string", "null"] },
             "memory_scope": { "type": ["string", "null"] }
           },
-          "required": ["route", "answer", "web_query", "memory_fact", "memory_kind", "memory_key", "memory_scope"],
+          "required": ["route", "answer", "memory_fact", "memory_kind", "memory_key", "memory_scope"],
           "additionalProperties": false
         }
         """);

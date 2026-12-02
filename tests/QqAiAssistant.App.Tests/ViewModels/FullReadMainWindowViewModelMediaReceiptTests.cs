@@ -70,6 +70,9 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Contains("直接附带", direct.ToolAvailability());
         Assert.DoesNotContain("未提供", direct.ToolAvailability());
 
+        var mixed = direct with { OfferedFileTool = true };
+        Assert.Contains("文件文字可用", mixed.ToolAvailability());
+        Assert.DoesNotContain("本题没有按需读取工具", mixed.ToolAvailability());
         Assert.Contains("QQ 图片可用", MediaReceiptForTest.ToolAvailability());
         var nothingOffered = new ChatHistoryMediaReceipt(false, false, false, 6, 0, 4, 0, 0, 1, 2);
         Assert.Contains("QQ 图片未提供", nothingOffered.ToolAvailability());

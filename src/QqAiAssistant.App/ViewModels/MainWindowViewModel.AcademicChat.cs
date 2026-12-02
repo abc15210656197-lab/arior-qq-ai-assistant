@@ -715,7 +715,8 @@ public sealed partial class MainWindowViewModel
             RestoreMentionedAcademicChips(capturedMentionChips);
             RestoreDetachedAttachments(detachedAttachments);
             attachmentsFinalized = true;
-            AiRuntimeStatus = error is LocalAiException or CliProxyRuntimeException
+            if (error is IAiQuestionBudgetFailure failure) ReportAiBudgetFailure(failure);
+            AiRuntimeStatus = error is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException
                 ? error.Message
                 : "未能完成事项解析，可恢复输入后重试。";
             AiEvidenceNotice = AiRuntimeStatus;
@@ -746,8 +747,11 @@ public sealed partial class MainWindowViewModel
         IAttachmentWorkspace? capturedWorkspace,
         CancellationToken token,
         IReadOnlyList<AiEvidence>? archiveEvidence = null,
-        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, QueryScope? sourceScope = null)
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, QueryScope? sourceScope = null,
+        AiQuestionBudgetLedger? budget = null)
     {
+        var priorCardUsage = archiveEvidence is { Count: > 0 } ? budget?.Snapshot : null;
+        budget ??= IsAiBudgetConfigured ? new(CaptureAiBudgetSettings(), request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request)) : null;
         var workflow = _academicFeedback ?? throw new InvalidOperationException("Academic workflow is not configured.");
         AiLoadingHeadline = "正在整理学业事项";
         SetAiStage("正在解析为学业事项预览");
@@ -838,10 +842,20 @@ public sealed partial class MainWindowViewModel
             var mentionedSourceDetails = await Task.Run(() => ResolveMentionedSourceDetails(mentionedItems, sourceScope), token);
             var parsed = await AcademicChatImportService.ParseAsync(
                 importClient, importModel, importReasoningEffort, rawInput, attachmentEvidence, imageAssets,
-                mentionedItems, workspaceMemory, token, recentTurns, mentionedSourceDetails, sourceScope);
+                mentionedItems, workspaceMemory, token, recentTurns, mentionedSourceDetails, sourceScope,
+                (request, sendToken) => CompleteExplicitInputsAsync(importClient, request, imageAssets, budget, sendToken));
 
             token.ThrowIfCancellationRequested();
-            RecordAdditionalModelUsage(parsed.TokenUsage);
+            if (priorCardUsage is not null && budget is not null)
+            {
+                // The archive answer already owns the earlier stages in its saved turn.
+                var currentUsage = budget.Snapshot;
+                _answerTokenUsage = parsed.TokenUsage;
+                _answerModelRequests = currentUsage.StartedRequests - priorCardUsage.StartedRequests;
+                _answerUsageRequests = currentUsage.UsageReportedRequests - priorCardUsage.UsageReportedRequests;
+            }
+            else if (budget is null) RecordAdditionalModelUsage(parsed.TokenUsage);
+            else CaptureRoutingUsage(budget);
 
             var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
                 mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
@@ -883,7 +897,7 @@ public sealed partial class MainWindowViewModel
     private async Task RecordFromArchiveAnswerAsync(string question, IReadOnlyList<AiEvidence>? sources,
         IReadOnlyList<AcademicItem> mentionedItems, IReadOnlyList<AcademicChatContextTurn> recentTurns, ILocalAiClient client,
         Func<CancellationToken, Task>? ensureRuntime, string model, string? reasoningEffort, string effort,
-        IAttachmentWorkspace? workspace, CancellationToken token, QueryScope? sourceScope)
+        IAttachmentWorkspace? workspace, CancellationToken token, QueryScope? sourceScope, AiQuestionBudgetLedger? budget)
     {
         var evidence = new List<AiEvidence>();
         var characters = 0;
@@ -908,12 +922,12 @@ public sealed partial class MainWindowViewModel
             _answerModelRequests = 0;
             _answerUsageRequests = 0;
             await RunAcademicImportCoreAsync(question, displayQuestion, [], mentionedItems, recentTurns, client, ensureRuntime,
-                model, reasoningEffort, effort, workspace, token, evidence, sourceScope: sourceScope);
+                model, reasoningEffort, effort, workspace, token, evidence, sourceScope: sourceScope, budget: budget);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
-            AiRuntimeStatus = (error is LocalAiException or CliProxyRuntimeException ? error.Message : "未能根据找到的原文生成预览卡片。") +
+            AiRuntimeStatus = (error is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException ? error.Message : "未能根据找到的原文生成预览卡片。") +
                 " 上面的回答已保留。";
             SetWorkspaceNotice(AiRuntimeStatus);
         }
@@ -945,7 +959,7 @@ public sealed partial class MainWindowViewModel
 
     private async Task AskMentionedItemsOnlyAsync(string question, IReadOnlyList<AcademicItem> mentionedItems,
         IReadOnlyList<AttachmentDocumentInfo> capturedAttachments, CancellationToken token,
-        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null)
+        IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, AiQuestionBudgetLedger? budget = null)
     {
         var model = SelectedAiModel ?? string.Empty;
         var isDirectCodexModel = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null;
@@ -961,8 +975,14 @@ public sealed partial class MainWindowViewModel
         IReadOnlyList<HarnessImageAsset> imageAssets = [];
         try
         {
-            if (attachedImageIds.Count > 0 && _prepareHarnessImages is not null)
+            if (attachedImageIds.Count > 0)
+            {
+                if (_prepareHarnessImages is null)
+                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
                 imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
+                if (imageAssets.Count != attachedImageIds.Count || !attachedImageIds.SetEquals(imageAssets.Select(image => image.Id)))
+                    throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
+            }
             IReadOnlyList<AiEvidence> attachmentEvidence = capturedAttachments.Count > 0 && _attachmentWorkspace is not null
                 ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
                 : [];
@@ -979,11 +999,7 @@ public sealed partial class MainWindowViewModel
                     evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容回答。", "用户附加图片"));
             }
 
-            // Manual visual attachments flow via CodexCliAiClient.WithImages (never AcademicImages, which is
-            // reserved strictly for background IsAcademicExtraction requests and rejected by AiRequestPolicy).
-            var effectiveClient = client is CodexCliAiClient codex && imageAssets.Count > 0
-                ? codex.WithImages(imageAssets)
-                : client;
+            budget ??= IsAiBudgetConfigured ? new(CaptureAiBudgetSettings(), request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request)) : null;
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
             var academicConversation = GetCurrentChatConversationContext();
             var request = new AiRequest(model, question, evidence)
@@ -1016,12 +1032,16 @@ public sealed partial class MainWindowViewModel
                     UpdateAiLoadingStep(activeTitle: stage + "…");
                 }
             });
-            var response = effectiveClient is IStreamingLocalAiClient streaming
-                ? await streaming.CompleteStreamingAsync(request, progress, token)
-                : await effectiveClient.CompleteAsync(request, token);
+            var mediaScope = new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false);
+            var attachedTextUnits = capturedAttachments.Where(item => !AttachmentWorkspace.IsImageFormat(item.Format) && !item.IsStatusOnly)
+                .Sum(item => item.UnitCount);
+            ChatHistoryMediaReceipt? receipt = null;
+            var response = await CompleteExplicitInputsAsync(client, request, imageAssets, budget, token, progress,
+                (session, delivered) => receipt = CaptureMediaReceipt(session, imageAssets, mediaScope, attachedTextUnits, delivered));
             if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
                 throw new LocalAiException("incomplete", "回答未完整返回，可恢复问题后重试。");
-            RecordAdditionalModelUsage(response.Usage);
+            if (budget is null) RecordAdditionalModelUsage(response.Usage);
+            else CaptureRoutingUsage(budget);
             AiAnswer = response.Answer;
             AiEvidenceNotice = mentionedItems.Count > 0
                 ? $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。"
@@ -1033,13 +1053,62 @@ public sealed partial class MainWindowViewModel
                     mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
             var modeTag = mentionedItems.Count > 0 ? "@事项问答" : "附件问答";
             AddChatTurn(question, $"{model} · {effort} · {modeTag}", null, token,
-                sources: evidence, mediaScope: new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false),
+                sources: evidence, mediaScope: mediaScope, mediaReceipt: receipt,
                 includeInModelContext: false, referencedAcademicItems: referencedChips, isAcademicChatContext: true,
                 questionImages: questionImages);
         }
         finally
         {
             foreach (var image in imageAssets) image.Dispose();
+        }
+    }
+
+    private async Task<AiCompletion> CompleteExplicitInputsAsync(ILocalAiClient client, AiRequest request,
+        IReadOnlyList<HarnessImageAsset> images, AiQuestionBudgetLedger? budget, CancellationToken token,
+        IProgress<AiStreamingProgress>? progress = null,
+        Action<IHarnessQuestionSession?, IReadOnlySet<string>?>? recordDelivery = null)
+    {
+        // Custom API role clients use the same account's image-enabled question transport.
+        if (images.Count > 0 && client is QwenAiClient && _qwenClient is IHarnessQuestionLifecycle)
+        {
+            client = _qwenClient;
+            await client.GetModelsAsync(token);
+        }
+        if (client is CodexCliAiClient direct && images.Count > 0) client = direct.WithImages(images);
+        request = request with { MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? request.MaximumOutputTokens };
+        if (client is not IHarnessQuestionLifecycle lifecycle)
+        {
+            budget?.SizeWith(client);
+            if (images.Count > 0 && client is not CodexCliAiClient)
+                throw new LocalAiException("image_reader_unavailable", "当前服务不能发送所选图片。");
+            var answer = await CompleteChatRouteRequestAsync(client, request, budget, null, token, progress);
+            recordDelivery?.Invoke(null, (client as CodexCliAiClient)?.ReadVisualSourceIds);
+            return answer;
+        }
+
+        var current = _chatScopeManager?.GetCurrent();
+        var options = new HarnessQuestionOptions(current?.Generation ?? Guid.NewGuid(), request.ModelId, request.ReasoningEffort,
+            budget?.NextHarnessLimit() ?? 0, Assets: images,
+            MaximumOutputTokens: request.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens)
+        {
+            ExplicitInputIds = current is null ? request.Evidence.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal) : null
+        };
+        await using var session = await lifecycle.BeginQuestionAsync(options, token);
+        budget?.Track(session);
+        try
+        {
+            var answer = await CompleteChatRouteRequestAsync(session, request, null, current?.Generation, token, progress);
+            recordDelivery?.Invoke(session, session.ReadVisualSourceIds);
+            return answer;
+        }
+        catch (Exception error) when (error is not OperationCanceledException && CaptureHarnessBudgetFailure(session) is { } failure)
+        {
+            throw new AiQuestionBudgetException(failure.Code, failure.Message, budget?.Snapshot ?? failure.BudgetStatus, error);
+        }
+        finally
+        {
+            budget?.Seal(session);
+            CaptureQuestionUsage(budget, session);
         }
     }
 

@@ -219,13 +219,15 @@ internal static class AiRequestPolicy
         request.Evidence is { Count: 0 } && request.EvidenceKind == AiEvidenceKind.Original &&
         request.SourceMessageIds is null && request.ConversationTurns is { Count: 0 } &&
         request.WorkspaceMemory is null && request.DynamicContextMemory is null && request.WorkspaceFeedback is null &&
-        request.FullReadResponse == FullReadResponseKind.None &&
+        request.GroupBackgroundScope is null && request.PriorGroupBackground is null && request.AppendSession is null &&
+        request.FullReadResponse == FullReadResponseKind.None && request.QuestionAfterMaterial is null &&
+        !request.IsStandaloneArchiveSummary && !request.IsKnowledgeReading && !request.AllowPublicWebRoute &&
         request.QuoteRepairTargets is { Count: 0 } && request.ReviewFindings is { Count: 0 } &&
         request.AcademicExistingItems is { Count: 0 } && request.AcademicSavedItemComparisons is { Count: 0 } &&
-        request.AcademicExpandedSavedItems is { Count: 0 } &&
+        request.AcademicExpandedSavedItems is { Count: 0 } && request.AcademicOpenFragments is { Count: 0 } &&
         request.AcademicImages is { Count: 0 } &&
-        request.AcademicGroupName is null &&
-        !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicCommunityExtraction &&
+        request.AcademicGroupName is null && request.AcademicGroupCode is null && request.AcademicBatchExtraRules is null &&
+        !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicScheduleReview && !request.IsAcademicCommunityExtraction &&
         !request.IsAcademicChronologicalRead && !request.IsAcademicMemoryLearning && !request.IsAcademicGroupBackground && !request.IsMemoryEditing;
 
     internal static bool IsModelId(string? id) => !string.IsNullOrEmpty(id) && id.Length <= 128 &&

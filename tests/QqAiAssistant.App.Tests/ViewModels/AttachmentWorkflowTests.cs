@@ -72,6 +72,32 @@ public sealed class AttachmentWorkflowTests
     }
 
     [Fact]
+    public async Task RepeatedQqAttachmentSelectionKeepsTheSelectedState()
+    {
+        const string conversation = "10001";
+        var start = DateTimeOffset.Parse("2026-10-26T00:00:00Z");
+        var session = new Session();
+        using var model = new MainWindowViewModel(new LocalMessageQueryService(new Store()),
+            [new GroupOptionViewModel(conversation, "合成群")],
+            new TimeRangeViewModel(start, start.AddDays(1), TimeZoneInfo.Utc), liveSession: session);
+        model.ConfigureAttachmentWorkspace(new Workspace());
+        var proposal = session.ScopeManager.Propose(new QueryScope([conversation], start, start.AddDays(1)));
+        session.ScopeManager.Apply(proposal, session.ScopeManager.Confirm(proposal));
+        var option = new InboxAttachmentOption("synthetic-message", 0, "合成附件.txt", conversationId: conversation);
+
+        await model.PrepareQqAttachmentAsync(option);
+        var selected = Assert.Single(model.AttachedDocuments);
+        Assert.Contains("已选 1 个附件", model.AttachmentStatus);
+        var selectedStatus = model.AttachmentStatus;
+
+        await model.PrepareQqAttachmentAsync(option);
+
+        Assert.Same(selected, Assert.Single(model.AttachedDocuments));
+        Assert.Equal(selectedStatus, model.AttachmentStatus);
+        Assert.False(model.IsAttachmentBusy);
+    }
+
+    [Fact]
     public async Task CancelOrNewChatCannotAddALateImport()
     {
         using var model = Model(); var completion = new TaskCompletionSource<AttachmentDocumentInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -132,13 +158,19 @@ public sealed class AttachmentWorkflowTests
         return new(new LocalMessageQueryService(new Store()), [], new TimeRangeViewModel(start, start.AddDays(1), TimeZoneInfo.Utc));
     }
     private sealed class Store : IMessageQueryStore { public IReadOnlyList<CanonicalMessage> SnapshotMessages() => []; }
-    private sealed class Session : ILiveDesktopSession
+    private sealed class Session : ILiveDesktopSession, IDesktopQqAttachmentSession
     {
         public ActiveQueryScopeManager ScopeManager { get; } = new();
         public event Action<DesktopSessionStatus>? StatusChanged { add { } remove { } }
         public Task<IReadOnlyList<DesktopGroup>> ConnectAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<DesktopGroup>>([]);
         public Task SynchronizeAsync(IReadOnlyList<DesktopCollectionChoice> groups, DateTimeOffset start, DateTimeOffset end, CancellationToken token) => Task.CompletedTask;
         public void StopCollection() { }
+        public Task<AttachmentDocumentInfo> PrepareQqAttachmentAsync(Guid generation, string messageId, int elementPosition,
+            CancellationToken cancellationToken = default)
+        {
+            ScopeManager.GetActive(generation);
+            return Task.FromResult(new AttachmentDocumentInfo(new string('B', 64), "合成附件.txt", "txt", 1, 4, false, ""));
+        }
     }
     private sealed class Client : ILocalAiClient
     {

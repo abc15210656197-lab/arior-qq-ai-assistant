@@ -208,7 +208,8 @@ public sealed partial class MainWindowViewModel
             var info = await session.PrepareQqAttachmentAsync(active.Generation, option.MessageId, option.Position, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             _chatScopeManager!.GetActive(active.Generation);
-            if (!_disposed && AddPreparedAttachmentCore(info)) AttachmentStatus = $"已选 {_attachedDocuments.Count} 个附件；发送问题时使用。";
+            if (!_disposed && (AddPreparedAttachmentCore(info) || _attachedDocuments.Any(item => item.Id == info.Id)))
+                AttachmentStatus = $"已选 {_attachedDocuments.Count} 个附件；发送问题时使用。";
         }
         catch (OperationCanceledException) { if (!_disposed) AttachmentStatus = "附件读取已取消或超时，请重试。"; }
         catch (Exception exception) { if (!_disposed) AttachmentStatus = AttachmentFailureMessage(exception); }

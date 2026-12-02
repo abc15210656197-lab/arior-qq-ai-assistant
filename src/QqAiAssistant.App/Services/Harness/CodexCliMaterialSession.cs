@@ -11,6 +11,7 @@ public sealed class CodexCliMaterialSession : IDisposable
     private readonly HarnessMaterialMcpServer _server;
     private readonly HarnessMaterialSetHandle _handle;
     private readonly HarnessQuestionImageMaterials _images;
+    private readonly HarnessFileMaterialSource? _files;
     private bool _disposed;
 
     private CodexCliMaterialSession(HarnessMaterialMcpServer server, HarnessMaterialSetHandle handle,
@@ -19,12 +20,14 @@ public sealed class CodexCliMaterialSession : IDisposable
         _server = server;
         _handle = handle;
         _images = images;
+        _files = files;
         Tools = new CodexCliMaterialTools(handle.Url, token, mediaOffer,
             () => _images.Status.DeliveredSourceIds,
             files is null ? null : () => files.ReturnedSourceMessageIds);
     }
 
     public CodexCliMaterialTools Tools { get; }
+    public HarnessFileReadStatus FileStatus => _files?.ReadStatus ?? HarnessFileReadStatus.Empty;
     public HarnessImageReadStatus ImageStatus => _images.Status;
 
     internal static async Task<CodexCliMaterialSession> OpenAsync(HarnessMaterialMcpServer server, string token, Guid generation,

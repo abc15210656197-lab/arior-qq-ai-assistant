@@ -82,7 +82,7 @@ internal static class AcademicChatImportService
         CancellationToken cancellationToken,
         IReadOnlyList<AcademicChatContextTurn>? recentTurns = null,
         IReadOnlyDictionary<string, MentionedSourceDetail>? mentionedSourceDetails = null,
-        QueryScope? sourceScope = null)
+        QueryScope? sourceScope = null, Func<AiRequest, CancellationToken, Task<AiCompletion>>? send = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         var nowLocal = DateTimeOffset.UtcNow.ToOffset(BeijingOffset);
@@ -109,7 +109,7 @@ internal static class AcademicChatImportService
 
         // Manual chat import uses Codex's normal visual attachments. AcademicImages belongs to
         // the background extractor's request contract and is rejected on this kind of request.
-        var effectiveClient = client is CodexCliAiClient codex && attachedImages.Count > 0
+        var effectiveClient = send is null && client is CodexCliAiClient codex && attachedImages.Count > 0
             ? codex.WithImages(attachedImages)
             : client;
 
@@ -120,7 +120,8 @@ internal static class AcademicChatImportService
             MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
         };
 
-        var completion = await effectiveClient.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+        var completion = await (send is null ? effectiveClient.CompleteAsync(request, cancellationToken) :
+            send(request, cancellationToken)).ConfigureAwait(false);
         if (completion.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(completion.Answer))
             throw new LocalAiException("incomplete", "模型未能完成事项整理，请重试。");
 

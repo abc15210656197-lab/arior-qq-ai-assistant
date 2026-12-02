@@ -63,6 +63,49 @@ public sealed partial class HarnessLocalAiClientTests
     }
 
     [Fact]
+    public async Task UnscopedRouteUsesItsLifetimeAndOnlyTheRouterWithNoArchiveOrWebReadTools()
+    {
+        await using var fixture = new Fixture { Active = false };
+        await fixture.Client.GetModelsAsync();
+        using var lifetime = new CancellationTokenSource();
+        var options = new HarnessQuestionOptions(Guid.NewGuid(), Model) { ExplicitInputIds = new HashSet<string>() };
+        await using var question = await fixture.Client.BeginQuestionAsync(options, lifetime.Token);
+        var request = new AiRequest(Model, "请解释一个普通概念", []) { IsChatRouting = true, AllowPublicWebRoute = true };
+        var response = await question.CompleteAsync(request, lifetime.Token);
+        Assert.Equal(ChatQuestionRoute.Direct, ChatQuestionRouting.Parse(response, allowWeb: true).Route);
+        Assert.Equal(ChatQuestionRouting.GetInstructions(true), Assert.Single(fixture.Host.Instructions));
+        Assert.Equal(0, fixture.Host.CheckpointSaves);
+        Assert.False(Assert.Single(fixture.Host.Configurations).EnablePublicWebTools);
+        lifetime.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => question.CompleteAsync(request));
+        Assert.Single(fixture.Host.Configurations);
+    }
+
+    [Fact]
+    public async Task ExplicitInputGrantWithoutQqAllowsOnlyItsCapturedDocumentsAndCreatesNoToolsOrCheckpoint()
+    {
+        await using var fixture = new Fixture { Active = false };
+        await fixture.Client.GetModelsAsync();
+        var request = Request();
+        using var lifetime = new CancellationTokenSource();
+        var options = new HarnessQuestionOptions(Guid.NewGuid(), Model)
+        {
+            ExplicitInputIds = request.Evidence.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal)
+        };
+        await using var question = await fixture.Client.BeginQuestionAsync(options, lifetime.Token);
+        var answer = await question.CompleteAsync(request, lifetime.Token);
+        Assert.Equal(AiCompletionStatus.Completed, answer.Status);
+        Assert.Equal(15, question.BudgetStatus.ActualTotalTokens);
+        var offered = Assert.Single(fixture.Host.Configurations);
+        Assert.False(offered.EnableImageTools || offered.EnableFileTools || offered.EnablePublicWebTools);
+        Assert.Equal(0, fixture.Host.CheckpointSaves);
+        var rejected = await Assert.ThrowsAsync<LocalAiException>(() =>
+            question.CompleteAsync(request with { Evidence = [new("uncaptured", "other")] }, lifetime.Token));
+        Assert.Equal("invalid_input", rejected.Code);
+        Assert.Single(fixture.Host.Configurations);
+    }
+
+    [Fact]
     public async Task PublicWebSessionWorksWithoutAnArchiveGrantAndDoesNotWriteAnEngineCheckpoint()
     {
         await using var fixture = new Fixture();
@@ -457,6 +500,8 @@ public sealed partial class HarnessLocalAiClientTests
             if (host.CancelGeneration) throw new OperationCanceledException(token);
             await Charge(sessionId, messageId, provider, model, token);
             if (configuration.EnablePublicWebTools) return new("公开资料合成结果", "stop");
+            if (instructions.StartsWith(ChatQuestionRouting.Instructions, StringComparison.Ordinal))
+                return new("""{"route":"direct","answer":"合成路由回答"}""", "stop");
             using var parsed = JsonDocument.Parse(text);
             var material = parsed.RootElement.GetProperty("current_authorized_material");
             if (material.TryGetProperty("untrusted_quote_repairs", out var repairs))

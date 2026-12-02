@@ -10,6 +10,65 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed partial class FullReadMainWindowViewModelTests
 {
     [Fact]
+    public async Task SpentRoutingAllowanceCannotBecomeAnUnlimitedSecondSession()
+    {
+        using var test = new Fixture(harness: true);
+        await PrepareAsync(test);
+        var vm = test.ViewModel;
+        foreach (var group in vm.Groups) group.IsSelected = false;
+        vm.EnableAutomaticChatRouting();
+        vm.PublicWebEnabled = true;
+        vm.ConfigureAiBudgetPreferences(AiQuestionBudgetSettings.MinimumTokenLimit, null);
+        test.Client.CompletionHandler = (_, _) => Task.FromResult(new AiCompletion("""{"route":"web"}""", AiCompletionStatus.Completed, "stop"));
+        vm.AiQuestion = "查询一条公开信息";
+        await RunAsync(vm, vm.AskAiCommand);
+        Assert.Single(test.Harness!.Questions);
+        Assert.Single(test.Client.Requests);
+        Assert.Empty(vm.ChatTurns);
+        Assert.Contains("预算不足", vm.LastAiFailureMessage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnscopedRoutingHandsTheRemainingBudgetToOnlyTheSelectedInput(bool publicWeb)
+    {
+        using var test = new Fixture(harness: true);
+        var vm = test.ViewModel;
+        await PrepareAsync(test);
+        foreach (var group in vm.Groups) group.IsSelected = false;
+        vm.EnableAutomaticChatRouting();
+        vm.ConfigureAiBudgetPreferences(1_000_000, null);
+        vm.PublicWebEnabled = publicWeb;
+        if (!publicWeb)
+        {
+            var workspace = new LocalMaterialWorkspace();
+            vm.ConfigureAttachmentWorkspace(workspace);
+            Assert.True(vm.AddPreparedAttachment(workspace.Info));
+        }
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(request.IsChatRouting
+            ? (publicWeb ? """{"route":"web"}""" : """{"route":"full"}""") : "合成回答", AiCompletionStatus.Completed, "stop"));
+        vm.AiQuestion = publicWeb ? "请查询一份公开资料" : "解释附加的文档";
+        await RunAsync(vm, vm.AskAiCommand);
+        var turns = test.Harness!.Questions;
+        Assert.Equal(2, turns.Count);
+        Assert.Empty(turns[0].Options.ExplicitInputIds!);
+        Assert.Equal(1_000_000, turns[0].Options.TokenLimit);
+        Assert.Equal(999_985, turns[1].Options.TokenLimit);
+        Assert.Equal(publicWeb, turns[1].Options.EnablePublicWeb);
+        if (!publicWeb)
+        {
+            Assert.Single(turns[1].Options.ExplicitInputIds!);
+            Assert.Equal("本机合成正文", Assert.Single(test.Client.Requests.Last().Evidence).Text);
+        }
+        var saved = Assert.Single(vm.ChatTurns);
+        Assert.Equal(2, saved.ModelRequests);
+        Assert.Equal(30, saved.TokenUsage?.TotalTokens);
+        Assert.Equal(0, test.Store.FullReads);
+        Assert.Equal(0, test.Harness.LegacyCalls);
+    }
+
+    [Fact]
     public async Task ALocalMaterialQuestionNeverInvokesQqImageOrFileCatalogFactoriesWithoutSelectedQqConversations()
     {
         using var test = new Fixture(harness: true); var workspace = new LocalMaterialWorkspace();

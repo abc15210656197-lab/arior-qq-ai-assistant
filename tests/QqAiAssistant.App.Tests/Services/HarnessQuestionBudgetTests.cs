@@ -198,11 +198,9 @@ public sealed class HarnessQuestionBudgetTests
     }
 
     [Theory]
-    [InlineData(100_000, 1, 100_001)]
-    [InlineData(1, 129, 130)]
     [InlineData(-1, 1, 0)]
     [InlineData(1, 1, 3)]
-    public async Task InvalidOrOverrunUsageIsTerminalAndNeverReleasesProtection(long input, long output, long total)
+    public async Task InvalidUsageIsTerminalAndNeverReleasesProtection(long input, long output, long total)
     {
         var budget = new HarnessQuestionBudget(_ => true);
         var lease = budget.BeginQuestion(Binding(), true);
@@ -212,6 +210,26 @@ public sealed class HarnessQuestionBudgetTests
             call.Complete(new(input, output, total))).Code);
         Assert.Equal(call.Reservation, budget.GetStatus(lease).UncertainReservedTokens);
         Assert.Equal(HarnessBudgetState.UsageUnknown, budget.GetStatus(lease).State);
+    }
+
+    [Theory]
+    [InlineData(100_000, 1)]
+    [InlineData(1, 129)]
+    public async Task ConfirmedOverrunIsCountedOnceAndBlocksFurtherCalls(long input, long output)
+    {
+        var budget = new HarnessQuestionBudget(_ => true);
+        var lease = budget.BeginQuestion(Binding(), true);
+        await using var call = await budget.BeginCallAsync(lease, "one", HarnessProviderRequestKind.ChatCompletions, Body());
+        call.MarkSent();
+        Assert.Equal("harness_budget_exceeded", Assert.Throws<HarnessQuestionBudgetException>(() =>
+            call.Complete(new(input, output, input + output))).Code);
+        budget.Revoke(lease);
+        var status = budget.GetStatus(lease);
+        Assert.Equal(input + output, status.ActualTotalTokens);
+        Assert.Equal(0, status.UncertainReservedTokens);
+        Assert.Equal(HarnessBudgetState.BudgetExceeded, status.State);
+        Assert.Equal("harness_budget_exceeded", (await Assert.ThrowsAsync<HarnessQuestionBudgetException>(() =>
+            budget.BeginCallAsync(lease, "next", HarnessProviderRequestKind.ChatCompletions, Body()))).Code);
     }
 
     [Fact]

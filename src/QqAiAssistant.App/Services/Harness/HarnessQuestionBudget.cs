@@ -44,7 +44,7 @@ public sealed class HarnessQuestionBinding
     public int MaximumOutputTokens { get; }
     public IReadOnlySet<string> AllowedToolNames { get; }
     public IReadOnlyDictionary<string, long> AuthorizedImageTokenBounds { get; }
-    internal CancellationToken? PublicWebLifetime { get; init; }
+    internal CancellationToken? IndependentLifetime { get; init; }
     internal static bool ToolName(string? name) => name is { Length: >= 1 and <= 128 } &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
     internal static bool ImageHash(string? hash) => hash?.Length == 64 && hash.All(char.IsAsciiHexDigit);
@@ -203,7 +203,13 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
     {
         Own(lease);
         HarnessBudgetCall? active;
-        lock (lease.Sync) { lease.State = HarnessBudgetState.Revoked; active = lease.Active; }
+        lock (lease.Sync)
+        {
+            // Closing the host session must preserve the terminal accounting reason for the receipt.
+            if (lease.State is not (HarnessBudgetState.BudgetExceeded or HarnessBudgetState.UsageUnknown))
+                lease.State = HarnessBudgetState.Revoked;
+            active = lease.Active;
+        }
         if (active is not null) Abandon(active);
     }
 
@@ -240,6 +246,7 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
                     throw Error(lease, "harness_usage_unknown");
                 }
                 lease.Usage.Add(usage);
+                lease.LatestUsage = usage;
                 // Without a sent output cap the reservation's output part is only an estimate; real usage is still counted
                 // against the question's token limit below.
                 var capped = !call.Request.OutputUncapped;
@@ -247,12 +254,10 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
                     usage!.InputTokens > call.Request.InputReservationTokens ||
                     lease.Binding.TokenLimit != 0 && lease.Usage.Usage!.TotalTokens > lease.Binding.TokenLimit)
                 {
-                    lease.Uncertain = checked(lease.Uncertain + call.Reservation);
-                    if (lease.State != HarnessBudgetState.Revoked) lease.State = HarnessBudgetState.UsageUnknown;
-                    throw Error(lease, "harness_usage_unknown");
+                    if (lease.State != HarnessBudgetState.Revoked) lease.State = HarnessBudgetState.BudgetExceeded;
+                    throw Error(lease, "harness_budget_exceeded");
                 }
                 EnsureOpenAndScoped(lease);
-                lease.LatestUsage = usage;
             }
         }
         finally { if (call.Finished) call.ReleaseGate(); }
@@ -293,8 +298,8 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
         bool active;
         try
         {
-            active = lease.Binding.PublicWebLifetime is { } web
-                ? !web.IsCancellationRequested : _scopeIsActive(lease.Binding.ScopeGeneration);
+            active = lease.Binding.IndependentLifetime is { } lifetime
+                ? !lifetime.IsCancellationRequested : _scopeIsActive(lease.Binding.ScopeGeneration);
         }
         catch { active = false; }
         if (!active) { lease.State = HarnessBudgetState.Revoked; throw Error(lease, "harness_scope_revoked"); }

@@ -123,8 +123,12 @@ internal sealed class QqImagePreviewService : IDisposable
         foreach (var message in messages)
         {
             if (message.GroupId != conversationId || _loaded.ContainsKey(message.MessageId)) continue;
-            _loaded.Add(message.MessageId, new(message.ServerTimestampUtc, message.Elements
-                .Where(element => element.Kind == MessageElementKind.Image).Select(element => element.Position).ToHashSet()));
+            HashSet<int>? positions = null;
+            foreach (var element in message.Elements)
+                if (element.Kind == MessageElementKind.Image) (positions ??= []).Add(element.Position);
+            if (positions is null) continue;
+
+            _loaded.Add(message.MessageId, new(message.ServerTimestampUtc, positions));
             _loadedOrder.AddLast(message.MessageId);
             while (_loaded.Count > MaximumLoadedMessages)
             {

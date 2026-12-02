@@ -42,10 +42,11 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
     public const int MaximumPageTextBytes = 7000;
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private sealed class SetState(HarnessMaterialSetHandle handle, AiEvidence[] evidence, HarnessImageMaterialView? images,
-        HarnessFileMaterialView? files, CancellationToken? publicWebLifetime)
+        HarnessFileMaterialView? files, CancellationToken? publicWebLifetime, CancellationToken? inputLifetime = null)
     {
         internal HarnessImageMaterialView? Images { get; } = images;
         internal HarnessFileMaterialView? Files { get; } = files;
+        internal CancellationToken? Lifetime { get; } = inputLifetime ?? publicWebLifetime;
         internal PublicWebMaterial? Web { get; } = publicWebLifetime is { } lifetime ? new(lifetime) : null;
         internal HarnessMaterialSetHandle Handle { get; } = handle;
         internal Dictionary<string, AiEvidence> Units { get; } = evidence.ToDictionary(e => e.MessageId, StringComparer.Ordinal);
@@ -105,17 +106,16 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
     /// <summary>A set for a Codex CLI turn: image and PDF page reads return the picture in the tool result.</summary>
     internal HarnessMaterialSetHandle RegisterInlineImageSet(Guid scopeGeneration, HarnessImageMaterialView? images,
         HarnessFileMaterialView? files)
-    {
-        var handle = RegisterMaterialSetCore(scopeGeneration, [], images, files, null);
-        _sets[handle.Id].InlineImages = true;
-        return handle;
-    }
+        => RegisterMaterialSetCore(scopeGeneration, [], images, files, null, inlineImages: true);
+
+    internal HarnessMaterialSetHandle RegisterEmptySet(Guid generation, CancellationToken lifetime) =>
+        RegisterMaterialSetCore(generation, [], null, null, null, lifetime);
 
     internal HarnessMaterialSetHandle RegisterPublicWebSet(Guid scopeGeneration, CancellationToken lifetime) =>
         RegisterMaterialSetCore(scopeGeneration, [], null, null, lifetime);
 
     private HarnessMaterialSetHandle RegisterMaterialSetCore(Guid scopeGeneration, IReadOnlyList<AiEvidence> evidence,
-        HarnessImageMaterialView? images, HarnessFileMaterialView? files, CancellationToken? publicWebLifetime)
+        HarnessImageMaterialView? images, HarnessFileMaterialView? files, CancellationToken? publicWebLifetime, CancellationToken? inputLifetime = null, bool inlineImages = false)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         if (scopeGeneration == Guid.Empty) throw new HarnessMaterialReadException("invalid_scope");
@@ -141,13 +141,18 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
                 if (bytes > FullReadPlanner.MaximumFullReadTextBytes) throw new HarnessMaterialReadException("material_limit");
             }
             var handle = new HarnessMaterialSetHandle(this, scopeGeneration, _baseUri, captured.Length);
-            var state = new SetState(handle, captured, images, files, publicWebLifetime);
+            var state = new SetState(handle, captured, images, files, publicWebLifetime, inputLifetime) { InlineImages = inlineImages };
             Check(state); _sets[handle.Id] = state; return handle;
         }
     }
     public void Revoke(HarnessMaterialSetHandle handle)
     {
-        var set = Own(handle);
+        ValidateOwner(handle);
+        SetState set;
+        lock (_lifecycle)
+        {
+            if (!_sets.TryRemove(handle.Id, out set!)) return;
+        }
         lock (set.Sync)
         {
             if (set.Revoked) return;
@@ -156,7 +161,8 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             set.Ranges.Clear();
             set.Web?.Clear();
         }
-        set.Cancellation.Cancel();
+        try { set.Cancellation.Cancel(); }
+        finally { set.Cancellation.Dispose(); }
     }
     public HarnessMaterialReadCoverage GetReadCoverage(HarnessMaterialSetHandle handle)
     {
@@ -203,11 +209,18 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
                 Authenticate(request);
                 var setId = request.Path.Split('/').Last();
                 if (!request.Path.StartsWith("/v1/materials/", StringComparison.Ordinal) || !Guid.TryParseExact(setId, "N", out var guid) ||
-                    !_sets.TryGetValue(guid, out var set) || request.Path != "/v1/materials/" + guid.ToString("N"))
+                    request.Path != "/v1/materials/" + guid.ToString("N"))
                     throw new HarnessMaterialReadException("material_set_not_found");
+                SetState set;
+                CancellationTokenSource linked;
+                lock (_lifecycle)
+                {
+                    if (!_sets.TryGetValue(guid, out set!)) throw new HarnessMaterialReadException("material_scope_revoked");
+                    linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, set.Cancellation.Token,
+                        set.Lifetime ?? CancellationToken.None);
+                }
+                using var operation = linked;
                 Check(set);
-                using var operation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, set.Cancellation.Token,
-                    set.Web?.Lifetime ?? CancellationToken.None);
                 if (request.Method != "POST")
                 { await HarnessProviderGateway.WriteJsonAsync(stream, 405, RpcError(null, -32600), token).ConfigureAwait(false); return; }
                 if (request.Body.Length > 32 * 1024) throw new HarnessMaterialReadException("invalid_rpc");
@@ -263,7 +276,7 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             lock (set.Sync)
             {
                 Check(set);
-                if (set.Web is not null) throw new HarnessMaterialReadException("unknown_material_tool");
+                if (set.Lifetime is not null) throw new HarnessMaterialReadException("unknown_material_tool");
                 return tool switch
                 {
                     ListToolName => (ListPage(set, id, args), null),
@@ -395,17 +408,21 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         bool active;
         try
         {
-            active = !set.Revoked && (set.Web is { } web
-                ? !web.Lifetime.IsCancellationRequested : _scopeIsActive(set.Handle.ScopeGeneration));
+            active = !set.Revoked && (set.Lifetime is { } lifetime
+                ? !lifetime.IsCancellationRequested : _scopeIsActive(set.Handle.ScopeGeneration));
         }
         catch { active = false; }
         if (!active) throw new HarnessMaterialReadException("material_scope_revoked");
     }
     private SetState Own(HarnessMaterialSetHandle handle)
     {
+        ValidateOwner(handle);
+        return _sets.TryGetValue(handle.Id, out var set) ? set : throw new HarnessMaterialReadException("material_scope_revoked");
+    }
+    private void ValidateOwner(HarnessMaterialSetHandle handle)
+    {
         ArgumentNullException.ThrowIfNull(handle);
-        if (!ReferenceEquals(handle.Owner, this) || !_sets.TryGetValue(handle.Id, out var set)) throw new ArgumentException("Material set belongs to a different server.");
-        return set;
+        if (!ReferenceEquals(handle.Owner, this)) throw new ArgumentException("Material set belongs to a different server.");
     }
     private void Authenticate(HarnessProviderGateway.Incoming request)
     {
@@ -423,7 +440,6 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         foreach (var client in _clients.Values) client.Dispose();
         if (_acceptLoop is not null) await _acceptLoop.ConfigureAwait(false);
         try { await Task.WhenAll(_requests.Values).ConfigureAwait(false); } catch { }
-        foreach (var set in _sets.Values) set.Cancellation.Dispose();
         _shutdown.Dispose(); CryptographicOperations.ZeroMemory(_token);
     }
 }

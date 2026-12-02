@@ -444,6 +444,24 @@ public sealed class QqImagePreviewServiceTests
     }
 
     [Fact]
+    public async Task TextPagesDoNotEvictAlreadyLoadedImageMessages()
+    {
+        var image = Message("earlier-image");
+        var textMessages = Enumerable.Range(0, QqImagePreviewService.MaximumLoadedMessages + 1)
+            .Select(index => Message("text-" + index, kind: MessageElementKind.Text)).ToArray();
+        using var fixture = new Fixture([image, ..textMessages]);
+        fixture.Show(image);
+        fixture.Show(textMessages);
+
+        var text = await fixture.Service.ReadAsync(Conversation, textMessages[^1].MessageId, 0);
+        var preview = await fixture.Service.ReadAsync(Conversation, image.MessageId, 0);
+
+        Assert.Equal(QqImagePreviewState.OutsideView, text.State);
+        Assert.Equal(QqImagePreviewState.Ready, preview.State);
+        Assert.Equal(1, fixture.Transport.Calls);
+    }
+
+    [Fact]
     public async Task CorruptImageIsUnavailableWithSafeFixedNoticeAndNoDiskOrAiSideEffect()
     {
         var message = Message("corrupt");

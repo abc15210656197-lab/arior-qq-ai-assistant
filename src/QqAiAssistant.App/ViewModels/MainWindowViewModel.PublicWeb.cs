@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Harness;
@@ -8,6 +9,11 @@ namespace QqAiAssistant.App.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    private const string PublicWebInputDescription = "联网检索使用当轮问题。明确要求重新打开链接时，可附上上一轮由你输入且已打开的公开网址。";
+    private static readonly Regex ReopenPublicWebLink = new(
+        @"^(?:请(?:帮我)?|帮我)?\s*(?:重新|再)?\s*(?:打开|查看)\s*(?:刚才|上一轮|上次)的?(?:那(?:一)?个)?(?:公开)?(?:网页|网址|链接)[。！!？?]?$",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
     private bool _publicWebEnabled;
 
     public bool PublicWebEnabled
@@ -48,10 +54,8 @@ public sealed partial class MainWindowViewModel
         AiEvidenceNotice = string.Empty;
         AiLoadingHeadline = "正在联网检索与回答";
         SetAiStage("准备联网回答");
-        AiLoadingDetail = "仅发送当前问题。";
-        EnterAiLoadingStep("web_prep", AiLoadingStepKind.Web, "正在连接公开网页检索…", "已连接公开网页检索", "仅发送当前问题");
-        IHarnessQuestionSession? session = null;
-        AiQuestionBudgetLedger? budget = null;
+        AiLoadingDetail = PublicWebInputDescription;
+        var budget = new AiQuestionBudgetLedger(settings, request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
         try
         {
             if (!await BeginPendingChatTurnAsync(question, includeInModelContext: false))
@@ -60,8 +64,8 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             token.ThrowIfCancellationRequested();
-            (session, budget) = await ExecuteIsolatedPublicWebCoreAsync(question, model, client, ensureRuntime,
-                reasoningEffort, effortLabel, settings, version, token, routedOnDemand: false);
+            await ExecuteIsolatedPublicWebCoreAsync(question, model, client, ensureRuntime,
+                reasoningEffort, effortLabel, settings, version, token, routedOnDemand: false, existingBudget: budget);
             DiagnosticEvents.Record(DiagnosticOperation.AskAi, DiagnosticOutcome.Succeeded,
                 milliseconds: _aiStopwatch?.ElapsedMilliseconds ?? 0, tokens: _answerTokenUsage?.TotalTokens ?? 0);
         }
@@ -75,12 +79,11 @@ public sealed partial class MainWindowViewModel
         }
         catch (Exception error)
         {
-            var harnessFailure = CaptureHarnessBudgetFailure(session);
-            if (((IAiQuestionBudgetFailure?)harnessFailure ?? error as IAiQuestionBudgetFailure) is { } failure)
+            if (error is IAiQuestionBudgetFailure failure)
                 ReportAiBudgetFailure(failure);
             PreserveAiDraft(question);
-            AiRuntimeStatus = harnessFailure?.Message ?? (error is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException
-                ? error.Message : "联网请求未完成，可恢复问题后重试。");
+            AiRuntimeStatus = error is LocalAiException or CliProxyRuntimeException or AiQuestionBudgetException
+                ? error.Message : "联网请求未完成，可恢复问题后重试。";
             AiEvidenceNotice = AiRuntimeStatus;
             RecordAiFailure(question, AiRuntimeStatus, cancelled: false);
             SetWorkspaceNotice(AiRuntimeStatus);
@@ -89,47 +92,52 @@ public sealed partial class MainWindowViewModel
         finally
         {
             CaptureRoutingUsage(budget);
-            CaptureHarnessUsage(session);
-            if (session is not null)
-            {
-                try { await session.DisposeAsync(); }
-                catch { SetWorkspaceNotice("本次联网会话的结束清理未能确认。"); }
-            }
             await MarkPendingChatTurnInterruptedAsync();
             await ChatHistorySaveTask;
             FinishAiOperation();
         }
     }
 
-    private async Task<(IHarnessQuestionSession? Session, AiQuestionBudgetLedger? Budget)> ExecuteIsolatedPublicWebCoreAsync(
+    private async Task ExecuteIsolatedPublicWebCoreAsync(
         string question, string model, ILocalAiClient client, Func<CancellationToken, Task>? ensureRuntime,
         string? reasoningEffort, string effortLabel, AiQuestionBudgetSettings settings, long version,
-        CancellationToken token, bool routedOnDemand, AiQuestionBudgetLedger? existingBudget = null,
-        AiTokenUsage? priorUsage = null, int priorRequests = 0, int priorUsageRequests = 0,
-        string? resolvedWebQuestion = null, bool allowScopedHistory = true)
+        CancellationToken token, bool routedOnDemand, AiQuestionBudgetLedger existingBudget,
+        bool allowScopedHistory = true)
     {
-        var effectiveWebQuestion = string.IsNullOrWhiteSpace(resolvedWebQuestion) ? question : resolvedWebQuestion.Trim();
+        string? reopenedUrl = null;
+        if (ReopenPublicWebLink.IsMatch(question))
+        {
+            reopenedUrl = GetPreviouslyOpenedUserWebUrl();
+            if (reopenedUrl is null)
+            {
+                AiAnswer = "请把要打开的公开链接粘贴到当前问题里。";
+                AiEvidenceNotice = "未发起公开联网检索。";
+                AiRuntimeStatus = "等待公开链接。";
+                CaptureQuestionUsage(existingBudget, null);
+                AddChatTurn(question, "联网提示", null, token, includeInModelContext: false);
+                return;
+            }
+        }
         var modelLabel = routedOnDemand ? $"{model} · {effortLabel} · 按需联网" : $"{model} · {effortLabel} · 联网";
         IHarnessQuestionSession? session = null;
-        AiQuestionBudgetLedger? budget = existingBudget;
+        var budget = existingBudget;
         try
         {
+            if (!routedOnDemand)
+                EnterAiLoadingStep("web_prep", AiLoadingStepKind.Web, "正在连接公开网页检索…", "已连接公开网页检索");
             if (ensureRuntime is not null) await ensureRuntime(token);
             if (client is IHarnessQuestionLifecycle lifecycle)
             {
-                var options = new HarnessQuestionOptions(Guid.NewGuid(), model, reasoningEffort, settings.TokenLimit,
+                var options = new HarnessQuestionOptions(Guid.NewGuid(), model, reasoningEffort, budget.NextHarnessLimit(),
                     MaximumOutputTokens: settings.MaximumOutputTokens) { EnablePublicWeb = true };
                 session = await lifecycle.BeginQuestionAsync(options, token);
+                budget.Track(session);
                 client = session;
             }
-            else if (budget is null)
-            {
-                budget = new(settings, request => client is ILocalAiRequestInputSizer sizer
-                    ? sizer.GetInputUtf8ByteUpperBound(request) : LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request));
-            }
+            else budget.SizeWith(client);
 
-            // Strictly isolated: never attach QQ archive evidence, workspace memory, or dynamic context memory.
-            var webRequest = new AiRequest(model, effectiveWebQuestion, [])
+            // The isolated request accepts user input and the single verified URL requested for reopening.
+            var webRequest = new AiRequest(model, reopenedUrl is null ? question : $"{question}\n公开链接：{reopenedUrl}", [])
             {
                 EnablePublicWeb = true,
                 ReasoningEffort = reasoningEffort,
@@ -155,9 +163,9 @@ public sealed partial class MainWindowViewModel
                 }
             });
             SetAiStage("正在联网回答");
-            AiLoadingDetail = routedOnDemand ? "已按需切换公开联网检索（不发送本地群聊原文）。" : "仅发送当前问题。";
+            AiLoadingDetail = reopenedUrl is null ? "联网检索仅接收当前问题。" : "联网检索接收当前问题和你要求重新打开的公开网址。";
             EnterAiLoadingStep("web_search", AiLoadingStepKind.Web, "正在搜索公开网页…", "已完成公开网页搜索");
-            var response = await CompleteChatRouteRequestAsync(client, webRequest, budget, null, token, progress);
+            var response = await CompleteChatRouteRequestAsync(client, webRequest, session is null ? budget : null, null, token, progress);
             if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
                 throw new LocalAiException("incomplete", "联网回答没有完整返回，可恢复问题后重试。");
             var sources = AnswerLinkPolicy.CapturePublicSources(response.PublicWebSources);
@@ -165,46 +173,39 @@ public sealed partial class MainWindowViewModel
             AiAnswer = response.Answer;
             var opened = sources.Count(source => source.WasOpened);
             var prefix = routedOnDemand ? "按需联网" : "联网模式";
+            if (reopenedUrl is not null) prefix += " · 重新打开上轮公开链接";
             AiEvidenceNotice = opened > 0 ? $"{prefix} · 已打开 {opened} 个网页"
                 : sources.Length > 0 ? $"{prefix} · 已取得搜索出处" : $"{prefix} · 本轮没有可核验的网页出处";
             AiRuntimeStatus = "联网回答已返回。";
-            CaptureRoutingUsage(budget);
-            CaptureHarnessUsage(session);
-            if (priorRequests > 0)
-            {
-                _answerModelRequests += priorRequests;
-                _answerUsageRequests += priorUsageRequests;
-                if (priorUsage is not null)
-                    _answerTokenUsage = _answerTokenUsage is null ? priorUsage : CombineTokenUsage(priorUsage, _answerTokenUsage);
-            }
+            CaptureQuestionUsage(budget, session);
             AddChatTurn(question, modelLabel, null, token, includeInModelContext: false, publicWebSources: sources,
                 allowScopedHistory: allowScopedHistory);
-            if (routedOnDemand && session is not null)
-            {
-                try { await session.DisposeAsync(); }
-                catch { SetWorkspaceNotice("本次联网会话的结束清理未能确认。"); }
-                session = null;
-            }
-            return (session, budget);
         }
-        catch
+        catch (Exception error) when (error is not OperationCanceledException && CaptureHarnessBudgetFailure(session) is { } failure)
         {
-            if (routedOnDemand && session is not null)
+            throw new AiQuestionBudgetException(failure.Code, failure.Message, budget.Snapshot, error);
+        }
+        finally
+        {
+            if (session is not null)
             {
-                CaptureHarnessUsage(session);
+                budget.Seal(session);
+                CaptureQuestionUsage(budget, session);
                 try { await session.DisposeAsync(); }
                 catch { SetWorkspaceNotice("本次联网会话的结束清理未能确认。"); }
             }
-            throw;
         }
     }
 
-    private static AiTokenUsage CombineTokenUsage(AiTokenUsage first, AiTokenUsage second) => new(
-        first.InputTokens + second.InputTokens,
-        first.OutputTokens + second.OutputTokens,
-        first.TotalTokens + second.TotalTokens)
+    private string? GetPreviouslyOpenedUserWebUrl()
     {
-        CachedInputTokens = (first.CachedInputTokens ?? 0) + (second.CachedInputTokens ?? 0),
-        CachedInputReportedRequests = first.CachedInputReportedRequests + second.CachedInputReportedRequests
-    };
+        var previous = ChatTurns.LastOrDefault(turn => turn.HistoryStatus == ChatHistoryTurnStatus.Completed);
+        if (previous?.PublicWebSources is not { Length: > 0 } sources ||
+            !GetCurrentEligibleHistoryTurns().Any(turn => ReferenceEquals(turn, previous))) return null;
+
+        var links = LinkDisplayFormatter.ExtractCompactLinks(previous.Question, maxLinks: 2);
+        if (links.Count != 1 || !PublicWebService.TryNormalizeUrl(links[0].Uri.AbsoluteUri, out var userUrl)) return null;
+        return sources.Any(source => source.WasOpened && PublicWebService.TryNormalizeUrl(source.Url, out var openedUrl) &&
+            string.Equals(openedUrl.AbsoluteUri, userUrl.AbsoluteUri, StringComparison.Ordinal)) ? userUrl.AbsoluteUri : null;
+    }
 }

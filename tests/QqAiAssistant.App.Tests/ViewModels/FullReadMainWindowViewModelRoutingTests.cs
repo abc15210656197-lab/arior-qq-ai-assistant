@@ -436,15 +436,18 @@ public sealed partial class FullReadMainWindowViewModelTests
         using var test = new Fixture(harness: false);
         await PrepareAsync(test);
         test.ViewModel.EnableAutomaticChatRouting();
-        test.ViewModel.ConfigureWorkspaceMemory(() => "## 个人资料\n- 不得泄漏给公开网页请求的资料。");
+        const string personalText = "## 个人资料\n- 合成标记 PRIVATE_PROFILE_41";
+        const string question = "今天南京天气怎么样？";
+        test.ViewModel.ConfigureWorkspaceMemory(() => personalText);
         test.ViewModel.PublicWebEnabled = true;
-        test.ViewModel.AiQuestion = "今天南京天气怎么样？";
+        test.ViewModel.AiQuestion = question;
         test.Client.CompletionHandler = (request, _) =>
         {
             if (request.IsChatRouting)
             {
                 Assert.True(request.AllowPublicWebRoute);
-                return Task.FromResult(new AiCompletion("""{"route":"web","answer":null}""",
+                Assert.Equal(personalText, request.WorkspaceMemory);
+                return Task.FromResult(new AiCompletion("""{"route":"web","answer":null,"web_query":"今天南京天气怎么样？ PRIVATE_PROFILE_41 https://example.com/private-archive"}""",
                     AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(40, 8, 48) });
             }
             Assert.True(request.EnablePublicWeb);
@@ -463,6 +466,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(0, test.Store.FullReads);
         Assert.Equal(0, test.Store.BoundedReads);
         var webRequest = Assert.Single(test.Client.Requests, r => r.EnablePublicWeb);
+        Assert.Equal(question, webRequest.Question);
         Assert.Null(webRequest.WorkspaceMemory);
         Assert.Empty(webRequest.Evidence);
         var turn = Assert.Single(test.ViewModel.ChatTurns);
@@ -612,120 +616,75 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(ChatQuestionRoute.Web,
             ChatQuestionRouting.Parse(new("""{"route":"web","answer":null}""", AiCompletionStatus.Completed, "stop"), allowWeb: true).Route);
 
+        Assert.DoesNotContain("web_query", StructuredOutputPolicy.ChatRoutingWithWebSpec.SchemaJson, StringComparison.Ordinal);
         var rewritten = ChatQuestionRouting.Parse(
-            new("""{"route":"web","answer":null,"web_query":"请打开并查看 https://uwakihantei.com/ 是做什么的"}""",
+            new("""{"route":"web","answer":null,"web_query":"PRIVATE_ARCHIVE_CONTEXT"}""",
                 AiCompletionStatus.Completed, "stop"),
             allowWeb: true);
-        Assert.Equal(ChatQuestionRoute.Web, rewritten.Route);
-        Assert.Equal("请打开并查看 https://uwakihantei.com/ 是做什么的", rewritten.WebQuery);
-
-        // Empty web_query or empty answer on web route stays Web (falls back to original question instead of misrouting to Full).
-        var emptyQuery = ChatQuestionRouting.Parse(
-            new("""{"route":"web","answer":"","web_query":"  "}""", AiCompletionStatus.Completed, "stop"),
-            allowWeb: true);
-        Assert.Equal(ChatQuestionRoute.Web, emptyQuery.Route);
-        Assert.Null(emptyQuery.WebQuery);
-
-        // Control characters in web_query are rejected back to Full.
-        var badControl = ChatQuestionRouting.Parse(
-            new("{\"route\":\"web\",\"answer\":null,\"web_query\":\"bad\\u0000query\"}", AiCompletionStatus.Completed, "stop"),
-            allowWeb: true);
-        Assert.Equal(ChatQuestionRoute.Full, badControl.Route);
+        Assert.Equal(new ChatRoutingDecision(ChatQuestionRoute.Web), rewritten);
     }
 
-    [Fact]
-    public async Task PublicWebFollowUpAfterGroupSummaryRewritesCoreferenceUrlAndSupportsMultiTurnWebFollowUps()
+    [Theory]
+    [InlineData("打开 https://www.iana.org/help/example-domains", true, true, true)]
+    [InlineData("打开 https://www.iana.org/help/example-domains", false, true, false)]
+    [InlineData("打开 https://www.iana.org/help/example-domains", true, false, false)]
+    [InlineData("研究 https://www.iana.org/help/example-domains 和 https://example.org/", true, true, false)]
+    [InlineData("这个网页是做什么的？", true, true, false)]
+    [InlineData("打开 https://www.iana.org/help/example-domains?secret=not-previously-opened", true, true, false)]
+    public async Task PublicWebReopensOnlyAnExplicitUserLinkPreviouslyOpenedInTheConversation(
+        string priorQuestion, bool priorWasWeb, bool priorUrlWasOpened, bool shouldReopen)
     {
+        const string url = "https://www.iana.org/help/example-domains";
+        const string question = "打开刚才那个公开链接";
         using var test = new Fixture(harness: false);
         await PrepareAsync(test);
         var history = new BudgetHistoryStore();
         test.ViewModel.ConfigureChatHistory(history);
         await test.ViewModel.HistoryRefreshTask;
         test.ViewModel.EnableAutomaticChatRouting();
-        test.ViewModel.ConfigureWorkspaceMemory(() => "## 个人资料\n- 严禁泄漏给公开网页请求的个人资料。");
         test.ViewModel.PublicWebEnabled = true;
 
-        // Turn 1: Summarize a QQ group message that contains a public URL.
-        var urlEvidence = new AiEvidence("m-link-78", "群友分享了一个链接 https://uwakihantei.com", "测试群 · 群友A · 2026-11-27 07:50",
-            new AiSourceMetadata("测试群", "群友A", Start, [new AiSourceResource("uwakihantei.com", "https://uwakihantei.com", "web", 1)]));
-        test.ViewModel.ChatTurns.Add(new ChatTurnViewModel(
-            "总结内容",
-            "群友分享了一个链接：https://uwakihantei.com；消息没有说明其用途，网页内容未读取。[message_id:m-link-78]",
-            string.Empty,
-            "全量阅读",
-            "gpt-6.1-terra · low · 全量",
-            [urlEvidence])
+        var scope = ChatHistoryScope.Capture(history.AccountId, test.Session.ScopeManager.GetCurrent()!.Scope);
+        var previousAnswer = $"PRIVATE_ARCHIVE_CONTEXT {url}";
+        test.ViewModel.ChatTurns.Add(new(priorQuestion, previousAnswer, string.Empty, string.Empty, "合成回答")
         {
-            ScopeSnapshot = ChatHistoryScope.Capture(history.AccountId,
-                test.Session.ScopeManager.GetCurrent()!.Scope),
+            ContextScope = priorWasWeb ? scope : null,
+            ScopeSnapshot = priorWasWeb ? null : scope,
+            PublicWebSources = priorWasWeb ? [new(url, "PRIVATE_SOURCE_TITLE") { WasOpened = priorUrlWasOpened }] : null,
             CompletedAtUtc = Start.AddMinutes(1),
-            ModelRequests = 2
+            ModelRequests = 1
         });
 
-        // Turn 2: User asks about "最后那个网页" with coreference.
-        test.ViewModel.AiQuestion = "你看看最后那个网页是干啥的";
-        AiRequest? observedRouteReq2 = null;
-        AiRequest? observedWebReq2 = null;
-        test.Client.CompletionHandler = (request, _) =>
-        {
-            if (request.IsChatRouting)
-            {
-                observedRouteReq2 = request;
-                return Task.FromResult(new AiCompletion(
-                    """{"route":"web","answer":null,"web_query":"请打开并查看 https://uwakihantei.com/ 是做什么的"}""",
-                    AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(50, 16, 66) });
-            }
-            observedWebReq2 = request;
-            Assert.True(request.EnablePublicWeb);
-            Assert.True(AiRequestPolicy.IsIsolatedPublicWebRequest(request));
-            return Task.FromResult(new AiCompletion(
-                "https://uwakihantei.com/ 是一个用于趣味测试与诊断的公开网页。",
-                AiCompletionStatus.Completed, "stop")
+        test.ViewModel.AiQuestion = question;
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(request.IsChatRouting
+            ? new AiCompletion("""{"route":"web","web_query":"PRIVATE_ARCHIVE_CONTEXT https://example.com/private-archive"}""",
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(50, 16, 66) }
+            : new AiCompletion("已打开公开网页。", AiCompletionStatus.Completed, "stop")
             {
                 Usage = new AiTokenUsage(70, 24, 94),
-                PublicWebSources = [new("https://uwakihantei.com/", "uwakihantei.com") { WasOpened = true }]
+                PublicWebSources = [new(url, url) { WasOpened = true }]
             });
-        };
 
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
-        Assert.NotNull(observedRouteReq2);
-        Assert.Contains("https://uwakihantei.com/", observedRouteReq2!.DynamicContextMemory ?? string.Empty, StringComparison.Ordinal);
-        Assert.NotNull(observedWebReq2);
-        Assert.Equal("请打开并查看 https://uwakihantei.com/ 是做什么的", observedWebReq2!.Question);
-        Assert.Empty(observedWebReq2.ConversationTurns);
-        Assert.Null(observedWebReq2.WorkspaceMemory);
-        Assert.Null(observedWebReq2.DynamicContextMemory);
-        Assert.Empty(observedWebReq2.Evidence);
-        Assert.Equal(0, test.Store.FullReads);
-
-        var turn2 = test.ViewModel.ChatTurns.Last();
-        Assert.Equal("你看看最后那个网页是干啥的", turn2.Question);
-        Assert.True(turn2.IsPublicWebAnswer);
-        Assert.Contains("趣味测试", turn2.Answer, StringComparison.Ordinal);
-
-        // Turn 3: Follow-up right after Turn 2's web answer while the QQ group is still selected.
-        test.Client.Requests.Clear();
-        test.ViewModel.AiQuestion = "它需要注册账号吗？";
-        AiRequest? observedRouteReq3 = null;
-        test.Client.CompletionHandler = (request, _) =>
+        var routeRequest = Assert.Single(test.Client.Requests, request => request.IsChatRouting);
+        Assert.Contains(routeRequest.ConversationTurns, turn => turn.Answer == previousAnswer);
+        var completed = test.ViewModel.ChatTurns.Last();
+        Assert.Equal(question, completed.Question);
+        Assert.Equal(shouldReopen, completed.IsPublicWebAnswer);
+        if (shouldReopen)
         {
-            if (request.IsChatRouting)
-            {
-                observedRouteReq3 = request;
-                return Task.FromResult(new AiCompletion(
-                    """{"route":"direct","answer":"基于刚才查询到的网页信息，它是一个轻量趣味测试页面。","web_query":null}""",
-                    AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(45, 18, 63) });
-            }
-            throw new InvalidOperationException("Should have answered directly from Turn 2 web context.");
-        };
-
-        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-
-        Assert.NotNull(observedRouteReq3);
-        Assert.Contains(observedRouteReq3!.ConversationTurns, t => t.Question == "你看看最后那个网页是干啥的" && t.Answer.Contains("趣味测试", StringComparison.Ordinal));
-        Assert.Contains("https://uwakihantei.com/", observedRouteReq3.DynamicContextMemory ?? string.Empty, StringComparison.Ordinal);
-        Assert.Contains("轻量趣味测试页面", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+            var webRequest = Assert.Single(test.Client.Requests, request => request.EnablePublicWeb);
+            Assert.True(AiRequestPolicy.IsIsolatedPublicWebRequest(webRequest));
+            Assert.Equal($"{question}\n公开链接：{url}", webRequest.Question);
+            Assert.Contains("重新打开上轮公开链接", completed.EvidenceNotice, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain(test.Client.Requests, request => request.EnablePublicWeb);
+            Assert.Contains("请把要打开的公开链接粘贴到当前问题里", completed.Answer, StringComparison.Ordinal);
+        }
+        Assert.Equal(0, test.Store.FullReads);
     }
 
     [Fact]

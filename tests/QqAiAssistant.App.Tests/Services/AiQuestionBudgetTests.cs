@@ -47,6 +47,19 @@ public sealed class AiQuestionBudgetTests
         Assert.Contains("7,000", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void VerifiedDirectUsageReducesTheNextHarnessAllowanceAndZeroRemainingCannotResetIt()
+    {
+        var ledger = new AiQuestionBudgetLedger(new(20_000, 1), _ => 10_000);
+        ledger.Reserve(Request());
+        ledger.Complete(new(16_000, 600, 16_600));
+        Assert.Equal(3_400, ledger.Snapshot.RemainingTokens);
+        var blocked = Assert.Throws<AiQuestionBudgetException>(() => ledger.NextHarnessLimit());
+        Assert.Equal("full_read_token_budget_exceeded", blocked.Code);
+        Assert.Equal(16_600, blocked.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(1, blocked.BudgetStatus.StartedRequests);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

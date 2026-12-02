@@ -7,8 +7,10 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 
 public sealed partial class FullReadMainWindowViewModelTests
 {
-    [Fact]
-    public async Task ScopedRouterUsesOnlyCoveredHistoryForAnswersAndRecentUrls()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScopedHistoryInformsRoutingWithoutBecomingPublicWebInput(bool expectPublicWeb)
     {
         using var test = new Fixture(harness: false);
         await PrepareAsync(test);
@@ -31,13 +33,38 @@ public sealed partial class FullReadMainWindowViewModelTests
         viewModel.ChatTurns.Add(turn with { ScopeSnapshot = selected, Answer = "https://blocked.example/file",
             MediaScope = new([new string('a', 64)], false, false) });
 
-        test.Client.CompletionHandler = (_, _) => Task.FromResult(new AiCompletion(
-            """{"route":"direct","answer":"根据已选范围回答。"}""", AiCompletionStatus.Completed, "stop"));
-        viewModel.AiQuestion = "刚才的链接是什么？";
+        var question = expectPublicWeb ? "南京明天的天气怎么样？" : "刚才的链接是什么？";
+        var routingReply = expectPublicWeb
+            ? """{"route":"web","web_query":"查天气。上文：https://allowed.example/path https://blocked.example/raw"}"""
+            : """{"route":"direct","answer":"之前的链接是 https://allowed.example/path。"}""";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(new AiCompletion(
+            request.IsChatRouting ? routingReply : "公开天气回答。", AiCompletionStatus.Completed, "stop")
+        {
+            Usage = request.IsChatRouting ? new AiTokenUsage(40, 8, 48) : new AiTokenUsage(60, 20, 80)
+        });
+        viewModel.AiQuestion = question;
         await RunAsync(viewModel, viewModel.AskAiCommand);
-        var request = Assert.Single(test.Client.Requests, candidate => candidate.IsChatRouting);
-        Assert.Equal(turn.Answer, Assert.Single(request.ConversationTurns).Answer);
-        Assert.Contains("https://allowed.example/path", request.DynamicContextMemory, StringComparison.Ordinal);
-        Assert.DoesNotContain("blocked.example", request.DynamicContextMemory ?? "", StringComparison.Ordinal);
+
+        var routing = Assert.Single(test.Client.Requests, request => request.IsChatRouting);
+        Assert.Equal(new AiConversationTurn(turn.Question, turn.Answer), Assert.Single(routing.ConversationTurns));
+        Assert.DoesNotContain("allowed.example", routing.DynamicContextMemory ?? "", StringComparison.Ordinal);
+        Assert.DoesNotContain("blocked.example", routing.DynamicContextMemory ?? "", StringComparison.Ordinal);
+        var completed = viewModel.ChatTurns.Last();
+        Assert.False(viewModel.HasRecoverableAiDraft, viewModel.LastAiFailureMessage);
+        Assert.Equal(question, completed.Question);
+        Assert.Equal(expectPublicWeb, completed.IsPublicWebAnswer);
+
+        if (expectPublicWeb)
+        {
+            var webRequest = Assert.Single(test.Client.Requests, request => request.EnablePublicWeb);
+            Assert.True(AiRequestPolicy.IsIsolatedPublicWebRequest(webRequest));
+            Assert.Equal(question, webRequest.Question);
+            Assert.Equal("公开天气回答。", completed.Answer);
+        }
+        else
+        {
+            Assert.Single(test.Client.Requests);
+            Assert.Equal($"之前的链接是 {turn.Answer}。", completed.Answer);
+        }
     }
 }

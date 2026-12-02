@@ -28,6 +28,10 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         internal HarnessQuestionLease Lease { get; } = lease;
         internal CancellationTokenSource Cancellation { get; } = new();
         internal HarnessImageMaterialView? Images;
+        internal HashSet<Origin> Origins { get; } = [];
+        internal int ActiveRequests;
+        internal bool Retiring;
+        internal bool Canceled;
     }
     private readonly record struct Origin(string SessionId, string UserMessageId);
     private readonly record struct RegisteredOrigin(RootQuestion Root, bool TextOnly);
@@ -80,6 +84,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
 
     public HarnessQuestionBudget Budget { get; }
     public Uri BaseUri => _baseUri ?? throw new InvalidOperationException("Provider gateway is not running.");
+    public Uri QuestionBaseUri(HarnessQuestionLease lease) => new(BaseUri, lease.Id.ToString("N") + "/");
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -117,27 +122,62 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (Budget.GetStatus(lease).State != HarnessBudgetState.Open) throw new InvalidOperationException("Question lease is closed.");
             _ = GetApprovedEndpoint(lease.Binding.Provider, HarnessProviderRequestKind.ChatCompletions);
+            var origin = new Origin(sessionId, userMessageId);
+            if (_origins.TryGetValue(origin, out var previous))
+            {
+                if (!ReferenceEquals(previous.Root.Lease, lease) || previous.TextOnly != textOnly)
+                    throw new InvalidOperationException("Sidecar origin is already registered.");
+                return;
+            }
             if (_roots.Count >= 4096 && !_roots.ContainsKey(lease.Id) || _origins.Count >= 32768)
                 throw new InvalidOperationException("Provider gateway registration limit reached.");
             var root = _roots.GetOrAdd(lease.Id, _ => new RootQuestion(lease));
-            var origin = new Origin(sessionId, userMessageId);
-            var registration = new RegisteredOrigin(root, textOnly);
-            if (_origins.TryGetValue(origin, out var previous))
-            { if (previous != registration) throw new InvalidOperationException("Sidecar origin is already registered."); return; }
-            _origins[origin] = registration;
+            root.Origins.Add(origin);
+            _origins[origin] = new(root, textOnly);
         }
     }
     public HarnessQuestionBudgetStatus GetStatus(HarnessQuestionLease lease) => Budget.GetStatus(lease);
     internal void SetImageMaterials(HarnessQuestionLease lease, HarnessImageMaterialView? images)
     {
-        if (!_roots.TryGetValue(lease.Id, out var root) || !ReferenceEquals(root.Lease, lease))
-            throw new InvalidOperationException("Question image owner is unavailable.");
-        root.Images = images;
+        lock (_lifecycle)
+        {
+            if (_roots.TryGetValue(lease.Id, out var root) && ReferenceEquals(root.Lease, lease)) root.Images = images;
+            else if (images is not null) throw new InvalidOperationException("Question image owner is unavailable.");
+        }
     }
     public void CompleteQuestion(HarnessQuestionLease lease)
-    { Budget.CompleteQuestion(lease); if (_roots.TryGetValue(lease.Id, out var root)) root.Cancellation.Cancel(); }
+    { Budget.CompleteQuestion(lease); Retire(lease); }
     public void RevokeQuestion(HarnessQuestionLease lease)
-    { Budget.Revoke(lease); if (_roots.TryGetValue(lease.Id, out var root)) root.Cancellation.Cancel(); }
+    { Budget.Revoke(lease); Retire(lease); }
+
+    private void Retire(HarnessQuestionLease lease)
+    {
+        RootQuestion root;
+        lock (_lifecycle)
+        {
+            if (!_roots.TryGetValue(lease.Id, out root!) || root.Retiring) return;
+            root.Retiring = true;
+        }
+        try { root.Cancellation.Cancel(); }
+        finally
+        {
+            lock (_lifecycle)
+            {
+                root.Canceled = true;
+                ReleaseIfIdle(root);
+            }
+        }
+    }
+
+    // Called under the lifecycle lock. A canceled upstream can still be unwinding or writing its terminal response.
+    private void ReleaseIfIdle(RootQuestion root)
+    {
+        if (!root.Canceled || root.ActiveRequests != 0) return;
+        foreach (var origin in root.Origins) _origins.TryRemove(origin, out _);
+        _roots.TryRemove(root.Lease.Id, out _);
+        root.Images = null;
+        root.Cancellation.Dispose();
+    }
     public void RevokeScope(Guid scopeGeneration)
     { foreach (var root in _roots.Values) if (root.Lease.Binding.ScopeGeneration == scopeGeneration) RevokeQuestion(root.Lease); }
 
@@ -173,29 +213,44 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             timeout.CancelAfter(_requestTimeout);
             var stream = client.GetStream();
             var streaming = false;
+            RootQuestion? activeRoot = null;
             try
             {
                 var request = await ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
                 Authenticate(request);
-                if (request.Method == "GET" && request.Path == "/v1/models")
+                var path = request.Path.Split('/', 3, StringSplitOptions.RemoveEmptyEntries);
+                var questionId = Guid.Empty;
+                var scoped = path.Length == 3 && path[0] == "v1" && Guid.TryParseExact(path[1], "N", out questionId);
+                if (request.Method == "GET" && (request.Path == "/v1/models" || scoped && path[2] == "models"))
                 {
-                    var models = _roots.Values.Where(registered => Budget.GetStatus(registered.Lease).State == HarnessBudgetState.Open)
+                    var models = _roots.Values.Where(registered => (!scoped || registered.Lease.Id == questionId) &&
+                            Budget.GetStatus(registered.Lease).State == HarnessBudgetState.Open)
                         .Select(registered => registered.Lease.Binding.Model).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
                     var body = JsonSerializer.SerializeToUtf8Bytes(new { @object = "list", data = models.Select(id => new { id, @object = "model", owned_by = "local-approved" }) });
                     await WriteJsonAsync(stream, 200, body, timeout.Token).ConfigureAwait(false);
                     return;
                 }
-                if (request.Method != "POST") throw new GatewayFailure("harness_route_denied", 404);
-                var kind = request.Path switch
+                if (request.Method != "POST" || !scoped) throw new GatewayFailure("harness_route_denied", 404);
+                var kind = path[2] switch
                 {
-                    "/v1/chat/completions" => HarnessProviderRequestKind.ChatCompletions,
-                    "/v1/responses" => HarnessProviderRequestKind.Responses,
+                    "chat/completions" => HarnessProviderRequestKind.ChatCompletions,
+                    "responses" => HarnessProviderRequestKind.Responses,
                     _ => throw new GatewayFailure("harness_route_denied", 404)
                 };
                 if (!request.Headers.TryGetValue("x-opencode-session-id", out var session) ||
-                    !request.Headers.TryGetValue("x-qqai-user-message-id", out var message) ||
-                    !_origins.TryGetValue(new(session, message), out var origin)) throw new GatewayFailure("harness_origin_not_registered", 403);
-                var root = origin.Root;
+                    !request.Headers.TryGetValue("x-qqai-user-message-id", out var message))
+                    throw new GatewayFailure("harness_origin_not_registered", 403);
+                RegisteredOrigin origin;
+                RootQuestion root;
+                lock (_lifecycle)
+                {
+                    if (!_roots.TryGetValue(questionId, out root!) || root.Retiring)
+                        throw new GatewayFailure("harness_question_closed", 422);
+                    if (!_origins.TryGetValue(new(session, message), out origin) || !ReferenceEquals(origin.Root, root))
+                        throw new GatewayFailure("harness_origin_not_registered", 403);
+                    root.ActiveRequests++;
+                    activeRoot = root;
+                }
                 using var operation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, root.Cancellation.Token);
                 var token = operation.Token;
                 var disconnected = MonitorDisconnectAsync(stream, operation);
@@ -267,6 +322,17 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                 try { await WriteErrorAsync(stream, status, code, streaming, shutdown).ConfigureAwait(false); }
                 catch (Exception failure) when (failure is IOException or SocketException or ObjectDisposedException or OperationCanceledException) { }
             }
+            finally
+            {
+                if (activeRoot is not null)
+                {
+                    lock (_lifecycle)
+                    {
+                        activeRoot.ActiveRequests--;
+                        ReleaseIfIdle(activeRoot);
+                    }
+                }
+            }
         }
     }
 
@@ -328,7 +394,6 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         foreach (var client in _clients.Values) client.Dispose();
         if (_acceptLoop is not null) await _acceptLoop.ConfigureAwait(false);
         try { await Task.WhenAll(_requests.Values).ConfigureAwait(false); } catch { }
-        foreach (var root in _roots.Values) root.Cancellation.Dispose();
         _http.Dispose(); _shutdown.Dispose(); CryptographicOperations.ZeroMemory(_sidecarToken);
     }
     private sealed class GatewayFailure(string code, int status) : Exception("Provider gateway rejected the operation.")

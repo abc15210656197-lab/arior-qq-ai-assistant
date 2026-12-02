@@ -464,28 +464,6 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
     }
 
     [Fact]
-    public void BuildRecentPublicUrlsNote_PreservesOrderMovesReusedLinkToLatestTurnAndKeepsFirstAndLastWhenOver24()
-    {
-        var lines = Enumerable.Range(1, 30)
-            .Select(i => $"第 {i} 个网站 https://site{i}.example.com/page")
-            .ToArray();
-        var turn1 = new QqAiAssistant.App.ViewModels.ChatTurnViewModel(
-            "总结", string.Join("\n", lines), string.Empty, string.Empty, "test");
-        var turn2 = new QqAiAssistant.App.ViewModels.ChatTurnViewModel(
-            "回看第一个", "补充说明 https://site1.example.com/page", string.Empty, string.Empty, "test");
-
-        var note = QqAiAssistant.App.ViewModels.MainWindowViewModel.BuildRecentPublicUrlsNote([turn1, turn2], accountId: null);
-        Assert.NotNull(note);
-        Assert.Contains("https://site2.example.com/page", note!, StringComparison.Ordinal);
-        Assert.Contains("中间省略 6 个链接", note!, StringComparison.Ordinal);
-        Assert.Contains("https://site30.example.com/page", note!, StringComparison.Ordinal);
-        // site1 reappeared in turn2 so it must now be at the very end ("最后那个网页").
-        var index30 = note!.IndexOf("https://site30.example.com/page", StringComparison.Ordinal);
-        var index1 = note!.IndexOf("https://site1.example.com/page", StringComparison.Ordinal);
-        Assert.True(index1 > index30);
-    }
-
-    [Fact]
     public void AiRequestPolicy_AllowsMentionedOnlyRequestWithoutAcademicImagesAndRejectsMisplacedAcademicImages()
     {
         using var image = CreateAsset('a', 1024);

@@ -8,6 +8,8 @@ public sealed record HarnessQuestionOptions(Guid ScopeGeneration, string ModelId
 {
     public HarnessImageMaterialSource? ImageMaterials { get; init; }
     public HarnessFileMaterialSource? FileMaterials { get; init; }
+    // Empty for routing. Otherwise only explicitly captured attachments or mentioned cards are eligible.
+    internal IReadOnlySet<string>? ExplicitInputIds { get; init; }
     public bool EnablePublicWeb { get; init; }
 }
 

@@ -120,7 +120,8 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         CancellationToken cancellationToken = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         AiQuestionBudgetSettings? budgetSettings = null, string? reasoningEffort = null,
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
-        AiQuestionBudgetLedger? questionBudget = null, bool evidenceReview = true, bool questionAfterMaterial = false)
+        AiQuestionBudgetLedger? questionBudget = null, bool evidenceReview = true, bool questionAfterMaterial = false,
+        bool meteredByHarness = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         // Freeze the caller's material selection before the first asynchronous archive read.
@@ -157,7 +158,7 @@ public sealed class FullReadAiService(ILocalAiClient client, FullReadPlanner pla
         return new PreparedFullReadAnswer(this, plan, model, new(plan.EvidenceUnitCount, plan.Batches.Count,
             hasRequests ? plan.Batches.Count : 0, inputs, outputs, hasRequests && plan.Batches.Count > 1,
             budget?.Settings.TokenLimit, budget?.Settings.MaximumOutputTokens)
-            { KnownReviewRequests = knownReviews }, budget, reasoningEffort);
+            { KnownReviewRequests = knownReviews }, meteredByHarness ? null : budget, reasoningEffort);
     }
 
     private bool IsPureVisualEvidence(IReadOnlyList<AiEvidence> batchEvidence) =>

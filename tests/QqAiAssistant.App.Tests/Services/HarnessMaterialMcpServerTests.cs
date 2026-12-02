@@ -15,6 +15,20 @@ public sealed class HarnessMaterialMcpServerTests
     private static readonly Guid Scope = Guid.Parse("d771ffb3-0245-455c-bd18-eb0b4d1f822c");
 
     [Fact]
+    public async Task CapacityCountsLiveSetsAndRevokedHandlesRemainClosed()
+    {
+        await using var server = new HarnessMaterialMcpServer(_ => true, Token);
+        await server.StartAsync();
+        var sets = Enumerable.Range(0, 4096).Select(_ => server.RegisterMaterialSet(Scope, [])).ToArray();
+        Assert.Equal("material_limit", Assert.Throws<HarnessMaterialReadException>(() => server.RegisterMaterialSet(Scope, [])).Code);
+        foreach (var set in sets) server.Revoke(set);
+        var replacement = server.RegisterMaterialSet(Scope, []);
+        server.Revoke(sets[0]);
+        Assert.Equal("material_scope_revoked", Assert.Throws<HarnessMaterialReadException>(() => server.GetReadCoverage(sets[0])).Code);
+        Assert.Equal(0, server.GetReadCoverage(replacement).TotalUnits);
+    }
+
+    [Fact]
     public async Task StreamableHttpInitializesAndAdvertisesNoMaterialPagingTools()
     {
         await using var server = new HarnessMaterialMcpServer(_ => true, Token);
