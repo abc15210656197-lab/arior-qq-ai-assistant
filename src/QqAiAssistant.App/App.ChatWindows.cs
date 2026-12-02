@@ -306,38 +306,22 @@ public partial class App
         var timeRange = new TimeRangeViewModel(now.AddYears(-10), now.AddYears(1), now.AddDays(-7), now.AddMinutes(1),
             allowSampleFallback: false);
         timeRange.ApplyPreference(EffectiveLastTimeRange(configuration.Preferences));
-        var planner = session.CreateChatFullReadPlanner(scope);
-        // A facade owns its model allowlist. Sharing its underlying transport, gateway and
-        // material host is safe; clearing one facade's catalog must not invalidate another chat.
-        var codex = new HarnessLocalAiClient("codex", _aiClient!, _harnessGateway!, _harnessMaterials!,
-            configuration.HarnessHost, configuration.HarnessToken, configuration.MaterialToken, session.IsChatScopeActive, () => true);
-        var qwen = new HarnessLocalAiClient("qwen", _qwenClient!, _harnessGateway!, _harnessMaterials!,
-            configuration.HarnessHost, configuration.HarnessToken, configuration.MaterialToken, session.IsChatScopeActive,
-            IsQwenChatConfigured, readModels: GetQwenChatModelsAsync);
-        Func<CancellationToken, Task> ensureRuntime = _aiRuntime!.EnsureRunningAsync;
+        var ai = CreateChatAiServices(session.CreateChatFullReadPlanner(scope), session.IsChatScopeActive,
+            configuration.HarnessHost, configuration.HarnessToken, configuration.MaterialToken);
         var viewModel = new MainWindowViewModel(session.QueryService,
             _chatCatalog.Select(group => new GroupOptionViewModel(group)), timeRange,
             liveSession: session, confirmAiScope: ConfirmAiScope, autoAuthorizeSelectedScope: primary.AutoAuthorizeSelectedScope,
-            aiClient: codex, aiEvidenceBuilder: session.CreateChatEvidenceBuilder(scope),
-            ensureAiRuntime: ensureRuntime, loginAiSubscription: LoginAiSubscriptionAsync,
+            aiClient: ai.Codex, aiEvidenceBuilder: session.CreateChatEvidenceBuilder(scope),
+            ensureAiRuntime: ai.EnsureRuntime, loginAiSubscription: LoginAiSubscriptionAsync,
             readArchiveSnapshot: session.ReadLocalArchiveSnapshot,
-            fullReadAiService: new FullReadAiService(codex, planner, ensureRuntime), chatScopeManager: scope);
+            fullReadAiService: ai.FullRead, chatScopeManager: scope);
         try
         {
             viewModel.ConfigureChatWindows(OpenAdditionalChatWindow, isAdditionalChatWindow: true);
             viewModel.SetLearningReviewOwner(primary);
             viewModel.EnableAutomaticChatRouting();
             viewModel.PublicWebEnabled = EffectivePublicWebEnabled(configuration.Preferences);
-            viewModel.ConfigureDirectCodexClient(configuration.DirectCodex, new FullReadAiService(configuration.DirectCodex,
-                planner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));
-            viewModel.ConfigureQwenProvider(qwen,
-                new FullReadAiService(qwen, planner.ForProvider(QwenAiDefaults.InputByteBudget, "阿里云千问", stableMaterialPacking: true)),
-                ConfigureQwenKeyAsync);
-            viewModel.ConfigureDirectApiClient(_qwenClient!);
-            viewModel.ConfigureCodexLogin(configuration.DirectCodex.RunInteractiveLoginAsync);
-            viewModel.ConfigureCodexMaterialTools((generation, images, files, token) => CodexCliMaterialSession.OpenAsync(
-                _harnessMaterials!, configuration.MaterialToken, generation, images, files, () => session.IsChatScopeActive(generation), token));
-            viewModel.ConfigureQwenKeyState(IsQwenChatConfigured);
+            ai.ConfigureAlternateProviders(viewModel, configuration.DirectCodex);
             ConfigureChatAiProvider(viewModel, configuration.Preferences);
             viewModel.ConfigureChatRoleModels(configuration.Preferences.ChatRoutingModel,
                 configuration.Preferences.ChatAcademicImportModel, save: null);

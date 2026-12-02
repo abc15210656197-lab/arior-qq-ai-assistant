@@ -410,35 +410,23 @@ public partial class App : Application
                 ? _qwenTokenPlanCredentials?.ReadApiKey() : null);
         _harnessMaterials = new HarnessMaterialMcpServer(ScopeIsActive, materialToken);
         var harnessHost = new HarnessRuntimeHost(runtime, HarnessEngineArtifact.ExecutablePath, HarnessEngineArtifact.Sha256);
-        var codexHarness = new HarnessLocalAiClient("codex", _aiClient, _harnessGateway, _harnessMaterials,
-            harnessHost, dummy, materialToken, ScopeIsActive, () => true);
-        var qwenHarness = new HarnessLocalAiClient("qwen", _qwenClient, _harnessGateway, _harnessMaterials,
-            harnessHost, dummy, materialToken, ScopeIsActive, IsQwenChatConfigured, readModels: GetQwenChatModelsAsync);
+        var ai = CreateChatAiServices(_liveSession.FullReadPlanner, ScopeIsActive, harnessHost, dummy, materialToken);
         var viewModel = new MainWindowViewModel(_liveSession.QueryService,
             _liveSession.InitialGroups.Select(group => new GroupOptionViewModel(group)),
             timeRange, liveSession: _liveSession, confirmAiScope: ConfirmAiScope,
             autoAuthorizeSelectedScope: aiDefaults.Enabled,
             persistAutoAuthorizeSelectedScope: aiDefaults.SaveEnabled,
             ensureQqLogin: EnsureQqLoginAsync,
-            aiClient: codexHarness, aiEvidenceBuilder: _liveSession.AiEvidenceBuilder,
-            ensureAiRuntime: _aiRuntime.EnsureRunningAsync,
+            aiClient: ai.Codex, aiEvidenceBuilder: _liveSession.AiEvidenceBuilder,
+            ensureAiRuntime: ai.EnsureRuntime,
             loginAiSubscription: LoginAiSubscriptionAsync,
             readArchiveSnapshot: _liveSession.ReadLocalArchiveSnapshot,
-            fullReadAiService: new FullReadAiService(codexHarness, _liveSession.FullReadPlanner, _aiRuntime.EnsureRunningAsync));
+            fullReadAiService: ai.FullRead);
         ConfigurePrimaryChatOwner(viewModel);
         viewModel.EnableAutomaticChatRouting();
         viewModel.PublicWebEnabled = clientPreferences.PublicWebEnabled;
         var directCodex = new CodexCliAiClient();
-        viewModel.ConfigureDirectCodexClient(directCodex, new FullReadAiService(directCodex,
-            _liveSession.FullReadPlanner.ForProvider(FullReadPlanner.DefaultInputByteBudget, "OpenAI", stableMaterialPacking: true)));
-        viewModel.ConfigureQwenProvider(qwenHarness,
-            new FullReadAiService(qwenHarness, _liveSession.FullReadPlanner.ForProvider(QwenAiDefaults.InputByteBudget, "阿里云千问", stableMaterialPacking: true)),
-            ConfigureQwenKeyAsync);
-        viewModel.ConfigureDirectApiClient(_qwenClient);
-        viewModel.ConfigureCodexLogin(directCodex.RunInteractiveLoginAsync);
-        viewModel.ConfigureCodexMaterialTools((generation, images, files, token) => CodexCliMaterialSession.OpenAsync(
-            _harnessMaterials!, materialToken, generation, images, files, () => ScopeIsActive(generation), token));
-        viewModel.ConfigureQwenKeyState(IsQwenChatConfigured);
+        ai.ConfigureAlternateProviders(viewModel, directCodex);
         ConfigureChatAiProvider(viewModel, clientPreferences);
         viewModel.ConfigureChatRoleModels(clientPreferences.ChatRoutingModel, clientPreferences.ChatAcademicImportModel,
             clientPreferences.SaveChatRoleModels);
