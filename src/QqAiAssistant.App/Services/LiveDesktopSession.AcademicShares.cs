@@ -1,4 +1,5 @@
 using System.Net.Http;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.OneBotGateway;
@@ -8,6 +9,50 @@ namespace QqAiAssistant.App.Services;
 
 public sealed partial class LiveDesktopSession
 {
+    internal async Task<(CanonicalMessage Anchor, IReadOnlyList<CanonicalMessage> Candidates, int Attempted, int Recovered)>
+        RecoverAcademicContextSharesAsync(string accountId, CanonicalMessage anchor, string groupName,
+            IReadOnlyList<CanonicalMessage> candidates, DateTimeOffset start, DateTimeOffset end,
+            CancellationToken token, IDictionary<string, CanonicalMessage>? batchRecoveries = null)
+    {
+        void Check()
+        {
+            token.ThrowIfCancellationRequested();
+            if (_disposed || _archive.BoundAccountId != accountId ||
+                anchor.Conversation is { } conversation &&
+                (conversation.Kind != ConversationKind.Group || conversation.AccountId != accountId))
+                throw new OperationCanceledException("The academic account changed during share recovery.", token);
+        }
+
+        Check();
+        if (!HasUnparsedAcademicShare(anchor) && !anchor.Elements.Any(element => element.Kind == MessageElementKind.ReplyReference) &&
+            !candidates.Any(HasUnparsedAcademicShare))
+            return (anchor, candidates, 0, 0);
+
+        var scope = new QueryScope([anchor.GroupId], start, end, allowContext: true);
+        var sources = AcademicReplyContext.ShareRecoverySources(anchor, groupName, candidates, scope, _archive, Check);
+        if (sources.Count == 0) return (anchor, candidates, 0, 0);
+
+        var results = await Task.WhenAll(sources.Select(message =>
+            batchRecoveries is not null && batchRecoveries.TryGetValue(message.MessageId, out var existing)
+                ? Task.FromResult(existing)
+                : RecoverAcademicSharesAsync(accountId, message, token))).ConfigureAwait(false);
+        Check();
+
+        var recovered = new Dictionary<string, CanonicalMessage>(StringComparer.Ordinal);
+        for (var index = 0; index < sources.Count; index++)
+        {
+            var message = results[index];
+            if (batchRecoveries is not null) batchRecoveries[message.MessageId] = message;
+            if (AcademicNoticeMaterialReader.ArchivedUrls(message).Count > AcademicNoticeMaterialReader.ArchivedUrls(sources[index]).Count)
+                recovered.Add(message.MessageId, message);
+        }
+        if (recovered.Count == 0) return (anchor, candidates, sources.Count, 0);
+        var refreshedAnchor = recovered.GetValueOrDefault(anchor.MessageId) ?? anchor;
+        var refreshedCandidates = recovered.Values.Where(message => message.MessageId != anchor.MessageId)
+            .Concat(candidates).DistinctBy(message => message.MessageId, StringComparer.Ordinal).ToArray();
+        return (refreshedAnchor, refreshedCandidates, sources.Count, recovered.Count);
+    }
+
     internal static bool HasUnparsedAcademicShare(CanonicalMessage message) => message.Elements.Any(element =>
         element.Kind == MessageElementKind.Unknown && element.Text == "[未解析消息段]" &&
         element.Attributes.GetValueOrDefault("segment_type") == "json");

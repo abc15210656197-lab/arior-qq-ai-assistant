@@ -7,6 +7,33 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 /// <summary>Resolve kernel reply handles only inside the supplied academic context authorization.</summary>
 internal static class AcademicReplyContext
 {
+    internal static IReadOnlyList<CanonicalMessage> ShareRecoverySources(CanonicalMessage anchor, string groupName,
+        IReadOnlyList<CanonicalMessage> candidates, QueryScope scope, IAcademicReplyArchive archive, Action check)
+    {
+        check();
+        if (!scope.AllowContext || scope.GroupIds.Count != 1 || !scope.Contains(anchor.GroupId, anchor.ServerTimestampUtc) ||
+            anchor.GroupId.StartsWith("qqdm:", StringComparison.Ordinal) || anchor.Conversation?.Kind == ConversationKind.Private)
+            return [];
+
+        bool InScope(CanonicalMessage message) => message.GroupId == anchor.GroupId &&
+            message.Conversation == anchor.Conversation && scope.Contains(message.GroupId, message.ServerTimestampUtc);
+
+        // Unparsed cards have no text to rank. Resolve the reply before selecting material so a unique
+        // scoped native handle can contribute its exact card even when the card is outside the nearby page.
+        var replied = anchor.Elements.Any(element => element.Kind == MessageElementKind.ReplyReference)
+            ? archive.ReadAcademicReplyTargets(scope, anchor)
+                .Where(message => InScope(message) && message.ServerTimestampUtc <= anchor.ServerTimestampUtc)
+            : [];
+        check();
+        var nearby = AcademicNoticeContextSelector.UnparsedMaterialCarriers(anchor, groupName,
+            candidates.Where(InScope).ToArray());
+        return replied.Concat(nearby)
+            .Where(message => message.MessageId != anchor.MessageId && LiveDesktopSession.HasUnparsedAcademicShare(message))
+            .DistinctBy(message => message.MessageId, StringComparer.Ordinal).Take(3)
+            .Concat(LiveDesktopSession.HasUnparsedAcademicShare(anchor) ? [anchor] : [])
+            .ToArray();
+    }
+
     internal static IReadOnlyList<AcademicNotice> Select(CanonicalMessage anchor, string groupName,
         IReadOnlyList<CanonicalMessage> candidates, QueryScope scope, IMessageQueryStore store,
         int availableCharacters, Action check, AcademicContextWindow? window = null)

@@ -76,25 +76,24 @@ internal sealed partial class AcademicWorkflowController
                 return (message, original, _session.ReadAcademicContextCandidates(account, message, enabledAt.AddDays(-7), through, token,
                     reading.Window), through);
             }, token).ConfigureAwait(false);
-            var pendingCards = reading.ReadWebLinks
-                ? AcademicNoticeContextSelector.UnparsedMaterialCarriers(archived, batch.Source.GroupName, neighbors)
-                    .Append(archived).Where(LiveDesktopSession.HasUnparsedAcademicShare).ToArray()
-                : [];
-            var recovered = await Task.WhenAll(pendingCards.Select(message => _session.RecoverAcademicSharesAsync(account, message, token)))
-                .ConfigureAwait(false);
-            var repairs = recovered.Where((message, index) => !ReferenceEquals(message, pendingCards[index]))
-                .ToDictionary(message => message.MessageId, StringComparer.Ordinal);
-            var anchor = repairs.GetValueOrDefault(archived.MessageId) ?? archived;
-            if (pendingCards.Length != 0)
-                SetNotice(repairs.Count == 0 ? "QQ 分享卡片未返回可用网页，正在核对已读到的原文…" :
-                    $"从 QQ 重新读到 {repairs.Count} 条分享消息，正在核对正文与网页资料…", true);
+            var anchor = archived;
+            var refreshedNeighbors = neighbors;
+            if (reading.ReadWebLinks)
+            {
+                var shares = await _session.RecoverAcademicContextSharesAsync(account, anchor, batch.Source.GroupName,
+                    neighbors, enabledAt.AddDays(-7), end, token).ConfigureAwait(false);
+                anchor = shares.Anchor;
+                refreshedNeighbors = shares.Candidates;
+                if (shares.Attempted != 0)
+                    SetNotice(shares.Recovered == 0 ? "QQ 分享卡片未返回可用网页，正在核对已读到的原文…" :
+                        $"从 QQ 重新读到 {shares.Recovered} 条分享消息，正在核对正文与网页资料…", true);
+            }
             var notices = new List<AcademicNotice> { new(batch.Source, text, anchor.SenderDisplayName)
             {
                 RecheckTarget = AcademicRecheckTarget.From(batch.Targets.Single(target => target.Original.Id == itemId).Original, batch.Source, text),
                 ReadsWebLinks = reading.ReadWebLinks,
                 LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(anchor)
             } };
-            var refreshedNeighbors = neighbors.Select(message => repairs.GetValueOrDefault(message.MessageId) ?? message).ToArray();
             var recheckContext = _session.SelectAcademicContext(account, anchor, batch.Source.GroupName, refreshedNeighbors,
                 enabledAt.AddDays(-7), end, AcademicNoticeExtractor.MaximumBatchCharacters - text.Length, token, reading.Window);
             if (recheckContext.Count != 0) notices[0] = notices[0] with { Context = recheckContext };

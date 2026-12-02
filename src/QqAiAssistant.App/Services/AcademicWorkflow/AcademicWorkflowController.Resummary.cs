@@ -61,8 +61,8 @@ internal sealed partial class AcademicWorkflowController
             try
             {
                 var enabled = snapshot.EnabledAtUtc!.Value;
-                AttachContext(account, enabled, notices, anchors, notices.Select(notice => notice.Source.SentAtUtc < enabled).ToArray(),
-                    AcademicNoticeExtractor.MaximumBatchCharacters - characters, token);
+                await AttachContextAsync(account, enabled, notices, anchors, notices.Select(notice => notice.Source.SentAtUtc < enabled).ToArray(),
+                    AcademicNoticeExtractor.MaximumBatchCharacters - characters, token).ConfigureAwait(false);
                 extracted = await ExtractResummaryWithIsolationAsync(notices, Extract, rejected, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }

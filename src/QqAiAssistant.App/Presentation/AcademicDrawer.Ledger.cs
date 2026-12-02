@@ -208,12 +208,12 @@ internal partial class AcademicDrawer
                 if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
                 SetHeroDotBreathing(true);
             }
-            LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "学业通知等待手动重试" : "学业通知待处理";
+            LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "队列中有失败通知待手动重试" : "学业通知待处理";
             LedgerHeroMeta.Text = JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
-                retryCount > 0 ? $"多次处理未完成 {retryCount:N0} 条" : null);
+                retryCount > 0 ? $"失败待手动重试 {retryCount:N0} 条" : null);
             LedgerHeroSubtitle.Text = JoinLedgerStatus(live?.ArchiveStatus,
                 latestNoticeRun is { Status: AcademicProcessingRunStatus.Succeeded }
-                    ? $"最近学业整理 · {latestNoticeRun.GroupName} · {BuildRunSummary(latestNoticeRun)}"
+                    ? $"最近已完成整理 · {latestNoticeRun.GroupName} · {BuildRunSummary(latestNoticeRun)}"
                     : latestNoticeRun?.ErrorSummary);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;

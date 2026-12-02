@@ -1046,8 +1046,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             try
             {
                 token.ThrowIfCancellationRequested();
-                AttachContext(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
-                    AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token);
+                await AttachContextAsync(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
+                    AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token).ConfigureAwait(false);
                 await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token);
                 // Commit one image-budget batch at a time. Later batches have not been sent and keep their full budget.
                 var firstImageBatch = AcademicNoticeMediaReader.SplitByImageBudget(notices).FirstOrDefault();
@@ -1162,11 +1162,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
     }
 
-    private void AttachContext(string account, DateTimeOffset enabledAtUtc, List<AcademicNotice> notices,
+    private async Task AttachContextAsync(string account, DateTimeOffset enabledAtUtc, List<AcademicNotice> notices,
         IReadOnlyList<CanonicalMessage?> anchors, IReadOnlyList<bool> preview, int budget, CancellationToken token)
     {
         var now = DateTimeOffset.UtcNow;
         var start = enabledAtUtc.AddDays(-7);
+        var shareRecoveries = new Dictionary<string, CanonicalMessage>(StringComparer.Ordinal);
         for (var index = 0; index < notices.Count && budget > 0; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -1182,6 +1183,17 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 message.GroupId == anchor.GroupId && message.ServerTimestampUtc >= start && message.ServerTimestampUtc < end &&
                 LiveDesktopSession.AcademicReplyIds(message).Contains(anchor.MessageId, StringComparer.Ordinal));
             candidates = candidates.Concat(repliesInBatch).ToArray();
+            if (reading.ReadWebLinks)
+            {
+                var shares = await _session.RecoverAcademicContextSharesAsync(account, anchor, notices[index].Source.GroupName,
+                    candidates, start, end, token, shareRecoveries).ConfigureAwait(false);
+                if (!ReferenceEquals(anchor, shares.Anchor))
+                {
+                    anchor = shares.Anchor;
+                    notices[index] = notices[index] with { LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(anchor) };
+                }
+                candidates = shares.Candidates;
+            }
             var share = budget / (notices.Count - index);
             var context = _session.SelectAcademicContext(account, anchor, notices[index].Source.GroupName,
                 candidates, start, end, share, token, window);
